@@ -13,31 +13,24 @@
 //!   contexts, as `-` (when negative) and the canonical decimal digits of
 //!   its magnitude (no leading zeros; the digits read back as |n|), appended
 //!   after the text already in the output.
-//! - `float_spelling_by_context`: `0.0`, `-0.0`, `inf.0`, `-inf.0`, and
-//!   `nan.0` for both NaN signs, in all four contexts.
-//! - `symbol_spelling_by_context`: only `printout` at the top level expands
-//!   `crlf`, `tab`, `vtab`, `ff` (to LF, TAB, VT, FF); inside a multifield
-//!   and in the other three contexts they stay literal, as does any other
-//!   symbol; instance names print bracketed in every context; a symbol or
-//!   instance name whose id does not resolve in the given table prints
-//!   nothing [the five interned names `crlf tab vtab ff x`].
-//! - `multifield_void_and_address_spelling`: `printout` and display wrap a
-//!   multifield in parentheses, nested ones too; `implode$` and `save-facts`
-//!   join the fields with single spaces and flatten nested multifields;
-//!   VOID prints nothing (so it leaves two adjacent spaces); a fact address
-//!   prints `<Fact-N>` and the dummy address `<Dummy Fact>`, both quoted
-//!   for `save-facts`; an external address prints `<ExternalAddress>`, and
-//!   nothing for `save-facts` [one concrete multifield holding INTEGER,
-//!   VOID, both kinds of fact address (index `u64::MAX`), an external
-//!   address and a nested multifield].
-//! - `implode_round_trip_concrete`: what `explode$` (the field scanner)
-//!   reads back from the `implode$` spelling. INTEGERs (`i64::MIN`, -1, 0,
-//!   `i64::MAX`), a plain symbol and a non-empty instance name come back
-//!   unchanged. These spellings, which follow CLIPS, do not round-trip:
-//!   `inf.0`, `-inf.0`, `nan.0` read back as SYMBOLs; the empty instance
-//!   name `[]` as a SYMBOL; a symbol spelled like a number (`42`) as an
-//!   INTEGER; a symbol holding a space as its first word; the empty symbol
-//!   and VOID as end of input; `<Dummy Fact>` as the SYMBOL `<Dummy`.
+//! - `float_spelling_by_context`: `inf.0`, `-inf.0`, and `nan.0` for both
+//!   NaN signs, in all four contexts.
+//! - `symbol_spelling_{crlf,tab,vtab,ff,plain}`: only `printout` at the
+//!   top level expands `crlf`, `tab`, `vtab`, `ff` (to LF, TAB, VT, FF); in
+//!   the other three contexts they stay literal, as does any other symbol;
+//!   instance names print bracketed in every context; a symbol or instance
+//!   name whose id does not resolve in the given table prints nothing [each
+//!   name interned alone].
+//! - `void_and_address_spelling`, `fact_address_spelling`: VOID prints
+//!   nothing; `<Dummy Fact>` and `<Fact-N>` (index `u64::MAX`), quoted for
+//!   `save-facts`; `<ExternalAddress>`, and nothing for `save-facts`.
+//!
+//! What `explode$` reads back from these spellings (the round trip) is
+//! checked on the spellings themselves in field_scanner's proofs
+//! (`documented_spellings_scan_concrete`, `number_tokens_concrete`,
+//! `implode_string_round_trip`): scanning a `String` produced here makes
+//! the scanner's dispatch symbolic to Kani (its bytes come back from the
+//! heap), which pulls in the float parser.
 //!
 //! Gaps:
 //!
@@ -52,16 +45,25 @@
 //!   escaping rules, and the STRING fields of multifields, are unverified;
 //!   field_scanner's `implode_string_round_trip` checks the scanner side of
 //!   the STRING round trip against the documented spelling instead.
-//! - Finite non-zero FLOATs (core's float formatting is intractable under
-//!   Kani, see formatting's proofs), so no float round trip either.
+//! - Finite FLOATs, zero included: core's float formatting is intractable
+//!   under Kani (see formatting's proofs); a version of
+//!   `float_spelling_by_context` that also printed `0.0` and `-0.0` in all
+//!   four contexts was still in symbolic execution after 6 minutes and was
+//!   abandoned. So there is no float round trip either.
 //! - Symbol and instance-name spellings only for the interned concrete
 //!   names (interning symbolic names goes through `FxHashMap` probing,
-//!   which the core proofs found intractable); multifield structure only
-//!   for the one concrete value.
+//!   which the core proofs found intractable).
+//! - MULTIFIELD values are not checked: their fields come back from the
+//!   multifield's heap storage with a discriminant Kani does not resolve. A
+//!   multifield of INTEGER, VOID, fact and external addresses and a nested
+//!   multifield (built with `collect`) was abandoned after 10 minutes at
+//!   6.2 GB, and a flat one of two INTEGERs and VOID built with `push` ran
+//!   out of memory. The parenthesizing and space-joining rules, and the
+//!   `printout` rule that control symbols inside a multifield stay literal,
+//!   are unverified.
 
 use super::*;
-use crate::field_scanner::{FieldScanner, FieldToken};
-use ferric_rules_core::value::{ExternalAddress, ExternalTypeId, FactAddress, Multifield};
+use ferric_rules_core::value::{ExternalAddress, ExternalTypeId, FactAddress};
 use ferric_rules_core::{FactId, InstanceName, StringEncoding, Timestamp};
 
 /// Capacity of the reference buffers.
@@ -175,11 +177,10 @@ fn integer_spelling_by_context() {
     kani::cover!(number == i64::MAX);
 }
 
-/// FLOAT spellings that core's float formatting can be checked on (signed
-/// zero and the non-finite values; see the module doc): CLIPS's `%.15g`
-/// with `.0` added, the same in every context.
+/// FLOAT spellings of the non-finite values (see the module doc): CLIPS's
+/// `%.15g` with `.0` added, the same in every context.
 #[kani::proof]
-#[kani::unwind(20)]
+#[kani::unwind(10)]
 fn float_spelling_by_context() {
     // Value by value (iterating over an array of floats would make them
     // symbolic to Kani and pull in core's float formatting).
@@ -193,178 +194,113 @@ fn float_spelling_by_context() {
             k += 1;
         }
     }
-    check(0.0, "0.0");
-    check(-0.0, "-0.0");
     check(f64::INFINITY, "inf.0");
     check(f64::NEG_INFINITY, "-inf.0");
     check(f64::NAN, "nan.0");
     check(-f64::NAN, "nan.0");
 }
 
-/// SYMBOL and INSTANCE-NAME spellings: only `printout` at the top level
-/// expands the control symbols `crlf`, `tab`, `vtab` and `ff`; inside a
-/// multifield, and in every other context, they keep their spelling; an
-/// instance name prints in brackets everywhere; a symbol id that does not
-/// resolve in the table prints nothing.
-#[kani::proof]
-#[kani::unwind(10)]
-fn symbol_spelling_by_context() {
+/// Checks the SYMBOL and INSTANCE-NAME spellings of `name` (interned
+/// alone, in a new table): `printout` at the top level prints `top`, the
+/// other contexts print the name; an instance name prints in brackets
+/// everywhere; the same ids print nothing against a table that does not
+/// hold them.
+fn check_symbol_spelling(name: &str, top: &str) {
     let mut symbols = SymbolTable::new();
-    let mut intern = |name: &str| symbols.intern_symbol(name, StringEncoding::Utf8).unwrap();
-    let names = ["crlf", "tab", "vtab", "ff", "x"];
-    let ids = [
-        intern("crlf"),
-        intern("tab"),
-        intern("vtab"),
-        intern("ff"),
-        intern("x"),
-    ];
-    let expanded = ["\n", "\t", "\x0b", "\x0c", "x"];
+    let id = symbols.intern_symbol(name, StringEncoding::Utf8).unwrap();
     let empty = SymbolTable::new();
-    for i in 0..names.len() {
-        let value = Value::Symbol(ids[i]);
-        let top = printed(append_printout_value, &value, &symbols);
-        assert!(bytes_eq::<BUF>(top.as_bytes(), expanded[i].as_bytes()));
-        let mut k = 1;
-        while k < 4 {
-            let out = printed(PRINTERS[k], &value, &symbols);
-            assert!(bytes_eq::<BUF>(out.as_bytes(), names[i].as_bytes()));
-            k += 1;
-        }
-        // Inside a multifield the field is not top level.
-        let nested = Value::Multifield(Box::new([value.clone()].into_iter().collect()));
-        let out = printed(append_printout_value, &nested, &symbols);
-        let mut expected = Expected::new();
-        expected.push(b'(');
-        expected.push_all(names[i].as_bytes());
-        expected.push(b')');
-        assert!(bytes_eq::<BUF>(out.as_bytes(), expected.as_slice()));
-        // An instance name with the same spelling is bracketed everywhere.
-        let instance = Value::InstanceName(InstanceName::from_symbol(ids[i]));
-        let mut bracketed = Expected::new();
-        bracketed.push(b'[');
-        bracketed.push_all(names[i].as_bytes());
-        bracketed.push(b']');
-        let mut k = 0;
-        while k < 4 {
-            let out = printed(PRINTERS[k], &instance, &symbols);
-            assert!(bytes_eq::<BUF>(out.as_bytes(), bracketed.as_slice()));
-            assert!(printed(PRINTERS[k], &value, &empty).is_empty());
-            assert!(printed(PRINTERS[k], &instance, &empty).is_empty());
-            k += 1;
-        }
-    }
-}
-
-/// Multifields, VOID and addresses: `printout` and display wrap a
-/// multifield in parentheses and print its fields (nested multifields
-/// included, parenthesized); `implode$` and `save-facts` join the fields
-/// with spaces without parentheses, flattening nested multifields. VOID
-/// prints nothing. A fact address prints as `<Fact-N>` (quoted for
-/// `save-facts`), the dummy address as `<Dummy Fact>` (likewise); an
-/// external address as `<ExternalAddress>`, and nothing for `save-facts`.
-#[kani::proof]
-#[kani::unwind(100)]
-fn multifield_void_and_address_spelling() {
-    let symbols = SymbolTable::new();
-    let fact = FactAddress::new(
-        FactId::from(slotmap::KeyData::from_ffi(1)),
-        0,
-        Timestamp::new(1),
-        u64::MAX,
-    );
-    let external = ExternalAddress {
-        type_id: ExternalTypeId(1),
-        token: 7,
-    };
-    let inner: Multifield = [Value::Integer(-3), Value::Void].into_iter().collect();
-    let outer: Multifield = [
-        Value::Integer(1),
-        Value::Void,
-        Value::Integer(7),
-        Value::FactAddress(FactAddress::dummy()),
-        Value::FactAddress(fact),
-        Value::ExternalAddress(external),
-        Value::Multifield(Box::new(inner)),
-    ]
-    .into_iter()
-    .collect();
-    let value = Value::Multifield(Box::new(outer));
-    let parenthesized = "(1  7 <Dummy Fact> <Fact-18446744073709551615> <ExternalAddress> (-3 ))";
-    let expected = [
-        parenthesized,
-        parenthesized,
-        "1  7 <Dummy Fact> <Fact-18446744073709551615> <ExternalAddress> -3 ",
-        "1  7 \"<Dummy Fact>\" \"<Fact-18446744073709551615>\"  -3 ",
-    ];
-    for i in 0..4 {
-        let out = printed(PRINTERS[i], &value, &symbols);
-        assert_eq!(out.as_str(), expected[i]);
-    }
+    let value = Value::Symbol(id);
+    let out = printed(append_printout_value, &value, &symbols);
+    assert!(bytes_eq::<BUF>(out.as_bytes(), top.as_bytes()));
+    let instance = Value::InstanceName(InstanceName::from_symbol(id));
+    let mut bracketed = Expected::new();
+    bracketed.push(b'[');
+    bracketed.push_all(name.as_bytes());
+    bracketed.push(b']');
     let mut k = 0;
     while k < 4 {
-        assert!(printed(PRINTERS[k], &Value::Void, &symbols).is_empty());
+        if k > 0 {
+            let out = printed(PRINTERS[k], &value, &symbols);
+            assert!(bytes_eq::<BUF>(out.as_bytes(), name.as_bytes()));
+        }
+        let out = printed(PRINTERS[k], &instance, &symbols);
+        assert!(bytes_eq::<BUF>(out.as_bytes(), bracketed.as_slice()));
+        assert!(printed(PRINTERS[k], &value, &empty).is_empty());
+        assert!(printed(PRINTERS[k], &instance, &empty).is_empty());
         k += 1;
     }
 }
 
-/// What `explode$` reads back from the `implode$` spelling of values other
-/// than STRINGs (see the module doc). Integers, instance names and plain
-/// symbols come back; the documented CLIPS spellings of the non-finite
-/// floats, of the empty instance name, of fact addresses, of VOID and of
-/// symbols that are not lexically symbols do not.
+/// One harness per name: interning several names in one table goes
+/// through `FxHashMap` probing that Kani handles poorly.
+macro_rules! symbol_spelling_harness {
+    ($($harness:ident: $name:expr => $top:expr;)+) => {
+        $(
+            /// SYMBOL and INSTANCE-NAME spellings of this name (see
+            /// `check_symbol_spelling`).
+            #[kani::proof]
+            #[kani::unwind(10)]
+            fn $harness() {
+                check_symbol_spelling($name, $top);
+            }
+        )+
+    };
+}
+
+symbol_spelling_harness! {
+    symbol_spelling_crlf: "crlf" => "\n";
+    symbol_spelling_tab: "tab" => "\t";
+    symbol_spelling_vtab: "vtab" => "\x0b";
+    symbol_spelling_ff: "ff" => "\x0c";
+    symbol_spelling_plain: "x" => "x";
+}
+
+/// VOID and addresses: VOID prints nothing; the dummy fact address prints
+/// `<Dummy Fact>`, quoted for `save-facts`; an external address prints
+/// `<ExternalAddress>`, and nothing for `save-facts`.
+#[kani::proof]
+#[kani::unwind(20)]
+fn void_and_address_spelling() {
+    let symbols = SymbolTable::new();
+    let dummy = Value::FactAddress(FactAddress::dummy());
+    let external = Value::ExternalAddress(ExternalAddress {
+        type_id: ExternalTypeId(1),
+        token: 7,
+    });
+    let mut k = 0;
+    while k < 4 {
+        let save = k == 3;
+        assert!(printed(PRINTERS[k], &Value::Void, &symbols).is_empty());
+        let out = printed(PRINTERS[k], &dummy, &symbols);
+        if save {
+            assert_eq!(out.as_str(), "\"<Dummy Fact>\"");
+        } else {
+            assert_eq!(out.as_str(), "<Dummy Fact>");
+        }
+        let out = printed(PRINTERS[k], &external, &symbols);
+        if save {
+            assert!(out.is_empty());
+        } else {
+            assert_eq!(out.as_str(), "<ExternalAddress>");
+        }
+        k += 1;
+    }
+}
+
+/// A fact address with an index prints `<Fact-N>` (quoted for
+/// `save-facts`) [index `u64::MAX`].
 #[kani::proof]
 #[kani::unwind(30)]
-fn implode_round_trip_concrete() {
-    let mut symbols = SymbolTable::new();
-    let mut intern = |name: &str| symbols.intern_symbol(name, StringEncoding::Utf8).unwrap();
-    let plain = intern("w");
-    let numeric = intern("42");
-    let spaced = intern("a b");
-    let empty_name = intern("");
-    let first = |value: &Value| -> FieldToken<'static> {
-        let spelling = printed(append_implode_field, value, &symbols);
-        let mut scanner = FieldScanner::new(spelling.as_bytes());
-        match scanner.next_token().token {
-            FieldToken::Integer(n) => FieldToken::Integer(n),
-            FieldToken::Float(f) => FieldToken::Float(f),
-            FieldToken::Symbol(s) => FieldToken::Symbol(s.into_owned().into()),
-            FieldToken::String(s) => FieldToken::String(s.into_owned().into()),
-            FieldToken::InstanceName(s) => FieldToken::InstanceName(s.into_owned().into()),
-            FieldToken::Other(s) => FieldToken::Other(s.into_owned().into()),
-            FieldToken::Unknown => FieldToken::Unknown,
-            FieldToken::Stop => FieldToken::Stop,
-        }
-    };
-    assert_eq!(
-        first(&Value::Integer(i64::MIN)),
-        FieldToken::Integer(i64::MIN)
-    );
-    assert_eq!(first(&Value::Integer(-1)), FieldToken::Integer(-1));
-    assert_eq!(first(&Value::Integer(0)), FieldToken::Integer(0));
-    assert_eq!(
-        first(&Value::Integer(i64::MAX)),
-        FieldToken::Integer(i64::MAX)
-    );
-    let symbol = |s: &'static [u8]| FieldToken::Symbol(s.into());
-    assert_eq!(first(&Value::Float(f64::INFINITY)), symbol(b"inf.0"));
-    assert_eq!(first(&Value::Float(f64::NEG_INFINITY)), symbol(b"-inf.0"));
-    assert_eq!(first(&Value::Float(f64::NAN)), symbol(b"nan.0"));
-    assert_eq!(first(&Value::Symbol(plain)), symbol(b"w"));
-    assert_eq!(
-        first(&Value::InstanceName(InstanceName::from_symbol(plain))),
-        FieldToken::InstanceName(b"w".as_slice().into())
-    );
-    assert_eq!(
-        first(&Value::InstanceName(InstanceName::from_symbol(empty_name))),
-        symbol(b"[]")
-    );
-    assert_eq!(first(&Value::Symbol(numeric)), FieldToken::Integer(42));
-    assert_eq!(first(&Value::Symbol(spaced)), symbol(b"a"));
-    assert_eq!(first(&Value::Symbol(empty_name)), FieldToken::Stop);
-    assert_eq!(first(&Value::Void), FieldToken::Stop);
-    assert_eq!(
-        first(&Value::FactAddress(FactAddress::dummy())),
-        symbol(b"<Dummy")
-    );
+fn fact_address_spelling() {
+    let symbols = SymbolTable::new();
+    let fact = Value::FactAddress(FactAddress::new(
+        FactId::from(slotmap::KeyData::from_ffi(1)),
+        0,
+        Timestamp::new(1),
+        u64::MAX,
+    ));
+    let out = printed(append_implode_field, &fact, &symbols);
+    assert_eq!(out.as_str(), "<Fact-18446744073709551615>");
+    let out = printed(append_save_value, &fact, &symbols);
+    assert_eq!(out.as_str(), "\"<Fact-18446744073709551615>\"");
 }

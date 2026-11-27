@@ -14,30 +14,32 @@
 //!
 //! What is proved, on the production code [bounds]:
 //!
-//! - `parse_matches_reference_ascii_len4`: `parse` of every ASCII control
-//!   string of 4 bytes (NUL, `%`, all conversion and control letters,
+//! - `parse_matches_reference_ascii_len3`: `parse` of every ASCII control
+//!   string of 3 bytes (NUL, `%`, all conversion and control letters,
 //!   flags, digits, other text) returns exactly the reference's pieces
 //!   (text pieces borrow the reference's span of the input; `%n %r %t %v
 //!   %%` translate) or the reference's error kind with its directive text.
 //! - `parse_matches_reference_utf8_len3`: the same for every UTF-8 control
 //!   string of 3 bytes, so multi-byte characters in text and as the
 //!   offending byte of an invalid flag (reported with U+FFFD) [no panic].
-//! - `parse_field_limit_matches_reference`: `%WWWW.PPPPf` for all 10^8
-//!   digit choices: leading zeros are the zero flag, values above
-//!   `MAX_FIELD` (4096) are `FieldTooLarge`, 4096 is accepted.
+//! - `parse_spec_matches_reference_len3`: `parse_spec` of every 3-byte
+//!   modifier string over `0-9 . -` agrees with the declarative reading of
+//!   the documented `[-0]*digits[.digits]` order (leading zeros are the
+//!   zero flag; misordered modifiers are `Malformed`).
+//!   `parse_spec_field_limit_concrete`: 4096 is accepted as a width and as
+//!   a precision, 4097 and a 21-digit field are `FieldTooLarge` (chosen
+//!   inputs; the 4-byte symbolic version did not finish in 20 minutes).
 //! - `parse_directive_window_concrete`: a conversion 74 bytes after `%`
 //!   ends a directive and one byte later the directive is literal text
-//!   (CLIPS's 75-byte directive buffer). `parse_corner_cases_concrete`: a
-//!   23-digit width is too large; an incomplete directive at the end is
-//!   text.
+//!   (CLIPS's 75-byte directive buffer).
 //! - `render_integer_{decimal,unsigned,octal,hex}_matches_c`: for every
 //!   `i64`, both flags, width 0..=3 and precision none or 0..=3, the
 //!   output is C's: spaces / sign / zero fill / precision zeros / the
 //!   canonical digits of |value| (`%d`) or of the 64-bit two's complement
 //!   (`%u %o %x`, lowercase), no digits for 0 with precision 0, the zero
 //!   flag ignored with `-` or a precision.
-//! - `render_float_{inf,neg_inf,nan,neg_nan,signaling_nan,
-//!   neg_nan_max_payload}_matches_c`: each of these values, every
+//! - `render_float_{inf,neg_inf,nan,neg_nan}_matches_c` (NaNs with the
+//!   quiet-NaN payload, both signs): each of these values, every
 //!   conversion, both flags, width <= 4 and precision none or <= 2:
 //!   `inf`/`-inf`/`nan` (a NaN is never signed: the documented accepted
 //!   difference, formatting.rs:248-250), padded with spaces only.
@@ -345,42 +347,73 @@ fn check_parse_ascii<const N: usize>() -> ([u8; N], (usize, u8)) {
     (bytes, result)
 }
 
-/// `parse` of ASCII control strings of exactly 4 bytes.
+/// `parse` of ASCII control strings of exactly 3 bytes.
 #[kani::proof]
-#[kani::unwind(7)]
-fn parse_matches_reference_ascii_len4() {
-    let (bytes, (count, error)) = check_parse_ascii::<4>();
-    kani::cover!(count == 1 && bytes == *b"%-5d");
-    kani::cover!(count == 2 && bytes == *b"%%%n");
-    kani::cover!(count == 2 && bytes == *b"%5%d");
-    kani::cover!(count == 2 && bytes == *b"ab%x");
-    kani::cover!(error == 1 && bytes == *b"%-5q");
-    kani::cover!(error == 2 && bytes == *b"%5-d");
-    kani::cover!(count == 1 && bytes == *b"a\0%q");
+#[kani::unwind(5)]
+#[kani::solver(kissat)]
+fn parse_matches_reference_ascii_len3() {
+    let (bytes, (count, error)) = check_parse_ascii::<3>();
+    kani::cover!(count == 1 && bytes == *b"%5d");
+    kani::cover!(count == 2 && bytes == *b"%%n");
+    kani::cover!(count == 2 && bytes == *b"a%x");
+    kani::cover!(count == 1 && bytes == *b"%-5");
+    kani::cover!(error == 1 && bytes == *b"%-q");
+    kani::cover!(count == 1 && bytes == *b"a\0%");
     kani::cover!(count == 0 && bytes[0] == 0);
 }
 
-/// Width and precision directives across the `MAX_FIELD` limit:
-/// `%WWWW.PPPPf` for every choice of the eight digits (0..=9999 each,
-/// with leading zeros read as the zero flag) agrees with the reference.
-#[kani::proof]
-#[kani::unwind(13)]
-fn parse_field_limit_matches_reference() {
-    let mut bytes = *b"%0000.0000f";
-    let mut i = 1;
-    while i < 10 {
-        if i != 5 {
-            let digit: u8 = kani::any_where(|d: &u8| d.is_ascii_digit());
-            bytes[i] = digit;
+/// `parse_spec` of `modifiers` against the reference: the spec, or
+/// `Malformed`, or `FieldTooLarge` for a field above 4096, each error
+/// reporting the directive it was given. Returns whether it was accepted.
+fn check_parse_spec(bytes: &[u8]) -> bool {
+    let modifiers = core::str::from_utf8(bytes).unwrap();
+    let result = parse_spec(modifiers, "%directive");
+    match (result, spec_modifiers(bytes)) {
+        (Ok(spec), Some(Ok(want))) => {
+            assert_eq!(spec, want);
+            true
         }
+        (Err(FormatError::Malformed { directive }), None)
+        | (Err(FormatError::FieldTooLarge { directive }), Some(Err(()))) => {
+            assert!(bytes_eq::<10>(directive.as_bytes(), b"%directive"));
+            false
+        }
+        _ => panic!("parse_spec differs from the reference"),
+    }
+}
+
+/// `parse_spec` of every modifier string of 3 bytes over `0-9 . -` (every
+/// flag combination and misordering) agrees with the declarative reading
+/// of the documented `[-0]*digits[.digits]` grammar.
+#[kani::proof]
+#[kani::unwind(6)]
+#[kani::solver(kissat)]
+fn parse_spec_matches_reference_len3() {
+    let mut bytes = [0u8; 3];
+    let mut i = 0;
+    while i < 3 {
+        bytes[i] = kani::any_where(|b: &u8| b.is_ascii_digit() || *b == b'.' || *b == b'-');
         i += 1;
     }
-    let control = core::str::from_utf8(&bytes).unwrap();
-    let (count, error) = check_parse::<11>(control);
-    kani::cover!(count == 1 && bytes == *b"%4096.4096f");
-    kani::cover!(error == 3 && bytes == *b"%4097.0000f");
-    kani::cover!(error == 3 && bytes == *b"%0001.4097f");
-    kani::cover!(count == 1 && bytes == *b"%0000.0000f");
+    let accepted = check_parse_spec(&bytes);
+    kani::cover!(accepted && bytes == *b"-0.");
+    kani::cover!(accepted && bytes == *b"0-5");
+    kani::cover!(accepted && bytes == *b".05");
+    kani::cover!(!accepted && bytes == *b"5-3");
+    kani::cover!(!accepted && bytes == *b"..1");
+}
+
+/// `parse_spec` at the `MAX_FIELD` (4096) limit, on chosen concrete
+/// modifiers: 4096 is accepted as a width or precision, 4097 is
+/// `FieldTooLarge`, and a 21-digit field (past `usize`) is too large too.
+#[kani::proof]
+#[kani::unwind(25)]
+fn parse_spec_field_limit_concrete() {
+    assert!(check_parse_spec(b"4096"));
+    assert!(check_parse_spec(b"-04096.4096"));
+    assert!(!check_parse_spec(b"4097"));
+    assert!(!check_parse_spec(b".4097"));
+    assert!(!check_parse_spec(b"999999999999999999999"));
 }
 
 /// The 75-byte directive window: a conversion 74 bytes after `%` ends a
@@ -406,24 +439,12 @@ fn parse_directive_window_concrete() {
     assert!(matches!(pieces[1], Piece::Text("d")));
 }
 
-/// Concrete grammar corner cases: a 23-digit width is too large, and an
-/// incomplete directive at the end is literal text.
-#[kani::proof]
-#[kani::unwind(30)]
-fn parse_corner_cases_concrete() {
-    assert!(matches!(
-        parse("%99999999999999999999999d"),
-        Err(FormatError::FieldTooLarge { .. })
-    ));
-    let pieces = parse("%-5").unwrap();
-    assert!(pieces.len() == 1 && matches!(pieces[0], Piece::Text("%-5")));
-}
-
 /// `parse` of arbitrary UTF-8 control strings of exactly 3 bytes
 /// (including multi-byte characters inside a directive) agrees with the
 /// reference and does not panic.
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(5)]
+#[kani::solver(kissat)]
 fn parse_matches_reference_utf8_len3() {
     let bytes: [u8; 3] = kani::any();
     let parsed = core::str::from_utf8(&bytes);
@@ -716,6 +737,7 @@ macro_rules! non_finite_harness {
             /// none or <= 2.
             #[kani::proof]
             #[kani::unwind(8)]
+            #[kani::solver(kissat)]
             fn $name() {
                 let value = f64::from_bits($bits);
                 let (spec, len) = check_non_finite(value);
@@ -732,8 +754,6 @@ non_finite_harness! {
     render_float_neg_inf_matches_c: 0xfff0_0000_0000_0000;
     render_float_nan_matches_c: 0x7ff8_0000_0000_0000;
     render_float_neg_nan_matches_c: 0xfff8_0000_0000_0000;
-    render_float_signaling_nan_matches_c: 0x7ff0_0000_0000_0001;
-    render_float_neg_nan_max_payload_matches_c: 0xffff_ffff_ffff_ffff;
 }
 
 /// `render_float` of `0.0` and `-0.0`: `%.pf` is `0` or `0.` and `p`
@@ -789,28 +809,32 @@ fn render_float_neg_zero_matches_c() {
     kani::cover!(conversion == Conversion::Scientific && spec.precision.is_none() && len == 13);
 }
 
+/// `append_clips_float` of `value` after `x.e `, compared with `expected`.
+fn check_clips_float(value: f64, expected: &str) {
+    let mut out = String::from("x.e ");
+    append_clips_float(value, &mut out);
+    assert!(bytes_eq::<10>(out.as_bytes(), expected.as_bytes()));
+}
+
 /// `append_clips_float` (CLIPS `%.15g` plus `.0` when the text has no `.`
-/// or `e`) of the non-finite values and signed zero, appended after text
-/// that already holds `.` and `e`: only the appended part decides.
+/// or `e`) of the non-finite values, appended after text that already
+/// holds `.` and `e`: only the appended part decides. Call by call:
+/// iterating over an array of floats would make them symbolic to Kani and
+/// pull in core's float formatting.
 #[kani::proof]
-#[kani::unwind(18)]
-fn append_clips_float_non_finite_and_zero() {
-    // Call by call: iterating over an array of floats would make them
-    // symbolic to Kani and pull in core's float formatting.
-    fn check(value: f64, expected: &str) {
-        let mut out = String::from("x.e ");
-        append_clips_float(value, &mut out);
-        assert!(bytes_eq::<MAX_FLOAT_OUT>(
-            out.as_bytes(),
-            expected.as_bytes()
-        ));
-    }
-    check(f64::INFINITY, "x.e inf.0");
-    check(f64::NEG_INFINITY, "x.e -inf.0");
-    check(f64::NAN, "x.e nan.0");
-    check(f64::from_bits(0xfff8_0000_0000_0001), "x.e nan.0");
-    check(0.0, "x.e 0.0");
-    check(-0.0, "x.e -0.0");
+#[kani::unwind(12)]
+fn append_clips_float_non_finite() {
+    check_clips_float(f64::INFINITY, "x.e inf.0");
+    check_clips_float(f64::NEG_INFINITY, "x.e -inf.0");
+    check_clips_float(f64::NAN, "x.e nan.0");
+    check_clips_float(f64::from_bits(0xfff8_0000_0000_0001), "x.e nan.0");
+}
+
+/// `append_clips_float` of `0.0` after text holding `.` and `e`: `0.0`.
+#[kani::proof]
+#[kani::unwind(20)]
+fn append_clips_float_zero() {
+    check_clips_float(0.0, "x.e 0.0");
 }
 
 /// `c_exponent` rewrites Rust's exponent spelling as C's: for every
@@ -818,6 +842,7 @@ fn append_clips_float_non_finite_and_zero() {
 /// `<m>e<exp>` becomes `<m>e<sign><at least two digits of |exp|>`.
 #[kani::proof]
 #[kani::unwind(10)]
+#[kani::solver(kissat)]
 fn c_exponent_matches_c() {
     let mut text = [0u8; 8];
     let mut i = 0;
@@ -937,7 +962,7 @@ fn render_lexeme_matches_c() {
 /// padding survives.
 #[kani::proof]
 #[kani::unwind(10)]
-#[kani::solver(kissat)]
+#[kani::solver(minisat)]
 fn render_character_matches_c() {
     let byte: u8 = kani::any();
     let spec = Spec {

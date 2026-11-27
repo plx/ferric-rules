@@ -62,6 +62,12 @@
 //!   from the documented rule: that `append_implode_field` produces it is
 //!   not checked (Kani cannot print a STRING `Value`; see value_print's
 //!   proofs).
+//! - `documented_spellings_scan_concrete`: the scanner side of the round
+//!   trip for non-STRING values, on the `implode$` spellings value_print's
+//!   proofs establish: INTEGERs at the `i64` limits, a plain symbol and
+//!   `[w]` come back; `inf.0`, `-inf.0`, `nan.0`, `[]`, `42` as a symbol,
+//!   `a b`, the empty spelling (empty symbol, VOID) and `<Dummy Fact>` do
+//!   not (they follow CLIPS, so this is a characterization, not a defect).
 //! - `print_forms_and_notices`: the exact `print_form` texts and the
 //!   `[SCANNER1]` notices' routers and texts.
 //!
@@ -850,6 +856,7 @@ fn first_token_after_blanks() {
 /// dispatch symbolic and pull in the float parser (see the module doc).
 #[kani::proof]
 #[kani::unwind(8)]
+#[kani::solver(kissat)]
 fn implode_string_round_trip() {
     let bytes: [u8; ROUND] = kani::any();
     let mut buf = [0u8; 2 * ROUND + 2];
@@ -921,6 +928,7 @@ const ROUND: usize = 2;
 enum Expect {
     Int(i64, Option<ScanNotice>),
     Sym(&'static [u8]),
+    Inst(&'static [u8]),
     Other(&'static [u8]),
     Unknown,
 }
@@ -951,6 +959,9 @@ fn check_all_tokens(input: &[u8], expected: &[Expect]) {
                 assert!(*got == *want);
             }
             (Expect::Unknown, FieldToken::Unknown) => {}
+            (Expect::Inst(want), FieldToken::InstanceName(got)) => {
+                assert!(*got == *want);
+            }
             _ => panic!("unexpected token"),
         }
         index += 1;
@@ -996,4 +1007,31 @@ fn number_tokens_concrete() {
     check_all_tokens(b"\x0b42", &[Unknown, Int(42, None)]);
     check_all_tokens(b"42\0ignored", &[Int(42, None)]);
     check_all_tokens(b"?2", &[Other(b"?"), Int(2, None)]);
+}
+
+/// The scanner side of `explode$` of `implode$` for values other than
+/// STRINGs: what the scanner reads back from the spellings value_print's
+/// proofs show `append_implode_field` producing (which follow CLIPS).
+/// INTEGERs at the `i64` limits, a plain symbol and a non-empty instance
+/// name come back; `inf.0`, `-inf.0`, `nan.0`, the empty instance name
+/// `[]`, a symbol spelled like a number or holding a space, the empty
+/// symbol (and VOID, both spelled as nothing) and `<Dummy Fact>` do not.
+#[kani::proof]
+#[kani::unwind(30)]
+fn documented_spellings_scan_concrete() {
+    use Expect::{Inst, Int, Sym};
+    check_all_tokens(b"-9223372036854775808", &[Int(i64::MIN, None)]);
+    check_all_tokens(b"9223372036854775807", &[Int(i64::MAX, None)]);
+    check_all_tokens(b"-1 0", &[Int(-1, None), Int(0, None)]);
+    check_all_tokens(b"w", &[Sym(b"w")]);
+    check_all_tokens(b"[w]", &[Inst(b"w")]);
+    check_all_tokens(b"inf.0", &[Sym(b"inf.0")]);
+    check_all_tokens(b"-inf.0", &[Sym(b"-inf.0")]);
+    check_all_tokens(b"nan.0", &[Sym(b"nan.0")]);
+    check_all_tokens(b"[]", &[Sym(b"[]")]);
+    check_all_tokens(b"42", &[Int(42, None)]);
+    check_all_tokens(b"a b", &[Sym(b"a"), Sym(b"b")]);
+    check_all_tokens(b"", &[]);
+    check_all_tokens(b"<Dummy Fact>", &[Sym(b"<Dummy"), Sym(b"Fact>")]);
+    check_all_tokens(b"<Fact-3>", &[Sym(b"<Fact-3>")]);
 }
