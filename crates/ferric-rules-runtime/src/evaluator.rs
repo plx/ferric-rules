@@ -3885,20 +3885,25 @@ fn eval_args(ctx: &mut EvalContext<'_>, args: &[RuntimeExpr]) -> Result<Vec<Valu
 // ---------------------------------------------------------------------------
 
 /// `+` (variadic, 0+ args, identity=0)
-#[allow(clippy::cast_precision_loss)]
 fn builtin_add(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     let values = eval_args(ctx, args)?;
+    add_values(&values, span)
+}
+
+/// Numeric kernel of `+`, applied to its evaluated operands.
+#[allow(clippy::cast_precision_loss)]
+fn add_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
     if values.is_empty() {
         return Ok(Value::Integer(0));
     }
     let mut use_float = false;
     let mut int_sum: i64 = 0;
     let mut float_sum: f64 = 0.0;
-    for v in &values {
+    for v in values {
         match as_numeric(v, "+", span)? {
             Numeric::Int(i) => {
                 int_sum = int_sum.wrapping_add(i);
@@ -3918,7 +3923,6 @@ fn builtin_add(
 }
 
 /// `-` (1+ args: unary negate or subtraction)
-#[allow(clippy::cast_precision_loss)]
 fn builtin_sub(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -3926,6 +3930,12 @@ fn builtin_sub(
 ) -> Result<Value, EvalError> {
     check_arity_min("-", args, 1, span)?;
     let values = eval_args(ctx, args)?;
+    sub_values(&values, span)
+}
+
+/// Numeric kernel of `-`, applied to its evaluated operands.
+#[allow(clippy::cast_precision_loss)]
+fn sub_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
     if values.len() == 1 {
         // Unary negation
         return match as_numeric(&values[0], "-", span)? {
@@ -3966,20 +3976,25 @@ fn builtin_sub(
 }
 
 /// `*` (variadic, 0+ args, identity=1)
-#[allow(clippy::cast_precision_loss)]
 fn builtin_mul(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     let values = eval_args(ctx, args)?;
+    mul_values(&values, span)
+}
+
+/// Numeric kernel of `*`, applied to its evaluated operands.
+#[allow(clippy::cast_precision_loss)]
+fn mul_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
     if values.is_empty() {
         return Ok(Value::Integer(1));
     }
     let mut use_float = false;
     let mut int_prod: i64 = 1;
     let mut float_prod: f64 = 1.0;
-    for v in &values {
+    for v in values {
         match as_numeric(v, "*", span)? {
             Numeric::Int(i) => {
                 int_prod = int_prod.wrapping_mul(i);
@@ -3999,7 +4014,6 @@ fn builtin_mul(
 }
 
 /// `/` (2 args, float division)
-#[allow(clippy::cast_precision_loss)]
 fn builtin_div(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -4007,6 +4021,12 @@ fn builtin_div(
 ) -> Result<Value, EvalError> {
     check_arity_exact("/", args, 2, span)?;
     let values = eval_args(ctx, args)?;
+    div_values(&values, span)
+}
+
+/// Numeric kernel of `/`, applied to its two evaluated operands.
+#[allow(clippy::cast_precision_loss)]
+fn div_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
     let lhs = match as_numeric(&values[0], "/", span)? {
         Numeric::Int(i) => i as f64,
         Numeric::Flt(f) => f,
@@ -4025,7 +4045,6 @@ fn builtin_div(
 }
 
 /// `div` (2 args, integer division)
-#[allow(clippy::cast_possible_truncation)]
 fn builtin_int_div(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -4033,6 +4052,12 @@ fn builtin_int_div(
 ) -> Result<Value, EvalError> {
     check_arity_exact("div", args, 2, span)?;
     let values = eval_args(ctx, args)?;
+    int_div_values(&values, span)
+}
+
+/// Numeric kernel of `div`, applied to its two evaluated operands.
+#[allow(clippy::cast_possible_truncation)]
+fn int_div_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
     let lhs = match as_numeric(&values[0], "div", span)? {
         Numeric::Int(i) => i,
         Numeric::Flt(f) => f as i64,
@@ -4051,7 +4076,6 @@ fn builtin_int_div(
 }
 
 /// `mod` preserves integers only when both operands are integers.
-#[allow(clippy::cast_precision_loss)]
 fn builtin_mod(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -4060,6 +4084,12 @@ fn builtin_mod(
     check_arity_exact("mod", args, 2, span)?;
     let lhs = as_numeric(&eval_inner(ctx, &args[0])?, "mod", span)?;
     let rhs = as_numeric(&eval_inner(ctx, &args[1])?, "mod", span)?;
+    mod_numeric(lhs, rhs, span)
+}
+
+/// Numeric kernel of `mod`, applied to its two evaluated numeric operands.
+#[allow(clippy::cast_precision_loss)]
+fn mod_numeric(lhs: Numeric, rhs: Numeric, span: Option<&SourceSpan>) -> Result<Value, EvalError> {
     if matches!(rhs, Numeric::Int(0)) || matches!(rhs, Numeric::Flt(value) if value == 0.0) {
         return Err(EvalError::DivisionByZero {
             function: "mod".to_string(),
@@ -4087,6 +4117,11 @@ fn builtin_abs(
 ) -> Result<Value, EvalError> {
     check_arity_exact("abs", args, 1, span)?;
     let values = eval_args(ctx, args)?;
+    abs_values(&values, span)
+}
+
+/// Numeric kernel of `abs`, applied to its evaluated operand.
+fn abs_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
     match as_numeric(&values[0], "abs", span)? {
         Numeric::Int(i) => Ok(Value::Integer(i.abs())),
         Numeric::Flt(f) => Ok(Value::Float(f.abs())),
@@ -4112,7 +4147,6 @@ fn builtin_max(
 }
 
 /// Return the first selected operand unchanged, including its type and zero sign.
-#[allow(clippy::cast_precision_loss)] // CLIPS converts mixed pairs, but compares integer pairs exactly.
 fn builtin_extremum(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -4128,20 +4162,39 @@ fn builtin_extremum(
     for arg in &args[1..] {
         let value = eval_inner(ctx, arg)?;
         let candidate = as_numeric(&value, function, span)?;
-        let ordering = match (&candidate, &selected_numeric) {
-            (Numeric::Int(a), Numeric::Int(b)) => Some(a.cmp(b)),
-            (Numeric::Int(a), Numeric::Flt(b)) => (*a as f64).partial_cmp(b),
-            (Numeric::Flt(a), Numeric::Int(b)) => a.partial_cmp(&(*b as f64)),
-            (Numeric::Flt(a), Numeric::Flt(b)) => a.partial_cmp(b),
-        };
-        // Ties retain the current operand. Future comparisons use its type,
-        // even when an earlier, discarded operand was a float.
-        if ordering == Some(preferred) {
-            selected = value;
-            selected_numeric = candidate;
-        }
+        extremum_step(
+            &mut selected,
+            &mut selected_numeric,
+            value,
+            candidate,
+            preferred,
+        );
     }
     Ok(selected)
+}
+
+/// Numeric kernel of `min`/`max`: compare one evaluated candidate operand
+/// with the current selection and select it if it is strictly preferred.
+#[allow(clippy::cast_precision_loss)] // CLIPS converts mixed pairs, but compares integer pairs exactly.
+fn extremum_step(
+    selected: &mut Value,
+    selected_numeric: &mut Numeric,
+    value: Value,
+    candidate: Numeric,
+    preferred: std::cmp::Ordering,
+) {
+    let ordering = match (&candidate, &*selected_numeric) {
+        (Numeric::Int(a), Numeric::Int(b)) => Some(a.cmp(b)),
+        (Numeric::Int(a), Numeric::Flt(b)) => (*a as f64).partial_cmp(b),
+        (Numeric::Flt(a), Numeric::Int(b)) => a.partial_cmp(&(*b as f64)),
+        (Numeric::Flt(a), Numeric::Flt(b)) => a.partial_cmp(b),
+    };
+    // Ties retain the current operand. Future comparisons use its type,
+    // even when an earlier, discarded operand was a float.
+    if ordering == Some(preferred) {
+        *selected = value;
+        *selected_numeric = candidate;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4415,7 +4468,6 @@ fn builtin_pi(
     Ok(Value::Float(std::f64::consts::PI))
 }
 
-#[allow(clippy::cast_possible_truncation)]
 fn builtin_round(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -4423,6 +4475,12 @@ fn builtin_round(
 ) -> Result<Value, EvalError> {
     check_arity_exact("round", args, 1, span)?;
     let values = eval_args(ctx, args)?;
+    round_values(&values, span)
+}
+
+/// Numeric kernel of `round`, applied to its evaluated operand.
+#[allow(clippy::cast_possible_truncation)]
+fn round_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
     let rounded = match as_numeric(&values[0], "round", span)? {
         Numeric::Int(value) => value,
         // CLIPS chooses the lower integer at half ties, including the
@@ -4432,7 +4490,6 @@ fn builtin_round(
     Ok(Value::Integer(rounded))
 }
 
-#[allow(clippy::cast_possible_truncation)]
 fn builtin_ceiling(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -4440,11 +4497,16 @@ fn builtin_ceiling(
 ) -> Result<Value, EvalError> {
     check_arity_exact("ceiling", args, 1, span)?;
     let values = eval_args(ctx, args)?;
+    ceiling_values(&values, span)
+}
+
+/// Numeric kernel of `ceiling`, applied to its evaluated operand.
+#[allow(clippy::cast_possible_truncation)]
+fn ceiling_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
     let f = as_float(&values[0], "ceiling", span)?;
     Ok(Value::Integer(f.ceil() as i64))
 }
 
-#[allow(clippy::cast_possible_truncation)]
 fn builtin_floor(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -4452,6 +4514,12 @@ fn builtin_floor(
 ) -> Result<Value, EvalError> {
     check_arity_exact("floor", args, 1, span)?;
     let values = eval_args(ctx, args)?;
+    floor_values(&values, span)
+}
+
+/// Numeric kernel of `floor`, applied to its evaluated operand.
+#[allow(clippy::cast_possible_truncation)]
+fn floor_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
     let f = as_float(&values[0], "floor", span)?;
     Ok(Value::Integer(f.floor() as i64))
 }
@@ -4547,18 +4615,12 @@ fn eval_cmp_chain(
     let mut previous = as_numeric(&eval_inner(ctx, &args[0])?, name, span)?;
     for argument in &args[1..] {
         let next = as_numeric(&eval_inner(ctx, argument)?, name, span)?;
-        if !comparison.matches(&previous, &next) {
+        if !cmp_chain_link(&mut previous, next, comparison) {
             return Ok(clips_bool(
                 false,
                 &mut ctx.engine.symbol_table,
                 ctx.engine.config.string_encoding,
             ));
-        }
-        if !matches!(
-            comparison,
-            NumericComparison::Equal | NumericComparison::NotEqual
-        ) {
-            previous = next;
         }
     }
     Ok(clips_bool(
@@ -4566,6 +4628,22 @@ fn eval_cmp_chain(
         &mut ctx.engine.symbol_table,
         ctx.engine.config.string_encoding,
     ))
+}
+
+/// Numeric kernel of one link of a comparison chain, applied to the next
+/// evaluated operand: whether the link holds, advancing the cursor for
+/// orderings when it does.
+fn cmp_chain_link(previous: &mut Numeric, next: Numeric, comparison: NumericComparison) -> bool {
+    if !comparison.matches(previous, &next) {
+        return false;
+    }
+    if !matches!(
+        comparison,
+        NumericComparison::Equal | NumericComparison::NotEqual
+    ) {
+        *previous = next;
+    }
+    true
 }
 
 fn builtin_cmp_gt(
@@ -4861,6 +4939,16 @@ fn builtin_multifieldp(
     ))
 }
 
+/// Numeric kernel of `evenp`, applied to its evaluated INTEGER operand.
+fn integer_is_even(n: i64) -> bool {
+    n % 2 == 0
+}
+
+/// Numeric kernel of `oddp`, applied to its evaluated INTEGER operand.
+fn integer_is_odd(n: i64) -> bool {
+    n % 2 != 0
+}
+
 fn builtin_evenp(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -4870,7 +4958,7 @@ fn builtin_evenp(
     let val = eval_inner(ctx, &args[0])?;
     match val {
         Value::Integer(n) => Ok(clips_bool(
-            n % 2 == 0,
+            integer_is_even(n),
             &mut ctx.engine.symbol_table,
             ctx.engine.config.string_encoding,
         )),
@@ -4892,7 +4980,7 @@ fn builtin_oddp(
     let val = eval_inner(ctx, &args[0])?;
     match val {
         Value::Integer(n) => Ok(clips_bool(
-            n % 2 != 0,
+            integer_is_odd(n),
             &mut ctx.engine.symbol_table,
             ctx.engine.config.string_encoding,
         )),
@@ -4905,7 +4993,6 @@ fn builtin_oddp(
     }
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn builtin_to_integer(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -4913,6 +5000,12 @@ fn builtin_to_integer(
 ) -> Result<Value, EvalError> {
     check_arity_exact("integer", args, 1, span)?;
     let val = eval_inner(ctx, &args[0])?;
+    to_integer_value(val, span)
+}
+
+/// Numeric kernel of `integer`, applied to its evaluated operand.
+#[allow(clippy::cast_precision_loss)]
+fn to_integer_value(val: Value, span: Option<&SourceSpan>) -> Result<Value, EvalError> {
     match val {
         Value::Integer(_) => Ok(val),
         #[allow(clippy::cast_possible_truncation)]
@@ -4926,7 +5019,6 @@ fn builtin_to_integer(
     }
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn builtin_to_float(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -4934,6 +5026,12 @@ fn builtin_to_float(
 ) -> Result<Value, EvalError> {
     check_arity_exact("float", args, 1, span)?;
     let val = eval_inner(ctx, &args[0])?;
+    to_float_value(val, span)
+}
+
+/// Numeric kernel of `float`, applied to its evaluated operand.
+#[allow(clippy::cast_precision_loss)]
+fn to_float_value(val: Value, span: Option<&SourceSpan>) -> Result<Value, EvalError> {
     match val {
         Value::Float(_) => Ok(val),
         Value::Integer(n) => Ok(Value::Float(n as f64)),
