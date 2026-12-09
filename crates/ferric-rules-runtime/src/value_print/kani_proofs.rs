@@ -34,22 +34,20 @@
 //!
 //! Stubbed harnesses (compiled only with `--cfg kani_stubbing` and run
 //! with `-Z stubbing`, as for field_scanner's proofs; not part of `just
-//! verify-kani`). They scan the printed `String` with the production field
-//! scanner, which needs field_scanner's stubs for core's `from_utf8` and
-//! `f64::from_str` (same trusted base: `from_utf8` succeeds on ASCII,
-//! `f64::from_str` on its documented grammar):
+//! verify-kani`):
 //!
-//! - `string_round_trip_implode`, `string_round_trip_save`: for every
-//!   STRING with 1 byte of ASCII content (NUL, backspace, `"` and `\`
-//!   included), the spelling is the documented one (quoted, `"` and `\`
-//!   escaped with `\`), and it scans back to exactly the original STRING,
-//!   closed and with nothing after it, iff the content is neither NUL (the
-//!   scanner's input ends there) nor backspace (the scanner erases the
-//!   character before it). CLIPS behaves the same. (The scanner side alone,
-//!   for 3-byte contents, is field_scanner's `implode_string_round_trip`.)
-//! - `string_display_spelling`: the shell spelling is quoted but not
-//!   escaped, so it scans back to the original only when the content is
-//!   none of NUL, backspace, `"` and `\` [every ASCII content of 1 byte].
+//! - `string_spelling_implode_and_save`: for every STRING with 2 bytes of
+//!   ASCII content (NUL, backspace, `"` and `\` included), the `implode$`
+//!   and `save-facts` spellings are the documented one: quoted, `"` and
+//!   `\` escaped with `\`, nothing else changed. With field_scanner's
+//!   `implode_string_round_trip*` (the scanner reads that spelling back to
+//!   the content iff it holds neither NUL nor backspace) this is the
+//!   STRING round trip, in two halves: one harness that printed and
+//!   scanned ran out of memory in propositional reduction for 2-byte
+//!   contents (after 19 s of symbolic execution) and for 1-byte contents
+//!   (after 249 s).
+//! - `string_spelling_display`: the shell spelling of the same STRINGs is
+//!   quoted but not escaped.
 //! - `float_round_trip_chosen_values`: the scanner side of the FLOAT round
 //!   trip, for 17 chosen finite FLOATs (1.0, -1.0, 0.1, 0.1 + 0.2, 1/3,
 //!   1e15, 1e16, 1.2345678901234568e17, 1e-5, 1e-4, the smallest
@@ -94,10 +92,8 @@
 //!   through core's float formatting) is not covered (see formatting's
 //!   proofs); their round trip is checked on the scanner side for the
 //!   chosen values only, against tables of correctly rounded results.
-//!   Non-ASCII STRING content (the `from_utf8` stub requires ASCII) and
-//!   contents longer than 1 byte are not covered end to end: 2-byte
-//!   contents ran out of memory in propositional reduction after 19 s of
-//!   symbolic execution.
+//! - STRINGs: only ASCII contents of 2 bytes, and the round trip only in
+//!   two halves (printer here, scanner in field_scanner's proofs).
 //! - INTEGER spellings and their round trip: `append_value` spells an
 //!   INTEGER with `write!`, which Kani does not get through here (see
 //!   formatting's proofs for `format!`): every `i64` in all four contexts
