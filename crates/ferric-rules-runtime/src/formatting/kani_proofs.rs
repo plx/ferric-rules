@@ -54,22 +54,17 @@
 //!   flag and precision, at widths 0 and 3: the byte (U+FFFD for >= 128),
 //!   padded; for NUL only right-aligned padding survives.
 //!
-//! Stubbed harnesses (compiled only with `--cfg kani_stubbing`, run with
+//! Stubbed harness (compiled only with `--cfg kani_stubbing`, run with
 //! `-Z stubbing`, as for field_scanner's proofs; not part of `just
-//! verify-kani`). The stubs replace core functions only, never production
-//! code; trusted base: `memchr` returns the first index of its byte, and
-//! `from_utf8_lossy` is the identity on ASCII.
+//! verify-kani`):
 //!
-//! - `parse_matches_reference_ascii_len2`, `_len3`: `parse` of every ASCII
-//!   control string of 2 and 3 bytes agrees with the reference parser.
-//!   Stubs: `core::slice::memchr::memchr` (behind `str::split`) by a plain
-//!   scan, and `String::from_utf8_lossy` (behind the `InvalidFlag` report)
-//!   by a stub that fails the harness on a non-ASCII byte and otherwise
-//!   returns the same text.
 //! - `parse_directive_window_concrete`: the 75-byte directive window
 //!   (`DIRECTIVE_CAPACITY`): a conversion letter at offset 74 completes the
 //!   directive, one at offset 75 leaves the 75 bytes before it as literal
-//!   text [two concrete 75- and 76-byte strings; `memchr` stubbed].
+//!   text [two concrete 75- and 76-byte strings]. The stub replaces core's
+//!   `core::slice::memchr::memchr` (behind `str::split`) by a plain scan
+//!   (trusted: `memchr` returns the first index of its byte); core's
+//!   version reads words at an alignment Kani treats as unknown.
 //!
 //! Gaps:
 //!
@@ -93,13 +88,16 @@
 //!   value ran out of memory or crashed for `%g` (519 s), `%e` (755 s) and
 //!   `%.15g` (565 s), with precision <= 3 for the first two. Those
 //!   harnesses were removed.
-//! - `parse` on symbolic control strings stops at 3 bytes (with stubs) and
-//!   1 byte without: every ASCII string of 2 bytes ran out of memory after
-//!   381 s without the stubs (`from_utf8_lossy`'s `Utf8Chunks` loop and
-//!   `memchr`'s alignment-dependent path over symbolic bytes dominate).
-//!   `FieldTooLarge` is checked only on concrete strings; modifier strings
-//!   of a symbolic length of at most 2 ran out of memory after 68 s, so
-//!   `parse_spec` lengths are concrete per harness.
+//! - `parse` on symbolic control strings stops at 1 byte: every ASCII
+//!   string of 2 bytes ran out of memory after 381 s, and after 790 s in
+//!   a variant that built the string char by char and stubbed `memchr`
+//!   and `String::from_utf8_lossy` (behind `InvalidFlag`);
+//!   `split_digits`'s char searcher and the `usize` parse over symbolic
+//!   bytes dominate. Longer strings are covered only by the chosen strings
+//!   above; modifier strings alone (`parse_spec`) up to 3 bytes. A
+//!   symbolic modifier length of at most 2 ran out of memory after 68 s,
+//!   so `parse_spec` lengths are concrete per harness. `FieldTooLarge` is
+//!   checked only on concrete strings.
 //! - Integer conversions (`render_integer`, `%d %u %o %x`) are not
 //!   covered. Production formats the digits with `format!` / `to_string`
 //!   and pads with `String::extend` loops, and Kani did not finish any
@@ -190,21 +188,6 @@ fn bytes_eq<const MAX: usize>(a: &[u8], b: &[u8]) -> bool {
         i += 1;
     }
     true
-}
-
-/// The `String` holding the ASCII `bytes`, built char by char (for the
-/// `from_utf8_lossy` stub, which cannot call `from_utf8` on its own input
-/// without validating it again).
-#[cfg(kani_stubbing)]
-fn ascii_string(bytes: &[u8]) -> String {
-    let mut text = String::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        assert!(bytes[i] < 0x80);
-        text.push(char::from(bytes[i]));
-        i += 1;
-    }
-    text
 }
 
 /// `parse_spec` of `modifiers` against the reference: the spec, or
@@ -510,59 +493,6 @@ fn parse_matches_reference_ascii_len1() {
     kani::cover!(result == 1 && bytes[0] == b'%');
     kani::cover!(result == 0 && bytes[0] == 0);
     kani::cover!(result == 1 && bytes[0] == b'a');
-}
-
-/// Stub for `String::from_utf8_lossy` in the ASCII `parse` harnesses (its
-/// only call is `parse`'s `InvalidFlag` report): fails the harness unless
-/// every byte is ASCII, on which `from_utf8_lossy` is the identity, and
-/// returns the same text. Core's `Utf8Chunks` loop over symbolic bytes
-/// dominated the formula without it.
-#[cfg(kani_stubbing)]
-// Reached only through `kani::stub`, which rustc does not see.
-#[allow(dead_code)]
-fn stub_from_utf8_lossy_ascii(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
-    let mut i = 0;
-    while i < bytes.len() {
-        kani::assert(bytes[i] < 0x80, "from_utf8_lossy on non-ASCII bytes");
-        i += 1;
-    }
-    std::borrow::Cow::Owned(ascii_string(bytes))
-}
-
-/// `parse` agrees with the reference on every ASCII control string of 2
-/// bytes (stubbed: `memchr`, and `from_utf8_lossy` on ASCII; see the
-/// module doc). Without the stubs it ran out of memory after 381 s.
-#[cfg(kani_stubbing)]
-#[kani::proof]
-#[kani::unwind(5)]
-#[kani::solver(kissat)]
-#[kani::stub(core::slice::memchr::memchr, stub_memchr)]
-#[kani::stub(std::string::String::from_utf8_lossy, stub_from_utf8_lossy_ascii)]
-fn parse_matches_reference_ascii_len2() {
-    let (bytes, result) = check_parse_ascii::<2>();
-    kani::cover!(result == 1 && bytes == *b"%d");
-    kani::cover!(result == 1 && bytes == *b"%n");
-    kani::cover!(result == 2 && bytes == *b"a%");
-    kani::cover!(result == 0 && bytes[0] == 0);
-    kani::cover!(result == 10 && bytes == *b"%q");
-}
-
-/// `parse` agrees with the reference on every ASCII control string of 3
-/// bytes (stubbed as for 2 bytes).
-#[cfg(kani_stubbing)]
-#[kani::proof]
-#[kani::unwind(5)]
-#[kani::solver(kissat)]
-#[kani::stub(core::slice::memchr::memchr, stub_memchr)]
-#[kani::stub(std::string::String::from_utf8_lossy, stub_from_utf8_lossy_ascii)]
-fn parse_matches_reference_ascii_len3() {
-    let (bytes, result) = check_parse_ascii::<3>();
-    kani::cover!(result == 1 && bytes == *b"%5d");
-    kani::cover!(result == 1 && bytes == *b"%..");
-    kani::cover!(result == 2 && bytes == *b"%%x");
-    kani::cover!(result == 2 && bytes == *b"a%t");
-    kani::cover!(result == 1 && bytes == *b"ab\0");
-    kani::cover!(result == 10 && bytes == *b"%-q");
 }
 
 /// `parse` agrees with the reference on chosen control strings of up to 4
