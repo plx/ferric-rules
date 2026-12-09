@@ -474,9 +474,10 @@ fn stub_sexpr_drop_unreachable(_this: &mut SExpr) {
 }
 
 /// Stub for `std::fmt::format` that fails if it is ever reached. On the
-/// streams checked here no list is deeper than `MAX_SEXPR_NESTING_DEPTH`,
-/// so `nesting_depth_message` (sexpr.rs:262, the parser's only `format!`)
-/// is never called on a feasible path, and this stub is not trusted.
+/// stream checked here (the empty one) no list is deeper than
+/// `MAX_SEXPR_NESTING_DEPTH`, so `nesting_depth_message` (sexpr.rs:262, the
+/// parser's only `format!`) is never called on a feasible path, and this
+/// stub is not trusted.
 #[allow(dead_code)] // named only in `#[kani::stub]` attributes
 fn stub_format_unreachable(_args: std::fmt::Arguments<'_>) -> String {
     unreachable!("no message is formatted below the depth limit")
