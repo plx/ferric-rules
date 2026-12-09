@@ -65,6 +65,9 @@
 //!   the leak check this proves the copy owns exactly those allocations.
 //!   `ferric_value_free` itself is proved on owned trees
 //!   (`free_owned_tree_*`) and on the empty copy.
+//! - Copying a two-dimensional local array (`[[u8; 3]; 2]`) to save the
+//!   original texts left the second row unconstrained in the model (a
+//!   spurious content mismatch); the harnesses keep texts in flat buffers.
 //!
 //! # What is proved
 //!
@@ -133,35 +136,30 @@
 //! - `multifield_copy_flat_*` (19 harnesses, one per element shape: every
 //!   tag, null and non-null active strings, empty and non-empty null
 //!   arrays, unknown tags 8 and `u32::MAX`, the empty array, and pairs
-//!   including failures after a successful string copy): payloads are
-//!   symbolic (texts 0..=2 arbitrary bytes, any integer, float bits,
-//!   external id and pointer). Acceptance matches the documentation; on
-//!   success the copy has the input's length, the same tags, exact payloads,
-//!   fresh string allocations, shallow external pointers and every inactive
-//!   field cleared (an inactive string pointer addresses a poison text that
-//!   must not be copied), and it stays intact after the caller overwrites
-//!   all of its storage; `ferric_value_free` then releases it leak-free. On
-//!   failure `out_value` is Void, one diagnostic is published and every
-//!   partial copy has been released (leak-free).
-//! - `multifield_copy_nested_*` (10) and `multifield_copy_second_level_*`
-//!   (7): caller trees of three distinct arrays (`root` 2, `child` 2,
-//!   `leaf` 1 elements) with nested arrays targeting null, any array or a
-//!   suffix of one, or a misaligned address (outside the contract), with
-//!   concrete lengths: a non-empty nested array is accepted iff it is
-//!   non-null, aligned, and its storage does not overlap any array on its
-//!   path from the root (cycles through the root, the parent itself or a
-//!   suffix of the parent are rejected; empty arrays are accepted whatever
-//!   their pointer; two elements may share an array, and get two independent
-//!   copies). Accepted trees are deep-copied exactly to two levels,
-//!   independently of the caller's storage, and the copy owns exactly one
-//!   allocation per copied string and non-empty array; rejected ones leave
-//!   Void and nothing allocated.
-//! - `multifield_copy_accepts_128_nested_levels` /
-//!   `multifield_copy_rejects_129_nested_levels`: the documented limit,
-//!   exactly at the boundary: 128 nested one-element multifields are copied
-//!   (each level a fresh array, the payload exact, nothing else
-//!   allocated); 129 are rejected with Void output, one diagnostic and no
-//!   leaks.
+//!   including failures after a successful string copy) [unwind 4]:
+//!   payloads are symbolic (texts of 0..=2 arbitrary bytes, any integer,
+//!   float bits, external id and pointer). Acceptance matches the
+//!   documentation; on success the copy has the input's length, the same
+//!   tags, exact payloads, fresh string allocations, shallow external
+//!   pointers and every inactive field cleared (an inactive string pointer
+//!   addresses a poison text that must not be copied), it stays intact after
+//!   the caller overwrites all of its storage, and it owns exactly its
+//!   strings and its array. On failure `out_value` is Void, one diagnostic
+//!   is published and every partial copy has been released (leak-free).
+//! - `multifield_copy_nested_*` (9) and `multifield_copy_second_level_*`
+//!   (5) [unwind 3]: caller trees of three distinct arrays (`root` 2,
+//!   `child` 2, `leaf` 1 elements; one-byte texts) with concrete nested
+//!   targets and lengths. Accepted: a nested array over a suffix of `child`
+//!   or over `leaf`, empty arrays whose pointer is null, misaligned or into
+//!   `root`, and (second level) a string next to an array over `leaf`.
+//!   Rejected with Void output, one diagnostic and nothing allocated: a
+//!   non-empty array over `root` (a cycle, in the first or the second
+//!   element, so also after a successful copy), over `root[1]` (overlap),
+//!   null with a non-zero length, and (second level) over `child` itself or
+//!   a suffix of it, or a null string. Accepted trees are deep-copied
+//!   exactly to two levels, independently of the caller's storage, and the
+//!   copy owns exactly one allocation per copied string and non-empty
+//!   array.
 //!
 //! # Gaps
 //!
@@ -176,15 +174,25 @@
 //!   run; neither is the real thread-local error channel or the diagnostic
 //!   text (stubbed, see above).
 //! - Copy harnesses enumerate element shapes and nested-array targets
-//!   concretely (payloads symbolic); with symbolic tags and lengths,
-//!   symbolic execution of the copy ran out of memory. A copy is not
-//!   released through `ferric_value_free` (see above). Unknown tags in copies are the
-//!   representatives 8 and `u32::MAX`; that every tag above 7 is rejected by
-//!   `from_raw` is proved separately for all `u32`. Free harnesses use
-//!   symbolic unknown tags.
-//! - Lengths are bounded as stated: strings up to 5 bytes (NUL-terminated)
-//!   and 4 bytes (pointer-plus-length), arrays up to 2 elements, nesting
-//!   two levels except for the 128/129-level chains.
+//!   concretely (payloads symbolic): with symbolic tags and lengths,
+//!   symbolic execution of the copy ran out of memory. Unknown tags in
+//!   copies are the representatives 8 and `u32::MAX`; that every tag above
+//!   7 is rejected by `from_raw` is proved separately for all `u32`. Free
+//!   harnesses use symbolic unknown tags.
+//! - Intractable copy scenarios (out of memory, or no result within 10
+//!   minutes; all caused by the address-based validation described above):
+//!   two elements sharing one array (`root = [[leaf], [leaf]]`: solver out
+//!   of memory after 114 s; sharing `child`, and sharing `leaf` at the
+//!   second level: out of memory), a non-empty misaligned nested array
+//!   (out of memory after 300 s), a second-level cycle through `root` (out
+//!   of memory after 412 s), and the documented 128-level nesting limit
+//!   (129 nested one-element multifields had reached recursion level 44 of
+//!   symbolic execution after 600 s). So sharing of an array by two
+//!   elements, misaligned non-empty arrays, cycles through a grandparent
+//!   and the depth limit are not proved.
+//! - Lengths are bounded as stated: strings up to 5 bytes (NUL-terminated),
+//!   4 bytes (pointer-plus-length), 2 bytes (flat copy) and 1 byte (nested
+//!   copy); arrays up to 2 elements; nesting two levels.
 //! - Inputs outside the documented contract (unterminated strings, `len`
 //!   larger than the buffer, non-Ferric allocations passed to the free
 //!   functions, a non-null `out_value` that overlaps the input) are not
@@ -1533,7 +1541,6 @@ macro_rules! nested_first_level_harnesses {
 }
 
 nested_first_level_harnesses!(
-    multifield_copy_nested_leaf_shared_twice => (Some((Target::Leaf, 1)), Some((Target::Leaf, 1))),
     multifield_copy_nested_child_suffix => (Some((Target::Child1, 1)), None),
     multifield_copy_nested_leaf => (Some((Target::Leaf, 1)), None),
     multifield_copy_nested_empty_through_root => (Some((Target::Root0, 0)), None),
@@ -1543,7 +1550,6 @@ nested_first_level_harnesses!(
     multifield_copy_nested_cycle_root_second => (None, Some((Target::Root0, 2))),
     multifield_copy_nested_overlap_root => (Some((Target::Root1, 1)), None),
     multifield_copy_nested_null_non_empty => (Some((Target::Null, 3)), None),
-    multifield_copy_nested_misaligned_non_empty => (Some((Target::Misaligned, 1)), None),
 );
 
 /// A second-level element shape: an integer, a string (`true` = null
