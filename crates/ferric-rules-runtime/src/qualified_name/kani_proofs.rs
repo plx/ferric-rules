@@ -3,9 +3,9 @@
 //! The runtime module adds no code of its own: it re-exports the parser's
 //! `parse_qualified_name` and `QualifiedName`, which the loader and engine
 //! use to resolve `MODULE::name` references. These harnesses run that API
-//! through the runtime path and add what the parser's harnesses leave open:
-//! exact verdicts on malformed names (with `format!` stubbed, see below) and
-//! the round trip of texts the parser rejects. The specification is written
+//! through the runtime re-export: exact accept/reject verdicts and parsed
+//! parts (with `format!` stubbed, see below) and the round trip of the
+//! documented text form of a value. The specification is written
 //! from the documentation ("`MODULE::name` ... The `::` must appear exactly
 //! once. Empty module or name parts are invalid.", and the three documented
 //! error categories), with `"::"` occurrences found by a naive byte scan:
@@ -35,7 +35,10 @@
 //!   module (or no module) and name are strings of at most 2 bytes over
 //!   `{':', 'a'}` (56 values, 21 round-trip), with the count of values that
 //!   round-trip from an independent enumeration; renderings are static
-//!   literals, also checked with `check_parse`.
+//!   literals (`JOINED`), checked byte for byte against `module`, `"::"`,
+//!   `name` (`is_rendering`) and with `check_parse`. `Display` itself is not
+//!   run (see below), so these harnesses verify the parse side of the round
+//!   trip against the documented text form, not the `Display` impl.
 //!
 //! `parse_qualified_name` is `s.parse()` (the `FromStr` impl) and
 //! `TryFrom<&str>` is `value.parse()` (parser qualified_name.rs:93, 109), so
@@ -56,16 +59,16 @@
 //!   function pointers to every candidate): a harness checking the three
 //!   messages was stopped after 11 minutes of CBMC time still in symbolic
 //!   execution, and one rendering three values with `Display` after 8
-//!   minutes; the parser's harnesses report the same for `format!`. The
-//!   stub replaces `std::fmt::format` by an empty string, so the harnesses
-//!   establish verdicts and values, not message text.
+//!   minutes. The stub (TRUSTED harness glue) replaces `std::fmt::format`
+//!   by an empty string; production calls `format!` only to build the text
+//!   of an `Err` after deciding to reject, so the harnesses establish
+//!   verdicts and values, not message text.
 //! - Symbolic contents. With a symbolic 1-byte input CBMC ran out of memory
 //!   (7 GB) after 394 s: the position found by `split_once` is symbolic, so
 //!   the length of `name` is too, which makes `str::contains` reach its
 //!   SIMD search. The specs are therefore checked on the literal tables
-//!   above (texts built at run time made CBMC lose track of the bytes in the
-//!   parser's harnesses); the class of texts is exhaustive only in where `:`
-//!   occurs, the other bytes being fixed letters. serde is not covered.
+//!   above; the class of texts is exhaustive only in where `:` occurs, the
+//!   other bytes being fixed letters. serde is not covered.
 
 use super::*;
 
@@ -330,15 +333,44 @@ const JOINED: [[&str; 7]; 7] = [
     ],
 ];
 
+/// Whether `text` is, byte for byte, `module` followed by `"::"` and `name`
+/// (the documented text form of a qualified name).
+fn is_rendering(text: &str, module: &str, name: &str) -> bool {
+    let (t, m, n) = (text.as_bytes(), module.as_bytes(), name.as_bytes());
+    if t.len() != m.len() + 2 + n.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < m.len() {
+        if t[i] != m[i] {
+            return false;
+        }
+        i += 1;
+    }
+    if t[m.len()] != b':' || t[m.len() + 1] != b':' {
+        return false;
+    }
+    let mut j = 0;
+    while j < n.len() {
+        if t[m.len() + 2 + j] != n[j] {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
 /// For the value with module `PARTS[m]` (unqualified when `m == 7`) and name
-/// `PARTS[n]`: parsing its documented rendering (`name`, or `module::name`)
-/// gives back the same value iff `spec_round_trips`; the rendering is also
-/// checked against the parse spec. Returns whether it round-trips.
+/// `PARTS[n]`: parsing its documented rendering (`name`, or `module::name`,
+/// checked with `is_rendering`) gives back the same value iff
+/// `spec_round_trips`; the rendering is also checked against the parse spec.
+/// Returns whether it round-trips.
 fn check_round_trip(m: usize, n: usize) -> bool {
     let name = PARTS[n];
     let (value, text) = if m == PARTS.len() {
         (QualifiedName::Unqualified(name.to_owned()), name)
     } else {
+        assert!(is_rendering(JOINED[m][n], PARTS[m], name));
         (
             QualifiedName::Qualified {
                 module: PARTS[m].to_owned(),

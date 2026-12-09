@@ -56,7 +56,7 @@
 //! symbolic execution. `read_source_file` (file I/O) is not covered.
 
 use super::*;
-use ferric_rules_parser::{FileId, Position, Span};
+use ferric_rules_parser::{FileId, OrderedPattern, Position, SExpr, Span, TemplatePattern};
 
 const MIB: u128 = 1024 * 1024;
 
@@ -144,6 +144,23 @@ enum Resource {
     LoadBytes,
 }
 
+/// Whether `a` and `b` are the same text of at most 33 bytes, compared
+/// byte for byte without a loop (`==` on `str` is a `memcmp` loop, which
+/// the one-node harnesses' `unwind(2)` would cut short).
+fn same_text(a: &str, b: &str) -> bool {
+    macro_rules! same_bytes {
+        ($a:ident, $b:ident, $($i:literal)*) => {
+            $a.len() == $b.len() && $a.len() <= 33 $(&& ($i >= $a.len() || $a[$i] == $b[$i]))*
+        };
+    }
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    same_bytes!(
+        a, b,
+        0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16
+        17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32
+    )
+}
+
 /// Identifies a reported resource name: one of the five documented names
 /// (compared in full), told apart by length and its 16th byte.
 fn classify(resource: &str) -> Resource {
@@ -155,7 +172,7 @@ fn classify(resource: &str) -> Resource {
         (24, b'b') => (Resource::LoadBytes, "load expansion byte work"),
         _ => panic!("unexpected resource"),
     };
-    assert!(resource == name);
+    assert!(same_text(resource, name));
     kind
 }
 
@@ -188,7 +205,7 @@ fn check_against_spec(rule: &RuleConstruct, m: Measures, prior: (usize, usize)) 
             assert!(!spec.ok());
             assert_eq!(budget.nodes, prior.0);
             assert_eq!(budget.bytes, prior.1);
-            assert!(name == "r");
+            assert!(same_text(&name, "r"));
             assert_eq!(line, rule.span.start.line);
             assert_eq!(column, rule.span.start.column);
             assert!(required > limit);
@@ -292,7 +309,7 @@ fn charge_exact() {
             column,
         }) => {
             assert_eq!((budget.nodes, budget.bytes), prior);
-            assert!(name == "r");
+            assert!(same_text(&name, "r"));
             assert_eq!(line, rule.span.start.line);
             assert_eq!(column, rule.span.start.column);
             if nodes_ok {
@@ -385,4 +402,74 @@ fn check_expansion_empty_lhs_is_monotone() {
     kani::cover!(big_ok, "both accepted");
     kani::cover!(!big_ok && small_ok, "only the smaller rule accepted");
     kani::cover!(!small_ok, "both rejected");
+}
+
+// ---------------------------------------------------------------------------
+// check_expansion on one-node LHSs (one pass through the worklist loop)
+// ---------------------------------------------------------------------------
+
+/// The spec measures of an LHS made of one CE without children: one node,
+/// one alternative (an empty `(or)` still leaves one alternative: its
+/// choice count is `max(branches, 1)`).
+const ONE_NODE_LHS: Measures = Measures {
+    nodes: 1,
+    choices: 1,
+};
+
+/// The span of the CE itself (never read by `check_expansion`).
+fn ce_span() -> Span {
+    let at = Position {
+        offset: 0,
+        line: 1,
+        column: 1,
+    };
+    Span::new(at, at, FileId(0))
+}
+
+macro_rules! one_node_harnesses {
+    ($($name:ident: $pattern:expr;)*) => {$(
+        /// `check_expansion` on a rule whose LHS is one CE without children
+        /// agrees with the spec verdict (`check_against_spec`) for every
+        /// span and every prior budget: the worklist loop runs once, through
+        /// this CE kind's arm. The tree (and only the tree) is leaked
+        /// (`mem::forget`): its drop glue is not production logic under test.
+        #[kani::proof]
+        #[kani::unwind(2)]
+        fn $name() {
+            let rule = rule_with(vec![$pattern], kani::any(), kani::any());
+            let prior = (kani::any::<usize>(), kani::any::<usize>());
+            let spec = check_against_spec(&rule, ONE_NODE_LHS, prior);
+            kani::cover!(spec.ok(), "accepted");
+            kani::cover!(!spec.per_rule_ok, "rejected: source bytes over 8 MiB");
+            kani::cover!(
+                spec.per_rule_ok && !spec.budget_nodes_ok,
+                "rejected by the node budget"
+            );
+            kani::cover!(
+                spec.per_rule_ok && spec.budget_nodes_ok && !spec.budget_bytes_ok,
+                "rejected by the byte budget"
+            );
+            core::mem::forget(rule);
+        }
+    )*};
+}
+
+// One harness per arm of `check_expansion` that a childless CE reaches:
+// `or` (the factor `children.len().max(1)`, source_limits.rs:121), the other
+// groups (`and`; `exists`, `forall` and `logical` share its arm), ordered
+// and template patterns (no constraints, no slots) and `test`.
+one_node_harnesses! {
+    check_expansion_lhs_empty_or_matches_spec: Pattern::Or(Vec::new(), ce_span());
+    check_expansion_lhs_empty_and_matches_spec: Pattern::And(Vec::new(), ce_span());
+    check_expansion_lhs_ordered_matches_spec: Pattern::Ordered(OrderedPattern {
+        relation: String::new(),
+        constraints: Vec::new(),
+        span: ce_span(),
+    });
+    check_expansion_lhs_template_matches_spec: Pattern::Template(TemplatePattern {
+        template: String::new(),
+        slot_constraints: Vec::new(),
+        span: ce_span(),
+    });
+    check_expansion_lhs_test_matches_spec: Pattern::Test(SExpr::List(Vec::new(), ce_span()), ce_span());
 }
