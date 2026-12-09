@@ -464,7 +464,6 @@ fn check_string_spelling(print: Printer, escaped: bool) -> u8 {
 #[cfg(kani_stubbing)]
 #[kani::proof]
 #[kani::unwind(6)]
-#[kani::solver(kissat)]
 #[kani::stub(crate::formatting::append_clips_float, stub_float_arm)]
 #[kani::stub(ferric_rules_core::Multifield::iter, stub_multifield_arm)]
 #[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
