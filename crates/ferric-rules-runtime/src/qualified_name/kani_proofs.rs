@@ -1,62 +1,6 @@
 //! Kani proof harnesses for `qualified_name`.
 //!
-//! The runtime module adds no code of its own: it re-exports the parser's
-//! `parse_qualified_name` and `QualifiedName`, which the loader and engine
-//! use to resolve `MODULE::name` references. These harnesses check that
-//! re-exported API, through the runtime path, against an independent
-//! specification written from its doc ("`MODULE::name` ... The `::` must
-//! appear exactly once. Empty module or name parts are invalid.") and the
-//! documented error categories, with `"::"` occurrences found by a naive
-//! byte scan (`check_parse`, `spec_round_trips`):
-//!
-//! - without `"::"` the result is `Ok(Unqualified(s))`; otherwise, split at
-//!   the leftmost `"::"` into `module` and `name`, it is
-//!   `Ok(Qualified { module, name })` iff `module` and `name` are non-empty
-//!   and `name` contains no further `"::"`, and an error otherwise; the
-//!   accessors (`is_qualified`, `module_name`, `local_name`) agree;
-//! - parsing the rendering `name` / `module::name` gives back the same value
-//!   iff the name is canonical: unqualified without `"::"`, or qualified
-//!   with non-empty parts free of `"::"` and a module not ending in `:`.
-//!
-//! What is checked, on the production code:
-//!
-//! - `parse_matches_spec_len0` / `_len1`: the parse spec for every valid
-//!   UTF-8 input of 0 and 1 bytes (symbolic).
-//! - `parse_matches_spec_concrete`: the parse spec on 14 concrete inputs:
-//!   no separator, `a:b`, valid qualified names (also non-ASCII), the
-//!   leftmost-split cases `a:::b` and `a:::`, each violated condition alone
-//!   and combined, the empty string.
-//! - `rendering_round_trips_exactly_for_canonical_names`: the round-trip
-//!   spec on 12 concrete names, canonical and not.
-//! - `display_renders_documented_forms`: `Display` renders `MAIN::x`,
-//!   `a:::b` (module `a:`, name `b`, which parses back as module `a`, name
-//!   `:b`) and a non-ASCII unqualified name exactly; `FromStr`
-//!   (`str::parse`) and `TryFrom<&str>` return what `parse_qualified_name`
-//!   returns on these renderings.
-//! - `error_messages_name_the_violation`: for `::a`, `a::` and `a::b::c` the
-//!   error message mentions "empty module name", "empty name after" and
-//!   "multiple `::` separators" respectively.
-//!
-//! The harnesses marked with `#[kani::stub(std::fmt::format, format_stub)]`
-//! (run them with `-Z stubbing`) replace the `format!` of the error
-//! messages by an empty string; they establish verdicts and values, not
-//! message text, which `error_messages_name_the_violation` checks unstubbed.
-//!
-//! Observations (documented behaviour, not defects): "exactly once" means
-//! the leftmost `"::"` splits and the rest may not contain another, so
-//! `"a:::b"` parses as module `a`, name `:b`; the empty string parses as
-//! `Unqualified("")`; a `Qualified` value whose module ends in `:` (which
-//! `parse` never produces) does not survive `Display` then `parse`.
-//!
-//! Gaps: symbolic inputs of 2 bytes or more are intractable here. In
-//! `FromStr`, the `name.contains("::")` of a name whose length CBMC cannot
-//! bound (it comes from the `split_once` search) makes symbolic execution
-//! enter `str`'s SIMD search; with 2-byte inputs CBMC ran out of memory
-//! (7 GB) after 420 s even with `format!` stubbed, and the symbolic
-//! round-trip harnesses hit the same path. The parse and round-trip specs
-//! are therefore checked exhaustively only up to 1 byte and otherwise on the
-//! concrete inputs listed; `Display` and the messages only on concrete
-//! values; serde is not covered.
+//! DOC PLACEHOLDER: finalized after the measurements.
 
 use super::*;
 
@@ -97,9 +41,8 @@ fn spec_mentions(haystack: &str, needle: &str) -> bool {
     false
 }
 
-/// The documented diagnostics of `parse_qualified_name` (its doc and the
-/// unit tests in qualified_name.rs): which conditions a qualified input
-/// violates. `None` for an input without `"::"`.
+/// The spec verdict of a text: which of the documented conditions a
+/// qualified text violates; `None` for a text without `"::"`.
 type Verdict = Option<SpecViolations>;
 
 #[derive(Clone, Copy)]
@@ -159,73 +102,160 @@ fn check_parse(s: &str) -> Verdict {
     Some(violations)
 }
 
-// Cover predicates for the parse harnesses.
-fn unqualified(v: Verdict, _: &[u8]) -> bool {
-    v.is_none()
-}
-
-/// Replaces `std::fmt::format` (behind `format!`) in the symbolic harnesses,
-/// which do not inspect error messages: formatting symbolic text exhausted
-/// the solver's memory. Messages are checked, unstubbed, on concrete inputs
-/// in `error_messages_name_a_violation`. Requires `-Z stubbing`.
+/// Replaces `std::fmt::format` (behind `format!`) in the harnesses that do
+/// not inspect error messages (with `-Z stubbing`): executing `format!` is
+/// out of reach for CBMC here (see the module doc). Messages are checked,
+/// unstubbed, in `error_messages_name_the_violation`.
 #[allow(dead_code)] // Referenced only by `#[kani::stub]`.
 fn format_stub(_: core::fmt::Arguments<'_>) -> String {
     String::new()
 }
 
-macro_rules! parse_harness {
-    ($name:ident, $n:literal, [$($cover:ident),*]) => {
-        /// `check_parse` on every valid UTF-8 input of this many bytes.
-        #[kani::proof]
-        #[kani::unwind(8)]
-        #[kani::stub(std::fmt::format, format_stub)]
-        fn $name() {
-            let bytes: [u8; $n] = kani::any();
-            let Ok(text) = core::str::from_utf8(&bytes) else {
-                kani::assume(false);
-                return;
-            };
-            let verdict = check_parse(text);
-            $(kani::cover!($cover(verdict, &bytes));)*
-        }
-    };
+/// Counts of the three spec classes over a table of texts.
+#[derive(PartialEq, Eq, Debug)]
+struct Classes {
+    unqualified: usize,
+    qualified: usize,
+    rejected: usize,
 }
 
-parse_harness!(parse_matches_spec_len0, 0, [unqualified]);
-parse_harness!(parse_matches_spec_len1, 1, [unqualified]);
-/// `check_parse` on concrete inputs covering every documented case: no
-/// separator, a valid qualified name, each violated condition alone and
-/// combined, the leftmost-split case `a:::b`, the empty string and
-/// non-ASCII text.
-#[kani::proof]
-#[kani::unwind(16)]
-#[kani::stub(std::fmt::format, format_stub)]
-fn parse_matches_spec_concrete() {
-    for (input, expected_valid) in [
-        ("", None),
-        ("x", None),
-        ("a:b", None),
-        ("\u{e9}", None),
-        ("MAIN::person", Some(true)),
-        ("\u{e9}::\u{e8}", Some(true)),
-        ("a:::b", Some(true)),
-        ("a:::", Some(true)),
-        ("::", Some(false)),
-        ("::a", Some(false)),
-        ("a::", Some(false)),
-        ("a::b::c", Some(false)),
-        ("::a::b", Some(false)),
-        ("a::::", Some(false)),
-    ] {
-        let verdict = check_parse(input);
-        assert!(verdict.map(SpecViolations::valid) == expected_valid);
+/// `check_parse` on every text of `texts`; returns the class counts.
+fn check_table(texts: &[&'static str]) -> Classes {
+    let mut classes = Classes {
+        unqualified: 0,
+        qualified: 0,
+        rejected: 0,
+    };
+    let mut i = 0;
+    while i < texts.len() {
+        match check_parse(texts[i]) {
+            None => classes.unqualified += 1,
+            Some(v) if v.valid() => classes.qualified += 1,
+            Some(_) => classes.rejected += 1,
+        }
+        i += 1;
     }
+    classes
+}
+
+// ---------------------------------------------------------------------------
+// Accepted and rejected inputs
+// ---------------------------------------------------------------------------
+
+/// Every text of at most 3 bytes whose byte `i` is `:` or the letter
+/// `'a' + i` (every placement of `:`; distinct letters make a misplaced
+/// split visible).
+const COLON_TEXTS_UP_TO_3: [&str; 15] = [
+    "", "a", ":", "ab", ":b", "a:", "::", "abc", ":bc", "a:c", "::c", "ab:", ":b:", "a::", ":::",
+];
+
+/// The same for exactly 4 bytes.
+const COLON_TEXTS_4: [&str; 16] = [
+    "abcd", ":bcd", "a:cd", "::cd", "ab:d", ":b:d", "a::d", ":::d", "abc:", ":bc:", "a:c:",
+    "::c:", "ab::", ":b::", "a:::", "::::",
+];
+
+/// The same for exactly 5 bytes.
+const COLON_TEXTS_5: [&str; 32] = [
+    "abcde", ":bcde", "a:cde", "::cde", "ab:de", ":b:de", "a::de", ":::de", "abc:e", ":bc:e",
+    "a:c:e", "::c:e", "ab::e", ":b::e", "a:::e", "::::e", "abcd:", ":bcd:", "a:cd:", "::cd:",
+    "ab:d:", ":b:d:", "a::d:", ":::d:", "abc::", ":bc::", "a:c::", "::c::", "ab:::", ":b:::",
+    "a::::", ":::::",
+];
+
+/// Texts with multi-byte characters around and between separators (the
+/// split is at a byte offset, and `:` never occurs inside a multi-byte
+/// character).
+const NON_ASCII_TEXTS: [&str; 8] = [
+    "\u{e9}",
+    "\u{e9}:\u{e8}",
+    "\u{e9}::\u{e8}",
+    "\u{e9}:::",
+    "::\u{e9}",
+    "\u{e9}::",
+    "\u{e9}::\u{e8}::\u{ea}",
+    "MAIN::\u{e9}t\u{e9}",
+];
+
+/// `check_parse` on every valid UTF-8 input of 0 bytes (the empty string).
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(std::fmt::format, format_stub)]
+fn parse_matches_spec_len0() {
+    let bytes: [u8; 0] = kani::any();
+    let Ok(text) = core::str::from_utf8(&bytes) else {
+        panic!("the empty string is valid UTF-8");
+    };
+    assert!(check_parse(text).is_none());
+}
+
+/// `check_parse` on every text of `COLON_TEXTS_UP_TO_3` (exact accept and
+/// reject verdicts; counts from an independent enumeration).
+#[kani::proof]
+#[kani::unwind(17)]
+#[kani::stub(std::fmt::format, format_stub)]
+fn parse_matches_spec_colon_texts_up_to_3() {
+    let classes = check_table(&COLON_TEXTS_UP_TO_3);
+    assert_eq!(
+        classes,
+        Classes {
+            unqualified: 11,
+            qualified: 0,
+            rejected: 4
+        }
+    );
+}
+
+/// `check_parse` on every text of `COLON_TEXTS_4`.
+#[kani::proof]
+#[kani::unwind(17)]
+#[kani::stub(std::fmt::format, format_stub)]
+fn parse_matches_spec_colon_texts_4() {
+    let classes = check_table(&COLON_TEXTS_4);
+    assert_eq!(
+        classes,
+        Classes {
+            unqualified: 8,
+            qualified: 2,
+            rejected: 6
+        }
+    );
+}
+
+/// `check_parse` on every text of `COLON_TEXTS_5`.
+#[kani::proof]
+#[kani::unwind(33)]
+#[kani::stub(std::fmt::format, format_stub)]
+fn parse_matches_spec_colon_texts_5() {
+    let classes = check_table(&COLON_TEXTS_5);
+    assert_eq!(
+        classes,
+        Classes {
+            unqualified: 13,
+            qualified: 7,
+            rejected: 12
+        }
+    );
+}
+
+/// `check_parse` on every text of `NON_ASCII_TEXTS`.
+#[kani::proof]
+#[kani::unwind(17)]
+#[kani::stub(std::fmt::format, format_stub)]
+fn parse_matches_spec_non_ascii() {
+    let classes = check_table(&NON_ASCII_TEXTS);
+    assert_eq!(
+        classes,
+        Classes {
+            unqualified: 2,
+            qualified: 3,
+            rejected: 3
+        }
+    );
 }
 
 /// Each documented error category, on one concrete input that violates
-/// only that condition: the message mentions it. (Formatting is slow under
-/// Kani even on concrete text: 17 inputs through all three entry points ran
-/// for 19 minutes without finishing, so this is kept minimal.)
+/// only that condition: the message mentions it.
 #[kani::proof]
 #[kani::unwind(64)]
 fn error_messages_name_the_violation() {
@@ -241,10 +271,108 @@ fn error_messages_name_the_violation() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Round trips
+// ---------------------------------------------------------------------------
+
+/// Independent statement of which names survive rendering then parsing:
+/// an unqualified name without `"::"`, or a qualified name whose parts are
+/// non-empty and free of `"::"` and whose module does not end in `:` (else
+/// the rendered `module::name` has an earlier `"::"`).
+fn spec_round_trips(q: &QualifiedName) -> bool {
+    match q {
+        QualifiedName::Unqualified(name) => !spec_contains_separator(name.as_bytes()),
+        QualifiedName::Qualified { module, name } => {
+            !module.is_empty()
+                && !name.is_empty()
+                && !spec_contains_separator(module.as_bytes())
+                && !spec_contains_separator(name.as_bytes())
+                && module.as_bytes().last() != Some(&b':')
+        }
+    }
+}
+
+/// Every string of at most 2 bytes over `{':', 'a'}`.
+const PARTS: [&str; 7] = ["", ":", "a", "::", ":a", "a:", "aa"];
+
+/// `JOINED[m][n]` is the documented rendering `PARTS[m]::PARTS[n]`.
+const JOINED: [[&str; 7]; 7] = [
+    ["::", ":::", "::a", "::::", ":::a", "::a:", "::aa"],
+    [":::", "::::", ":::a", ":::::", "::::a", ":::a:", ":::aa"],
+    ["a::", "a:::", "a::a", "a::::", "a:::a", "a::a:", "a::aa"],
+    [
+        "::::", ":::::", "::::a", "::::::", ":::::a", "::::a:", "::::aa",
+    ],
+    [
+        ":a::", ":a:::", ":a::a", ":a::::", ":a:::a", ":a::a:", ":a::aa",
+    ],
+    [
+        "a:::", "a::::", "a:::a", "a:::::", "a::::a", "a:::a:", "a:::aa",
+    ],
+    [
+        "aa::", "aa:::", "aa::a", "aa::::", "aa:::a", "aa::a:", "aa::aa",
+    ],
+];
+
+/// For the value with module `PARTS[m]` (unqualified when `m == 7`) and name
+/// `PARTS[n]`: parsing its documented rendering (`name`, or `module::name`)
+/// gives back the same value iff `spec_round_trips`; the rendering is also
+/// checked against the parse spec. Returns whether it round-trips.
+fn check_round_trip(m: usize, n: usize) -> bool {
+    let name = PARTS[n];
+    let (value, text) = if m == PARTS.len() {
+        (QualifiedName::Unqualified(name.to_owned()), name)
+    } else {
+        (
+            QualifiedName::Qualified {
+                module: PARTS[m].to_owned(),
+                name: name.to_owned(),
+            },
+            JOINED[m][n],
+        )
+    };
+    let _ = check_parse(text);
+    let round_trips = parse_qualified_name(text).as_ref().ok() == Some(&value);
+    assert!(round_trips == spec_round_trips(&value));
+    round_trips
+}
+
+macro_rules! round_trip_harnesses {
+    ($($name:ident: $m:literal => $count:literal;)*) => {$(
+        /// `check_round_trip` for one module part (`7`: unqualified) and
+        /// every name part of `PARTS`; the number of values that round-trip
+        /// is from an independent enumeration.
+        #[kani::proof]
+        #[kani::unwind(9)]
+        #[kani::stub(std::fmt::format, format_stub)]
+        fn $name() {
+            let mut count = 0;
+            let mut n = 0;
+            while n < PARTS.len() {
+                count += usize::from(check_round_trip($m, n));
+                n += 1;
+            }
+            assert_eq!(count, $count);
+        }
+    )*};
+}
+
+round_trip_harnesses! {
+    round_trip_module_empty: 0 => 0;
+    round_trip_module_colon: 1 => 0;
+    round_trip_module_a: 2 => 5;
+    round_trip_module_separator: 3 => 0;
+    round_trip_module_colon_a: 4 => 5;
+    round_trip_module_a_colon: 5 => 0;
+    round_trip_module_aa: 6 => 5;
+    round_trip_unqualified: 7 => 6;
+}
+
 /// `Display` renders `module::name` and `name` exactly, on concrete values:
 /// a canonical qualified name parses back to itself; a non-canonical one
 /// whose module ends in `:` renders as `a:::b`, which parses to a different
-/// value (module `a`, name `:b`); an unqualified non-ASCII name.
+/// value (module `a`, name `:b`); an unqualified non-ASCII name. `FromStr`
+/// and `TryFrom<&str>` return what `parse_qualified_name` returns.
 #[kani::proof]
 #[kani::unwind(16)]
 fn display_renders_documented_forms() {
@@ -273,61 +401,5 @@ fn display_renders_documented_forms() {
         let expected = parse_qualified_name(text);
         assert!(QualifiedName::try_from(text) == expected);
         assert!(text.parse::<QualifiedName>() == expected);
-    }
-}
-
-/// Independent statement of which names survive `Display` then parsing:
-/// an unqualified name without `"::"`, or a qualified name whose parts are
-/// non-empty and free of `"::"` and whose module does not end in `:` (else
-/// the rendered `module::name` has an earlier `"::"`).
-fn spec_round_trips(q: &QualifiedName) -> bool {
-    match q {
-        QualifiedName::Unqualified(name) => !spec_contains_separator(name.as_bytes()),
-        QualifiedName::Qualified { module, name } => {
-            !module.is_empty()
-                && !name.is_empty()
-                && !spec_contains_separator(module.as_bytes())
-                && !spec_contains_separator(name.as_bytes())
-                && module.as_bytes().last() != Some(&b':')
-        }
-    }
-}
-
-/// For concrete names of every kind (canonical and not), parsing the
-/// documented rendering (`name`, or `module::name`, built here) gives back
-/// the same value exactly when `spec_round_trips` holds.
-#[kani::proof]
-#[kani::unwind(16)]
-#[kani::stub(std::fmt::format, format_stub)]
-fn rendering_round_trips_exactly_for_canonical_names() {
-    for (module, name) in [
-        (None, "x"),
-        (None, ""),
-        (None, "a::b"),
-        (None, "\u{e9}"),
-        (Some("MAIN"), "x"),
-        (Some("\u{e9}"), ":b"),
-        (Some("a"), "b:"),
-        (Some("a:"), "b"),
-        (Some(""), "b"),
-        (Some("a"), ""),
-        (Some("a::b"), "c"),
-        (Some("a"), "b::c"),
-    ] {
-        let mut rendered = String::new();
-        let q = match module {
-            Some(module) => {
-                rendered.push_str(module);
-                rendered.push_str("::");
-                QualifiedName::Qualified {
-                    module: module.to_owned(),
-                    name: name.to_owned(),
-                }
-            }
-            None => QualifiedName::Unqualified(name.to_owned()),
-        };
-        rendered.push_str(name);
-        let round_trips = parse_qualified_name(&rendered).as_ref().ok() == Some(&q);
-        assert!(round_trips == spec_round_trips(&q));
     }
 }
