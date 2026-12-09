@@ -414,3 +414,91 @@ fn connective_display_round_trips_through_lexer_and_parse_atom() {
         std::mem::forget(parser);
     }
 }
+
+// ---------------------------------------------------------------------------
+// `parse_tokens` / `Parser::parse_all` on short token streams.
+
+/// Stub for `<SExpr as Drop>::drop` that fails if it is ever reached.
+/// `parse_all` moves every expression it builds into its result and drops
+/// none, so on every feasible path this stub is unreachable; the harnesses
+/// that carry it therefore also prove that no expression is dropped. (It
+/// cuts the drop-glue recursion CBMC otherwise explores on infeasible
+/// paths, see the module doc; it is not trusted.)
+#[allow(dead_code)] // named only in `#[kani::stub]` attributes
+fn stub_sexpr_drop_unreachable(_this: &mut SExpr) {
+    unreachable!("parse_all never drops an SExpr");
+}
+
+/// Stub for `std::fmt::format` that fails if it is ever reached. On the
+/// streams checked here no list is deeper than `MAX_SEXPR_NESTING_DEPTH`,
+/// so `nesting_depth_message` (sexpr.rs:262, the parser's only `format!`)
+/// is never called on a feasible path, and this stub is not trusted.
+#[allow(dead_code)] // named only in `#[kani::stub]` attributes
+fn stub_format_unreachable(_args: std::fmt::Arguments<'_>) -> String {
+    unreachable!("no message is formatted below the depth limit")
+}
+
+
+/// `parse_tokens` on the empty stream returns no expressions and no errors.
+#[kani::proof]
+#[kani::unwind(2)]
+#[kani::stub(<SExpr as std::ops::Drop>::drop, stub_sexpr_drop_unreachable)]
+#[kani::stub(std::fmt::format, stub_format_unreachable)]
+fn parse_tokens_on_empty_stream() {
+    let result = parse_tokens(Ok(Vec::new()));
+    assert!(result.exprs.is_empty() && result.errors.is_empty());
+    std::mem::forget(result);
+}
+
+/// `parse_tokens` on the one-token stream `)`: no expression, and one
+/// `UnexpectedCloseParen` error spanning the `)`.
+#[kani::proof]
+#[kani::unwind(2)]
+#[kani::stub(<SExpr as std::ops::Drop>::drop, stub_sexpr_drop_unreachable)]
+#[kani::stub(std::fmt::format, stub_format_unreachable)]
+fn parse_tokens_on_lone_close() {
+    let result = parse_tokens(Ok(stream_tokens(&[CLOSE])));
+    assert!(result.exprs.is_empty());
+    assert!(result.errors.len() == 1);
+    assert!(result.errors[0].kind == ParseErrorKind::UnexpectedCloseParen);
+    assert!(result.errors[0].span == token_span(0));
+    std::mem::forget(result);
+}
+
+/// `parse_tokens` on the one-token stream `(`: one empty list spanning the
+/// `(`, and one `UnclosedParen` error spanning the `(`.
+#[kani::proof]
+#[kani::unwind(2)]
+#[kani::stub(<SExpr as std::ops::Drop>::drop, stub_sexpr_drop_unreachable)]
+#[kani::stub(std::fmt::format, stub_format_unreachable)]
+fn parse_tokens_on_lone_open() {
+    let result = parse_tokens(Ok(stream_tokens(&[OPEN])));
+    assert!(result.exprs.len() == 1);
+    let SExpr::List(items, span) = &result.exprs[0] else {
+        panic!("`(` must give a list");
+    };
+    assert!(items.is_empty());
+    assert!(*span == token_span(0));
+    assert!(result.errors.len() == 1);
+    assert!(result.errors[0].kind == ParseErrorKind::UnclosedParen);
+    assert!(result.errors[0].span == token_span(0));
+    std::mem::forget(result);
+}
+
+/// `parse_tokens` on a one-token stream holding an atom: exactly that atom
+/// with its token's span, and no error.
+#[kani::proof]
+#[kani::unwind(2)]
+#[kani::stub(<SExpr as std::ops::Drop>::drop, stub_sexpr_drop_unreachable)]
+#[kani::stub(std::fmt::format, stub_format_unreachable)]
+fn parse_tokens_on_lone_atom() {
+    let result = parse_tokens(Ok(stream_tokens(&[ATOM])));
+    assert!(result.errors.is_empty());
+    assert!(result.exprs.len() == 1);
+    let SExpr::Atom(atom, span) = &result.exprs[0] else {
+        panic!("an atom token must give an atom");
+    };
+    assert!(*atom == Atom::Integer(0));
+    assert!(*span == token_span(0));
+    std::mem::forget(result);
+}

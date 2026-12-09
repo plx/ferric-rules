@@ -59,6 +59,22 @@
 
 use super::*;
 
+/// Text every `format!` produces under the formatting stub.
+const FORMATTED: &str = "#";
+
+/// TRUSTED stub for `std::fmt::format` (the function behind `format!`):
+/// returns `FORMATTED`. In `FromStr for QualifiedName`, `format!` only
+/// builds the text of an `Err` (qualified_name.rs:67, 71-73, 77-79), after
+/// the decision to reject is made, so which inputs are accepted, the
+/// accepted values and the `Ok`/`Err` outcome are unaffected; the error
+/// text is what is not checked (see the module doc). Without the stub,
+/// `parse_qualified_name("::")` alone ran out of memory (see the module
+/// doc).
+#[allow(dead_code)] // named only in `#[kani::stub]` attributes
+fn stub_format(_args: std::fmt::Arguments<'_>) -> String {
+    String::from(FORMATTED)
+}
+
 /// Every string of at most 4 characters over `{':', 'a', 'é'}`, as
 /// static literals (see the module doc for why they are not built at run
 /// time).
@@ -278,17 +294,27 @@ fn check_accepted(s: &'static str, spec: Spec) {
     }
 }
 
-/// Checks every string of `NAMES[from..to]` the grammar accepts with
-/// `check_accepted`; the strings it rejects are only counted, not parsed:
-/// production builds its error message with `format!`, which Kani cannot
-/// execute here (see the module doc). Returns (accepted, qualified).
+/// Checks that `parse_qualified_name(s)` rejects `s` (the grammar's
+/// `Rejected`). The error text is built by `format!`, stubbed to
+/// `FORMATTED` (see the module doc), so only the `Err` is checked.
+fn check_rejected(s: &'static str) {
+    let parsed = parse_qualified_name(s);
+    assert!(parsed.is_err());
+    std::mem::forget(parsed);
+}
+
+/// Checks every string of `NAMES[from..to]`: those the grammar accepts with
+/// `check_accepted`, those it rejects with `check_rejected`. Returns
+/// (accepted, qualified).
 fn check_grammar_range(from: usize, to: usize) -> (usize, usize) {
     let mut accepted = 0;
     let mut qualified = 0;
     let mut i = from;
     while i < to {
         let spec = spec_parse(NAMES[i].as_bytes());
-        if spec != Spec::Rejected {
+        if spec == Spec::Rejected {
+            check_rejected(NAMES[i]);
+        } else {
             check_accepted(NAMES[i], spec);
             accepted += 1;
             qualified += usize::from(matches!(spec, Spec::Qualified { .. }));
@@ -301,14 +327,17 @@ fn check_grammar_range(from: usize, to: usize) -> (usize, usize) {
 macro_rules! grammar_harnesses {
     ($($name:ident: $from:literal .. $to:literal => $accepted:literal, $qualified:literal;)*) => {$(
         /// `check_grammar_range` on one quarter of `NAMES`: every string the
-        /// documented grammar accepts parses to exactly the grammar's value.
-        /// The four harnesses together cover all 121 strings (100 accepted,
-        /// 6 of them qualified; among them `a:::` is `Qualified { module:
+        /// documented grammar accepts parses to exactly the grammar's value,
+        /// and every string it rejects is rejected. The four harnesses
+        /// together cover all 121 strings (100 accepted, 6 of them
+        /// qualified, 21 rejected; among them `a:::` is `Qualified { module:
         /// "a", name: ":" }`, a `:` adjacent to the separator belonging to
-        /// the local name, `é::é` splits at byte 2, not at character 1, and
-        /// the empty string is `Unqualified("")`).
+        /// the local name, `é::é` splits at byte 2, not at character 1, the
+        /// empty string is `Unqualified("")`, and `::`, `::a`, `a::`,
+        /// `:::a` and `::::` are rejected).
         #[kani::proof]
         #[kani::unwind(33)]
+        #[kani::stub(std::fmt::format, stub_format)]
         fn $name() {
             let (accepted, qualified) = check_grammar_range($from, $to);
             assert!(accepted == $accepted && qualified == $qualified);
@@ -321,6 +350,56 @@ grammar_harnesses! {
     parse_accepts_documented_grammar_1: 31..61 => 18, 0;
     parse_accepts_documented_grammar_2: 61..91 => 28, 3;
     parse_accepts_documented_grammar_3: 91..121 => 28, 3;
+}
+
+/// `parse_qualified_name` on a symbolic string of exactly `N` bytes over
+/// `{':', 'a'}` returns exactly what `spec_parse` gives: `Unqualified` of
+/// the whole text, `Qualified` split at the grammar's separator, or an
+/// error. Returns the grammar's verdict (for covers).
+fn check_symbolic<const N: usize>() -> Spec {
+    let bytes: [u8; N] = kani::any();
+    let mut i = 0;
+    while i < N {
+        kani::assume(bytes[i] == b':' || bytes[i] == b'a');
+        i += 1;
+    }
+    let text = std::str::from_utf8(&bytes).expect("ASCII is UTF-8");
+    let spec = spec_parse(&bytes);
+    let parsed = parse_qualified_name(text);
+    match (&parsed, spec) {
+        (Ok(QualifiedName::Unqualified(name)), Spec::Unqualified) => {
+            assert!(name.as_bytes() == bytes.as_slice());
+        }
+        (Ok(QualifiedName::Qualified { module, name }), Spec::Qualified { at }) => {
+            assert!(module.as_bytes() == &bytes[..at]);
+            assert!(name.as_bytes() == &bytes[at + 2..]);
+        }
+        (Err(_), Spec::Rejected) => {}
+        _ => panic!("the parse must be what the grammar gives"),
+    }
+    std::mem::forget(parsed);
+    spec
+}
+
+macro_rules! symbolic_harnesses {
+    ($($name:ident: $n:literal;)*) => {$(
+        /// `check_symbolic` on every string of exactly this many bytes over
+        /// `{':', 'a'}`.
+        #[kani::proof]
+        #[kani::unwind(9)]
+        #[kani::stub(std::fmt::format, stub_format)]
+        fn $name() {
+            let spec = check_symbolic::<$n>();
+            kani::cover!(spec == Spec::Unqualified);
+            kani::cover!(matches!(spec, Spec::Qualified { at } if at + 3 == $n));
+            kani::cover!(matches!(spec, Spec::Qualified { at: 1 }));
+            kani::cover!(spec == Spec::Rejected);
+        }
+    )*};
+}
+
+symbolic_harnesses! {
+    parse_matches_grammar_symbolic_5: 5;
 }
 
 /// Whether `s` contains `::` anywhere.
@@ -341,9 +420,9 @@ fn has_separator(s: &str) -> bool {
 /// `PARTS.len()`; the local name is `PARTS[n]`. When the grammar accepts the
 /// text, production parses it to the grammar's value (`check_accepted`),
 /// which equals the original exactly when unambiguous; when the grammar
-/// rejects the text the value cannot round-trip, and production is not run
-/// on it (`format!`, see the module doc). Returns whether the text was
-/// parsed and whether the value round-tripped.
+/// rejects the text, production rejects it (`check_rejected`), so the value
+/// does not round-trip. Returns whether the text was accepted and whether
+/// the value round-tripped.
 fn check_text_round_trip(m: usize, n: usize) -> (bool, bool) {
     let name = PARTS[n];
     let (value, text, unambiguous) = if m == PARTS.len() {
@@ -365,6 +444,8 @@ fn check_text_round_trip(m: usize, n: usize) -> (bool, bool) {
     let spec = spec_parse(text.as_bytes());
     if spec == Spec::Rejected {
         assert!(!unambiguous);
+        check_rejected(text);
+        std::mem::forget(value);
         return (false, false);
     }
     check_accepted(text, spec);
@@ -378,6 +459,7 @@ macro_rules! text_round_trip_harnesses {
         /// `check_text_round_trip` for one value.
         #[kani::proof]
         #[kani::unwind(8)]
+        #[kani::stub(std::fmt::format, stub_format)]
         fn $name() {
             assert!(check_text_round_trip($m, $n) == ($parsed, $same));
         }
