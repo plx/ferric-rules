@@ -28,25 +28,14 @@
 //!   name.
 //! - `unresolved_symbol_spelling`: a symbol or instance name whose id does
 //!   not resolve in the given table prints nothing, in every context.
-//! - `void_and_address_spelling`, `fact_address_spelling`: VOID prints
-//!   nothing; `<Dummy Fact>` and `<Fact-N>` (index 42), quoted for
-//!   `save-facts`; `<ExternalAddress>`, and nothing for `save-facts`.
+//! - `void_and_address_spelling`: VOID prints nothing; `<Dummy Fact>`,
+//!   quoted for `save-facts`; `<ExternalAddress>`, and nothing for
+//!   `save-facts`.
 //!
 //! Stubbed harnesses (compiled only with `--cfg kani_stubbing` and run
 //! with `-Z stubbing`, as for field_scanner's proofs; not part of `just
 //! verify-kani`):
 //!
-//! - `string_spelling_implode`: for every STRING with 1 byte of ASCII
-//!   content (NUL, backspace, `"` and `\` included), the `implode$`
-//!   spelling is the documented one: quoted, `"` and `\` escaped with `\`,
-//!   nothing else changed. With field_scanner's
-//!   `implode_string_round_trip*` (the scanner reads that spelling back to
-//!   the content iff it holds neither NUL nor backspace) this is the
-//!   STRING round trip, in two halves. Larger versions ran out of memory in
-//!   propositional reduction: printing and scanning 2-byte contents (after
-//!   19 s of symbolic execution) and 1-byte contents (after 249 s), and
-//!   printing 2-byte contents with the `implode$` and `save-facts`
-//!   printers (after 94 s, 1.0M steps).
 //! - `float_round_trip_chosen_values`: the scanner side of the FLOAT round
 //!   trip, for 17 chosen finite FLOATs (1.0, -1.0, 0.1, 0.1 + 0.2, 1/3,
 //!   1e15, 1e16, 1.2345678901234568e17, 1e-5, 1e-4, the smallest
@@ -67,18 +56,6 @@
 //!   infinity. (That `inf.0`, `-inf.0` and `nan.0` read back as SYMBOLs is
 //!   field_scanner's `documented_spellings_scan_concrete`.)
 //!
-//! In the STRING harnesses Kani does not resolve `append_value`'s match on
-//! a STRING `Value` (its discriminant is stored in the niche of
-//! `FerricString`'s tag, next to the heap pointer) and explores every arm;
-//! without help that reaches core's float formatting and recursion into
-//! multifields (a 2-byte STRING with only the FLOAT arm stubbed was still
-//! in symbolic execution after 331 s in an earlier pass). So these
-//! harnesses also replace what the other arms call (`append_clips_float`,
-//! `Multifield::iter`, the `Display` of `i64` and `u64`, and
-//! `core::fmt::write` behind their `write!`) with stubs that assert they
-//! are never reached. That keeps the result sound: if an
-//! arm other than STRING were reached, the harness would fail.
-//!
 //! Gaps:
 //!
 //! - Symbols and instance names only for the chosen concrete names:
@@ -92,14 +69,29 @@
 //!   through core's float formatting) is not covered (see formatting's
 //!   proofs); their round trip is checked on the scanner side for the
 //!   chosen values only, against tables of correctly rounded results.
-//! - STRINGs: only the `implode$` printer, on 1-byte ASCII contents (the
-//!   `save-facts` and shell spellings are not covered), and the round trip
-//!   only in two halves (printer here, scanner in field_scanner's proofs).
-//! - INTEGER spellings and their round trip: `append_value` spells an
-//!   INTEGER with `write!`, which Kani does not get through here (see
-//!   formatting's proofs for `format!`): every `i64` in all four contexts
-//!   did not finish within 600 s. The scanner side (INTEGER tokens and
-//!   saturation) is in field_scanner's proofs.
+//! - STRING spellings and their round trip are not covered here; the
+//!   scanner half (the `implode$` spelling reads back to the content iff
+//!   it holds neither NUL nor backspace) is field_scanner's
+//!   `implode_string_round_trip*`. Kani does not resolve `append_value`'s
+//!   match on a STRING `Value` (its discriminant is stored in the niche of
+//!   `FerricString`'s tag, next to the heap pointer) and explores every
+//!   arm, including core's float and integer formatting. Measured, with
+//!   the FLOAT, INTEGER, fact-address and MULTIFIELD arms replaced by stubs
+//!   that assert they are unreachable: the `implode$` printer on 1-byte
+//!   ASCII contents ran out of memory in propositional reduction (after
+//!   24 s of symbolic execution, 392K steps); printing and scanning 1-byte
+//!   contents ran out of memory after 249 s, 2-byte contents after 19 s;
+//!   and the `implode$` and `save-facts` printers on 2-byte contents after
+//!   94 s (1.0M steps). The quoting and escaping rules are unverified.
+//! - INTEGER spellings and their round trip, and `<Fact-N>`: `append_value`
+//!   spells an INTEGER and a fact index with `write!`, which Kani does not
+//!   get through here (see formatting's proofs for `format!`): every `i64`
+//!   in all four contexts did not finish within 600 s, nor did the
+//!   `implode$` and `save-facts` spellings of the fact address with index
+//!   42 (still in symbolic execution, unwinding `write_fmt`, at 600 s;
+//!   with index `u64::MAX` it ran out of memory in symbolic execution after
+//!   312 s). The scanner side (INTEGER tokens and saturation) is in
+//!   field_scanner's proofs.
 //! - MULTIFIELD values are not checked: their fields come back from the
 //!   multifield's storage with a discriminant Kani does not resolve. A
 //!   multifield of INTEGER, VOID, fact and external addresses and a nested
@@ -114,7 +106,7 @@
 use super::*;
 use crate::field_scanner::{FieldScanner, FieldToken};
 use ferric_rules_core::value::{ExternalAddress, ExternalTypeId, FactAddress};
-use ferric_rules_core::{FactId, InstanceName, StringEncoding, Timestamp};
+use ferric_rules_core::{InstanceName, StringEncoding};
 use std::borrow::Cow;
 
 /// Capacity of the reference buffers.
@@ -130,32 +122,6 @@ const PRINTERS: [Printer; 4] = [
     append_implode_field,
     append_save_value,
 ];
-
-/// A spelling held in a fixed buffer.
-#[cfg(kani_stubbing)]
-struct Expected {
-    bytes: [u8; BUF],
-    len: usize,
-}
-
-#[cfg(kani_stubbing)]
-impl Expected {
-    fn new() -> Self {
-        Self {
-            bytes: [0; BUF],
-            len: 0,
-        }
-    }
-
-    fn push(&mut self, byte: u8) {
-        self.bytes[self.len] = byte;
-        self.len += 1;
-    }
-
-    fn as_slice(&self) -> &[u8] {
-        &self.bytes[..self.len]
-    }
-}
 
 /// Byte equality for slices of at most `MAX` bytes, with a fixed trip
 /// count.
@@ -350,139 +316,12 @@ fn void_and_address_spelling() {
     }
 }
 
-/// A fact address with an index prints `<Fact-N>` (quoted for
-/// `save-facts`) [index 42; with `u64::MAX` (a 27-byte spelling) the run
-/// ran out of memory in symbolic execution after 312 s].
-#[kani::proof]
-#[kani::unwind(12)]
-fn fact_address_spelling() {
-    let symbols = SymbolTable::new();
-    let fact = Value::FactAddress(FactAddress::new(
-        FactId::from(slotmap::KeyData::from_ffi(1)),
-        0,
-        Timestamp::new(1),
-        42,
-    ));
-    let out = printed(append_implode_field, &fact, &symbols);
-    assert!(bytes_eq::<11>(out.as_bytes(), b"<Fact-42>"));
-    let out = printed(append_save_value, &fact, &symbols);
-    assert!(bytes_eq::<11>(out.as_bytes(), b"\"<Fact-42>\""));
-}
-
-// ---------------------------------------------------------------------------
-// Stubbed harnesses (`cfg(kani_stubbing)`, run with `-Z stubbing`; see the
-// module doc). For a STRING value Kani does not resolve `append_value`'s
-// match, so it explores every arm; the "arm" stubs below replace what the
-// other arms call with an assertion that they are not reached, which
-// keeps the harness sound (an arm that were reached would fail it).
-// ---------------------------------------------------------------------------
-
-/// Replaces `append_clips_float` (the FLOAT arm) in STRING harnesses.
-#[cfg(kani_stubbing)]
-// Reached only through `kani::stub`, which rustc does not see.
-#[allow(dead_code)]
-fn stub_float_arm(_value: f64, _out: &mut String) {
-    kani::assert(false, "float arm reached");
-}
-
-/// Replaces `Multifield::iter` (what the MULTIFIELD arm calls) in STRING
-/// harnesses.
-#[cfg(kani_stubbing)]
-// Reached only through `kani::stub`, which rustc does not see.
-#[allow(dead_code)]
-fn stub_multifield_arm(_fields: &ferric_rules_core::Multifield) -> core::slice::Iter<'_, Value> {
-    kani::assert(false, "multifield arm reached");
-    [].iter()
-}
-
-/// Replaces `i64`'s `Display` (the INTEGER arm) in STRING harnesses.
-#[cfg(kani_stubbing)]
-// Reached only through `kani::stub`, which rustc does not see.
-#[allow(dead_code)]
-fn stub_i64_display(_n: &i64, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    kani::assert(false, "integer arm reached");
-    Ok(())
-}
-
-/// Replaces `core::fmt::write` (behind the `write!` of the INTEGER and
-/// FACT-ADDRESS arms) in STRING harnesses: Kani resolves its `dyn Write`
-/// calls to every implementation, which alone ran out of memory.
-#[cfg(kani_stubbing)]
-// Reached only through `kani::stub`, which rustc does not see.
-#[allow(dead_code)]
-fn stub_fmt_write(
-    _output: &mut dyn core::fmt::Write,
-    _args: core::fmt::Arguments<'_>,
-) -> core::fmt::Result {
-    kani::assert(false, "a formatting arm reached");
-    Ok(())
-}
-
-/// Replaces `u64`'s `Display` (the FACT-ADDRESS arm) in STRING harnesses.
-#[cfg(kani_stubbing)]
-// Reached only through `kani::stub`, which rustc does not see.
-#[allow(dead_code)]
-fn stub_u64_display(_n: &u64, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    kani::assert(false, "fact arm reached");
-    Ok(())
-}
-
-/// Prints a STRING of the given 1-byte ASCII content with `print` and
-/// checks the spelling against the documented rule: quoted, and with `"`
-/// and `\` escaped by a backslash when `escaped`. Returns the content.
-/// (Scanning the spelling back in the same harness ran out of memory in
-/// propositional reduction for 1- and 2-byte contents, and so did printing
-/// 2-byte contents with two printers; the scanner side is field_scanner's
-/// `implode_string_round_trip*`.)
-#[cfg(kani_stubbing)]
-fn check_string_spelling(print: Printer, escaped: bool) -> u8 {
-    let byte: u8 = kani::any();
-    kani::assume(byte < 0x80);
-    // Built from a char, without UTF-8 validation of a symbolic byte.
-    let mut text = String::with_capacity(1);
-    text.push(char::from(byte));
-    let string = ferric_rules_core::FerricString::new(&text, StringEncoding::Utf8);
-    let value = Value::String(string.unwrap());
-    let symbols = SymbolTable::new();
-    let out = printed(print, &value, &symbols);
-    core::mem::forget(value);
-
-    let mut expected = Expected::new();
-    expected.push(b'"');
-    if escaped && (byte == b'"' || byte == b'\\') {
-        expected.push(b'\\');
-    }
-    expected.push(byte);
-    expected.push(b'"');
-    assert!(bytes_eq::<4>(out.as_bytes(), expected.as_slice()));
-    byte
-}
-
-/// The `implode$` spelling of a STRING is the documented one: quoted, `"`
-/// and `\` escaped with a backslash, nothing else changed (NUL and
-/// backspace included) [every ASCII content of 1 byte].
-#[cfg(kani_stubbing)]
-#[kani::proof]
-#[kani::unwind(6)]
-#[kani::stub(crate::formatting::append_clips_float, stub_float_arm)]
-#[kani::stub(ferric_rules_core::Multifield::iter, stub_multifield_arm)]
-#[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
-#[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
-#[kani::stub(core::fmt::write, stub_fmt_write)]
-fn string_spelling_implode() {
-    let byte = check_string_spelling(append_implode_field, true);
-    kani::cover!(byte == b'"');
-    kani::cover!(byte == b'\\');
-    kani::cover!(byte == 0);
-}
-
 // ---------------------------------------------------------------------------
 // FLOAT round trip on chosen values (`cfg(kani_stubbing)`). The printer
-// side of a FLOAT is `append_clips_float`, whose spelling of each of these
-// values is checked in formatting's proofs (`append_clips_float_chosen_values`
-// for the finite non-zero ones, `append_clips_float_zero` for both zeros);
-// here it is replaced by a table of those spellings, so that the scanner
-// side gets concrete text. The scanner then runs for real, except core's
+// side of a FLOAT is `append_clips_float`, whose spelling of finite values
+// is not covered (see formatting's proofs); here it is replaced by a table
+// of the documented spellings, so that the scanner side gets concrete
+// text. The scanner then runs for real, except core's
 // `f64::from_str`, replaced by a table of its correctly rounded results for
 // these spellings, computed outside this crate with CPython (`float()`).
 // ---------------------------------------------------------------------------

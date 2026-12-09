@@ -69,7 +69,7 @@
 //!   produces (content up to the first NUL, unterminated with the notice;
 //!   backspaces erase) [every 3-byte content without NUL, `"` and `\`;
 //!   chosen contents with escapes and NULs]. The production printer side
-//!   of this round trip is value_print's `string_round_trip_*`.
+//!   of this round trip is not covered (see value_print's proofs).
 //! - `documented_spellings_scan_concrete`: what the scanner reads back from
 //!   `implode$` spellings of non-STRING values: INTEGERs at the `i64`
 //!   limits, a plain symbol and `[w]` come back; `inf.0`, `-inf.0`,
@@ -106,8 +106,6 @@
 //!   cursor is, by the same induction), the call ends on a boundary and
 //!   every token is valid UTF-8 except a STRING whose content ends in a
 //!   backslash at the end of the input.
-//! - `next_token_from_start_len3`: the same checks for the first call (from
-//!   position 0) on every 3-byte string over the alphabet, cut by `new`.
 //! - `symbol_name_reads_back_iff_reference_*`: the scanner side of the
 //!   SYMBOL round trip (`implode$` writes a symbol as its name, value_print
 //!   `symbol_*`): a valid UTF-8 name reads back as exactly that SYMBOL,
@@ -153,10 +151,13 @@
 //! Gaps:
 //!
 //! - Whole scans are covered by the per-call induction above, only for
-//!   inputs of at most 2 bytes over the alphabet, and from position 0 for
-//!   3 bytes. A symbolic cursor over 3 bytes ran out of memory in the
-//!   solver after 56 s with CaDiCaL (4.6M variables, 20M clauses) and did
-//!   not finish within 20 minutes with Kissat; scanning every 2-byte input
+//!   inputs of at most 2 bytes over the alphabet. A symbolic cursor over
+//!   3 bytes ran out of memory in the solver after 56 s with CaDiCaL (4.6M
+//!   variables, 20M clauses) and did not finish within 20 minutes with
+//!   Kissat; even the first call alone (cursor fixed at 0) on every 3-byte
+//!   input ran out of memory in propositional reduction after 50 s of
+//!   symbolic execution (504K steps, 4.6M variables, 19.9M clauses), with
+//!   4 of its 11 covers checked; scanning every 2-byte input
 //!   through `new` to `Stop` in one looping harness (no reference
 //!   comparison) took 275 s of symbolic execution (1.5M steps) and then
 //!   ran out of memory in propositional reduction.
@@ -993,12 +994,12 @@ fn first_token_after_blanks() {
 /// before it, as in CLIPS. Contents with escapes and NULs are
 /// `implode_string_round_trip_concrete`.
 ///
-/// The spelling is built from the documented rule (value_print's stubbed
-/// `string_round_trip_*` harnesses run the production printer). The token
-/// is read with `scan_string` from just after the opening quote, which is
-/// what `next_token` does on a leading `"` (field_scanner.rs:109-112,
-/// checked in `first_token_string`), on a scanner built over the NUL-free
-/// spelling (`new_ends_at_first_nul`).
+/// The spelling is built from the documented rule (the production
+/// printer's STRING spelling is not covered; see value_print's proofs).
+/// The token is read with `scan_string` from just after the opening quote,
+/// which is what `next_token` does on a leading `"` (field_scanner.rs:
+/// 109-112, checked in `first_token_string`), on a scanner built over the
+/// NUL-free spelling (`new_ends_at_first_nul`).
 #[kani::proof]
 #[kani::unwind(6)]
 #[kani::solver(kissat)]
@@ -1164,9 +1165,10 @@ fn number_tokens_concrete() {
 }
 
 /// The scanner side of `explode$` of `implode$` for values other than
-/// STRINGs: what the scanner reads back from the spellings value_print's
-/// proofs show `append_implode_field` producing (which follow CLIPS).
-/// INTEGERs at the `i64` limits, a plain symbol and a non-empty instance
+/// STRINGs: what the scanner reads back from the documented `implode$`
+/// spellings (which follow CLIPS; value_print's proofs check the production
+/// printer for the non-finite FLOATs, chosen symbols, an instance name,
+/// VOID and `<Dummy Fact>`, not for INTEGERs). INTEGERs at the `i64` limits, a plain symbol and a non-empty instance
 /// name come back; `inf.0`, `-inf.0`, `nan.0`, the empty instance name
 /// `[]`, a symbol spelled like a number or holding a space, the empty
 /// symbol (and VOID, both spelled as nothing) and `<Dummy Fact>` do not.
@@ -1460,7 +1462,7 @@ struct Step {
 ///   which ends in 0xff (the exception the module doc of field_scanner.rs
 ///   states).
 #[cfg(kani_stubbing)]
-fn check_any_step<const N: usize>(fixed_from: Option<usize>) -> Step {
+fn check_any_step<const N: usize>() -> Step {
     let mut buf = [0u8; N];
     let mut i = 0;
     while i < N {
@@ -1468,13 +1470,7 @@ fn check_any_step<const N: usize>(fixed_from: Option<usize>) -> Step {
         i += 1;
     }
     let input = FieldScanner::new(&buf).input;
-    let from = match fixed_from {
-        Some(from) => {
-            kani::assume(from <= input.len());
-            from
-        }
-        None => kani::any_where(|&c: &usize| c <= input.len()),
-    };
+    let from = kani::any_where(|&c: &usize| c <= input.len());
     let mut scanner = FieldScanner {
         input,
         cursor: from,
@@ -1555,15 +1551,15 @@ fn check_any_step<const N: usize>(fixed_from: Option<usize>) -> Step {
 
 /// One `next_token` call on every input of exactly 2 alphabet bytes, cut
 /// by `new`, from every cursor position up to its end (see
-/// `check_any_step`): with the step harness below, the per-call induction
-/// for every input of at most 2 bytes.
+/// `check_any_step`): the per-call induction for every input of at most 2
+/// bytes.
 #[cfg(kani_stubbing)]
 #[kani::proof]
 #[kani::unwind(4)]
 #[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
 #[kani::stub(core::str::from_utf8, stub_from_utf8)]
 fn next_token_any_step_len2() {
-    let step = check_any_step::<2>(None);
+    let step = check_any_step::<2>();
     kani::cover!(step.cut == 2 && step.from == 0 && step.consumed == 2);
     kani::cover!(step.cut < 2 && step.from > 0 && step.kind == STOP);
     kani::cover!(step.kind == STRING && step.unterminated);
@@ -1577,28 +1573,6 @@ fn next_token_any_step_len2() {
     kani::cover!(step.kind == SYMBOL && !step.valid);
 }
 
-/// One `next_token` call from position 0 on every input of exactly 3
-/// alphabet bytes, cut by `new` (see `check_any_step`). With a symbolic
-/// cursor, 3 bytes did not finish within 20 minutes (see the module doc).
-#[cfg(kani_stubbing)]
-#[kani::proof]
-#[kani::unwind(5)]
-#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
-#[kani::stub(core::str::from_utf8, stub_from_utf8)]
-fn next_token_from_start_len3() {
-    let step = check_any_step::<3>(Some(0));
-    kani::cover!(step.cut == 3 && step.consumed == 3 && step.kind == SYMBOL);
-    kani::cover!(step.cut < 3 && step.kind == STOP);
-    kani::cover!(step.kind == STRING && step.unterminated);
-    kani::cover!(step.kind == STRING && !step.unterminated && step.cut == 3);
-    kani::cover!(step.escaped_end);
-    kani::cover!(step.kind == INTEGER && step.consumed == 3);
-    kani::cover!(step.kind == FLOAT && step.consumed == 3);
-    kani::cover!(step.kind == OTHER && step.consumed == 2);
-    kani::cover!(step.kind == INSTANCE);
-    kani::cover!(step.kind == UNKNOWN && step.valid);
-    kani::cover!(step.kind == SYMBOL && !step.valid);
-}
 // ---------------------------------------------------------------------------
 // Symbol spellings (stubbed as above): which names the scanner reads back
 // as exactly that SYMBOL. `implode$` and `save-facts` write a SYMBOL as its
