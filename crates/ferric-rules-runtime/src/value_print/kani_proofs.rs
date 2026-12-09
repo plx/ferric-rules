@@ -75,8 +75,9 @@
 //! multifields (a 2-byte STRING with only the FLOAT arm stubbed was still
 //! in symbolic execution after 331 s in an earlier pass). So these
 //! harnesses also replace what the other arms call (`append_clips_float`,
-//! `Multifield::iter`, the `Display` of `i64` and `u64`) with stubs
-//! that assert they are never reached. That keeps the result sound: if an
+//! `Multifield::iter`, the `Display` of `i64` and `u64`, and
+//! `core::fmt::write` behind their `write!`) with stubs that assert they
+//! are never reached. That keeps the result sound: if an
 //! arm other than STRING were reached, the harness would fail.
 //!
 //! Gaps:
@@ -403,6 +404,20 @@ fn stub_i64_display(_n: &i64, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::R
     Ok(())
 }
 
+/// Replaces `core::fmt::write` (behind the `write!` of the INTEGER and
+/// FACT-ADDRESS arms) in STRING harnesses: Kani resolves its `dyn Write`
+/// calls to every implementation, which alone ran out of memory.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_fmt_write(
+    _output: &mut dyn core::fmt::Write,
+    _args: core::fmt::Arguments<'_>,
+) -> core::fmt::Result {
+    kani::assert(false, "a formatting arm reached");
+    Ok(())
+}
+
 /// Replaces `u64`'s `Display` (the FACT-ADDRESS arm) in STRING harnesses.
 #[cfg(kani_stubbing)]
 // Reached only through `kani::stub`, which rustc does not see.
@@ -458,6 +473,7 @@ fn check_string_spelling(print: Printer, escaped: bool) -> [u8; 2] {
 #[kani::stub(ferric_rules_core::Multifield::iter, stub_multifield_arm)]
 #[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
 #[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
+#[kani::stub(core::fmt::write, stub_fmt_write)]
 fn string_spelling_implode_and_save() {
     let bytes = check_string_spelling(append_implode_field, true);
     kani::cover!(bytes == *b"\"\\");
@@ -476,6 +492,7 @@ fn string_spelling_implode_and_save() {
 #[kani::stub(ferric_rules_core::Multifield::iter, stub_multifield_arm)]
 #[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
 #[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
+#[kani::stub(core::fmt::write, stub_fmt_write)]
 fn string_spelling_display() {
     let bytes = check_string_spelling(append_display_value, false);
     kani::cover!(bytes == *b"a\"");
