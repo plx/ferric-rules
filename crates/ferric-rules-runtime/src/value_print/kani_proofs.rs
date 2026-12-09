@@ -416,90 +416,20 @@ fn stub_u64_display(_n: &u64, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::R
     Ok(())
 }
 
-/// The grammar the std documentation gives for `f64::from_str`, without
-/// the `inf`/`nan` alternatives (as in field_scanner's proofs).
+/// Prints a STRING of the given 2-byte ASCII content with `print` and
+/// checks the spelling against the documented rule: quoted, and with `"`
+/// and `\` escaped by a backslash when `escaped`. Returns the content.
+/// (Scanning the spelling back in the same harness ran out of memory in
+/// propositional reduction, for 1- and 2-byte contents; the scanner side
+/// is field_scanner's `implode_string_round_trip*`.)
 #[cfg(kani_stubbing)]
-#[allow(dead_code)] // Reached only through `kani::stub` (the stubs below).
-fn spec_rust_float_syntax(bytes: &[u8]) -> bool {
-    let n = bytes.len();
-    let digits_end = |from: usize| {
-        let mut i = from;
-        while i < n && bytes[i].is_ascii_digit() {
-            i += 1;
-        }
-        i
-    };
-    let mut i = 0;
-    if i < n && (bytes[i] == b'+' || bytes[i] == b'-') {
-        i += 1;
-    }
-    let integral_end = digits_end(i);
-    let mut ok = integral_end > i;
-    i = integral_end;
-    if i < n && bytes[i] == b'.' {
-        let fraction_end = digits_end(i + 1);
-        ok |= fraction_end > i + 1;
-        i = fraction_end;
-    }
-    if i < n && (bytes[i] == b'e' || bytes[i] == b'E') {
-        i += 1;
-        if i < n && (bytes[i] == b'+' || bytes[i] == b'-') {
-            i += 1;
-        }
-        let exponent_end = digits_end(i);
-        ok &= exponent_end > i;
-        i = exponent_end;
-    }
-    ok && i == n
-}
-
-/// Stub for `<f64 as FromStr>::from_str`, as in field_scanner's proofs:
-/// asserts the documented grammar and returns an arbitrary value.
-#[cfg(kani_stubbing)]
-// Reached only through `kani::stub`, which rustc does not see.
-#[allow(dead_code)]
-fn stub_f64_from_str(text: &str) -> Result<f64, core::num::ParseFloatError> {
-    kani::assert(
-        spec_rust_float_syntax(text.as_bytes()),
-        "f64::from_str could fail on a scanned number",
-    );
-    Ok(kani::any())
-}
-
-/// Stub for `core::str::from_utf8`, as in field_scanner's proofs (its only
-/// call in these harnesses is `scan_number`'s float branch): asserts that
-/// the bytes are ASCII and in the `f64::from_str` grammar, and returns the
-/// valid float spelling `0`.
-#[cfg(kani_stubbing)]
-// Reached only through `kani::stub`, which rustc does not see.
-#[allow(dead_code)]
-fn stub_from_utf8(bytes: &[u8]) -> Result<&str, core::str::Utf8Error> {
-    let mut i = 0;
-    while i < bytes.len() {
-        kani::assert(bytes[i] < 0x80, "from_utf8 on a non-ASCII number token");
-        i += 1;
-    }
-    kani::assert(
-        spec_rust_float_syntax(bytes),
-        "f64::from_str could fail on a scanned number",
-    );
-    Ok("0")
-}
-
-/// Prints a STRING of the given 1-byte ASCII content with `print` and
-/// checks the spelling against the documented rule (quoted; `"` and `\`
-/// escaped by a backslash when `escaped`), then scans it with the
-/// production field scanner. Returns the content and whether the scan gave
-/// back exactly the original STRING, closed, with nothing after it.
-/// (Contents of 2 bytes ran out of memory in propositional reduction after
-/// 19 s of symbolic execution.)
-#[cfg(kani_stubbing)]
-fn check_string_round_trip(print: Printer, escaped: bool) -> (u8, bool) {
-    let byte: u8 = kani::any();
-    kani::assume(byte < 0x80);
-    // Built char by char: `from_utf8` is stubbed in these harnesses.
-    let mut text = String::with_capacity(1);
-    text.push(char::from(byte));
+fn check_string_spelling(print: Printer, escaped: bool) -> [u8; 2] {
+    let bytes: [u8; 2] = kani::any();
+    kani::assume(bytes[0] < 0x80 && bytes[1] < 0x80);
+    // Built char by char, without UTF-8 validation of symbolic bytes.
+    let mut text = String::with_capacity(2);
+    text.push(char::from(bytes[0]));
+    text.push(char::from(bytes[1]));
     let string = ferric_rules_core::FerricString::new(&text, StringEncoding::Utf8);
     let value = Value::String(string.unwrap());
     let symbols = SymbolTable::new();
@@ -508,86 +438,51 @@ fn check_string_round_trip(print: Printer, escaped: bool) -> (u8, bool) {
 
     let mut expected = Expected::new();
     expected.push(b'"');
-    if escaped && (byte == b'"' || byte == b'\\') {
-        expected.push(b'\\');
+    let mut i = 0;
+    while i < 2 {
+        if escaped && (bytes[i] == b'"' || bytes[i] == b'\\') {
+            expected.push(b'\\');
+        }
+        expected.push(bytes[i]);
+        i += 1;
     }
-    expected.push(byte);
     expected.push(b'"');
-    assert!(bytes_eq::<4>(out.as_bytes(), expected.as_slice()));
-
-    let mut scanner = FieldScanner::new(out.as_bytes());
-    let first = scanner.next_token();
-    let same = matches!(&first.token, FieldToken::String(text) if **text == [byte]);
-    let round_trip =
-        same && first.notice.is_none() && scanner.next_token().token == FieldToken::Stop;
-    (byte, round_trip)
+    assert!(bytes_eq::<6>(out.as_bytes(), expected.as_slice()));
+    bytes
 }
 
-/// STRING round trip through `implode$`: the spelling is the documented
-/// one, and it scans back to exactly the original STRING iff the content
-/// is neither NUL (the scanner's input ends there) nor backspace (the
-/// scanner erases the character before it) [every ASCII content of 1
-/// byte, `"` and `\` included].
+/// The `implode$` and `save-facts` spelling of a STRING is the documented
+/// one: quoted, `"` and `\` escaped with a backslash, nothing else changed
+/// (NUL and backspace included) [every ASCII content of 2 bytes].
 #[cfg(kani_stubbing)]
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(7)]
 #[kani::solver(kissat)]
-#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
-#[kani::stub(core::str::from_utf8, stub_from_utf8)]
 #[kani::stub(crate::formatting::append_clips_float, stub_float_arm)]
 #[kani::stub(ferric_rules_core::Multifield::iter, stub_multifield_arm)]
 #[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
 #[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
-fn string_round_trip_implode() {
-    let (byte, round_trip) = check_string_round_trip(append_implode_field, true);
-    assert!(round_trip == (byte != 0 && byte != 0x08));
-    kani::cover!(round_trip && byte == b'"');
-    kani::cover!(round_trip && byte == b'\\');
-    kani::cover!(round_trip && byte == b'a');
-    kani::cover!(!round_trip && byte == 0);
-    kani::cover!(!round_trip && byte == 0x08);
+fn string_spelling_implode_and_save() {
+    let bytes = check_string_spelling(append_implode_field, true);
+    kani::cover!(bytes == *b"\"\\");
+    kani::cover!(bytes == *b"a\0");
+    let bytes = check_string_spelling(append_save_value, true);
+    kani::cover!(bytes == *b"\\\"");
 }
 
-/// STRING round trip through `save-facts`: as for `implode$` (the same
-/// documented escaping) [every ASCII content of 1 byte].
+/// The shell spelling of a STRING is quoted but not escaped [every ASCII
+/// content of 2 bytes].
 #[cfg(kani_stubbing)]
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(7)]
 #[kani::solver(kissat)]
-#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
-#[kani::stub(core::str::from_utf8, stub_from_utf8)]
 #[kani::stub(crate::formatting::append_clips_float, stub_float_arm)]
 #[kani::stub(ferric_rules_core::Multifield::iter, stub_multifield_arm)]
 #[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
 #[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
-fn string_round_trip_save() {
-    let (byte, round_trip) = check_string_round_trip(append_save_value, true);
-    assert!(round_trip == (byte != 0 && byte != 0x08));
-    kani::cover!(round_trip && byte == b'"');
-    kani::cover!(!round_trip && byte == 0x08);
-}
-
-/// The shell spelling of a STRING is quoted but not escaped, so it scans
-/// back to the original only when the content is none of NUL, backspace,
-/// `"` and `\` [every ASCII content of 1 byte]. (This is the documented
-/// display form, not a round-trip format.)
-#[cfg(kani_stubbing)]
-#[kani::proof]
-#[kani::unwind(6)]
-#[kani::solver(kissat)]
-#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
-#[kani::stub(core::str::from_utf8, stub_from_utf8)]
-#[kani::stub(crate::formatting::append_clips_float, stub_float_arm)]
-#[kani::stub(ferric_rules_core::Multifield::iter, stub_multifield_arm)]
-#[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
-#[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
-fn string_display_spelling() {
-    let (byte, round_trip) = check_string_round_trip(append_display_value, false);
-    let clean = byte != 0 && byte != 0x08 && byte != b'"' && byte != b'\\';
-    assert!(round_trip == clean);
-    kani::cover!(round_trip && byte == b'(');
-    kani::cover!(!round_trip && byte == b'"');
-    kani::cover!(!round_trip && byte == b'\\');
+fn string_spelling_display() {
+    let bytes = check_string_spelling(append_display_value, false);
+    kani::cover!(bytes == *b"a\"");
 }
 
 // ---------------------------------------------------------------------------
