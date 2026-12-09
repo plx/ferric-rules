@@ -61,9 +61,10 @@
 //! (each function cites the production lines it models and keeps their
 //! structure), not mechanically. The Kani harnesses in
 //! crates/ferric-rules-runtime/src/source_limits/kani_proofs.rs run the
-//! production `check_expansion` only on empty LHSs (with `charge`, `check`
-//! and `check_source_size` in full): on any non-empty tree CBMC ran out of
-//! memory, so the tree traversal is verified on this model only. The
+//! production `check_expansion` only on empty LHSs and on LHSs of one
+//! childless CE (with `charge`, `check` and `check_source_size` in full): on
+//! every tree of two or more nodes CBMC ran out of memory, so the traversal
+//! of nested CEs and constraints is verified on this model only. The
 //! reference enumerator is the full disjunctive expansion, not the
 //! production pipeline: `normalize_nested_or_ces` rewrites `or` under
 //! negation by De Morgan, which can duplicate CEs (production re-runs

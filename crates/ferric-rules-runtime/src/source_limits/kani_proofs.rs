@@ -32,28 +32,53 @@
 //! - `check_expansion_empty_lhs_is_monotone`: on empty LHSs, acceptance of a
 //!   rule with a span at least as long from a budget at least as large
 //!   implies acceptance of the smaller one, which is charged no more.
+//! - `check_expansion_lhs_{empty_or,empty_and,ordered,template,test}_matches_spec`
+//!   (`one_node_harnesses`): the same characterization as for the empty LHS
+//!   (`check_against_spec`, every span and every prior budget) on the LHS
+//!   made of one childless CE of each kind whose `check_expansion` arm can
+//!   run without pushing anything: `(or)` (its factor
+//!   `children.len().max(1)` is 1, source_limits.rs:121), `(and)` (the arm
+//!   shared with `exists`, `forall` and `logical`), an ordered pattern
+//!   without constraints, a template pattern without slots and a `test`
+//!   CE. The worklist loop runs exactly once (spec: one node, one
+//!   alternative, so one node of work and the span's bytes are charged).
+//!   These are the only non-empty trees covered on the production code;
+//!   the tree itself is leaked with `mem::forget` (its drop glue is not
+//!   under test).
 //!
 //! The absence of arithmetic overflow and panics in `check_source_size`,
 //! `charge`, `check` and `check_expansion` (including the saturating
 //! products at `usize::MAX`) on these inputs is covered by Kani's default
-//! checks.
+//! checks. Resource and rule names are compared with `same_text`, a
+//! loop-free byte comparison, because `==` on `str` is a `memcmp` loop that
+//! the one-node harnesses' `unwind(2)` would cut short.
 //!
-//! Gaps: `check_expansion` on a non-empty LHS is not covered here; its
-//! characterization, safety, monotonicity in sub-results and the bound on a
-//! reference enumeration of the disjunction products are proved, for trees
-//! of every size and shape, on the model in
-//! verification/verus/source_limits.rs. On the production code CBMC cannot
-//! tell which `Pattern`/`Constraint` variant a worklist entry refers to
-//! (it explores the other variants' arms, e.g. the template slot iteration
-//! for an `or` CE), which made every tree intractable: the LHS `(or)` alone
-//! ran out of memory (7 GB) after 483 s in symbolic execution, and, with the
-//! tree not dropped, ran out of memory in propositional reduction after
-//! 108 s; a 3-node ordered pattern was stopped after 10 minutes in symbolic
-//! execution (twice, also with concrete spans in the tree); the harnesses
-//! of the previous attempt over 13 trees (characterization, reference
+//! Gaps: `check_expansion` on an LHS of two or more nodes is not covered
+//! here; its characterization, safety, monotonicity in sub-results and the
+//! bound on a reference enumeration of the disjunction products are proved,
+//! for trees of every size and shape, on the model in
+//! verification/verus/source_limits.rs, whose fidelity to this code is
+//! checked by review only. On the production code CBMC does not tell which
+//! `Pattern`/`Constraint` variant a worklist entry refers to: for the LHS
+//! `(or)` it unwinds the template-slot `flat_map` and constraint `extend`
+//! loops of arms an `or` never takes. Every extra node needs one more
+//! unwinding, and one more unwinding makes even a one-node tree too large:
+//! with `unwind(3)` the LHS `(or)` (concrete span and budget, tree and
+//! result leaked) ran out of memory in propositional reduction after
+//! 102 s (976436 steps), while with `unwind(2)` the same harness verified
+//! in 67 s; the two-node LHS `(or (fact))`, which needs
+//! `unwind(3)`, ran out of memory after 129 s. Earlier attempts: the LHS
+//! `(or)` alone at `unwind(3)` ran out of memory (7 GB) after 483 s in
+//! symbolic execution, and, with the tree not dropped, in propositional
+//! reduction after 108 s; a 3-node ordered pattern was stopped after 10
+//! minutes in symbolic execution (twice, also with concrete spans in the
+//! tree); the harnesses over 13 trees (characterization, reference
 //! enumeration, monotonicity) and at the alternatives and node limits
 //! either ran out of memory (620 s) or were stopped after 12 minutes in
-//! symbolic execution. `read_source_file` (file I/O) is not covered.
+//! symbolic execution. Consequently a change to how the production code
+//! walks nested CEs or constraints (what it pushes, or the factor of a
+//! non-empty `or`) is caught only through the Verus model, not by these
+//! harnesses. `read_source_file` (file I/O) is not covered.
 
 use super::*;
 use ferric_rules_parser::{FileId, OrderedPattern, Position, SExpr, Span, TemplatePattern};
