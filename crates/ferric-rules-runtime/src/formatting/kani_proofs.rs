@@ -943,8 +943,11 @@ fn stub_memchr(x: u8, text: &[u8]) -> Option<usize> {
 #[kani::unwind(80)]
 #[kani::stub(core::slice::memchr::memchr, stub_memchr)]
 fn parse_directive_window_concrete() {
-    let zeros = "0".repeat(73);
-    let inside = format!("%{zeros}d");
+    // Built without `format!`, which Kani does not get through (see the
+    // module doc).
+    let mut inside = String::from("%");
+    inside.push_str(&"0".repeat(73));
+    inside.push('d');
     assert!(inside.len() == 75);
     let pieces = parse(&inside).unwrap();
     assert!(
@@ -959,7 +962,9 @@ fn parse_directive_window_concrete() {
                 },
             )]
     );
-    let outside = format!("%0{zeros}d");
+    let mut outside = String::from("%0");
+    outside.push_str(&"0".repeat(73));
+    outside.push('d');
     assert!(outside.len() == 76);
     let pieces = parse(&outside).unwrap();
     assert!(pieces == [Piece::Text(&outside[..75]), Piece::Text("d")]);

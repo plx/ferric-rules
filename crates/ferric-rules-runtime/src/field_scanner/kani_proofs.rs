@@ -26,8 +26,9 @@
 //!   including the last byte at index >= 1 that is not a UTF-8
 //!   continuation byte (everything if none), other bytes append [every
 //!   buffer of length <= 3, every byte].
-//! - `first_token_after_letter`, `first_token_after_utf8_lead_c0_db`,
-//!   `first_token_after_utf8_lead_dc_f7`, `first_token_after_other_printable`,
+//! - `first_token_after_{upper,lower}_letter`,
+//!   `first_token_after_utf8_lead_{c0_db,dc_f7}`,
+//!   `first_token_after_other_printable`,
 //!   `first_token_after_variable_marks`, `first_token_string`: one
 //!   `next_token` call from position 0 returns the reference's token (kind;
 //!   spelling, or decoded text for strings; instance-name brackets
@@ -37,10 +38,13 @@
 //!   advanced unless only blanks remained. `print_form` is the spelling for
 //!   non-value tokens and `None` for values. First bytes: all 52 letters,
 //!   all 56 UTF-8 lead bytes, all 19 other printable symbol starts, `?`
-//!   `$` `<` `"`; each followed by every non-NUL tail of 0 to 3 bytes (the
-//!   input length is symbolic), so symbols, instance names, variables,
-//!   wildcards, global variables, escapes, backspace erasure across UTF-8
-//!   sequences, the trailing-backslash 0xff byte and unterminated strings.
+//!   `$` `<` `"`; each alone and followed by every non-NUL 3-byte tail, so
+//!   symbols, instance names, variables, wildcards, global variables,
+//!   escapes, backspace erasure across UTF-8 sequences, the
+//!   trailing-backslash 0xff byte and unterminated strings. Inputs of 2
+//!   and 3 bytes are not compared with the reference (the per-step
+//!   harnesses below check structural properties on them); a symbolic
+//!   input length makes the first byte symbolic (see `check_first_byte`).
 //! - `first_token_single_byte`: the same for 11 representatives of the 105
 //!   bytes that form a token on their own (`(`, `|`, `&`; ETX; the unknown
 //!   bytes 0x01, VT, DEL, 0x80, 0xbf, 0xf8, 0xff) at input lengths 1 and 4,
@@ -83,7 +87,7 @@
 //!
 //! - `first_token_after_{digit_0..digit_9,plus,minus,point}`: as the
 //!   `first_token_*` harnesses above, for each of the 13 number starts
-//!   followed by every non-NUL tail of 0 to 3 bytes: no panic (the two
+//!   alone and followed by every non-NUL 3-byte tail: no panic (the two
 //!   `expect`s in the parser's `scan_number` included), INTEGER with its
 //!   exact value, FLOAT, or a malformed number as one SYMBOL, and the
 //!   token's end, all as the reference says.
@@ -1739,34 +1743,64 @@ fn any_name_byte() -> u8 {
     })
 }
 
-/// Every valid UTF-8 name of at most 3 bytes over the alphabet above: the
-/// scanner (`new`, then `next_token`) returns one SYMBOL spelled exactly
-/// like the name and stops at its end (where the next call returns
-/// `Stop`: `next_token_any_step_*`) iff `spec_reads_back_as_symbol`.
+/// Every valid UTF-8 name of exactly `N` bytes over the alphabet above:
+/// the scanner (`new`, then `next_token`) returns one SYMBOL spelled
+/// exactly like the name and stops at its end (where the next call returns
+/// `Stop`: `next_token_any_step_len2`) iff `spec_reads_back_as_symbol`.
+/// Returns the name for covers.
+#[cfg(kani_stubbing)]
+fn check_symbol_name<const N: usize>() -> ([u8; N], bool) {
+    let mut name = [0u8; N];
+    let mut i = 0;
+    while i < N {
+        name[i] = any_name_byte();
+        i += 1;
+    }
+    kani::assume(spec_utf8::<N>(&name));
+    let mut scanner = FieldScanner::new(&name);
+    let field = scanner.next_token();
+    let reads_back = scanner.cursor == N
+        && matches!(&field.token, FieldToken::Symbol(text) if bytes_eq(text, &name));
+    let expected = spec_reads_back_as_symbol(&name);
+    assert!(reads_back == expected);
+    (name, expected)
+}
+
+/// Names of 1 and 2 bytes (see `check_symbol_name`); the empty name does
+/// not read back (the scan stops at once).
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
+#[kani::stub(core::str::from_utf8, stub_from_utf8)]
+fn symbol_name_reads_back_iff_reference_len1_2() {
+    assert!(!spec_reads_back_as_symbol(&[]));
+    assert!(FieldScanner::new(&[]).next_token().token == FieldToken::Stop);
+    let (one, expected) = check_symbol_name::<1>();
+    kani::cover!(expected && one == *b"$");
+    kani::cover!(!expected && one == *b"1");
+    kani::cover!(!expected && one == *b"?");
+    let (two, expected) = check_symbol_name::<2>();
+    kani::cover!(expected && two == *b"\xc3\xa9");
+    kani::cover!(expected && two == *b"<a");
+    kani::cover!(expected && two == *b"1e");
+    kani::cover!(!expected && two == *b"$?");
+    kani::cover!(!expected && two == *b"a<");
+    kani::cover!(!expected && two == *b".1");
+    kani::cover!(!expected && two[1] == 0);
+}
+
+/// Names of 3 bytes (see `check_symbol_name`).
 #[cfg(kani_stubbing)]
 #[kani::proof]
 #[kani::unwind(5)]
 #[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
 #[kani::stub(core::str::from_utf8, stub_from_utf8)]
-fn symbol_name_reads_back_iff_reference() {
-    let buf = [any_name_byte(), any_name_byte(), any_name_byte()];
-    let len: usize = kani::any_where(|&n: &usize| n <= 3);
-    let name = &buf[..len];
-    kani::assume(spec_utf8::<3>(name));
-    let mut scanner = FieldScanner::new(name);
-    let field = scanner.next_token();
-    let reads_back = scanner.cursor == len
-        && matches!(&field.token, FieldToken::Symbol(text) if bytes_eq(text, name));
-    let expected = spec_reads_back_as_symbol(name);
-    assert!(reads_back == expected);
-    kani::cover!(expected && len == 3 && name[0] == b'1');
-    kani::cover!(expected && len == 2 && name == *b"\xc3\xa9");
-    kani::cover!(expected && len == 2 && name == *b"<a");
-    kani::cover!(expected && len == 1 && name == *b"$");
-    kani::cover!(!expected && len == 3 && name == *b"1e1");
-    kani::cover!(!expected && len == 3 && name == *b"[a]");
-    kani::cover!(!expected && len == 2 && name == *b"$?");
-    kani::cover!(!expected && len == 2 && name == *b"a<");
-    kani::cover!(!expected && len == 2 && name[1] == 0);
-    kani::cover!(!expected && len == 0);
+fn symbol_name_reads_back_iff_reference_len3() {
+    let (name, expected) = check_symbol_name::<3>();
+    kani::cover!(expected && name[0] == b'1');
+    kani::cover!(expected && name == *b"[a?");
+    kani::cover!(!expected && name == *b"1e1");
+    kani::cover!(!expected && name == *b"[a]");
+    kani::cover!(!expected && name == *b"$?a");
 }
