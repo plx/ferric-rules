@@ -145,7 +145,10 @@ fn panic_sentinels_are_documented_values() {
 /// null, dangling, or arbitrary-address pointer. The non-panicking path
 /// must never dereference it (Kani would report the access).
 fn any_target() -> PanicTarget {
-    match kani::any_where(|choice: &u8| *choice < 4) {
+    let choice: u8 = kani::any_where(|choice: &u8| *choice < 4);
+    kani::cover!(choice == 0);
+    kani::cover!(choice == 3);
+    match choice {
         0 => PanicTarget::Global,
         1 => PanicTarget::RawEngine(std::ptr::null()),
         2 => PanicTarget::RawEngine(std::ptr::NonNull::<FerricEngine>::dangling().as_ptr()),
@@ -242,7 +245,9 @@ fn invoke_returns_operation_result() {
         _ => check_invoke_returns(()),
     }
     kani::cover!(which == 0);
+    kani::cover!(which == 1);
     kani::cover!(which == 2);
+    kani::cover!(which == 3);
 }
 
 /// `discard_panic_payload` (the containment path's payload disposal) drops

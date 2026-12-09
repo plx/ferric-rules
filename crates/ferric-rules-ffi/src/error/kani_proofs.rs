@@ -632,6 +632,43 @@ fn global_borrowed_accessor_returns_message() {
     kani::cover!(!present);
 }
 
+/// TRUSTED stub for `<CString as Default>::default`: std documents it as
+/// the empty C string; this builds one without the `c""` literal that
+/// Kani 0.68 does not support. Used only to reach the interior-NUL path of
+/// the borrowed accessor.
+#[allow(dead_code)] // named only in `#[kani::stub]` attributes
+fn stub_cstring_default() -> CString {
+    CString::new(Vec::<u8>::new()).expect("an empty vector has no NUL")
+}
+
+/// Characterization (undocumented behaviour, see the module gaps): when the
+/// stored global message contains an interior NUL, `ferric_last_error_global`
+/// returns a non-null pointer to the EMPTY string (error.rs:198,
+/// `unwrap_or_default`), neither null nor the prefix before the NUL; the
+/// channel keeps the full message, which the copy API returns exactly
+/// (`global_copy_export_meets_contract`). The function doc promises "the
+/// last global error message" and the lib.rs embedded-NUL policy rejects
+/// unrepresentable content on other legacy egress paths instead of
+/// returning an empty string. [Every ASCII message of length <= 3 that
+/// contains a NUL; `CString::default` stubbed, see above.]
+#[kani::proof]
+#[kani::unwind(6)]
+#[kani::stub(catch_unwind, stub_catch_unwind)]
+#[kani::stub(LocalKey::try_with, LocalKeyStub::try_with)]
+#[kani::stub(<CString as std::default::Default>::default, stub_cstring_default)]
+fn global_borrowed_accessor_nul_message_yields_empty_string() {
+    let bytes: [u8; 3] = kani::any();
+    let text = any_ascii_prefix(&bytes, kani::any());
+    kani::assume(text.as_bytes().contains(&0));
+    set_global_error(text.to_string());
+    let ptr = unsafe { ferric_last_error_global() };
+    assert!(!ptr.is_null());
+    assert_eq!(unsafe { *ptr }, 0);
+    assert!(global_is(Some(text)));
+    kani::cover!(text.len() == 1);
+    kani::cover!(text.len() == 3 && text.as_bytes()[0] != 0);
+}
+
 /// EXPECTED TO FAIL (documentation/implementation mismatch, reported as a
 /// defect): error.rs:186-192 and the ferric.h preamble ("remains valid
 /// until the next call that may modify that thread's global error
