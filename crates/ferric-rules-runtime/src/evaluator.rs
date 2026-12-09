@@ -10186,6 +10186,17 @@ mod tests {
         assert!(result.structural_eq(&Value::Integer(-5)));
     }
 
+    /// Unary `-` cannot be written in source (`-` takes two or more operands
+    /// at load, after `funcall` and after `expand$`), but the evaluator keeps
+    /// it; like the rest of INTEGER arithmetic it wraps, so the one INTEGER
+    /// without a negation, -9223372036854775808, maps to itself.
+    #[test]
+    fn eval_sub_unary_negate_wraps_the_smallest_integer() {
+        let expr = call("-", vec![int(i64::MIN)]);
+        let result = eval_expr(&expr).unwrap();
+        assert!(result.structural_eq(&Value::Integer(i64::MIN)));
+    }
+
     #[test]
     fn eval_sub_no_args_returns_arity_error() {
         let expr = call("-", vec![]);
