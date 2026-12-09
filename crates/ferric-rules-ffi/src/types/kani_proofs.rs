@@ -161,6 +161,16 @@
 //!   copy owns exactly one allocation per copied string and non-empty
 //!   array.
 //!
+//! Sanity check of the harnesses' strength: six defects injected into
+//! types.rs one at a time (not committed) were each reported: the nested
+//! array of a multifield not freed (leak, `free_owned_tree_all_known`);
+//! null `data` accepted with any length (`bytes_constructors_len1`); the
+//! external type id dropped by the copy (`multifield_copy_flat_external`);
+//! the overlap check removed (`multifield_copy_nested_overlap_root`); a
+//! copied string aliasing the caller's (`multifield_copy_flat_string`); an
+//! unknown-tagged value's string freed
+//! (`free_interprets_exactly_the_active_fields`).
+//!
 //! # Gaps
 //!
 //! - `value_to_ferric` / `ferric_to_value` (Value <-> FerricValue) are not
