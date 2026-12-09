@@ -76,13 +76,17 @@ fn stub_catch_unwind<F: FnOnce() -> R + std::panic::UnwindSafe, R>(f: F) -> std:
     Ok(f())
 }
 
+// Used only by `LocalKeyStub`, which only `#[kani::stub]` attributes name.
+#[allow(dead_code)]
 static mut GLOBAL_ERROR_SLOT: RefCell<Option<String>> = RefCell::new(None);
+#[allow(dead_code)]
 static mut GLOBAL_CSTRING_SLOT: RefCell<Option<CString>> = RefCell::new(None);
 
 /// Holder for the TRUSTED stub of `LocalKey::<T>::try_with` (same generic
 /// shape as the original): `Ok(f(&value))` with one instance per
 /// thread-local of error.rs:55-58, selected by value type and starting at
 /// its `const` initializer. Any other key is reported as a failure.
+#[allow(dead_code)] // named only in `#[kani::stub]` attributes
 struct LocalKeyStub<T>(std::marker::PhantomData<T>);
 
 impl<T: 'static> LocalKeyStub<T> {

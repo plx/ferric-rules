@@ -151,7 +151,10 @@ fn stub_format(_args: std::fmt::Arguments<'_>) -> String {
     String::from(FORMATTED)
 }
 
+// Used only by `LocalKeyStub`, which only `#[kani::stub]` attributes name.
+#[allow(dead_code)]
 static mut GLOBAL_ERROR_SLOT: RefCell<Option<String>> = RefCell::new(None);
+#[allow(dead_code)]
 static mut GLOBAL_CSTRING_SLOT: RefCell<Option<CString>> = RefCell::new(None);
 
 /// Holder for the TRUSTED stub of `LocalKey::<T>::try_with` (same generic
@@ -159,6 +162,7 @@ static mut GLOBAL_CSTRING_SLOT: RefCell<Option<CString>> = RefCell::new(None);
 /// instance per thread-local of error.rs:55-58, selected by value type and
 /// starting at its `const` initializer `RefCell::new(None)`. Any other key
 /// is reported as a failure.
+#[allow(dead_code)] // named only in `#[kani::stub]` attributes
 struct LocalKeyStub<T>(std::marker::PhantomData<T>);
 
 impl<T: 'static> LocalKeyStub<T> {
@@ -373,7 +377,9 @@ fn run_copy_str_to_buffer<const CAP: usize>(text: &str) -> (CopySpec, bool, usiz
                 b"non-zero buf_len with null buf"
             ));
         }
-        _ => assert!(both_channels_hold(&diagnostics, FORMATTED.as_bytes())),
+        _ => {
+            assert!(both_channels_hold(&diagnostics, FORMATTED.as_bytes()));
+        }
     }
     (spec, buf_is_null, buf_len)
 }
