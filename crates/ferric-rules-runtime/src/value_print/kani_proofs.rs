@@ -88,7 +88,12 @@
 //!   24 s of symbolic execution, 392K steps); printing and scanning 1-byte
 //!   contents ran out of memory after 249 s, 2-byte contents after 19 s;
 //!   and the `implode$` and `save-facts` printers on 2-byte contents after
-//!   94 s (1.0M steps). The quoting and escaping rules are unverified.
+//!   94 s (1.0M steps). A review attempt with a concrete content (the
+//!   empty STRING through the four printers, then the `implode$` spelling
+//!   through the scanner; no stubs) also ran out of memory, after 334 s:
+//!   symbolic execution still reached core's Grisu float formatting, so the
+//!   discriminant is not resolved even for a concrete STRING value. The
+//!   quoting and escaping rules are unverified.
 //! - INTEGER spellings and their round trip, and `<Fact-N>`: `append_value`
 //!   spells an INTEGER and a fact index with `write!`, which Kani does not
 //!   get through here (see formatting's proofs for `format!`): every `i64`

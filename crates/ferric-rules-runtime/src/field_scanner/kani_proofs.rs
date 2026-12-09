@@ -100,15 +100,15 @@
 //!   ends with `Stop` at the end after at most len + 1 calls; symbols,
 //!   variables and instance names are non-empty slices of the input itself
 //!   (pointer identity) within the bytes just consumed; a STRING is
-//!   shorter than its spelling and an
-//!   unterminated one runs to the end; the only notice is the
-//!   unterminated-string one. And the module doc's UTF-8 claim: for valid
-//!   UTF-8 input and a cursor on a character boundary (as every reachable
-//!   cursor is, by the same induction), the call ends on a boundary and
-//!   every token is valid UTF-8 except a STRING whose content ends in a
-//!   backslash at the end of the input. On every input, a STRING's text
-//!   ends in that 0xff byte exactly when the string is unterminated and
-//!   its content ends in an odd run of backslashes.
+//!   shorter than its spelling and an unterminated one runs to the end;
+//!   the only notice is the unterminated-string one. And the module doc's
+//!   UTF-8 claim: for valid UTF-8 input and a cursor on a character
+//!   boundary (as every reachable cursor is, by the same induction), the
+//!   call ends on a boundary and every token is valid UTF-8 except a
+//!   STRING whose content ends in a backslash at the end of the input. On
+//!   every input, a STRING's text ends in that 0xff byte exactly when the
+//!   string is unterminated and its content ends in an odd run of
+//!   backslashes.
 //! - `symbol_name_reads_back_iff_reference_*`: the scanner side of the
 //!   SYMBOL round trip (`implode$` writes a symbol as its name, value_print
 //!   `symbol_*`): a valid UTF-8 name reads back as exactly that SYMBOL,
@@ -1455,9 +1455,10 @@ struct Step {
 ///   input from 0 ends with `Stop` at its end after at most len + 1 calls;
 /// - a SYMBOL, variable/wildcard or instance name is not empty and is a
 ///   slice of the input (pointer identity) within the bytes just consumed
-///   (an instance name between `[` and `]`); a STRING is shorter than the bytes consumed, and an
-///   unterminated one runs to the end; the only notice is the
-///   unterminated-string one (no integer of `N` bytes saturates);
+///   (an instance name between `[` and `]`); a STRING is shorter than the
+///   bytes consumed, and an unterminated one runs to the end; the only
+///   notice is the unterminated-string one (no integer of `N` bytes
+///   saturates);
 /// - for valid UTF-8 input and a cursor on a character boundary (as every
 ///   reachable cursor is, by induction from 0), the call ends on a
 ///   character boundary and the token's bytes are valid UTF-8, except a
