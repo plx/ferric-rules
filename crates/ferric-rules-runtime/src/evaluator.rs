@@ -3209,6 +3209,7 @@ fn value_type_name(v: &Value) -> &'static str {
 // ---------------------------------------------------------------------------
 
 /// Internal numeric representation for arithmetic.
+#[derive(Clone, Copy)]
 enum Numeric {
     Int(i64),
     Flt(f64),
@@ -3895,31 +3896,47 @@ fn builtin_add(
 }
 
 /// Numeric kernel of `+`, applied to its evaluated operands.
-#[allow(clippy::cast_precision_loss)]
 fn add_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
-    if values.is_empty() {
-        return Ok(Value::Integer(0));
+    fold_arithmetic(
+        Numeric::Int(0),
+        values,
+        "+",
+        span,
+        i64::wrapping_add,
+        |a, b| a + b,
+    )
+}
+
+/// The running total of `+`, `-` and `*` as CLIPS 6.30 keeps it (Basic
+/// Programming Guide 12.5.1; `AdditionFunction`, `SubtractionFunction` and
+/// `MultiplicationFunction` in bmathfun.c): an INTEGER total, computed
+/// exactly with two's-complement wrapping, until the first FLOAT operand,
+/// which is applied to that total converted once to FLOAT (`(double) ltotal
+/// OP x`); after that, every operand, INTEGER or FLOAT, is converted to
+/// FLOAT and applied to the FLOAT total. So `(+ 9007199254740993 1 0.5)` is
+/// 9007199254740994.0, which converting each INTEGER on its own would round
+/// to 9007199254740992.0.
+#[allow(clippy::cast_precision_loss)]
+fn fold_arithmetic(
+    mut total: Numeric,
+    operands: &[Value],
+    function: &str,
+    span: Option<&SourceSpan>,
+    integer_op: impl Fn(i64, i64) -> i64,
+    float_op: impl Fn(f64, f64) -> f64,
+) -> Result<Value, EvalError> {
+    for operand in operands {
+        total = match (total, as_numeric(operand, function, span)?) {
+            (Numeric::Int(a), Numeric::Int(b)) => Numeric::Int(integer_op(a, b)),
+            (Numeric::Int(a), Numeric::Flt(b)) => Numeric::Flt(float_op(a as f64, b)),
+            (Numeric::Flt(a), Numeric::Int(b)) => Numeric::Flt(float_op(a, b as f64)),
+            (Numeric::Flt(a), Numeric::Flt(b)) => Numeric::Flt(float_op(a, b)),
+        };
     }
-    let mut use_float = false;
-    let mut int_sum: i64 = 0;
-    let mut float_sum: f64 = 0.0;
-    for v in values {
-        match as_numeric(v, "+", span)? {
-            Numeric::Int(i) => {
-                int_sum = int_sum.wrapping_add(i);
-                float_sum += i as f64;
-            }
-            Numeric::Flt(f) => {
-                use_float = true;
-                float_sum += f;
-            }
-        }
-    }
-    if use_float {
-        Ok(Value::Float(float_sum))
-    } else {
-        Ok(Value::Integer(int_sum))
-    }
+    Ok(match total {
+        Numeric::Int(i) => Value::Integer(i),
+        Numeric::Flt(f) => Value::Float(f),
+    })
 }
 
 /// `-` (1+ args: unary negate or subtraction)
@@ -3933,46 +3950,28 @@ fn builtin_sub(
     sub_values(&values, span)
 }
 
-/// Numeric kernel of `-`, applied to its evaluated operands.
-#[allow(clippy::cast_precision_loss)]
+/// Numeric kernel of `-`, applied to its evaluated operands: the first
+/// operand starts the total (see `fold_arithmetic`), and each later one is
+/// subtracted from it.
 fn sub_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
-    if values.len() == 1 {
-        // Unary negation
-        return match as_numeric(&values[0], "-", span)? {
-            Numeric::Int(i) => Ok(Value::Integer(-i)),
-            Numeric::Flt(f) => Ok(Value::Float(-f)),
-        };
+    let Some((first, rest)) = values.split_first() else {
+        // Not reachable from the builtin, which requires an operand; CLIPS's
+        // `SubtractionFunction` returns its initial total, 0.
+        return Ok(Value::Integer(0));
+    };
+    let first = as_numeric(first, "-", span)?;
+    if rest.is_empty() {
+        // Unary negation. Not reachable from source (`-` takes two or more
+        // operands at load, after `funcall` and after `expand$`). INTEGER
+        // negation wraps like the rest of INTEGER arithmetic, so
+        // -9223372036854775808, which has no positive counterpart, maps to
+        // itself.
+        return Ok(match first {
+            Numeric::Int(i) => Value::Integer(i.wrapping_neg()),
+            Numeric::Flt(f) => Value::Float(-f),
+        });
     }
-    // Subtraction: first - rest
-    let mut use_float = false;
-    let mut int_result: i64 = 0;
-    let mut float_result: f64 = 0.0;
-    for (idx, v) in values.iter().enumerate() {
-        match as_numeric(v, "-", span)? {
-            Numeric::Int(i) => {
-                if idx == 0 {
-                    int_result = i;
-                    float_result = i as f64;
-                } else {
-                    int_result = int_result.wrapping_sub(i);
-                    float_result -= i as f64;
-                }
-            }
-            Numeric::Flt(f) => {
-                use_float = true;
-                if idx == 0 {
-                    float_result = f;
-                } else {
-                    float_result -= f;
-                }
-            }
-        }
-    }
-    if use_float {
-        Ok(Value::Float(float_result))
-    } else {
-        Ok(Value::Integer(int_result))
-    }
+    fold_arithmetic(first, rest, "-", span, i64::wrapping_sub, |a, b| a - b)
 }
 
 /// `*` (variadic, 0+ args, identity=1)
@@ -3986,93 +3985,100 @@ fn builtin_mul(
 }
 
 /// Numeric kernel of `*`, applied to its evaluated operands.
-#[allow(clippy::cast_precision_loss)]
 fn mul_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
-    if values.is_empty() {
-        return Ok(Value::Integer(1));
-    }
-    let mut use_float = false;
-    let mut int_prod: i64 = 1;
-    let mut float_prod: f64 = 1.0;
-    for v in values {
-        match as_numeric(v, "*", span)? {
-            Numeric::Int(i) => {
-                int_prod = int_prod.wrapping_mul(i);
-                float_prod *= i as f64;
-            }
-            Numeric::Flt(f) => {
-                use_float = true;
-                float_prod *= f;
-            }
-        }
-    }
-    if use_float {
-        Ok(Value::Float(float_prod))
-    } else {
-        Ok(Value::Integer(int_prod))
-    }
+    fold_arithmetic(
+        Numeric::Int(1),
+        values,
+        "*",
+        span,
+        i64::wrapping_mul,
+        |a, b| a * b,
+    )
 }
 
-/// `/` (2 args, float division)
+/// `/` (2+ args, float division)
 fn builtin_div(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
-    check_arity_exact("/", args, 2, span)?;
+    check_arity_min("/", args, 2, span)?;
     let values = eval_args(ctx, args)?;
     div_values(&values, span)
 }
 
-/// Numeric kernel of `/`, applied to its two evaluated operands.
-#[allow(clippy::cast_precision_loss)]
+/// Numeric kernel of `/`, applied to its evaluated operands, as CLIPS 6.30's
+/// `DivisionFunction` computes it with auto-float-dividend on (the
+/// default): the first operand, converted to FLOAT, starts the quotient, and
+/// each later operand, converted to FLOAT, divides it. A zero divisor
+/// (INTEGER 0, 0.0 or -0.0) in any position is an error.
 fn div_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
-    let lhs = match as_numeric(&values[0], "/", span)? {
-        Numeric::Int(i) => i as f64,
-        Numeric::Flt(f) => f,
+    let Some((dividend, divisors)) = values.split_first() else {
+        // Not reachable from the builtin, which requires two operands;
+        // CLIPS's `DivisionFunction` returns its initial total, 1.0.
+        return Ok(Value::Float(1.0));
     };
-    let rhs = match as_numeric(&values[1], "/", span)? {
-        Numeric::Int(i) => i as f64,
-        Numeric::Flt(f) => f,
-    };
-    if rhs == 0.0 {
-        return Err(EvalError::DivisionByZero {
-            function: "/".to_string(),
-            span: span.cloned(),
-        });
+    let mut quotient = as_float(dividend, "/", span)?;
+    for divisor in divisors {
+        let divisor = as_float(divisor, "/", span)?;
+        if divisor == 0.0 {
+            return Err(EvalError::DivisionByZero {
+                function: "/".to_string(),
+                span: span.cloned(),
+            });
+        }
+        quotient /= divisor;
     }
-    Ok(Value::Float(lhs / rhs))
+    Ok(Value::Float(quotient))
 }
 
-/// `div` (2 args, integer division)
+/// `div` (2+ args, integer division)
 fn builtin_int_div(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
-    check_arity_exact("div", args, 2, span)?;
+    check_arity_min("div", args, 2, span)?;
     let values = eval_args(ctx, args)?;
     int_div_values(&values, span)
 }
 
-/// Numeric kernel of `div`, applied to its two evaluated operands.
+/// An operand of `div` as an INTEGER: a FLOAT truncates toward zero,
+/// saturating at the INTEGER limits, and NaN gives 0 (CLIPS uses a C cast,
+/// which is undefined there).
 #[allow(clippy::cast_possible_truncation)]
+fn int_div_operand(value: &Value, span: Option<&SourceSpan>) -> Result<i64, EvalError> {
+    Ok(match as_numeric(value, "div", span)? {
+        Numeric::Int(i) => i,
+        Numeric::Flt(f) => f as i64,
+    })
+}
+
+/// Numeric kernel of `div`, applied to its evaluated operands, as CLIPS
+/// 6.30's `DivFunction` computes it: every operand is converted to an
+/// INTEGER (`int_div_operand`), the first starts the quotient, and each later
+/// one divides it, truncating toward zero. A divisor that converts to 0 is
+/// an error. The quotient wraps like the rest of INTEGER arithmetic, so the
+/// one quotient that is not representable, -9223372036854775808 divided by
+/// -1, is -9223372036854775808.
 fn int_div_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
-    let lhs = match as_numeric(&values[0], "div", span)? {
-        Numeric::Int(i) => i,
-        Numeric::Flt(f) => f as i64,
+    let Some((dividend, divisors)) = values.split_first() else {
+        // Not reachable from the builtin, which requires two operands;
+        // CLIPS's `DivFunction` returns its initial total, 1.
+        return Ok(Value::Integer(1));
     };
-    let rhs = match as_numeric(&values[1], "div", span)? {
-        Numeric::Int(i) => i,
-        Numeric::Flt(f) => f as i64,
-    };
-    if rhs == 0 {
-        return Err(EvalError::DivisionByZero {
-            function: "div".to_string(),
-            span: span.cloned(),
-        });
+    let mut quotient = int_div_operand(dividend, span)?;
+    for divisor in divisors {
+        let divisor = int_div_operand(divisor, span)?;
+        if divisor == 0 {
+            return Err(EvalError::DivisionByZero {
+                function: "div".to_string(),
+                span: span.cloned(),
+            });
+        }
+        quotient = quotient.wrapping_div(divisor);
     }
-    Ok(Value::Integer(lhs / rhs))
+    Ok(Value::Integer(quotient))
 }
 
 /// `mod` preserves integers only when both operands are integers.
@@ -4120,10 +4126,12 @@ fn builtin_abs(
     abs_values(&values, span)
 }
 
-/// Numeric kernel of `abs`, applied to its evaluated operand.
+/// Numeric kernel of `abs`, applied to its evaluated operand. INTEGER
+/// `abs` wraps like the rest of INTEGER arithmetic: -9223372036854775808,
+/// the one INTEGER without a positive counterpart, maps to itself.
 fn abs_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
     match as_numeric(&values[0], "abs", span)? {
-        Numeric::Int(i) => Ok(Value::Integer(i.abs())),
+        Numeric::Int(i) => Ok(Value::Integer(i.wrapping_abs())),
         Numeric::Flt(f) => Ok(Value::Float(f.abs())),
     }
 }
@@ -4500,11 +4508,18 @@ fn builtin_ceiling(
     ceiling_values(&values, span)
 }
 
-/// Numeric kernel of `ceiling`, applied to its evaluated operand.
+/// Numeric kernel of `ceiling`, applied to its evaluated operand: an
+/// INTEGER is returned unchanged (converting it to FLOAT would change
+/// INTEGERs beyond 2^53), and a FLOAT is rounded up, saturating at the
+/// INTEGER limits, with NaN giving 0.
 #[allow(clippy::cast_possible_truncation)]
 fn ceiling_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
-    let f = as_float(&values[0], "ceiling", span)?;
-    Ok(Value::Integer(f.ceil() as i64))
+    Ok(Value::Integer(
+        match as_numeric(&values[0], "ceiling", span)? {
+            Numeric::Int(i) => i,
+            Numeric::Flt(f) => f.ceil() as i64,
+        },
+    ))
 }
 
 fn builtin_floor(
@@ -4517,11 +4532,17 @@ fn builtin_floor(
     floor_values(&values, span)
 }
 
-/// Numeric kernel of `floor`, applied to its evaluated operand.
+/// Numeric kernel of `floor`, applied to its evaluated operand: an INTEGER
+/// is returned unchanged, and a FLOAT is rounded down, saturating at the
+/// INTEGER limits, with NaN giving 0.
 #[allow(clippy::cast_possible_truncation)]
 fn floor_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
-    let f = as_float(&values[0], "floor", span)?;
-    Ok(Value::Integer(f.floor() as i64))
+    Ok(Value::Integer(
+        match as_numeric(&values[0], "floor", span)? {
+            Numeric::Int(i) => i,
+            Numeric::Flt(f) => f.floor() as i64,
+        },
+    ))
 }
 
 fn builtin_deg_rad(
