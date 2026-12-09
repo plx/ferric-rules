@@ -1,6 +1,58 @@
-//! Kani proof harnesses for `boundary` (see docs/verification.md).
+//! Kani proof harnesses for `boundary`: panic sentinels and the
+//! non-panicking path of `invoke`, the function every generated C export
+//! wrapper calls (see docs/verification.md).
 //!
-//! (module documentation is completed once all runs are recorded)
+//! # Running
+//!
+//! One harness at a time:
+//!
+//! ```text
+//! cargo kani -Z stubbing -p ferric-rules-ffi --harness boundary::kani_proofs::<name> --exact
+//! ```
+//!
+//! # Scope: panic containment itself is NOT verified
+//!
+//! Kani cannot model unwinding: a panic is a failed verification check,
+//! never a value that `catch_unwind` returns. Moreover any reachable
+//! `catch_unwind` makes the Kani 0.68 compiler crash (internal compiler
+//! error, intrinsics.rs:243), so the harnesses replace it with the TRUSTED
+//! stub `Ok(f())`, which is exact whenever `f` returns and turns a panic in
+//! `f` into a reported failure. The `Err` arm of `invoke` (payload
+//! disposal of a panicking destructor, the containment diagnostic, the
+//! sentinel return) is therefore unreachable here, and that panics never
+//! cross the C ABI is not proved. The `LocalKey::try_with` stub of
+//! error/kani_proofs.rs is repeated here for the global channel.
+//!
+//! # What is proved, on the production code
+//!
+//! - `panic_sentinels_are_documented_values`: each `PanicSentinel` is the
+//!   value documented in lib.rs "Panic containment" and the ferric.h PANIC
+//!   CONTAINMENT section: `FerricError` -> `InternalError` (99); `*const T`
+//!   / `*mut T` -> null (for the pointer types the exports return);
+//!   `FerricValue` -> Void (`value_type` 0, all other fields zero or null,
+//!   so freeing it releases nothing); `()` -> `()`.
+//! - `invoke_returns_operation_result`: on the non-panicking path `invoke`
+//!   calls the operation exactly once, returns its result unchanged, and
+//!   changes neither the global error channel nor anything behind the
+//!   panic target, which is never dereferenced (null, dangling and
+//!   arbitrary-address engine pointers are used) [every `FerricError`
+//!   variant; every pointer address; every value of the scalar `FerricValue`
+//!   fields; `()`; prior global channel empty or set].
+//! - `discard_panic_payload_drops_payload_once`: a payload whose destructor
+//!   returns is dropped exactly once.
+//!
+//! Related harnesses elsewhere: `error::kani_proofs::
+//! generated_wrappers_agree_with_implementations` (an exported wrapper and
+//! its generated implementation agree) and `engine::kani_proofs::
+//! record_boundary_panic_ignores_null_engine`.
+//!
+//! # Gaps
+//!
+//! - Everything on the unwinding path (see above), including
+//!   `record_boundary_panic` on a live handle (no live engine can be
+//!   constructed, see engine/kani_proofs.rs).
+//! - That the `#[ffi_export]` macro routes every export through `invoke`
+//!   with the right target is a property of the proc macro, not checked.
 
 use super::*;
 use crate::error::{clear_global_error, set_global_error, with_global_error};
@@ -133,9 +185,15 @@ fn invoke_returns_operation_result() {
     let errors = [
         FerricError::Ok,
         FerricError::NullPointer,
+        FerricError::ThreadViolation,
         FerricError::NotFound,
+        FerricError::ParseError,
+        FerricError::CompileError,
+        FerricError::RuntimeError,
+        FerricError::IoError,
         FerricError::BufferTooSmall,
         FerricError::InvalidArgument,
+        FerricError::SerializationError,
         FerricError::InternalError,
     ];
     let which: u8 = kani::any_where(|w: &u8| *w < 4);

@@ -1,6 +1,117 @@
-//! Kani proof harnesses for `engine` (see docs/verification.md).
+//! Kani proof harnesses for `engine`: the buffer-copy helper
+//! `copy_str_to_buffer`, the C-string argument decoder
+//! `engine_c_str_to_str`, the null-handle behaviour of exported accessors,
+//! `record_boundary_panic`, and `FerricSerializationFormat::from_raw` (see
+//! docs/verification.md).
 //!
-//! (module documentation is completed once all runs are recorded)
+//! # Running
+//!
+//! One harness at a time:
+//!
+//! ```text
+//! cargo kani -Z stubbing -p ferric-rules-ffi --harness engine::kani_proofs::<name> --exact
+//! ```
+//!
+//! plus `-Z c-ffi` for `engine_c_str_to_str_accepts_exactly_utf8_c_strings`
+//! (`CStr::from_ptr` calls C `strlen`; with the flag CBMC's `strlen` model,
+//! which carries its own pointer checks, is used) and `--features serde`
+//! for `serialization_format_from_raw_accepts_exactly_documented_values`.
+//!
+//! # Trusted stubs (Kani 0.68 workarounds; production code is unchanged)
+//!
+//! - `catch_unwind` and `LocalKey::try_with`: the same stubs, with the same
+//!   justification, as in error/kani_proofs.rs (repeated here because that
+//!   module is private to `error`).
+//! - `std::fmt::format` -> `stub_format`, returning the fixed text
+//!   `FORMATTED`, in the harnesses that carry it. In the code they reach,
+//!   `format!` only builds diagnostic text that is stored and never
+//!   inspected, so statuses, `*out_len`, buffer contents and control flow
+//!   are unaffected; what is not checked is the text of formatted
+//!   diagnostics (see gaps).
+//!
+//! # What is proved, on the production code (bounds in brackets)
+//!
+//! - `copy_str_to_buffer_meets_contract_len{0..3}` and
+//!   `copy_str_to_buffer_meets_contract_symbolic_len`: `copy_str_to_buffer`
+//!   meets `spec_copy_present` (its doc at engine.rs:371-380, the `_copy`
+//!   tables, docs/compatibility.md "Copy-to-Buffer Contract"): exact
+//!   status, exact `*out_len` (length + 1 in every case), exact buffer
+//!   contents (prefix of `min(len, buf_len - 1)` bytes, then NUL, all other
+//!   caller bytes unchanged, nothing at or after `buf_len`), no access
+//!   through a null `buf` for any `buf_len`; on success neither error
+//!   channel changes; `InvalidArgument` (null `buf`, `buf_len > 0`)
+//!   publishes exactly "non-zero buf_len with null buf" to both the engine
+//!   snapshot and the global channel; `BufferTooSmall` publishes its
+//!   formatted diagnostic to both (lib.rs "Error-channel
+//!   synchronization"). Together with the `copy_error_to_buffer` harnesses
+//!   this shows the two copy helpers agree on status, `*out_len` and
+//!   buffer for every present message. [Every UTF-8 string of exactly
+//!   0..=3 bytes; every ASCII string (NUL included) of every length <= 16;
+//!   caller buffers of length + 2 (18) bytes; every `buf_len`; arbitrary
+//!   prior engine and global messages and prior `*out_len`.]
+//! - `engine_c_str_to_str_accepts_exactly_utf8_c_strings`: null gives
+//!   `NullPointer`; otherwise `Ok` with a `&str` that aliases exactly the
+//!   bytes before the first NUL iff they are well-formed UTF-8 (an oracle
+//!   written from Unicode Table 3-7), with no diagnostic, and else
+//!   `InvalidArgument`; every failure publishes the same diagnostic to both
+//!   channels; no byte after the first NUL is read. [5-byte buffers of
+//!   arbitrary bytes ending in NUL, so every C string of <= 4 bytes.]
+//! - `null_engine_last_error_copy`, `null_engine_get_output_copy` (through
+//!   the generated wrappers): with a null `engine`, `NullPointer`,
+//!   "engine pointer is null" in the global channel only (lib.rs: failures
+//!   before handle validation update only the global channel), no write
+//!   to the caller buffer, 0 stored to a non-null `*out_len` as their
+//!   contract tables state (engine.rs:614-625, 963-975), and the `channel`
+//!   argument (passed dangling) never read. [3-byte buffer, null or not;
+//!   any `buf_len`; `out_len` null or not.]
+//! - `null_engine_borrowed_accessors_return_null`: `ferric_engine_last_error`
+//!   and `ferric_engine_get_output` return null for a null `engine` and
+//!   publish the same global diagnostic.
+//! - `record_boundary_panic_ignores_null_engine`: the per-engine step of
+//!   panic containment is a no-op for a null handle.
+//! - `serialization_format_from_raw_accepts_exactly_documented_values`
+//!   (feature `serde`): for every `u32`, `from_raw` accepts exactly 1 (JSON)
+//!   and 2 (CBOR), rejecting the removed codec values 0, 3, 4 and all
+//!   others; accepted values round-trip and map to the runtime format of
+//!   the same name.
+//!
+//! # Gaps (with measurements)
+//!
+//! - No live engine. `ferric_engine_new` (with `RandomState::new` stubbed to
+//!   fixed keys, since `getrandom` is unsupported) ran out of memory after
+//!   1105 s at unwind 129: hashbrown's probe loop
+//!   (`find_or_find_insert_index_inner`) in `Engine::new`'s map inserts is
+//!   unrolled symbolically even for constant keys. Hence not checked:
+//!   `write_value_to_ffi` (needs `&Engine`), and every live-handle path of
+//!   the copy exports (`ferric_engine_last_error_copy` on a valid handle,
+//!   `ferric_engine_get_output_copy` with output or a bad channel,
+//!   `ferric_engine_action_diagnostic_copy`, the "standard buffer copy
+//!   pattern" accessors). Their copying is done by the helpers proved here
+//!   and in error/kani_proofs.rs; their own glue is not.
+//! - Null-handle harnesses for the other copy exports did not complete:
+//!   symbolic execution explores the infeasible valid-handle branch.
+//!   `ferric_engine_action_diagnostic_copy` ran out of memory (after 207 s
+//!   through the wrapper, 223 s calling the implementation directly; both
+//!   without the `format` stub); `ferric_engine_get_fact_relation` was
+//!   stopped after 7 minutes (wrapper, no `format` stub);
+//!   `ferric_engine_get_focus`, `ferric_engine_template_name` and
+//!   `ferric_engine_current_module` exceeded 5 minutes (implementation,
+//!   with the `format` stub). Not attempted for the remaining accessors
+//!   (`get_fact_template_name`, `template_slot_name`, `rule_info`,
+//!   `focus_stack_entry`, `module_name`), which share the same shape.
+//! - Formatted diagnostic text is not checked. Without the `format` stub,
+//!   `copy_str_to_buffer` on a two-byte string did not finish in 15
+//!   minutes; checking the exact "buffer too small" text for one concrete
+//!   string and four concrete lengths did not finish in 10 minutes; the
+//!   concrete "channel pointer is null" check ran out of solver memory, and
+//!   the invalid-UTF-8 text did not finish in 10 minutes. Statuses and the
+//!   publication of each failure to both channels are checked; the
+//!   unformatted message "non-zero buf_len with null buf" is checked
+//!   exactly.
+//! - `ferric_engine_deserialize_as` with an unknown format: compiling a
+//!   harness that reaches it (and so `Engine::deserialize`) exhausted the
+//!   compiler's 7 GB memory limit.
+//! - Strings are bounded as stated.
 
 use super::*;
 use crate::error::{clear_global_error, set_global_error, with_global_error};
@@ -24,15 +135,17 @@ fn stub_catch_unwind<F: FnOnce() -> R + std::panic::UnwindSafe, R>(f: F) -> std:
 }
 
 /// Text every `format!` produces under the formatting stub.
-const FORMATTED: &str = "<formatted diagnostic>";
+const FORMATTED: &str = "#";
 
 /// TRUSTED stub for `std::fmt::format` (the function behind `format!`):
 /// returns `FORMATTED`. In the functions checked with it, `format!` only
-/// builds diagnostic text that is stored, never inspected (engine.rs:362,
-/// 371, 409, 421), so control flow, statuses and buffer contents are
-/// unaffected; what the stub hides is the text, which is checked separately
-/// on concrete inputs without the stub. Symbolic integer formatting made
-/// symbolic execution exceed 15 minutes for a two-byte string.
+/// builds diagnostic text that is stored, never inspected (engine.rs:358,
+/// 366, 408, 425), so control flow, statuses and buffer contents are
+/// unaffected. What the stub hides is the diagnostic text, which is not
+/// checked (see the module documentation): without the stub, symbolic
+/// execution of `copy_str_to_buffer` on a two-byte string did not finish in
+/// 15 minutes, and checking the text of a single concrete message did not
+/// finish in 10 minutes or ran out of solver memory.
 #[allow(dead_code)] // named only in `#[kani::stub]` attributes
 fn stub_format(_args: std::fmt::Arguments<'_>) -> String {
     String::from(FORMATTED)
@@ -130,26 +243,6 @@ fn both_channels_hold(diagnostics: &Mutex<EngineDiagnostics>, expected: &[u8]) -
     engine_ok && with_global_error(|m| m.is_some_and(|m| m.as_bytes() == expected))
 }
 
-/// Independent decimal rendering for small numbers (`n < 100`), used to
-/// build expected diagnostic text without the formatting machinery under
-/// test.
-fn push_decimal(out: &mut Vec<u8>, n: usize) {
-    assert!(n < 100);
-    if n >= 10 {
-        out.push(b'0' + u8::try_from(n / 10).unwrap_or(0));
-    }
-    out.push(b'0' + u8::try_from(n % 10).unwrap_or(0));
-}
-
-/// Expected text of the "buffer too small" diagnostic (engine.rs:409, 421).
-fn too_small_message(needed: usize, got: usize) -> Vec<u8> {
-    let mut out = b"output buffer is too small: need ".to_vec();
-    push_decimal(&mut out, needed);
-    out.extend_from_slice(b" bytes, got ");
-    push_decimal(&mut out, got);
-    out
-}
-
 // ---------------------------------------------------------------------------
 // Specification of the copy-to-buffer contract
 // ---------------------------------------------------------------------------
@@ -165,8 +258,8 @@ struct CopySpec {
 }
 
 /// The copy contract for a present source string, written from
-/// `copy_str_to_buffer`'s doc (engine.rs:368-379), the `_copy` tables
-/// (engine.rs:965-974) and docs/compatibility.md "Copy-to-Buffer Contract":
+/// `copy_str_to_buffer`'s doc (engine.rs:371-380), the `_copy` tables
+/// (engine.rs:614-625, 963-975) and docs/compatibility.md "Copy-to-Buffer Contract":
 /// size query → `Ok` with the needed size; enough room → `Ok`, string +
 /// NUL; `0 < buf_len < needed` → `BufferTooSmall` with a `buf_len - 1` byte
 /// prefix + NUL; `buf_len == 0` with a buffer → `BufferTooSmall`, nothing
@@ -240,7 +333,7 @@ fn check_buffer<const CAP: usize>(
 /// One symbolic call of `copy_str_to_buffer` on `text` with a `CAP`-byte
 /// caller buffer of arbitrary content, null or non-null `buf`, any
 /// `buf_len` (`<= CAP` for a non-null `buf`: the precondition at
-/// engine.rs:378) and any prior `*out_len`, on diagnostics with arbitrary
+/// engine.rs:380) and any prior `*out_len`, on diagnostics with arbitrary
 /// prior engine / global messages. Checks status, `*out_len` and buffer
 /// against `spec_copy_present`, and the diagnostics: success leaves both
 /// channels unchanged; `InvalidArgument` publishes "non-zero buf_len with
@@ -292,8 +385,7 @@ macro_rules! copy_str_to_buffer_harnesses {
         /// null or not, every `buf_len` (any `usize` for a null `buf`) and
         /// every prior `*out_len`, and publishes each failure to both
         /// channels and nothing on success (see `run_copy_str_to_buffer`;
-        /// the diagnostic text is checked in
-        /// `copy_str_to_buffer_diagnostic_text`).
+        /// the formatted diagnostic text itself is stubbed).
         #[kani::proof]
         #[kani::unwind($unwind)]
         #[kani::stub(catch_unwind, stub_catch_unwind)]
@@ -349,36 +441,6 @@ fn copy_str_to_buffer_meets_contract_symbolic_len() {
     kani::cover!(spec.status == FerricError::InvalidArgument);
 }
 
-/// The text of the `BufferTooSmall` diagnostic is exactly "output buffer is
-/// too small: need <needed> bytes, got <buf_len>" (engine.rs:409, 421) on
-/// both channels, with `needed` = length + 1 [the string "abc" and every
-/// `buf_len` in 0..=3, each value concrete; no formatting stub].
-#[kani::proof]
-#[kani::unwind(70)]
-#[kani::stub(catch_unwind, stub_catch_unwind)]
-#[kani::stub(LocalKey::try_with, LocalKeyStub::try_with)]
-fn copy_str_to_buffer_diagnostic_text() {
-    let mut buf = [0u8; 3];
-    let mut out_len = 0usize;
-    for buf_len in 0..=3 {
-        let diagnostics = Mutex::new(EngineDiagnostics::new());
-        let status = unsafe {
-            copy_str_to_buffer(
-                "abc",
-                buf.as_mut_ptr().cast(),
-                buf_len,
-                &raw mut out_len,
-                &diagnostics,
-            )
-        };
-        assert_eq!(status, FerricError::BufferTooSmall);
-        assert!(both_channels_hold(
-            &diagnostics,
-            &too_small_message(4, buf_len)
-        ));
-    }
-}
-
 // ---------------------------------------------------------------------------
 // engine_c_str_to_str
 // ---------------------------------------------------------------------------
@@ -422,9 +484,9 @@ fn spec_utf8_valid(bytes: &[u8]) -> bool {
 /// returns `Ok` with a `&str` aliasing exactly the bytes before the first
 /// NUL iff those bytes are well-formed UTF-8 (independent oracle, Unicode
 /// Table 3-7), touching neither channel, and else `InvalidArgument`. Each
-/// failure publishes its diagnostic to both channels (text stubbed here;
-/// see `engine_c_str_to_str_diagnostic_text`). No byte past the first NUL
-/// is read (Kani's pointer checks: the buffer ends at the forced NUL).
+/// failure publishes its (formatted, here stubbed) diagnostic to both
+/// channels. No byte past the first NUL is read (Kani's pointer checks: the
+/// buffer ends at the forced NUL; run with `-Z c-ffi`).
 #[kani::proof]
 #[kani::unwind(6)]
 #[kani::stub(catch_unwind, stub_catch_unwind)]
@@ -467,33 +529,6 @@ fn engine_c_str_to_str_accepts_exactly_utf8_c_strings() {
     kani::cover!(!is_null && valid && end == 1 && raw[2] != 0);
     kani::cover!(!is_null && !valid && end == 2);
     kani::cover!(is_null);
-}
-
-/// The diagnostics of `engine_c_str_to_str` name the argument: a null
-/// pointer publishes exactly "channel pointer is null" to both channels,
-/// and the invalid C string `"\xC3("` publishes a message starting with
-/// "channel is not valid UTF-8: " to both (no formatting stub).
-#[kani::proof]
-#[kani::unwind(80)]
-#[kani::stub(catch_unwind, stub_catch_unwind)]
-#[kani::stub(LocalKey::try_with, LocalKeyStub::try_with)]
-fn engine_c_str_to_str_diagnostic_text() {
-    let diagnostics = Mutex::new(EngineDiagnostics::new());
-    let result = unsafe { engine_c_str_to_str(std::ptr::null(), "channel", &diagnostics) };
-    assert_eq!(result, Err(FerricError::NullPointer));
-    assert!(both_channels_hold(&diagnostics, b"channel pointer is null"));
-
-    let raw = [0xC3u8, b'(', 0];
-    let diagnostics = Mutex::new(EngineDiagnostics::new());
-    let result = unsafe { engine_c_str_to_str(raw.as_ptr().cast(), "channel", &diagnostics) };
-    assert_eq!(result, Err(FerricError::InvalidArgument));
-    let engine_text = lock_unpoisoned(&diagnostics)
-        .error_state
-        .message()
-        .map(str::to_owned)
-        .unwrap_or_default();
-    assert!(engine_text.starts_with("channel is not valid UTF-8: "));
-    assert!(global_message_is(Some(&engine_text)));
 }
 
 // ---------------------------------------------------------------------------
@@ -610,47 +645,6 @@ null_engine_copy_harnesses! {
         let (b, l, o) = (c.buf_ptr(), c.buf_len, c.out_ptr());
         ferric_engine_get_output_copy(engine, dangling_c_str(), b, l, o)
     };
-    null_engine_action_diagnostic_copy, zeroes_out_len = true: |c, engine, index, fact_id| {
-        let (b, l, o) = (c.buf_ptr(), c.buf_len, c.out_ptr());
-        __ferric_ffi_impl_ferric_engine_action_diagnostic_copy(engine, index, b, l, o)
-    };
-    null_engine_get_fact_relation, zeroes_out_len = false: |c, engine, index, fact_id| {
-        let (b, l, o) = (c.buf_ptr(), c.buf_len, c.out_ptr());
-        __ferric_ffi_impl_ferric_engine_get_fact_relation(engine, fact_id, b, l, o)
-    };
-    null_engine_get_fact_template_name, zeroes_out_len = false: |c, engine, index, fact_id| {
-        let (b, l, o) = (c.buf_ptr(), c.buf_len, c.out_ptr());
-        __ferric_ffi_impl_ferric_engine_get_fact_template_name(engine, fact_id, b, l, o)
-    };
-    null_engine_template_name, zeroes_out_len = false: |c, engine, index, fact_id| {
-        let (b, l, o) = (c.buf_ptr(), c.buf_len, c.out_ptr());
-        __ferric_ffi_impl_ferric_engine_template_name(engine, index, b, l, o)
-    };
-    null_engine_template_slot_name, zeroes_out_len = false: |c, engine, index, fact_id| {
-        let (b, l, o) = (c.buf_ptr(), c.buf_len, c.out_ptr());
-        __ferric_ffi_impl_ferric_engine_template_slot_name(engine, dangling_c_str(), index, b, l, o)
-    };
-    null_engine_rule_info, zeroes_out_len = false: |c, engine, index, fact_id| {
-        let (b, l, o) = (c.buf_ptr(), c.buf_len, c.out_ptr());
-        let s = &raw mut c.salience;
-        __ferric_ffi_impl_ferric_engine_rule_info(engine, index, b, l, o, s)
-    };
-    null_engine_current_module, zeroes_out_len = false: |c, engine, index, fact_id| {
-        let (b, l, o) = (c.buf_ptr(), c.buf_len, c.out_ptr());
-        __ferric_ffi_impl_ferric_engine_current_module(engine, b, l, o)
-    };
-    null_engine_get_focus, zeroes_out_len = false: |c, engine, index, fact_id| {
-        let (b, l, o) = (c.buf_ptr(), c.buf_len, c.out_ptr());
-        __ferric_ffi_impl_ferric_engine_get_focus(engine, b, l, o)
-    };
-    null_engine_focus_stack_entry, zeroes_out_len = false: |c, engine, index, fact_id| {
-        let (b, l, o) = (c.buf_ptr(), c.buf_len, c.out_ptr());
-        __ferric_ffi_impl_ferric_engine_focus_stack_entry(engine, index, b, l, o)
-    };
-    null_engine_module_name, zeroes_out_len = false: |c, engine, index, fact_id| {
-        let (b, l, o) = (c.buf_ptr(), c.buf_len, c.out_ptr());
-        __ferric_ffi_impl_ferric_engine_module_name(engine, index, b, l, o)
-    };
 }
 
 /// The borrowed accessors `ferric_engine_last_error` and
@@ -675,4 +669,59 @@ fn null_engine_borrowed_accessors_return_null() {
     assert!(global_message_is(Some("engine pointer is null")));
     kani::cover!(which);
     kani::cover!(!which);
+}
+
+/// `record_boundary_panic` (the per-engine half of the panic-containment
+/// path, engine.rs:321-328) with a null handle returns without touching any
+/// memory or the global channel, so a contained panic in an export called
+/// with a null `engine` cannot fault in the diagnostic step.
+#[kani::proof]
+#[kani::unwind(3)]
+#[kani::stub(catch_unwind, stub_catch_unwind)]
+#[kani::stub(LocalKey::try_with, LocalKeyStub::try_with)]
+fn record_boundary_panic_ignores_null_engine() {
+    let prior: bool = kani::any();
+    if prior {
+        set_global_error(String::from("q"));
+    }
+    unsafe { record_boundary_panic(std::ptr::null(), String::from("m")) };
+    assert!(global_message_is(prior.then_some("q")));
+    kani::cover!(prior);
+    kani::cover!(!prior);
+}
+
+// ---------------------------------------------------------------------------
+// Serialization format discriminants (feature "serde")
+// ---------------------------------------------------------------------------
+
+/// `FerricSerializationFormat::from_raw` accepts exactly the documented C
+/// values (engine.rs:2715-2742, ferric.h `FERRIC_SERIALIZATION_FORMAT_*`
+/// assertions): 1 is JSON and 2 is CBOR; every other `u32`, including the
+/// removed codec values 0, 3 and 4, is rejected. Accepted values round-trip
+/// (`as u32`) and map to the runtime format of the same name.
+#[cfg(feature = "serde")]
+#[kani::proof]
+fn serialization_format_from_raw_accepts_exactly_documented_values() {
+    let raw: u32 = kani::any();
+    let parsed = FerricSerializationFormat::from_raw(raw);
+    match raw {
+        1 => assert_eq!(parsed, Some(FerricSerializationFormat::Json)),
+        2 => assert_eq!(parsed, Some(FerricSerializationFormat::Cbor)),
+        _ => assert_eq!(parsed, None),
+    }
+    if let Some(format) = parsed {
+        assert_eq!(format as u32, raw);
+        let runtime = format.to_runtime();
+        assert_eq!(
+            runtime == ferric_rules_runtime::SerializationFormat::Json,
+            raw == 1
+        );
+        assert_eq!(
+            runtime == ferric_rules_runtime::SerializationFormat::Cbor,
+            raw == 2
+        );
+    }
+    kani::cover!(parsed.is_some());
+    kani::cover!(parsed.is_none() && raw == 4);
+    kani::cover!(parsed.is_none() && raw > 4);
 }

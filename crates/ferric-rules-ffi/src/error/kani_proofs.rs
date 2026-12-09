@@ -1,7 +1,122 @@
-//! Kani proof harnesses for `error` (see docs/verification.md).
+//! Kani proof harnesses for `error`: the copy-to-buffer helper, the
+//! thread-local global error channel and `EngineErrorState`, the exported
+//! global accessors, and the `FerricError` codes (see docs/verification.md).
 //!
-//! (module documentation is completed below the harness list once all runs
-//! are recorded)
+//! # Running
+//!
+//! One harness at a time:
+//!
+//! ```text
+//! cargo kani -Z stubbing -p ferric-rules-ffi --harness error::kani_proofs::<name> --exact
+//! ```
+//!
+//! # Trusted stubs (Kani 0.68 workarounds; production code is unchanged)
+//!
+//! - `std::panic::catch_unwind` -> `stub_catch_unwind` (`Ok(f())`). Kani
+//!   0.68's compiler crashes (internal compiler error, intrinsics.rs:243,
+//!   on the `catch_unwind` intrinsic) whenever one is reachable: from every
+//!   exported wrapper (`boundary::invoke`) and from std's thread-local
+//!   destructor machinery (`std::rt::thread_cleanup`). For an execution in
+//!   which `f` returns, the stub is exact. A panic inside `f` is not caught:
+//!   Kani reports it as a failed check, so the stub cannot hide a panic.
+//! - `LocalKey::<T>::try_with` -> `LocalKeyStub::<T>::try_with`. The first
+//!   real access registers the slot's destructor; std's fallback path calls
+//!   `pthread_key_create`, a foreign call Kani does not support (with
+//!   `-Z c-ffi`, CBMC rejects its signature). The stub keeps one static
+//!   instance per value type of error.rs:55-58, starting at the `const`
+//!   initializer `RefCell::new(None)`, and returns `Ok(f(&instance))`, which
+//!   is std's documented result of `try_with` on a live key. A harness is
+//!   one thread that never exits, so destructors never run. `with` (used by
+//!   `set_global_error`, `with_global_error`, ...) reaches the stub through
+//!   std's own `with` -> `try_with`. All production code above the slot
+//!   lookup (`borrow_mut`, `try_borrow_mut`, assignment, `as_deref`, the
+//!   `CString` cache) runs unmodified. Not modelled: the `AccessError` case
+//!   (access during thread teardown).
+//!
+//! # What is proved, on the production code (bounds in brackets)
+//!
+//! - `copy_error_to_buffer_meets_contract_len{0..4}` and
+//!   `copy_error_to_buffer_meets_contract_symbolic_len`: `copy_error_to_buffer`
+//!   meets `spec_copy`, written from the contract table at error.rs:219-232
+//!   (repeated in ferric.h and docs/compatibility.md "Copy-to-Buffer
+//!   Contract"): exact status; exact `*out_len` (0 without a message, else
+//!   message length + 1, also when truncating); exact buffer contents: the
+//!   first `min(len, buf_len - 1)` message bytes (embedded NUL copied
+//!   verbatim), then NUL, and every other caller byte unchanged, in
+//!   particular nothing at or after `buf_len`. Hence a non-empty buffer that
+//!   receives a message is NUL-terminated within `buf_len`, truncation is
+//!   never `Ok`, and a null `buf` is never touched for any `buf_len`. Kani's
+//!   default pointer, bounds and overflow checks hold throughout. [Every
+//!   UTF-8 message of exactly 0..=4 bytes and every ASCII message (NUL
+//!   included) of every length <= 32, present or absent; a caller buffer of
+//!   length + 2 bytes (34) with arbitrary contents; every `buf_len` up to
+//!   the buffer size, any `usize` for a null `buf`; any prior `*out_len`.]
+//!   The undocumented case (null `buf` with `buf_len > 0`) is
+//!   `InvalidArgument` per error.rs:282; that it also stores the needed size
+//!   to `*out_len` is asserted as a characterization.
+//! - `global_copy_export_meets_contract`: the exported
+//!   `ferric_last_error_global_copy`, through its generated
+//!   panic-containment wrapper, meets the same specification on the
+//!   current global message, returns `InvalidArgument` without writing
+//!   anything for a null `out_len` (error.rs:228), and leaves the channel
+//!   unchanged. [ASCII messages of length <= 3 (NUL included); channel
+//!   empty, set, replaced or cleared; 6-byte buffer; every `buf_len`.]
+//! - `global_and_engine_channels_refine_option_model`: over every sequence
+//!   of three operations drawn from `set_global_error`,
+//!   `try_set_global_error`, `clear_global_error`, the exported
+//!   `ferric_clear_error_global`, `set_engine_and_global_error`,
+//!   `EngineErrorState::set` / `clear`, and `try_set_global_error` while
+//!   `with_global_error` holds the slot borrowed, `with_global_error` and
+//!   `EngineErrorState::message` observe exactly an `Option<&str>` model of
+//!   each channel after every step, messages with interior NUL included;
+//!   the best-effort setter neither panics nor changes a borrowed slot.
+//!   [ASCII messages of length <= 2.]
+//! - `set_global_error_panics_while_channel_borrowed` (`should_panic`): the
+//!   strict setter does panic in that situation, which is why the
+//!   containment path uses the best-effort one.
+//! - `global_borrowed_accessor_returns_message`: `ferric_last_error_global`
+//!   returns null exactly when no message is stored, otherwise a readable
+//!   pointer to exactly the message bytes and a NUL; the channel is
+//!   unchanged. [ASCII messages of length <= 3 without NUL; see gaps.]
+//! - `generated_wrappers_agree_with_implementations`: for
+//!   `ferric_last_error_global_copy` and `ferric_clear_error_global`, the
+//!   exported wrapper and the generated `__ferric_ffi_impl_*` function give
+//!   the same status, `*out_len`, buffer and channel state from the same
+//!   state. [ASCII messages of length <= 2; 4-byte buffer.]
+//! - `ferric_error_codes_are_total_injective_and_documented`: every
+//!   `FerricError` variant has the documented numeric value (error.rs:9-48,
+//!   the `FERRIC_ERROR_*` header assertions in build.rs), the mapping is
+//!   injective, `==` agrees with code equality, the type is 32 bits, and a
+//!   decoder written from the documented ranges (error.rs:14-20) maps each
+//!   code back to its meaning and rejects every other `u32`. No production
+//!   conversion from a C integer to `FerricError` exists (the type only
+//!   crosses the ABI as a return value), so there is no Rust decoder to
+//!   check; `spec_meaning`'s exhaustive `match` makes a new variant a
+//!   compile error here.
+//!
+//! # Expected failure (reported defect)
+//!
+//! - `global_borrowed_pointer_survives_second_borrowed_read` FAILS by
+//!   design: the documented lifetime of the `ferric_last_error_global`
+//!   pointer ("valid only until the next FFI call that may modify the
+//!   global error channel", error.rs:186-192 and ferric.h) is not honoured:
+//!   a second borrowed read, which leaves the channel unchanged, frees the
+//!   buffer of the first pointer (Kani: "dereference failure: deallocated
+//!   dynamic object" on reading it). See the harness documentation.
+//!
+//! # Gaps
+//!
+//! - A stored message with an interior NUL through `ferric_last_error_global`
+//!   is not checked: that path returns `CString::default()`, whose `c""`
+//!   literal Kani 0.68 does not support. By reading error.rs:198, the
+//!   accessor then returns the empty string (neither null nor a prefix);
+//!   the copy API preserves such messages and is proved above.
+//! - Thread-local teardown (`AccessError`) and multi-threaded use are not
+//!   modelled (one thread, stubbed slot lookup, see above).
+//! - `map_engine_error` / `map_load_error` are not checked.
+//! - Panic containment is out of scope (boundary/kani_proofs.rs).
+//! - Message lengths are bounded as stated; the copy code does not inspect
+//!   content, only its length.
 
 use super::*;
 use std::any::TypeId;
