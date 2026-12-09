@@ -40,17 +40,16 @@
 //! `f64::from_str` on its documented grammar):
 //!
 //! - `string_round_trip_implode`, `string_round_trip_save`: for every
-//!   STRING with 2 bytes of ASCII content (NUL, backspace, `"` and `\`
+//!   STRING with 1 byte of ASCII content (NUL, backspace, `"` and `\`
 //!   included), the spelling is the documented one (quoted, `"` and `\`
 //!   escaped with `\`), and it scans back to exactly the original STRING,
-//!   closed and with nothing after it, iff the content holds neither NUL
-//!   (the scanner's input ends there) nor backspace (the scanner erases
-//!   the character before it). CLIPS behaves the same; these are the only
-//!   contents for which the documented `implode$` round trip
-//!   (docs/compatibility.md) fails.
+//!   closed and with nothing after it, iff the content is neither NUL (the
+//!   scanner's input ends there) nor backspace (the scanner erases the
+//!   character before it). CLIPS behaves the same. (The scanner side alone,
+//!   for 3-byte contents, is field_scanner's `implode_string_round_trip`.)
 //! - `string_display_spelling`: the shell spelling is quoted but not
-//!   escaped, so it scans back to the original only when the content holds
-//!   none of NUL, backspace, `"` and `\`.
+//!   escaped, so it scans back to the original only when the content is
+//!   none of NUL, backspace, `"` and `\` [every ASCII content of 1 byte].
 //! - `float_round_trip_chosen_values`: the scanner side of the FLOAT round
 //!   trip, for 17 chosen finite FLOATs (1.0, -1.0, 0.1, 0.1 + 0.2, 1/3,
 //!   1e15, 1e16, 1.2345678901234568e17, 1e-5, 1e-4, the smallest
@@ -96,7 +95,9 @@
 //!   proofs); their round trip is checked on the scanner side for the
 //!   chosen values only, against tables of correctly rounded results.
 //!   Non-ASCII STRING content (the `from_utf8` stub requires ASCII) and
-//!   contents longer than 2 bytes are not covered.
+//!   contents longer than 1 byte are not covered end to end: 2-byte
+//!   contents ran out of memory in propositional reduction after 19 s of
+//!   symbolic execution.
 //! - INTEGER spellings and their round trip: `append_value` spells an
 //!   INTEGER with `write!`, which Kani does not get through here (see
 //!   formatting's proofs for `format!`): every `i64` in all four contexts
@@ -485,19 +486,20 @@ fn stub_from_utf8(bytes: &[u8]) -> Result<&str, core::str::Utf8Error> {
     Ok("0")
 }
 
-/// Prints a STRING of the given 2-byte ASCII content with `print` and
+/// Prints a STRING of the given 1-byte ASCII content with `print` and
 /// checks the spelling against the documented rule (quoted; `"` and `\`
 /// escaped by a backslash when `escaped`), then scans it with the
 /// production field scanner. Returns the content and whether the scan gave
 /// back exactly the original STRING, closed, with nothing after it.
+/// (Contents of 2 bytes ran out of memory in propositional reduction after
+/// 19 s of symbolic execution.)
 #[cfg(kani_stubbing)]
-fn check_string_round_trip(print: Printer, escaped: bool) -> ([u8; 2], bool) {
-    let bytes: [u8; 2] = kani::any();
-    kani::assume(bytes[0] < 0x80 && bytes[1] < 0x80);
+fn check_string_round_trip(print: Printer, escaped: bool) -> (u8, bool) {
+    let byte: u8 = kani::any();
+    kani::assume(byte < 0x80);
     // Built char by char: `from_utf8` is stubbed in these harnesses.
-    let mut text = String::with_capacity(2);
-    text.push(char::from(bytes[0]));
-    text.push(char::from(bytes[1]));
+    let mut text = String::with_capacity(1);
+    text.push(char::from(byte));
     let string = ferric_rules_core::FerricString::new(&text, StringEncoding::Utf8);
     let value = Value::String(string.unwrap());
     let symbols = SymbolTable::new();
@@ -506,30 +508,26 @@ fn check_string_round_trip(print: Printer, escaped: bool) -> ([u8; 2], bool) {
 
     let mut expected = Expected::new();
     expected.push(b'"');
-    let mut i = 0;
-    while i < 2 {
-        if escaped && (bytes[i] == b'"' || bytes[i] == b'\\') {
-            expected.push(b'\\');
-        }
-        expected.push(bytes[i]);
-        i += 1;
+    if escaped && (byte == b'"' || byte == b'\\') {
+        expected.push(b'\\');
     }
+    expected.push(byte);
     expected.push(b'"');
-    assert!(bytes_eq::<BUF>(out.as_bytes(), expected.as_slice()));
+    assert!(bytes_eq::<4>(out.as_bytes(), expected.as_slice()));
 
     let mut scanner = FieldScanner::new(out.as_bytes());
     let first = scanner.next_token();
-    let same = matches!(&first.token, FieldToken::String(text) if **text == bytes);
+    let same = matches!(&first.token, FieldToken::String(text) if **text == [byte]);
     let round_trip =
         same && first.notice.is_none() && scanner.next_token().token == FieldToken::Stop;
-    (bytes, round_trip)
+    (byte, round_trip)
 }
 
 /// STRING round trip through `implode$`: the spelling is the documented
 /// one, and it scans back to exactly the original STRING iff the content
-/// holds neither NUL (the scanner's input ends there) nor backspace (the
-/// scanner erases the character before it) [every ASCII content of 2
-/// bytes, `"` and `\` included].
+/// is neither NUL (the scanner's input ends there) nor backspace (the
+/// scanner erases the character before it) [every ASCII content of 1
+/// byte, `"` and `\` included].
 #[cfg(kani_stubbing)]
 #[kani::proof]
 #[kani::unwind(6)]
@@ -541,17 +539,17 @@ fn check_string_round_trip(print: Printer, escaped: bool) -> ([u8; 2], bool) {
 #[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
 #[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
 fn string_round_trip_implode() {
-    let (bytes, round_trip) = check_string_round_trip(append_implode_field, true);
-    let clean = !bytes.contains(&0) && !bytes.contains(&0x08);
-    assert!(round_trip == clean);
-    kani::cover!(round_trip && bytes == *b"\"\\");
-    kani::cover!(round_trip && bytes == *b"a ");
-    kani::cover!(!round_trip && bytes[1] == 0);
-    kani::cover!(!round_trip && bytes[1] == 0x08);
+    let (byte, round_trip) = check_string_round_trip(append_implode_field, true);
+    assert!(round_trip == (byte != 0 && byte != 0x08));
+    kani::cover!(round_trip && byte == b'"');
+    kani::cover!(round_trip && byte == b'\\');
+    kani::cover!(round_trip && byte == b'a');
+    kani::cover!(!round_trip && byte == 0);
+    kani::cover!(!round_trip && byte == 0x08);
 }
 
 /// STRING round trip through `save-facts`: as for `implode$` (the same
-/// documented escaping) [every ASCII content of 2 bytes].
+/// documented escaping) [every ASCII content of 1 byte].
 #[cfg(kani_stubbing)]
 #[kani::proof]
 #[kani::unwind(6)]
@@ -563,17 +561,16 @@ fn string_round_trip_implode() {
 #[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
 #[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
 fn string_round_trip_save() {
-    let (bytes, round_trip) = check_string_round_trip(append_save_value, true);
-    let clean = !bytes.contains(&0) && !bytes.contains(&0x08);
-    assert!(round_trip == clean);
-    kani::cover!(round_trip && bytes == *b"\\\"");
-    kani::cover!(!round_trip && bytes[0] == 0x08);
+    let (byte, round_trip) = check_string_round_trip(append_save_value, true);
+    assert!(round_trip == (byte != 0 && byte != 0x08));
+    kani::cover!(round_trip && byte == b'"');
+    kani::cover!(!round_trip && byte == 0x08);
 }
 
 /// The shell spelling of a STRING is quoted but not escaped, so it scans
-/// back to the original only when the content holds none of NUL,
-/// backspace, `"` and `\` [every ASCII content of 2 bytes]. (This is the
-/// documented display form, not a round-trip format.)
+/// back to the original only when the content is none of NUL, backspace,
+/// `"` and `\` [every ASCII content of 1 byte]. (This is the documented
+/// display form, not a round-trip format.)
 #[cfg(kani_stubbing)]
 #[kani::proof]
 #[kani::unwind(6)]
@@ -585,15 +582,12 @@ fn string_round_trip_save() {
 #[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
 #[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
 fn string_display_spelling() {
-    let (bytes, round_trip) = check_string_round_trip(append_display_value, false);
-    let clean = !bytes.contains(&0)
-        && !bytes.contains(&0x08)
-        && !bytes.contains(&b'"')
-        && !bytes.contains(&b'\\');
+    let (byte, round_trip) = check_string_round_trip(append_display_value, false);
+    let clean = byte != 0 && byte != 0x08 && byte != b'"' && byte != b'\\';
     assert!(round_trip == clean);
-    kani::cover!(round_trip && bytes == *b"a(");
-    kani::cover!(!round_trip && bytes == *b"a\"");
-    kani::cover!(!round_trip && bytes == *b"\\a");
+    kani::cover!(round_trip && byte == b'(');
+    kani::cover!(!round_trip && byte == b'"');
+    kani::cover!(!round_trip && byte == b'\\');
 }
 
 // ---------------------------------------------------------------------------
