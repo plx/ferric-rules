@@ -32,8 +32,9 @@
 //!   the input, and strictly advanced unless only blanks remained.
 //!   `print_form` is the spelling for non-value tokens and `None` for
 //!   values. First bytes: all 52 letters, all 56 UTF-8 lead bytes, all 19
-//!   other printable symbol starts, `?` `$` `<` `"`, and representatives of
-//!   the single-byte tokens; each first byte alone and followed by every
+//!   other printable symbol starts, `?` `$` `<` `"`, and 11 representatives
+//!   of the 105 bytes that form a token on their own (all of them are in
+//!   the concrete harnesses below); each first byte alone and followed by every
 //!   3-byte tail of non-NUL bytes (so symbols, instance names, variables,
 //!   wildcards, global variables, escapes, backspace erasure across UTF-8
 //!   sequences, the trailing-backslash 0xff byte and unterminated strings);
@@ -49,19 +50,20 @@
 //!   (and never saturate), and where a number ends (CLIPS delimiters, a
 //!   UTF-8 continuation byte or a byte >= 0xf8 ends it; a UTF-8 lead byte
 //!   makes it a symbol), with expected values written from the docs.
-//! - `implode_string_round_trip`: the scanner side of `explode$` of
-//!   `implode$`. For every 2-byte content, the documented `implode$`
-//!   spelling (quoted; `"` and `\` escaped) scans back to exactly the
-//!   original, closed and fully consumed, iff the content contains neither
-//!   NUL nor backspace; otherwise the result is what CLIPS produces
-//!   (content up to the first NUL, unterminated with the notice;
-//!   backspaces erase). CLIPS behaves the same (its `implode$` does not
-//!   escape backspace, and its strings cannot hold NUL), so this
-//!   characterizes where the documented round trip (docs/compatibility.md,
-//!   `implode$`) holds rather than showing a defect. The spelling is built
-//!   from the documented rule: that `append_implode_field` produces it is
-//!   not checked (Kani cannot print a STRING `Value`; see value_print's
-//!   proofs).
+//! - `implode_string_round_trip`, `implode_string_round_trip_concrete`:
+//!   the scanner side of `explode$` of `implode$`. The documented
+//!   `implode$` spelling (quoted; `"` and `\` escaped) scans back to
+//!   exactly the original, closed and fully consumed, iff the content
+//!   contains neither NUL nor backspace; otherwise the result is what CLIPS
+//!   produces (content up to the first NUL, unterminated with the notice;
+//!   backspaces erase) [every 3-byte content without NUL, `"` and `\`;
+//!   chosen contents with escapes and NULs]. CLIPS behaves the same (its
+//!   `implode$` does not escape backspace, and its strings cannot hold
+//!   NUL), so this characterizes where the documented round trip
+//!   (docs/compatibility.md, `implode$`) holds rather than showing a
+//!   defect. The spelling is built from the documented rule: that
+//!   `append_implode_field` produces it is not checked (Kani cannot print a
+//!   STRING `Value`; see value_print's proofs).
 //! - `documented_spellings_scan_concrete`: the scanner side of the round
 //!   trip for non-STRING values, on the `implode$` spellings value_print's
 //!   proofs establish: INTEGERs at the `i64` limits, a plain symbol and
@@ -689,8 +691,9 @@ fn first_token_after_variable_marks() {
 /// First tokens that are a single byte, for representatives of each kind
 /// (`(`, `|`, `&`; ETX; the unknown bytes 0x01, VT, DEL, 0x80, 0xbf, 0xf8,
 /// 0xff) [every non-NUL tail of 3 bytes; also from position 1 after a byte
-/// that must not be read]. Every byte value is checked concretely in
-/// `first_token_every_byte_concrete`.
+/// that must not be read]. All 105 such bytes are checked on concrete
+/// inputs in `first_token_every_byte_concrete_*`; with all of them here the
+/// run was still in symbolic execution after 9 minutes.
 #[kani::proof]
 #[kani::unwind(6)]
 fn first_token_single_byte() {
@@ -840,88 +843,96 @@ fn first_token_after_blanks() {
 
 /// Round trip of the documented `implode$`/`save-facts` STRING spelling
 /// (docs/compatibility.md: quoted, with `"` and `\` escaped by a backslash)
-/// through the scanner: for every 2-byte content, the spelling scans back
-/// to exactly the original bytes, closed and fully consumed, if and only
-/// if the content holds neither NUL nor backspace. Otherwise the scanner
-/// returns what CLIPS does: the content up to the first NUL (unterminated,
-/// with the notice), each backspace erasing the character before it.
+/// through the scanner, for every 3-byte content without NUL, `"` or `\`
+/// (so the spelling is the content between quotes): it scans back to
+/// exactly the original bytes, closed and fully consumed, iff the content
+/// holds no backspace; otherwise each backspace erases the character
+/// before it, as in CLIPS. Contents with escapes and NULs are
+/// `implode_string_round_trip_concrete`.
 ///
-/// The spelling is built here from the documented rule, not by
+/// The spelling is built from the documented rule, not by
 /// `append_implode_field`: Kani cannot print a STRING `Value` (see
-/// value_print's module doc). It goes through `FieldScanner::new` (its NUL
-/// cut included); the token is then read with `scan_string` from just after
-/// the opening quote, which is what `next_token` does on a leading `"`
-/// (field_scanner.rs:109-112, checked in `first_token_string`). Calling
-/// `next_token` itself on a spelling of symbolic length would make its
-/// dispatch symbolic and pull in the float parser (see the module doc).
+/// value_print's module doc). The token is read with `scan_string` from
+/// just after the opening quote, which is what `next_token` does on a
+/// leading `"` (field_scanner.rs:109-112, checked in `first_token_string`),
+/// on a scanner built over the NUL-free spelling (`new_ends_at_first_nul`).
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(6)]
 #[kani::solver(kissat)]
 fn implode_string_round_trip() {
-    let bytes: [u8; ROUND] = kani::any();
-    let mut buf = [0u8; 2 * ROUND + 2];
-    let mut len = 0;
-    buf[len] = b'"';
-    len += 1;
+    let bytes = any_tail();
     let mut i = 0;
-    while i < ROUND {
-        if bytes[i] == b'"' || bytes[i] == b'\\' {
-            buf[len] = b'\\';
-            len += 1;
-        }
-        buf[len] = bytes[i];
-        len += 1;
+    while i < TAIL {
+        kani::assume(bytes[i] != b'"' && bytes[i] != b'\\');
         i += 1;
     }
-    buf[len] = b'"';
-    len += 1;
-    let spelling = &buf[..len];
-
-    let mut scanner = FieldScanner::new(spelling);
-    assert!(scanner.input[0] == b'"');
-    scanner.cursor = 1;
+    let spelling = [b'"', bytes[0], bytes[1], bytes[2], b'"'];
+    let mut scanner = FieldScanner {
+        input: &spelling,
+        cursor: 1,
+    };
     let mut notice = None;
     let FieldToken::String(decoded) = scanner.scan_string(&mut notice) else {
         panic!("not a string");
     };
-
-    // Reference: CLIPS decodes the content up to the first NUL (escapes
-    // reproduce the escaped byte), applying `ExpandStringWithChar`.
-    let mut nul = ROUND;
-    let mut i = ROUND;
-    while i > 0 {
-        i -= 1;
-        if bytes[i] == 0 {
-            nul = i;
-        }
-    }
     let mut expected = SpecString::new();
     let mut backspace = false;
     let mut i = 0;
-    while i < ROUND {
-        if i < nul {
-            backspace |= bytes[i] == 0x08;
-            spec_expand(&mut expected, bytes[i]);
-        }
+    while i < TAIL {
+        backspace |= bytes[i] == 0x08;
+        spec_expand(&mut expected, bytes[i]);
         i += 1;
     }
     assert!(bytes_eq(&decoded, expected.as_slice()));
-    let closed = nul == ROUND;
-    assert!(notice.is_none() == closed);
-    if closed {
-        assert!(scanner.cursor == spelling.len());
-    }
+    assert!(notice.is_none());
+    assert!(scanner.cursor == spelling.len());
     let round_trip = bytes_eq(&decoded, &bytes);
-    assert!(round_trip == (closed && !backspace));
-    kani::cover!(round_trip && bytes == *b"\"\\");
-    kani::cover!(!closed && nul == 1);
-    kani::cover!(!closed && nul == 0);
-    kani::cover!(closed && bytes == [b'a', 0x08] && decoded.is_empty());
-    kani::cover!(closed && bytes == [0x08, b'"'] && bytes_eq(&decoded, b"\""));
+    assert!(round_trip == !backspace);
+    kani::cover!(round_trip && bytes == *b"a(e");
+    kani::cover!(!round_trip && bytes == [b'a', 0x08, b'b']);
+    kani::cover!(!round_trip && bytes == [0xc3, 0xa9, 0x08] && decoded.is_empty());
 }
 
-/// Content length in `implode_string_round_trip`.
-const ROUND: usize = 2;
+/// Builds the documented `implode$` spelling of `content` in `out`
+/// (quoted, `"` and `\` escaped) and scans it with `next_token`, returning
+/// the decoded text and the notice.
+fn scan_documented_spelling(content: &[u8]) -> (Vec<u8>, Option<ScanNotice>, bool) {
+    let mut spelling = Vec::new();
+    spelling.push(b'"');
+    let mut i = 0;
+    while i < content.len() {
+        if content[i] == b'"' || content[i] == b'\\' {
+            spelling.push(b'\\');
+        }
+        spelling.push(content[i]);
+        i += 1;
+    }
+    spelling.push(b'"');
+    let mut scanner = FieldScanner::new(&spelling);
+    let field = scanner.next_token();
+    let FieldToken::String(decoded) = field.token else {
+        panic!("not a string");
+    };
+    let consumed_all = scanner.cursor == scanner.input.len();
+    (decoded.into_owned(), field.notice, consumed_all)
+}
+
+/// The STRING round trip for contents with escapes and NULs (chosen
+/// concrete inputs, through `new` and `next_token`): escaped `"` and `\`
+/// come back; a NUL ends the source, so the string is unterminated (with
+/// the notice) and holds the content before the NUL; a backspace erases
+/// the character before it.
+#[kani::proof]
+#[kani::unwind(10)]
+fn implode_string_round_trip_concrete() {
+    let unterminated = Some(ScanNotice::UnterminatedString);
+    assert!(scan_documented_spelling(b"\"") == (b"\"".to_vec(), None, true));
+    assert!(scan_documented_spelling(b"\\") == (b"\\".to_vec(), None, true));
+    assert!(scan_documented_spelling(b"a\\\"b") == (b"a\\\"b".to_vec(), None, true));
+    assert!(scan_documented_spelling(b"a\0b") == (b"a".to_vec(), unterminated, true));
+    assert!(scan_documented_spelling(b"\0") == (Vec::new(), unterminated, true));
+    assert!(scan_documented_spelling(b"x\x08\"") == (b"\"".to_vec(), None, true));
+}
 
 /// One expected token in `number_tokens_concrete`.
 #[derive(Clone, Copy)]

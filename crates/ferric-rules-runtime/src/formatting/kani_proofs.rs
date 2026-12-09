@@ -3,32 +3,20 @@
 //! float spelling.
 //!
 //! The references are written in this file from the documentation, not
-//! from the production code: the grammar from the doc comments of `parse`,
-//! `FormatError` and `DIRECTIVE_CAPACITY`, docs/compatibility.md (`format`)
-//! and CLIPS 6.30 `FindFormatFlag`, organised as a directive window and a
-//! first-non-modifier search with a declarative check of the
-//! `[-0]*digits[.digits]` order; the conversions from C11 7.21.6.1
-//! (`printf`), checked structurally (padding, sign, zero fill, canonical
-//! digits read back as a number) rather than by building the expected
-//! text the way production does.
+//! from the production code: the modifier grammar from the doc comments of
+//! `FormatError` and docs/compatibility.md (`format`), as a declarative
+//! check of the `[-0]*digits[.digits]` order; the conversions from C11
+//! 7.21.6.1 (`printf`), checked structurally (padding, sign, zero fill,
+//! canonical digits read back as a number) rather than by building the
+//! expected text the way production does.
 //!
 //! What is proved, on the production code [bounds]:
 //!
-//! - `parse_matches_reference_ascii_len3`: `parse` of every ASCII control
-//!   string of 3 bytes (NUL, `%`, all conversion and control letters,
-//!   flags, digits, other text) returns exactly the reference's pieces
-//!   (text pieces borrow the reference's span of the input; `%n %r %t %v
-//!   %%` translate) or the reference's error kind with its directive text.
-//! - `parse_matches_reference_utf8_len3`: the same for every UTF-8 control
-//!   string of 3 bytes, so multi-byte characters in text and as the
-//!   offending byte of an invalid flag (reported with U+FFFD) [no panic].
 //! - `parse_spec_matches_reference_len3`: `parse_spec` of every 3-byte
 //!   modifier string over `0-9 . -` agrees with the declarative reading of
 //!   the documented `[-0]*digits[.digits]` order (leading zeros are the
-//!   zero flag; misordered modifiers are `Malformed`).
-//!   `parse_spec_field_limit_concrete`: 4096 is accepted as a width and as
-//!   a precision, 4097 and a 21-digit field are `FieldTooLarge` (chosen
-//!   inputs; the 4-byte symbolic version did not finish in 20 minutes).
+//!   zero flag; misordered modifiers are `Malformed`, reporting the
+//!   directive).
 //! - `parse_directive_window_concrete`: a conversion 74 bytes after `%`
 //!   ends a directive and one byte later the directive is literal text
 //!   (CLIPS's 75-byte directive buffer).
@@ -48,31 +36,45 @@
 //!   `0.00e+00`, `%g` `0`, default precision 6, `-` kept, zero fill after
 //!   the sign. One harness per value: iterating over an array of floats
 //!   makes them symbolic to Kani, which pulls in core's float formatting.
-//! - `append_clips_float_non_finite_and_zero`: `inf.0`, `-inf.0`, `nan.0`
-//!   (both NaN signs), `0.0`, `-0.0`, appended after text that already
-//!   contains `.` and `e` (only the appended part decides the `.0`).
-//! - `c_exponent_matches_c`: `<m>e<exp>` becomes `<m>e<sign><at least two
-//!   digits>` for every 3-byte mantissa over `0-9.` and every exponent
-//!   -400..=400 (Rust's `LowerExp` spelling as input, its documented
-//!   precondition).
+//! - `append_clips_float_non_finite`, `append_clips_float_zero`: `inf.0`,
+//!   `-inf.0`, `nan.0` (both NaN signs) and `0.0`, appended after text that
+//!   already contains `.` and `e` (only the appended part decides the
+//!   `.0`).
 //! - `render_lexeme_matches_c`: every UTF-8 text of 3 bytes, every spec
 //!   with width <= 4 and precision none or <= 3: the text up to its first
 //!   NUL, cut to `precision` bytes (a cut inside a character leaves
 //!   U+FFFD, the documented accepted difference), padded by the bytes used.
-//! - `render_character_matches_c`: every byte and spec with width <= 3:
+//! - `render_character_matches_c`: every byte, both alignments, any zero
+//!   flag and precision, at widths 0 and 3:
 //!   the byte (U+FFFD for >= 128), padded; for NUL only right-aligned
 //!   padding survives.
 //!
-//! Gaps: finite non-zero floats are not checked. `render_float` and
-//! `append_clips_float` format them with core's float formatting (Grisu
-//! with a Dragon bignum fallback, and `general` re-reads the digits), and
-//! Kani does not get through it even for one concrete value:
-//! `append_clips_float(0.1)` was still in symbolic execution of the Dragon
-//! fallback after 11.5 minutes and was abandoned, so the 1e15/1e16 and
-//! 1e-5 boundaries, subnormals and integral values are unverified here
-//! (they are unit-tested in formatting.rs). The `general` rounding and
-//! notation choice is therefore checked only through zero. Bounds on width
-//! and precision are far below `MAX_FIELD`; strings are 3-4 bytes.
+//! The run status of each harness is in the verification report; some of
+//! the harnesses above did not finish on the 7 GB machine used.
+//!
+//! Gaps:
+//!
+//! - `parse` itself is checked only on the concrete window inputs. A
+//!   reference parse compared on every ASCII control string ran out of
+//!   memory in symbolic execution at 3 and even 2 bytes (the `InvalidFlag`
+//!   path's `from_utf8_lossy` over a symbolic span, and `str::split`'s
+//!   alignment-dependent `memchr`, dominate); `parse_spec` on 4-byte
+//!   modifiers (needed to cross 4096) did not finish in 20 minutes, and on
+//!   chosen 4- to 21-byte modifiers ran out of memory. So text splitting,
+//!   `%n %r %t %v %%`, the NUL cut, `InvalidFlag` and `FieldTooLarge` are
+//!   unverified here (they are unit-tested in formatting.rs).
+//! - Finite non-zero floats. `render_float` and `append_clips_float` format
+//!   them with core's float formatting (Grisu with a Dragon bignum
+//!   fallback), and Kani does not get through it even for one concrete
+//!   value: `append_clips_float(0.1)` was still in symbolic execution of
+//!   the Dragon fallback after 11.5 minutes and was abandoned. So the
+//!   1e15/1e16 and 1e-5 boundaries, subnormals and integral values are
+//!   unverified here (they are unit-tested in formatting.rs), and the
+//!   `general` rounding and notation choice is checked only through zero.
+//! - `c_exponent` (Rust's `1.5e3` to C's `1.5e+03`) has no harness of its
+//!   own: one over every 3-byte mantissa and every exponent -400..=400 ran
+//!   out of memory after 13 minutes.
+//! - Widths and precisions are far below `MAX_FIELD`; strings are 3 bytes.
 
 use super::*;
 
@@ -81,61 +83,6 @@ use super::*;
 // docs: `parse`/`FormatError`/`DIRECTIVE_CAPACITY` doc comments,
 // docs/compatibility.md (`format`), and CLIPS 6.30 `FindFormatFlag`.
 // ---------------------------------------------------------------------------
-
-/// Most pieces a reference parse can hold (one per input byte suffices).
-const MAX_PIECES: usize = 12;
-
-/// The conversion a byte names, if any.
-fn spec_conversion(byte: u8) -> Option<Conversion> {
-    match byte {
-        b'd' => Some(Conversion::Decimal),
-        b'o' => Some(Conversion::Octal),
-        b'x' => Some(Conversion::Hex),
-        b'u' => Some(Conversion::Unsigned),
-        b'c' => Some(Conversion::Character),
-        b's' => Some(Conversion::Lexeme),
-        b'e' => Some(Conversion::Scientific),
-        b'f' => Some(Conversion::Fixed),
-        b'g' => Some(Conversion::General),
-        _ => None,
-    }
-}
-
-/// A byte allowed between `%` and the conversion: a digit, `.` or `-`.
-fn spec_modifier(byte: u8) -> bool {
-    byte.is_ascii_digit() || byte == b'.' || byte == b'-'
-}
-
-/// The text a two-byte control (`%n %r %t %v %%`) stands for.
-fn spec_control(byte: u8) -> Option<u8> {
-    match byte {
-        b'n' => Some(b'\n'),
-        b'r' => Some(b'\r'),
-        b't' => Some(b'\t'),
-        b'v' => Some(0x0b),
-        b'%' => Some(b'%'),
-        _ => None,
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum SpecPiece {
-    /// Literal text: the control string's bytes `start..end`.
-    Span(usize, usize),
-    /// A translated control, one byte.
-    Control(u8),
-    Directive(Conversion, Spec),
-}
-
-/// A rejected directive: the kind and the span `start..end` of the control
-/// string it reports (for `InvalidFlag` the span ends with the offending
-/// byte).
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum SpecError {
-    InvalidFlag(usize, usize),
-    Malformed(usize, usize),
-    TooLarge(usize, usize),
-}
 
 /// The decimal value of ASCII digits, saturating just above `MAX_FIELD`.
 fn spec_value(digits: &[u8]) -> usize {
@@ -187,65 +134,6 @@ fn spec_modifiers(modifiers: &[u8]) -> Option<Result<Spec, ()>> {
     Some(Ok(spec))
 }
 
-/// The reference parse of `bytes` (the control string's bytes), as pieces
-/// stored in `out`; returns how many.
-fn spec_parse(bytes: &[u8], out: &mut [SpecPiece; MAX_PIECES]) -> Result<usize, SpecError> {
-    // The control string ends at its first NUL.
-    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    let mut count = 0;
-    let mut i = 0;
-    while i < end {
-        if bytes[i] != b'%' {
-            let mut j = i;
-            while j < end && bytes[j] != b'%' {
-                j += 1;
-            }
-            out[count] = SpecPiece::Span(i, j);
-            count += 1;
-            i = j;
-            continue;
-        }
-        if i + 1 < end {
-            if let Some(text) = spec_control(bytes[i + 1]) {
-                out[count] = SpecPiece::Control(text);
-                count += 1;
-                i += 2;
-                continue;
-            }
-        }
-        // The directive window: at most 74 bytes after the `%` (75 with
-        // it), stopping before the next `%` or the end.
-        let mut window = i + 1;
-        while window < end && bytes[window] != b'%' && window - i < 75 {
-            window += 1;
-        }
-        // The first byte in the window that is not a modifier decides.
-        let mut k = i + 1;
-        while k < window && spec_modifier(bytes[k]) {
-            k += 1;
-        }
-        if k == window {
-            out[count] = SpecPiece::Span(i, window);
-            count += 1;
-            i = window;
-            continue;
-        }
-        let Some(conversion) = spec_conversion(bytes[k]) else {
-            return Err(SpecError::InvalidFlag(i, k + 1));
-        };
-        match spec_modifiers(&bytes[i + 1..k]) {
-            None => return Err(SpecError::Malformed(i, k + 1)),
-            Some(Err(())) => return Err(SpecError::TooLarge(i, k + 1)),
-            Some(Ok(spec)) => {
-                out[count] = SpecPiece::Directive(conversion, spec);
-                count += 1;
-            }
-        }
-        i = k + 1;
-    }
-    Ok(count)
-}
-
 /// Bytes equality for slices of at most `MAX` bytes, with a fixed trip
 /// count.
 fn bytes_eq<const MAX: usize>(a: &[u8], b: &[u8]) -> bool {
@@ -262,112 +150,12 @@ fn bytes_eq<const MAX: usize>(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
-/// The directive text an error reports for the span `start..end`: the
-/// bytes, except that an offending non-ASCII byte (the first byte of a
-/// UTF-8 sequence cut after it) becomes U+FFFD, as `from_utf8_lossy` does.
-fn check_error_text<const MAX: usize>(reported: &str, bytes: &[u8], start: usize, end: usize) {
-    let last = bytes[end - 1];
-    if last < 0x80 {
-        assert!(bytes_eq::<MAX>(reported.as_bytes(), &bytes[start..end]));
-    } else {
-        let reported = reported.as_bytes();
-        assert_eq!(reported.len(), end - 1 - start + 3);
-        assert!(bytes_eq::<MAX>(
-            &reported[..end - 1 - start],
-            &bytes[start..end - 1]
-        ));
-        assert!(bytes_eq::<3>(
-            &reported[end - 1 - start..],
-            "\u{fffd}".as_bytes()
-        ));
-    }
-}
-
-/// Parses `control` and compares the result with the reference: every
-/// piece (text pieces must borrow exactly the reference's span of the
-/// control string), or the error kind and its directive text. Returns
-/// (number of pieces or `usize::MAX` on error, error kind or 0) for covers.
-fn check_parse<const MAX: usize>(control: &str) -> (usize, u8) {
-    let bytes = control.as_bytes();
-    let mut expected = [SpecPiece::Control(0); MAX_PIECES];
-    match (parse(control), spec_parse(bytes, &mut expected)) {
-        (Ok(pieces), Ok(count)) => {
-            assert_eq!(pieces.len(), count);
-            let mut index = 0;
-            while index < MAX_PIECES {
-                if index < count {
-                    match (&pieces[index], expected[index]) {
-                        (Piece::Text(text), SpecPiece::Span(start, end)) => {
-                            assert_eq!(text.as_ptr(), bytes[start..].as_ptr());
-                            assert_eq!(text.len(), end - start);
-                        }
-                        (Piece::Text(text), SpecPiece::Control(byte)) => {
-                            assert!(bytes_eq::<1>(text.as_bytes(), &[byte]));
-                        }
-                        (Piece::Directive(kind, spec), SpecPiece::Directive(want_kind, want)) => {
-                            assert_eq!(*kind, want_kind);
-                            assert_eq!(*spec, want);
-                        }
-                        _ => panic!("piece differs from the reference"),
-                    }
-                }
-                index += 1;
-            }
-            (count, 0)
-        }
-        (Err(FormatError::InvalidFlag { directive }), Err(SpecError::InvalidFlag(s, e))) => {
-            check_error_text::<MAX>(&directive, bytes, s, e);
-            (usize::MAX, 1)
-        }
-        (Err(FormatError::Malformed { directive }), Err(SpecError::Malformed(s, e))) => {
-            check_error_text::<MAX>(&directive, bytes, s, e);
-            (usize::MAX, 2)
-        }
-        (Err(FormatError::FieldTooLarge { directive }), Err(SpecError::TooLarge(s, e))) => {
-            check_error_text::<MAX>(&directive, bytes, s, e);
-            (usize::MAX, 3)
-        }
-        _ => panic!("result differs from the reference"),
-    }
-}
-
-/// `parse` of every ASCII control string of exactly `N` bytes (all 128
-/// byte values, so NUL, `%`, every conversion and control letter, flags,
-/// digits and other text) agrees with the reference.
-fn check_parse_ascii<const N: usize>() -> ([u8; N], (usize, u8)) {
-    let bytes: [u8; N] = kani::any();
-    let mut i = 0;
-    while i < N {
-        kani::assume(bytes[i] < 0x80);
-        i += 1;
-    }
-    // Every byte is ASCII, so the bytes are valid UTF-8.
-    let control = core::str::from_utf8(&bytes).unwrap();
-    let result = check_parse::<N>(control);
-    (bytes, result)
-}
-
-/// `parse` of ASCII control strings of exactly 3 bytes.
-#[kani::proof]
-#[kani::unwind(5)]
-#[kani::solver(kissat)]
-fn parse_matches_reference_ascii_len3() {
-    let (bytes, (count, error)) = check_parse_ascii::<3>();
-    kani::cover!(count == 1 && bytes == *b"%5d");
-    kani::cover!(count == 2 && bytes == *b"%%n");
-    kani::cover!(count == 2 && bytes == *b"a%x");
-    kani::cover!(count == 1 && bytes == *b"%-5");
-    kani::cover!(error == 1 && bytes == *b"%-q");
-    kani::cover!(count == 1 && bytes == *b"a\0%");
-    kani::cover!(count == 0 && bytes[0] == 0);
-}
-
 /// `parse_spec` of `modifiers` against the reference: the spec, or
 /// `Malformed`, or `FieldTooLarge` for a field above 4096, each error
 /// reporting the directive it was given. Returns whether it was accepted.
 fn check_parse_spec(bytes: &[u8]) -> bool {
     let modifiers = core::str::from_utf8(bytes).unwrap();
-    let result = parse_spec(modifiers, "%directive");
+    let result = parse_spec(modifiers, "%d");
     match (result, spec_modifiers(bytes)) {
         (Ok(spec), Some(Ok(want))) => {
             assert_eq!(spec, want);
@@ -375,7 +163,7 @@ fn check_parse_spec(bytes: &[u8]) -> bool {
         }
         (Err(FormatError::Malformed { directive }), None)
         | (Err(FormatError::FieldTooLarge { directive }), Some(Err(()))) => {
-            assert!(bytes_eq::<10>(directive.as_bytes(), b"%directive"));
+            assert!(bytes_eq::<2>(directive.as_bytes(), b"%d"));
             false
         }
         _ => panic!("parse_spec differs from the reference"),
@@ -403,19 +191,6 @@ fn parse_spec_matches_reference_len3() {
     kani::cover!(!accepted && bytes == *b"..1");
 }
 
-/// `parse_spec` at the `MAX_FIELD` (4096) limit, on chosen concrete
-/// modifiers: 4096 is accepted as a width or precision, 4097 is
-/// `FieldTooLarge`, and a 21-digit field (past `usize`) is too large too.
-#[kani::proof]
-#[kani::unwind(25)]
-fn parse_spec_field_limit_concrete() {
-    assert!(check_parse_spec(b"4096"));
-    assert!(check_parse_spec(b"-04096.4096"));
-    assert!(!check_parse_spec(b"4097"));
-    assert!(!check_parse_spec(b".4097"));
-    assert!(!check_parse_spec(b"999999999999999999999"));
-}
-
 /// The 75-byte directive window: a conversion 74 bytes after `%` ends a
 /// directive; one byte later the directive is literal text, as is an
 /// incomplete directive at the end. Over-long digit strings are too large.
@@ -437,22 +212,6 @@ fn parse_directive_window_concrete() {
     assert!(pieces.len() == 2);
     assert!(matches!(pieces[0], Piece::Text(text) if text.len() == 75));
     assert!(matches!(pieces[1], Piece::Text("d")));
-}
-
-/// `parse` of arbitrary UTF-8 control strings of exactly 3 bytes
-/// (including multi-byte characters inside a directive) agrees with the
-/// reference and does not panic.
-#[kani::proof]
-#[kani::unwind(5)]
-#[kani::solver(kissat)]
-fn parse_matches_reference_utf8_len3() {
-    let bytes: [u8; 3] = kani::any();
-    let parsed = core::str::from_utf8(&bytes);
-    kani::assume(parsed.is_ok());
-    let (count, error) = check_parse::<3>(parsed.unwrap());
-    kani::cover!(error == 1 && bytes[1] >= 0x80);
-    kani::cover!(count == 1 && bytes[0] >= 0x80);
-    kani::cover!(count == 1 && bytes[0] >= 0xe0);
 }
 
 // ---------------------------------------------------------------------------
@@ -837,60 +596,6 @@ fn append_clips_float_zero() {
     check_clips_float(0.0, "x.e 0.0");
 }
 
-/// `c_exponent` rewrites Rust's exponent spelling as C's: for every
-/// mantissa of three bytes from `0-9.` and every exponent -400..=400,
-/// `<m>e<exp>` becomes `<m>e<sign><at least two digits of |exp|>`.
-#[kani::proof]
-#[kani::unwind(10)]
-#[kani::solver(kissat)]
-fn c_exponent_matches_c() {
-    let mut text = [0u8; 8];
-    let mut i = 0;
-    while i < 3 {
-        text[i] = kani::any_where(|b: &u8| b.is_ascii_digit() || *b == b'.');
-        i += 1;
-    }
-    text[3] = b'e';
-    let exponent: i32 = kani::any_where(|e: &i32| (-400..=400).contains(e));
-    let magnitude = exponent.unsigned_abs();
-    let digits = [
-        u8::try_from(magnitude / 100).unwrap() + b'0',
-        u8::try_from(magnitude / 10 % 10).unwrap() + b'0',
-        u8::try_from(magnitude % 10).unwrap() + b'0',
-    ];
-    // Rust's `LowerExp` exponent: `-` when negative, no leading zeros.
-    let mut len = 4;
-    if exponent < 0 {
-        text[len] = b'-';
-        len += 1;
-    }
-    let first = if magnitude >= 100 {
-        0
-    } else if magnitude >= 10 {
-        1
-    } else {
-        2
-    };
-    let mut d = first;
-    while d < 3 {
-        text[len] = digits[d];
-        len += 1;
-        d += 1;
-    }
-    let input = core::str::from_utf8(&text[..len]).unwrap();
-    let output = c_exponent(input);
-    let mut expected = Expected::new();
-    expected.push_all(&text[..4]);
-    expected.push(if exponent < 0 { b'-' } else { b'+' });
-    let shown = usize::from(magnitude < 100);
-    expected.push_all(&digits[shown..]);
-    assert!(bytes_eq::<8>(output.as_bytes(), expected.as_slice()));
-    kani::cover!(exponent == -5);
-    kani::cover!(exponent == 308);
-    kani::cover!(exponent == 0);
-    kani::cover!(exponent == -324);
-}
-
 // ---------------------------------------------------------------------------
 // `%s` and `%c`.
 // ---------------------------------------------------------------------------
@@ -957,25 +662,21 @@ fn render_lexeme_matches_c() {
     kani::cover!(!cut && used == 3 && bytes[0] >= 0xe0);
 }
 
-/// `render_character` of every byte and spec with width <= 3: the byte
-/// (U+FFFD for >= 128) padded to the width; for NUL, only right-aligned
-/// padding survives.
-#[kani::proof]
-#[kani::unwind(10)]
-#[kani::solver(minisat)]
-fn render_character_matches_c() {
-    let byte: u8 = kani::any();
+/// `render_character` of `byte` with width `width`: the byte (U+FFFD for
+/// >= 128) padded to the width; for NUL, only right-aligned padding
+/// survives. Returns the output length.
+fn check_character(byte: u8, width: usize, left: bool) -> usize {
     let spec = Spec {
-        left: kani::any(),
+        left,
         zero: kani::any(),
-        width: kani::any_where(|w: &usize| *w <= 3),
+        width,
         precision: if kani::any() { Some(kani::any()) } else { None },
     };
     let mut out = String::new();
     render_character(&mut out, byte, spec);
-    let pad = spec.width.saturating_sub(1);
+    let pad = width.saturating_sub(1);
     let mut expected = Expected::new();
-    if !spec.left {
+    if !left {
         expected.push_n(b' ', pad);
     }
     if byte != 0 {
@@ -984,12 +685,26 @@ fn render_character_matches_c() {
         } else {
             expected.push_all("\u{fffd}".as_bytes());
         }
-        if spec.left {
+        if left {
             expected.push_n(b' ', pad);
         }
     }
-    assert!(bytes_eq::<8>(out.as_bytes(), expected.as_slice()));
-    kani::cover!(byte == 0 && spec.left && spec.width == 3 && out.is_empty());
-    kani::cover!(byte == 0 && !spec.left && spec.width == 3 && out.len() == 2);
-    kani::cover!(byte == 200 && spec.left && spec.width == 3 && out.len() == 5);
+    assert!(bytes_eq::<5>(out.as_bytes(), expected.as_slice()));
+    out.len()
+}
+
+/// `render_character` of every byte, both alignments, any precision and
+/// zero flag, at widths 0 and 3 (a symbolic width ran out of memory with
+/// every solver tried).
+#[kani::proof]
+#[kani::unwind(7)]
+fn render_character_matches_c() {
+    let byte: u8 = kani::any();
+    let left: bool = kani::any();
+    let narrow = check_character(byte, 0, left);
+    let wide = check_character(byte, 3, left);
+    kani::cover!(byte == 0 && left && wide == 0);
+    kani::cover!(byte == 0 && !left && wide == 2);
+    kani::cover!(byte == 200 && left && wide == 5 && narrow == 3);
+    kani::cover!(byte == b'A' && narrow == 1);
 }
