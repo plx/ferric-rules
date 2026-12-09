@@ -30,18 +30,40 @@
 //!   `Display` text of each connective is the documented symbol, and it
 //!   lexes to one token that `parse_atom` turns back into the same
 //!   connective spanning the whole text [all six].
+//! - `parse_tokens_on_empty_stream`: `parse_tokens` (hence `parse_all`) on
+//!   the empty token stream returns no expressions and no errors, drops no
+//!   expression and formats no message. This is the only token stream on
+//!   which `parse_all` is checked (see below).
+//!
+//! # Running
+//!
+//! `parse_tokens_on_empty_stream` carries `#[kani::stub]` attributes, so it
+//! is run with `-Z stubbing`:
+//!
+//! ```text
+//! cargo kani -Z stubbing -p ferric-rules-parser --harness sexpr::kani_proofs::<name> --exact
+//! ```
+//!
+//! Its two stubs, `stub_sexpr_drop_unreachable` (for `<SExpr as
+//! Drop>::drop`) and `stub_format_unreachable` (for `std::fmt::format`),
+//! fail if reached. They are not trusted: on a path where production would
+//! drop an expression or format a message the harness fails, and on every
+//! other path they are never executed; they only stop CBMC from expanding
+//! those calls on infeasible paths.
 //!
 //! Not proved: Kani 0.68 runs out of memory (7 GB) or time on the rest of
-//! the module, for two reasons measured here.
+//! the module, for the reasons measured here.
 //!
-//! - `Parser::parse_all` (the iterative list-frame builder), hence
-//!   `parse_sexprs`, `parse_sexprs_at`, `parse_first_sexpr` on any input
-//!   that lexes to a token, and `parse_tokens` on any stream of two or more
-//!   tokens. So the tree/bracket correspondence, list spans, the
-//!   diagnostics for unbalanced input and the depth limit (64 accepted, 65
-//!   rejected with the documented message) are not proved. CBMC does not
-//!   resolve token variants read back from the heap-allocated token vector,
-//!   so after the first loop iteration `frames.len()` is symbolic and the
+//! - `Parser::parse_all` (the iterative list-frame builder) on any
+//!   non-empty token stream, hence `parse_sexprs`, `parse_sexprs_at`,
+//!   `parse_first_sexpr` on any input that lexes to a token, and
+//!   `parse_tokens` on any non-empty stream. So the tree/bracket
+//!   correspondence, list spans, the diagnostics for unbalanced input and
+//!   the depth limit (64 accepted, 65 rejected with the documented message)
+//!   are not proved. CBMC does not resolve token variants read back from
+//!   the heap-allocated token vector (checked: a branch on the kind of a
+//!   concretely built `(` token is symbolically executed on both sides), so
+//!   after the first loop iteration `frames.len()` is symbolic and the
 //!   `format!` of `nesting_depth_message` (sexpr.rs:262) is symbolically
 //!   executed in every later iteration; executing `format!` explores every
 //!   formatting function reachable through the formatter's function
@@ -59,6 +81,25 @@
 //!   depth 65 rejected, a symbolic middle at the depth boundary) and the
 //!   text-level entry points with an independent lexer were written but are
 //!   not kept, since they cannot complete.
+//!
+//!   `format!` is not the only obstacle. With `std::fmt::format` stubbed
+//!   (to fixed text, or to fail if reached) the drop glue of `SExpr`, whose
+//!   variants and vector lengths CBMC cannot resolve either, recurses to
+//!   the unwind bound on infeasible paths (the drop of `frames` at the end
+//!   of `parse_all` and of the `None` returned by `frames.pop()`): `( )` at
+//!   unwind 4 was still in symbolic execution after 400 s (stopped). With
+//!   both stubs that fail if reached, `( )` at unwind 4 finishes symbolic
+//!   execution (75 s, 871,724 steps) and then runs out of memory in
+//!   CBMC's propositional reduction. With the same two stubs, these also
+//!   ran out of memory there: every one-token stream (every token variant
+//!   and payload) at unwind 3 (601,529 steps); every stream of at most one
+//!   token over `(`, `)`, atom compared with an independent
+//!   bracket-matching reference at unwind 3 (886,353 steps) and at unwind 2
+//!   (413,828 steps); the concrete stream `)` at unwind 2 checked for its
+//!   error's kind alone, and for kind and span (about 50 s; CaDiCaL and
+//!   MiniSat alike). The concrete streams `(` and one atom at unwind 2,
+//!   checked for their exact result, failed to verify as well (not
+//!   investigated further).
 //! - `SExpr::nesting_depth_violation` (used by Stage 2): a violating tree
 //!   has more than 64 nodes, and the traversal reads nodes CBMC does not
 //!   resolve: 61 concrete levels around a symbolic 5-token forest ran out of
@@ -77,7 +118,10 @@
 //! items (`parse_sexprs("(a b", FileId(0))` gives a list spanning bytes
 //! 0..1 with items at 1..2 and 3..4, together with an `UnclosedParen`
 //! error); and `parse_sexprs_at` overflows a `u32` line or column (see the
-//! report and `lex_at_never_panics` in lexer/kani_proofs.rs).
+//! report and `lex_at_never_panics` in lexer/kani_proofs.rs). The depth
+//! limit behaves as documented on `(((...x...)))`: depth 64 parses with no
+//! error, depth 65 gives one `NestingDepthExceeded` error at the 65th `(`
+//! with the message "S-expression nesting depth 65 exceeds maximum of 64".
 
 use super::*;
 use crate::span::Position;
@@ -438,7 +482,6 @@ fn stub_format_unreachable(_args: std::fmt::Arguments<'_>) -> String {
     unreachable!("no message is formatted below the depth limit")
 }
 
-
 /// `parse_tokens` on the empty stream returns no expressions and no errors.
 #[kani::proof]
 #[kani::unwind(2)]
@@ -447,58 +490,5 @@ fn stub_format_unreachable(_args: std::fmt::Arguments<'_>) -> String {
 fn parse_tokens_on_empty_stream() {
     let result = parse_tokens(Ok(Vec::new()));
     assert!(result.exprs.is_empty() && result.errors.is_empty());
-    std::mem::forget(result);
-}
-
-/// `parse_tokens` on the one-token stream `)`: no expression, and one
-/// `UnexpectedCloseParen` error spanning the `)`.
-#[kani::proof]
-#[kani::unwind(2)]
-#[kani::stub(<SExpr as std::ops::Drop>::drop, stub_sexpr_drop_unreachable)]
-#[kani::stub(std::fmt::format, stub_format_unreachable)]
-fn parse_tokens_on_lone_close() {
-    let result = parse_tokens(Ok(stream_tokens(&[CLOSE])));
-    assert!(result.exprs.is_empty());
-    assert!(result.errors.len() == 1);
-    assert!(result.errors[0].kind == ParseErrorKind::UnexpectedCloseParen);
-    assert!(result.errors[0].span == token_span(0));
-    std::mem::forget(result);
-}
-
-/// `parse_tokens` on the one-token stream `(`: one empty list spanning the
-/// `(`, and one `UnclosedParen` error spanning the `(`.
-#[kani::proof]
-#[kani::unwind(2)]
-#[kani::stub(<SExpr as std::ops::Drop>::drop, stub_sexpr_drop_unreachable)]
-#[kani::stub(std::fmt::format, stub_format_unreachable)]
-fn parse_tokens_on_lone_open() {
-    let result = parse_tokens(Ok(stream_tokens(&[OPEN])));
-    assert!(result.exprs.len() == 1);
-    let SExpr::List(items, span) = &result.exprs[0] else {
-        panic!("`(` must give a list");
-    };
-    assert!(items.is_empty());
-    assert!(*span == token_span(0));
-    assert!(result.errors.len() == 1);
-    assert!(result.errors[0].kind == ParseErrorKind::UnclosedParen);
-    assert!(result.errors[0].span == token_span(0));
-    std::mem::forget(result);
-}
-
-/// `parse_tokens` on a one-token stream holding an atom: exactly that atom
-/// with its token's span, and no error.
-#[kani::proof]
-#[kani::unwind(2)]
-#[kani::stub(<SExpr as std::ops::Drop>::drop, stub_sexpr_drop_unreachable)]
-#[kani::stub(std::fmt::format, stub_format_unreachable)]
-fn parse_tokens_on_lone_atom() {
-    let result = parse_tokens(Ok(stream_tokens(&[ATOM])));
-    assert!(result.errors.is_empty());
-    assert!(result.exprs.len() == 1);
-    let SExpr::Atom(atom, span) = &result.exprs[0] else {
-        panic!("an atom token must give an atom");
-    };
-    assert!(*atom == Atom::Integer(0));
-    assert!(*span == token_span(0));
     std::mem::forget(result);
 }

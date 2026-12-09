@@ -4,17 +4,19 @@
 //! tables below; every string in them is checked):
 //!
 //! - `parse_accepts_documented_grammar_{0,1,2,3}`: for every string of at
-//!   most 4 characters over `{':', 'a', 'é'}` (121 strings) that the
-//!   documented grammar accepts (`spec_parse`: no `::` gives
-//!   `Unqualified(s)`, the empty string included; exactly one `::`, counted
-//!   without overlap, with non-empty text on both sides gives
-//!   `Qualified { module, name }` split there), `parse_qualified_name`
-//!   returns exactly the grammar's value and the accessors agree with it
-//!   (100 strings accepted, 6 of them qualified). This pins down the
-//!   separator rules on this domain: a `:` next to the separator belongs to
-//!   the local name (`a:::` is `Qualified { module: "a", name: ":" }`,
-//!   because "`::` must appear exactly once" holds with non-overlapping
-//!   counting), and the split is at a byte offset (`é::é`).
+//!   most 4 characters over `{':', 'a', 'é'}` (121 strings),
+//!   `parse_qualified_name` returns exactly what the documented grammar
+//!   gives (`spec_parse`: no `::` gives `Unqualified(s)`, the empty string
+//!   included; exactly one `::`, counted without overlap, with non-empty
+//!   text on both sides gives `Qualified { module, name }` split there;
+//!   anything else is an error), and the accessors agree with the value
+//!   (100 strings accepted, 6 of them qualified, 21 rejected). This pins
+//!   down the separator rules on this domain: a `:` next to the separator
+//!   belongs to the local name (`a:::` is `Qualified { module: "a", name:
+//!   ":" }`, because "`::` must appear exactly once" holds with
+//!   non-overlapping counting), the split is at a byte offset (`é::é`),
+//!   and empty parts and repeated separators (`::`, `::a`, `a::`, `:::a`,
+//!   `::::`) are rejected.
 //! - `text_round_trip_{qualified_M_N,unqualified_N}` (56 harnesses): the
 //!   documented text form of a value (`name`, or `MODULE::name`) parses
 //!   back to the same value exactly when the value is unambiguous: an
@@ -24,9 +26,9 @@
 //!   `{':', 'a'}`): 21 values round-trip; 4 parse to a different value
 //!   (for example module `a:` and name `a`, text `a:::a`, parse as module
 //!   `a` and name `:a`), so formatting is not injective on values built
-//!   directly; for the other 31 the grammar rejects the text. (By the
-//!   grammar, every value the parser returns is unambiguous and its text
-//!   form is the input, so parsed names round-trip.)
+//!   directly; for the other 31 the grammar and production reject the
+//!   text. (By the grammar, every value the parser returns is unambiguous
+//!   and its text form is the input, so parsed names round-trip.)
 //!
 //! `parse_qualified_name` is `s.parse()` (the `FromStr` impl) and
 //! `TryFrom<&str>` is `value.parse()` (qualified_name.rs:93, 109), so these
@@ -34,16 +36,27 @@
 //! on two names in a loop ran out of memory after 480 s: the loop merges
 //! the results, which makes the error path and its `format!` reachable.)
 //!
+//! # Running and trusted base
+//!
+//! Every harness here carries `#[kani::stub(std::fmt::format,
+//! stub_format)]`, so it is run with `-Z stubbing`:
+//!
+//! ```text
+//! cargo kani -Z stubbing -p ferric-rules-parser --harness qualified_name::kani_proofs::<name> --exact
+//! ```
+//!
+//! `stub_format` is TRUSTED: it replaces `format!`, which production uses
+//! only to build the text of an `Err` after deciding to reject, with a
+//! fixed text. Without it Kani cannot execute the rejection path:
+//! `parse_qualified_name("::")` alone ran out of memory (7 GB) after 351 s
+//! at unwind 5 (446 s at unwind 8), exploring every formatting function
+//! reachable through the formatter's function pointers.
+//!
 //! Not proved:
 //!
-//! - Rejection. Production builds its error messages with `format!`, and
-//!   Kani 0.68 cannot execute `format!` here: `parse_qualified_name("::")`
-//!   alone ran out of memory (7 GB) after 351 s at unwind 5 (446 s at
-//!   unwind 8), exploring every formatting function reachable through the
-//!   formatter's function pointers. So the 21 strings of `NAMES` and the 31
-//!   texts of `JOINED` that the grammar rejects are not run through
-//!   production, and neither that malformed names are rejected nor which
-//!   message they get is proved.
+//! - The error messages (stubbed, see above): that a malformed name is
+//!   rejected is proved, which of the three documented messages it gets is
+//!   not.
 //! - `Display`. Kani reports a counterexample to
 //!   `Qualified { module: "a:", name: "a" }.to_string() == "a:::a"` whose
 //!   concrete-playback test takes no inputs, while running the same code
@@ -54,8 +67,11 @@
 //! - Strings built at run time: CBMC does not resolve bytes read back from
 //!   heap strings, so with run-time-built inputs the error branches (and
 //!   `format!`) become reachable; an enumeration over such strings did not
-//!   finish within 10 minutes. Hence the generated literal tables, and no
-//!   symbolic contents or lengths.
+//!   finish within 10 minutes. Even with `format!` stubbed, every string of
+//!   exactly 5 symbolic bytes over `{':', 'a'}` compared with `spec_parse`
+//!   ran out of memory after 473 s at unwind 9 (in the two-way substring
+//!   searcher behind `split_once`). Hence the generated literal tables, and
+//!   no symbolic contents or lengths.
 
 use super::*;
 
@@ -350,56 +366,6 @@ grammar_harnesses! {
     parse_accepts_documented_grammar_1: 31..61 => 18, 0;
     parse_accepts_documented_grammar_2: 61..91 => 28, 3;
     parse_accepts_documented_grammar_3: 91..121 => 28, 3;
-}
-
-/// `parse_qualified_name` on a symbolic string of exactly `N` bytes over
-/// `{':', 'a'}` returns exactly what `spec_parse` gives: `Unqualified` of
-/// the whole text, `Qualified` split at the grammar's separator, or an
-/// error. Returns the grammar's verdict (for covers).
-fn check_symbolic<const N: usize>() -> Spec {
-    let bytes: [u8; N] = kani::any();
-    let mut i = 0;
-    while i < N {
-        kani::assume(bytes[i] == b':' || bytes[i] == b'a');
-        i += 1;
-    }
-    let text = std::str::from_utf8(&bytes).expect("ASCII is UTF-8");
-    let spec = spec_parse(&bytes);
-    let parsed = parse_qualified_name(text);
-    match (&parsed, spec) {
-        (Ok(QualifiedName::Unqualified(name)), Spec::Unqualified) => {
-            assert!(name.as_bytes() == bytes.as_slice());
-        }
-        (Ok(QualifiedName::Qualified { module, name }), Spec::Qualified { at }) => {
-            assert!(module.as_bytes() == &bytes[..at]);
-            assert!(name.as_bytes() == &bytes[at + 2..]);
-        }
-        (Err(_), Spec::Rejected) => {}
-        _ => panic!("the parse must be what the grammar gives"),
-    }
-    std::mem::forget(parsed);
-    spec
-}
-
-macro_rules! symbolic_harnesses {
-    ($($name:ident: $n:literal;)*) => {$(
-        /// `check_symbolic` on every string of exactly this many bytes over
-        /// `{':', 'a'}`.
-        #[kani::proof]
-        #[kani::unwind(9)]
-        #[kani::stub(std::fmt::format, stub_format)]
-        fn $name() {
-            let spec = check_symbolic::<$n>();
-            kani::cover!(spec == Spec::Unqualified);
-            kani::cover!(matches!(spec, Spec::Qualified { at } if at + 3 == $n));
-            kani::cover!(matches!(spec, Spec::Qualified { at: 1 }));
-            kani::cover!(spec == Spec::Rejected);
-        }
-    )*};
-}
-
-symbolic_harnesses! {
-    parse_matches_grammar_symbolic_5: 5;
 }
 
 /// Whether `s` contains `::` anywhere.
