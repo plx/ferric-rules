@@ -984,11 +984,13 @@ fn append_clips_float_non_finite() {
     check_clips_float(f64::from_bits(0xfff8_0000_0000_0001), "x.e nan.0");
 }
 
-/// `append_clips_float` of `0.0` after text holding `.` and `e`: `0.0`.
+/// `append_clips_float` of `0.0` and `-0.0` after text holding `.` and
+/// `e`: `0.0` and `-0.0`.
 #[kani::proof]
 #[kani::unwind(20)]
 fn append_clips_float_zero() {
     check_clips_float(0.0, "x.e 0.0");
+    check_clips_float(-0.0, "x.e -0.0");
 }
 
 /// Probe: `append_clips_float(1.0)` through core's real float formatting.
@@ -1465,6 +1467,7 @@ fn render_float_scientific_matches_c_given_digits() {
 #[kani::unwind(24)]
 #[kani::solver(kissat)]
 #[kani::stub(<f64 as core::fmt::LowerExp>::fmt, stub_lower_exp_ghost)]
+#[kani::stub(core::slice::memchr::memchr, stub_memchr)]
 fn append_clips_float_matches_c_given_digits() {
     let value = any_finite();
     let mut out = String::from("x.e");
@@ -1492,7 +1495,7 @@ fn append_clips_float_matches_c_given_digits() {
 /// when that has no `.` or `e`; docs/compatibility.md gives `1.0`, `1e-05`
 /// and `1e+15`).
 #[cfg(kani_stubbing)]
-const TRUE_DIGITS: [(u64, &str, &str); 20] = [
+const TRUE_DIGITS: [(u64, &str, &str); 21] = [
     (0x3ff0_0000_0000_0000, "1.00000000000000e0", "1.0"),
     (0xbff0_0000_0000_0000, "1.00000000000000e0", "-1.0"),
     (0x3fe0_0000_0000_0000, "5.00000000000000e-1", "0.5"),
@@ -1541,6 +1544,11 @@ const TRUE_DIGITS: [(u64, &str, &str); 20] = [
     ),
     (0x4093_4a45_6d5c_faad, "1.23456780000000e3", "1234.5678"),
     (0xbe84_21f5_f40d_8376, "1.50000000000000e-7", "-1.5e-07"),
+    (
+        0x3fd5_5555_5555_5555,
+        "3.33333333333333e-1",
+        "0.333333333333333",
+    ),
 ];
 
 /// Table stub for `<f64 as LowerExp>::fmt`: the true digits of the chosen
@@ -1571,6 +1579,7 @@ fn stub_lower_exp_table(value: &f64, f: &mut core::fmt::Formatter<'_>) -> core::
 #[kani::proof]
 #[kani::unwind(25)]
 #[kani::stub(<f64 as core::fmt::LowerExp>::fmt, stub_lower_exp_table)]
+#[kani::stub(core::slice::memchr::memchr, stub_memchr)]
 fn append_clips_float_chosen_values() {
     let mut k = 0;
     while k < TRUE_DIGITS.len() {
@@ -1580,4 +1589,158 @@ fn append_clips_float_chosen_values() {
         assert!(out == clips);
         k += 1;
     }
+}
+
+/// Number of integer-part digits the `%f` ghost stub writes for a non-zero
+/// finite magnitude with bits `bits`: 1 to 3 (a fixed function of the
+/// exponent bits, independent of the digits themselves).
+#[cfg(kani_stubbing)]
+fn ghost_integer_digits(bits: u64) -> usize {
+    if bits == 0 {
+        1
+    } else {
+        1 + usize::try_from((bits >> 52) % 3).unwrap()
+    }
+}
+
+/// Ghost stub for `<f64 as Display>::fmt` with a precision: Rust's shape of
+/// `{:.p}` (integer digits, then `.` and `p` digits when `p > 0`) with the
+/// ghost digits, standing for any correctly rounded result. Production
+/// only formats magnitudes of finite values this way; the stub asserts
+/// that.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_display_ghost(value: &f64, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    use core::fmt::Write as _;
+    let bits = value.to_bits();
+    kani::assert(value.is_finite() && bits >> 63 == 0, "a finite magnitude");
+    let precision = f.precision();
+    kani::assert(
+        precision.is_some_and(|p| p < MAX_DIGITS),
+        "an explicit precision",
+    );
+    let precision = precision.unwrap_or(0);
+    let integer = ghost_integer_digits(bits);
+    let mut i = 0;
+    while i < 3 {
+        if i < integer {
+            f.write_char(char::from(b'0' + ghost_digit(bits, i)))?;
+        }
+        i += 1;
+    }
+    if precision > 0 {
+        f.write_char('.')?;
+    }
+    let mut i = 0;
+    while i < MAX_DIGITS {
+        if i < precision {
+            f.write_char(char::from(b'0' + ghost_digit(bits, 3 + i)))?;
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// `render_float` `%f` of every finite value, both flags, width <= 3 and
+/// precision none (6) or 0..=3, against C11 7.21.6.1 given the ghost
+/// digits: the correctly rounded `[-]ddd.ddd` with `precision` digits
+/// after the point (none and no point for 0), sign and padding as for the
+/// other conversions.
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(17)]
+#[kani::solver(kissat)]
+#[kani::stub(<f64 as core::fmt::Display>::fmt, stub_display_ghost)]
+fn render_float_fixed_matches_c_given_digits() {
+    let value = any_finite();
+    let spec = Spec {
+        left: kani::any(),
+        zero: kani::any(),
+        width: kani::any_where(|w: &usize| *w <= 3),
+        precision: if kani::any() {
+            Some(kani::any_where(|p: &usize| *p <= 3))
+        } else {
+            None
+        },
+    };
+    let mut out = String::new();
+    render_float(&mut out, value, Conversion::Fixed, spec);
+    let bits = value.abs().to_bits();
+    let precision = spec.precision.unwrap_or(6);
+    let mut body = Spelling::new();
+    let integer = ghost_integer_digits(bits);
+    let mut i = 0;
+    while i < 3 {
+        if i < integer {
+            body.push(b'0' + ghost_digit(bits, i));
+        }
+        i += 1;
+    }
+    if precision > 0 {
+        body.push(b'.');
+    }
+    let mut i = 0;
+    while i < MAX_DIGITS {
+        if i < precision {
+            body.push(b'0' + ghost_digit(bits, 3 + i));
+        }
+        i += 1;
+    }
+    let expected = spec_padded_long(value.is_sign_negative(), body.as_slice(), spec);
+    assert!(out.as_bytes() == expected.as_slice());
+    kani::cover!(spec.precision.is_none() && out.len() >= 8);
+    kani::cover!(spec.precision == Some(0) && integer == 1 && spec.width == 3 && spec.zero);
+    kani::cover!(value.is_sign_negative() && spec.left && spec.width == 3 && out.len() == 3);
+    kani::cover!(value == 0.0 && value.is_sign_negative());
+}
+
+/// Stub for `core::slice::memchr::memchr` (used by `str::split` on a
+/// `char`): the first index of `x` in `text`, by a plain scan. Core's
+/// version reads words at an alignment Kani treats as unknown, which made
+/// the 75-byte control strings below run out of memory.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_memchr(x: u8, text: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i < text.len() {
+        if text[i] == x {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The 75-byte directive window (`DIRECTIVE_CAPACITY`: CLIPS copies at
+/// most 75 bytes of a directive, `%` included): a conversion letter at
+/// offset 74 completes the directive (`%` and 73 zero flags), one at
+/// offset 75 is beyond the window, so the 75 bytes before it are literal
+/// text and the letter starts a new text piece.
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(80)]
+#[kani::stub(core::slice::memchr::memchr, stub_memchr)]
+fn parse_directive_window_concrete() {
+    let zeros = "0".repeat(73);
+    let inside = format!("%{zeros}d");
+    assert!(inside.len() == 75);
+    let pieces = parse(&inside).unwrap();
+    assert!(
+        pieces
+            == [Piece::Directive(
+                Conversion::Decimal,
+                Spec {
+                    left: false,
+                    zero: true,
+                    width: 0,
+                    precision: None,
+                },
+            )]
+    );
+    let outside = format!("%0{zeros}d");
+    assert!(outside.len() == 76);
+    let pieces = parse(&outside).unwrap();
+    assert!(pieces == [Piece::Text(&outside[..75]), Piece::Text("d")]);
 }

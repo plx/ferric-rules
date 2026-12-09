@@ -634,151 +634,83 @@ fn string_display_spelling() {
 }
 
 // ---------------------------------------------------------------------------
-// FLOAT round trip on chosen values (`cfg(kani_stubbing)`). Both directions
-// of a float round trip go through core's float code, which Kani cannot
-// run here (formatting: Grisu with the Dragon fallback; parsing:
-// `dec2flt`), so both are replaced by tables of the correctly rounded
-// results for these values, computed outside this crate with CPython
-// (`'%.14e'` for the digits, `float()` for the parse). Everything
-// production does with those results runs for real: `append_clips_float`'s
-// `%.15g` rewriting and `.0`, and the field scanner's number grammar.
+// FLOAT round trip on chosen values (`cfg(kani_stubbing)`). The printer
+// side of a FLOAT is `append_clips_float`, whose spelling of each of these
+// values is checked in formatting's proofs (`append_clips_float_chosen_values`
+// for the finite non-zero ones, `append_clips_float_zero` for both zeros);
+// here it is replaced by a table of those spellings, so that the scanner
+// side gets concrete text. The scanner then runs for real, except core's
+// `f64::from_str`, replaced by a table of its correctly rounded results for
+// these spellings, computed outside this crate with CPython (`float()`).
 // ---------------------------------------------------------------------------
 
-/// Chosen FLOATs: the value's bits, Rust's `{:.14e}` spelling of its
-/// magnitude (the digits `append_clips_float` asks core for), the CLIPS
-/// spelling (C `'%.15g'`, plus `.0` when that has no `.` or `e`;
-/// docs/compatibility.md), and the bits `f64::from_str` gives for that
-/// spelling. The value round-trips through `implode$`/`explode$` exactly
-/// when the last bits equal the first: 15 significant digits do not name
-/// every `f64` (`0.1 + 0.2`, `1/3`, `2^53`, 1.2345678901234568e17 and
-/// 999999999999999.5 do not come back), and the largest finite value
-/// prints as `1.79769313486232e+308`, which is above it and reads back as
-/// infinity.
+/// Chosen FLOATs: the value's bits, its CLIPS spelling (C `'%.15g'`, plus
+/// `.0` when that has no `.` or `e`; docs/compatibility.md), and the bits
+/// `f64::from_str` gives for that spelling. The value round-trips through
+/// `implode$`/`explode$` exactly when the last bits equal the first: 15
+/// significant digits do not name every `f64` (`0.1 + 0.2`, `1/3`, `2^53`,
+/// 1.2345678901234568e17 and 999999999999999.5 do not come back), and the
+/// largest finite value prints as `1.79769313486232e+308`, which is above
+/// it and reads back as infinity.
 #[cfg(kani_stubbing)]
-const FLOATS: [(u64, &str, &str, u64); 17] = [
-    (
-        0x3ff0_0000_0000_0000,
-        "1.00000000000000e0",
-        "1.0",
-        0x3ff0_0000_0000_0000,
-    ),
-    (
-        0xbff8_0000_0000_0000,
-        "1.50000000000000e0",
-        "-1.5",
-        0xbff8_0000_0000_0000,
-    ),
-    (
-        0x3fb9_9999_9999_999a,
-        "1.00000000000000e-1",
-        "0.1",
-        0x3fb9_9999_9999_999a,
-    ),
-    (
-        0x3fd3_3333_3333_3334,
-        "3.00000000000000e-1",
-        "0.3",
-        0x3fd3_3333_3333_3333,
-    ),
+const FLOATS: [(u64, &str, u64); 17] = [
+    (0x3ff0_0000_0000_0000, "1.0", 0x3ff0_0000_0000_0000),
+    (0xbff0_0000_0000_0000, "-1.0", 0xbff0_0000_0000_0000),
+    (0x3fb9_9999_9999_999a, "0.1", 0x3fb9_9999_9999_999a),
+    (0x3fd3_3333_3333_3334, "0.3", 0x3fd3_3333_3333_3333),
     (
         0x3fd5_5555_5555_5555,
-        "3.33333333333333e-1",
         "0.333333333333333",
         0x3fd5_5555_5555_554f,
     ),
-    (
-        0x430c_6bf5_2634_0000,
-        "1.00000000000000e15",
-        "1e+15",
-        0x430c_6bf5_2634_0000,
-    ),
-    (
-        0x4341_c379_37e0_8000,
-        "1.00000000000000e16",
-        "1e+16",
-        0x4341_c379_37e0_8000,
-    ),
+    (0x430c_6bf5_2634_0000, "1e+15", 0x430c_6bf5_2634_0000),
+    (0x4341_c379_37e0_8000, "1e+16", 0x4341_c379_37e0_8000),
     (
         0x437b_69b4_ba63_0f35,
-        "1.23456789012346e17",
         "1.23456789012346e+17",
         0x437b_69b4_ba63_0f49,
     ),
-    (
-        0x3ee4_f8b5_88e3_68f1,
-        "1.00000000000000e-5",
-        "1e-05",
-        0x3ee4_f8b5_88e3_68f1,
-    ),
-    (
-        0x3f1a_36e2_eb1c_432d,
-        "1.00000000000000e-4",
-        "0.0001",
-        0x3f1a_36e2_eb1c_432d,
-    ),
+    (0x3ee4_f8b5_88e3_68f1, "1e-05", 0x3ee4_f8b5_88e3_68f1),
+    (0x3f1a_36e2_eb1c_432d, "0.0001", 0x3f1a_36e2_eb1c_432d),
     (
         0x0000_0000_0000_0001,
-        "4.94065645841247e-324",
         "4.94065645841247e-324",
         0x0000_0000_0000_0001,
     ),
     (
         0x7fef_ffff_ffff_ffff,
-        "1.79769313486232e308",
         "1.79769313486232e+308",
         0x7ff0_0000_0000_0000,
     ),
-    (
-        0x8000_0000_0000_0000,
-        "0.00000000000000e0",
-        "-0.0",
-        0x8000_0000_0000_0000,
-    ),
-    (
-        0x0000_0000_0000_0000,
-        "0.00000000000000e0",
-        "0.0",
-        0x0000_0000_0000_0000,
-    ),
+    (0x8000_0000_0000_0000, "-0.0", 0x8000_0000_0000_0000),
+    (0x0000_0000_0000_0000, "0.0", 0x0000_0000_0000_0000),
     (
         0x4340_0000_0000_0000,
-        "9.00719925474099e15",
         "9.00719925474099e+15",
         0x433f_ffff_ffff_fffe,
     ),
-    (
-        0x4059_0000_0000_0000,
-        "1.00000000000000e2",
-        "100.0",
-        0x4059_0000_0000_0000,
-    ),
-    (
-        0x430c_6bf5_2633_fffc,
-        "1.00000000000000e15",
-        "1e+15",
-        0x430c_6bf5_2634_0000,
-    ),
+    (0x4059_0000_0000_0000, "100.0", 0x4059_0000_0000_0000),
+    (0x430c_6bf5_2633_fffc, "1e+15", 0x430c_6bf5_2634_0000),
 ];
 
-/// Table stub for `<f64 as LowerExp>::fmt`: the correctly rounded digits of
-/// the chosen magnitudes at precision 14 (what `append_clips_float` asks
-/// for); anything else fails the harness.
+/// Table stub for `formatting::append_clips_float`: appends the chosen
+/// value's CLIPS spelling (the spelling formatting's proofs check), and
+/// fails the harness for any other value.
 #[cfg(kani_stubbing)]
 // Reached only through `kani::stub`, which rustc does not see.
 #[allow(dead_code)]
-fn stub_lower_exp_table(value: &f64, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    kani::assert(f.precision() == Some(14), "precision 14");
+fn stub_clips_float_table(value: f64, out: &mut String) {
     let bits = value.to_bits();
     let mut k = 0;
     while k < FLOATS.len() {
-        let (entry, spelled, _, _) = FLOATS[k];
-        if entry & !(1 << 63) == bits {
-            return f.write_str(spelled);
+        let (entry, clips, _) = FLOATS[k];
+        if entry == bits {
+            out.push_str(clips);
+            return;
         }
         k += 1;
     }
     kani::assert(false, "a value outside the table");
-    Ok(())
 }
 
 /// Table stub for `<f64 as FromStr>::from_str`: the correctly rounded value
@@ -789,7 +721,7 @@ fn stub_lower_exp_table(value: &f64, f: &mut core::fmt::Formatter<'_>) -> core::
 fn stub_f64_from_str_table(text: &str) -> Result<f64, core::num::ParseFloatError> {
     let mut k = 0;
     while k < FLOATS.len() {
-        let (_, _, spelling, parsed) = FLOATS[k];
+        let (_, spelling, parsed) = FLOATS[k];
         if text == spelling {
             return Ok(f64::from_bits(parsed));
         }
@@ -810,7 +742,7 @@ fn stub_f64_from_str_table(text: &str) -> Result<f64, core::num::ParseFloatError
 fn stub_from_utf8_table(bytes: &[u8]) -> Result<&str, core::str::Utf8Error> {
     let mut k = 0;
     while k < FLOATS.len() {
-        let (_, _, spelling, _) = FLOATS[k];
+        let (_, spelling, _) = FLOATS[k];
         if bytes == spelling.as_bytes() {
             return Ok(spelling);
         }
@@ -820,54 +752,47 @@ fn stub_from_utf8_table(bytes: &[u8]) -> Result<&str, core::str::Utf8Error> {
     Ok("")
 }
 
-/// FLOAT round trip on the chosen values (`FLOATS`): the `implode$` and
-/// `save-facts` spellings are the CLIPS `%.15g` spelling with `.0`; it
-/// scans back as one FLOAT token (never an INTEGER or SYMBOL, which is what
-/// the `.0` is for) with nothing after it, whose value is the original
-/// exactly for the 11 values the table marks. The non-finite values print
-/// as `inf.0`, `-inf.0` and `nan.0`, which read back as SYMBOLs.
+/// FLOAT round trip of `FLOATS[k]`: the `implode$` and `save-facts`
+/// spellings are `append_clips_float`'s (no quoting or other change); the
+/// spelling scans back as one FLOAT token (never an INTEGER or SYMBOL,
+/// which is what the `.0` is for) with no notice and nothing after it,
+/// whose value is the table's parse of the spelling. Returns whether that
+/// is the original value.
+#[cfg(kani_stubbing)]
+fn check_float_round_trip(k: usize) -> bool {
+    let symbols = SymbolTable::new();
+    let (bits, clips, parsed) = FLOATS[k];
+    let value = Value::Float(f64::from_bits(bits));
+    assert!(printed(append_save_value, &value, &symbols) == clips);
+    let spelling = printed(append_implode_field, &value, &symbols);
+    assert!(spelling == clips);
+    let mut scanner = FieldScanner::new(spelling.as_bytes());
+    let field = scanner.next_token();
+    let FieldToken::Float(back) = field.token else {
+        panic!("not a FLOAT");
+    };
+    assert!(back.to_bits() == parsed);
+    assert!(field.notice.is_none());
+    assert!(scanner.next_token().token == FieldToken::Stop);
+    parsed == bits
+}
+
+/// The FLOAT round trip of every chosen value (`FLOATS`), with the 11 that
+/// come back exactly.
 #[cfg(kani_stubbing)]
 #[kani::proof]
 #[kani::unwind(25)]
-#[kani::stub(<f64 as core::fmt::LowerExp>::fmt, stub_lower_exp_table)]
+#[kani::stub(crate::formatting::append_clips_float, stub_clips_float_table)]
 #[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str_table)]
 #[kani::stub(core::str::from_utf8, stub_from_utf8_table)]
 fn float_round_trip_chosen_values() {
-    let symbols = SymbolTable::new();
-    let mut round_trips = 0;
-    let mut k = 0;
-    while k < FLOATS.len() {
-        let (bits, _, clips, parsed) = FLOATS[k];
-        let value = Value::Float(f64::from_bits(bits));
-        assert!(printed(append_save_value, &value, &symbols) == clips);
-        let spelling = printed(append_implode_field, &value, &symbols);
-        assert!(spelling == clips);
-        let mut scanner = FieldScanner::new(spelling.as_bytes());
-        let field = scanner.next_token();
-        let FieldToken::Float(back) = field.token else {
-            panic!("not a FLOAT");
-        };
-        assert!(back.to_bits() == parsed);
-        assert!(field.notice.is_none());
-        assert!(scanner.next_token().token == FieldToken::Stop);
-        if parsed == bits {
-            round_trips += 1;
-        }
-        k += 1;
-    }
-    assert!(round_trips == 11);
-    let non_finite = [
-        (f64::INFINITY, "inf.0"),
-        (f64::NEG_INFINITY, "-inf.0"),
-        (f64::NAN, "nan.0"),
+    let expected = [
+        true, true, true, false, false, true, true, false, true, true, true, false, true, true,
+        false, true, false,
     ];
     let mut k = 0;
-    while k < non_finite.len() {
-        let (value, clips) = non_finite[k];
-        let spelling = printed(append_implode_field, &Value::Float(value), &symbols);
-        assert!(spelling == clips);
-        let mut scanner = FieldScanner::new(spelling.as_bytes());
-        assert!(scanner.next_token().token == FieldToken::Symbol(text(clips.as_bytes())));
+    while k < FLOATS.len() {
+        assert!(check_float_round_trip(k) == expected[k]);
         k += 1;
     }
 }

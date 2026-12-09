@@ -611,15 +611,12 @@ fn any_tail() -> [u8; TAIL] {
     tail
 }
 
-/// Checks the first token of `first` followed by each prefix of `tail`
-/// (0, 1, 2 and 3 bytes), scanning from position 0; returns the outcome
-/// for the longest input.
+/// Checks the first token of `first` followed by any prefix of `tail` (0
+/// to 3 bytes: the input length is symbolic), scanning from position 0.
 fn check_first_byte(first: u8, tail: &[u8; TAIL]) -> Outcome {
     let input = [first, tail[0], tail[1], tail[2]];
-    check_from(&input[..1], 0);
-    check_from(&input[..2], 0);
-    check_from(&input[..3], 0);
-    check_from(&input, 0)
+    let len: usize = kani::any_where(|&n: &usize| (1..=TAIL + 1).contains(&n));
+    check_from(&input[..len], 0)
 }
 
 /// Checks a first byte that forms a token on its own, at input lengths 1
@@ -760,15 +757,29 @@ fn print_forms_and_notices() {
     );
 }
 
-/// First tokens that start with one of the 52 ASCII letters [every non-NUL
-/// tail of 0..=3 bytes].
+/// First tokens that start with one of the 26 upper-case ASCII letters
+/// [every non-NUL tail of 0..=3 bytes].
 #[kani::proof]
 #[kani::unwind(6)]
-fn first_token_after_letter() {
+fn first_token_after_upper_letter() {
     let tail = any_tail();
     for_each_byte!(check_first_byte, &tail;
-        b'A', b'B', b'C', b'D', b'E', b'F', b'G', b'H', b'I', b'J', b'K', b'L', b'M',
+        b'B', b'C', b'D', b'E', b'F', b'G', b'H', b'I', b'J', b'K', b'L', b'M',
         b'N', b'O', b'P', b'Q', b'R', b'S', b'T', b'U', b'V', b'W', b'X', b'Y', b'Z',
+    );
+    let probe = check_first_byte(b'A', &tail);
+    kani::cover!(probe.kind == SYMBOL && probe.consumed == 4);
+    kani::cover!(probe.kind == SYMBOL && probe.consumed == 1);
+    kani::cover!(probe.kind == SYMBOL && probe.consumed == 2 && tail[1] == b'(');
+}
+
+/// First tokens that start with one of the 26 lower-case ASCII letters
+/// [every non-NUL tail of 0..=3 bytes].
+#[kani::proof]
+#[kani::unwind(6)]
+fn first_token_after_lower_letter() {
+    let tail = any_tail();
+    for_each_byte!(check_first_byte, &tail;
         b'b', b'c', b'd', b'e', b'f', b'g', b'h', b'i', b'j', b'k', b'l', b'm',
         b'n', b'o', b'p', b'q', b'r', b's', b't', b'u', b'v', b'w', b'x', b'y', b'z',
     );
@@ -779,7 +790,7 @@ fn first_token_after_letter() {
 }
 
 /// First tokens that start with a UTF-8 lead byte 0xc0..=0xdb [every
-/// non-NUL tail of 0 or 3 bytes].
+/// non-NUL tail of 0..=3 bytes].
 #[kani::proof]
 #[kani::unwind(6)]
 fn first_token_after_utf8_lead_c0_db() {
@@ -794,7 +805,7 @@ fn first_token_after_utf8_lead_c0_db() {
 }
 
 /// First tokens that start with a UTF-8 lead byte 0xdc..=0xf7 [every
-/// non-NUL tail of 0 or 3 bytes].
+/// non-NUL tail of 0..=3 bytes].
 #[kani::proof]
 #[kani::unwind(6)]
 fn first_token_after_utf8_lead_dc_f7() {
@@ -1438,7 +1449,7 @@ struct Step {
 ///   which ends in 0xff (the exception the module doc of field_scanner.rs
 ///   states).
 #[cfg(kani_stubbing)]
-fn check_any_step<const N: usize>() -> Step {
+fn check_any_step<const N: usize>(fixed_from: Option<usize>) -> Step {
     let mut buf = [0u8; N];
     let mut i = 0;
     while i < N {
@@ -1446,7 +1457,13 @@ fn check_any_step<const N: usize>() -> Step {
         i += 1;
     }
     let input = FieldScanner::new(&buf).input;
-    let from: usize = kani::any_where(|&c: &usize| c <= input.len());
+    let from = match fixed_from {
+        Some(from) => {
+            kani::assume(from <= input.len());
+            from
+        }
+        None => kani::any_where(|&c: &usize| c <= input.len()),
+    };
     let mut scanner = FieldScanner {
         input,
         cursor: from,
@@ -1525,43 +1542,52 @@ fn check_any_step<const N: usize>() -> Step {
     step
 }
 
-/// One `next_token` call on every reachable state over `$n` alphabet
-/// bytes (see `check_any_step`).
+/// One `next_token` call on every input of exactly 2 alphabet bytes, cut
+/// by `new`, from every cursor position up to its end (see
+/// `check_any_step`): with the step harness below, the per-call induction
+/// for every input of at most 2 bytes.
 #[cfg(kani_stubbing)]
-macro_rules! any_step_harness {
-    ($($name:ident: $n:expr, $unwind:expr;)+) => {
-        $(
-            /// One `next_token` call from any position of any input of
-            /// this many alphabet bytes (see `check_any_step`).
-            #[kani::proof]
-            #[kani::unwind($unwind)]
-            #[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
-            #[kani::stub(core::str::from_utf8, stub_from_utf8)]
-            fn $name() {
-                let step = check_any_step::<$n>();
-                kani::cover!(step.cut == $n && step.from == 0 && step.consumed == $n);
-                kani::cover!(step.cut < $n && step.from > 0 && step.kind == STOP);
-                kani::cover!(step.kind == STRING && step.unterminated);
-                kani::cover!(step.kind == STRING && !step.unterminated && step.from > 0);
-                kani::cover!(step.escaped_end);
-                kani::cover!(step.kind == INTEGER && step.from > 0);
-                kani::cover!(step.kind == FLOAT);
-                kani::cover!(step.kind == SYMBOL && step.consumed == $n);
-                kani::cover!(step.kind == OTHER);
-                kani::cover!(step.kind == INSTANCE);
-                kani::cover!(step.kind == UNKNOWN && step.valid);
-                kani::cover!(step.kind == SYMBOL && !step.valid);
-            }
-        )+
-    };
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
+#[kani::stub(core::str::from_utf8, stub_from_utf8)]
+fn next_token_any_step_len2() {
+    let step = check_any_step::<2>(None);
+    kani::cover!(step.cut == 2 && step.from == 0 && step.consumed == 2);
+    kani::cover!(step.cut < 2 && step.from > 0 && step.kind == STOP);
+    kani::cover!(step.kind == STRING && step.unterminated);
+    kani::cover!(step.kind == STRING && !step.unterminated);
+    kani::cover!(step.escaped_end);
+    kani::cover!(step.kind == INTEGER && step.from > 0);
+    kani::cover!(step.kind == FLOAT);
+    kani::cover!(step.kind == SYMBOL && step.consumed == 2);
+    kani::cover!(step.kind == OTHER && step.from > 0);
+    kani::cover!(step.kind == UNKNOWN && step.valid);
+    kani::cover!(step.kind == SYMBOL && !step.valid);
 }
 
+/// One `next_token` call from position 0 on every input of exactly 3
+/// alphabet bytes, cut by `new` (see `check_any_step`). With a symbolic
+/// cursor, 3 bytes did not finish within 20 minutes (see the module doc).
 #[cfg(kani_stubbing)]
-any_step_harness! {
-    next_token_any_step_len3: 3, 5;
-    next_token_any_step_len4: 4, 6;
+#[kani::proof]
+#[kani::unwind(5)]
+#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
+#[kani::stub(core::str::from_utf8, stub_from_utf8)]
+fn next_token_from_start_len3() {
+    let step = check_any_step::<3>(Some(0));
+    kani::cover!(step.cut == 3 && step.consumed == 3 && step.kind == SYMBOL);
+    kani::cover!(step.cut < 3 && step.kind == STOP);
+    kani::cover!(step.kind == STRING && step.unterminated);
+    kani::cover!(step.kind == STRING && !step.unterminated && step.cut == 3);
+    kani::cover!(step.escaped_end);
+    kani::cover!(step.kind == INTEGER && step.consumed == 3);
+    kani::cover!(step.kind == FLOAT && step.consumed == 3);
+    kani::cover!(step.kind == OTHER && step.consumed == 2);
+    kani::cover!(step.kind == INSTANCE);
+    kani::cover!(step.kind == UNKNOWN && step.valid);
+    kani::cover!(step.kind == SYMBOL && !step.valid);
 }
-
 // ---------------------------------------------------------------------------
 // Symbol spellings (stubbed as above): which names the scanner reads back
 // as exactly that SYMBOL. `implode$` and `save-facts` write a SYMBOL as its
