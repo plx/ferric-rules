@@ -39,8 +39,10 @@
 //!   first CR or LF or at the end and emits nothing [`;` + 4 bytes over a
 //!   letter, space, `;`, `"`, CR, LF and `é`].
 //! - `lex_string_unterminated_runs_to_the_end`: `"c` is one
-//!   `UnterminatedString` error to the end of input except `""`, and a
-//!   final lone backslash is dropped [every ASCII character `c`].
+//!   `UnterminatedString` error spanning the whole input (also for a final
+//!   lone backslash) except `""`, which is one empty `String` token [every
+//!   ASCII character `c`; the error carries no decoded text, so decoding is
+//!   not checked by this harness].
 //! - `lex_string_contents_follow_the_escape_rule`: string literals decode
 //!   per Ferric's rule (`\n`, `\t`, `\r` become LF, TAB, CR; `\"` and
 //!   `\\` become `"` and `\`; any other escaped character keeps its
@@ -61,6 +63,10 @@
 //!   `InstanceName` of the text between the brackets exactly when longer
 //!   than two bytes and closed by `]` [the templates `a:cb` and `[a]c` for
 //!   the same seven characters; concrete].
+//! - `lex_variable_and_symbol_boundaries`: the cases those templates miss:
+//!   `?*::b*` (no separator before a name), `?*a::b::c*` (at most one
+//!   separator in a global), `a::b::c` (any number in a symbol) and `[]`
+//!   (a `Symbol`, not an empty `InstanceName`) [concrete].
 //!
 //! Whole sources:
 //! - `lex_whole_source_rule_shape`, `lex_whole_source_globals_and_operators`,
@@ -71,13 +77,17 @@
 //!   expression (up to the first token at which the count of `(` minus `)`
 //!   is at most zero) [three concrete sources covering every token kind but
 //!   `Float`, CR, LF and CRLF, comments, escapes and `é`].
+//! - `lex_whole_source_nested_expression`: the same on `((a)b)c`, where
+//!   `lex_first` must track nesting depth (6 of 7 tokens).
 //! - `lex_reports_unterminated_strings_in_bounds` [concrete sources].
 //! - `lex_at_shifts_positions_by_the_start`: `lex_at` equals `lex` with
 //!   lines shifted by `line - 1` and first-line columns by `column - 1`
 //!   (`0` meaning `1`), for tokens and errors [one concrete source with CR,
 //!   LF, CRLF, a multi-line string and `é`, and one unterminated string;
 //!   every `u32` line up to `u32::MAX` minus the number of line endings and
-//!   every column up to `u32::MAX` minus the number of characters].
+//!   every column up to `u32::MAX` minus the number of characters on the
+//!   first line, i.e. exactly the starts whose positions are
+//!   representable].
 //! - `lex_at_never_panics`: **expected to fail**, defect 1.
 //!
 //! Defects:
@@ -107,7 +117,9 @@
 //! `scan_number` calls `str::parse::<f64>` (see
 //! numeric_scanner/kani_proofs.rs), and the unexpected-character arm, whose
 //! `format!("{ch:?}")` pulls in the formatting machinery; CBMC prunes
-//! neither for alphabets that avoid them. So the dispatcher `lex_until`
+//! neither for alphabets that avoid them (building each byte from `match`
+//! arms that assign constants did not prune `scan_number`'s float branch
+//! either; see numeric_scanner/kani_proofs.rs). So the dispatcher `lex_until`
 //! itself (its whitespace, delimiter and operator arms, the `=`/`<`/`$`
 //! look-ahead, the `first_only` depth logic) is checked only on the
 //! concrete sources above; `Float` tokens and `UnexpectedCharacter` errors
@@ -522,9 +534,12 @@ fn check_lex_string(source: &str, rule: EscapeRule) -> (bool, usize) {
     (close.is_some(), len)
 }
 
-/// `"c` (no closing quote) for every ASCII character `c`: unterminated,
-/// with one error to the end of input, except `""`; a final lone backslash
-/// is dropped.
+/// `"c` (no closing quote) for every ASCII character `c`: one
+/// `UnterminatedString` error spanning the whole input (a final lone
+/// backslash included), except `""`, which is one empty `String` token.
+/// An unterminated literal's error carries no decoded text, so for every
+/// `c` but `"` the oracle's decoded length is not compared with anything
+/// the lexer produces (the covers on `len` only exercise the oracle).
 #[kani::proof]
 #[kani::unwind(4)]
 fn lex_string_unterminated_runs_to_the_end() {
@@ -532,9 +547,10 @@ fn lex_string_unterminated_runs_to_the_end() {
     let c = char::from(b);
     let bytes = [b'"', b];
     let (terminated, len) = check_lex_string(as_source(&bytes), EscapeRule::Ferric);
-    kani::cover!(terminated && c == '"');
-    kani::cover!(!terminated && c == '\\' && len == 0);
-    kani::cover!(!terminated && c == 'a' && len == 1);
+    assert_eq!(terminated, c == '"');
+    kani::cover!(terminated && c == '"' && len == 0);
+    kani::cover!(!terminated && c == '\\');
+    kani::cover!(!terminated && c == 'a');
 }
 
 /// Lexes the literal `"\c"` (when `escaped`) or `"c"` for the concrete
@@ -870,6 +886,22 @@ fn lex_symbol_spelling_is_the_maximal_source_text() {
     }
 }
 
+/// The boundaries the templates above never reach (the first, second and
+/// fourth were found by mutations the template harnesses did not detect):
+/// a global's module separator needs a non-empty name before it (`?*::b*`
+/// is the empty global `?*`), a global takes at most one separator
+/// (`?*a::b::c*` is `?*a::b`), a symbol takes any number (`a::b::c` is one
+/// symbol), and `[]` (two bytes) is a `Symbol`, not an empty
+/// `InstanceName` (see `check_variable` and `check_symbol`).
+#[kani::proof]
+#[kani::unwind(24)]
+fn lex_variable_and_symbol_boundaries() {
+    assert_eq!(check_variable("?*::b*"), 2);
+    assert_eq!(check_variable("?*a::b::c*"), 6);
+    assert_eq!(check_symbol("a::b::c"), 7);
+    assert_eq!(check_symbol("[]"), 2);
+}
+
 // ---------------------------------------------------------------------------
 // Whole sources (concrete text; see the module doc for why).
 // ---------------------------------------------------------------------------
@@ -970,6 +1002,17 @@ fn lex_whole_source_comments_strings_numbers() {
     check_whole_source("; c\r\n\"a\\\"\\n\" 1st\r-7 \u{e9}\n");
 }
 
+/// `check_whole_source` on nested parentheses followed by a second
+/// expression: `lex_first` must count depth through the inner `(a)` and stop
+/// after the outer `)` (6 of the 7 tokens). The other whole sources have at
+/// most one `)` in their first expression, so they do not distinguish
+/// depth counting from stopping at the first `)`.
+#[kani::proof]
+#[kani::unwind(24)]
+fn lex_whole_source_nested_expression() {
+    check_whole_source("((a)b)c");
+}
+
 /// On a source with an unterminated string, `lex` reports one
 /// `UnterminatedString` error spanning from the quote to the end of input,
 /// with the independently counted positions; `lex_first` reports it only
@@ -998,12 +1041,31 @@ fn lex_reports_unterminated_strings_in_bounds() {
     assert_eq!(errors[0].span.end.offset, 3);
 }
 
-/// Number of line endings (CR, LF, CRLF) and of characters in a source.
-fn line_endings_and_chars(bytes: &[u8]) -> (u32, u32) {
+/// A character that starts no token (`,`, which CLIPS would read as a
+/// symbol: defect 3) is one `UnexpectedCharacter` error spanning exactly
+/// that character, at the independently counted position on the second
+/// line.
+#[kani::proof]
+#[kani::unwind(24)]
+fn lex_reports_unexpected_characters_in_bounds() {
+    let source = "a\n,";
+    let bytes = source.as_bytes();
+    let errors = lex(source, FileId(0)).expect_err("',' starts no token");
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].kind, ParseErrorKind::UnexpectedCharacter);
+    assert_eq!(
+        errors[0].span,
+        Span::new(spec_position(bytes, 2), spec_position(bytes, 3), FileId(0))
+    );
+}
+
+/// Number of line endings (CR, LF, CRLF) in a source, and of characters
+/// before its first CR or LF (the columns its first line advances).
+fn line_endings_and_first_line_chars(bytes: &[u8]) -> (u32, u32) {
     let (line, _) = spec_line_column(bytes, bytes.len());
     let mut chars = 0;
     let mut i = 0;
-    while i < bytes.len() {
+    while i < bytes.len() && bytes[i] != b'\r' && bytes[i] != b'\n' {
         if (bytes[i] & 0xc0) != 0x80 {
             chars += 1;
         }
@@ -1016,20 +1078,27 @@ fn line_endings_and_chars(bytes: &[u8]) -> (u32, u32) {
 /// with every position moved to start at `line.max(1)`/`column.max(1)`:
 /// offsets unchanged, lines shifted by `line - 1`, and columns on the first
 /// line shifted by `column - 1` (the `parse_sexprs_at` contract), for every
-/// `u32` line and column whose shifted values are representable (the others
-/// are the overflow defect shown by `lex_at_never_panics`); error spans
-/// move the same way.
+/// `u32` line and column whose shifted values are representable (the
+/// largest line is the start line plus the number of line endings, the
+/// largest column the start column plus the characters of the first line;
+/// the other inputs are the overflow defect shown by
+/// `lex_at_never_panics`); error spans move the same way.
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_at_shifts_positions_by_the_start() {
     let source = "(a\r\n ?x\n\"s\r\nt\" \u{e9})";
     let bytes = source.as_bytes();
-    let (endings, chars) = line_endings_and_chars(bytes);
+    let open = "\n\"x";
+    let (endings, first_chars) = line_endings_and_first_line_chars(bytes);
+    let (open_endings, open_first_chars) = line_endings_and_first_line_chars(open.as_bytes());
+    let endings = endings.max(open_endings);
+    let first_chars = first_chars.max(open_first_chars);
     let line: u32 = kani::any();
     let column: u32 = kani::any();
     let (first_line, first_column) = (line.max(1), column.max(1));
-    // Exactly the representable results; not a documented precondition.
-    kani::assume(first_line <= u32::MAX - endings && first_column <= u32::MAX - chars);
+    // Exactly the inputs whose positions are representable for both
+    // sources; not a documented precondition.
+    kani::assume(first_line <= u32::MAX - endings && first_column <= u32::MAX - first_chars);
     let shift = |p: Position| Position {
         offset: p.offset,
         line: p.line + (first_line - 1),
@@ -1049,15 +1118,16 @@ fn lex_at_shifts_positions_by_the_start() {
         assert_eq!(shift(a.span.end), b.span.end);
     }
 
-    let open = "\n\"x";
     let base = lex(open, FileId(0)).expect_err("unterminated");
     let moved = lex_at(open, FileId(0), line, column).expect_err("unterminated");
+    assert_eq!(base.len(), moved.len());
+    assert_eq!(base[0].kind, moved[0].kind);
     assert_eq!(shift(base[0].span.start), moved[0].span.start);
     assert_eq!(shift(base[0].span.end), moved[0].span.end);
 
     kani::cover!(line == 0 && column == 0);
     kani::cover!(first_line == u32::MAX - endings);
-    kani::cover!(first_column == u32::MAX - chars);
+    kani::cover!(first_column == u32::MAX - first_chars);
 }
 
 /// **Expected to fail** (a defect, see `advance_never_overflows` in

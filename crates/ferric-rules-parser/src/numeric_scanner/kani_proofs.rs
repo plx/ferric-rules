@@ -53,7 +53,11 @@
 //! two symbolic bytes, `[digit, '.', digit]`, one symbolic byte inside a
 //! four-byte template, and even a harness with two concrete float spellings
 //! (`1.5 `, `-.5e1`) each ran out of the 7 GB budget. CBMC does not prune the
-//! branch for alphabets that exclude `.`/`e`/`E` either. Kani stubbing would
+//! branch for alphabets that exclude `.`/`e`/`E` either, whether the
+//! alphabet is imposed with `kani::assume` or by building each byte from
+//! `match` arms that assign constants (5 such bytes over digits, signs, every
+//! delimiter, a letter, UTF-8 lead/continuation bytes, tab and 0xff ran out
+//! of memory in `dec2flt` after 5 minutes). Kani stubbing would
 //! remove the cost but needs `-Z stubbing`, which would break the crate's
 //! plain `cargo kani` run. So the "every input up to ~5 bytes" reference
 //! check, float values (documented as Rust's correctly rounded parse of the
