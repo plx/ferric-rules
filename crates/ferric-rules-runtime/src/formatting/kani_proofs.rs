@@ -943,13 +943,17 @@ fn stub_memchr(x: u8, text: &[u8]) -> Option<usize> {
 #[kani::unwind(80)]
 #[kani::stub(core::slice::memchr::memchr, stub_memchr)]
 fn parse_directive_window_concrete() {
-    // Built without `format!`, which Kani does not get through (see the
-    // module doc).
-    let mut inside = String::from("%");
-    inside.push_str(&"0".repeat(73));
-    inside.push('d');
+    // String literals: built at run time (`format!`, or `str::repeat` and
+    // pushes) the text is no longer constant to Kani and the run ran out of
+    // memory.
+    let inside: &str = concat!(
+        "%",
+        "0000000000000000000000000000000000000000",
+        "000000000000000000000000000000000",
+        "d"
+    );
     assert!(inside.len() == 75);
-    let pieces = parse(&inside).unwrap();
+    let pieces = parse(inside).unwrap();
     assert!(
         pieces
             == [Piece::Directive(
@@ -962,10 +966,13 @@ fn parse_directive_window_concrete() {
                 },
             )]
     );
-    let mut outside = String::from("%0");
-    outside.push_str(&"0".repeat(73));
-    outside.push('d');
+    let outside: &str = concat!(
+        "%0",
+        "0000000000000000000000000000000000000000",
+        "000000000000000000000000000000000",
+        "d"
+    );
     assert!(outside.len() == 76);
-    let pieces = parse(&outside).unwrap();
+    let pieces = parse(outside).unwrap();
     assert!(pieces == [Piece::Text(&outside[..75]), Piece::Text("d")]);
 }

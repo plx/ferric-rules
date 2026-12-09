@@ -22,7 +22,7 @@
 //!   `12` reads back as INTEGER 12, `[w]` as INSTANCE-NAME `w`, `?x` as a
 //!   variable token (a STRING for `explode$`), `a b` as two SYMBOLs, and the
 //!   empty symbol as nothing. Which names read back in general is
-//!   field_scanner's `symbol_name_reads_back_iff_reference`.
+//!   field_scanner's `symbol_name_reads_back_iff_reference_*`.
 //! - `instance_name_spelling`: an instance name prints bracketed in every
 //!   context (`[crlf]`, not expanded) and reads back as the same instance
 //!   name.
@@ -89,7 +89,7 @@
 //!   handles poorly, so each harness interns one concrete name (and leaks
 //!   the table, whose drop only costs time). Symbolic names are covered on
 //!   the scanner side only (field_scanner's
-//!   `symbol_name_reads_back_iff_reference`), using that the printer
+//!   `symbol_name_reads_back_iff_reference_*`), using that the printer
 //!   writes the name verbatim.
 //! - FLOATs: the spelling of finite non-zero values (`append_clips_float`
 //!   through core's float formatting) is not covered (see formatting's

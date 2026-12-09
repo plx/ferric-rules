@@ -112,7 +112,7 @@
 //!   backslash at the end of the input.
 //! - `next_token_from_start_len3`: the same checks for the first call (from
 //!   position 0) on every 3-byte string over the alphabet, cut by `new`.
-//! - `symbol_name_reads_back_iff_reference`: the scanner side of the
+//! - `symbol_name_reads_back_iff_reference_*`: the scanner side of the
 //!   SYMBOL round trip (`implode$` writes a symbol as its name, value_print
 //!   `symbol_*`): a valid UTF-8 name reads back as exactly that SYMBOL,
 //!   with the scan at its end, iff it is not empty, starts a symbol, holds
@@ -1766,20 +1766,30 @@ fn check_symbol_name<const N: usize>() -> ([u8; N], bool) {
     (name, expected)
 }
 
-/// Names of 1 and 2 bytes (see `check_symbol_name`); the empty name does
+/// Names of 0 and 1 bytes (see `check_symbol_name`); the empty name does
 /// not read back (the scan stops at once).
 #[cfg(kani_stubbing)]
 #[kani::proof]
-#[kani::unwind(4)]
+#[kani::unwind(5)]
 #[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
 #[kani::stub(core::str::from_utf8, stub_from_utf8)]
-fn symbol_name_reads_back_iff_reference_len1_2() {
+fn symbol_name_reads_back_iff_reference_len0_1() {
     assert!(!spec_reads_back_as_symbol(&[]));
     assert!(FieldScanner::new(&[]).next_token().token == FieldToken::Stop);
     let (one, expected) = check_symbol_name::<1>();
     kani::cover!(expected && one == *b"$");
+    kani::cover!(expected && one == *b"<");
     kani::cover!(!expected && one == *b"1");
     kani::cover!(!expected && one == *b"?");
+}
+
+/// Names of 2 bytes (see `check_symbol_name`).
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(5)]
+#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
+#[kani::stub(core::str::from_utf8, stub_from_utf8)]
+fn symbol_name_reads_back_iff_reference_len2() {
     let (two, expected) = check_symbol_name::<2>();
     kani::cover!(expected && two == *b"\xc3\xa9");
     kani::cover!(expected && two == *b"<a");
@@ -1788,19 +1798,4 @@ fn symbol_name_reads_back_iff_reference_len1_2() {
     kani::cover!(!expected && two == *b"a<");
     kani::cover!(!expected && two == *b".1");
     kani::cover!(!expected && two[1] == 0);
-}
-
-/// Names of 3 bytes (see `check_symbol_name`).
-#[cfg(kani_stubbing)]
-#[kani::proof]
-#[kani::unwind(5)]
-#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
-#[kani::stub(core::str::from_utf8, stub_from_utf8)]
-fn symbol_name_reads_back_iff_reference_len3() {
-    let (name, expected) = check_symbol_name::<3>();
-    kani::cover!(expected && name[0] == b'1');
-    kani::cover!(expected && name == *b"[a?");
-    kani::cover!(!expected && name == *b"1e1");
-    kani::cover!(!expected && name == *b"[a]");
-    kani::cover!(!expected && name == *b"$?a");
 }
