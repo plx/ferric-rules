@@ -20,7 +20,15 @@
 //!   what production `scan_number` returns: `consumed`,
 //!   `integer_overflow`, the kind, the integer value, and the float's bit
 //!   pattern. Production panic and overflow freedom on these inputs follows
-//!   from Kani's default checks. Unwind 7.
+//!   from Kani's default checks, except inside `f64::from_str`, which is
+//!   stubbed (see below): there the stub asserts that the text is in the
+//!   documented `f64::from_str` grammar instead. Unwind 7.
+//! * `scan_number_refines_production_representatives_7`: the same
+//!   equality on every 7-byte input over one representative of each byte
+//!   class (`class_representative`: `0 9 + - . e E`, space, `)`, LF, `x`,
+//!   0x80, 0xc3, 0xff), long enough for a token through every phase with
+//!   every optional part (`+9.9e-9`) and for a stray continuation byte
+//!   after a 6-byte number. Unwind 9.
 //! * `scan_number_meets_documented_spec_N`, N = 1..=5: production
 //!   `scan_number` against oracles written from the documentation, not
 //!   from the model: on valid UTF-8 (`str::from_utf8`) starting with an
@@ -43,6 +51,16 @@
 //!   `scan_number`). Covers reach both saturations, both exact limits
 //!   (`-9223372036854775808`, `+9223372036854775807`) and in-range values
 //!   of both signs. Unwind 22.
+//! * `scan_integer_matches_oracle_up_to_21`: the same three-way agreement
+//!   on every INTEGER token of 1 to 21 bytes, the length symbolic, with
+//!   covers at lengths 1, 2, below 19, and at the limits for lengths 19,
+//!   20 and 21. Unwind 22.
+//! * `byte_classes_match_model_and_documentation`: for every byte,
+//!   production `is_symbol_continuation` and `is_utf8_start` (both `pub`,
+//!   and used directly by the runtime field scanner) equal their model
+//!   transcriptions and the documentation oracle (`!clips_delimiter_oracle`,
+//!   0xc0..=0xf7), linking the Verus postconditions of these two functions
+//!   to production for all inputs.
 //!
 //! # The float conversion stub (`-Z stubbing`)
 //!
@@ -52,7 +70,8 @@
 //! without the flag Kani refuses to build a selected stubbed harness
 //! ("Using the stub attribute requires activating the unstable `stubbing`
 //! feature"). Harnesses without the attribute are unaffected: the
-//! `scan_integer` harnesses verify with the plain command. Without the stub,
+//! `scan_integer` and byte-class harnesses verify with the plain command
+//! (and with the flag). Without the stub,
 //! production `scan_number` ran out of memory in CBMC's propositional
 //! reduction on 3 arbitrary bytes after 131 s (98 s of symbolic execution,
 //! 1.7M program steps, dominated by `core::num::dec2flt`'s slow path), and
@@ -77,6 +96,11 @@
 //!
 //! `scan_integer_matches_oracle_20`: 57 s (plain command; 42 s in an
 //! earlier run); `scan_integer_matches_oracle_21`: 52 s.
+//! `scan_integer_matches_oracle_up_to_21`: 88 s;
+//! `byte_classes_match_model_and_documentation`: 1 s;
+//! `scan_number_refines_production_representatives_7`: 359 s. A review
+//! re-run of the families above took 14/33/58/85/155 s, 17/37/61/87/95 s,
+//! 11/28/49/66/97 s and 76/68 s, every cover satisfied.
 //!
 //! # Mutation check
 //!
@@ -88,6 +112,25 @@
 //! exponent-start transition (`scan_number_meets_documented_spec_4`, 61 s);
 //! dropping byte 0xbf from `is_symbol_continuation`
 //! (`scan_number_exact_boundary_3`, 37 s).
+//!
+//! A review pass made five more, each detected and reverted: dropping `~`
+//! from the listed delimiters of `number_delimiter`
+//! (`scan_number_meets_documented_spec_2`, 30 s); a negative limit of
+//! `(1 << 63) - 1` (`scan_integer_matches_oracle_20`, 48 s); only `+`, not
+//! `-`, in the "exponent without digits" adjustment
+//! (`scan_number_refines_production_3`, 56 s: production then parses
+//! `1e-` as a float, which the stub's grammar assertion rejects); dropping
+//! the `Sign` phase from the `e`/`E` arm (`scan_number_exact_boundary_3`,
+//! 42 s; it changes only inputs such as `e5` followed by a continuation
+//! byte, so `scan_number_meets_documented_spec_3`, restricted to the
+//! callers' domain, verifies it, as expected); and narrowing
+//! `is_utf8_start` to the strictly valid 0xc2..=0xf4
+//! (`scan_number_exact_boundary_2`, 24 s). A sixth, a fast path that
+//! skips the `i64::MAX` limit for unsigned tokens of up to 19 bytes (off
+//! by one: 19 digits can exceed `i64::MAX`), is detected by
+//! `scan_integer_matches_oracle_up_to_21` (105 s, the `expect` panics)
+//! but not by `scan_integer_matches_oracle_20` (verified, 65 s), which is
+//! why the symbolic-length harness exists.
 //!
 //! # Observation (documentation, not reachable from the callers)
 //!
@@ -105,10 +148,11 @@
 //! * The value of the decimal-to-binary conversion (rounding,
 //!   `dec2flt`), and that the real `f64::from_str` accepts its documented
 //!   grammar: trusted here as in the Verus model.
-//! * `scan_number` on inputs longer than 5 bytes, and `scan_integer` on
-//!   other lengths: the Verus model covers every length, but its link to
-//!   production is the bounded equality above plus the textual fidelity of
-//!   the transcription.
+//! * `scan_number` on arbitrary inputs longer than 5 bytes (7 bytes only
+//!   over the class representatives), and `scan_integer` on INTEGER
+//!   tokens longer than 21 bytes: the Verus model covers every length, but its link
+//!   to production is the bounded equality above plus the textual fidelity
+//!   of the transcription.
 //! * The callers themselves (lexer, field scanner) are not run; the
 //!   callers' domain is argued from their code in the Verus file.
 
@@ -808,3 +852,97 @@ exact_boundary!(
 
 scan_integer_refinement!(scan_integer_matches_oracle_20, 20);
 scan_integer_refinement!(scan_integer_matches_oracle_21, 21);
+
+/// Production `scan_integer`, the model's transcription and the
+/// independent oracle agree on every INTEGER token of 1 to 21 bytes (the
+/// length is symbolic): every length below, at and just above the one
+/// where the `i64` limits are reached. The generated tokens are INTEGER
+/// tokens (`clips_integer_text`), and every INTEGER token of these lengths
+/// is generated.
+#[kani::proof]
+#[kani::unwind(22)]
+fn scan_integer_matches_oracle_up_to_21() {
+    let bytes: [u8; 21] = any_integer_token();
+    let len: usize = kani::any_where(|len: &usize| (1..=21).contains(len));
+    // A sign alone is not an INTEGER token.
+    kani::assume(len >= 2 || bytes[0].is_ascii_digit());
+    let token = &bytes[..len];
+    assert!(clips_integer_text(token));
+    let production = scan_integer(token);
+    assert_eq!(production, model::scan_integer(token));
+    assert_eq!(production, integer_oracle(token));
+    kani::cover!(len == 1);
+    kani::cover!(len == 2 && production.0 < 0);
+    kani::cover!(len < 19 && !production.1 && production.0 > 999_999_999);
+    kani::cover!(len == 19 && production == (i64::MAX, false));
+    kani::cover!(len == 19 && production == (i64::MAX, true));
+    kani::cover!(len == 20 && production == (i64::MIN, false));
+    kani::cover!(len == 20 && production == (i64::MIN, true));
+    kani::cover!(len == 21 && production == (i64::MAX, true));
+}
+
+/// The byte classifiers that the runtime field scanner imports
+/// (`is_symbol_continuation`, `is_utf8_start`, both `pub`) equal their
+/// model transcriptions, whose Verus postconditions are
+/// `!clips_delimiter(byte)` and `0xc0 <= byte <= 0xf7`, and agree with
+/// the documentation oracle `clips_delimiter_oracle`, for every byte.
+#[kani::proof]
+fn byte_classes_match_model_and_documentation() {
+    let byte: u8 = kani::any();
+    let continues = is_symbol_continuation(byte);
+    assert_eq!(continues, model::is_symbol_continuation(byte));
+    assert_eq!(continues, !clips_delimiter_oracle(byte));
+    assert_eq!(is_utf8_start(byte), model::is_utf8_start(byte));
+    assert_eq!(is_utf8_start(byte), (0xc0..=0xf7).contains(&byte));
+    kani::cover!(continues && byte >= 0x80);
+    kani::cover!(!continues && byte >= 0x80);
+    kani::cover!(!continues && byte.is_ascii_graphic());
+    kani::cover!(continues && byte.is_ascii_graphic());
+}
+
+/// One representative of each byte class that `scan_number` and the
+/// documentation distinguish: two digits, both signs, the point, both
+/// exponent markers, two listed delimiters, a control byte, another
+/// printable ASCII byte, a UTF-8 continuation byte, a UTF-8 leading byte
+/// and a byte that never occurs in UTF-8.
+fn class_representative(byte: &u8) -> bool {
+    matches!(
+        *byte,
+        b'0' | b'9'
+            | b'+'
+            | b'-'
+            | b'.'
+            | b'e'
+            | b'E'
+            | b' '
+            | b')'
+            | b'\n'
+            | b'x'
+            | 0x80
+            | 0xc3
+            | 0xff
+    )
+}
+
+/// The transcription of the Verus model returns exactly what production
+/// `scan_number` returns on every 7-byte input over the class
+/// representatives: long enough for a token that passes through every
+/// phase with every optional part present (`+9.9e-9`).
+#[kani::proof]
+#[kani::unwind(9)]
+#[kani::stub(<f64 as core::str::FromStr>::from_str, f64_from_str_stub)]
+fn scan_number_refines_production_representatives_7() {
+    let mut input = [0_u8; 7];
+    let mut index = 0;
+    while index < 7 {
+        input[index] = kani::any_where(class_representative);
+        index += 1;
+    }
+    let production = scan_number(&input);
+    let model = model::scan_number(&input);
+    assert_same(&model, &production);
+    kani::cover!(is_float(&input, &production) && production.consumed == 7);
+    kani::cover!(is_integer(&input, &production) && production.consumed == 7);
+    kani::cover!(is_nonempty_symbol(&input, &production) && production.consumed == 7);
+    kani::cover!(production.consumed == 6 && input[6] == 0x80);
+}

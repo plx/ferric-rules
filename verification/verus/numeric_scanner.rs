@@ -70,6 +70,16 @@
 //!   the exponent sign transition, the "exponent without digits"
 //!   adjustment, the negative limit, a continuation byte, the sign-phase
 //!   delimiter rule, or `<=` against the limit) makes verification fail.
+//!   So did each of these in a review pass: `+` accepted after exponent
+//!   digits (loop invariant), the two saturation values swapped
+//!   (`scan_integer` postcondition), dropping the `ExponentStart` case of
+//!   the adjustment (loop invariant), a symbol tail that runs to the next
+//!   space (loop invariant), a negative limit of `i64::MAX` with the
+//!   limit assertions changed to match (the saturation-branch assertion:
+//!   `-9223372036854775808` would saturate), and `is_utf8_start` narrowed
+//!   to 0xc0..=0xf4 with its own `ensures` and `number_delimiter_spec`
+//!   changed to match (the `is_symbol_continuation` postcondition and the
+//!   boundary proof in `scan_number`).
 //!
 //! # Abstractions and trusted base
 //!
@@ -99,8 +109,10 @@
 //!   refinement harnesses in
 //!   crates/ferric-rules-parser/src/numeric_scanner/kani_refinement.rs,
 //!   which run a plain-Rust transcription of the exec code below against
-//!   production `scan_number` (all inputs of up to 5 bytes) and
-//!   `scan_integer` (INTEGER tokens of 20 and 21 bytes).
+//!   production `scan_number` (all inputs of up to 5 bytes, and 7-byte
+//!   inputs over one representative of each byte class), `scan_integer`
+//!   (INTEGER tokens of 1 to 21 bytes) and `is_symbol_continuation` /
+//!   `is_utf8_start` (every byte).
 //! * `viable` is described informally as the regular language
 //!   `[+-]? [0-9]* ('.' [0-9]*)? ([eE] ([+-]|[0-9]) [0-9]*)?`; only its
 //!   local-constraint definition is used and that equivalence is not
