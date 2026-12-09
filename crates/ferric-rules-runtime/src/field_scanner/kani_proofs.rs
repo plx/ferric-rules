@@ -1,15 +1,17 @@
 //! Kani proof harnesses for `field_scanner`, the CLIPS 6.30 `scanner.c`
 //! port behind `string-to-field`, `explode$` and `read`.
 //!
-//! The reference these harnesses compare against is written in this file
-//! from CLIPS 6.30's scanner as documented (the module doc, docs/
+//! The references these harnesses compare against are written in this
+//! file from CLIPS 6.30's scanner as documented (the module doc, docs/
 //! compatibility.md "string-to-field" and its numeric-grammar paragraph,
 //! and `GetToken` / `ScanSymbol` / `ScanNumber` / `ScanString` /
 //! `ExpandStringWithChar`): byte-class predicates, end-position searches
 //! and a greedy reading of the number grammar
 //! `[+-]? D* (. D*)? ([eE] [+-]? D*)?`, not a copy of the production
 //! cursor code (the number state machine is in the parser crate's
-//! `numeric_scanner`, which these harnesses run but do not restate).
+//! `numeric_scanner`, which these harnesses run but do not restate). UTF-8
+//! validity is checked against RFC 3629's byte-sequence table (`spec_utf8`),
+//! not core's validator.
 //!
 //! What is proved, on the production code [bounds]:
 //!
@@ -26,21 +28,28 @@
 //!   buffer of length <= 3, every byte].
 //! - `first_token_after_letter`, `first_token_after_utf8_lead_c0_db`,
 //!   `first_token_after_utf8_lead_dc_f7`, `first_token_after_other_printable`,
-//!   `first_token_after_variable_marks`, `first_token_single_byte`,
-//!   `first_token_string`, `first_token_after_blanks`: one `next_token` call
-//!   returns the reference's token (kind; spelling, or decoded text for
-//!   strings; instance-name brackets stripped; `Cow::Borrowed` except for a
-//!   string that needed decoding), the reference's notice (unterminated
-//!   string only), and leaves the cursor exactly after the token: within
-//!   the input, and strictly advanced unless only blanks remained.
-//!   `print_form` is the spelling for non-value tokens and `None` for
-//!   values. First bytes: all 52 letters, all 56 UTF-8 lead bytes, all 19
-//!   other printable symbol starts, `?` `$` `<` `"`, and 11 representatives
-//!   of the 105 bytes that form a token on their own; each first byte alone
-//!   and followed by every 3-byte tail of non-NUL bytes (so symbols,
-//!   instance names, variables, wildcards, global variables, escapes,
-//!   backspace erasure across UTF-8 sequences, the trailing-backslash 0xff
-//!   byte and unterminated strings); blanks and a comment before a token.
+//!   `first_token_after_variable_marks`, `first_token_string`: one
+//!   `next_token` call from position 0 returns the reference's token (kind;
+//!   spelling, or decoded text for strings; instance-name brackets
+//!   stripped; `Cow::Borrowed` except for a string that needed decoding),
+//!   the reference's notice (unterminated string only), and leaves the
+//!   cursor exactly after the token: within the input, and strictly
+//!   advanced unless only blanks remained. `print_form` is the spelling for
+//!   non-value tokens and `None` for values. First bytes: all 52 letters,
+//!   all 56 UTF-8 lead bytes, all 19 other printable symbol starts, `?`
+//!   `$` `<` `"`; each followed by every non-NUL tail of 0 to 3 bytes (the
+//!   input length is symbolic), so symbols, instance names, variables,
+//!   wildcards, global variables, escapes, backspace erasure across UTF-8
+//!   sequences, the trailing-backslash 0xff byte and unterminated strings.
+//! - `first_token_single_byte`: the same for 11 representatives of the 105
+//!   bytes that form a token on their own (`(`, `|`, `&`; ETX; the unknown
+//!   bytes 0x01, VT, DEL, 0x80, 0xbf, 0xf8, 0xff) at input lengths 1 and 4,
+//!   also from position 1 after a byte that must not be read.
+//! - `first_token_after_blanks`: blanks and comments before a token (each
+//!   blank byte before `a`, `(` and DEL with a symbolic non-NUL tail;
+//!   comments ending in LF or CR, a comment running to the end, an empty
+//!   comment line followed by a blank). Symbolic blank and comment
+//!   skipping is `skip_blanks_matches_reference`.
 //! - `first_token_every_byte_concrete_{01_3f,40_7f,80_bf,c0_ff}`: all 255
 //!   non-NUL first bytes (number starts included), alone and followed by
 //!   `a` and a space, give the reference's token. With the symbolic
@@ -73,33 +82,62 @@
 //! with `-Z stubbing`; see below):
 //!
 //! - `first_token_after_{digit_0..digit_9,plus,minus,point}`: as the
-//!   `first_token_*` harnesses above, for each of the 13 number starts,
-//!   alone and followed by every non-NUL 3-byte tail: no panic (the two
+//!   `first_token_*` harnesses above, for each of the 13 number starts
+//!   followed by every non-NUL tail of 0 to 3 bytes: no panic (the two
 //!   `expect`s in the parser's `scan_number` included), INTEGER with its
 //!   exact value, FLOAT, or a malformed number as one SYMBOL, and the
 //!   token's end, all as the reference says.
+//! - `next_token_any_step_len2`: one `next_token` call on every reachable
+//!   scanner state over an alphabet of 23 bytes (NUL, `"`, `\`, both
+//!   parentheses, `0`, `9`, both signs, `.`, `e`, space, LF, TAB, `;`, `?`,
+//!   `$`, `a`, `[`, `]`, backspace, and the UTF-8 lead and continuation
+//!   bytes of `é`): the input is what `new` keeps of every 2-byte string
+//!   over the alphabet (so every input of at most 2 bytes), the cursor any
+//!   position up to its end. The call never panics; the cursor stays
+//!   within the input; the call returns `Stop` exactly at the end and
+//!   otherwise consumes at least one byte, so (by induction over calls,
+//!   since the scanner's state is the input and the cursor) a scan from 0
+//!   ends with `Stop` at the end after at most len + 1 calls; symbols,
+//!   variables and instance names are non-empty and borrowed from the bytes
+//!   just consumed; a STRING is shorter than its spelling and an
+//!   unterminated one runs to the end; the only notice is the
+//!   unterminated-string one. And the module doc's UTF-8 claim: for valid
+//!   UTF-8 input and a cursor on a character boundary (as every reachable
+//!   cursor is, by the same induction), the call ends on a boundary and
+//!   every token is valid UTF-8 except a STRING whose content ends in a
+//!   backslash at the end of the input.
+//! - `next_token_from_start_len3`: the same checks for the first call (from
+//!   position 0) on every 3-byte string over the alphabet, cut by `new`.
+//! - `symbol_name_reads_back_iff_reference`: the scanner side of the
+//!   SYMBOL round trip (`implode$` writes a symbol as its name, value_print
+//!   `symbol_*`): a valid UTF-8 name reads back as exactly that SYMBOL,
+//!   with the scan at its end, iff it is not empty, starts a symbol, holds
+//!   only symbol bytes after that, and is not a `$?` variable, a `[x]`
+//!   instance name or a number [every valid UTF-8 name of <= 3 bytes over
+//!   an 18-byte alphabet with NUL, delimiters, number bytes and `é`].
 //!
 //! Why number tokens need stubs: `next_token` hands every token that
 //! starts with a digit, sign or `.` to the parser's `scan_number`, whose
 //! float branch calls `str::from_utf8` and `str::parse::<f64>`
 //! (numeric_scanner.rs:94-96). Kani cannot prune that branch for symbolic
-//! bytes (measured: an input over an alphabet with no `.`, `e` or `E`,
-//! built so that no float can form, still reached core's `dec2flt` in
-//! symbolic execution and was abandoned), and core's `dec2flt` is beyond
-//! this machine even on a concrete token: `scan_number(b"1.5e3")` was at
-//! 5.6 GB in the decimal slow path (`parse_decimal_seq`) after 200 s and
-//! was abandoned. So the default harnesses fix the byte at each token
-//! start, and their number tokens are concrete and never floats. The
-//! stubbed harnesses replace two core functions, not production code:
-//! `core::str::from_utf8` by `stub_from_utf8`, which asserts that the
-//! token bytes are ASCII and in the grammar the std documentation gives
-//! for `f64::from_str` and returns `"0"`, and `<f64 as FromStr>::from_str`
-//! by `stub_f64_from_str`, which asserts that grammar on its argument and
-//! returns an arbitrary `f64`. The harness therefore fails wherever either
-//! production `expect` could panic. Trusted base: `from_utf8` succeeds on
-//! ASCII, `f64::from_str` succeeds on its documented grammar, and the
-//! result of `from_utf8` in `scan_number` is used only for that parse.
-//! Float token *values* are not checked anywhere here.
+//! bytes (an input over an alphabet with no `.`, `e` or `E`, built so that
+//! no float can form, still reached core's `dec2flt` in symbolic execution
+//! in an earlier pass), and core's `dec2flt` is beyond this machine even
+//! on a concrete token (`scan_number(b"1.5e3")` was at 5.6 GB in the
+//! decimal slow path after 200 s in an earlier pass). So the default
+//! harnesses fix the byte at each token start, and their number tokens are
+//! concrete and never floats. The stubbed harnesses replace two core
+//! functions, not production code: `core::str::from_utf8` by
+//! `stub_from_utf8`, which asserts that the token bytes are ASCII and in
+//! the grammar the std documentation gives for `f64::from_str` and returns
+//! `"0"`, and `<f64 as FromStr>::from_str` by `stub_f64_from_str`, which
+//! asserts that grammar on its argument and returns an arbitrary `f64`.
+//! The harness therefore fails wherever either production `expect` could
+//! panic. Trusted base: `from_utf8` succeeds on ASCII, `f64::from_str`
+//! succeeds on its documented grammar, and the result of `from_utf8` in
+//! `scan_number` is used only for that parse (the scanner reaches
+//! `from_utf8` nowhere else). Float token *values* are not checked here;
+//! value_print's `float_round_trip_chosen_values` checks chosen ones.
 //!
 //! The stubbed harnesses are gated by `cfg(kani_stubbing)` because a
 //! `#[kani::stub]` attribute is a compile error without `-Z stubbing`, which
@@ -111,19 +149,21 @@
 //!
 //! Gaps:
 //!
-//! - Whole inputs: every harness checks one `next_token` call (from
-//!   position 0, or 1 in `first_token_single_byte`), plus the concrete
-//!   multi-token inputs. `next_token` only reads `input[cursor..]`, so the
-//!   per-call results apply at every position, but no harness scans a
-//!   symbolic input to its end: with the stubs above, scanning every
-//!   NUL-free 2-byte input to the end without comparing tokens grew to 1.07M
-//!   program steps and ran out of memory in propositional reduction, and
-//!   with the reference comparison even 1 byte did (1.19M steps); through
-//!   `new`, whose NUL cut is symbolic, 1 byte was still in symbolic
-//!   execution after 11 minutes at 4.2 GB.
-//! - Float values (the stub returns any `f64`); integer saturation only on
-//!   the concrete inputs (symbolic tails are too short to saturate);
-//!   symbolic tails are 3 bytes.
+//! - Whole scans are covered by the per-call induction above, only for
+//!   inputs of at most 2 bytes over the alphabet, and from position 0 for
+//!   3 bytes. A symbolic cursor over 3 bytes ran out of memory in the
+//!   solver after 56 s with CaDiCaL (4.6M variables, 20M clauses) and did
+//!   not finish within 20 minutes with Kissat; scanning every 2-byte input
+//!   through `new` to `Stop` in one looping harness (no reference
+//!   comparison) took 275 s of symbolic execution (1.5M steps) and then
+//!   ran out of memory in propositional reduction.
+//! - Lengths: symbolic inputs are at most 4 bytes, so integer saturation is
+//!   checked only on the concrete inputs; the per-byte harnesses use all
+//!   non-NUL tails, the per-step harnesses a 23-byte alphabet (no ETX,
+//!   vertical tab, CR, FF or other bytes), the symbol characterization an
+//!   18-byte one.
+//! - Float values (the stubs return any `f64`), and the reference
+//!   comparison of number tokens only after a fixed first byte.
 
 // `cfg(kani_stubbing)` gates the stubbed harnesses (see above).
 #![allow(unexpected_cfgs)]

@@ -5,18 +5,33 @@
 //! The references are written in this file from the documentation, not
 //! from the production code: the modifier grammar from the doc comments of
 //! `FormatError` and docs/compatibility.md (`format`), as a declarative
-//! check of the `[-0]*digits[.digits]` order; the conversions from C11
-//! 7.21.6.1 (`printf`), checked structurally (padding, sign, zero fill,
-//! canonical digits read back as a number) rather than by building the
-//! expected text the way production does.
+//! check of the `[-0]*digits[.digits]` order; whole control strings from
+//! the doc comments of `parse`, `Piece`, `FormatError` and
+//! `DIRECTIVE_CAPACITY` (see the section comment above `spec_parse`); the
+//! conversions from C11 7.21.6.1 (`printf`), checked structurally (padding,
+//! sign, zero fill, canonical digits read back as a number) rather than by
+//! building the expected text the way production does.
 //!
 //! What is proved, on the production code [bounds]:
 //!
-//! - `parse_spec_matches_reference_len3`: `parse_spec` of every 3-byte
-//!   modifier string over `0-9 . -` agrees with the declarative reading of
-//!   the documented `[-0]*digits[.digits]` order (leading zeros are the
-//!   zero flag; misordered modifiers are `Malformed`, reporting the
-//!   directive).
+//! - `parse_spec_matches_reference_len0_1`, `_len2`, `_len3`: `parse_spec`
+//!   of every modifier string of at most 3 bytes over `0-9 . -` agrees with
+//!   the declarative reading of the documented `[-0]*digits[.digits]`
+//!   order (leading zeros are the zero flag; misordered modifiers are
+//!   `Malformed`, reporting the directive).
+//! - `parse_matches_reference_ascii_len1`: `parse` of every 1-byte ASCII
+//!   control string (NUL included) agrees with the reference parser.
+//! - `parse_matches_reference_chosen`: `parse` agrees with the reference
+//!   on 20 chosen control strings of up to 4 bytes, one per case of the
+//!   grammar: text runs, the five `%` controls, directives with flags,
+//!   width and precision, literal incomplete directives (at the end and
+//!   before `%`), the NUL cut, `InvalidFlag` on an ASCII byte and on a
+//!   UTF-8 lead byte (reported as U+FFFD, so no slice splits a character),
+//!   and `Malformed`, each error with the exact directive text.
+//! - `parse_field_limits_concrete`, `parse_spec_width_overflow_concrete`:
+//!   widths and precisions of 4096 are accepted (also after flags with
+//!   leading zeros); 4097, and a width whose digits overflow `usize`, are
+//!   `FieldTooLarge`, reporting the directive.
 //! - `render_integer_{decimal,unsigned,octal,hex}_matches_c`: for every
 //!   `i64`, both flags, width 0..=3 and precision none or 0..=3, the
 //!   output is C's: spaces / sign / zero fill / precision zeros / the
@@ -34,90 +49,63 @@
 //!   the sign. One harness per value: iterating over an array of floats
 //!   makes them symbolic to Kani, which pulls in core's float formatting.
 //! - `append_clips_float_non_finite`, `append_clips_float_zero`: `inf.0`,
-//!   `-inf.0`, `nan.0` (both NaN signs) and `0.0`, appended after text that
-//!   already contains `.` and `e` (only the appended part decides the
-//!   `.0`).
+//!   `-inf.0`, `nan.0` (both NaN signs), `0.0` and `-0.0`, appended after
+//!   text that already contains `.` and `e` (only the appended part decides
+//!   the `.0`).
 //! - `render_lexeme_matches_c`: every UTF-8 text of 3 bytes, every spec
 //!   with width <= 4 and precision none or <= 3: the text up to its first
 //!   NUL, cut to `precision` bytes (a cut inside a character leaves
 //!   U+FFFD, the documented accepted difference), padded by the bytes used.
 //! - `render_character_matches_c`: every byte, both alignments, any zero
-//!   flag and precision, at widths 0 and 3:
-//!   the byte (U+FFFD for >= 128), padded; for NUL only right-aligned
-//!   padding survives.
-//! - `parse_matches_reference_ascii_len1`: `parse` of every 1-byte ASCII
-//!   control string (NUL included) agrees with a reference parser written
-//!   from the doc comments (see the section comment above `spec_parse`).
-//! - `parse_matches_reference_chosen`: `parse` agrees with that reference
-//!   on 20 chosen control strings of up to 4 bytes, one per case of the
-//!   grammar: text runs, the five `%` controls, directives with flags,
-//!   width and precision, literal incomplete directives (at the end and
-//!   before `%`), the NUL cut, `InvalidFlag` on an ASCII byte and on a
-//!   UTF-8 lead byte (reported as U+FFFD, so no slice splits a character),
-//!   and `Malformed`, each error with the exact directive text.
-//! - `parse_field_limits_concrete`, `parse_spec_width_overflow_concrete`:
-//!   widths and precisions of 4096 are accepted (also after flags with
-//!   leading zeros); 4097, and a width whose digits overflow `usize`, are
-//!   `FieldTooLarge`, reporting the directive.
+//!   flag and precision, at widths 0 and 3: the byte (U+FFFD for >= 128),
+//!   padded; for NUL only right-aligned padding survives.
 //!
 //! Stubbed harnesses (compiled only with `--cfg kani_stubbing`, run with
 //! `-Z stubbing`, as for field_scanner's proofs; not part of `just
-//! verify-kani`). They replace core's `<f64 as LowerExp>::fmt`, which
-//! production calls (through `format!("{:.*e}")`) for the correctly
-//! rounded digits of a finite magnitude; everything production does with
-//! that spelling runs for real:
+//! verify-kani`). The stubs replace core functions only, never production
+//! code; trusted base: `memchr` returns the first index of its byte, and
+//! `from_utf8_lossy` is the identity on ASCII.
 //!
-//! - `render_float_general_matches_c_given_digits`,
-//!   `render_float_scientific_matches_c_given_digits`: for every finite
-//!   value (any bit pattern), both flags, width <= 3 and precision none or
-//!   0..=3, `%g` and `%e` are exactly C11 7.21.6.1's, computed by a
-//!   reference from the digits and exponent of the `%e` rounding: the
-//!   notation switch (`p > x >= -4`), trailing-zero and point removal, the
-//!   `0.000ddd` form, the two-digit signed exponent, signed zero, sign and
-//!   padding. The stub writes Rust's spelling of arbitrary digits and an
-//!   exponent in -324..=308 (`ghost_digit`, `ghost_exponent`, a fixed
-//!   function of the value's bits), so this holds for whatever correctly
-//!   rounded digits core produces.
-//! - `append_clips_float_matches_c_given_digits`: the same for CLIPS's
-//!   `%.15g` with `.0` appended when the result has neither `.` nor `e`
-//!   (only the appended text decides) [15 digits; digits 13 and 14 share
-//!   bits with the exponent, so they are not independent of it].
-//! - `append_clips_float_chosen_values`: with the true 15-digit roundings
-//!   of 20 chosen values (`TRUE_DIGITS`, computed outside this crate with
-//!   CPython's correctly rounded `'%.14e'`), `append_clips_float` gives the
-//!   C `'%.15g'` spelling plus `.0`: 1.0, -1.0, 0.5, 100.0, 0.1, 0.1+0.2,
-//!   1e14 / 1e15 / 1e16 and 999999999999999.5 (the `%g` notation switch at
-//!   15 digits), 1e-4 / 1e-5 (the switch at -4), the smallest subnormal,
-//!   the largest subnormal, the smallest normal, the largest finite value,
-//!   2^53, 1.2345678901234568e17, 1234.5678 and -1.5e-7.
-//!
-//! Trusted base of the stubbed harnesses: core's `LowerExp` writes the
-//! correctly rounded digits in the shape the stub writes (and, for the
-//! chosen values, CPython's digits are those digits).
+//! - `parse_matches_reference_ascii_len2`, `_len3`: `parse` of every ASCII
+//!   control string of 2 and 3 bytes agrees with the reference parser.
+//!   Stubs: `core::slice::memchr::memchr` (behind `str::split`) by a plain
+//!   scan, and `String::from_utf8_lossy` (behind the `InvalidFlag` report)
+//!   by a stub that fails the harness on a non-ASCII byte and otherwise
+//!   returns the same text.
+//! - `parse_directive_window_concrete`: the 75-byte directive window
+//!   (`DIRECTIVE_CAPACITY`): a conversion letter at offset 74 completes the
+//!   directive, one at offset 75 leaves the 75 bytes before it as literal
+//!   text [two concrete 75- and 76-byte strings; `memchr` stubbed].
 //!
 //! Gaps:
 //!
-//! - Finite non-zero floats through core's real float formatting. Kani
-//!   does not get through Grisu with its Dragon fallback even for one
-//!   concrete value (`append_clips_float(0.1)` was still in symbolic
-//!   execution of the Dragon fallback after 11.5 minutes in the previous
-//!   pass), hence the stub above. `%f` of a finite non-zero value
-//!   (`Display` with a precision) is not covered at all.
-//! - `parse` on symbolic control strings stops at 1 byte: every ASCII
-//!   string of 2 bytes ran out of memory in symbolic execution after 327 s
-//!   (the `InvalidFlag` path's `from_utf8_lossy` and owned copy over a
-//!   symbolic span, `str::split`'s `memchr` on a symbolic remainder and
-//!   the `usize` parse dominate), as in the previous pass. So text
-//!   splitting, controls, the NUL cut and the errors are checked on the
-//!   chosen strings above, `parse_spec` alone on every 3-byte modifier,
-//!   and `FieldTooLarge` only on concrete strings.
-//! - The 75-byte directive window (`DIRECTIVE_CAPACITY`) is not checked:
-//!   it needs control strings of 75 bytes or more, and `parse` of two such
-//!   concrete strings ran out of memory in symbolic execution (163 s): from
-//!   16 bytes on, `str::split`'s `memchr` takes its alignment-dependent
-//!   word-at-a-time path, which Kani models with a symbolic alignment. A
-//!   concrete harness with a 25-byte width also ran out of memory (276 s),
-//!   hence the `usize` overflow is checked on `parse_spec` alone.
+//! - Finite non-zero floats (`%f %e %g` and CLIPS's `%.15g`, so
+//!   subnormals, integral values and the 1e15/1e16 and 1e-5 notation
+//!   boundaries) are not covered. Production gets their digits from core's
+//!   `{:.*e}` / `{:.*}` formatting and then rewrites them with `format!`
+//!   (`general`, `c_exponent`). Kani does not get through core's float
+//!   formatting (Grisu with the Dragon fallback) even for one concrete
+//!   value (`append_clips_float(0.1)` was still in symbolic execution after
+//!   11.5 minutes in an earlier pass), and the `format!` calls on string
+//!   arguments are intractable on their own: Kani resolves `fmt::write`'s
+//!   `dyn Write` calls to every `Write` implementation, and the recursion
+//!   through `PadAdapter` hit the unwinding bound. Measured in this pass:
+//!   `c_exponent` on 7 concrete spellings (no float involved) failed after
+//!   306 s (CBMC killed for memory); `append_clips_float(1.0)` with
+//!   `<f64 as LowerExp>::fmt` stubbed to write the true digits
+//!   `1.00000000000000e0` crashed CBMC (SIGSEGV) after 198 s; 21 chosen
+//!   values in one such harness ran out of memory after 513 s even with an
+//!   unlimited stack; and stubs writing arbitrary digits for every finite
+//!   value ran out of memory or crashed for `%g` (519 s), `%e` (755 s) and
+//!   `%.15g` (565 s), with precision <= 3 for the first two. Those
+//!   harnesses were removed.
+//! - `parse` on symbolic control strings stops at 3 bytes (with stubs) and
+//!   1 byte without: every ASCII string of 2 bytes ran out of memory after
+//!   381 s without the stubs (`from_utf8_lossy`'s `Utf8Chunks` loop and
+//!   `memchr`'s alignment-dependent path over symbolic bytes dominate).
+//!   `FieldTooLarge` is checked only on concrete strings; modifier strings
+//!   of a symbolic length of at most 2 ran out of memory after 68 s, so
+//!   `parse_spec` lengths are concrete per harness.
 //! - Widths and precisions in the rendering harnesses are far below
 //!   `MAX_FIELD`; `%s` texts are 3 bytes.
 
@@ -1028,22 +1016,6 @@ fn append_clips_float_non_finite() {
 fn append_clips_float_zero() {
     check_clips_float(0.0, "x.e 0.0");
     check_clips_float(-0.0, "x.e -0.0");
-}
-
-/// `c_exponent`, the rewrite of Rust's `LowerExp` exponent into C's
-/// (`e`, a sign, at least two digits; C11 7.21.6.1 `e` conversion), on
-/// chosen spellings: one- to three-digit exponents of both signs, the
-/// subnormal and largest exponents, and a mantissa without a point.
-#[kani::proof]
-#[kani::unwind(24)]
-fn c_exponent_matches_c_concrete() {
-    assert!(c_exponent("1.5e3") == "1.5e+03");
-    assert!(c_exponent("1e0") == "1e+00");
-    assert!(c_exponent("1e-5") == "1e-05");
-    assert!(c_exponent("9.99e15") == "9.99e+15");
-    assert!(c_exponent("2.5e-100") == "2.5e-100");
-    assert!(c_exponent("4.94065645841247e-324") == "4.94065645841247e-324");
-    assert!(c_exponent("1.79769313486232e308") == "1.79769313486232e+308");
 }
 
 // ---------------------------------------------------------------------------

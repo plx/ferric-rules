@@ -1,7 +1,9 @@
 //! Kani proof harnesses for `value_print`: CLIPS value spelling for
 //! `printout` (`append_printout_value`), the shell (`append_display_value`),
 //! `implode$` (`append_implode_field`) and `save-facts`
-//! (`append_save_value`).
+//! (`append_save_value`), and the round trip of the `implode$` and
+//! `save-facts` spellings through the production field scanner (what
+//! `explode$` and `load-facts` read back).
 //!
 //! Expected spellings are written from the doc comments of the four
 //! functions and docs/compatibility.md (`printout`, `implode$`, FLOAT
@@ -15,12 +17,19 @@
 //!   after the text already in the output.
 //! - `float_spelling_by_context`: `inf.0`, `-inf.0`, and `nan.0` for both
 //!   NaN signs, in all four contexts.
-//! - `symbol_spelling_{crlf,tab,vtab,ff,plain}`: only `printout` at the
-//!   top level expands `crlf`, `tab`, `vtab`, `ff` (to LF, TAB, VT, FF); in
-//!   the other three contexts they stay literal, as does any other symbol
-//!   [each name interned alone].
+//! - `symbol_*` (one harness per name; each interns one name): only
+//!   `printout` at the top level expands `crlf`, `tab`, `vtab`, `ff` (to
+//!   LF, TAB, VT, FF); the shell, `implode$` and `save-facts` print every
+//!   symbol verbatim. The `implode$` spelling then reads back as the same
+//!   SYMBOL for `crlf`, `tab`, `vtab`, `ff`, `x`, `1st` and
+//!   `ét`; it does not for symbols spelled as another token, as in CLIPS:
+//!   `12` reads back as INTEGER 12, `[w]` as INSTANCE-NAME `w`, `?x` as a
+//!   variable token (a STRING for `explode$`), `a b` as two SYMBOLs, and the
+//!   empty symbol as nothing. Which names read back in general is
+//!   field_scanner's `symbol_name_reads_back_iff_reference`.
 //! - `instance_name_spelling`: an instance name prints bracketed in every
-//!   context (`[crlf]`, not expanded).
+//!   context (`[crlf]`, not expanded) and reads back as the same instance
+//!   name.
 //! - `unresolved_symbol_spelling`: a symbol or instance name whose id does
 //!   not resolve in the given table prints nothing, in every context.
 //! - `void_and_address_spelling`, `fact_address_spelling`: VOID prints
@@ -49,38 +58,61 @@
 //! - `string_display_spelling`: the shell spelling is quoted but not
 //!   escaped, so it scans back to the original only when the content holds
 //!   none of NUL, backspace, `"` and `\`.
+//! - `float_round_trip_chosen_values`: the scanner side of the FLOAT round
+//!   trip, for 17 chosen finite FLOATs (1.0, -1.0, 0.1, 0.1 + 0.2, 1/3,
+//!   1e15, 1e16, 1.2345678901234568e17, 1e-5, 1e-4, the smallest
+//!   subnormal, the largest finite value, -0.0, 0.0, 2^53, 100.0,
+//!   999999999999999.5). `append_clips_float` is replaced by a table of the
+//!   documented CLIPS spellings of these values (C `'%.15g'`, `.0` when
+//!   that has no `.` or `e`, computed outside this crate with CPython; the
+//!   production printer for finite non-zero values is not covered, see
+//!   formatting's proofs), and `f64::from_str` by a table of the correctly
+//!   rounded values of those spellings (CPython `float()`). Proved: the
+//!   `implode$` and `save-facts` spellings are `append_clips_float`'s,
+//!   unchanged; each scans back as one FLOAT (the `.0` keeps integral
+//!   values from reading back as INTEGERs) with no notice and nothing after
+//!   it; and the value read back is the original for exactly 11 of them:
+//!   15 significant digits do not name 0.1 + 0.2, 1/3, 2^53,
+//!   1.2345678901234568e17 or 999999999999999.5, and the largest finite
+//!   value prints as `1.79769313486232e+308`, which reads back as
+//!   infinity. (That `inf.0`, `-inf.0` and `nan.0` read back as SYMBOLs is
+//!   field_scanner's `documented_spellings_scan_concrete`.)
 //!
 //! In the STRING harnesses Kani does not resolve `append_value`'s match on
 //! a STRING `Value` (its discriminant is stored in the niche of
 //! `FerricString`'s tag, next to the heap pointer) and explores every arm;
 //! without help that reaches core's float formatting and recursion into
-//! multifields (measured: a 2-byte STRING with only the FLOAT arm stubbed
-//! was still in symbolic execution after 331 s). So these harnesses also
-//! replace what the other arms call (`append_clips_float`, `Multifield`'s
-//! `Deref`, the `Display` of `i64` and `u64`) with stubs that assert they
-//! are never reached. That keeps the result sound: if an arm other than
-//! STRING were reached, the harness would fail.
+//! multifields (a 2-byte STRING with only the FLOAT arm stubbed was still
+//! in symbolic execution after 331 s in an earlier pass). So these
+//! harnesses also replace what the other arms call (`append_clips_float`,
+//! `Multifield::iter`, the `Display` of `i64` and `u64`) with stubs
+//! that assert they are never reached. That keeps the result sound: if an
+//! arm other than STRING were reached, the harness would fail.
 //!
 //! Gaps:
 //!
-//! - Finite FLOATs here: `append_value` hands them to `append_clips_float`,
-//!   checked in formatting's proofs (stubbed for core's float digits); the
-//!   real core formatting of a finite value is intractable, so there is no
-//!   float round trip.
-//! - Non-ASCII STRING content (the `from_utf8` stub requires ASCII), and
-//!   contents longer than 2 bytes.
-//! - Symbol and instance-name spellings only for the interned concrete
-//!   names (interning symbolic names goes through `FxHashMap` probing,
-//!   which the core proofs found intractable), and no symbol round trip.
+//! - Symbols and instance names only for the chosen concrete names:
+//!   interning goes through `FxHashMap` probing (hashbrown), which Kani
+//!   handles poorly, so each harness interns one concrete name (and leaks
+//!   the table, whose drop only costs time). Symbolic names are covered on
+//!   the scanner side only (field_scanner's
+//!   `symbol_name_reads_back_iff_reference`), using that the printer
+//!   writes the name verbatim.
+//! - FLOATs: the spelling of finite non-zero values (`append_clips_float`
+//!   through core's float formatting) is not covered (see formatting's
+//!   proofs); their round trip is checked on the scanner side for the
+//!   chosen values only, against tables of correctly rounded results.
+//!   Non-ASCII STRING content (the `from_utf8` stub requires ASCII) and
+//!   contents longer than 2 bytes are not covered.
 //! - MULTIFIELD values are not checked: their fields come back from the
-//!   multifield's heap storage with a discriminant Kani does not resolve. A
+//!   multifield's storage with a discriminant Kani does not resolve. A
 //!   multifield of INTEGER, VOID, fact and external addresses and a nested
-//!   multifield (built with `collect`) was abandoned after 10 minutes at
-//!   6.2 GB in the previous pass, and a flat one of two INTEGERs and VOID
-//!   built with `push` ran out of memory. The parenthesizing and
-//!   space-joining rules, and the `printout` rule that control symbols
-//!   inside a multifield stay literal, are unverified.
+//!   multifield was abandoned after 10 minutes at 6.2 GB in an earlier
+//!   pass, and a flat one of two INTEGERs and VOID ran out of memory. The
+//!   parenthesizing and space-joining rules, and the `printout` rule that
+//!   control symbols inside a multifield stay literal, are unverified.
 
+// `cfg(kani_stubbing)` gates the stubbed harnesses (see above).
 #![allow(unexpected_cfgs)]
 
 use super::*;
@@ -397,13 +429,14 @@ fn stub_float_arm(_value: f64, _out: &mut String) {
     kani::assert(false, "float arm reached");
 }
 
-/// Replaces `Multifield`'s `Deref` (the MULTIFIELD arm) in STRING harnesses.
+/// Replaces `Multifield::iter` (what the MULTIFIELD arm calls) in STRING
+/// harnesses.
 #[cfg(kani_stubbing)]
 // Reached only through `kani::stub`, which rustc does not see.
 #[allow(dead_code)]
-fn stub_multifield_arm(_fields: &ferric_rules_core::Multifield) -> &[Value] {
+fn stub_multifield_arm(_fields: &ferric_rules_core::Multifield) -> core::slice::Iter<'_, Value> {
     kani::assert(false, "multifield arm reached");
-    &[]
+    [].iter()
 }
 
 /// Replaces `i64`'s `Display` (the INTEGER arm) in STRING harnesses.
@@ -574,7 +607,7 @@ fn check_string_round_trip(print: Printer, escaped: bool) -> ([u8; 2], bool) {
 #[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
 #[kani::stub(core::str::from_utf8, stub_from_utf8)]
 #[kani::stub(crate::formatting::append_clips_float, stub_float_arm)]
-#[kani::stub(<ferric_rules_core::Multifield as core::ops::Deref>::deref, stub_multifield_arm)]
+#[kani::stub(ferric_rules_core::Multifield::iter, stub_multifield_arm)]
 #[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
 #[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
 fn string_round_trip_implode() {
@@ -596,7 +629,7 @@ fn string_round_trip_implode() {
 #[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
 #[kani::stub(core::str::from_utf8, stub_from_utf8)]
 #[kani::stub(crate::formatting::append_clips_float, stub_float_arm)]
-#[kani::stub(<ferric_rules_core::Multifield as core::ops::Deref>::deref, stub_multifield_arm)]
+#[kani::stub(ferric_rules_core::Multifield::iter, stub_multifield_arm)]
 #[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
 #[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
 fn string_round_trip_save() {
@@ -618,7 +651,7 @@ fn string_round_trip_save() {
 #[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
 #[kani::stub(core::str::from_utf8, stub_from_utf8)]
 #[kani::stub(crate::formatting::append_clips_float, stub_float_arm)]
-#[kani::stub(<ferric_rules_core::Multifield as core::ops::Deref>::deref, stub_multifield_arm)]
+#[kani::stub(ferric_rules_core::Multifield::iter, stub_multifield_arm)]
 #[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
 #[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
 fn string_display_spelling() {
