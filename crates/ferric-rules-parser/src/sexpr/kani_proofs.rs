@@ -64,7 +64,7 @@
 //!   the heap-allocated token vector (checked: a branch on the kind of a
 //!   concretely built `(` token is symbolically executed on both sides), so
 //!   after the first loop iteration `frames.len()` is symbolic and the
-//!   `format!` of `nesting_depth_message` (sexpr.rs:262) is symbolically
+//!   `format!` of `nesting_depth_message` (sexpr.rs:267) is symbolically
 //!   executed in every later iteration; executing `format!` explores every
 //!   formatting function reachable through the formatter's function
 //!   pointers, including the recursive `PadAdapter` of the `Debug` builders
@@ -114,14 +114,19 @@
 //! - `nesting_depth_message` itself (`format!`).
 //!
 //! Observed by running the production code directly (not proved): a list
-//! left unclosed keeps the span of its `(` only, so it does not enclose its
-//! items (`parse_sexprs("(a b", FileId(0))` gives a list spanning bytes
-//! 0..1 with items at 1..2 and 3..4, together with an `UnclosedParen`
-//! error); and `parse_sexprs_at` overflows a `u32` line or column (see the
-//! report and `lex_at_never_panics` in lexer/kani_proofs.rs). The depth
-//! limit behaves as documented on `(((...x...)))`: depth 64 parses with no
-//! error, depth 65 gives one `NestingDepthExceeded` error at the 65th `(`
-//! with the message "S-expression nesting depth 65 exceeds maximum of 64".
+//! left unclosed at the end of input spans from its `(` to the end of its
+//! last item, so it encloses its items (`parse_sexprs("(a b", FileId(0))`
+//! gives a list spanning bytes 0..4, and `((a) (b` an outer list spanning
+//! 0..7 around the inner one), while its `UnclosedParen` error keeps the
+//! span of the `(` (unit test `unclosed_list_span_encloses_its_items`;
+//! before that fix such a list kept the span of its `(` only, 0..1);
+//! `parse_sexprs_at` accepts every `u32` start line and column, saturating
+//! at `u32::MAX` (unit tests `excerpt_columns_saturate_at_u32_max` and
+//! `excerpt_lines_saturate_at_u32_max`; `lex_at_never_panics` in
+//! lexer/kani_proofs.rs proves the lexer part). The depth limit behaves as
+//! documented on `(((...x...)))`: depth 64 parses with no error, depth 65
+//! gives one `NestingDepthExceeded` error at the 65th `(` with the message
+//! "S-expression nesting depth 65 exceeds maximum of 64".
 
 use super::*;
 use crate::span::Position;
@@ -313,8 +318,8 @@ fn reference_skip_list(kinds: &[u8], i: usize) -> usize {
 /// adds no diagnostics and its depth counter never underflows. Checked on
 /// every stream `t (` followed by `AFTER` tokens (each of `t` and the
 /// `AFTER` tokens any of `(`, `)`, atom), starting at that `(` (the
-/// documented precondition, `debug_assert!`ed at sexpr.rs:349 and
-/// guaranteed by the only caller, sexpr.rs:259-267). This covers every
+/// documented precondition, `debug_assert!`ed at sexpr.rs:360 and
+/// guaranteed by the only caller, sexpr.rs:263-271). This covers every
 /// list of up to `AFTER + 1` tokens that is closed within the stream and
 /// every list left unclosed at its end. The stream length is concrete: with
 /// a symbolic length and start (up to 9 tokens) the SAT solver ran out of
@@ -475,7 +480,7 @@ fn stub_sexpr_drop_unreachable(_this: &mut SExpr) {
 
 /// Stub for `std::fmt::format` that fails if it is ever reached. On the
 /// stream checked here (the empty one) no list is deeper than
-/// `MAX_SEXPR_NESTING_DEPTH`, so `nesting_depth_message` (sexpr.rs:262, the
+/// `MAX_SEXPR_NESTING_DEPTH`, so `nesting_depth_message` (sexpr.rs:267, the
 /// parser's only `format!`) is never called on a feasible path, and this
 /// stub is not trusted.
 #[allow(dead_code)] // named only in `#[kani::stub]` attributes

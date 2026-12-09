@@ -10,12 +10,10 @@
 //! each end one line, lexer.rs:257 and docs/compatibility.md; a column
 //! counts characters); CLIPS 6.30's symbol characters (printable ASCII
 //! except `<"()&|~;`, as documented for
-//! `numeric_scanner::is_symbol_continuation`); the escape rule documented at
-//! lexer.rs:302 (completed from the code for `\r` and for other escapes,
-//! which the comment does not mention, so for those the oracle pins the
-//! current behaviour rather than checking it independently) and, for
-//! comparison, CLIPS 6.30's; and declarative maximal-munch descriptions of
-//! each token.
+//! `numeric_scanner::is_symbol_continuation`); CLIPS 6.30 `ScanString`'s
+//! escape rule (a backslash makes the next character literal, as lexer.rs:301
+//! and docs/compatibility.md document); and declarative maximal-munch
+//! descriptions of each token.
 //!
 //! Character predicates:
 //! - `is_symbol_char_on_ascii_is_clips_minus_four_plus_less_than`: on ASCII,
@@ -46,12 +44,12 @@
 //!   lone backslash) except `""`, which is one empty `String` token [every
 //!   ASCII character `c`; the error carries no decoded text, so decoding is
 //!   not checked by this harness].
-//! - `lex_string_contents_follow_the_escape_rule`: string literals decode
-//!   per Ferric's rule (`\n`, `\t`, `\r` become LF, TAB, CR; `\"` and
-//!   `\\` become `"` and `\`; any other escaped character keeps its
-//!   backslash) and end at the first unescaped quote: the decoded bytes are
-//!   exactly the oracle's [`"\c"` and `"c"` for `c` in `n`, `t`, `r`, `"`,
-//!   `\`, `q`, `a`, LF, CR, space; concrete].
+//! - `lex_string_matches_clips_scanstring`: string literals decode per
+//!   CLIPS 6.30 `ScanString` (a backslash makes the next character literal:
+//!   `\n` is `n`, `\q` is `q`, `\"` is `"`, `\\` is `\`) and end at the
+//!   first unescaped quote: the decoded bytes are exactly the oracle's
+//!   [`"\c"` and `"c"` for `c` in `n`, `t`, `r`, `"`, `\`, `q`, `a`, LF, CR,
+//!   space, `é`; concrete].
 //! - `lex_variable_reads_single_names`, `lex_variable_reads_global_names`,
 //!   `lex_multivar_reads_names`: a variable's name is exactly the source
 //!   text it spans, made of symbol characters, stops before `<-`, is
@@ -94,35 +92,38 @@
 //! - `lex_reports_unterminated_strings_in_bounds` [concrete sources].
 //! - `lex_at_shifts_positions_by_the_start`: `lex_at` equals `lex` with
 //!   lines shifted by `line - 1` and first-line columns by `column - 1`
-//!   (`0` meaning `1`), for tokens and errors [one concrete source with CR,
-//!   LF, CRLF, a multi-line string and `é`, and one unterminated string;
-//!   every `u32` line up to `u32::MAX` minus the number of line endings and
-//!   every column up to `u32::MAX` minus the number of characters on the
-//!   first line, i.e. exactly the starts whose positions are
-//!   representable].
-//! - `lex_at_never_panics`: **expected to fail**, defect 1.
+//!   (`0` meaning `1`), each shifted line and column capped at `u32::MAX`
+//!   (the documented saturation of `Position::advance`), for tokens and
+//!   errors [one concrete source with CR, LF, CRLF, a multi-line string and
+//!   `é`, and one unterminated string; every `u32` line and column].
+//! - `lex_at_never_panics`: `lex_at` never panics [the source `a` LF `b`,
+//!   every `u32` line and column].
 //!
-//! Defects:
+//! Fixed defects (the harnesses that showed them failed before the fixes
+//! and verify now):
 //! 1. `lex_at` (public through `parse_sexprs_at`, `Engine::eval_str_at` and
 //!    `Engine::load_str_at`) accepts any `u32` line and column, and
-//!    `Position::advance` overflows from column `u32::MAX` or line
-//!    `u32::MAX`: `parse_sexprs_at("a", FileId(0), 1, u32::MAX)` panics with
-//!    "attempt to add with overflow" (span.rs:48) in debug builds and
-//!    reports column 0 in release builds.
-//! 2. `lex_string_matches_clips_scanstring` (**expected to fail**): CLIPS
-//!    6.30's `ScanString` makes the character after a backslash literal, as
-//!    Ferric's own CLIPS field scanner does, but the source lexer turns
-//!    `\n`, `\t`, `\r` into control characters and keeps the backslash of
-//!    other escapes. `(eq "a\nb" (string-to-field "\"a\\nb\""))` is FALSE
-//!    (CLIPS: TRUE, both are `anb`) and `(str-length "\q")` is 2 (CLIPS: 1).
-//!    docs/compatibility.md does not list the difference, and the comment at
-//!    lexer.rs:302 omits `\r` and the keep-the-backslash rule.
-//! 3. The symbol-character characterization above differs from CLIPS 6.30
-//!    and from Ferric's own CLIPS field scanner: `a<b` is one symbol in
-//!    source but two fields for `(explode$ "a<b")`, while `a,b`, `a:b`,
-//!    `a?b` and `a` U+00A0 `b` are one field for `explode$` but, in source,
-//!    a lexical error, a `Colon` token, a variable, and a lexical error.
-//!    docs/compatibility.md does not list the difference.
+//!    `Position::advance` overflowed from column `u32::MAX` or line
+//!    `u32::MAX`: `parse_sexprs_at("a", FileId(0), 1, u32::MAX)` panicked
+//!    with "attempt to add with overflow" in debug builds and reported
+//!    column 0 in release builds. Lines and columns now saturate at
+//!    `u32::MAX` (`lex_at_never_panics`,
+//!    `lex_at_shifts_positions_by_the_start`).
+//! 2. The source lexer turned `\n`, `\t`, `\r` into control characters and
+//!    kept the backslash of other escapes, while CLIPS 6.30's `ScanString`
+//!    (and Ferric's own CLIPS field scanner) makes the character after a
+//!    backslash literal: `(eq "a\nb" (string-to-field "\"a\\nb\""))` was
+//!    FALSE (CLIPS: TRUE, both are `anb`) and `(str-length "\q")` was 2
+//!    (CLIPS: 1). The lexer now follows `ScanString`
+//!    (`lex_string_matches_clips_scanstring`).
+//!
+//! Documented difference (kept on purpose: module separators, variables
+//! and `<-` / `<=` depend on it): the symbol-character characterization
+//! above differs from CLIPS 6.30 and from Ferric's own CLIPS field scanner:
+//! `a<b` is one symbol in source but two fields for `(explode$ "a<b")`,
+//! while `a,b`, `a:b`, `a?b` and `a` U+00A0 `b` are one field for
+//! `explode$` but, in source, a lexical error, a `Colon` token, a variable,
+//! and a lexical error. docs/compatibility.md lists the difference.
 //!
 //! Gaps (measured): `lex` on two symbolic characters ran out of the 7 GB
 //! budget. Any symbolic character can reach `lex_number`, whose
@@ -142,7 +143,7 @@
 //! span; the error of an unterminated literal carries no decoded text):
 //! `"c"`, `"\c"`, two symbolic bytes, one symbolic `char` pushed onto a
 //! `String`, and reading even one byte of the decoded heap buffer with a
-//! symbolic input ran out of memory, so escape decoding is checked on 10
+//! symbolic input ran out of memory, so escape decoding is checked on 11
 //! concrete samples. Variables and symbols are checked on concrete samples
 //! only: with any symbolic character (even one ASCII byte in `?ca`),
 //! `is_symbol_char` sends CBMC through the Unicode tables behind
@@ -404,21 +405,6 @@ fn skip_comment_stops_at_cr_or_lf() {
 // String literals.
 // ---------------------------------------------------------------------------
 
-/// Which escape semantics a string oracle follows.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EscapeRule {
-    /// Ferric's rule: lexer.rs:302 documents `\n`, `\t`, `\"` and `\\`; the
-    /// code also decodes `\r` and keeps any other escape as backslash plus
-    /// character.
-    Ferric,
-    /// CLIPS 6.30 `ScanString`: a backslash makes the next character
-    /// literal, whatever it is (the rule of the runtime's field scanner,
-    /// field_scanner.rs, and of the CLIPS-recorded compat case
-    /// stdlib/083_string_to_field_quoted_strings_and_escapes, where `"a\nb"`
-    /// reads as `anb`).
-    Clips,
-}
-
 /// Width in bytes of the UTF-8 sequence that starts with `lead`.
 fn spec_utf8_width(lead: u8) -> usize {
     if lead < 0x80 {
@@ -432,11 +418,17 @@ fn spec_utf8_width(lead: u8) -> usize {
     }
 }
 
-/// Decodes the string literal that starts with `bytes[0] == b'"'`: returns
-/// the index of the closing quote (`None` if unterminated) and the decoded
-/// content. A backslash at the end of input is dropped and leaves the
-/// literal unterminated.
-fn spec_string_literal(bytes: &[u8], rule: EscapeRule) -> (Option<usize>, [u8; 8], usize) {
+/// Decodes the string literal that starts with `bytes[0] == b'"'` by CLIPS
+/// 6.30 `ScanString`'s rule: a backslash makes the next character literal,
+/// whatever it is (the rule of the runtime's field scanner,
+/// field_scanner.rs, and of the CLIPS-recorded compat case
+/// stdlib/083_string_to_field_quoted_strings_and_escapes, where `"a\nb"`
+/// reads as `anb`). Returns the index of the closing quote (`None` if
+/// unterminated) and the decoded content. A backslash at the end of input
+/// leaves the literal unterminated (`ScanString` then reaches end of input
+/// inside the string, which the source lexer reports as an error carrying no
+/// text, so the content returned for it is not compared).
+fn spec_string_literal(bytes: &[u8]) -> (Option<usize>, [u8; 8], usize) {
     let mut out = [0_u8; 8];
     let mut len = 0;
     let mut i = 1;
@@ -454,29 +446,14 @@ fn spec_string_literal(bytes: &[u8], rule: EscapeRule) -> (Option<usize>, [u8; 8
         if i + 1 == bytes.len() {
             return (None, out, len);
         }
-        let escaped = bytes[i + 1];
-        let width = spec_utf8_width(escaped);
-        let decoded = match (rule, escaped) {
-            (EscapeRule::Ferric, b'n') => Some(b'\n'),
-            (EscapeRule::Ferric, b't') => Some(b'\t'),
-            (EscapeRule::Ferric, b'r') => Some(b'\r'),
-            (EscapeRule::Ferric, b'"' | b'\\') => Some(escaped),
-            _ => None,
-        };
-        if let Some(d) = decoded {
-            out[len] = d;
+        // The backslash is dropped and the whole character after it is kept,
+        // a quote or a backslash included.
+        let width = spec_utf8_width(bytes[i + 1]);
+        let mut k = 0;
+        while k < width {
+            out[len] = bytes[i + 1 + k];
             len += 1;
-        } else {
-            if rule == EscapeRule::Ferric {
-                out[len] = b'\\';
-                len += 1;
-            }
-            let mut k = 0;
-            while k < width {
-                out[len] = bytes[i + 1 + k];
-                len += 1;
-                k += 1;
-            }
+            k += 1;
         }
         i += 1 + width;
     }
@@ -507,17 +484,17 @@ fn any_ascii_byte() -> u8 {
 }
 
 /// Runs `lex_string` on `source` (which starts with `"`, the dispatcher's
-/// precondition at lexer.rs:150) and checks the outcome against the oracle
-/// for `rule`: a terminated literal yields one `String` token with the
-/// decoded content, spanning the opening through the closing quote; an
-/// unterminated one yields one `UnterminatedString` error spanning to the
-/// end of input; either way the lexer stops right after the span with a
-/// consistent position. Returns (terminated, decoded length).
-fn check_lex_string(source: &str, rule: EscapeRule) -> (bool, usize) {
+/// precondition at lexer.rs:150) and checks the outcome against the oracle:
+/// a terminated literal yields one `String` token with the decoded content,
+/// spanning the opening through the closing quote; an unterminated one
+/// yields one `UnterminatedString` error spanning to the end of input;
+/// either way the lexer stops right after the span with a consistent
+/// position. Returns (terminated, decoded length).
+fn check_lex_string(source: &str) -> (bool, usize) {
     let bytes = source.as_bytes();
     let mut lexer = Lexer::new(source, FileId(0));
     lexer.lex_string();
-    let (close, out, len) = spec_string_literal(bytes, rule);
+    let (close, out, len) = spec_string_literal(bytes);
     let end = close.map_or(bytes.len(), |c| c + 1);
     let span = Span::new(Position::new(), spec_position(bytes, end), FileId(0));
     if close.is_some() {
@@ -529,7 +506,7 @@ fn check_lex_string(source: &str, rule: EscapeRule) -> (bool, usize) {
                 // Only the length: reading even one byte of the decoded
                 // heap buffer with a symbolic input ran out of memory. The
                 // exact contents are checked concretely in
-                // `lex_string_contents_follow_the_escape_rule`.
+                // `lex_string_matches_clips_scanstring`.
                 let _ = out;
                 assert_eq!(s.len(), len);
             }
@@ -561,7 +538,7 @@ fn lex_string_unterminated_runs_to_the_end() {
     let b = any_ascii_byte();
     let c = char::from(b);
     let bytes = [b'"', b];
-    let (terminated, len) = check_lex_string(as_source(&bytes), EscapeRule::Ferric);
+    let (terminated, len) = check_lex_string(as_source(&bytes));
     assert_eq!(terminated, c == '"');
     kani::cover!(terminated && c == '"' && len == 0);
     kani::cover!(!terminated && c == '\\');
@@ -569,10 +546,10 @@ fn lex_string_unterminated_runs_to_the_end() {
 }
 
 /// Lexes the literal `"\c"` (when `escaped`) or `"c"` for the concrete
-/// ASCII byte `c` and checks that its decoded contents are exactly the
-/// oracle's for `rule` (an unterminated literal must emit no token).
-fn string_contents_match(c: u8, escaped: bool, rule: EscapeRule) -> bool {
-    let mut source = String::with_capacity(4);
+/// character `char::from(c)` and checks that its decoded contents are
+/// exactly the oracle's (an unterminated literal must emit no token).
+fn string_contents_match(c: u8, escaped: bool) -> bool {
+    let mut source = String::with_capacity(5);
     source.push('"');
     if escaped {
         source.push('\\');
@@ -581,7 +558,7 @@ fn string_contents_match(c: u8, escaped: bool, rule: EscapeRule) -> bool {
     source.push('"');
     let mut lexer = Lexer::new(&source, FileId(0));
     lexer.lex_string();
-    let (close, out, len) = spec_string_literal(source.as_bytes(), rule);
+    let (close, out, len) = spec_string_literal(source.as_bytes());
     let matches = match (close, lexer.tokens.first().map(|t| &t.token)) {
         (Some(_), Some(Token::String(s))) => bytes_equal(s.as_bytes(), &out[..len]),
         (None, None) => true,
@@ -591,53 +568,38 @@ fn string_contents_match(c: u8, escaped: bool, rule: EscapeRule) -> bool {
     matches
 }
 
-/// Characters whose literals' contents are checked exactly: the documented
-/// escape letters, both escapable characters, an undocumented escape
-/// letter, a plain letter, LF, CR and space. (Concrete lexing costs about
-/// ten seconds of symbolic execution per literal; all 128 ASCII characters
-/// did not finish in 20 minutes.)
-const STRING_SAMPLES: [u8; 10] = [
-    b'n', b't', b'r', b'"', b'\\', b'q', b'a', b'\n', b'\r', b' ',
+/// Characters whose literals' contents are checked exactly: `n`, `t` and
+/// `r` (which an escape once turned into control characters), the quote
+/// and the backslash, another escaped letter, a plain letter, LF, CR, space
+/// and `é` (0xe9 as a `char`, two bytes in UTF-8, so an escaped multi-byte
+/// character). Concrete lexing costs about ten seconds of symbolic
+/// execution per literal; all 128 ASCII characters did not finish in 20
+/// minutes.
+const STRING_SAMPLES: [u8; 11] = [
+    b'n', b't', b'r', b'"', b'\\', b'q', b'a', b'\n', b'\r', b' ', 0xe9,
 ];
 
-/// The decoded contents of `"\c"` and `"c"` are exactly the oracle's under
-/// Ferric's rule, for every `c` in `STRING_SAMPLES` (enumerated with a
-/// concrete counter, so each literal is lexed concretely).
+/// The decoded contents of `"\c"` and `"c"` are exactly those of CLIPS 6.30
+/// `ScanString`, where a backslash makes the next character literal, for
+/// every `c` in `STRING_SAMPLES` (enumerated with a concrete counter, so
+/// each literal is lexed concretely): `"\n"` is `n`, `"\q"` is `q`, `"\\"`
+/// is `\`, `"\""` is `"`, and `"\"` (an escaped closing quote) is
+/// unterminated. Before the lexer followed this rule it decoded `\n`, `\t`
+/// and `\r` to LF, TAB and CR and kept the backslash of every other escape
+/// but `\"` and `\\`, so `(eq "a\nb" (string-to-field "\"a\\nb\""))` was
+/// FALSE (CLIPS: TRUE) and `(str-length "\q")` was 2 (CLIPS: 1).
+///
+/// This harness also checks the unescaped literals `"c"`, which the former
+/// `lex_string_contents_follow_the_escape_rule` checked under Ferric's old
+/// escape rule; with the CLIPS rule the only one left, that harness would
+/// have repeated this one, so the two were merged.
 #[kani::proof]
-#[kani::unwind(12)]
-fn lex_string_contents_follow_the_escape_rule() {
-    let mut i = 0;
-    while i < STRING_SAMPLES.len() {
-        assert!(string_contents_match(
-            STRING_SAMPLES[i],
-            true,
-            EscapeRule::Ferric
-        ));
-        assert!(string_contents_match(
-            STRING_SAMPLES[i],
-            false,
-            EscapeRule::Ferric
-        ));
-        i += 1;
-    }
-}
-
-/// **Expected to fail** (a CLIPS-compatibility defect, see the module doc):
-/// the contents of `"\c"` for every `c` in `STRING_SAMPLES`, checked
-/// against CLIPS 6.30 `ScanString`, where a backslash makes the next
-/// character literal. Ferric decodes `"\n"` to a newline (CLIPS: `n`),
-/// `"\t"` and `"\r"` likewise, and keeps the backslash of every other
-/// escape but `\"` and `\\` (`"\q"`: CLIPS `q`, Ferric `\q`).
-#[kani::proof]
-#[kani::unwind(12)]
+#[kani::unwind(13)]
 fn lex_string_matches_clips_scanstring() {
     let mut i = 0;
     while i < STRING_SAMPLES.len() {
-        assert!(string_contents_match(
-            STRING_SAMPLES[i],
-            true,
-            EscapeRule::Clips
-        ));
+        assert!(string_contents_match(STRING_SAMPLES[i], true));
+        assert!(string_contents_match(STRING_SAMPLES[i], false));
         i += 1;
     }
 }

@@ -328,6 +328,13 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
   precedence over user deffunctions and defgenerics of the same name, which are
   no longer called. Rename such functions.
 
+Source strings now also read escapes as CLIPS does: a backslash makes the
+next character literal, as in the `string-to-field`, `explode$` and `read`
+scanner. `"\n"`, `"\t"` and `"\r"` are `n`, `t` and `r`, not a line break,
+tab or carriage return, and `"\q"` is `q` instead of keeping its backslash.
+Use `crlf` and `tab` in `printout`, or a line break inside the string.
+`"\""` and `"\\"` are unchanged.
+
 ## Pre-1.0 shell and inspection changes
 
 The fixes for issue #413 change these command-line and inspection behaviors:

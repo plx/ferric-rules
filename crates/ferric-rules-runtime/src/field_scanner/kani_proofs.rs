@@ -123,7 +123,7 @@
 //! Why number tokens need stubs: `next_token` hands every token that
 //! starts with a digit, sign or `.` to the parser's `scan_number`, whose
 //! float branch calls `str::from_utf8` and `str::parse::<f64>`
-//! (numeric_scanner.rs:94-96). Kani cannot prune that branch for symbolic
+//! (numeric_scanner.rs:108-110). Kani cannot prune that branch for symbolic
 //! bytes (an input over an alphabet with no `.`, `e` or `E`, built so that
 //! no float can form, still reached core's `dec2flt` in symbolic execution
 //! in an earlier pass), and core's `dec2flt` is beyond this machine even
@@ -1255,7 +1255,7 @@ fn stub_f64_from_str(text: &str) -> Result<f64, core::num::ParseFloatError> {
 }
 
 /// Stub for `core::str::from_utf8`. Its only call in these harnesses is
-/// `scan_number`'s float branch (numeric_scanner.rs:94-96), which passes
+/// `scan_number`'s float branch (numeric_scanner.rs:108-110), which passes
 /// the token's bytes and parses the result as an `f64`, so the stub checks
 /// both obligations on those bytes: every byte is ASCII (stronger than
 /// valid UTF-8, so `expect("numeric grammar is ASCII")` cannot panic) and

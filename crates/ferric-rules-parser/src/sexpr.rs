@@ -301,13 +301,20 @@ impl Parser {
             }
         }
 
+        // Close the lists still open at the end of input, innermost first: the
+        // error points at the `(`, and the list's span runs from the `(` to
+        // the end of its last item (an enclosed unclosed list included).
         while let Some(frame) = frames.pop() {
             self.errors.push(ParseError::new(
                 "unclosed parenthesis",
                 frame.start_span,
                 ParseErrorKind::UnclosedParen,
             ));
-            let expr = SExpr::List(frame.items, frame.start_span);
+            let span = frame
+                .items
+                .last()
+                .map_or(frame.start_span, |last| frame.start_span.merge(last.span()));
+            let expr = SExpr::List(frame.items, span);
             append_expr(expr, &mut frames, &mut exprs);
         }
 
@@ -685,6 +692,45 @@ mod tests {
         assert_eq!(result.errors.len(), 1);
         assert_eq!(result.errors[0].kind, ParseErrorKind::UnclosedParen);
         assert_eq!(result.exprs.len(), 1); // Still produces a list
+    }
+
+    fn offsets(span: Span) -> (usize, usize) {
+        (span.start.offset, span.end.offset)
+    }
+
+    /// An unclosed list still encloses its items: its span runs from its `(`
+    /// to the end of its last item, while the error points at the `(`.
+    #[test]
+    fn unclosed_list_span_encloses_its_items() {
+        let result = parse_sexprs("(a b", file());
+        assert_eq!(offsets(result.exprs[0].span()), (0, 4));
+        let end = result.exprs[0].span().end;
+        assert_eq!((end.line, end.column), (1, 5));
+        assert_eq!(offsets(result.errors[0].span), (0, 1));
+
+        // Nested: the inner list is closed first, so the outer one encloses it.
+        let result = parse_sexprs("((a) (b", file());
+        let outer = &result.exprs[0];
+        assert_eq!(offsets(outer.span()), (0, 7));
+        let items = outer.as_list().unwrap();
+        assert_eq!(offsets(items[0].span()), (1, 4));
+        assert_eq!(offsets(items[1].span()), (5, 7));
+        let errors: Vec<_> = result
+            .errors
+            .iter()
+            .map(|error| (error.kind, offsets(error.span)))
+            .collect();
+        assert_eq!(
+            errors,
+            [
+                (ParseErrorKind::UnclosedParen, (5, 6)),
+                (ParseErrorKind::UnclosedParen, (0, 1)),
+            ]
+        );
+
+        // An empty unclosed list keeps the span of its `(`.
+        let result = parse_sexprs("x (", file());
+        assert_eq!(offsets(result.exprs[1].span()), (2, 3));
     }
 
     #[test]

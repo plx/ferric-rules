@@ -1594,6 +1594,27 @@ time, where CLIPS prints that warning within the program's output for each
 overflowing integer and Ferric prints nothing. Comments end at CR or LF,
 including files that use CR-only line endings.
 
+In source strings, as in CLIPS, a backslash makes the next character literal:
+`"a\"b"` contains a quote and `"a\\b"` one backslash, but `"a\nb"` is `anb`
+and `"\q"` is `q`. There are no control-character escapes; use `crlf` and
+`tab` in output calls, or a line break inside the string itself. The field
+scanner reads quoted strings the same way, so `(eq "a\nb" (string-to-field
+"\"a\\nb\""))` is TRUE.
+
+Symbol characters differ between source text (including `load-facts`) and the
+field scanner. CLIPS and the field scanner continue a symbol through every
+printable ASCII character except `<"()&|~;` and space, and through every byte
+of a non-ASCII character. Ferric's source lexer instead stops a symbol at `,`,
+`` ` ``, `?` and `:`, treats `<` as a symbol character, and accepts only
+alphanumeric non-ASCII characters; this keeps module separators (`MAIN::x`),
+variables and the `<-` and `<=` spellings working. So `(create$ a<b)` is one symbol, but
+`(explode$ "a<b")` gives two fields, `a` and `<b`. In the other direction,
+`(explode$ "a,b")` is one symbol, as are `a?b`, `a:b`, `` a`b `` and text with a
+non-ASCII character that is not alphanumeric, such as U+00A0 (no-break space)
+or `€`. In source, `,`, `` ` ``, U+00A0 and `€` are "unexpected character"
+errors, `a?b` reads as `a` followed by the variable `?b`, and `a:b` as `a`, the
+`:` connective and `b`.
+
 ### Multifield Functions
 
 | Function | Description | Example |
