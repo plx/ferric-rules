@@ -73,10 +73,12 @@
 //!   `lex_whole_source_comments_strings_numbers`: token spans are non-empty,
 //!   in bounds, ordered and non-overlapping; every byte outside them is
 //!   whitespace or comment; every span's positions equal the independent
-//!   count; and `lex_first` returns exactly the tokens of the first
+//!   count; `lex_first` returns exactly the tokens of the first
 //!   expression (up to the first token at which the count of `(` minus `)`
-//!   is at most zero) [three concrete sources covering every token kind but
-//!   `Float`, CR, LF and CRLF, comments, escapes and `é`].
+//!   is at most zero); the spans are exactly the byte ranges written by hand
+//!   from the token grammar; and the source text under each span, lexed on
+//!   its own, is exactly that token [three concrete sources covering every
+//!   token kind but `Float`, CR, LF and CRLF, comments, escapes and `é`].
 //! - `lex_whole_source_nested_expression`: the same on `((a)b)c`, where
 //!   `lex_first` must track nesting depth (6 of 7 tokens).
 //! - `lex_reports_unterminated_strings_in_bounds` [concrete sources].
@@ -122,30 +124,31 @@
 //! either; see numeric_scanner/kani_proofs.rs). So the dispatcher `lex_until`
 //! itself (its whitespace, delimiter and operator arms, the `=`/`<`/`$`
 //! look-ahead, the `first_only` depth logic) is checked only on the
-//! concrete sources above; `Float` tokens and `UnexpectedCharacter` errors
-//! are not checked at all. String literals are checked symbolically only
-//! for `"c` (one symbolic ASCII byte, decoded length only): `"c"`, `"\c"`,
-//! two symbolic bytes, one symbolic `char` pushed onto a `String`, and
-//! reading even one byte of the decoded heap buffer with a symbolic input
-//! ran out of memory, so escape decoding is checked on 10 concrete samples. Variables and
-//! symbols are checked on concrete samples only: with any symbolic
-//! character (even one ASCII byte in `?ca`), `is_symbol_char` sends CBMC
-//! through the Unicode tables behind `char::is_alphanumeric` and ran out of
-//! memory, as did `lex_multivar` on two symbolic bytes. Multi-byte
-//! characters inside tokens are covered only by `é` in the samples and
-//! concrete sources and by `advance`/`skip_comment`; the lexer's character
-//! iterator is checked against its position only in those two harnesses
-//! (peeking it in the token harnesses also ran out of memory). Concrete lexing is
-//! itself costly under Kani (tens of seconds per call), which limited the
-//! concrete sources to the ones above: a harness with six longer sources,
-//! re-lexing every token of the 11-byte source `(r ?x<-$?y)`, and lexing
-//! eight one-character sources three times each did not finish in 20
-//! minutes or ran out of memory (the Unicode-table loops behind
-//! `is_symbol_char` were unrolled to the bound, so CBMC apparently does not
-//! treat characters read from a source literal as constants). So the property that the text
-//! under a token's span re-lexes to the same token is **not** checked
-//! anywhere; the token-method harnesses check the closely related
-//! facts that a token's spelling is exactly its source text and is maximal.
+//! concrete sources above. `Float` tokens and `UnexpectedCharacter` errors
+//! are not checked at all: even the concrete source `a` LF `,` (one
+//! unexpected character) ran out of memory after 14 minutes in the
+//! formatting machinery behind `format!("{ch:?}")`. String literals are
+//! checked symbolically only for `"c` (one symbolic ASCII byte: outcome and
+//! span; the error of an unterminated literal carries no decoded text):
+//! `"c"`, `"\c"`, two symbolic bytes, one symbolic `char` pushed onto a
+//! `String`, and reading even one byte of the decoded heap buffer with a
+//! symbolic input ran out of memory, so escape decoding is checked on 10
+//! concrete samples. Variables and symbols are checked on concrete samples
+//! only: with any symbolic character (even one ASCII byte in `?ca`),
+//! `is_symbol_char` sends CBMC through the Unicode tables behind
+//! `char::is_alphanumeric` and ran out of memory, as did `lex_multivar` on
+//! two symbolic bytes. Multi-byte characters inside tokens are covered only
+//! by `é` in the samples and concrete sources and by
+//! `advance`/`skip_comment`; the lexer's character iterator is checked
+//! against its position only in those two harnesses (peeking it in the
+//! token harnesses also ran out of memory). Concrete lexing is itself
+//! costly under Kani (tens of seconds per call), which limited the concrete
+//! sources to the ones above: a harness with six longer sources did not
+//! finish in 20 minutes. Re-lexing tokens is cheap only when each token's
+//! text is sliced at constant offsets (`check_relex`); slicing at offsets
+//! read back from the token vector did not finish in 20 minutes for
+//! `(r ?x<-$?y)`. So the re-lex property is checked on the four concrete
+//! whole sources only, not on symbolic text.
 
 use super::*;
 
@@ -970,11 +973,33 @@ fn check_tokens(source: &str, file: FileId, tokens: &[SpannedToken]) {
     assert_eq!(first[..], tokens[..first.len()]);
 }
 
-/// `check_tokens` on a concrete source that lexes without errors.
-fn check_whole_source(source: &str) {
+/// The token spans of `tokens` are exactly `bounds` (byte ranges written by
+/// hand from the token grammar), and the source text under each span,
+/// lexed on its own, is exactly that token. The ranges are constants so
+/// that each re-lexed text is a concrete slice: slicing at offsets read
+/// back from the token vector makes CBMC treat the text as symbolic.
+fn check_relex(source: &str, tokens: &[SpannedToken], bounds: &[(usize, usize)]) {
+    assert_eq!(tokens.len(), bounds.len());
+    let mut k = 0;
+    while k < bounds.len() {
+        let (start, end) = bounds[k];
+        assert_eq!(tokens[k].span.start.offset, start);
+        assert_eq!(tokens[k].span.end.offset, end);
+        let relexed = lex(&source[start..end], FileId(0)).expect("a token's text lexes");
+        assert_eq!(relexed.len(), 1);
+        assert_eq!(relexed[0].token, tokens[k].token);
+        assert_eq!(relexed[0].span.end.offset, end - start);
+        k += 1;
+    }
+}
+
+/// `check_tokens` and `check_relex` on a concrete source that lexes
+/// without errors.
+fn check_whole_source(source: &str, bounds: &[(usize, usize)]) {
     let file = FileId(7);
     let tokens = lex(source, file).expect("the source lexes");
     check_tokens(source, file, &tokens);
+    check_relex(source, &tokens, bounds);
 }
 
 /// `check_whole_source` on a rule-shaped source: parentheses, symbols,
@@ -982,7 +1007,10 @@ fn check_whole_source(source: &str) {
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_whole_source_rule_shape() {
-    check_whole_source("(r ?x<-$?y)");
+    check_whole_source(
+        "(r ?x<-$?y)",
+        &[(0, 1), (1, 2), (3, 5), (5, 7), (7, 10), (10, 11)],
+    );
 }
 
 /// `check_whole_source` on globals, instance names, `=>`, CRLF and every
@@ -990,7 +1018,19 @@ fn lex_whole_source_rule_shape() {
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_whole_source_globals_and_operators() {
-    check_whole_source("?*M::g* [i] =>\r\n= &|~:");
+    check_whole_source(
+        "?*M::g* [i] =>\r\n= &|~:",
+        &[
+            (0, 7),
+            (8, 11),
+            (12, 14),
+            (16, 17),
+            (18, 19),
+            (19, 20),
+            (20, 21),
+            (21, 22),
+        ],
+    );
 }
 
 /// `check_whole_source` on a comment ended by CRLF, a string with escapes,
@@ -999,7 +1039,10 @@ fn lex_whole_source_globals_and_operators() {
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_whole_source_comments_strings_numbers() {
-    check_whole_source("; c\r\n\"a\\\"\\n\" 1st\r-7 \u{e9}\n");
+    check_whole_source(
+        "; c\r\n\"a\\\"\\n\" 1st\r-7 \u{e9}\n",
+        &[(5, 12), (13, 16), (17, 19), (20, 22)],
+    );
 }
 
 /// `check_whole_source` on nested parentheses followed by a second
@@ -1010,7 +1053,10 @@ fn lex_whole_source_comments_strings_numbers() {
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_whole_source_nested_expression() {
-    check_whole_source("((a)b)c");
+    check_whole_source(
+        "((a)b)c",
+        &[(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)],
+    );
 }
 
 /// On a source with an unterminated string, `lex` reports one
@@ -1039,24 +1085,6 @@ fn lex_reports_unterminated_strings_in_bounds() {
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].span.start.offset, 1);
     assert_eq!(errors[0].span.end.offset, 3);
-}
-
-/// A character that starts no token (`,`, which CLIPS would read as a
-/// symbol: defect 3) is one `UnexpectedCharacter` error spanning exactly
-/// that character, at the independently counted position on the second
-/// line.
-#[kani::proof]
-#[kani::unwind(24)]
-fn lex_reports_unexpected_characters_in_bounds() {
-    let source = "a\n,";
-    let bytes = source.as_bytes();
-    let errors = lex(source, FileId(0)).expect_err("',' starts no token");
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].kind, ParseErrorKind::UnexpectedCharacter);
-    assert_eq!(
-        errors[0].span,
-        Span::new(spec_position(bytes, 2), spec_position(bytes, 3), FileId(0))
-    );
 }
 
 /// Number of line endings (CR, LF, CRLF) in a source, and of characters
