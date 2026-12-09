@@ -59,15 +59,18 @@
 //!
 //! Known gaps: the model's fidelity to source_limits.rs is checked by review
 //! (each function cites the production lines it models and keeps their
-//! structure), not mechanically; the bounded Kani harnesses in
+//! structure), not mechanically. The Kani harnesses in
 //! crates/ferric-rules-runtime/src/source_limits/kani_proofs.rs run the
-//! production code. The reference enumerator is the full disjunctive
-//! expansion, not the production pipeline: `normalize_nested_or_ces`
-//! rewrites `or` under negation by De Morgan, which can duplicate CEs
-//! (production re-runs `check_expansion` on its output), and
-//! `expand_or_patterns` only expands rule-level `or`s of that normalized
-//! form; neither is modelled. `read_source_file` (I/O) and
-//! `check_source_size` are covered by Kani only.
+//! production `check_expansion` only on empty LHSs (with `charge`, `check`
+//! and `check_source_size` in full): on any non-empty tree CBMC ran out of
+//! memory, so the tree traversal is verified on this model only. The
+//! reference enumerator is the full disjunctive expansion, not the
+//! production pipeline: `normalize_nested_or_ces` rewrites `or` under
+//! negation by De Morgan, which can duplicate CEs (production re-runs
+//! `check_expansion` on its output), and `expand_or_patterns` only expands
+//! rule-level `or`s of that normalized form; neither is modelled.
+//! `read_source_file` (I/O) and `check_source_size` are covered by Kani
+//! only.
 
 use vstd::prelude::*;
 
