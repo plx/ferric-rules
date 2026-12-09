@@ -117,8 +117,11 @@
 //!   `symbol_*`): a valid UTF-8 name reads back as exactly that SYMBOL,
 //!   with the scan at its end, iff it is not empty, starts a symbol, holds
 //!   only symbol bytes after that, and is not a `$?` variable, a `[x]`
-//!   instance name or a number [every valid UTF-8 name of <= 3 bytes over
-//!   an 18-byte alphabet with NUL, delimiters, number bytes and `é`].
+//!   instance name or a number [every valid UTF-8 name of at most 2 bytes
+//!   over an 18-byte alphabet with NUL, delimiters, number bytes and `é`;
+//!   one length per harness: names of at most 3 bytes in one harness ran
+//!   out of memory in the solver after 31 s of symbolic execution (4.6M
+//!   variables, 19.7M clauses), and of 1 and 2 bytes in one after 88 s].
 //!
 //! Why number tokens need stubs: `next_token` hands every token that
 //! starts with a digit, sign or `.` to the parser's `scan_number`, whose
