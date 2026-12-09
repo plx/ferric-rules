@@ -81,12 +81,11 @@
 //!   for the copy's `OwnedFerricValues` (its recursive free) and for a
 //!   `HostValue` (the recursive drop glue of `Value`) the solver ran out of
 //!   memory even on one-element inputs. Harnesses therefore move each
-//!   outcome out in its own `match` arm, and release converted engine values
-//!   by their ownership (`release_host_value`) instead of dropping them.
-//!   For the same reason the conversion harnesses use one concrete tag or
-//!   value kind per harness: with a symbolic tag the Multifield arm cannot
-//!   be ruled out and the harness ran out of memory (484 s; 657 s with every
-//!   tag but 5).
+//!   outcome out in its own `match` arm, and never drop an engine `Value`
+//!   of undecided kind (`forget_host_number`, `ManuallyDrop`). For the same
+//!   reason the conversion harnesses use one concrete tag or value kind per
+//!   harness: with a symbolic tag the Multifield arm cannot be ruled out and
+//!   the harness ran out of memory (484 s; 657 s with every tag but 5).
 //!
 //! # What is proved
 //!
@@ -194,28 +193,21 @@
 //!   the ancestor (overlap), and in all three cases leaves the stack holding
 //!   exactly the ancestor's range (the push/pop discipline that lets
 //!   siblings share an array).
-//! - `ferric_to_value_*` (16) [unwind 3-4]: the C -> engine conversion used
-//!   by the structured assertion APIs, on engine-independent inputs (null
-//!   string and array pointers): per tag 0..=7, 8 and `u32::MAX` (any
-//!   payload, any budget, any depth), a value is accepted iff it is a number
-//!   or an empty multifield below depth `HOST_VALUE_MAX_DEPTH` (32) and the
-//!   budget is non-zero; Void, ExternalAddress, unknown tags, null text
-//!   pointers and null non-empty arrays are rejected; an accepted value is
-//!   converted exactly and consumes one unit of budget. `[Integer, Float]`
-//!   (any budget, any depth) is accepted iff the budget covers all three
-//!   values and the depth is below 32, converts exactly and consumes three
-//!   units; `[Integer, x]` with `x` Void, a null symbol, an external address
-//!   or unknown tag 8 is rejected with the partial conversion released.
-//! - `value_round_trip_*` (4), `value_to_ferric_*` (3) [unwind 3-4]: the
-//!   engine -> C conversion on engine-independent values: an integer, a
-//!   float (bit-exact) and Void become the documented C form, and
-//!   `ferric_to_value` gives the number back (Void is rejected);
-//!   `[Integer, [Float]]` becomes the documented two-level tree and converts
-//!   back exactly; a two-byte UTF-8 string becomes a fresh NUL-terminated
-//!   copy, or is rejected iff it contains NUL; fact addresses and external
-//!   identities are rejected, also after a string element was converted
-//!   (released). Every C form is released by `ferric_value_free`
-//!   (leak-free).
+//! - `ferric_to_value_*` (9) [unwind 3]: the C -> engine conversion used by
+//!   the structured assertion APIs, on engine-independent inputs (null
+//!   string and array pointers, any payload, any value budget, any depth),
+//!   one tag per harness: an integer or a float is accepted iff the budget is
+//!   non-zero, converted exactly (float bit-exact) and consumes one unit of
+//!   budget; Void, ExternalAddress, Symbol / String / InstanceName with a
+//!   null pointer and a Multifield with a null array of length 1 or
+//!   `usize::MAX` are rejected for every budget and depth.
+//! - `value_round_trip_*` (3), `value_to_ferric_rejects_*` (2) [unwind
+//!   3-4]: the engine -> C conversion on engine-independent values: an
+//!   integer, a float (bit-exact) and Void become the documented C form,
+//!   `ferric_to_value` gives the number back (Void is rejected), and
+//!   `ferric_value_free` releases the C form (leak-free); a fact address and
+//!   an external identity (any type id and token) are rejected without
+//!   allocating.
 //!
 //! Sanity check of the harnesses' strength: six defects injected into
 //! types.rs one at a time (not committed) were each reported: the nested
@@ -236,11 +228,20 @@
 //!   std `HashSet` whose `RandomState` reaches the unsupported `getrandom`
 //!   syscall; with `RandomState::new` stubbed it was still in symbolic
 //!   execution of hashbrown inserts after 11 minutes at 3.4 GB). Not
-//!   covered: symbols and instance names in both directions, non-null
-//!   strings into the engine (`Engine::create_string`), multifields holding
-//!   texts, the `remaining` budget across several top-level fields, and the
-//!   ownership checks of `HostValue::multifield`. Conversion tags and kinds
-//!   are concrete per harness (see above).
+//!   covered: symbols and instance names in both directions, strings in both
+//!   directions, and every conversion that builds or converts a multifield.
+//!   Attempted and out of memory: `ferric_to_value` on an empty multifield
+//!   (478 s, inside `HostValue::multifield`'s validation and drop glue) and
+//!   on unknown tags 8 and `u32::MAX` (578 s and 516 s: symbolic execution
+//!   still entered the Multifield arm); `value_to_ferric` on a multifield
+//!   holding a string and an address (174 s) and on a string of two
+//!   arbitrary bytes (425 s: symbolic execution entered every arm of
+//!   `value_to_ferric`, so the documented embedded-NUL rejection on egress is
+//!   not proved). Not attempted after those: `[Integer, Float]` and
+//!   `[Integer, x]` through `ferric_to_value`, the `[Integer, [Float]]`
+//!   round trip. That unknown tags are rejected rests on `from_raw`
+//!   (`value_type_discriminants_are_validated_exactly`, all `u32`) and on
+//!   `ferric_to_value` validating the tag first (types.rs:477).
 //! - The `extern "C"` wrappers and panic containment (boundary.rs) are not
 //!   run; neither is the real thread-local error channel or the diagnostic
 //!   text (stubbed, see above).
@@ -2127,56 +2128,29 @@ fn null_pointer_value(tag: u32) -> FerricValue {
     }
 }
 
-/// Assert that `value` is the conversion of the accepted C value `source`:
-/// the same integer, the same float bits, or an empty multifield.
-fn assert_host_scalar(value: &Value, source: &Fields) {
+/// Assert that `value` is the conversion of the accepted C number `source`:
+/// the same integer or the same float bits.
+fn assert_host_number(value: &Value, source: &Fields) {
     match (source.tag, value) {
         (1, Value::Integer(i)) => assert_eq!(*i, source.integer),
         (2, Value::Float(f)) => assert_eq!(f.to_bits(), source.float_bits),
-        (5, Value::Multifield(m)) => assert!(m.is_empty()),
         _ => panic!("converted to the wrong kind"),
     }
 }
 
-/// Release a converted engine value by its ownership instead of dropping it.
-/// A `Result<HostValue, String>` keeps its outcome in a niche of `Value`'s
-/// discriminant, so after a call whose outcome is symbolic Kani cannot tell
-/// the kind of the `Ok` payload during symbolic execution, and dropping it
-/// unfolds the recursive drop glue of every `Value` kind (the solver ran out
-/// of memory after about 200 s even for an integer). Numbers own nothing and
-/// are forgotten. A multifield whose elements are numbers owns exactly its
-/// `Box<Multifield>`: its elements (at most 8) are stored inline
-/// (`Multifield` is a `SmallVec<[Value; 8]>`, value.rs:140-142). With
-/// `nested`, element 1 is itself such a multifield and is released the same
-/// way. Anything else the value owned would be reported by the leak check.
-unsafe fn release_value(value: Value, nested: bool) {
-    // Never dropped, and matched by reference: moving a payload out would
-    // leave the rest of the enum to drop glue that switches on the undecided
-    // kind again.
-    let value = std::mem::ManuallyDrop::new(value);
-    match &*value {
-        Value::Integer(_) | Value::Float(_) => assert!(!nested),
-        Value::Multifield(boxed) => {
-            let raw: *const ferric_rules_core::Multifield = &raw const **boxed;
-            assert!((*raw).len() <= 8);
-            if nested {
-                release_value(ptr::read(&(&*raw)[1]), false);
-            }
-            std::alloc::dealloc(
-                raw.cast_mut().cast(),
-                std::alloc::Layout::new::<ferric_rules_core::Multifield>(),
-            );
-        }
-        _ => panic!("a conversion produced an unexpected kind"),
-    }
-}
-
-/// `release_value` for a converted host value (its owner stamp is plain
-/// data).
-unsafe fn release_host_value(host: HostValue, nested: bool) {
-    let value = ptr::read(host.as_value());
+/// Release a converted number without dropping it. A `Result<HostValue,
+/// String>` keeps its outcome in a niche of `Value`'s discriminant, so after
+/// a call whose outcome is symbolic Kani cannot tell the kind of the `Ok`
+/// payload during symbolic execution, and dropping it unfolds the recursive
+/// drop glue of every `Value` kind (the solver ran out of memory after about
+/// 200 s even for an integer). Numbers own no memory, so the value is
+/// forgotten; a heap-owning result would be reported by the leak check.
+fn forget_host_number(host: HostValue) {
+    assert!(matches!(
+        host.as_value(),
+        Value::Integer(_) | Value::Float(_)
+    ));
     std::mem::forget(host);
-    release_value(value, nested);
 }
 
 /// `ferric_to_value` (C value -> engine value; the structured assertion APIs
@@ -2185,13 +2159,9 @@ unsafe fn release_host_value(host: HostValue, nested: bool) {
 /// budget and any depth: the discriminant is validated without UB and the
 /// result matches `spec_ferric_to_value_ok`; a zero budget is rejected ("too
 /// many values in one assertion"); an accepted value consumes exactly one
-/// unit of budget and converts exactly. Tags are concrete per harness: with a
-/// symbolic tag, symbolic execution cannot rule out the Multifield arm, whose
-/// recursive conversion and the recursive drop glue of `Value` ran out of
-/// memory (484 s with any `u32`, 657 s with any tag but 5). That every tag
-/// above 7 is rejected by `from_raw` is proved for all `u32` by
-/// `value_type_discriminants_are_validated_exactly`; 8 and `u32::MAX` stand
-/// for them here.
+/// unit of budget and converts exactly. Tags are concrete per harness (see
+/// the module docs for the symbolic-tag, empty-multifield and unknown-tag
+/// attempts).
 fn check_ferric_to_value_one<const TAG: u32>(mf_len: Option<usize>) {
     let mut value = null_pointer_value(TAG);
     if let Some(len) = mf_len {
@@ -2207,8 +2177,8 @@ fn check_ferric_to_value_one<const TAG: u32>(mf_len: Option<usize>) {
         Ok(host) => {
             assert!(accepted);
             assert_eq!(remaining, budget - 1);
-            assert_host_scalar(host.as_value(), &source);
-            unsafe { release_host_value(host, false) };
+            assert_host_number(host.as_value(), &source);
+            forget_host_number(host);
         }
         Err(message) => {
             assert!(!accepted);
@@ -2235,87 +2205,10 @@ ferric_to_value_one_harnesses!(
     ferric_to_value_float => (2, None),
     ferric_to_value_null_symbol => (3, None),
     ferric_to_value_null_string => (4, None),
-    ferric_to_value_empty_multifield => (5, Some(0)),
     ferric_to_value_null_multifield_len_1 => (5, Some(1)),
     ferric_to_value_null_multifield_len_max => (5, Some(usize::MAX)),
     ferric_to_value_external_address => (6, None),
     ferric_to_value_null_instance_name => (7, None),
-    ferric_to_value_unknown_8 => (8, None),
-    ferric_to_value_unknown_max => (u32::MAX, None),
-);
-
-/// `ferric_to_value` on a multifield over the caller array
-/// `[Integer, Float]` (any payloads, null pointers), any budget and any
-/// depth: accepted iff the multifield is acceptable at `depth` and the budget
-/// covers it and both elements (one unit each); the result holds the two
-/// numbers in order (float bit-exact) and the budget drops by exactly three.
-#[kani::proof]
-#[kani::unwind(4)]
-#[kani::stub(std::fmt::format, stub_format)]
-fn ferric_to_value_nested_numbers() {
-    let mut elements = [null_pointer_value(1), null_pointer_value(2)];
-    let sources = [fields(&elements[0]), fields(&elements[1])];
-    let root = multifield_value(elements.as_mut_ptr(), 2);
-    let budget: usize = kani::any();
-    let depth: usize = kani::any();
-    let mut remaining = budget;
-    let result = unsafe { ferric_to_value(&root, detached_engine(), depth, &mut remaining) };
-    let accepted = budget >= 3 && depth < HOST_VALUE_MAX_DEPTH;
-    match result {
-        Ok(host) => {
-            assert!(accepted);
-            assert_eq!(remaining, budget - 3);
-            let Value::Multifield(values) = host.as_value() else {
-                panic!("converted to the wrong kind");
-            };
-            assert_eq!(values.len(), 2);
-            assert_host_scalar(&values[0], &sources[0]);
-            assert_host_scalar(&values[1], &sources[1]);
-            unsafe { release_host_value(host, false) };
-            kani::cover!(depth == HOST_VALUE_MAX_DEPTH - 1 && budget == 3);
-        }
-        Err(message) => {
-            assert!(!accepted);
-            drop(message);
-            kani::cover!(budget == 2 && depth == 0);
-            kani::cover!(budget == 3 && depth == HOST_VALUE_MAX_DEPTH);
-        }
-    }
-}
-
-/// `ferric_to_value` on a multifield over `[Integer, x]` where `x` has tag
-/// `TAG` (not a number, null pointers) with a sufficient budget at depth 0:
-/// rejected; the integer already converted is released (leak-free).
-fn check_ferric_to_value_nested_rejection<const TAG: u32>() {
-    let mut elements = [null_pointer_value(1), null_pointer_value(TAG)];
-    let root = multifield_value(elements.as_mut_ptr(), 2);
-    let mut remaining = 3;
-    match unsafe { ferric_to_value(&root, detached_engine(), 0, &mut remaining) } {
-        Ok(host) => {
-            std::mem::forget(host);
-            panic!("a nested non-number was accepted");
-        }
-        Err(message) => drop(message),
-    }
-    kani::cover!(true);
-}
-
-macro_rules! ferric_to_value_nested_rejection_harnesses {
-    ($($name:ident => $tag:expr),* $(,)?) => {$(
-        #[kani::proof]
-        #[kani::unwind(4)]
-        #[kani::stub(std::fmt::format, stub_format)]
-        fn $name() {
-            check_ferric_to_value_nested_rejection::<{ $tag }>();
-        }
-    )*};
-}
-
-ferric_to_value_nested_rejection_harnesses!(
-    ferric_to_value_nested_void => 0,
-    ferric_to_value_nested_null_symbol => 3,
-    ferric_to_value_nested_external_address => 6,
-    ferric_to_value_nested_unknown_8 => 8,
 );
 
 /// The documented C form of a number or Void (types.rs:251-262): the active
@@ -2337,28 +2230,20 @@ fn expected_scalar_fields(value: &Value) -> Fields {
     }
 }
 
-/// Assert that two numbers are the same (floats bit-exact).
-fn assert_same_number(a: &Value, b: &Value) {
-    match (a, b) {
-        (Value::Integer(x), Value::Integer(y)) => assert_eq!(x, y),
-        (Value::Float(x), Value::Float(y)) => assert_eq!(x.to_bits(), y.to_bits()),
-        _ => panic!("different kinds"),
-    }
-}
-
 /// Round trip of a number or Void (one kind per harness, any payload):
 /// `value_to_ferric` produces the documented C form; `ferric_to_value` gives
 /// the same number back (Void is rejected: it cannot be stored in a fact);
 /// `ferric_value_free` releases the C form (leak-free).
 fn check_value_round_trip_scalar(value: &Value) {
     let mut converted = value_to_ferric(value, detached_engine()).expect("scalars convert");
-    assert_eq!(fields(&converted), expected_scalar_fields(value));
+    let expected = expected_scalar_fields(value);
+    assert_eq!(fields(&converted), expected);
     let mut remaining = 1;
     match unsafe { ferric_to_value(&converted, detached_engine(), 0, &mut remaining) } {
         Ok(host) => {
             assert!(!value.is_void());
-            assert_same_number(host.as_value(), value);
-            unsafe { release_host_value(host, false) };
+            assert_host_number(host.as_value(), &expected);
+            forget_host_number(host);
         }
         Err(message) => {
             assert!(value.is_void());
@@ -2390,130 +2275,14 @@ value_round_trip_scalar_harnesses!(
     value_round_trip_void => Value::Void,
 );
 
-/// Round trip of the nested multifield `[Integer, [Float]]` (any payloads):
-/// `value_to_ferric` builds the documented tree (fresh non-null arrays of the
-/// right lengths, exact elements, inactive fields cleared), `ferric_to_value`
-/// gives the same tree back (float bit-exact) consuming one unit of budget
-/// per value, and `ferric_value_free` releases every allocation (leak-free).
-#[kani::proof]
-#[kani::unwind(4)]
-#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
-#[kani::stub(std::fmt::format, stub_format)]
-fn value_round_trip_nested_multifield() {
-    let a = Value::Integer(kani::any());
-    let b = Value::Float(kani::any());
-    let inner = Value::Multifield(Box::new([b.clone()].into_iter().collect()));
-    let value = Value::Multifield(Box::new([a.clone(), inner].into_iter().collect()));
-    let mut converted = value_to_ferric(&value, detached_engine()).expect("numbers convert");
-    let top = fields(&converted);
-    assert_eq!(
-        top,
-        Fields {
-            tag: 5,
-            mf_ptr: top.mf_ptr,
-            mf_len: 2,
-            ..VOID
-        }
-    );
-    unsafe {
-        let elements = converted.multifield_ptr;
-        assert!(!elements.is_null());
-        assert_eq!(fields(&*elements), expected_scalar_fields(&a));
-        let nested = fields(&*elements.add(1));
-        assert_eq!(
-            nested,
-            Fields {
-                tag: 5,
-                mf_ptr: nested.mf_ptr,
-                mf_len: 1,
-                ..VOID
-            }
-        );
-        assert!(nested.mf_ptr != 0);
-        assert_eq!(
-            fields(&*(*elements.add(1)).multifield_ptr),
-            expected_scalar_fields(&b)
-        );
-    }
-    let mut remaining = 3;
-    let back = unsafe { ferric_to_value(&converted, detached_engine(), 0, &mut remaining) }
-        .expect("the tree converts back");
-    let Value::Multifield(values) = back.as_value() else {
-        panic!("converted to the wrong kind");
-    };
-    assert_eq!(values.len(), 2);
-    assert_same_number(&values[0], &a);
-    let Value::Multifield(inner_back) = &values[1] else {
-        panic!("converted to the wrong kind");
-    };
-    assert_eq!(inner_back.len(), 1);
-    assert_same_number(&inner_back[0], &b);
-    assert_eq!(remaining, 0);
-    unsafe { release_host_value(back, true) };
-    assert_eq!(
-        unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut converted) },
-        FerricError::Ok
-    );
-    assert_eq!(global_errors(), 0);
-}
-
-/// `value_to_ferric` on a string of two arbitrary bytes forming valid UTF-8:
-/// a string without NUL becomes the documented C form (tag 4, a fresh
-/// NUL-terminated copy of exactly its bytes); one with an embedded NUL is
-/// rejected (types.rs:372-374: "return an error instead of silently becoming
-/// an empty or truncated C string"). Both are leak-free.
-#[kani::proof]
-#[kani::unwind(4)]
-#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
-#[kani::stub(std::fmt::format, stub_format)]
-fn value_to_ferric_strings() {
-    let bytes: [u8; 2] = kani::any();
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        kani::cover!(true);
-        return;
-    };
-    let value = Value::String(ferric_rules_core::FerricString::Utf8(text.into()));
-    match value_to_ferric(&value, detached_engine()) {
-        Ok(mut converted) => {
-            assert!(spec_first_nul(&bytes).is_none());
-            let produced = fields(&converted);
-            assert_eq!(
-                produced,
-                Fields {
-                    tag: 4,
-                    string: produced.string,
-                    ..VOID
-                }
-            );
-            assert_ne!(produced.string, bytes.as_ptr().addr());
-            unsafe { assert_c_string_eq(converted.string_ptr, &bytes) };
-            assert_eq!(
-                unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut converted) },
-                FerricError::Ok
-            );
-            kani::cover!(bytes[0] >= 0x80);
-        }
-        Err(message) => {
-            assert!(spec_first_nul(&bytes).is_some());
-            drop(message);
-            kani::cover!(bytes[0] != 0);
-        }
-    }
-}
-
 /// `value_to_ferric` rejects `address` (types.rs:375-377: fact addresses and
-/// host external identities cannot be represented), also as the second
-/// element of a multifield after a string was converted: the partial
-/// conversion is released (leak-free).
+/// host external identities cannot be represented) without allocating
+/// (leak-free). Neither value owns memory; it is not dropped (see
+/// `forget_host_number`).
 fn check_address_rejected(address: Value) {
+    let address = std::mem::ManuallyDrop::new(address);
     match value_to_ferric(&address, detached_engine()) {
         Ok(_) => panic!("an address was converted"),
-        Err(message) => drop(message),
-    }
-    let text = Value::String(ferric_rules_core::FerricString::Utf8("a".into()));
-    let value = Value::Multifield(Box::new([text, address].into_iter().collect()));
-    match value_to_ferric(&value, detached_engine()) {
-        Ok(_) => panic!("a multifield holding an address was converted"),
         Err(message) => drop(message),
     }
     assert_eq!(global_errors(), 0);
