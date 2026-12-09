@@ -1,7 +1,73 @@
 //! Verus model of `check_expansion` (with `check` and `LoadBudget::charge`)
 //! from `crates/ferric-rules-runtime/src/source_limits.rs`.
 //!
-//! WIP header.
+//! What is proved (unbounded: rule LHS trees of any size, shape and nesting,
+//! every rule span and every prior load budget):
+//!
+//! 1. Safety: the model of `check_expansion` (with `charge` and `check`) has
+//!    no arithmetic overflow and no panic, and terminates (the worklist loop
+//!    decreases the number of unvisited nodes). The non-saturating
+//!    `nodes += 1` cannot overflow because `nodes * alternatives <= 16384`
+//!    holds after every iteration.
+//! 2. Exact characterization (`check_expansion`'s `ensures`): it returns
+//!    `Ok` iff `spec_accepts` holds, i.e. the documented estimates computed
+//!    in unbounded arithmetic -- alternatives = the product over all
+//!    pattern-level `or` CEs of max(branches, 1), nodes = all CEs and
+//!    constraints, bytes = the span length (0 if inverted) -- satisfy
+//!    alternatives <= 256, nodes * alternatives <= 16384,
+//!    bytes * alternatives <= 8 MiB, and the budget after adding
+//!    nodes * alternatives and bytes * alternatives stays within 1 Mi nodes
+//!    and 32 MiB. Saturation never changes a verdict. On `Ok` the budget
+//!    grows by exactly those products; on `Err` it is unchanged and the
+//!    error names a resource whose unbounded estimate really exceeds its
+//!    limit, with `required` a lower bound of it ("requires at least") --
+//!    exactly the total saturated at `usize::MAX` for the load budget.
+//! 3. Upper bound (`theorem_estimate_bounds_enumeration`,
+//!    `corollary_accepted_expansion_fits`): a reference enumerator of the
+//!    disjunction products (every non-empty `or`, wherever it occurs, is
+//!    replaced by one of its branches; see its comment) produces between 1
+//!    and `alternatives` products, whose node counts sum to at most
+//!    `nodes * alternatives`; and for every weighting of the elements by
+//!    their own source text and every header/RHS overhead whose total fits
+//!    in the rule's span, the products' texts sum to at most
+//!    `bytes * alternatives`. Hence an accepted rule expands to at most 256
+//!    products, 16384 nodes and 8 MiB of text in total.
+//! 4. Monotonicity in sub-results (`theorem_monotone`, from
+//!    `lemma_member_le` and `lemma_child_le`): if a rule is accepted, so is
+//!    the rule whose LHS is any one of its conjuncts or a direct sub-CE of
+//!    one (hence, by induction, any sub-CE), given a span no longer and a
+//!    prior budget no larger, and it is charged no more work.
+//!
+//! Model / abstractions (the trusted base besides Verus, vstd and Z3):
+//!
+//! * The AST is reduced to what `check_expansion` reads: spans below the
+//!   rule, names, relation/template/slot names, test expressions and the
+//!   RHS are dropped; the seven leaf constraint variants become
+//!   `Constraint::Leaf` (production treats them alike, `_ => 1`); the rule
+//!   keeps its patterns and its span's two byte offsets.
+//! * `LoadError::ResourceLimit`'s `resource: &'static str` is the `Resource`
+//!   enum; the rule name, line and column copied into it are not modelled
+//!   (the Kani harnesses check them on the production code).
+//! * `pending.extend(iter.map(..))`, the `flat_map` over template slots and
+//!   the initial `collect` are explicit in-order push loops; the `matches!`
+//!   and `children.len().max(1)` are an `if`.
+//! * The byte weights of the enumerator are arbitrary spec functions of a
+//!   subtree value (equal subtrees weigh the same); the theorem holds for
+//!   every such weighting.
+//!
+//! No `assume`, `admit`, `external_body` or other trusted glue is used.
+//!
+//! Known gaps: the model's fidelity to source_limits.rs is checked by review
+//! (each function cites the production lines it models and keeps their
+//! structure), not mechanically; the bounded Kani harnesses in
+//! crates/ferric-rules-runtime/src/source_limits/kani_proofs.rs run the
+//! production code. The reference enumerator is the full disjunctive
+//! expansion, not the production pipeline: `normalize_nested_or_ces`
+//! rewrites `or` under negation by De Morgan, which can duplicate CEs
+//! (production re-runs `check_expansion` on its output), and
+//! `expand_or_patterns` only expands rule-level `or`s of that normalized
+//! form; neither is modelled. `read_source_file` (I/O) and
+//! `check_source_size` are covered by Kani only.
 
 use vstd::prelude::*;
 
@@ -250,16 +316,115 @@ pub open spec fn spec_accepts(rule: Rule, budget: LoadBudget) -> bool {
     &&& budget.bytes + b * a <= MAX_LOAD_EXPANDED_BYTES
 }
 
-pub open spec fn sat(x: nat) -> nat {
+pub open spec fn sat(x: int) -> int {
     if x > usize::MAX {
-        usize::MAX as nat
+        usize::MAX as int
     } else {
         x
     }
 }
 
 // ---------------------------------------------------------------------------
+// Weighted sizes: every CE, slot and constraint has an own weight. With
+// unit weights for CEs and constraints and zero for slots this is the node
+// count (`lemma_p_unit`); with each element's own source text (its text
+// minus its children's) it is the number of source bytes.
+// ---------------------------------------------------------------------------
+
+pub open spec fn c_size(c: Constraint, wc: spec_fn(Constraint) -> nat) -> nat
+    decreases c,
+{
+    wc(c) + match c {
+        Constraint::Leaf => 0,
+        Constraint::Not(inner) => c_size(*inner, wc),
+        Constraint::And(v) => cs_size(v@, wc),
+        Constraint::Or(v) => cs_size(v@, wc),
+    }
+}
+
+pub open spec fn cs_size(s: Seq<Constraint>, wc: spec_fn(Constraint) -> nat) -> nat
+    decreases s,
+{
+    if s.len() == 0 {
+        0
+    } else {
+        cs_size(s.drop_last(), wc) + c_size(s.last(), wc)
+    }
+}
+
+pub open spec fn slots_size(
+    s: Seq<SlotConstraint>,
+    ws: spec_fn(SlotConstraint) -> nat,
+    wc: spec_fn(Constraint) -> nat,
+) -> nat
+    decreases s.len(),
+{
+    if s.len() == 0 {
+        0
+    } else {
+        slots_size(s.drop_last(), ws, wc) + ws(s.last()) + cs_size(s.last().constraints@, wc)
+    }
+}
+
+pub open spec fn p_size(
+    p: Pattern,
+    wp: spec_fn(Pattern) -> nat,
+    ws: spec_fn(SlotConstraint) -> nat,
+    wc: spec_fn(Constraint) -> nat,
+) -> nat
+    decreases p,
+{
+    wp(p) + match p {
+        Pattern::Ordered(cs) => cs_size(cs@, wc),
+        Pattern::Template(slots) => slots_size(slots@, ws, wc),
+        Pattern::Test => 0,
+        Pattern::Not(inner) => p_size(*inner, wp, ws, wc),
+        Pattern::Assigned(inner) => p_size(*inner, wp, ws, wc),
+        Pattern::And(v) => ps_size(v@, wp, ws, wc),
+        Pattern::Exists(v) => ps_size(v@, wp, ws, wc),
+        Pattern::Forall(v) => ps_size(v@, wp, ws, wc),
+        Pattern::Logical(v) => ps_size(v@, wp, ws, wc),
+        Pattern::Or(v) => ps_size(v@, wp, ws, wc),
+    }
+}
+
+pub open spec fn ps_size(
+    s: Seq<Pattern>,
+    wp: spec_fn(Pattern) -> nat,
+    ws: spec_fn(SlotConstraint) -> nat,
+    wc: spec_fn(Constraint) -> nat,
+) -> nat
+    decreases s,
+{
+    if s.len() == 0 {
+        0
+    } else {
+        ps_size(s.drop_last(), wp, ws, wc) + p_size(s.last(), wp, ws, wc)
+    }
+}
+
+pub open spec fn unit_p() -> spec_fn(Pattern) -> nat {
+    |p: Pattern| 1nat
+}
+
+pub open spec fn zero_s() -> spec_fn(SlotConstraint) -> nat {
+    |s: SlotConstraint| 0nat
+}
+
+pub open spec fn unit_c() -> spec_fn(Constraint) -> nat {
+    |c: Constraint| 1nat
+}
+
+// ---------------------------------------------------------------------------
 // Reference enumerator: the or-free products of the choice expansion
+//
+// Written from the documented meaning of `(or ...)` CEs (one rule variant
+// per branch, several `or` CEs give the Cartesian product; loader.rs:2468-2470
+// and 4851-4857), applied to every pattern-level `or` wherever it occurs: a
+// product keeps one branch of every non-empty `or` (whose own node and
+// unchosen branches disappear) and every other element. An empty `(or)` has
+// nothing to choose and is kept (one product). Field disjunctions are not
+// expanded. A product is represented by its weighted size.
 // ---------------------------------------------------------------------------
 
 pub open spec fn shift(s: Seq<nat>, k: nat) -> Seq<nat> {
@@ -267,7 +432,7 @@ pub open spec fn shift(s: Seq<nat>, k: nat) -> Seq<nat> {
 }
 
 /// All pairwise combinations (Cartesian product) of two product lists; a
-/// combined product has the nodes of both parts.
+/// combined product has the size of both parts.
 pub open spec fn cart(a: Seq<nat>, b: Seq<nat>) -> Seq<nat>
     decreases a.len(),
 {
@@ -278,48 +443,60 @@ pub open spec fn cart(a: Seq<nat>, b: Seq<nat>) -> Seq<nat>
     }
 }
 
-/// The products of a pattern, each given by its node count: an `or` with
-/// branches is replaced by each branch's products in turn; an empty `or`
-/// is kept as is (one product of one node); every other CE keeps its own
-/// node and combines the products of its children.
-pub open spec fn p_products(p: Pattern) -> Seq<nat>
+/// The products of a pattern.
+pub open spec fn p_products(
+    p: Pattern,
+    wp: spec_fn(Pattern) -> nat,
+    ws: spec_fn(SlotConstraint) -> nat,
+    wc: spec_fn(Constraint) -> nat,
+) -> Seq<nat>
     decreases p,
 {
     match p {
-        Pattern::Not(inner) => shift(p_products(*inner), 1),
-        Pattern::Assigned(inner) => shift(p_products(*inner), 1),
-        Pattern::And(v) => shift(ps_products(v@), 1),
-        Pattern::Exists(v) => shift(ps_products(v@), 1),
-        Pattern::Forall(v) => shift(ps_products(v@), 1),
-        Pattern::Logical(v) => shift(ps_products(v@), 1),
+        Pattern::Not(inner) => shift(p_products(*inner, wp, ws, wc), wp(p)),
+        Pattern::Assigned(inner) => shift(p_products(*inner, wp, ws, wc), wp(p)),
+        Pattern::And(v) => shift(ps_products(v@, wp, ws, wc), wp(p)),
+        Pattern::Exists(v) => shift(ps_products(v@, wp, ws, wc), wp(p)),
+        Pattern::Forall(v) => shift(ps_products(v@, wp, ws, wc), wp(p)),
+        Pattern::Logical(v) => shift(ps_products(v@, wp, ws, wc), wp(p)),
         Pattern::Or(v) => if v.len() == 0 {
-            seq![1nat]
+            seq![p_size(p, wp, ws, wc)]
         } else {
-            or_products(v@)
+            or_products(v@, wp, ws, wc)
         },
-        _ => seq![p_nodes(p)],
+        _ => seq![p_size(p, wp, ws, wc)],
     }
 }
 
 /// Products of a conjunction (the rule LHS or a CE's children).
-pub open spec fn ps_products(s: Seq<Pattern>) -> Seq<nat>
+pub open spec fn ps_products(
+    s: Seq<Pattern>,
+    wp: spec_fn(Pattern) -> nat,
+    ws: spec_fn(SlotConstraint) -> nat,
+    wc: spec_fn(Constraint) -> nat,
+) -> Seq<nat>
     decreases s,
 {
     if s.len() == 0 {
         seq![0nat]
     } else {
-        cart(ps_products(s.drop_last()), p_products(s.last()))
+        cart(ps_products(s.drop_last(), wp, ws, wc), p_products(s.last(), wp, ws, wc))
     }
 }
 
 /// Products of a disjunction: the union of its branches' products.
-pub open spec fn or_products(s: Seq<Pattern>) -> Seq<nat>
+pub open spec fn or_products(
+    s: Seq<Pattern>,
+    wp: spec_fn(Pattern) -> nat,
+    ws: spec_fn(SlotConstraint) -> nat,
+    wc: spec_fn(Constraint) -> nat,
+) -> Seq<nat>
     decreases s,
 {
     if s.len() == 0 {
         Seq::empty()
     } else {
-        or_products(s.drop_last()) + p_products(s.last())
+        or_products(s.drop_last(), wp, ws, wc) + p_products(s.last(), wp, ws, wc)
     }
 }
 
@@ -393,7 +570,7 @@ pub proof fn lemma_drop_last_le(s: Seq<nat>, bound: nat)
     }
 }
 
-/// `cart` has `|a| * |b|` products, each with at most `x + y` nodes.
+/// `cart` has `|a| * |b|` products, each of size at most `x + y`.
 pub proof fn lemma_cart(a: Seq<nat>, b: Seq<nat>, x: nat, y: nat)
     requires
         all_le(a, x),
@@ -432,46 +609,52 @@ pub proof fn lemma_sum_le(s: Seq<nat>, bound: nat)
 }
 
 // ---------------------------------------------------------------------------
-// Lemmas: the estimate bounds the enumerated products (any tree)
+// Lemmas: the estimate bounds the enumerated products (any tree, any weights)
 // ---------------------------------------------------------------------------
 
-/// Every pattern has at least one alternative, its products number at most
-/// its alternatives estimate, and each product has at most as many nodes as
-/// the pattern.
-pub proof fn lemma_p_products(p: Pattern)
+/// Every pattern has at least one alternative and at least one product, its
+/// products number at most its alternatives estimate, and each product is
+/// at most as large as the pattern.
+pub proof fn lemma_p_products(
+    p: Pattern,
+    wp: spec_fn(Pattern) -> nat,
+    ws: spec_fn(SlotConstraint) -> nat,
+    wc: spec_fn(Constraint) -> nat,
+)
     ensures
         p_alt(p) >= 1,
-        p_products(p).len() <= p_alt(p),
-        all_le(p_products(p), p_nodes(p)),
+        1 <= p_products(p, wp, ws, wc).len() <= p_alt(p),
+        all_le(p_products(p, wp, ws, wc), p_size(p, wp, ws, wc)),
     decreases p,
 {
+    let size = p_size(p, wp, ws, wc);
     match p {
         Pattern::Not(inner) => {
-            lemma_p_products(*inner);
-            lemma_shift(p_products(*inner), 1, p_nodes(*inner));
+            lemma_p_products(*inner, wp, ws, wc);
+            lemma_shift(p_products(*inner, wp, ws, wc), wp(p), p_size(*inner, wp, ws, wc));
         },
         Pattern::Assigned(inner) => {
-            lemma_p_products(*inner);
-            lemma_shift(p_products(*inner), 1, p_nodes(*inner));
+            lemma_p_products(*inner, wp, ws, wc);
+            lemma_shift(p_products(*inner, wp, ws, wc), wp(p), p_size(*inner, wp, ws, wc));
         },
         Pattern::And(v) => {
-            lemma_ps_products(v@);
-            lemma_shift(ps_products(v@), 1, ps_nodes(v@));
+            lemma_ps_products(v@, wp, ws, wc);
+            lemma_shift(ps_products(v@, wp, ws, wc), wp(p), ps_size(v@, wp, ws, wc));
         },
         Pattern::Exists(v) => {
-            lemma_ps_products(v@);
-            lemma_shift(ps_products(v@), 1, ps_nodes(v@));
+            lemma_ps_products(v@, wp, ws, wc);
+            lemma_shift(ps_products(v@, wp, ws, wc), wp(p), ps_size(v@, wp, ws, wc));
         },
         Pattern::Forall(v) => {
-            lemma_ps_products(v@);
-            lemma_shift(ps_products(v@), 1, ps_nodes(v@));
+            lemma_ps_products(v@, wp, ws, wc);
+            lemma_shift(ps_products(v@, wp, ws, wc), wp(p), ps_size(v@, wp, ws, wc));
         },
         Pattern::Logical(v) => {
-            lemma_ps_products(v@);
-            lemma_shift(ps_products(v@), 1, ps_nodes(v@));
+            lemma_ps_products(v@, wp, ws, wc);
+            lemma_shift(ps_products(v@, wp, ws, wc), wp(p), ps_size(v@, wp, ws, wc));
         },
         Pattern::Or(v) => {
-            lemma_ps_products(v@);
+            lemma_ps_products(v@, wp, ws, wc);
             let a = ps_alt(v@);
             let n = v.len() as nat;
             assert(choices(n) * a >= 1) by (nonlinear_arith)
@@ -480,29 +663,35 @@ pub proof fn lemma_p_products(p: Pattern)
                     a >= 1,
             ;
             if v.len() > 0 {
-                lemma_or_products(v@);
-                lemma_le_weaken(or_products(v@), ps_nodes(v@), p_nodes(p));
+                lemma_or_products(v@, wp, ws, wc);
+                lemma_le_weaken(or_products(v@, wp, ws, wc), ps_size(v@, wp, ws, wc), size);
+                assert(n * a == choices(n) * a);
             } else {
-                assert(all_le(seq![1nat], p_nodes(p))) by {
-                    assert(seq![1nat][0] == 1);
+                assert(all_le(seq![size], size)) by {
+                    assert(seq![size][0] == size);
                 }
             }
         },
         _ => {
-            assert(all_le(seq![p_nodes(p)], p_nodes(p))) by {
-                assert(seq![p_nodes(p)][0] == p_nodes(p));
+            assert(all_le(seq![size], size)) by {
+                assert(seq![size][0] == size);
             }
         },
     }
 }
 
-/// The products of a conjunction: their number is at most the product of
-/// the conjuncts' estimates, and each has at most the conjunction's nodes.
-pub proof fn lemma_ps_products(s: Seq<Pattern>)
+/// The products of a conjunction: at least one, at most the product of the
+/// conjuncts' estimates, each at most the conjunction's size.
+pub proof fn lemma_ps_products(
+    s: Seq<Pattern>,
+    wp: spec_fn(Pattern) -> nat,
+    ws: spec_fn(SlotConstraint) -> nat,
+    wc: spec_fn(Constraint) -> nat,
+)
     ensures
         ps_alt(s) >= 1,
-        ps_products(s).len() <= ps_alt(s),
-        all_le(ps_products(s), ps_nodes(s)),
+        1 <= ps_products(s, wp, ws, wc).len() <= ps_alt(s),
+        all_le(ps_products(s, wp, ws, wc), ps_size(s, wp, ws, wc)),
     decreases s,
 {
     if s.len() == 0 {
@@ -512,42 +701,52 @@ pub proof fn lemma_ps_products(s: Seq<Pattern>)
     } else {
         let init = s.drop_last();
         let last = s.last();
-        lemma_ps_products(init);
-        lemma_p_products(last);
-        lemma_cart(ps_products(init), p_products(last), ps_nodes(init), p_nodes(last));
-        let l1 = ps_products(init).len();
-        let l2 = p_products(last).len();
+        lemma_ps_products(init, wp, ws, wc);
+        lemma_p_products(last, wp, ws, wc);
+        lemma_cart(
+            ps_products(init, wp, ws, wc),
+            p_products(last, wp, ws, wc),
+            ps_size(init, wp, ws, wc),
+            p_size(last, wp, ws, wc),
+        );
+        let l1 = ps_products(init, wp, ws, wc).len();
+        let l2 = p_products(last, wp, ws, wc).len();
         let a1 = ps_alt(init);
         let a2 = p_alt(last);
-        assert(l1 * l2 <= a1 * a2 && a1 * a2 >= 1) by (nonlinear_arith)
+        assert(1 <= l1 * l2 <= a1 * a2 && a1 * a2 >= 1) by (nonlinear_arith)
             requires
-                l1 <= a1,
-                l2 <= a2,
-                a1 >= 1,
-                a2 >= 1,
+                1 <= l1 <= a1,
+                1 <= l2 <= a2,
         ;
     }
 }
 
-/// The products of a disjunction of `|s|` branches number at most
-/// `|s| * ps_alt(s)`, each with at most the branches' total nodes.
-pub proof fn lemma_or_products(s: Seq<Pattern>)
+/// The products of a disjunction of `|s| >= 1` branches: at least one, at
+/// most `|s| * ps_alt(s)`, each at most the branches' total size.
+pub proof fn lemma_or_products(
+    s: Seq<Pattern>,
+    wp: spec_fn(Pattern) -> nat,
+    ws: spec_fn(SlotConstraint) -> nat,
+    wc: spec_fn(Constraint) -> nat,
+)
     ensures
-        or_products(s).len() <= s.len() * ps_alt(s),
-        all_le(or_products(s), ps_nodes(s)),
+        s.len() >= 1 ==> or_products(s, wp, ws, wc).len() >= 1,
+        or_products(s, wp, ws, wc).len() <= s.len() * ps_alt(s),
+        all_le(or_products(s, wp, ws, wc), ps_size(s, wp, ws, wc)),
     decreases s,
 {
     if s.len() > 0 {
         let init = s.drop_last();
         let last = s.last();
-        lemma_or_products(init);
-        lemma_ps_products(init);
-        lemma_p_products(last);
-        lemma_le_weaken(or_products(init), ps_nodes(init), ps_nodes(s));
-        lemma_le_weaken(p_products(last), p_nodes(last), ps_nodes(s));
-        lemma_concat_le(or_products(init), p_products(last), ps_nodes(s));
-        let l1 = or_products(init).len();
-        let l2 = p_products(last).len();
+        lemma_or_products(init, wp, ws, wc);
+        lemma_ps_products(init, wp, ws, wc);
+        lemma_p_products(last, wp, ws, wc);
+        let bound = ps_size(s, wp, ws, wc);
+        lemma_le_weaken(or_products(init, wp, ws, wc), ps_size(init, wp, ws, wc), bound);
+        lemma_le_weaken(p_products(last, wp, ws, wc), p_size(last, wp, ws, wc), bound);
+        lemma_concat_le(or_products(init, wp, ws, wc), p_products(last, wp, ws, wc), bound);
+        let l1 = or_products(init, wp, ws, wc).len();
+        let l2 = p_products(last, wp, ws, wc).len();
         let k = init.len();
         let a1 = ps_alt(init);
         let a2 = p_alt(last);
@@ -558,6 +757,153 @@ pub proof fn lemma_or_products(s: Seq<Pattern>)
                 a1 >= 1,
                 a2 >= 1,
         ;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lemmas: unit weights count nodes
+// ---------------------------------------------------------------------------
+
+pub proof fn lemma_c_unit(c: Constraint)
+    ensures
+        c_size(c, unit_c()) == c_nodes(c),
+    decreases c,
+{
+    match c {
+        Constraint::Leaf => {},
+        Constraint::Not(inner) => lemma_c_unit(*inner),
+        Constraint::And(v) => lemma_cs_unit(v@),
+        Constraint::Or(v) => lemma_cs_unit(v@),
+    }
+}
+
+pub proof fn lemma_cs_unit(s: Seq<Constraint>)
+    ensures
+        cs_size(s, unit_c()) == cs_nodes(s),
+    decreases s,
+{
+    if s.len() > 0 {
+        lemma_cs_unit(s.drop_last());
+        lemma_c_unit(s.last());
+    }
+}
+
+pub proof fn lemma_slots_unit(s: Seq<SlotConstraint>)
+    ensures
+        slots_size(s, zero_s(), unit_c()) == slots_nodes(s),
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        lemma_slots_unit(s.drop_last());
+        lemma_cs_unit(s.last().constraints@);
+    }
+}
+
+pub proof fn lemma_p_unit(p: Pattern)
+    ensures
+        p_size(p, unit_p(), zero_s(), unit_c()) == p_nodes(p),
+    decreases p,
+{
+    match p {
+        Pattern::Ordered(cs) => lemma_cs_unit(cs@),
+        Pattern::Template(slots) => lemma_slots_unit(slots@),
+        Pattern::Test => {},
+        Pattern::Not(inner) => lemma_p_unit(*inner),
+        Pattern::Assigned(inner) => lemma_p_unit(*inner),
+        Pattern::And(v) => lemma_ps_unit(v@),
+        Pattern::Exists(v) => lemma_ps_unit(v@),
+        Pattern::Forall(v) => lemma_ps_unit(v@),
+        Pattern::Logical(v) => lemma_ps_unit(v@),
+        Pattern::Or(v) => lemma_ps_unit(v@),
+    }
+}
+
+pub proof fn lemma_ps_unit(s: Seq<Pattern>)
+    ensures
+        ps_size(s, unit_p(), zero_s(), unit_c()) == ps_nodes(s),
+    decreases s,
+{
+    if s.len() > 0 {
+        lemma_ps_unit(s.drop_last());
+        lemma_p_unit(s.last());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lemmas: monotonicity of the estimates in sub-results
+// ---------------------------------------------------------------------------
+
+/// The direct sub-CEs of a CE.
+pub open spec fn children(p: Pattern) -> Seq<Pattern> {
+    match p {
+        Pattern::Not(inner) => seq![*inner],
+        Pattern::Assigned(inner) => seq![*inner],
+        Pattern::And(v) => v@,
+        Pattern::Exists(v) => v@,
+        Pattern::Forall(v) => v@,
+        Pattern::Logical(v) => v@,
+        Pattern::Or(v) => v@,
+        _ => Seq::empty(),
+    }
+}
+
+/// A conjunction's estimates bound each conjunct's.
+pub proof fn lemma_member_le(s: Seq<Pattern>, i: int)
+    requires
+        0 <= i < s.len(),
+    ensures
+        ps_alt(s) >= p_alt(s[i]),
+        ps_nodes(s) >= p_nodes(s[i]),
+    decreases s.len(),
+{
+    let init = s.drop_last();
+    lemma_ps_products(init, unit_p(), zero_s(), unit_c());
+    lemma_p_products(s.last(), unit_p(), zero_s(), unit_c());
+    if i == s.len() - 1 {
+        let a = ps_alt(init);
+        let b = p_alt(s.last());
+        assert(a * b >= b) by (nonlinear_arith)
+            requires
+                a >= 1,
+        ;
+    } else {
+        lemma_member_le(init, i);
+        assert(init[i] == s[i]);
+        let a = ps_alt(init);
+        let b = p_alt(s.last());
+        assert(a * b >= a) by (nonlinear_arith)
+            requires
+                b >= 1,
+        ;
+    }
+}
+
+/// A CE's estimates bound each direct sub-CE's (and it has more nodes).
+pub proof fn lemma_child_le(p: Pattern, i: int)
+    requires
+        0 <= i < children(p).len(),
+    ensures
+        p_alt(p) >= p_alt(children(p)[i]),
+        p_nodes(p) > p_nodes(children(p)[i]),
+{
+    match p {
+        Pattern::Not(inner) => {},
+        Pattern::Assigned(inner) => {},
+        Pattern::Or(v) => {
+            lemma_member_le(v@, i);
+            lemma_ps_products(v@, unit_p(), zero_s(), unit_c());
+            let c = choices(v.len() as nat);
+            let a = ps_alt(v@);
+            assert(c * a >= a) by (nonlinear_arith)
+                requires
+                    c >= 1,
+            ;
+        },
+        Pattern::And(v) => lemma_member_le(v@, i),
+        Pattern::Exists(v) => lemma_member_le(v@, i),
+        Pattern::Forall(v) => lemma_member_le(v@, i),
+        Pattern::Logical(v) => lemma_member_le(v@, i),
+        _ => {},
     }
 }
 
@@ -584,7 +930,7 @@ pub proof fn lemma_in_alt_pos(s: Seq<Input>)
         let a = in_alt(s.drop_last());
         let b = input_alt(x);
         match x {
-            Input::Pattern(p) => lemma_p_products(*p),
+            Input::Pattern(p) => lemma_p_products(*p, unit_p(), zero_s(), unit_c()),
             Input::Constraint(_) => {},
         }
         assert(a * b >= 1) by (nonlinear_arith)
@@ -786,11 +1132,15 @@ pub fn check_expansion(rule: &Rule, budget: &mut LoadBudget) -> (r: Result<(), R
     let ghost total_alt = ps_alt(rule.patterns@);
     // source_limits.rs:89 `rule.patterns.iter().map(Input::Pattern).collect()`
     let mut pending: Vec<Input> = Vec::new();
+    let ghost empty = pending@;
+    proof {
+        assert(in_nodes(empty) == 0);
+        assert(in_alt(empty) == 1);
+    }
     push_patterns(&mut pending, &rule.patterns);
     proof {
-        lemma_in_push(Seq::empty(), Input::Constraint(&Constraint::Leaf));
-        assert(in_nodes(Seq::<Input>::empty()) == 0);
-        assert(in_alt(Seq::<Input>::empty()) == 1);
+        assert(in_nodes(pending@) == total_nodes);
+        assert(in_alt(pending@) == total_alt);
     }
     let mut nodes: usize = 0;
     let mut alternatives: usize = 1;
@@ -969,8 +1319,16 @@ pub fn check_expansion(rule: &Rule, budget: &mut LoadBudget) -> (r: Result<(), R
         }
     }
     proof {
+        assert(in_nodes(pending@) == 0);
+        assert(in_alt(pending@) == 1);
         assert(nodes as nat == total_nodes);
-        assert(alternatives as nat == total_alt);
+        let a = alternatives as nat;
+        let p = in_alt(pending@);
+        assert(a == total_alt) by (nonlinear_arith)
+            requires
+                a * p == total_alt,
+                p == 1,
+        ;
     }
     // Empty-LHS rules still clone their RHS during normalization/installation.
     match check(
@@ -984,6 +1342,162 @@ pub fn check_expansion(rule: &Rule, budget: &mut LoadBudget) -> (r: Result<(), R
         Ok(()) => {},
     }
     budget.charge(nodes.saturating_mul(alternatives), source_bytes.saturating_mul(alternatives))
+}
+
+// ---------------------------------------------------------------------------
+// Theorems: what an accepted estimate guarantees
+// ---------------------------------------------------------------------------
+
+/// The estimate bounds the reference enumeration of any LHS (any size and
+/// shape): there are between 1 and `alternatives` products, their node
+/// counts sum to at most `nodes * alternatives`, and, for every weighting of
+/// the elements by their own source text and every rule overhead (header
+/// and RHS text), if the rule's span holds all of that text then the
+/// products' texts (each with the overhead) sum to at most
+/// `source_bytes * alternatives`.
+pub proof fn theorem_estimate_bounds_enumeration(
+    patterns: Seq<Pattern>,
+    wp: spec_fn(Pattern) -> nat,
+    ws: spec_fn(SlotConstraint) -> nat,
+    wc: spec_fn(Constraint) -> nat,
+    overhead: nat,
+    source_bytes: nat,
+)
+    requires
+        source_bytes >= ps_size(patterns, wp, ws, wc) + overhead,
+    ensures
+        1 <= ps_products(patterns, unit_p(), zero_s(), unit_c()).len() <= ps_alt(patterns),
+        seq_sum(ps_products(patterns, unit_p(), zero_s(), unit_c())) <= ps_nodes(patterns)
+            * ps_alt(patterns),
+        1 <= ps_products(patterns, wp, ws, wc).len() <= ps_alt(patterns),
+        seq_sum(shift(ps_products(patterns, wp, ws, wc), overhead)) <= source_bytes * ps_alt(
+            patterns,
+        ),
+{
+    let a = ps_alt(patterns);
+    // Nodes.
+    let unit = ps_products(patterns, unit_p(), zero_s(), unit_c());
+    lemma_ps_products(patterns, unit_p(), zero_s(), unit_c());
+    lemma_ps_unit(patterns);
+    let n = ps_nodes(patterns);
+    lemma_sum_le(unit, n);
+    let lu = unit.len();
+    assert(n * lu <= n * a) by (nonlinear_arith)
+        requires
+            lu <= a,
+    ;
+    // Bytes.
+    let weighted = ps_products(patterns, wp, ws, wc);
+    lemma_ps_products(patterns, wp, ws, wc);
+    let size = ps_size(patterns, wp, ws, wc);
+    lemma_shift(weighted, overhead, size);
+    lemma_le_weaken(shift(weighted, overhead), size + overhead, source_bytes);
+    lemma_sum_le(shift(weighted, overhead), source_bytes);
+    let lw = weighted.len();
+    assert(source_bytes * lw <= source_bytes * a) by (nonlinear_arith)
+        requires
+            lw <= a,
+    ;
+}
+
+/// Corollary for accepted rules: whenever `check_expansion` accepts a rule
+/// (`spec_accepts`, which its `ensures` shows is exactly when it returns
+/// `Ok`), the reference enumeration has at most 256 products with at most
+/// 16384 nodes in total and, under the conditions of
+/// `theorem_estimate_bounds_enumeration`, at most 8 MiB of text in total.
+pub proof fn corollary_accepted_expansion_fits(
+    rule: Rule,
+    budget: LoadBudget,
+    wp: spec_fn(Pattern) -> nat,
+    ws: spec_fn(SlotConstraint) -> nat,
+    wc: spec_fn(Constraint) -> nat,
+    overhead: nat,
+)
+    requires
+        spec_accepts(rule, budget),
+        spec_source_bytes(rule) >= ps_size(rule.patterns@, wp, ws, wc) + overhead,
+    ensures
+        ps_products(rule.patterns@, unit_p(), zero_s(), unit_c()).len() <= MAX_RULE_ALTERNATIVES,
+        seq_sum(ps_products(rule.patterns@, unit_p(), zero_s(), unit_c()))
+            <= MAX_EXPANDED_PATTERN_NODES,
+        seq_sum(shift(ps_products(rule.patterns@, wp, ws, wc), overhead))
+            <= MAX_EXPANDED_RULE_BYTES,
+{
+    theorem_estimate_bounds_enumeration(
+        rule.patterns@,
+        wp,
+        ws,
+        wc,
+        overhead,
+        spec_source_bytes(rule),
+    );
+}
+
+/// Monotonicity in sub-results: if a rule is accepted, so is any rule whose
+/// LHS is one of its conjuncts (`j < 0`) or a direct sub-CE of one
+/// (`j >= 0`), with a span no longer and a prior budget no larger, and it is
+/// charged no more node or byte work. By induction this extends to every
+/// sub-CE.
+pub proof fn theorem_monotone(
+    big: Rule,
+    small: Rule,
+    big_budget: LoadBudget,
+    small_budget: LoadBudget,
+    i: int,
+    j: int,
+)
+    requires
+        spec_accepts(big, big_budget),
+        0 <= i < big.patterns@.len(),
+        j < children(big.patterns@[i]).len(),
+        small.patterns@.len() == 1,
+        small.patterns@[0] == if j < 0 {
+            big.patterns@[i]
+        } else {
+            children(big.patterns@[i])[j]
+        },
+        spec_source_bytes(small) <= spec_source_bytes(big),
+        small_budget.nodes <= big_budget.nodes,
+        small_budget.bytes <= big_budget.bytes,
+    ensures
+        spec_accepts(small, small_budget),
+        ps_nodes(small.patterns@) * ps_alt(small.patterns@) <= ps_nodes(big.patterns@) * ps_alt(
+            big.patterns@,
+        ),
+        spec_source_bytes(small) * ps_alt(small.patterns@) <= spec_source_bytes(big) * ps_alt(
+            big.patterns@,
+        ),
+{
+    let s = small.patterns@;
+    let q = s[0];
+    lemma_member_le(big.patterns@, i);
+    if j >= 0 {
+        lemma_child_le(big.patterns@[i], j);
+    }
+    assert(s.drop_last() =~= Seq::<Pattern>::empty());
+    assert(s.last() == q);
+    assert(ps_alt(s.drop_last()) == 1);
+    assert(ps_nodes(s.drop_last()) == 0);
+    let one = ps_alt(s.drop_last());
+    let qa = p_alt(q);
+    assert(one * qa == qa) by (nonlinear_arith)
+        requires
+            one == 1,
+    ;
+    assert(ps_alt(s) == p_alt(q));
+    assert(ps_nodes(s) == p_nodes(q));
+    let a1 = ps_alt(s);
+    let a2 = ps_alt(big.patterns@);
+    let n1 = ps_nodes(s);
+    let n2 = ps_nodes(big.patterns@);
+    let b1 = spec_source_bytes(small);
+    let b2 = spec_source_bytes(big);
+    assert(n1 * a1 <= n2 * a2 && b1 * a1 <= b2 * a2) by (nonlinear_arith)
+        requires
+            a1 <= a2,
+            n1 <= n2,
+            b1 <= b2,
+    ;
 }
 
 } // verus!
