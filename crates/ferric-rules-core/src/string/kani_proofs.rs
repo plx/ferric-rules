@@ -18,12 +18,6 @@
 //!   `NonAsciiString(input)` [every `&str` of <= 3 bytes in `Ascii` mode,
 //!   <= 4 bytes in the other two modes]. `as_str` etc. on the `Ascii`
 //!   variant: `ascii_variant_as_str_is_exact_on_utf8_content`.
-//! - `hash_input_is_exactly_byte_content_{A}_{B}`: the exact sequence of
-//!   `Hasher` calls made by `hash` is equal iff the byte contents are equal,
-//!   so `a == b => hash(a) == hash(b)` for every deterministic hasher, across
-//!   representations [pairs of every length combination <= 2, either
-//!   representation; lengths are concrete per harness because `hash`
-//!   validates `Ascii` content as UTF-8].
 //! - `cmp_is_a_total_order`: reflexive, antisymmetric, transitive [triples,
 //!   length <= 2, either representation].
 //! - `utf8_byte_order_is_scalar_value_order`: the doc claim that byte order
@@ -39,24 +33,72 @@
 //!   [content of exactly 2 bytes]. The `should_panic` harness ends with a
 //!   cover after the call that must be reported UNREACHABLE: Kani's
 //!   `should_panic` alone only shows that *some* input panics.
-//! - `borrow_str_hash_agrees_with_owned_len{0..3}`: the `Hash` part of the
-//!   `Borrow<str>` contract, `hash(x) == hash(x.borrow())`, holds for both
-//!   variants [values from `new`, ASCII content of each length 0..=3]. This
-//!   harness found a defect: `FerricString` used to hash as `[u8]`
-//!   (`write_usize(len)`, then `write(bytes)`) while `str` hashes via
-//!   `write_str` (`write(bytes)`, then `write_u8(0xff)`), so a lookup by
-//!   `&str` missed present keys.
+//!
+//! Hashing (`impl Hash`, which must hash exactly like the borrowed `str`):
+//!
+//! - `borrow_str_hash_agrees_with_owned_utf8_{0_chars,1_char,2_chars,
+//!   3_chars}`, `..._mixed_2_chars`: the `Hash` part of the `Borrow<str>`
+//!   contract, `hash(x) == hash(x.borrow())`, for the `Utf8` variant as `new`
+//!   builds it in `Utf8` (and `AsciiSymbolsUtf8Strings`) mode, and both equal
+//!   the hash of the source `&str` [every string of 0, 1, 2, 3 `char`s, i.e.
+//!   any scalar values, up to 12 bytes; 2 `char`s in the mixed mode].
+//! - `ascii_variant_hash_input_is_exact_len{0..=12}` (one harness per
+//!   length): the exact hash input of the `Ascii` variant over arbitrary
+//!   content. Content that is well-formed UTF-8 (per an independent oracle
+//!   written from Unicode Table 3-7) hashes exactly like the `&str` with
+//!   that content, which is what `x.borrow()` returns: the `Borrow<str>`
+//!   hash contract for the `Ascii` variant, for content per its ASCII-only
+//!   invariant and also for any other valid UTF-8 content. Other content
+//!   (only a hand-built value that breaks the invariant) hashes exactly like
+//!   the byte slice `[u8]`, as documented on the impl. This also shows that
+//!   `from_utf8` inside `hash` accepts exactly the oracle's well-formed
+//!   sequences [every content of exactly 0, 1, ..., 12 bytes].
+//! - `hash_input_is_exactly_byte_content_*`: two `FerricString`s feed
+//!   identical `Hasher` call sequences iff their contents are equal (checked
+//!   against `==` and against an independent byte-equality spec on the
+//!   harness's own source bytes): `a == b` implies equal hashes for every
+//!   deterministic hasher, across representations, and unequal contents
+//!   never share a hash input [raw `Ascii` x raw `Ascii`: every pair of
+//!   lengths <= 2; raw `Ascii` of N bytes x `Utf8` of K chars, (N, K) in
+//!   {(0,0), (0,1), (1,1), (2,1), (2,2), (3,1), (3,2), (4,1), (4,2)};
+//!   `Utf8` x `Utf8` of (K1, K2) chars in {(0,1), (1,1), (1,2), (2,2)}].
+//!
+//! The `Borrow<str>` hash harnesses found a defect, since fixed:
+//! `FerricString` used to hash as `[u8]` (`write_usize(len)`, then
+//! `write(bytes)`) while `str` hashes via `write_str` (`write(bytes)`, then
+//! `write_u8(0xff)`), so a lookup by `&str` missed present keys.
 //!
 //! Hashing is observed with `RecordingHasher`, which logs every stable
 //! `Hasher` method call with its argument; equal logs imply equal hashes for
-//! any deterministic hasher (the unstable `write_length_prefix`/`write_str`
-//! reach it through their default delegations).
+//! any deterministic hasher whose unstable `write_length_prefix`/`write_str`
+//! are the default delegations (through which they reach the recorder).
+//! Nothing here is about collisions of real hash functions, only about
+//! identical hash inputs.
 //!
 //! Gaps: `Display` (the formatting machinery) and serde are not checked;
-//! lengths are bounded as stated. Wherever `as_str` validates heap content
-//! of the `Ascii` variant, the content length is concrete: with a symbolic
-//! length those harnesses exceeded the solver's memory (7 GB). Multi-`char`
-//! scalar order exceeded it as well. Unbounded proofs of the equality/order
+//! lengths are bounded as stated. Wherever `as_str` or `hash` validates heap
+//! content of the `Ascii` variant, the content length is concrete: with a
+//! symbolic length those harnesses exceeded the solver's memory (7 GB), and
+//! so did validating the same symbolic bytes three times (2 bytes: a `&str`
+//! validated on the stack, then `hash` and `borrow` on the heap copy).
+//! `new` in `Ascii` mode is not run in the same harness as `hash`: a harness
+//! that obtains the `&str` (one validation), runs `new` in `Ascii` mode (its
+//! `is_ascii` check takes an SSE2 path) and hashes the result (a second
+//! validation) exceeded the solver's memory even for 1 byte, and so did one
+//! that builds the 1-byte input from a symbolic `char` (no validation)
+//! instead. Its result is exactly the `Ascii` variant over the input
+//! (`new_accepts_exactly_per_encoding_ascii`), whose hashing the
+//! `ascii_variant_hash_input_is_exact_*` harnesses cover, so the
+//! `Borrow<str>` hash contract for `Ascii`-mode values follows by
+//! composition for inputs of <= 3 bytes. A 16-byte
+//! `ascii_variant_hash_input_is_exact` (the first length at which
+//! `from_utf8`'s word-at-a-time ASCII loop runs) exceeded the solver's
+//! memory after 18 minutes, so that loop of the validation in `hash` is not
+//! covered. The `Utf8` `Borrow<str>` harness for 4 `char`s (up to 16 bytes)
+//! exceeded the solver's memory (propositional reduction, about 90 s).
+//! Pairs are bounded more tightly than single values (two hashed
+//! values per harness). Multi-`char` scalar order exceeded
+//! the solver's memory as well. Unbounded proofs of the equality/order
 //! algorithm and of the scalar-order theorem, on a model, are in
 //! verification/verus/ferric_string_order.rs.
 
@@ -125,6 +167,42 @@ fn spec_all_ascii(bytes: &[u8]) -> bool {
     true
 }
 
+/// Independent UTF-8 well-formedness oracle, written from Table 3-7
+/// ("Well-Formed UTF-8 Byte Sequences") of the Unicode Standard: the bytes
+/// split into sequences, each a byte 00..7F, or a lead byte followed by the
+/// listed number of continuation bytes, the first of which is restricted
+/// (no overlong forms, no surrogates, nothing above U+10FFFF).
+fn spec_utf8_valid(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        // (sequence length, allowed range of the second byte)
+        let (n, lo, hi): (usize, u8, u8) = match bytes[i] {
+            0x00..=0x7F => (1, 0, 0),
+            0xC2..=0xDF => (2, 0x80, 0xBF),
+            0xE0 => (3, 0xA0, 0xBF),
+            0xE1..=0xEC | 0xEE..=0xEF => (3, 0x80, 0xBF),
+            0xED => (3, 0x80, 0x9F),
+            0xF0 => (4, 0x90, 0xBF),
+            0xF1..=0xF3 => (4, 0x80, 0xBF),
+            0xF4 => (4, 0x80, 0x8F),
+            _ => return false,
+        };
+        let mut k = 1;
+        while k < n {
+            if i + k >= bytes.len() {
+                return false;
+            }
+            let (l, h) = if k == 1 { (lo, hi) } else { (0x80, 0xBF) };
+            if bytes[i + k] < l || bytes[i + k] > h {
+                return false;
+            }
+            k += 1;
+        }
+        i += n;
+    }
+    true
+}
+
 /// Any `FerricString` whose content is exactly `bytes`, in either
 /// representation: the `Ascii` variant over the raw bytes (the variant is
 /// public, so this includes values that violate the documented ASCII-only
@@ -140,42 +218,93 @@ fn any_ferric_string(bytes: &[u8]) -> FerricString {
     }
 }
 
+/// Number of `Hasher` calls a `RecordingHasher` can record.
+const LOG_CAP: usize = 8;
+/// Longest byte slice a single recorded `write` call may carry.
+const WRITE_CAP: usize = 16;
+
 /// A `Hasher` that records every call made to it, so two values with equal
 /// recordings produce equal hashes under every deterministic `Hasher` that
-/// implements the stable `Hasher` methods. Each call becomes one `u128`
-/// entry: the method tag in the top byte and the argument below it. A
-/// `write` entry also carries the slice length and its first eight bytes;
-/// any further bytes follow, eight per entry. The length fixes how many
-/// entries follow, so the encoding is injective, and short logs keep the
-/// comparison loop (and so the harnesses' unwinding bounds) small.
+/// implements the stable `Hasher` methods.
+///
+/// Each call becomes one `u128` entry in a fixed array: the method tag in the
+/// top byte and the argument below it. A `write` entry has tag 0 and carries
+/// the slice length (bits 64..) and the first eight bytes (bits 0..64,
+/// zero-padded); a slice of more than eight bytes is followed by one entry
+/// with tag `0xff` carrying bytes 8..16. The 128-bit methods record the low
+/// 64 bits under their tag, followed by a `0xff` entry with the high 64
+/// bits. Slices longer than `WRITE_CAP` and logs longer than `LOG_CAP` fail
+/// an assertion, so a harness can never pass by truncating a log. Entry
+/// kinds are told apart by the top byte (0 for `write`, 1..=12 for the
+/// integer methods, `0xff` for a continuation), and the tag and recorded
+/// length fix the number of continuation entries and the padding, so the
+/// encoding is injective: equal logs mean equal call sequences. Every
+/// stable `Hasher` method is overridden; the unstable `write_str` and
+/// `write_length_prefix` reach the recorder through their default
+/// delegations (`write` then `write_u8(0xff)`; `write_usize`).
+///
+/// The recorder is loop-free (fixed array, unrolled packing and comparison)
+/// and allocates nothing, so it adds nothing to the harnesses' unwinding
+/// bounds or heap.
 #[derive(Default, Debug)]
 struct RecordingHasher {
-    calls: Vec<u128>,
+    calls: [u128; LOG_CAP],
+    len: usize,
 }
 
-/// Element-wise comparison of the logs (the derived `Vec` equality uses
-/// `memcmp`, whose byte loop needs a much larger unwinding bound).
+/// Entries past `len` are never written and stay zero, so equal lengths and
+/// equal arrays mean equal logs (written out to stay loop-free).
 impl PartialEq for RecordingHasher {
     fn eq(&self, other: &Self) -> bool {
-        if self.calls.len() != other.calls.len() {
-            return false;
-        }
-        let mut i = 0;
-        while i < self.calls.len() {
-            if self.calls[i] != other.calls[i] {
-                return false;
-            }
-            i += 1;
-        }
-        true
+        let (a, b) = (&self.calls, &other.calls);
+        self.len == other.len
+            && a[0] == b[0]
+            && a[1] == b[1]
+            && a[2] == b[2]
+            && a[3] == b[3]
+            && a[4] == b[4]
+            && a[5] == b[5]
+            && a[6] == b[6]
+            && a[7] == b[7]
     }
 }
 
 impl RecordingHasher {
-    fn record(&mut self, tag: u8, value: u64) {
-        self.calls
-            .push((u128::from(tag) << 120) | u128::from(value));
+    fn push(&mut self, entry: u128) {
+        assert!(self.len < LOG_CAP, "RecordingHasher: log capacity exceeded");
+        self.calls[self.len] = entry;
+        self.len += 1;
     }
+
+    fn record(&mut self, tag: u8, value: u64) {
+        self.push((u128::from(tag) << 120) | u128::from(value));
+    }
+
+    fn record_wide(&mut self, tag: u8, value: u128) {
+        self.push((u128::from(tag) << 120) | (value & u128::from(u64::MAX)));
+        self.push((0xff << 120) | (value >> 64));
+    }
+}
+
+/// Byte `i` of `bytes`, or 0 past the end.
+fn byte_at(bytes: &[u8], i: usize) -> u128 {
+    if i < bytes.len() {
+        u128::from(bytes[i])
+    } else {
+        0
+    }
+}
+
+/// Bytes `start..start + 8` of `bytes`, little-endian, zero-padded.
+fn chunk_at(bytes: &[u8], start: usize) -> u128 {
+    byte_at(bytes, start)
+        | (byte_at(bytes, start + 1) << 8)
+        | (byte_at(bytes, start + 2) << 16)
+        | (byte_at(bytes, start + 3) << 24)
+        | (byte_at(bytes, start + 4) << 32)
+        | (byte_at(bytes, start + 5) << 40)
+        | (byte_at(bytes, start + 6) << 48)
+        | (byte_at(bytes, start + 7) << 56)
 }
 
 #[allow(clippy::cast_sign_loss)]
@@ -184,18 +313,14 @@ impl Hasher for RecordingHasher {
         0
     }
     fn write(&mut self, bytes: &[u8]) {
-        let mut entry = (bytes.len() as u128) << 64;
-        let mut shift = 0;
-        for &b in bytes {
-            if shift == 64 {
-                self.calls.push(entry);
-                entry = 0xff << 120;
-                shift = 0;
-            }
-            entry |= u128::from(b) << shift;
-            shift += 8;
+        assert!(
+            bytes.len() <= WRITE_CAP,
+            "RecordingHasher: write longer than WRITE_CAP"
+        );
+        self.push(((bytes.len() as u128) << 64) | chunk_at(bytes, 0));
+        if bytes.len() > 8 {
+            self.push((0xff << 120) | chunk_at(bytes, 8));
         }
-        self.calls.push(entry);
     }
     fn write_u8(&mut self, i: u8) {
         self.record(1, u64::from(i));
@@ -226,6 +351,12 @@ impl Hasher for RecordingHasher {
     }
     fn write_isize(&mut self, i: isize) {
         self.record(10, i as u64);
+    }
+    fn write_u128(&mut self, i: u128) {
+        self.record_wide(11, i);
+    }
+    fn write_i128(&mut self, i: i128) {
+        self.record_wide(12, i as u128);
     }
 }
 
@@ -360,49 +491,377 @@ fn check_content(value: &FerricString, s: &str) {
     assert_eq!(value.is_empty(), s.is_empty());
 }
 
-/// The hash input of a `FerricString` is a function of its bytes alone
-/// (independent of representation) and is injective on byte content:
-/// equal strings feed identical call sequences to any `Hasher` and unequal
-/// strings feed different ones. In particular `a == b => hash(a) == hash(b)`.
-///
-/// `hash` validates the UTF-8 of `Ascii` content (to hash exactly like the
-/// borrowed `str`); with symbolic lengths that validation exceeded the
-/// solver's memory, so each harness below fixes the two lengths. Together
-/// they cover every pair of lengths <= 2 (the property is symmetric).
-fn check_hash_input<const A: usize, const B: usize>() {
-    let abuf: [u8; A] = kani::any();
-    let bbuf: [u8; B] = kani::any();
-    let fa = any_ferric_string(&abuf);
-    let fb = any_ferric_string(&bbuf);
+// ---------------------------------------------------------------------------
+// Hashing
+//
+// `hash` runs UTF-8 validation on `Ascii` content, which is expensive for
+// CBMC. The harnesses below are shaped around three measured facts: a
+// value's variant must be a constant for CBMC (otherwise it explores the
+// validating `Ascii` arm of `hash` for `Utf8` values too); every validated
+// content must have a constant length; and the same symbolic bytes may be
+// validated at most twice per harness. So `Utf8` values are built from
+// symbolic `char`s with `String::push` (which encodes and never validates;
+// their byte length may stay symbolic, since nothing validates it), raw
+// `Ascii` values from arrays of arbitrary bytes, and each harness fixes the
+// shape (variant, length or number of `char`s) of every value it hashes.
+// ---------------------------------------------------------------------------
 
-    let same_record = hash_record(&fa) == hash_record(&fb);
-    assert_eq!(fa == fb, same_record);
+/// `K` arbitrary `char`s and the `String` they spell, built with
+/// `String::push` (no UTF-8 validation). Every valid UTF-8 string of `K`
+/// scalar values is reachable; its byte length is symbolic, `K..=4 * K`.
+fn any_chars_string<const K: usize>() -> ([char; K], String) {
+    let chars: [char; K] = kani::any();
+    let mut text = String::with_capacity(4 * K);
+    let mut i = 0;
+    while i < K {
+        text.push(chars[i]);
+        i += 1;
+    }
+    (chars, text)
+}
 
-    kani::cover!(
-        same_record && matches!(fa, FerricString::Ascii(_)) && matches!(fb, FerricString::Utf8(_))
-    );
-    if A == B && A > 0 {
-        kani::cover!(!same_record);
+/// A `Utf8` value from `new` in `encoding` mode (`Utf8` or
+/// `AsciiSymbolsUtf8Strings`) with the content of `any_chars_string`.
+/// Callers pass a constant mode: with a symbolic mode CBMC also explores the
+/// `Ascii` arm of `new` and, through the variant it would build, the
+/// validation in `hash`; that harness exceeded the solver's memory for a
+/// single `char`.
+fn utf8_from_chars<const K: usize>(encoding: StringEncoding) -> ([char; K], String, FerricString) {
+    let (chars, text) = any_chars_string::<K>();
+    let value = FerricString::new(&text, encoding).unwrap();
+    assert!(matches!(value, FerricString::Utf8(_)));
+    (chars, text, value)
+}
+
+/// The raw `Ascii` variant over `N` arbitrary bytes (the variant is public,
+/// so this includes content that breaks its ASCII-only invariant, valid or
+/// not as UTF-8).
+fn raw_ascii<const N: usize>() -> ([u8; N], FerricString) {
+    let buf: [u8; N] = kani::any();
+    let value = FerricString::Ascii(buf.as_slice().into());
+    (buf, value)
+}
+
+/// The `Borrow<str>` contract requires `hash(x) == hash(x.borrow())`, so a
+/// `HashSet<FerricString>`/`HashMap<FerricString, _>` can be queried with a
+/// `&str`. For the `Utf8` variant, built by `new` in `encoding` mode from
+/// any `K` chars: `x` feeds exactly the same `Hasher` calls as `x.borrow()`
+/// and as the source `&str`.
+fn check_borrow_hash_utf8<const K: usize>(encoding: StringEncoding) -> [char; K] {
+    let (chars, text, owned) = utf8_from_chars::<K>(encoding);
+    let record = hash_record(&owned);
+    let borrowed: &str = Borrow::borrow(&owned);
+    assert!(record == hash_record(borrowed));
+    assert!(record == hash_record(text.as_str()));
+    chars
+}
+
+/// `check_borrow_hash_utf8` for the empty string.
+#[kani::proof]
+#[kani::unwind(2)]
+fn borrow_str_hash_agrees_with_owned_utf8_0_chars() {
+    check_borrow_hash_utf8::<0>(StringEncoding::Utf8);
+}
+
+/// `check_borrow_hash_utf8` for every one-`char` string (1 to 4 bytes).
+#[kani::proof]
+#[kani::unwind(3)]
+fn borrow_str_hash_agrees_with_owned_utf8_1_char() {
+    let [c] = check_borrow_hash_utf8::<1>(StringEncoding::Utf8);
+    kani::cover!(c.len_utf8() == 1);
+    kani::cover!(c.len_utf8() == 2);
+    kani::cover!(c.len_utf8() == 3);
+    kani::cover!(c.len_utf8() == 4);
+}
+
+/// `check_borrow_hash_utf8` for every two-`char` string (2 to 8 bytes).
+#[kani::proof]
+#[kani::unwind(3)]
+fn borrow_str_hash_agrees_with_owned_utf8_2_chars() {
+    let [c, d] = check_borrow_hash_utf8::<2>(StringEncoding::Utf8);
+    kani::cover!(c.len_utf8() == 4 && d.len_utf8() == 4);
+    kani::cover!(c.len_utf8() == 1 && d.len_utf8() == 3);
+    kani::cover!(c.len_utf8() == 2 && d.len_utf8() == 1);
+}
+
+/// `check_borrow_hash_utf8` for every three-`char` string (3 to 12 bytes,
+/// so the recorded `write` spans two entries).
+#[kani::proof]
+#[kani::unwind(4)]
+fn borrow_str_hash_agrees_with_owned_utf8_3_chars() {
+    let [c, d, e] = check_borrow_hash_utf8::<3>(StringEncoding::Utf8);
+    kani::cover!(c.len_utf8() == 4 && d.len_utf8() == 4 && e.len_utf8() == 4);
+    kani::cover!(c.len_utf8() == 1 && d.len_utf8() == 2 && e.len_utf8() == 3);
+}
+
+/// `check_borrow_hash_utf8` in `AsciiSymbolsUtf8Strings` mode, for every
+/// two-`char` string.
+#[kani::proof]
+#[kani::unwind(3)]
+fn borrow_str_hash_agrees_with_owned_mixed_2_chars() {
+    let [c, d] = check_borrow_hash_utf8::<2>(StringEncoding::AsciiSymbolsUtf8Strings);
+    kani::cover!(c.len_utf8() == 3 && d.len_utf8() == 4);
+    kani::cover!(c.len_utf8() == 1 && d.len_utf8() == 1);
+}
+
+/// The exact hash input of the `Ascii` variant over arbitrary content of `N`
+/// bytes. When the content is well-formed UTF-8 (per the independent oracle
+/// `spec_utf8_valid`) `x` hashes exactly like the `&str` with that content,
+/// and `x.borrow()` is that `&str`: this is the `Borrow<str>` hash contract,
+/// for content per the variant's ASCII-only invariant (as `new` stores it in
+/// `Ascii` mode) and also for non-ASCII content. Otherwise (content that
+/// breaks the invariant and is not UTF-8, so there is no `&str` to borrow
+/// and `borrow` would panic) `x` hashes exactly like the byte slice `[u8]`,
+/// as documented on the impl. Returns the content and its validity for the
+/// harnesses' cover statements.
+fn check_ascii_variant_hash<const N: usize>() -> ([u8; N], bool) {
+    let (buf, raw) = raw_ascii::<N>();
+    let record = hash_record(&raw);
+    let valid = spec_utf8_valid(&buf);
+    if valid {
+        let borrowed: &str = Borrow::borrow(&raw);
+        assert!(spec_bytes_eq(borrowed.as_bytes(), &buf));
+        assert!(record == hash_record(borrowed));
+    } else {
+        assert!(record == hash_record(buf.as_slice()));
+    }
+    (buf, valid)
+}
+
+/// `check_ascii_variant_hash` for the empty content.
+#[kani::proof]
+#[kani::unwind(2)]
+fn ascii_variant_hash_input_is_exact_len0() {
+    let (_, valid) = check_ascii_variant_hash::<0>();
+    assert!(valid);
+}
+
+/// `check_ascii_variant_hash` for every one-byte content.
+#[kani::proof]
+#[kani::unwind(3)]
+fn ascii_variant_hash_input_is_exact_len1() {
+    let (b, valid) = check_ascii_variant_hash::<1>();
+    kani::cover!(valid && b[0] == 0x7F);
+    kani::cover!(!valid && b[0] == 0x80);
+    kani::cover!(!valid && b[0] == 0xC2);
+}
+
+/// `check_ascii_variant_hash` for every two-byte content.
+#[kani::proof]
+#[kani::unwind(4)]
+fn ascii_variant_hash_input_is_exact_len2() {
+    let (b, valid) = check_ascii_variant_hash::<2>();
+    kani::cover!(valid && spec_all_ascii(&b));
+    kani::cover!(valid && b[0] >= 0xC2);
+    kani::cover!(!valid && b[0] < 0x80);
+    kani::cover!(!valid && b[0] >= 0xC2);
+}
+
+/// `check_ascii_variant_hash` for every three-byte content.
+#[kani::proof]
+#[kani::unwind(5)]
+fn ascii_variant_hash_input_is_exact_len3() {
+    let (b, valid) = check_ascii_variant_hash::<3>();
+    kani::cover!(valid && spec_all_ascii(&b));
+    kani::cover!(valid && b[0] == 0xE0);
+    kani::cover!(valid && b[0] < 0x80 && b[1] >= 0xC2);
+    kani::cover!(!valid && b[0] == 0xED && b[1] >= 0xA0);
+}
+
+/// `check_ascii_variant_hash` for every four-byte content.
+#[kani::proof]
+#[kani::unwind(6)]
+fn ascii_variant_hash_input_is_exact_len4() {
+    let (b, valid) = check_ascii_variant_hash::<4>();
+    kani::cover!(valid && spec_all_ascii(&b));
+    kani::cover!(valid && b[0] == 0xF4);
+    kani::cover!(!valid && b[0] == 0xF4 && b[1] >= 0x90);
+}
+
+/// `check_ascii_variant_hash` for longer contents, one harness per length
+/// (`n >= 5`). Covers: all-ASCII content; valid content that starts with a
+/// four-byte sequence; valid content that ends with U+10FFFF (F4 8F BF BF);
+/// content whose only defect is its last byte.
+macro_rules! ascii_variant_hash_harnesses {
+    ($($name:ident: $n:literal, unwind $u:literal;)*) => {$(
+        /// `check_ascii_variant_hash` for every content of this length.
+        #[kani::proof]
+        #[kani::unwind($u)]
+        fn $name() {
+            let (b, valid) = check_ascii_variant_hash::<$n>();
+            kani::cover!(valid && spec_all_ascii(&b));
+            kani::cover!(valid && b[0] == 0xF0);
+            kani::cover!(valid && b[$n - 4] == 0xF4 && b[$n - 3] == 0x8F);
+            kani::cover!(!valid && spec_all_ascii(&b[..$n - 1]));
+        }
+    )*};
+}
+
+ascii_variant_hash_harnesses! {
+    ascii_variant_hash_input_is_exact_len5: 5, unwind 7;
+    ascii_variant_hash_input_is_exact_len6: 6, unwind 8;
+    ascii_variant_hash_input_is_exact_len7: 7, unwind 9;
+    ascii_variant_hash_input_is_exact_len8: 8, unwind 10;
+    ascii_variant_hash_input_is_exact_len9: 9, unwind 11;
+    ascii_variant_hash_input_is_exact_len10: 10, unwind 12;
+    ascii_variant_hash_input_is_exact_len11: 11, unwind 13;
+    ascii_variant_hash_input_is_exact_len12: 12, unwind 14;
+}
+
+/// The hash input of two `FerricString`s is identical iff their contents
+/// are equal: `a == b` implies identical `Hasher` call sequences (so equal
+/// hashes under every deterministic hasher), across representations, and
+/// unequal contents give different call sequences. Equality is checked both
+/// as `==` and as the independent `spec_bytes_eq` on the harness's own
+/// source bytes `a_src`/`b_src` of the two values (not on anything the code
+/// under test returns). Returns whether the hash inputs are identical.
+fn check_hash_input_pair(a: &FerricString, a_src: &[u8], b: &FerricString, b_src: &[u8]) -> bool {
+    let same_input = hash_record(a) == hash_record(b);
+    assert_eq!(spec_bytes_eq(a_src, b_src), same_input);
+    assert_eq!(a == b, same_input);
+    same_input
+}
+
+/// What a pair harness compared, for its cover statements: whether the hash
+/// inputs were identical, and per side the byte length and whether the
+/// content is valid UTF-8 and ASCII (per the independent oracles; a `Utf8`
+/// side is valid by construction and ASCII iff all its `char`s are).
+struct PairOutcome {
+    same_input: bool,
+    a_len: usize,
+    b_len: usize,
+    a_valid: bool,
+    b_valid: bool,
+    a_ascii: bool,
+    b_ascii: bool,
+}
+
+/// `check_hash_input_pair` on two raw `Ascii` values of `A` and `B`
+/// arbitrary bytes (valid or invalid UTF-8, ASCII or not).
+fn check_hash_input_raw_raw<const A: usize, const B: usize>() -> PairOutcome {
+    let (abuf, fa) = raw_ascii::<A>();
+    let (bbuf, fb) = raw_ascii::<B>();
+    PairOutcome {
+        same_input: check_hash_input_pair(&fa, &abuf, &fb, &bbuf),
+        a_len: A,
+        b_len: B,
+        a_valid: spec_utf8_valid(&abuf),
+        b_valid: spec_utf8_valid(&bbuf),
+        a_ascii: spec_all_ascii(&abuf),
+        b_ascii: spec_all_ascii(&bbuf),
     }
 }
 
+/// `check_hash_input_pair` on a raw `Ascii` value of `A` arbitrary bytes
+/// and a `Utf8` value of any `K` chars.
+fn check_hash_input_raw_utf8<const A: usize, const K: usize>() -> PairOutcome {
+    let (abuf, fa) = raw_ascii::<A>();
+    let (chars, text, fb) = utf8_from_chars::<K>(StringEncoding::Utf8);
+    PairOutcome {
+        same_input: check_hash_input_pair(&fa, &abuf, &fb, text.as_bytes()),
+        a_len: A,
+        b_len: text.len(),
+        a_valid: spec_utf8_valid(&abuf),
+        b_valid: true,
+        a_ascii: spec_all_ascii(&abuf),
+        b_ascii: chars.iter().all(char::is_ascii),
+    }
+}
+
+/// `check_hash_input_pair` on two `Utf8` values of any `K1` and `K2` chars.
+fn check_hash_input_utf8_utf8<const K1: usize, const K2: usize>() -> PairOutcome {
+    let (ca, ta, fa) = utf8_from_chars::<K1>(StringEncoding::Utf8);
+    let (cb, tb, fb) = utf8_from_chars::<K2>(StringEncoding::Utf8);
+    PairOutcome {
+        same_input: check_hash_input_pair(&fa, ta.as_bytes(), &fb, tb.as_bytes()),
+        a_len: ta.len(),
+        b_len: tb.len(),
+        a_valid: true,
+        b_valid: true,
+        a_ascii: ca.iter().all(char::is_ascii),
+        b_ascii: cb.iter().all(char::is_ascii),
+    }
+}
+
+/// One harness per line: `name: check::<a, b>, unwinding bound`, then the
+/// harness's cover conditions over the `PairOutcome` `o` (listed per shape
+/// pair, so that each is reachable and satisfiable for its shapes).
 macro_rules! hash_input_harnesses {
-    ($($name:ident: $a:literal, $b:literal;)*) => {$(
+    ($($name:ident: $check:ident::<$a:literal, $b:literal>, unwind $u:literal,
+        |$o:ident| $($cover:expr),+;)*) => {$(
         #[kani::proof]
-        #[kani::unwind(4)]
+        #[kani::unwind($u)]
         fn $name() {
-            check_hash_input::<$a, $b>();
+            let $o = $check::<$a, $b>();
+            $(kani::cover!($cover);)+
         }
     )*};
 }
 
 hash_input_harnesses! {
-    hash_input_is_exactly_byte_content_0_0: 0, 0;
-    hash_input_is_exactly_byte_content_0_1: 0, 1;
-    hash_input_is_exactly_byte_content_0_2: 0, 2;
-    hash_input_is_exactly_byte_content_1_1: 1, 1;
-    hash_input_is_exactly_byte_content_1_2: 1, 2;
-    hash_input_is_exactly_byte_content_2_2: 2, 2;
+    hash_input_is_exactly_byte_content_raw0_raw0: check_hash_input_raw_raw::<0, 0>, unwind 2,
+        |o| o.same_input;
+    hash_input_is_exactly_byte_content_raw0_raw1: check_hash_input_raw_raw::<0, 1>, unwind 3,
+        |o| !o.same_input && o.b_valid, !o.same_input && !o.b_valid;
+    hash_input_is_exactly_byte_content_raw0_raw2: check_hash_input_raw_raw::<0, 2>, unwind 4,
+        |o| !o.same_input && o.b_valid && !o.b_ascii, !o.same_input && !o.b_valid;
+    hash_input_is_exactly_byte_content_raw1_raw1: check_hash_input_raw_raw::<1, 1>, unwind 3,
+        |o| o.same_input && o.a_valid,
+            o.same_input && !o.a_valid,
+            !o.same_input && o.a_valid && o.b_valid,
+            !o.same_input && o.a_valid && !o.b_valid,
+            !o.same_input && !o.a_valid && !o.b_valid;
+    hash_input_is_exactly_byte_content_raw1_raw2: check_hash_input_raw_raw::<1, 2>, unwind 4,
+        |o| !o.same_input && o.a_valid && o.b_valid && !o.b_ascii,
+            !o.same_input && o.a_valid && !o.b_valid,
+            !o.same_input && !o.a_valid && !o.b_valid;
+    hash_input_is_exactly_byte_content_raw2_raw2: check_hash_input_raw_raw::<2, 2>, unwind 4,
+        |o| o.same_input && !o.a_valid,
+            o.same_input && o.a_valid && !o.a_ascii,
+            !o.same_input && o.a_valid && o.b_valid && !o.a_ascii,
+            !o.same_input && o.a_valid && !o.b_valid,
+            !o.same_input && !o.a_valid && !o.b_valid;
+    hash_input_is_exactly_byte_content_raw0_chars0: check_hash_input_raw_utf8::<0, 0>, unwind 2,
+        |o| o.same_input;
+    hash_input_is_exactly_byte_content_raw0_chars1: check_hash_input_raw_utf8::<0, 1>, unwind 3,
+        |o| !o.same_input && o.b_len == 4;
+    hash_input_is_exactly_byte_content_raw1_chars1: check_hash_input_raw_utf8::<1, 1>, unwind 3,
+        |o| o.same_input,
+            !o.same_input && o.a_len == o.b_len,
+            !o.same_input && !o.a_valid;
+    hash_input_is_exactly_byte_content_raw2_chars1: check_hash_input_raw_utf8::<2, 1>, unwind 4,
+        |o| o.same_input && !o.a_ascii,
+            !o.same_input && o.a_len == o.b_len && o.a_valid,
+            !o.same_input && o.a_len == o.b_len && !o.a_valid;
+    hash_input_is_exactly_byte_content_raw2_chars2: check_hash_input_raw_utf8::<2, 2>, unwind 4,
+        |o| o.same_input && o.b_ascii,
+            !o.same_input && o.a_len == o.b_len && !o.a_valid,
+            !o.same_input && o.b_len == 8;
+    hash_input_is_exactly_byte_content_raw3_chars1: check_hash_input_raw_utf8::<3, 1>, unwind 5,
+        |o| o.same_input && !o.a_ascii,
+            !o.same_input && o.a_len == o.b_len && o.a_valid;
+    hash_input_is_exactly_byte_content_raw4_chars1: check_hash_input_raw_utf8::<4, 1>, unwind 6,
+        |o| o.same_input && !o.a_ascii,
+            !o.same_input && o.a_len == o.b_len && !o.a_valid;
+    hash_input_is_exactly_byte_content_raw3_chars2: check_hash_input_raw_utf8::<3, 2>, unwind 5,
+        |o| o.same_input && !o.a_ascii,
+            !o.same_input && o.a_len == o.b_len && o.a_valid,
+            !o.same_input && o.a_len == o.b_len && !o.a_valid;
+    hash_input_is_exactly_byte_content_raw4_chars2: check_hash_input_raw_utf8::<4, 2>, unwind 6,
+        |o| o.same_input && !o.a_ascii,
+            !o.same_input && o.a_len == o.b_len && o.a_valid;
+    hash_input_is_exactly_byte_content_chars0_chars1: check_hash_input_utf8_utf8::<0, 1>, unwind 6,
+        |o| !o.same_input && !o.b_ascii;
+    hash_input_is_exactly_byte_content_chars1_chars1: check_hash_input_utf8_utf8::<1, 1>, unwind 6,
+        |o| o.same_input && o.a_len == 4,
+            !o.same_input && o.a_len == o.b_len && !o.a_ascii;
+    hash_input_is_exactly_byte_content_chars1_chars2: check_hash_input_utf8_utf8::<1, 2>, unwind 6,
+        |o| !o.same_input && o.a_len == o.b_len && !o.a_ascii,
+            !o.same_input && o.a_ascii && o.b_ascii;
+    hash_input_is_exactly_byte_content_chars2_chars2: check_hash_input_utf8_utf8::<2, 2>, unwind 10,
+        |o| o.same_input && o.a_len == 8,
+            o.same_input && o.a_ascii,
+            !o.same_input && o.a_len == o.b_len && !o.a_ascii;
 }
 
 /// `Ord` on `FerricString` is a total order: reflexive, antisymmetric
@@ -484,45 +943,6 @@ fn borrow_str_eq_agrees_with_owned() {
 
     kani::cover!(owned_eq && abuf[0] >= 0xC2);
     kani::cover!(!owned_eq && abuf[0] == bbuf[0]);
-}
-
-/// The `Borrow<str>` contract also requires `hash(x) == hash(x.borrow())`,
-/// so that a `HashSet<FerricString>`/`HashMap<FerricString, _>` can be
-/// queried with a `&str`. Checked for both variants, built by `new` from any
-/// ASCII content of a fixed length (one harness per length 0..=3; see
-/// `check_hash_input` for why lengths are concrete). The hasher records the
-/// full call sequence, so equal records mean equal hashes for every hasher.
-fn check_borrow_hash<const N: usize>() {
-    let bytes: [u8; N] = kani::any();
-    kani::assume(bytes.is_ascii());
-    let text = std::str::from_utf8(&bytes).unwrap();
-    let encoding = if kani::any() {
-        StringEncoding::Ascii
-    } else {
-        StringEncoding::Utf8
-    };
-    let owned = FerricString::new(text, encoding).unwrap();
-    let borrowed: &str = Borrow::borrow(&owned);
-    assert!(hash_record(&owned) == hash_record(borrowed));
-    kani::cover!(matches!(owned, FerricString::Ascii(_)));
-    kani::cover!(matches!(owned, FerricString::Utf8(_)));
-}
-
-macro_rules! borrow_hash_harnesses {
-    ($($name:ident: $n:literal;)*) => {$(
-        #[kani::proof]
-        #[kani::unwind(4)]
-        fn $name() {
-            check_borrow_hash::<$n>();
-        }
-    )*};
-}
-
-borrow_hash_harnesses! {
-    borrow_str_hash_agrees_with_owned_len0: 0;
-    borrow_str_hash_agrees_with_owned_len1: 1;
-    borrow_str_hash_agrees_with_owned_len2: 2;
-    borrow_str_hash_agrees_with_owned_len3: 3;
 }
 
 /// `as_str` on the public `Ascii` variant does not depend on the
