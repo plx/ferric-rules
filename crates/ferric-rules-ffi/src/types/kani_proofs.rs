@@ -1,7 +1,6 @@
 //! Kani proof harnesses for `types` (C ABI value layer). Draft.
 
 use super::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 // ---------------------------------------------------------------------------
 // Stubs (see the module documentation)
@@ -9,18 +8,24 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Number of diagnostics published to the global error channel during the
 /// current harness (each harness is a separate program starting from 0).
-static GLOBAL_ERRORS: AtomicUsize = AtomicUsize::new(0);
+/// A plain `static mut` (harnesses are single-threaded): with an
+/// `AtomicUsize` updated after dropping the message, Kani 0.68 reported
+/// spurious invalid deallocations on the second call of the stub.
+static mut GLOBAL_ERRORS: usize = 0;
 
 fn global_errors() -> usize {
-    GLOBAL_ERRORS.load(Ordering::Relaxed)
+    unsafe { GLOBAL_ERRORS }
 }
 
-/// Stub for `crate::error::set_global_error`: counts the publication and
-/// releases the message.
+/// Stub for `crate::error::set_global_error`: counts the publication. The
+/// message comes from `stub_format` and owns no allocation; it is forgotten
+/// rather than dropped because Kani 0.68 reported spurious invalid
+/// deallocations when such a message was dropped in a harness that
+/// publishes twice (see the module documentation).
 #[allow(dead_code, clippy::needless_pass_by_value)]
 fn stub_set_global_error(message: String) {
-    drop(message);
-    GLOBAL_ERRORS.fetch_add(1, Ordering::Relaxed);
+    std::mem::forget(message);
+    unsafe { GLOBAL_ERRORS += 1 };
 }
 
 /// Stub for `std::fmt::format`: diagnostic text is not modeled.
@@ -566,11 +571,10 @@ fn free_interprets_exactly_the_active_fields() {
         };
     }
     if tag == 5 {
-        value.multifield_ptr = if owned {
-            owned_array(vec![__ferric_ffi_impl_ferric_value_integer(kani::any())])
-        } else {
-            ptr::null_mut()
-        };
+        // A null array is covered by `free_null_multifield_array_owns_nothing`
+        // (here it would make Kani explore reads through null).
+        value.multifield_ptr =
+            owned_array(vec![__ferric_ffi_impl_ferric_value_integer(kani::any())]);
     }
     let before = fields(&value);
     let rc = unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut value) };
@@ -589,7 +593,7 @@ fn free_interprets_exactly_the_active_fields() {
     kani::cover!(!known);
     kani::cover!(spec_is_text(tag) && owned);
     kani::cover!(spec_is_text(tag) && !owned);
-    kani::cover!(tag == 5 && owned);
+    kani::cover!(tag == 5);
     kani::cover!(tag == 6);
 }
 
@@ -609,53 +613,72 @@ fn free_null_multifield_array_owns_nothing() {
     assert_eq!(global_errors(), 0);
 }
 
-/// Owned tree `[String, [Symbol, Integer]]` with no node or exactly one node
-/// carrying an unknown tag: free reports the unknown tag and releases
-/// everything except that node's own payload.
-#[kani::proof]
-#[kani::unwind(4)]
-#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
-#[kani::stub(std::fmt::format, stub_format)]
-fn free_owned_tree_skips_exactly_unknown_tagged_payloads() {
+/// The tag of a node of the free harnesses' owned trees: `node` carries an
+/// unknown tag (any value above 7) iff it is the `corrupted` one.
+fn tag_unless_corrupted(node: u8, corrupted: u8, tag: FerricValueType) -> u32 {
+    if node == corrupted {
+        kani::any_where(|bad: &u32| *bad > 7)
+    } else {
+        tag.as_raw()
+    }
+}
+
+/// `ferric_value_free` on the owned tree `root = [a: String, m: [b: Symbol,
+/// c: Integer]]` (allocated as Ferric allocates), with no node or exactly
+/// the node `CORRUPTED` carrying an unknown tag (1 = root, 2 = a, 3 = m,
+/// 4 = b, 5 = c, 0 = none). Free reports the unknown tag and releases
+/// everything except that node's own payload: the harness then releases
+/// exactly that payload itself (a double free if production had freed any
+/// of it), and the memory-leak check shows that nothing else remains.
+fn check_free_owned_tree<const CORRUPTED: u8>() {
     let a = owned_c_string(kani::any());
     let b = owned_c_string(kani::any());
     let inner = owned_array(vec![
-        text_value(FerricValueType::Symbol, b),
-        __ferric_ffi_impl_ferric_value_integer(kani::any()),
+        FerricValue {
+            value_type: tag_unless_corrupted(4, CORRUPTED, FerricValueType::Symbol),
+            string_ptr: b,
+            ..FerricValue::void()
+        },
+        FerricValue {
+            value_type: tag_unless_corrupted(5, CORRUPTED, FerricValueType::Integer),
+            integer: kani::any(),
+            ..FerricValue::void()
+        },
     ]);
     let outer = owned_array(vec![
-        text_value(FerricValueType::String, a),
-        multifield_value(inner, 2),
+        FerricValue {
+            value_type: tag_unless_corrupted(2, CORRUPTED, FerricValueType::String),
+            string_ptr: a,
+            ..FerricValue::void()
+        },
+        FerricValue {
+            value_type: tag_unless_corrupted(3, CORRUPTED, FerricValueType::Multifield),
+            multifield_ptr: inner,
+            multifield_len: 2,
+            ..FerricValue::void()
+        },
     ]);
-    let mut root = multifield_value(outer, 2);
-    // 0: none, 1: root, 2: the string, 3: the nested multifield,
-    // 4: the nested symbol, 5: the nested integer.
-    let corrupted: u8 = kani::any();
-    let bad_tag: u32 = kani::any_where(|tag: &u32| *tag > 7);
-    unsafe {
-        match corrupted {
-            1 => root.value_type = bad_tag,
-            2 => (*outer).value_type = bad_tag,
-            3 => (*outer.add(1)).value_type = bad_tag,
-            4 => (*inner).value_type = bad_tag,
-            5 => (*inner.add(1)).value_type = bad_tag,
-            _ => {}
-        }
-    }
+    let mut root = FerricValue {
+        value_type: tag_unless_corrupted(1, CORRUPTED, FerricValueType::Multifield),
+        multifield_ptr: outer,
+        multifield_len: 2,
+        ..FerricValue::void()
+    };
+    let before = fields(&root);
     let rc = unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut root) };
-    let any_corrupted = (1..=5).contains(&corrupted);
+    let corrupted = CORRUPTED != 0;
     assert_eq!(
         rc,
-        if any_corrupted {
+        if corrupted {
             FerricError::InvalidArgument
         } else {
             FerricError::Ok
         }
     );
-    assert_eq!(global_errors(), usize::from(any_corrupted));
-    // Production must have released everything else (memory-leak check).
+    assert_eq!(global_errors(), usize::from(corrupted));
+    assert_eq!(fields(&root), before);
     unsafe {
-        match corrupted {
+        match CORRUPTED {
             1 => {
                 release_c_string(a);
                 release_c_string(b);
@@ -671,20 +694,38 @@ fn free_owned_tree_skips_exactly_unknown_tagged_payloads() {
             _ => {}
         }
     }
-    kani::cover!(corrupted == 0);
-    kani::cover!(corrupted == 1);
-    kani::cover!(corrupted == 3);
-    kani::cover!(corrupted == 5);
+    // The end is reachable under the unknown-tag assumption.
+    kani::cover!(true);
 }
 
-/// `ferric_value_array_free`: null (any length) and length 0 (any pointer)
-/// are no-ops; an owned array `[String, [Integer]]` with no or one
-/// unknown-tagged element releases every known element and the array.
-#[kani::proof]
-#[kani::unwind(4)]
-#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
-#[kani::stub(std::fmt::format, stub_format)]
-fn array_free_releases_known_elements_and_the_array() {
+macro_rules! free_owned_tree_harnesses {
+    ($($name:ident => $corrupted:literal),* $(,)?) => {$(
+        #[kani::proof]
+        #[kani::unwind(4)]
+        #[kani::stub(crate::error::set_global_error, stub_set_global_error)]
+        #[kani::stub(std::fmt::format, stub_format)]
+        fn $name() {
+            check_free_owned_tree::<$corrupted>();
+        }
+    )*};
+}
+
+free_owned_tree_harnesses!(
+    free_owned_tree_all_known => 0,
+    free_owned_tree_unknown_root => 1,
+    free_owned_tree_unknown_string => 2,
+    free_owned_tree_unknown_nested_multifield => 3,
+    free_owned_tree_unknown_nested_symbol => 4,
+    free_owned_tree_unknown_nested_integer => 5,
+);
+
+/// `ferric_value_array_free` on null (any length) and on length 0 (any
+/// pointer): no-ops. On the owned array `[a: String, m: [c: Integer]]` with
+/// no element or exactly the element `CORRUPTED` carrying an unknown tag
+/// (1 = a, 2 = m, 3 = c, 0 = none): every known element and the array
+/// itself are released, the unknown-tagged node's payload is not (released
+/// here instead; see `check_free_owned_tree`).
+fn check_array_free<const CORRUPTED: u8>() {
     assert_eq!(
         unsafe { __ferric_ffi_impl_ferric_value_array_free(ptr::null_mut(), kani::any()) },
         FerricError::Ok
@@ -695,44 +736,64 @@ fn array_free_releases_known_elements_and_the_array() {
     );
     assert_eq!(global_errors(), 0);
     let a = owned_c_string(kani::any());
-    let inner = owned_array(vec![__ferric_ffi_impl_ferric_value_integer(kani::any())]);
+    let inner = owned_array(vec![FerricValue {
+        value_type: tag_unless_corrupted(3, CORRUPTED, FerricValueType::Integer),
+        integer: kani::any(),
+        ..FerricValue::void()
+    }]);
     let array = owned_array(vec![
-        text_value(FerricValueType::String, a),
-        multifield_value(inner, 1),
+        FerricValue {
+            value_type: tag_unless_corrupted(1, CORRUPTED, FerricValueType::String),
+            string_ptr: a,
+            ..FerricValue::void()
+        },
+        FerricValue {
+            value_type: tag_unless_corrupted(2, CORRUPTED, FerricValueType::Multifield),
+            multifield_ptr: inner,
+            multifield_len: 1,
+            ..FerricValue::void()
+        },
     ]);
-    // 0: none, 1: the string, 2: the multifield, 3: the nested integer.
-    let corrupted: u8 = kani::any();
-    let bad_tag: u32 = kani::any_where(|tag: &u32| *tag > 7);
-    unsafe {
-        match corrupted {
-            1 => (*array).value_type = bad_tag,
-            2 => (*array.add(1)).value_type = bad_tag,
-            3 => (*inner).value_type = bad_tag,
-            _ => {}
-        }
-    }
     let rc = unsafe { __ferric_ffi_impl_ferric_value_array_free(array, 2) };
-    let any_corrupted = (1..=3).contains(&corrupted);
+    let corrupted = CORRUPTED != 0;
     assert_eq!(
         rc,
-        if any_corrupted {
+        if corrupted {
             FerricError::InvalidArgument
         } else {
             FerricError::Ok
         }
     );
-    assert_eq!(global_errors(), usize::from(any_corrupted));
+    assert_eq!(global_errors(), usize::from(corrupted));
     unsafe {
-        match corrupted {
+        match CORRUPTED {
             1 => release_c_string(a),
             2 => release_array(inner, 1),
             _ => {}
         }
     }
-    kani::cover!(corrupted == 0);
-    kani::cover!(corrupted == 2);
-    kani::cover!(corrupted == 3);
+    // The end is reachable under the unknown-tag assumption.
+    kani::cover!(true);
 }
+
+macro_rules! array_free_harnesses {
+    ($($name:ident => $corrupted:literal),* $(,)?) => {$(
+        #[kani::proof]
+        #[kani::unwind(4)]
+        #[kani::stub(crate::error::set_global_error, stub_set_global_error)]
+        #[kani::stub(std::fmt::format, stub_format)]
+        fn $name() {
+            check_array_free::<$corrupted>();
+        }
+    )*};
+}
+
+array_free_harnesses!(
+    array_free_all_known => 0,
+    array_free_unknown_string => 1,
+    array_free_unknown_multifield => 2,
+    array_free_unknown_nested_integer => 3,
+);
 
 /// `ferric_string_free`: null is a no-op; a constructor's string is freed
 /// (memory-leak check), as the header documents for Ferric-owned strings.
@@ -955,4 +1016,496 @@ fn multifield_copy_flat_len2() {
     kani::cover!(accepted && spec_is_text(s[0].tag) && spec_is_text(s[1].tag));
     // Failure after a successful string copy: the partial copy is released.
     kani::cover!(!accepted && spec_is_text(s[0].tag) && s[0].string != 0 && s[1].tag > 7);
+}
+
+// ---------------------------------------------------------------------------
+// Multifield deep copy: nested arrays, sharing and cycles
+// ---------------------------------------------------------------------------
+
+/// Where a nested multifield pointer points, in a caller tree made of three
+/// distinct arrays: the top-level `root` (2 elements), `child` (2 elements)
+/// and `leaf` (1 element).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Target {
+    Null,
+    Root0,
+    Root1,
+    Child0,
+    Child1,
+    Leaf,
+    /// One byte past the start of `child`: not aligned for `FerricValue`.
+    /// Outside the documented contract (an active array pointer must address
+    /// initialized values); production rejects it before reading.
+    Misaligned,
+}
+
+const TARGETS: [Target; 7] = [
+    Target::Null,
+    Target::Root0,
+    Target::Root1,
+    Target::Child0,
+    Target::Child1,
+    Target::Leaf,
+    Target::Misaligned,
+];
+
+/// The caller arrays, by address.
+#[derive(Clone, Copy)]
+struct Arrays {
+    root: *mut FerricValue,
+    child: *mut FerricValue,
+    leaf: *mut FerricValue,
+}
+
+impl Target {
+    fn pointer(self, arrays: Arrays) -> *mut FerricValue {
+        unsafe {
+            match self {
+                Self::Null => ptr::null_mut(),
+                Self::Root0 => arrays.root,
+                Self::Root1 => arrays.root.add(1),
+                Self::Child0 => arrays.child,
+                Self::Child1 => arrays.child.add(1),
+                Self::Leaf => arrays.leaf,
+                Self::Misaligned => arrays.child.cast::<u8>().add(1).cast(),
+            }
+        }
+    }
+
+    /// Initialized values available at the target (types.rs:805-806 requires
+    /// an active array pointer to address its declared number of values);
+    /// unbounded for targets that are never read.
+    fn capacity(self) -> usize {
+        match self {
+            Self::Null | Self::Misaligned => usize::MAX,
+            Self::Root0 | Self::Child0 => 2,
+            Self::Root1 | Self::Child1 | Self::Leaf => 1,
+        }
+    }
+}
+
+/// A nested array reference: a target and a length within its capacity.
+fn any_array_ref() -> (Target, usize) {
+    let index: usize = kani::any_where(|i: &usize| *i < TARGETS.len());
+    let target = TARGETS[index];
+    let len: usize = kani::any_where(|l: &usize| *l <= target.capacity());
+    (target, len)
+}
+
+/// Documented acceptance of a nested array reference (types.rs:787-791):
+/// an empty array is accepted whatever its pointer; a non-empty one must be
+/// non-null (and, beyond the contract, aligned) and must not overlap the
+/// storage of any array on its path from the root ("cyclic or
+/// ancestor-overlapping array storage"). `root`, `child` and `leaf` are
+/// distinct objects, so overlap is decided by which array is targeted.
+fn spec_array_ref_ok(target: Target, len: usize, inside_child: bool) -> bool {
+    if len == 0 {
+        return true;
+    }
+    match target {
+        Target::Null | Target::Misaligned => false,
+        Target::Root0 | Target::Root1 => false,
+        Target::Child0 | Target::Child1 => !inside_child,
+        Target::Leaf => true,
+    }
+}
+
+fn nested_multifield(arrays: Arrays, target: Target, len: usize) -> FerricValue {
+    multifield_value(target.pointer(arrays), len)
+}
+
+/// Assert that `copy` is a Ferric-owned copy of a nested array reference
+/// whose target holds flat values described by `elements` (with their
+/// texts): an empty multifield for length 0, otherwise a fresh array (not
+/// the caller's) of exact flat copies.
+unsafe fn assert_array_copy(
+    copy: &FerricValue,
+    source: &Fields,
+    elements: &[Fields],
+    texts: &[&[u8]],
+) {
+    let copied = fields(copy);
+    assert_eq!(
+        copied,
+        Fields {
+            tag: 5,
+            mf_ptr: copied.mf_ptr,
+            mf_len: source.mf_len,
+            ..VOID
+        }
+    );
+    assert_eq!(copied.mf_ptr == 0, source.mf_len == 0);
+    assert_ne!(copied.mf_ptr, source.mf_ptr);
+    let mut i = 0;
+    while i < source.mf_len {
+        assert_flat_copy(&*copy.multifield_ptr.add(i), &elements[i], texts[i]);
+        i += 1;
+    }
+}
+
+/// First level: `root = [x, y]` where `x` is an integer or a multifield with
+/// any target and length, and `y` is an integer or a multifield sharing
+/// `child`; `child = [Integer, String]`, `leaf = [Integer]`. Checks exact
+/// acceptance (cycles through `root`, null and misaligned non-empty arrays
+/// rejected; shared `child` accepted twice) and the exact deep copy,
+/// independent of the caller's storage and of the other copy of `child`.
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn multifield_copy_nested_first_level() {
+    let mut text: [u8; 3] = kani::any();
+    text[2] = 0;
+    let text_len = spec_first_nul(&text).expect("NUL-terminated");
+    let original_text = text;
+    let mut child = [
+        __ferric_ffi_impl_ferric_value_integer(kani::any()),
+        text_value(FerricValueType::String, text.as_mut_ptr().cast()),
+    ];
+    let mut leaf = [__ferric_ffi_impl_ferric_value_integer(kani::any())];
+    let mut root = [FerricValue::void(), FerricValue::void()];
+    let arrays = Arrays {
+        root: root.as_mut_ptr(),
+        child: child.as_mut_ptr(),
+        leaf: leaf.as_mut_ptr(),
+    };
+    let (x_target, x_len) = any_array_ref();
+    let x_array: bool = kani::any();
+    root[0] = if x_array {
+        nested_multifield(arrays, x_target, x_len)
+    } else {
+        __ferric_ffi_impl_ferric_value_integer(kani::any())
+    };
+    let y_shares_child: bool = kani::any();
+    root[1] = if y_shares_child {
+        nested_multifield(arrays, Target::Child0, 2)
+    } else {
+        __ferric_ffi_impl_ferric_value_integer(kani::any())
+    };
+    let x = fields(&root[0]);
+    let y = fields(&root[1]);
+    let child_fields = [fields(&child[0]), fields(&child[1])];
+    let leaf_fields = [fields(&leaf[0])];
+
+    let mut out = stale_value();
+    let rc =
+        unsafe { __ferric_ffi_impl_ferric_value_multifield_copy(arrays.root, 2, &raw mut out) };
+    let accepted = !x_array || spec_array_ref_ok(x_target, x_len, false);
+    if !accepted {
+        assert_eq!(rc, FerricError::InvalidArgument);
+        assert_eq!(fields(&out), VOID);
+        assert_eq!(global_errors(), 1);
+        kani::cover!(x_target == Target::Root0 && y_shares_child);
+        kani::cover!(x_target == Target::Root1);
+        kani::cover!(x_target == Target::Misaligned);
+        kani::cover!(x_target == Target::Null);
+        return;
+    }
+    assert_eq!(rc, FerricError::Ok);
+    assert_eq!(global_errors(), 0);
+    let produced = fields(&out);
+    assert_eq!(
+        produced,
+        Fields {
+            tag: 5,
+            mf_ptr: produced.mf_ptr,
+            mf_len: 2,
+            ..VOID
+        }
+    );
+    // The caller reuses all of its storage.
+    root = [stale_value(), stale_value()];
+    child = [stale_value(), stale_value()];
+    leaf = [stale_value()];
+    text = kani::any();
+    let child_texts: [&[u8]; 2] = [&[], &original_text[..text_len]];
+    let leaf_texts: [&[u8]; 1] = [&[]];
+    unsafe {
+        let copies = out.multifield_ptr;
+        assert_ne!(copies.addr(), arrays.root.addr());
+        let x_copy = &*copies;
+        if x_array {
+            match x_target {
+                Target::Leaf => assert_array_copy(x_copy, &x, &leaf_fields, &leaf_texts),
+                _ => assert_array_copy(x_copy, &x, &child_fields, &child_texts),
+            }
+        } else {
+            assert_flat_copy(x_copy, &x, &[]);
+        }
+        let y_copy = &*copies.add(1);
+        if y_shares_child {
+            assert_array_copy(y_copy, &y, &child_fields, &child_texts);
+        } else {
+            assert_flat_copy(y_copy, &y, &[]);
+        }
+    }
+    assert_eq!(
+        unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut out) },
+        FerricError::Ok
+    );
+    kani::cover!(x_array && x_target == Target::Child0 && x_len == 2 && y_shares_child);
+    kani::cover!(x_array && x_target == Target::Child1 && x_len == 1);
+    kani::cover!(x_array && x_target == Target::Leaf && x_len == 1);
+    kani::cover!(x_array && x_target == Target::Root0 && x_len == 0);
+    kani::cover!(x_array && x_target == Target::Misaligned && x_len == 0);
+}
+
+/// A second-level element: an integer, a string (or a null string), or a
+/// multifield with any target and length.
+fn any_second_level_element(arrays: Arrays, text: *mut u8) -> (FerricValue, Target, bool) {
+    if kani::any() {
+        let (target, len) = any_array_ref();
+        (nested_multifield(arrays, target, len), target, true)
+    } else if kani::any() {
+        let string = if kani::any() {
+            ptr::null_mut()
+        } else {
+            text.cast()
+        };
+        (
+            text_value(FerricValueType::String, string),
+            Target::Null,
+            false,
+        )
+    } else {
+        (
+            __ferric_ffi_impl_ferric_value_integer(kani::any()),
+            Target::Null,
+            false,
+        )
+    }
+}
+
+/// Second level: `root = [child-multifield, Integer]`, `child = [c0, c1]`
+/// with each `c` any second-level element, `leaf = [Integer]`. Checks exact
+/// acceptance (a non-empty array inside `child` must target `leaf`:
+/// targeting `root` or `child` is a cycle; null and misaligned arrays are
+/// rejected; null strings are rejected; two elements may share `leaf`) and
+/// the exact two-level deep copy.
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn multifield_copy_nested_second_level() {
+    let mut texts: [[u8; 3]; 2] = kani::any();
+    texts[0][2] = 0;
+    texts[1][2] = 0;
+    let original_texts = texts;
+    let mut child = [FerricValue::void(), FerricValue::void()];
+    let mut leaf = [__ferric_ffi_impl_ferric_value_integer(kani::any())];
+    let mut root = [FerricValue::void(), FerricValue::void()];
+    let arrays = Arrays {
+        root: root.as_mut_ptr(),
+        child: child.as_mut_ptr(),
+        leaf: leaf.as_mut_ptr(),
+    };
+    root[0] = nested_multifield(arrays, Target::Child0, 2);
+    root[1] = __ferric_ffi_impl_ferric_value_integer(kani::any());
+    let (c0, t0, a0) = any_second_level_element(arrays, texts[0].as_mut_ptr());
+    let (c1, t1, a1) = any_second_level_element(arrays, texts[1].as_mut_ptr());
+    child = [c0, c1];
+    let root_fields = [fields(&root[0]), fields(&root[1])];
+    let child_fields = [fields(&child[0]), fields(&child[1])];
+    let leaf_fields = [fields(&leaf[0])];
+
+    let element_ok = |f: &Fields, target: Target, is_array: bool| {
+        if is_array {
+            spec_array_ref_ok(target, f.mf_len, true)
+        } else {
+            f.tag != 4 || f.string != 0
+        }
+    };
+    let accepted = element_ok(&child_fields[0], t0, a0) && element_ok(&child_fields[1], t1, a1);
+
+    let mut out = stale_value();
+    let rc =
+        unsafe { __ferric_ffi_impl_ferric_value_multifield_copy(arrays.root, 2, &raw mut out) };
+    if !accepted {
+        assert_eq!(rc, FerricError::InvalidArgument);
+        assert_eq!(fields(&out), VOID);
+        assert_eq!(global_errors(), 1);
+        kani::cover!(a0 && t0 == Target::Root0);
+        kani::cover!(a1 && t1 == Target::Child0);
+        kani::cover!(a1 && t1 == Target::Child1);
+        kani::cover!(!a0 && a1 && t1 == Target::Leaf && child_fields[0].string == 0);
+        return;
+    }
+    assert_eq!(rc, FerricError::Ok);
+    assert_eq!(global_errors(), 0);
+    // The caller reuses all of its storage.
+    root = [stale_value(), stale_value()];
+    child = [stale_value(), stale_value()];
+    leaf = [stale_value()];
+    texts = kani::any();
+    let lengths = [
+        spec_first_nul(&original_texts[0]).expect("NUL-terminated"),
+        spec_first_nul(&original_texts[1]).expect("NUL-terminated"),
+    ];
+    let leaf_texts: [&[u8]; 1] = [&[]];
+    let child_texts: [&[u8]; 2] = [
+        &original_texts[0][..lengths[0]],
+        &original_texts[1][..lengths[1]],
+    ];
+    unsafe {
+        let produced = fields(&out);
+        assert_eq!(
+            produced,
+            Fields {
+                tag: 5,
+                mf_ptr: produced.mf_ptr,
+                mf_len: 2,
+                ..VOID
+            }
+        );
+        let top = out.multifield_ptr;
+        assert_flat_copy(&*top.add(1), &root_fields[1], &[]);
+        let child_copy = &*top;
+        let child_copy_fields = fields(child_copy);
+        assert_eq!(
+            child_copy_fields,
+            Fields {
+                tag: 5,
+                mf_ptr: child_copy_fields.mf_ptr,
+                mf_len: 2,
+                ..VOID
+            }
+        );
+        assert_ne!(child_copy_fields.mf_ptr, arrays.child.addr());
+        let copies = child_copy.multifield_ptr;
+        if a0 {
+            assert_array_copy(&*copies, &child_fields[0], &leaf_fields, &leaf_texts);
+        } else {
+            assert_flat_copy(&*copies, &child_fields[0], child_texts[0]);
+        }
+        if a1 {
+            assert_array_copy(&*copies.add(1), &child_fields[1], &leaf_fields, &leaf_texts);
+        } else {
+            assert_flat_copy(&*copies.add(1), &child_fields[1], child_texts[1]);
+        }
+    }
+    assert_eq!(
+        unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut out) },
+        FerricError::Ok
+    );
+    kani::cover!(a0 && a1 && t0 == Target::Leaf && t1 == Target::Leaf);
+    kani::cover!(!a0 && child_fields[0].tag == 4 && a1 && t1 == Target::Root1);
+}
+
+// ---------------------------------------------------------------------------
+// Multifield deep copy: the documented nesting limit
+// ---------------------------------------------------------------------------
+
+/// Capacity of the caller buffer holding a nesting chain.
+const CHAIN: usize = 130;
+
+/// Copy a chain of `levels` nested one-element multifields ending in an
+/// integer (the input shape of docs/compatibility.md's "no deeper than 128
+/// nested multifield levels"): `chain[0]` is the integer and `chain[i]` is a
+/// multifield whose one-element array is `chain[i - 1]`; the top-level array
+/// is `chain[levels]`. Returns the result code and the produced value.
+fn copy_nesting_chain(levels: usize, payload: i64) -> (FerricError, FerricValue) {
+    assert!(levels < CHAIN);
+    let mut chain: [FerricValue; CHAIN] = std::array::from_fn(|_| FerricValue::void());
+    let base = chain.as_mut_ptr();
+    chain[0] = __ferric_ffi_impl_ferric_value_integer(payload);
+    let mut i = 1;
+    while i <= levels {
+        chain[i] = multifield_value(unsafe { base.add(i - 1) }, 1);
+        i += 1;
+    }
+    let mut out = stale_value();
+    let rc = unsafe {
+        __ferric_ffi_impl_ferric_value_multifield_copy(base.add(levels), 1, &raw mut out)
+    };
+    (rc, out)
+}
+
+/// 128 nested levels are accepted and copied exactly (every level a fresh
+/// one-element array; the integer at the bottom), and the copy is released.
+#[kani::proof]
+#[kani::unwind(131)]
+#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn multifield_copy_accepts_128_nested_levels() {
+    let payload: i64 = kani::any();
+    let (rc, mut out) = copy_nesting_chain(128, payload);
+    assert_eq!(rc, FerricError::Ok);
+    assert_eq!(global_errors(), 0);
+    // `out` holds the top-level array (one element, the outermost of the
+    // 128 nested multifields).
+    let mut level = &out;
+    let mut multifields = 0;
+    while level.value_type == 5 {
+        assert_eq!(level.multifield_len, 1);
+        level = unsafe { &*level.multifield_ptr };
+        multifields += 1;
+    }
+    assert_eq!(multifields, 129);
+    assert_eq!(
+        fields(level),
+        Fields {
+            tag: 1,
+            integer: payload,
+            ..VOID
+        }
+    );
+    assert_eq!(
+        unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut out) },
+        FerricError::Ok
+    );
+}
+
+/// 129 nested levels are rejected with `FERRIC_ERROR_INVALID_ARGUMENT`,
+/// `out_value` stays Void and every partial copy is released.
+#[kani::proof]
+#[kani::unwind(131)]
+#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn multifield_copy_rejects_129_nested_levels() {
+    let (rc, out) = copy_nesting_chain(129, kani::any());
+    assert_eq!(rc, FerricError::InvalidArgument);
+    assert_eq!(fields(&out), VOID);
+    assert_eq!(global_errors(), 1);
+}
+
+/// `ferric_value_integer` / `ferric_value_float` / `ferric_value_void`
+/// produce exactly the documented active field (floats bit-exact, including
+/// every NaN) with every other field zero/null.
+#[kani::proof]
+fn scalar_constructors_are_exact() {
+    let integer: i64 = kani::any();
+    let float: f64 = kani::any();
+    assert_eq!(
+        fields(&__ferric_ffi_impl_ferric_value_integer(integer)),
+        Fields {
+            tag: 1,
+            integer,
+            ..VOID
+        }
+    );
+    assert_eq!(
+        fields(&__ferric_ffi_impl_ferric_value_float(float)),
+        Fields {
+            tag: 2,
+            float_bits: float.to_bits(),
+            ..VOID
+        }
+    );
+    assert_eq!(fields(&__ferric_ffi_impl_ferric_value_void()), VOID);
+    assert_eq!(fields(&FerricValue::void()), VOID);
+}
+
+/// `FerricHaltReason` values match ferric.h `FERRIC_HALT_REASON_*` and the
+/// runtime reasons map one to one.
+#[kani::proof]
+fn halt_reason_mapping_matches_header() {
+    let mapped = [
+        (HaltReason::AgendaEmpty, 0_u32),
+        (HaltReason::LimitReached, 1),
+        (HaltReason::HaltRequested, 2),
+        (HaltReason::ActionError, 3),
+    ];
+    for (reason, number) in mapped {
+        assert_eq!(FerricHaltReason::from(reason) as u32, number);
+    }
 }
