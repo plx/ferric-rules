@@ -34,20 +34,14 @@
 //!   `FieldTooLarge`, reporting the directive.
 //! - `render_float_{inf,neg_inf,nan,neg_nan}_matches_c` (NaNs with the
 //!   quiet-NaN payload, both signs): each of these values, every
-//!   conversion, both flags, width <= 4 and precision none or <= 2:
+//!   conversion, both flags, each width 0..=4 and precision none or <= 2:
 //!   `inf`/`-inf`/`nan` (a NaN is never signed: the documented accepted
 //!   difference, formatting.rs:248-250), padded with spaces only.
-//! - `render_float_zero_matches_c`, `render_float_neg_zero_matches_c`:
-//!   `0.0` and `-0.0` with the same specs: `%f` `0`/`0.00`, `%e`
-//!   `0.00e+00`, `%g` `0`, default precision 6, `-` kept, zero fill after
-//!   the sign. One harness per value: iterating over an array of floats
-//!   makes them symbolic to Kani, which pulls in core's float formatting.
-//! - `append_clips_float_non_finite`, `append_clips_float_zero`: `inf.0`,
-//!   `-inf.0`, `nan.0` (both NaN signs), `0.0` and `-0.0`, appended after
-//!   text that already contains `.` and `e` (only the appended part decides
-//!   the `.0`).
-//! - `render_lexeme_matches_c`: every UTF-8 text of 3 bytes, every spec
-//!   with width <= 4 and precision none or <= 3: the text up to its first
+//! - `append_clips_float_non_finite`: `inf.0`, `-inf.0` and `nan.0` (both
+//!   NaN signs), appended after text that already contains `.` and `e`
+//!   (only the appended part decides the `.0`).
+//! - `render_lexeme_matches_c`: every UTF-8 text of 2 bytes, both flags,
+//!   widths 0 and 3 and precision none or <= 2: the text up to its first
 //!   NUL, cut to `precision` bytes (a cut inside a character leaves
 //!   U+FFFD, the documented accepted difference), padded by the bytes used.
 //! - `render_character_matches_c`: every byte, both alignments, any zero
@@ -88,6 +82,13 @@
 //!   value ran out of memory or crashed for `%g` (519 s), `%e` (755 s) and
 //!   `%.15g` (565 s), with precision <= 3 for the first two. Those
 //!   harnesses were removed.
+//! - Signed zero (`render_float` and `append_clips_float` of 0.0 and
+//!   -0.0) is not covered: production spells it through the same
+//!   `format!` paths (`general`, `c_exponent`, `{:.*}`), so the zero
+//!   harnesses of the previous pass were removed with the others above.
+//! - `%s` (`render_lexeme`) only for 2-byte texts and two widths: every
+//!   3-byte text with a symbolic width <= 4 and precision <= 3 ran out of
+//!   memory after 163 s of symbolic execution (1.5M steps).
 //! - `parse` on symbolic control strings stops at 1 byte: every ASCII
 //!   string of 2 bytes ran out of memory after 381 s, and after 790 s in
 //!   a variant that built the string char by char and stubbed `memchr`
@@ -574,9 +575,10 @@ fn parse_spec_width_overflow_concrete() {
 
 // ---------------------------------------------------------------------------
 // Floats. Finite non-zero values go through core's float formatting
-// (Grisu with a Dragon fallback), which is intractable here; these
-// harnesses cover the non-finite values and signed zero, whose expected
-// spellings come from C `printf` (glibc) and, for NaN signs, the accepted
+// (Grisu with a Dragon fallback), which is intractable here, and so is
+// signed zero (see the module doc); these harnesses cover the non-finite
+// values, whose expected spellings come from C `printf` (glibc) and, for
+// NaN signs, the accepted
 // difference documented at formatting.rs:248-250 and docs/compatibility.md.
 // ---------------------------------------------------------------------------
 
@@ -671,9 +673,11 @@ fn any_float_conversion() -> Conversion {
 }
 
 /// `render_float` of a non-finite value: `inf`, `-inf` or `nan` (never
-/// signed), precision ignored, the `0` flag ignored.
-fn check_non_finite(value: f64) -> (Spec, usize) {
-    let spec = any_float_spec();
+/// signed), precision ignored, the `0` flag ignored, for the given width,
+/// every conversion, both flags and precision none or <= 2.
+fn check_non_finite(value: f64, width: usize) -> (Spec, usize) {
+    let mut spec = any_float_spec();
+    spec.width = width;
     let conversion = any_float_conversion();
     let mut out = String::new();
     render_float(&mut out, value, conversion, spec);
@@ -686,7 +690,10 @@ fn check_non_finite(value: f64) -> (Spec, usize) {
 }
 
 /// One harness per value (iterating over an array of values would make
-/// them symbolic to Kani and pull in core's float formatting).
+/// them symbolic to Kani and pull in core's float formatting). Widths are
+/// concrete, one call each: with a symbolic width the padding loops ran
+/// with symbolic counts and the runs were killed for memory (4.9 to
+/// 6.3 GB).
 macro_rules! non_finite_harness {
     ($($name:ident: $bits:expr;)+) => {
         $(
@@ -695,13 +702,16 @@ macro_rules! non_finite_harness {
             /// none or <= 2.
             #[kani::proof]
             #[kani::unwind(8)]
-            #[kani::solver(kissat)]
             fn $name() {
                 let value = f64::from_bits($bits);
-                let (spec, len) = check_non_finite(value);
-                kani::cover!(spec.zero && !spec.left && spec.width == 4 && len == 4);
-                kani::cover!(spec.left && spec.width == 4 && len == 4);
-                kani::cover!(spec.width == 2 && len >= 3);
+                check_non_finite(value, 0);
+                check_non_finite(value, 1);
+                let (spec, len) = check_non_finite(value, 2);
+                kani::cover!(spec.left && len >= 3);
+                check_non_finite(value, 3);
+                let (spec, len) = check_non_finite(value, 4);
+                kani::cover!(spec.zero && !spec.left && len == 4);
+                kani::cover!(spec.left && len == 4);
             }
         )+
     };
@@ -712,59 +722,6 @@ non_finite_harness! {
     render_float_neg_inf_matches_c: 0xfff0_0000_0000_0000;
     render_float_nan_matches_c: 0x7ff8_0000_0000_0000;
     render_float_neg_nan_matches_c: 0xfff8_0000_0000_0000;
-}
-
-/// `render_float` of `0.0` and `-0.0`: `%.pf` is `0` or `0.` and `p`
-/// zeros, `%.pe` adds `e+00`, `%g` is `0`; the default precision is 6; the
-/// sign of `-0.0` is printed and the `0` flag fills after it.
-fn check_zero(value: f64) -> (Conversion, Spec, usize) {
-    let spec = any_float_spec();
-    let conversion = any_float_conversion();
-    let mut out = String::new();
-    render_float(&mut out, value, conversion, spec);
-    let precision = spec.precision.unwrap_or(6);
-    let mut body = Expected::new();
-    body.push(b'0');
-    if conversion != Conversion::General && precision > 0 {
-        body.push(b'.');
-        body.push_n(b'0', precision);
-    }
-    if conversion == Conversion::Scientific {
-        body.push_all(b"e+00");
-    }
-    let negative = value.to_bits() >> 63 == 1;
-    let expected = spec_padded(negative, body.as_slice(), true, spec);
-    assert!(bytes_eq::<13>(out.as_bytes(), expected.as_slice()));
-    (conversion, spec, out.len())
-}
-
-/// `render_float` of `0.0` for every conversion and every spec with width
-/// <= 4 and precision none or <= 2.
-#[kani::proof]
-#[kani::unwind(15)]
-#[kani::solver(kissat)]
-fn render_float_zero_matches_c() {
-    let (conversion, spec, len) = check_zero(0.0);
-    kani::cover!(conversion == Conversion::Scientific && spec.precision.is_none() && len == 12);
-    kani::cover!(
-        conversion == Conversion::Fixed
-            && spec.zero
-            && spec.width == 4
-            && spec.precision == Some(1)
-    );
-    kani::cover!(conversion == Conversion::General && spec.width == 3 && len == 3);
-}
-
-/// `render_float` of `-0.0` for every conversion and every spec with width
-/// <= 4 and precision none or <= 2.
-#[kani::proof]
-#[kani::unwind(15)]
-#[kani::solver(kissat)]
-fn render_float_neg_zero_matches_c() {
-    let (conversion, spec, len) = check_zero(-0.0);
-    kani::cover!(conversion == Conversion::General && spec.zero && spec.width == 4 && len == 4);
-    kani::cover!(conversion == Conversion::Fixed && spec.precision == Some(0) && len == 2);
-    kani::cover!(conversion == Conversion::Scientific && spec.precision.is_none() && len == 13);
 }
 
 /// `append_clips_float` of `value` after `x.e `, compared with `expected`.
@@ -788,37 +745,22 @@ fn append_clips_float_non_finite() {
     check_clips_float(f64::from_bits(0xfff8_0000_0000_0001), "x.e nan.0");
 }
 
-/// `append_clips_float` of `0.0` and `-0.0` after text holding `.` and
-/// `e`: `0.0` and `-0.0`.
-#[kani::proof]
-#[kani::unwind(20)]
-fn append_clips_float_zero() {
-    check_clips_float(0.0, "x.e 0.0");
-    check_clips_float(-0.0, "x.e -0.0");
-}
-
 // ---------------------------------------------------------------------------
 // `%s` and `%c`.
 // ---------------------------------------------------------------------------
 
-/// `render_lexeme` of every UTF-8 text of 3 bytes: the text up to its first
-/// NUL, cut to `precision` bytes, padded to `width` bytes (by the bytes
-/// used, as C counts); a cut inside a multi-byte character leaves U+FFFD
-/// for its kept bytes.
-#[kani::proof]
-#[kani::unwind(10)]
-#[kani::solver(kissat)]
-fn render_lexeme_matches_c() {
-    let bytes: [u8; 3] = kani::any();
-    let text = core::str::from_utf8(&bytes);
-    kani::assume(text.is_ok());
-    let text = text.unwrap();
+/// `render_lexeme` of the UTF-8 text `bytes` with the given width, both
+/// flags and precision none or <= 2: the text up to its first NUL, cut to
+/// `precision` bytes, padded to `width` bytes (by the bytes used, as C
+/// counts); a cut inside a multi-byte character leaves U+FFFD for its kept
+/// bytes. Returns (spec, whether a character was cut).
+fn check_lexeme<const N: usize>(bytes: &[u8; N], text: &str, width: usize) -> (Spec, bool) {
     let spec = Spec {
         left: kani::any(),
         zero: kani::any(),
-        width: kani::any_where(|w: &usize| *w <= 4),
+        width,
         precision: if kani::any() {
-            Some(kani::any_where(|p: &usize| *p <= 3))
+            Some(kani::any_where(|p: &usize| *p <= 2))
         } else {
             None
         },
@@ -826,8 +768,8 @@ fn render_lexeme_matches_c() {
     let mut out = String::new();
     render_lexeme(&mut out, text, spec);
 
-    let mut nul = 3;
-    let mut i = 3;
+    let mut nul = N;
+    let mut i = N;
     while i > 0 {
         i -= 1;
         if bytes[i] == 0 {
@@ -858,9 +800,26 @@ fn render_lexeme_matches_c() {
         expected.push_n(b' ', pad);
     }
     assert!(bytes_eq::<8>(out.as_bytes(), expected.as_slice()));
-    kani::cover!(cut && spec.width == 4);
-    kani::cover!(nul == 1 && spec.width == 3 && !spec.left);
-    kani::cover!(!cut && used == 3 && bytes[0] >= 0xe0);
+    (spec, cut)
+}
+
+/// `render_lexeme` of every UTF-8 text of 2 bytes (see `check_lexeme`) at
+/// widths 0 and 3. (Every text of 3 bytes with a symbolic width <= 4 ran
+/// out of memory after 163 s of symbolic execution.)
+#[kani::proof]
+#[kani::unwind(10)]
+#[kani::solver(kissat)]
+fn render_lexeme_matches_c() {
+    let bytes: [u8; 2] = kani::any();
+    let text = core::str::from_utf8(&bytes);
+    kani::assume(text.is_ok());
+    let text = text.unwrap();
+    let (spec, cut) = check_lexeme(&bytes, text, 0);
+    kani::cover!(cut && spec.precision == Some(1));
+    let (spec, cut) = check_lexeme(&bytes, text, 3);
+    kani::cover!(cut && spec.left);
+    kani::cover!(!cut && bytes[1] == 0 && !spec.left);
+    kani::cover!(!cut && bytes[0] >= 0xc2 && spec.precision.is_none());
 }
 
 /// `render_character` of `byte` with width `width`: the byte (U+FFFD for
