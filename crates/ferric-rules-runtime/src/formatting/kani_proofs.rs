@@ -526,12 +526,19 @@ fn parse_field_limits_concrete() {
     assert!(
         parse("%-004096s").unwrap() == directive(Conversion::Lexeme, spec(true, true, 4096, None))
     );
-    for control in ["%4097d", "%.4097e", "%1.99999g"] {
-        let Err(FormatError::FieldTooLarge { directive }) = parse(control) else {
-            panic!("not FieldTooLarge");
-        };
-        assert!(directive == control);
-    }
+    // Call by call: iterating over an array of strings makes them symbolic
+    // to Kani (that version ran out of memory after 532 s).
+    check_too_large("%4097d");
+    check_too_large("%.4097e");
+    check_too_large("%1.99999g");
+}
+
+/// `parse(control)` is `FieldTooLarge`, reporting the whole directive.
+fn check_too_large(control: &str) {
+    let Err(FormatError::FieldTooLarge { directive }) = parse(control) else {
+        panic!("not FieldTooLarge");
+    };
+    assert!(directive == control);
 }
 
 /// `parse_spec` of a width that overflows `usize` is `FieldTooLarge`
