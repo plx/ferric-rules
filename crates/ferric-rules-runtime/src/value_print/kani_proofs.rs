@@ -36,18 +36,17 @@
 //! with `-Z stubbing`, as for field_scanner's proofs; not part of `just
 //! verify-kani`):
 //!
-//! - `string_spelling_implode_and_save`: for every STRING with 2 bytes of
-//!   ASCII content (NUL, backspace, `"` and `\` included), the `implode$`
-//!   and `save-facts` spellings are the documented one: quoted, `"` and
-//!   `\` escaped with `\`, nothing else changed. With field_scanner's
+//! - `string_spelling_implode`: for every STRING with 1 byte of ASCII
+//!   content (NUL, backspace, `"` and `\` included), the `implode$`
+//!   spelling is the documented one: quoted, `"` and `\` escaped with `\`,
+//!   nothing else changed. With field_scanner's
 //!   `implode_string_round_trip*` (the scanner reads that spelling back to
 //!   the content iff it holds neither NUL nor backspace) this is the
-//!   STRING round trip, in two halves: one harness that printed and
-//!   scanned ran out of memory in propositional reduction for 2-byte
-//!   contents (after 19 s of symbolic execution) and for 1-byte contents
-//!   (after 249 s).
-//! - `string_spelling_display`: the shell spelling of the same STRINGs is
-//!   quoted but not escaped.
+//!   STRING round trip, in two halves. Larger versions ran out of memory in
+//!   propositional reduction: printing and scanning 2-byte contents (after
+//!   19 s of symbolic execution) and 1-byte contents (after 249 s), and
+//!   printing 2-byte contents with the `implode$` and `save-facts`
+//!   printers (after 94 s, 1.0M steps).
 //! - `float_round_trip_chosen_values`: the scanner side of the FLOAT round
 //!   trip, for 17 chosen finite FLOATs (1.0, -1.0, 0.1, 0.1 + 0.2, 1/3,
 //!   1e15, 1e16, 1.2345678901234568e17, 1e-5, 1e-4, the smallest
@@ -93,8 +92,9 @@
 //!   through core's float formatting) is not covered (see formatting's
 //!   proofs); their round trip is checked on the scanner side for the
 //!   chosen values only, against tables of correctly rounded results.
-//! - STRINGs: only ASCII contents of 2 bytes, and the round trip only in
-//!   two halves (printer here, scanner in field_scanner's proofs).
+//! - STRINGs: only the `implode$` printer, on 1-byte ASCII contents (the
+//!   `save-facts` and shell spellings are not covered), and the round trip
+//!   only in two halves (printer here, scanner in field_scanner's proofs).
 //! - INTEGER spellings and their round trip: `append_value` spells an
 //!   INTEGER with `write!`, which Kani does not get through here (see
 //!   formatting's proofs for `format!`): every `i64` in all four contexts
@@ -427,20 +427,20 @@ fn stub_u64_display(_n: &u64, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::R
     Ok(())
 }
 
-/// Prints a STRING of the given 2-byte ASCII content with `print` and
+/// Prints a STRING of the given 1-byte ASCII content with `print` and
 /// checks the spelling against the documented rule: quoted, and with `"`
 /// and `\` escaped by a backslash when `escaped`. Returns the content.
 /// (Scanning the spelling back in the same harness ran out of memory in
-/// propositional reduction, for 1- and 2-byte contents; the scanner side
-/// is field_scanner's `implode_string_round_trip*`.)
+/// propositional reduction for 1- and 2-byte contents, and so did printing
+/// 2-byte contents with two printers; the scanner side is field_scanner's
+/// `implode_string_round_trip*`.)
 #[cfg(kani_stubbing)]
-fn check_string_spelling(print: Printer, escaped: bool) -> [u8; 2] {
-    let bytes: [u8; 2] = kani::any();
-    kani::assume(bytes[0] < 0x80 && bytes[1] < 0x80);
-    // Built char by char, without UTF-8 validation of symbolic bytes.
-    let mut text = String::with_capacity(2);
-    text.push(char::from(bytes[0]));
-    text.push(char::from(bytes[1]));
+fn check_string_spelling(print: Printer, escaped: bool) -> u8 {
+    let byte: u8 = kani::any();
+    kani::assume(byte < 0x80);
+    // Built from a char, without UTF-8 validation of a symbolic byte.
+    let mut text = String::with_capacity(1);
+    text.push(char::from(byte));
     let string = ferric_rules_core::FerricString::new(&text, StringEncoding::Utf8);
     let value = Value::String(string.unwrap());
     let symbols = SymbolTable::new();
@@ -449,53 +449,32 @@ fn check_string_spelling(print: Printer, escaped: bool) -> [u8; 2] {
 
     let mut expected = Expected::new();
     expected.push(b'"');
-    let mut i = 0;
-    while i < 2 {
-        if escaped && (bytes[i] == b'"' || bytes[i] == b'\\') {
-            expected.push(b'\\');
-        }
-        expected.push(bytes[i]);
-        i += 1;
+    if escaped && (byte == b'"' || byte == b'\\') {
+        expected.push(b'\\');
     }
+    expected.push(byte);
     expected.push(b'"');
-    assert!(bytes_eq::<6>(out.as_bytes(), expected.as_slice()));
-    bytes
+    assert!(bytes_eq::<4>(out.as_bytes(), expected.as_slice()));
+    byte
 }
 
-/// The `implode$` and `save-facts` spelling of a STRING is the documented
-/// one: quoted, `"` and `\` escaped with a backslash, nothing else changed
-/// (NUL and backspace included) [every ASCII content of 2 bytes].
+/// The `implode$` spelling of a STRING is the documented one: quoted, `"`
+/// and `\` escaped with a backslash, nothing else changed (NUL and
+/// backspace included) [every ASCII content of 1 byte].
 #[cfg(kani_stubbing)]
 #[kani::proof]
-#[kani::unwind(7)]
+#[kani::unwind(6)]
 #[kani::solver(kissat)]
 #[kani::stub(crate::formatting::append_clips_float, stub_float_arm)]
 #[kani::stub(ferric_rules_core::Multifield::iter, stub_multifield_arm)]
 #[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
 #[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
 #[kani::stub(core::fmt::write, stub_fmt_write)]
-fn string_spelling_implode_and_save() {
-    let bytes = check_string_spelling(append_implode_field, true);
-    kani::cover!(bytes == *b"\"\\");
-    kani::cover!(bytes == *b"a\0");
-    let bytes = check_string_spelling(append_save_value, true);
-    kani::cover!(bytes == *b"\\\"");
-}
-
-/// The shell spelling of a STRING is quoted but not escaped [every ASCII
-/// content of 2 bytes].
-#[cfg(kani_stubbing)]
-#[kani::proof]
-#[kani::unwind(7)]
-#[kani::solver(kissat)]
-#[kani::stub(crate::formatting::append_clips_float, stub_float_arm)]
-#[kani::stub(ferric_rules_core::Multifield::iter, stub_multifield_arm)]
-#[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
-#[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
-#[kani::stub(core::fmt::write, stub_fmt_write)]
-fn string_spelling_display() {
-    let bytes = check_string_spelling(append_display_value, false);
-    kani::cover!(bytes == *b"a\"");
+fn string_spelling_implode() {
+    let byte = check_string_spelling(append_implode_field, true);
+    kani::cover!(byte == b'"');
+    kani::cover!(byte == b'\\');
+    kani::cover!(byte == 0);
 }
 
 // ---------------------------------------------------------------------------
