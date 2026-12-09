@@ -77,7 +77,12 @@
 //! runs of 8-154 s, the sixth unfinished), and so did the first word alone
 //! (3 solver runs of 27-323 s, the fourth unfinished); the notes of an
 //! earlier attempt report the same for comparing the whole seeded state
-//! (with kissat and cadical) and for a 16-seed window. The
+//! (with kissat and cadical) and for a 16-seed window. A review re-check
+//! with CBMC's SMT backend (`--cbmc-args --z3`, Z3 4.16.0 from the Verus
+//! distribution) on the whole stubbed table (31 words, symbolic seed) was
+//! also stopped at its 900 s timeout. So a change to the recurrence that
+//! keeps its results below `2^31 - 1` (e.g. a wrong Schrage constant) is
+//! caught only by the per-seed harnesses, not for every seed. The
 //! oracle is a transcription of glibc's algorithm, not glibc itself. The
 //! `seed` builtin's `i64 -> u32` conversion (environment.rs) is not covered.
 
