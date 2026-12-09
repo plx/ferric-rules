@@ -1,8 +1,9 @@
 //! Kani proof harnesses for `engine`: the buffer-copy helper
 //! `copy_str_to_buffer`, the C-string argument decoder
 //! `engine_c_str_to_str`, the null-handle behaviour of exported accessors,
-//! `record_boundary_panic`, and `FerricSerializationFormat::from_raw` (see
-//! docs/verification.md).
+//! the diagnostics-only paths of the error accessors on live handles,
+//! `record_boundary_panic`, the admission guard's rejection path, and
+//! `FerricSerializationFormat::from_raw` (see docs/verification.md).
 //!
 //! # Running
 //!
@@ -13,8 +14,9 @@
 //! ```
 //!
 //! plus `-Z c-ffi` for `engine_c_str_to_str_accepts_exactly_utf8_c_strings`
-//! (`CStr::from_ptr` calls C `strlen`; with the flag CBMC's `strlen` model,
-//! which carries its own pointer checks, is used) and `--features serde`
+//! and `engine_c_str_to_str_reads_nothing_past_nul_len*` (`CStr::from_ptr`
+//! calls C `strlen`; with the flag CBMC's `strlen` model is used) and
+//! `--features serde`
 //! for `serialization_format_from_raw_accepts_exactly_documented_values`.
 //!
 //! # Trusted stubs (Kani 0.68 workarounds; production code is unchanged)
@@ -28,6 +30,21 @@
 //!   inspected, so statuses, `*out_len`, buffer contents and control flow
 //!   are unaffected; what is not checked is the text of formatted
 //!   diagnostics (see gaps).
+//! - `<CString as Default>::default` -> `stub_cstring_default` (the empty C
+//!   string, as std documents it), only in
+//!   `live_engine_borrowed_error_null_or_empty_for_nul`: the real function
+//!   uses a `c""` literal, which Kani 0.68 does not support.
+//!
+//! # Partially initialised live handles (abstraction)
+//!
+//! `Engine::new` is intractable (see gaps), so live-handle harnesses use
+//! `partial_handle`: a `FerricEngine` allocation in which only
+//! `diagnostics` and `call_active` are initialised. This is faithful for
+//! code that, by the documented design, projects only those fields (cited
+//! at `partial_handle`): the error accessors, `ferric_engine_clear_error`,
+//! `record_boundary_panic` and the admission guard's rejection path. Kani's
+//! default checks do not track initialisation, so these harnesses do not
+//! themselves prove that no other field is read; every output is checked.
 //!
 //! # What is proved, on the production code (bounds in brackets)
 //!
@@ -54,8 +71,15 @@
 //!   bytes before the first NUL iff they are well-formed UTF-8 (an oracle
 //!   written from Unicode Table 3-7), with no diagnostic, and else
 //!   `InvalidArgument`; every failure publishes the same diagnostic to both
-//!   channels; no byte after the first NUL is read. [5-byte buffers of
-//!   arbitrary bytes ending in NUL, so every C string of <= 4 bytes.]
+//!   channels; bytes after the first NUL do not affect the result. [5-byte
+//!   buffers of arbitrary bytes ending in NUL, so every C string of <= 4
+//!   bytes.]
+//! - `engine_c_str_to_str_reads_nothing_past_nul_len{0..4}`: the same
+//!   result characterization for C strings of exactly 0..=4 non-NUL bytes
+//!   stored in a buffer that ends at the terminator, so Kani's pointer
+//!   checks show that the decoder reads nothing past the NUL (the 5-byte
+//!   harness cannot show this for shorter strings: an unconditional 2-byte
+//!   lookahead mutation passes it and fails `..._len0`).
 //! - `null_engine_last_error_copy`, `null_engine_get_output_copy` (through
 //!   the generated wrappers): with a null `engine`, `NullPointer`,
 //!   "engine pointer is null" in the global channel only (lib.rs: failures
@@ -69,6 +93,42 @@
 //!   publish the same global diagnostic.
 //! - `record_boundary_panic_ignores_null_engine`: the per-engine step of
 //!   panic containment is a no-op for a null handle.
+//! - `live_engine_last_error_copy_meets_contract` (partial handle, through
+//!   the wrapper): `ferric_engine_last_error_copy` meets the copy contract
+//!   (`spec_copy`, table at engine.rs:614-625) on the engine snapshot:
+//!   exact status, `*out_len` and buffer; reading changes neither channel
+//!   nor the admission flag. A null `out_len` gives `InvalidArgument`, writes
+//!   nothing to the caller, and publishes "out_len pointer is null" to both
+//!   channels, replacing the snapshot that was to be read (characterization;
+//!   the global variant publishes nothing). [Snapshot none or every ASCII
+//!   message of length <= 3, NUL included; 5-byte buffer, null or not;
+//!   every `buf_len`; `out_len` null or not; prior global state empty or
+//!   set.]
+//! - `live_engine_borrowed_error_survives_{error_write,clear,copy,global_write}`
+//!   (partial handle): `ferric_engine_last_error` returns the snapshot bytes
+//!   and a NUL, and the pointer stays readable with the old message after
+//!   an engine error write (`record_boundary_panic`), a
+//!   `ferric_engine_clear_error`, a `ferric_engine_last_error_copy` size
+//!   query or a global error write, as ferric.h OWNERSHIP AND LIFETIME
+//!   item 2 documents. [One concrete message, see gaps.]
+//! - `live_engine_borrowed_error_null_or_empty_for_nul` (partial handle,
+//!   `CString::default` stubbed): null for an empty snapshot; for a
+//!   snapshot with an interior NUL, a pointer to the EMPTY string while the
+//!   snapshot keeps the full message (undocumented; characterization).
+//!   [Concrete snapshots.]
+//! - `live_engine_record_boundary_panic_and_clear_error` (partial handle):
+//!   `record_boundary_panic` stores exactly the message in the engine
+//!   snapshot and leaves the global channel alone; `ferric_engine_clear_error`
+//!   then returns `Ok` and empties the snapshot; neither touches the
+//!   admission flag, so both work during an active call. [Every ASCII
+//!   message of length <= 3, NUL included; prior engine / global states
+//!   empty or set; call active or not.]
+//! - `live_engine_reentrant_output_copy_is_rejected` (partial handle with an
+//!   active call): `ferric_engine_get_output_copy` returns `InternalError`,
+//!   zeroes a non-null `*out_len`, leaves the buffer alone, publishes the
+//!   exact reentrancy diagnostic to both channels, does not read the
+//!   channel argument (dangling) and leaves the active call's guard held.
+//!   [3-byte buffer, null or not; any `buf_len`; `out_len` null or not.]
 //! - `serialization_format_from_raw_accepts_exactly_documented_values`
 //!   (feature `serde`): for every `u32`, `from_raw` accepts exactly 1 (JSON)
 //!   and 2 (CBOR), rejecting the removed codec values 0, 3, 4 and all
@@ -77,17 +137,22 @@
 //!
 //! # Gaps (with measurements)
 //!
-//! - No live engine. `ferric_engine_new` (with `RandomState::new` stubbed to
-//!   fixed keys, since `getrandom` is unsupported) ran out of memory after
-//!   1105 s at unwind 129: hashbrown's probe loop
+//! - No runtime `Engine`. `ferric_engine_new` (with `RandomState::new`
+//!   stubbed to fixed keys, since `getrandom` is unsupported) ran out of
+//!   memory after 1105 s at unwind 129: hashbrown's probe loop
 //!   (`find_or_find_insert_index_inner`) in `Engine::new`'s map inserts is
-//!   unrolled symbolically even for constant keys. Hence not checked:
-//!   `write_value_to_ffi` (needs `&Engine`), and every live-handle path of
-//!   the copy exports (`ferric_engine_last_error_copy` on a valid handle,
-//!   `ferric_engine_get_output_copy` with output or a bad channel,
-//!   `ferric_engine_action_diagnostic_copy`, the "standard buffer copy
-//!   pattern" accessors). Their copying is done by the helpers proved here
-//!   and in error/kani_proofs.rs; their own glue is not.
+//!   unrolled symbolically even for constant keys. Partially initialised
+//!   handles (above) reach only the diagnostics-only paths. Hence not
+//!   checked: `write_value_to_ffi` (needs `&Engine`), and every path that
+//!   reads the runtime (`ferric_engine_get_output_copy` past admission: with
+//!   output, a bad channel or no output; `ferric_engine_action_diagnostic_copy`;
+//!   the "standard buffer copy pattern" accessors). Their copying is done by
+//!   the helpers proved here and in error/kani_proofs.rs; their own glue is
+//!   not.
+//! - The borrowed-accessor lifetime harnesses use one concrete message and
+//!   one fixed follow-up call each: with a symbolic message, or a symbolic
+//!   choice of follow-up call, CBMC ran out of memory in propositional
+//!   reduction (after about 15-30 s under the 7 GB limit).
 //! - Null-handle harnesses for the other copy exports did not complete:
 //!   symbolic execution explores the infeasible valid-handle branch.
 //!   `ferric_engine_action_diagnostic_copy` ran out of memory (after 207 s

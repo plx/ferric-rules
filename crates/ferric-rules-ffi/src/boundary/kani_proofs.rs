@@ -43,14 +43,16 @@
 //!
 //! Related harnesses elsewhere: `error::kani_proofs::
 //! generated_wrappers_agree_with_implementations` (an exported wrapper and
-//! its generated implementation agree) and `engine::kani_proofs::
-//! record_boundary_panic_ignores_null_engine`.
+//! its generated implementation agree), `engine::kani_proofs::
+//! record_boundary_panic_ignores_null_engine` and `engine::kani_proofs::
+//! live_engine_record_boundary_panic_and_clear_error`.
 //!
 //! # Gaps
 //!
-//! - Everything on the unwinding path (see above), including
-//!   `record_boundary_panic` on a live handle (no live engine can be
-//!   constructed, see engine/kani_proofs.rs).
+//! - Everything on the unwinding path (see above). Its per-engine step,
+//!   `record_boundary_panic`, is checked on its own, for a null handle and
+//!   for a live (partially initialised) one, in engine/kani_proofs.rs; that
+//!   `invoke`'s `Err` arm calls it is not.
 //! - That the `#[ffi_export]` macro routes every export through `invoke`
 //!   with the right target is a property of the proc macro, not checked.
 

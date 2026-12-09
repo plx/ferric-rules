@@ -32,6 +32,10 @@
 //!   lookup (`borrow_mut`, `try_borrow_mut`, assignment, `as_deref`, the
 //!   `CString` cache) runs unmodified. Not modelled: the `AccessError` case
 //!   (access during thread teardown).
+//! - `<CString as Default>::default` -> `stub_cstring_default` (the empty C
+//!   string, as std documents it), only in
+//!   `global_borrowed_accessor_nul_message_yields_empty_string`: the real
+//!   function uses a `c""` literal, which Kani 0.68 does not support.
 //!
 //! # What is proved, on the production code (bounds in brackets)
 //!
@@ -77,7 +81,14 @@
 //! - `global_borrowed_accessor_returns_message`: `ferric_last_error_global`
 //!   returns null exactly when no message is stored, otherwise a readable
 //!   pointer to exactly the message bytes and a NUL; the channel is
-//!   unchanged. [ASCII messages of length <= 3 without NUL; see gaps.]
+//!   unchanged. [ASCII messages of length <= 3 without NUL.]
+//! - `global_borrowed_accessor_nul_message_yields_empty_string`
+//!   (characterization, `CString::default` stubbed): for a stored message
+//!   with an interior NUL, `ferric_last_error_global` returns a non-null
+//!   pointer to the EMPTY string (neither null nor the prefix) while the
+//!   channel keeps the full message. Undocumented: the function doc
+//!   promises the last error message. [ASCII messages of length <= 3 that
+//!   contain a NUL.]
 //! - `generated_wrappers_agree_with_implementations`: for
 //!   `ferric_last_error_global_copy` and `ferric_clear_error_global`, the
 //!   exported wrapper and the generated `__ferric_ffi_impl_*` function give
@@ -102,15 +113,15 @@
 //!   global error channel", error.rs:186-192 and ferric.h) is not honoured:
 //!   a second borrowed read, which leaves the channel unchanged, frees the
 //!   buffer of the first pointer (Kani: "dereference failure: deallocated
-//!   dynamic object" on reading it). See the harness documentation.
+//!   dynamic object" on reading it). See the harness documentation. Also
+//!   reproduced through the C ABI: AddressSanitizer reports a
+//!   heap-use-after-free when a C host reads the first pointer after a
+//!   second `ferric_last_error_global()` call.
 //!
 //! # Gaps
 //!
-//! - A stored message with an interior NUL through `ferric_last_error_global`
-//!   is not checked: that path returns `CString::default()`, whose `c""`
-//!   literal Kani 0.68 does not support. By reading error.rs:198, the
-//!   accessor then returns the empty string (neither null nor a prefix);
-//!   the copy API preserves such messages and is proved above.
+//! - The interior-NUL path of `ferric_last_error_global` is checked only
+//!   with `CString::default` stubbed (see above).
 //! - Thread-local teardown (`AccessError`) and multi-threaded use are not
 //!   modelled (one thread, stubbed slot lookup, see above).
 //! - `map_engine_error` / `map_load_error` are not checked.
@@ -596,13 +607,12 @@ fn global_copy_export_meets_contract() {
 /// followed by a NUL terminator; the call never changes the channel [every
 /// ASCII message of length `<= 3` without NUL].
 ///
-/// Not covered: a stored message with an interior NUL. It cannot be a C
-/// string; the code then returns `CString::default()` (error.rs:198), whose
-/// `c""` literal Kani 0.68 does not support ("C string literal is not
-/// currently supported"), so that path is excluded by an assumption. By
-/// reading the code, the accessor then returns a pointer to the empty
-/// string; the copy API preserves such messages exactly
-/// (`global_copy_export_meets_contract`).
+/// Not covered here: a stored message with an interior NUL. It cannot be a
+/// C string; the code then returns `CString::default()` (error.rs:198),
+/// whose `c""` literal Kani 0.68 does not support ("C string literal is not
+/// currently supported"), so that path is excluded by an assumption; it is
+/// characterized, with that function stubbed, by
+/// `global_borrowed_accessor_nul_message_yields_empty_string`.
 #[kani::proof]
 #[kani::unwind(6)]
 #[kani::stub(catch_unwind, stub_catch_unwind)]
