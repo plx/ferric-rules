@@ -6,15 +6,17 @@
 //! - `position_new_is_the_start_of_a_file`: `Position::new()` and
 //!   `Position::default()` are offset 0, line 1, column 1 (the documented
 //!   1-indexed start).
-//! - `advance_matches_spec`: `Position::advance(ch)` adds exactly the UTF-8
-//!   length of `ch` (computed independently from the scalar value's range) to
-//!   the offset; `'\n'` increments the line and resets the column to 1; every
+//! - `advance_matches_spec`: `Position::advance(ch)` adds the UTF-8 length
+//!   of `ch` (computed independently from the scalar value's range) to the
+//!   offset; `'\n'` increments the line and resets the column to 1; every
 //!   other character, `'\r'` included, increments the column and keeps the
-//!   line [every `char`, every position for which the result is
-//!   representable].
-//! - `advance_never_overflows`: **expected to fail** (a defect, see its
-//!   doc): `advance` has no saturation, so a column or line of `u32::MAX`
-//!   (or an offset within 4 of `usize::MAX`) overflows.
+//!   line; each addition saturates at the field's maximum (`u32::MAX` for
+//!   line and column, `usize::MAX` for the offset), as documented
+//!   [every `char`, every position].
+//! - `advance_never_overflows`: `advance` never panics, and the line and
+//!   column it returns are at least 1 whenever they were (the documented
+//!   1-indexing survives every start, `u32::MAX` included) [every `char`,
+//!   every position].
 //! - `span_constructors_store_their_arguments`: `Span::new` and
 //!   `Span::point` store exactly their arguments; a point is zero-width.
 //! - `merge_takes_min_start_and_max_end`: `merge` returns the start with the
@@ -90,32 +92,48 @@ fn position_new_is_the_start_of_a_file() {
     assert_eq!(Position::default(), start);
 }
 
+/// `a + b` capped at `max`, written without the standard library's
+/// saturating arithmetic (the specification of each field of `advance`).
+fn spec_capped_sum(a: u128, b: u128, max: u128) -> u128 {
+    if a + b > max {
+        max
+    } else {
+        a + b
+    }
+}
+
 /// `advance` agrees with its documentation and the UTF-8 byte length, for
-/// every `char` and every position where the advanced position is
-/// representable (the complementary inputs are the overflow defect shown by
-/// `advance_never_overflows`).
+/// every `char` and every position: each field grows as documented and
+/// stops at its maximum (`u32::MAX` for line and column, `usize::MAX` for
+/// the offset) instead of overflowing. The capped sums are computed in
+/// `u128`, where they cannot overflow.
 #[kani::proof]
 fn advance_matches_spec() {
     let before = any_position();
     let ch: char = kani::any();
     let len = spec_utf8_len(ch);
-    // Exactly the representable results; not a documented precondition.
-    if ch == '\n' {
-        kani::assume(before.line < u32::MAX && before.offset < usize::MAX);
-    } else {
-        kani::assume(before.column < u32::MAX && before.offset <= usize::MAX - len);
-    }
 
     let mut after = before;
     after.advance(ch);
 
-    assert_eq!(after.offset, before.offset + len);
+    let line_max = u128::from(u32::MAX);
+    let offset_max = usize::MAX as u128;
+    assert_eq!(
+        after.offset as u128,
+        spec_capped_sum(before.offset as u128, len as u128, offset_max)
+    );
     if ch == '\n' {
-        assert_eq!(after.line, before.line + 1);
+        assert_eq!(
+            u128::from(after.line),
+            spec_capped_sum(u128::from(before.line), 1, line_max)
+        );
         assert_eq!(after.column, 1);
     } else {
         assert_eq!(after.line, before.line);
-        assert_eq!(after.column, before.column + 1);
+        assert_eq!(
+            u128::from(after.column),
+            spec_capped_sum(u128::from(before.column), 1, line_max)
+        );
     }
 
     kani::cover!(ch == '\n');
@@ -124,27 +142,32 @@ fn advance_matches_spec() {
     kani::cover!(len == 3);
     kani::cover!(len == 4 && before.column == u32::MAX - 1);
     kani::cover!(ch == '\n' && before.line == u32::MAX - 1);
+    kani::cover!(ch == '\n' && before.line == u32::MAX);
+    kani::cover!(ch != '\n' && before.column == u32::MAX);
+    kani::cover!(len == 4 && before.offset == usize::MAX - 2);
 }
 
-/// **Expected to fail.** `Position::advance` uses unchecked `+=` on all three
-/// fields, so advancing a position whose column (any character but `'\n'`)
-/// or line (`'\n'`) is `u32::MAX`, or whose offset is within `len_utf8` of
-/// `usize::MAX`, overflows: a panic in debug builds and a silent wrap (to
-/// column 0, violating the documented 1-indexing) in release builds.
-///
-/// The fields are public and nothing documents a bound, and the lexer
-/// reaches it from the public API: `lex_at` starts at a caller-supplied
-/// line/column (see `lex_at_never_panics` in `lexer/kani_proofs.rs`), so
-/// `ferric_rules_parser::parse_sexprs_at("a", FileId(0), 1, u32::MAX)` and
-/// `Engine::eval_str_at("1", 1, u32::MAX)` /
-/// `Engine::load_str_at(..)` panic with "attempt to add with overflow" in
-/// debug builds. A source line of `u32::MAX` characters (or that many
-/// lines) would do the same from `lex`.
+/// `Position::advance` never panics, for every `char` and every position
+/// (all three fields are public and nothing bounds them), and keeps a
+/// 1-indexed line and column 1-indexed. Before the additions saturated, a
+/// column (any character but `'\n'`) or line (`'\n'`) of `u32::MAX`, or an
+/// offset within `len_utf8` of `usize::MAX`, overflowed: a panic in debug
+/// builds and a wrap to column 0 in release builds. The lexer reached that
+/// from the public API, since `lex_at` starts at a caller-supplied
+/// line/column (see `lex_at_never_panics` in `lexer/kani_proofs.rs`):
+/// `parse_sexprs_at("a", FileId(0), 1, u32::MAX)`,
+/// `Engine::eval_str_at("1", 1, u32::MAX)` and `Engine::load_str_at`.
 #[kani::proof]
 fn advance_never_overflows() {
-    let mut position = any_position();
+    let before = any_position();
     let ch: char = kani::any();
-    position.advance(ch);
+    let mut after = before;
+    after.advance(ch);
+    if before.line >= 1 && before.column >= 1 {
+        assert!(after.line >= 1 && after.column >= 1);
+    }
+    kani::cover!(before.column == u32::MAX && after.column == u32::MAX);
+    kani::cover!(before.line == u32::MAX && after.line == u32::MAX && ch == '\n');
 }
 
 /// `Span::new` and `Span::point` store their arguments; a point span is

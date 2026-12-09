@@ -198,6 +198,10 @@ pub fn parse_sexprs(source: &str, file_id: FileId) -> ParseResult {
 /// relative to `source`. This keeps an excerpt's diagnostics located without
 /// re-lexing the text that precedes it.
 ///
+/// A `line` or `column` of 0 is treated as 1. Any `u32` start is accepted:
+/// lines and columns past `u32::MAX` saturate at `u32::MAX` (see
+/// [`crate::Position::advance`]) instead of overflowing.
+///
 /// # Examples
 ///
 /// ```
@@ -733,6 +737,39 @@ mod tests {
             ),
             (9, 4)
         );
+    }
+
+    #[test]
+    fn excerpt_columns_saturate_at_u32_max() {
+        let result = parse_sexprs_at("(a)\nb", file(), 1, u32::MAX - 1);
+        assert!(result.errors.is_empty());
+        let list = result.exprs[0].span();
+        assert_eq!((list.start.line, list.start.column), (1, u32::MAX - 1));
+        assert_eq!((list.end.line, list.end.column), (1, u32::MAX));
+        assert_eq!(list.end.offset, 3);
+        let item = result.exprs[0].as_list().unwrap()[0].span();
+        assert_eq!((item.start.column, item.end.column), (u32::MAX, u32::MAX));
+        // The next line starts at column 1 again.
+        let b = result.exprs[1].span();
+        assert_eq!((b.start.line, b.start.column, b.end.column), (2, 1, 2));
+    }
+
+    #[test]
+    fn excerpt_lines_saturate_at_u32_max() {
+        let result = parse_sexprs_at("a\nb\r\nc", file(), u32::MAX - 1, 9);
+        assert!(result.errors.is_empty());
+        let lines: Vec<_> = result
+            .exprs
+            .iter()
+            .map(|expr| (expr.span().start.line, expr.span().start.column))
+            .collect();
+        assert_eq!(lines, [(u32::MAX - 1, 9), (u32::MAX, 1), (u32::MAX, 1)]);
+        assert_eq!(result.exprs[2].span().start.offset, 5);
+
+        let lex_error = parse_sexprs_at("\n\"open", file(), u32::MAX, u32::MAX);
+        let span = lex_error.errors[0].span;
+        assert_eq!((span.start.line, span.start.column), (u32::MAX, 1));
+        assert_eq!((span.end.line, span.end.column), (u32::MAX, 6));
     }
 
     #[test]

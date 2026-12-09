@@ -37,6 +37,9 @@ impl Engine {
 
     /// Like [`Self::eval_str`], for an excerpt that begins at `line`/`column`
     /// of a larger source; diagnostics report locations in that source.
+    ///
+    /// Any `u32` start is accepted: lines and columns past `u32::MAX`
+    /// saturate at `u32::MAX` instead of overflowing.
     pub fn eval_str_at(
         &mut self,
         source: &str,

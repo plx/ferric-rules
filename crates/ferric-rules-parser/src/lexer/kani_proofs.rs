@@ -1132,15 +1132,32 @@ fn line_endings_and_first_line_chars(bytes: &[u8]) -> (u32, u32) {
     (line - 1, chars)
 }
 
+/// `a + b`, capped at `u32::MAX` (computed in `u64`, without the standard
+/// library's saturating arithmetic).
+fn spec_capped_u32_sum(a: u32, b: u32) -> u32 {
+    let sum = u64::from(a) + u64::from(b);
+    if sum > u64::from(u32::MAX) {
+        u32::MAX
+    } else {
+        // In range: checked just above.
+        #[allow(clippy::cast_possible_truncation)]
+        let sum = sum as u32;
+        sum
+    }
+}
+
 /// `lex_at(source, file, line, column)` returns exactly `lex(source, file)`
 /// with every position moved to start at `line.max(1)`/`column.max(1)`:
 /// offsets unchanged, lines shifted by `line - 1`, and columns on the first
-/// line shifted by `column - 1` (the `parse_sexprs_at` contract), for every
-/// `u32` line and column whose shifted values are representable (the
-/// largest line is the start line plus the number of line endings, the
-/// largest column the start column plus the characters of the first line;
-/// the other inputs are the overflow defect shown by
-/// `lex_at_never_panics`); error spans move the same way.
+/// line shifted by `column - 1` (the `parse_sexprs_at` contract), each
+/// shifted value capped at `u32::MAX` (the documented saturation of
+/// `Position::advance` and `parse_sexprs_at`), for every `u32` line and
+/// column; error spans move the same way. The cap is exact because
+/// saturation is sticky: a line `L + k` after `k` line endings is
+/// `min(L + k, u32::MAX)`, and a first-line column `C + c` after `c`
+/// characters is `min(C + c, u32::MAX)`. The sources have at most 3 line
+/// endings and 2 characters on the first line, so the covers show both the
+/// exact and the saturated cases.
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_at_shifts_positions_by_the_start() {
@@ -1154,14 +1171,11 @@ fn lex_at_shifts_positions_by_the_start() {
     let line: u32 = kani::any();
     let column: u32 = kani::any();
     let (first_line, first_column) = (line.max(1), column.max(1));
-    // Exactly the inputs whose positions are representable for both
-    // sources; not a documented precondition.
-    kani::assume(first_line <= u32::MAX - endings && first_column <= u32::MAX - first_chars);
     let shift = |p: Position| Position {
         offset: p.offset,
-        line: p.line + (first_line - 1),
+        line: spec_capped_u32_sum(p.line - 1, first_line),
         column: if p.line == 1 {
-            p.column + (first_column - 1)
+            spec_capped_u32_sum(p.column - 1, first_column)
         } else {
             p.column
         },
@@ -1186,16 +1200,19 @@ fn lex_at_shifts_positions_by_the_start() {
     kani::cover!(line == 0 && column == 0);
     kani::cover!(first_line == u32::MAX - endings);
     kani::cover!(first_column == u32::MAX - first_chars);
+    kani::cover!(first_line > u32::MAX - endings && first_line < u32::MAX);
+    kani::cover!(first_column > u32::MAX - first_chars && first_column < u32::MAX);
+    kani::cover!(line == u32::MAX && column == u32::MAX);
 }
 
-/// **Expected to fail** (a defect, see `advance_never_overflows` in
-/// span/kani_proofs.rs): `lex_at` accepts any `u32` line and column, but
-/// advancing from column `u32::MAX` (or from line `u32::MAX` across a
-/// newline) overflows. Reproduction through the public API:
-/// `parse_sexprs_at("a", FileId(0), 1, u32::MAX)` panics with "attempt to
-/// add with overflow" in debug builds and reports column 0 in release
-/// builds; `Engine::eval_str_at` and `Engine::load_str_at` reach it the same
-/// way.
+/// `lex_at` accepts every `u32` line and column without panicking (it
+/// starts at a caller-supplied line and column, and `Position::advance`
+/// saturates: see `advance_never_overflows` in span/kani_proofs.rs).
+/// Before the saturation, `parse_sexprs_at("a", FileId(0), 1, u32::MAX)`
+/// panicked with "attempt to add with overflow" in debug builds and
+/// reported column 0 in release builds, and `Engine::eval_str_at` and
+/// `Engine::load_str_at` reached it the same way. The exact positions are
+/// pinned by `lex_at_shifts_positions_by_the_start`.
 #[kani::proof]
 #[kani::unwind(6)]
 fn lex_at_never_panics() {

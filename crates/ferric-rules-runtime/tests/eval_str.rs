@@ -571,6 +571,34 @@ fn excerpt_entry_points_locate_diagnostics_in_the_enclosing_source() {
     ));
 }
 
+/// Excerpt locations saturate at `u32::MAX` instead of overflowing (which
+/// panicked in debug builds and wrapped to column 0 in release builds).
+#[test]
+fn excerpt_entry_points_accept_a_start_at_u32_max() {
+    let mut engine = Engine::new(EngineConfig::default());
+    assert!(matches!(
+        engine.eval_str_at("1", 1, u32::MAX).unwrap(),
+        Value::Integer(1)
+    ));
+    assert!(matches!(
+        engine.eval_str_at("2", u32::MAX, u32::MAX).unwrap(),
+        Value::Integer(2)
+    ));
+    engine
+        .load_str_at("(defglobal ?*x* = 1)", 1, u32::MAX)
+        .unwrap();
+    engine
+        .load_str_at("(defglobal ?*y* = 2)\n", u32::MAX, 1)
+        .unwrap();
+    assert!(matches!(
+        engine.eval_str("(+ ?*x* ?*y*)").unwrap(),
+        Value::Integer(3)
+    ));
+    let error = engine.eval_str_at("(missing-function)", 1, u32::MAX).unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains(&format!("column {}", u32::MAX)), "{text}");
+}
+
 /// An engine whose current module `A` owns `?*g*` = 1.
 fn engine_with_global_in_module_a() -> Engine {
     let mut engine = engine_in_module_a();
