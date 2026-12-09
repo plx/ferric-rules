@@ -84,8 +84,10 @@
 #![allow(unexpected_cfgs)]
 
 use super::*;
+use crate::field_scanner::{FieldScanner, FieldToken};
 use ferric_rules_core::value::{ExternalAddress, ExternalTypeId, FactAddress};
 use ferric_rules_core::{FactId, InstanceName, StringEncoding, Timestamp};
+use std::borrow::Cow;
 
 /// Capacity of the reference buffers.
 const BUF: usize = 8;
@@ -102,11 +104,13 @@ const PRINTERS: [Printer; 4] = [
 ];
 
 /// A spelling held in a fixed buffer.
+#[cfg(kani_stubbing)]
 struct Expected {
     bytes: [u8; BUF],
     len: usize,
 }
 
+#[cfg(kani_stubbing)]
 impl Expected {
     fn new() -> Self {
         Self {
@@ -118,14 +122,6 @@ impl Expected {
     fn push(&mut self, byte: u8) {
         self.bytes[self.len] = byte;
         self.len += 1;
-    }
-
-    fn push_all(&mut self, bytes: &[u8]) {
-        let mut i = 0;
-        while i < bytes.len() {
-            self.push(bytes[i]);
-            i += 1;
-        }
     }
 
     fn as_slice(&self) -> &[u8] {
@@ -221,66 +217,104 @@ fn float_spelling_by_context() {
     check(-f64::NAN, "nan.0");
 }
 
-/// Checks the SYMBOL spelling of `name` (interned alone, in a new table):
-/// `printout` at the top level prints `top`; the shell, `implode$` and
-/// `save-facts` print the name.
-fn check_symbol_spelling(name: &str, top: &str) {
+/// Interns `name` alone in a new table (one `intern_symbol` per harness:
+/// interning goes through `FxHashMap` probing, which Kani handles poorly),
+/// checks its SYMBOL spellings (`printout` at the top level prints `top`;
+/// the shell, `implode$` and `save-facts` print the name), then scans the
+/// `implode$` spelling with the production field scanner and checks that
+/// the first two tokens are `first` and `second` (the round trip holds
+/// when they are the SYMBOL itself and `Stop`). The table is leaked: its
+/// drop iterates over hashbrown's buckets, which only costs time.
+fn check_symbol(name: &str, top: &str, first: &FieldToken<'_>, second: &FieldToken<'_>) {
     let mut symbols = SymbolTable::new();
     let id = symbols.intern_symbol(name, StringEncoding::Utf8).unwrap();
     let value = Value::Symbol(id);
-    let out = printed(append_printout_value, &value, &symbols);
-    assert!(bytes_eq::<BUF>(out.as_bytes(), top.as_bytes()));
-    let out = printed(append_display_value, &value, &symbols);
-    assert!(bytes_eq::<BUF>(out.as_bytes(), name.as_bytes()));
-    let out = printed(append_implode_field, &value, &symbols);
-    assert!(bytes_eq::<BUF>(out.as_bytes(), name.as_bytes()));
-    let out = printed(append_save_value, &value, &symbols);
-    assert!(bytes_eq::<BUF>(out.as_bytes(), name.as_bytes()));
+    assert!(printed(append_printout_value, &value, &symbols) == top);
+    assert!(printed(append_display_value, &value, &symbols) == name);
+    assert!(printed(append_save_value, &value, &symbols) == name);
+    let spelling = printed(append_implode_field, &value, &symbols);
+    assert!(spelling == name);
+    let mut scanner = FieldScanner::new(spelling.as_bytes());
+    let field = scanner.next_token();
+    assert!(field.token == *first);
+    assert!(field.notice.is_none());
+    assert!(scanner.next_token().token == *second);
+    core::mem::forget(symbols);
+}
+
+/// A borrowed token payload, for `check_symbol`.
+const fn text(bytes: &[u8]) -> Cow<'_, [u8]> {
+    Cow::Borrowed(bytes)
 }
 
 /// One harness per name: interning several names in one table goes
 /// through `FxHashMap` probing that Kani handles poorly.
-macro_rules! symbol_spelling_harness {
-    ($($harness:ident: $name:expr => $top:expr;)+) => {
+macro_rules! symbol_harness {
+    ($($harness:ident: $name:expr => $top:expr, $first:expr, $second:expr;)+) => {
         $(
-            /// SYMBOL spellings of this name (see `check_symbol_spelling`).
+            /// The SYMBOL spellings of this name and what the scanner reads
+            /// back from its `implode$` spelling (see `check_symbol`).
             #[kani::proof]
-            #[kani::unwind(10)]
+            #[kani::unwind(6)]
             fn $harness() {
-                check_symbol_spelling($name, $top);
+                check_symbol($name, $top, &$first, &$second);
             }
         )+
     };
 }
 
-symbol_spelling_harness! {
-    symbol_spelling_crlf: "crlf" => "\n";
-    symbol_spelling_tab: "tab" => "\t";
-    symbol_spelling_vtab: "vtab" => "\x0b";
-    symbol_spelling_ff: "ff" => "\x0c";
-    symbol_spelling_plain: "x" => "x";
+symbol_harness! {
+    // Control names expand only in `printout` at the top level, and read
+    // back as themselves.
+    symbol_crlf: "crlf" => "\n", FieldToken::Symbol(text(b"crlf")), FieldToken::Stop;
+    symbol_tab: "tab" => "\t", FieldToken::Symbol(text(b"tab")), FieldToken::Stop;
+    symbol_vtab: "vtab" => "\x0b", FieldToken::Symbol(text(b"vtab")), FieldToken::Stop;
+    symbol_ff: "ff" => "\x0c", FieldToken::Symbol(text(b"ff")), FieldToken::Stop;
+    // Ordinary symbols read back as themselves, also when they start like
+    // a number or hold a multi-byte character.
+    symbol_plain: "x" => "x", FieldToken::Symbol(text(b"x")), FieldToken::Stop;
+    symbol_number_start: "1st" => "1st", FieldToken::Symbol(text(b"1st")), FieldToken::Stop;
+    symbol_utf8: "\u{e9}t" => "\u{e9}t", FieldToken::Symbol(text("\u{e9}t".as_bytes())),
+        FieldToken::Stop;
+    // Symbols spelled as another token, which `sym-cat` and
+    // `string-to-field` can make, do not read back: `implode$` writes a
+    // symbol verbatim, as CLIPS does.
+    symbol_spelled_as_integer: "12" => "12", FieldToken::Integer(12), FieldToken::Stop;
+    symbol_spelled_as_instance_name: "[w]" => "[w]", FieldToken::InstanceName(text(b"w")),
+        FieldToken::Stop;
+    symbol_spelled_as_variable: "?x" => "?x", FieldToken::Other(text(b"?x")), FieldToken::Stop;
+    symbol_with_space: "a b" => "a b", FieldToken::Symbol(text(b"a")),
+        FieldToken::Symbol(text(b"b"));
+    symbol_empty: "" => "", FieldToken::Stop, FieldToken::Stop;
 }
 
 /// An INSTANCE-NAME prints in brackets in all four contexts (`crlf` too:
-/// only a top-level SYMBOL expands) [name `crlf`].
+/// only a top-level SYMBOL expands), and its `implode$` spelling reads back
+/// as the same instance name [name `crlf`].
 #[kani::proof]
-#[kani::unwind(10)]
+#[kani::unwind(8)]
 fn instance_name_spelling() {
     let mut symbols = SymbolTable::new();
     let id = symbols.intern_symbol("crlf", StringEncoding::Utf8).unwrap();
     let instance = Value::InstanceName(InstanceName::from_symbol(id));
     let mut k = 0;
     while k < 4 {
-        let out = printed(PRINTERS[k], &instance, &symbols);
-        assert!(bytes_eq::<BUF>(out.as_bytes(), b"[crlf]"));
+        assert!(printed(PRINTERS[k], &instance, &symbols) == "[crlf]");
         k += 1;
     }
+    let spelling = printed(append_implode_field, &instance, &symbols);
+    let mut scanner = FieldScanner::new(spelling.as_bytes());
+    let field = scanner.next_token();
+    assert!(field.token == FieldToken::InstanceName(text(b"crlf")));
+    assert!(field.notice.is_none());
+    assert!(scanner.next_token().token == FieldToken::Stop);
+    core::mem::forget(symbols);
 }
 
 /// A SYMBOL or INSTANCE-NAME whose id does not resolve in the given table
 /// prints nothing, in all four contexts [an id from another table].
 #[kani::proof]
-#[kani::unwind(10)]
+#[kani::unwind(6)]
 fn unresolved_symbol_spelling() {
     let mut symbols = SymbolTable::new();
     let id = symbols.intern_symbol("x", StringEncoding::Utf8).unwrap();
@@ -293,6 +327,7 @@ fn unresolved_symbol_spelling() {
         assert!(printed(PRINTERS[k], &instance, &empty).is_empty());
         k += 1;
     }
+    core::mem::forget(symbols);
 }
 
 /// VOID and addresses: VOID prints nothing; the dummy fact address prints
@@ -469,7 +504,6 @@ fn stub_from_utf8(bytes: &[u8]) -> Result<&str, core::str::Utf8Error> {
 #[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
 #[kani::stub(core::str::from_utf8, stub_from_utf8)]
 fn integer_round_trip() {
-    use crate::field_scanner::{FieldScanner, FieldToken};
     let number: i64 = kani::any();
     let value = Value::Integer(number);
     let symbols = SymbolTable::new();
@@ -495,7 +529,6 @@ fn integer_round_trip() {
 /// back exactly the original STRING, closed, with nothing after it.
 #[cfg(kani_stubbing)]
 fn check_string_round_trip(print: Printer, escaped: bool) -> ([u8; 2], bool) {
-    use crate::field_scanner::{FieldScanner, FieldToken};
     let bytes: [u8; 2] = kani::any();
     kani::assume(bytes[0] < 0x80 && bytes[1] < 0x80);
     // Built char by char: `from_utf8` is stubbed in these harnesses.
@@ -598,4 +631,243 @@ fn string_display_spelling() {
     kani::cover!(round_trip && bytes == *b"a(");
     kani::cover!(!round_trip && bytes == *b"a\"");
     kani::cover!(!round_trip && bytes == *b"\\a");
+}
+
+// ---------------------------------------------------------------------------
+// FLOAT round trip on chosen values (`cfg(kani_stubbing)`). Both directions
+// of a float round trip go through core's float code, which Kani cannot
+// run here (formatting: Grisu with the Dragon fallback; parsing:
+// `dec2flt`), so both are replaced by tables of the correctly rounded
+// results for these values, computed outside this crate with CPython
+// (`'%.14e'` for the digits, `float()` for the parse). Everything
+// production does with those results runs for real: `append_clips_float`'s
+// `%.15g` rewriting and `.0`, and the field scanner's number grammar.
+// ---------------------------------------------------------------------------
+
+/// Chosen FLOATs: the value's bits, Rust's `{:.14e}` spelling of its
+/// magnitude (the digits `append_clips_float` asks core for), the CLIPS
+/// spelling (C `'%.15g'`, plus `.0` when that has no `.` or `e`;
+/// docs/compatibility.md), and the bits `f64::from_str` gives for that
+/// spelling. The value round-trips through `implode$`/`explode$` exactly
+/// when the last bits equal the first: 15 significant digits do not name
+/// every `f64` (`0.1 + 0.2`, `1/3`, `2^53`, 1.2345678901234568e17 and
+/// 999999999999999.5 do not come back), and the largest finite value
+/// prints as `1.79769313486232e+308`, which is above it and reads back as
+/// infinity.
+#[cfg(kani_stubbing)]
+const FLOATS: [(u64, &str, &str, u64); 17] = [
+    (
+        0x3ff0_0000_0000_0000,
+        "1.00000000000000e0",
+        "1.0",
+        0x3ff0_0000_0000_0000,
+    ),
+    (
+        0xbff8_0000_0000_0000,
+        "1.50000000000000e0",
+        "-1.5",
+        0xbff8_0000_0000_0000,
+    ),
+    (
+        0x3fb9_9999_9999_999a,
+        "1.00000000000000e-1",
+        "0.1",
+        0x3fb9_9999_9999_999a,
+    ),
+    (
+        0x3fd3_3333_3333_3334,
+        "3.00000000000000e-1",
+        "0.3",
+        0x3fd3_3333_3333_3333,
+    ),
+    (
+        0x3fd5_5555_5555_5555,
+        "3.33333333333333e-1",
+        "0.333333333333333",
+        0x3fd5_5555_5555_554f,
+    ),
+    (
+        0x430c_6bf5_2634_0000,
+        "1.00000000000000e15",
+        "1e+15",
+        0x430c_6bf5_2634_0000,
+    ),
+    (
+        0x4341_c379_37e0_8000,
+        "1.00000000000000e16",
+        "1e+16",
+        0x4341_c379_37e0_8000,
+    ),
+    (
+        0x437b_69b4_ba63_0f35,
+        "1.23456789012346e17",
+        "1.23456789012346e+17",
+        0x437b_69b4_ba63_0f49,
+    ),
+    (
+        0x3ee4_f8b5_88e3_68f1,
+        "1.00000000000000e-5",
+        "1e-05",
+        0x3ee4_f8b5_88e3_68f1,
+    ),
+    (
+        0x3f1a_36e2_eb1c_432d,
+        "1.00000000000000e-4",
+        "0.0001",
+        0x3f1a_36e2_eb1c_432d,
+    ),
+    (
+        0x0000_0000_0000_0001,
+        "4.94065645841247e-324",
+        "4.94065645841247e-324",
+        0x0000_0000_0000_0001,
+    ),
+    (
+        0x7fef_ffff_ffff_ffff,
+        "1.79769313486232e308",
+        "1.79769313486232e+308",
+        0x7ff0_0000_0000_0000,
+    ),
+    (
+        0x8000_0000_0000_0000,
+        "0.00000000000000e0",
+        "-0.0",
+        0x8000_0000_0000_0000,
+    ),
+    (
+        0x0000_0000_0000_0000,
+        "0.00000000000000e0",
+        "0.0",
+        0x0000_0000_0000_0000,
+    ),
+    (
+        0x4340_0000_0000_0000,
+        "9.00719925474099e15",
+        "9.00719925474099e+15",
+        0x433f_ffff_ffff_fffe,
+    ),
+    (
+        0x4059_0000_0000_0000,
+        "1.00000000000000e2",
+        "100.0",
+        0x4059_0000_0000_0000,
+    ),
+    (
+        0x430c_6bf5_2633_fffc,
+        "1.00000000000000e15",
+        "1e+15",
+        0x430c_6bf5_2634_0000,
+    ),
+];
+
+/// Table stub for `<f64 as LowerExp>::fmt`: the correctly rounded digits of
+/// the chosen magnitudes at precision 14 (what `append_clips_float` asks
+/// for); anything else fails the harness.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_lower_exp_table(value: &f64, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    kani::assert(f.precision() == Some(14), "precision 14");
+    let bits = value.to_bits();
+    let mut k = 0;
+    while k < FLOATS.len() {
+        let (entry, spelled, _, _) = FLOATS[k];
+        if entry & !(1 << 63) == bits {
+            return f.write_str(spelled);
+        }
+        k += 1;
+    }
+    kani::assert(false, "a value outside the table");
+    Ok(())
+}
+
+/// Table stub for `<f64 as FromStr>::from_str`: the correctly rounded value
+/// of each chosen CLIPS spelling; anything else fails the harness.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_f64_from_str_table(text: &str) -> Result<f64, core::num::ParseFloatError> {
+    let mut k = 0;
+    while k < FLOATS.len() {
+        let (_, _, spelling, parsed) = FLOATS[k];
+        if text == spelling {
+            return Ok(f64::from_bits(parsed));
+        }
+        k += 1;
+    }
+    kani::assert(false, "a spelling outside the table");
+    Ok(0.0)
+}
+
+/// Stub for `core::str::from_utf8` (its only call here is `scan_number`'s
+/// float branch, on a whole token): returns the chosen spelling equal to
+/// the bytes, which is then their exact UTF-8 reading, and fails the
+/// harness on any other bytes. (A pass-through would need `unsafe`, which
+/// the crate denies.)
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_from_utf8_table(bytes: &[u8]) -> Result<&str, core::str::Utf8Error> {
+    let mut k = 0;
+    while k < FLOATS.len() {
+        let (_, _, spelling, _) = FLOATS[k];
+        if bytes == spelling.as_bytes() {
+            return Ok(spelling);
+        }
+        k += 1;
+    }
+    kani::assert(false, "from_utf8 on bytes outside the table");
+    Ok("")
+}
+
+/// FLOAT round trip on the chosen values (`FLOATS`): the `implode$` and
+/// `save-facts` spellings are the CLIPS `%.15g` spelling with `.0`; it
+/// scans back as one FLOAT token (never an INTEGER or SYMBOL, which is what
+/// the `.0` is for) with nothing after it, whose value is the original
+/// exactly for the 11 values the table marks. The non-finite values print
+/// as `inf.0`, `-inf.0` and `nan.0`, which read back as SYMBOLs.
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(25)]
+#[kani::stub(<f64 as core::fmt::LowerExp>::fmt, stub_lower_exp_table)]
+#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str_table)]
+#[kani::stub(core::str::from_utf8, stub_from_utf8_table)]
+fn float_round_trip_chosen_values() {
+    let symbols = SymbolTable::new();
+    let mut round_trips = 0;
+    let mut k = 0;
+    while k < FLOATS.len() {
+        let (bits, _, clips, parsed) = FLOATS[k];
+        let value = Value::Float(f64::from_bits(bits));
+        assert!(printed(append_save_value, &value, &symbols) == clips);
+        let spelling = printed(append_implode_field, &value, &symbols);
+        assert!(spelling == clips);
+        let mut scanner = FieldScanner::new(spelling.as_bytes());
+        let field = scanner.next_token();
+        let FieldToken::Float(back) = field.token else {
+            panic!("not a FLOAT");
+        };
+        assert!(back.to_bits() == parsed);
+        assert!(field.notice.is_none());
+        assert!(scanner.next_token().token == FieldToken::Stop);
+        if parsed == bits {
+            round_trips += 1;
+        }
+        k += 1;
+    }
+    assert!(round_trips == 11);
+    let non_finite = [
+        (f64::INFINITY, "inf.0"),
+        (f64::NEG_INFINITY, "-inf.0"),
+        (f64::NAN, "nan.0"),
+    ];
+    let mut k = 0;
+    while k < non_finite.len() {
+        let (value, clips) = non_finite[k];
+        let spelling = printed(append_implode_field, &Value::Float(value), &symbols);
+        assert!(spelling == clips);
+        let mut scanner = FieldScanner::new(spelling.as_bytes());
+        assert!(scanner.next_token().token == FieldToken::Symbol(text(clips.as_bytes())));
+        k += 1;
+    }
 }

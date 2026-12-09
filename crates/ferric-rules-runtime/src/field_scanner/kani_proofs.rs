@@ -611,13 +611,14 @@ fn any_tail() -> [u8; TAIL] {
     tail
 }
 
-/// Checks the first token of `first` alone and followed by `tail`,
-/// scanning from position 0; returns the outcome for the longer input.
-/// (Inputs that end earlier are covered by tails whose bytes delimit the
-/// token, and by `first_token_every_byte_concrete`.)
+/// Checks the first token of `first` followed by each prefix of `tail`
+/// (0, 1, 2 and 3 bytes), scanning from position 0; returns the outcome
+/// for the longest input.
 fn check_first_byte(first: u8, tail: &[u8; TAIL]) -> Outcome {
     let input = [first, tail[0], tail[1], tail[2]];
     check_from(&input[..1], 0);
+    check_from(&input[..2], 0);
+    check_from(&input[..3], 0);
     check_from(&input, 0)
 }
 
@@ -1291,4 +1292,410 @@ number_start_harness! {
     first_token_after_plus: b'+' => [INTEGER, FLOAT, SYMBOL];
     first_token_after_minus: b'-' => [INTEGER, FLOAT, SYMBOL];
     first_token_after_point: b'.' => [FLOAT, SYMBOL];
+}
+
+// ---------------------------------------------------------------------------
+// Any reachable scanner state (stubbed as above): symbolic inputs over an
+// alphabet that holds NUL, cut by `new`, with the cursor anywhere in them.
+// ---------------------------------------------------------------------------
+
+/// RFC 3629 UTF-8 validity, written from the RFC's byte-sequence table
+/// (not from core's validator): a lead byte C2..DF takes one continuation
+/// byte (80..BF); E0 takes A0..BF then one; E1..EC and EE..EF take two;
+/// ED takes 80..9F then one; F0 takes 90..BF then two; F1..F3 take three;
+/// F4 takes 80..8F then two; 00..7F stand alone; everything else is
+/// invalid. The trip count is fixed at `MAX`.
+#[cfg(kani_stubbing)]
+fn spec_utf8<const MAX: usize>(bytes: &[u8]) -> bool {
+    // `need`: continuation bytes still expected; `lo..=hi`: the range the
+    // next continuation byte must lie in.
+    let mut need = 0;
+    let mut lo = 0x80;
+    let mut hi = 0xbf;
+    let mut i = 0;
+    while i < MAX {
+        if i < bytes.len() {
+            let b = bytes[i];
+            if need > 0 {
+                if b < lo || b > hi {
+                    return false;
+                }
+                need -= 1;
+                lo = 0x80;
+                hi = 0xbf;
+            } else if b < 0x80 {
+            } else if (0xc2..=0xdf).contains(&b) {
+                need = 1;
+            } else if b == 0xe0 {
+                need = 2;
+                lo = 0xa0;
+            } else if (0xe1..=0xec).contains(&b) || b == 0xee || b == 0xef {
+                need = 2;
+            } else if b == 0xed {
+                need = 2;
+                hi = 0x9f;
+            } else if b == 0xf0 {
+                need = 3;
+                lo = 0x90;
+            } else if (0xf1..=0xf3).contains(&b) {
+                need = 3;
+            } else if b == 0xf4 {
+                need = 3;
+                hi = 0x8f;
+            } else {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    need == 0
+}
+
+/// A byte of the whole-input alphabet: NUL, `"`, `\`, both parentheses, two
+/// digits, both signs, `.`, `e`, space, LF, TAB, `;`, `?`, `$`, `a`, `[`,
+/// `]`, backspace, and the two bytes of `é` (UTF-8 lead C3, continuation
+/// A9).
+#[cfg(kani_stubbing)]
+fn any_alphabet_byte() -> u8 {
+    kani::any_where(|b: &u8| {
+        matches!(
+            *b,
+            0 | b'"'
+                | b'\\'
+                | b'('
+                | b')'
+                | b'0'
+                | b'9'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'e'
+                | b' '
+                | b'\n'
+                | b'\t'
+                | b';'
+                | b'?'
+                | b'$'
+                | b'a'
+                | b'['
+                | b']'
+                | 0x08
+                | 0xc3
+                | 0xa9
+        )
+    })
+}
+
+/// Whether `part` equals `whole[end - part.len()..end]` (it is the bytes
+/// just before `end`), with a fixed trip count of `MAX`.
+#[cfg(kani_stubbing)]
+fn ends_at<const MAX: usize>(part: &[u8], whole: &[u8], end: usize) -> bool {
+    if part.len() > end || end > whole.len() {
+        return false;
+    }
+    let start = end - part.len();
+    let mut i = 0;
+    while i < MAX {
+        if i < part.len() && part[i] != whole[start + i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// What one `next_token` call from an arbitrary position did, for covers.
+#[cfg(kani_stubbing)]
+#[derive(Clone, Copy)]
+struct Step {
+    cut: usize,
+    from: usize,
+    consumed: usize,
+    kind: u8,
+    unterminated: bool,
+    escaped_end: bool,
+    valid: bool,
+}
+
+/// One `next_token` call on any reachable scanner state over `N` alphabet
+/// bytes: the input is what `new` keeps of `N` alphabet bytes (so it ends
+/// before the first NUL) and the cursor is any position up to its end
+/// (every cursor a scan can reach is one of these). Checks:
+///
+/// - the cursor stays within the input; the call returns `Stop` exactly at
+///   the end of the input (the alphabet has no ETX) and otherwise consumes
+///   at least one byte. By induction over the calls, scanning any such
+///   input from 0 ends with `Stop` at its end after at most len + 1 calls;
+/// - a SYMBOL, variable/wildcard or instance name is borrowed from the
+///   bytes just consumed (an instance name between `[` and `]`), and is
+///   not empty; a STRING is shorter than the bytes consumed, and an
+///   unterminated one runs to the end; the only notice is the
+///   unterminated-string one (no integer of `N` bytes saturates);
+/// - for valid UTF-8 input and a cursor on a character boundary (as every
+///   reachable cursor is, by induction from 0), the call ends on a
+///   character boundary and the token's bytes are valid UTF-8, except a
+///   STRING whose content ends in a backslash at the end of the input,
+///   which ends in 0xff (the exception the module doc of field_scanner.rs
+///   states).
+#[cfg(kani_stubbing)]
+fn check_any_step<const N: usize>() -> Step {
+    let mut buf = [0u8; N];
+    let mut i = 0;
+    while i < N {
+        buf[i] = any_alphabet_byte();
+        i += 1;
+    }
+    let input = FieldScanner::new(&buf).input;
+    let from: usize = kani::any_where(|&c: &usize| c <= input.len());
+    let mut scanner = FieldScanner {
+        input,
+        cursor: from,
+    };
+    let valid = spec_utf8::<N>(input);
+    let boundary = |at: usize| at == input.len() || !spec_utf8_continuation(input[at]);
+    let field = scanner.next_token();
+    let after = scanner.cursor;
+    assert!(after <= input.len());
+    let mut step = Step {
+        cut: input.len(),
+        from,
+        consumed: after - from,
+        kind: STOP,
+        unterminated: false,
+        escaped_end: false,
+        valid,
+    };
+    let mut token_utf8 = true;
+    match &field.token {
+        FieldToken::Stop => {
+            assert!(after == input.len());
+        }
+        FieldToken::Symbol(text) | FieldToken::Other(text) => {
+            assert!(matches!(text, Cow::Borrowed(_)));
+            assert!(!text.is_empty());
+            assert!(ends_at::<N>(text, input, after));
+            token_utf8 = spec_utf8::<N>(text);
+            step.kind = if matches!(field.token, FieldToken::Symbol(_)) {
+                SYMBOL
+            } else {
+                OTHER
+            };
+        }
+        FieldToken::InstanceName(name) => {
+            assert!(matches!(name, Cow::Borrowed(_)));
+            assert!(!name.is_empty());
+            assert!(after >= name.len() + 2);
+            assert!(input[after - 1] == b']');
+            assert!(input[after - name.len() - 2] == b'[');
+            assert!(ends_at::<N>(name, input, after - 1));
+            token_utf8 = spec_utf8::<N>(name);
+            step.kind = INSTANCE;
+        }
+        FieldToken::String(text) => {
+            assert!(text.len() < after - from);
+            if field.notice.is_some() {
+                assert!(after == input.len());
+                step.unterminated = true;
+            }
+            token_utf8 = spec_utf8::<N>(text);
+            if !token_utf8 && valid && boundary(from) {
+                // The documented exception: an escaped end of input.
+                assert!(field.notice.is_some());
+                assert!(input[input.len() - 1] == b'\\');
+                assert!(text.last() == Some(&0xff));
+                token_utf8 = true;
+                step.escaped_end = true;
+            }
+            step.kind = STRING;
+        }
+        FieldToken::Integer(_) => step.kind = INTEGER,
+        FieldToken::Float(_) => step.kind = FLOAT,
+        FieldToken::Unknown => step.kind = UNKNOWN,
+    }
+    if step.kind != STOP {
+        assert!(after > from);
+    }
+    if step.kind != STRING {
+        assert!(field.notice.is_none());
+    }
+    if valid && boundary(from) {
+        assert!(boundary(after));
+        assert!(token_utf8);
+    }
+    step
+}
+
+/// One `next_token` call on every reachable state over `$n` alphabet
+/// bytes (see `check_any_step`).
+#[cfg(kani_stubbing)]
+macro_rules! any_step_harness {
+    ($($name:ident: $n:expr, $unwind:expr;)+) => {
+        $(
+            /// One `next_token` call from any position of any input of
+            /// this many alphabet bytes (see `check_any_step`).
+            #[kani::proof]
+            #[kani::unwind($unwind)]
+            #[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
+            #[kani::stub(core::str::from_utf8, stub_from_utf8)]
+            fn $name() {
+                let step = check_any_step::<$n>();
+                kani::cover!(step.cut == $n && step.from == 0 && step.consumed == $n);
+                kani::cover!(step.cut < $n && step.from > 0 && step.kind == STOP);
+                kani::cover!(step.kind == STRING && step.unterminated);
+                kani::cover!(step.kind == STRING && !step.unterminated && step.from > 0);
+                kani::cover!(step.escaped_end);
+                kani::cover!(step.kind == INTEGER && step.from > 0);
+                kani::cover!(step.kind == FLOAT);
+                kani::cover!(step.kind == SYMBOL && step.consumed == $n);
+                kani::cover!(step.kind == OTHER);
+                kani::cover!(step.kind == INSTANCE);
+                kani::cover!(step.kind == UNKNOWN && step.valid);
+                kani::cover!(step.kind == SYMBOL && !step.valid);
+            }
+        )+
+    };
+}
+
+#[cfg(kani_stubbing)]
+any_step_harness! {
+    next_token_any_step_len3: 3, 5;
+    next_token_any_step_len4: 4, 6;
+}
+
+// ---------------------------------------------------------------------------
+// Symbol spellings (stubbed as above): which names the scanner reads back
+// as exactly that SYMBOL. `implode$` and `save-facts` write a SYMBOL as its
+// name (value_print.rs, checked on chosen names in value_print's proofs),
+// so this characterizes the SYMBOL round trip.
+// ---------------------------------------------------------------------------
+
+/// Whether `name` (valid UTF-8) reads back as exactly one SYMBOL spelled
+/// `name`, per the documented scanner (module doc, docs/compatibility.md
+/// "string-to-field", CLIPS 6.30 `GetToken`): it is not empty; its first
+/// byte starts a symbol (a letter, a UTF-8 lead byte, or printable ASCII
+/// other than `"()&|~;?`, which includes `<`, `$`, `[`, digits, signs and
+/// `.`); every later byte is a symbol byte (printable ASCII other than the
+/// delimiters `<"()&|~;` and space, or a UTF-8 byte 80..F7); and it is not
+/// another token: not `$?...` (a multifield variable), not `[x]` with
+/// something between the brackets (an instance name), and not a number of
+/// the `[+-]? D* (. D*)? ([eE] [+-]? D+)?` grammar with a mantissa digit.
+#[cfg(kani_stubbing)]
+fn spec_reads_back_as_symbol(name: &[u8]) -> bool {
+    let n = name.len();
+    if n == 0 {
+        return false;
+    }
+    let first = name[0];
+    let starts = spec_letter(first)
+        || spec_utf8_lead(first)
+        || (spec_printable(first)
+            && !matches!(first, b'"' | b'(' | b')' | b'&' | b'|' | b'~' | b';' | b'?'));
+    if !starts {
+        return false;
+    }
+    let mut i = 1;
+    while i < n {
+        if !spec_symbol_byte(name[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    if first == b'$' && n >= 2 && name[1] == b'?' {
+        return false;
+    }
+    if n > 2 && first == b'[' && name[n - 1] == b']' {
+        return false;
+    }
+    !spec_is_number(name)
+}
+
+/// Whether all of `word` is a CLIPS number: `[+-]? D* (. D*)? ([eE] [+-]?
+/// D+)?` with at least one mantissa digit.
+#[cfg(kani_stubbing)]
+fn spec_is_number(word: &[u8]) -> bool {
+    let n = word.len();
+    let mut i = 0;
+    if i < n && (word[i] == b'+' || word[i] == b'-') {
+        i += 1;
+    }
+    let integral_end = spec_digits_end(word, i, n);
+    let mut mantissa = integral_end - i;
+    i = integral_end;
+    if i < n && word[i] == b'.' {
+        let fraction_end = spec_digits_end(word, i + 1, n);
+        mantissa += fraction_end - (i + 1);
+        i = fraction_end;
+    }
+    if i < n && (word[i] == b'e' || word[i] == b'E') {
+        i += 1;
+        if i < n && (word[i] == b'+' || word[i] == b'-') {
+            i += 1;
+        }
+        let exponent_end = spec_digits_end(word, i, n);
+        if exponent_end == i {
+            return false;
+        }
+        i = exponent_end;
+    }
+    i == n && mantissa > 0
+}
+
+/// A byte of the symbol-name alphabet: NUL, `a`, `e`, `1`, `+`, `-`, `.`,
+/// `[`, `]`, `$`, `?`, `<`, `"`, `(`, space, `;`, and the two bytes of `é`.
+#[cfg(kani_stubbing)]
+fn any_name_byte() -> u8 {
+    kani::any_where(|b: &u8| {
+        matches!(
+            *b,
+            0 | b'a'
+                | b'e'
+                | b'1'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'['
+                | b']'
+                | b'$'
+                | b'?'
+                | b'<'
+                | b'"'
+                | b'('
+                | b' '
+                | b';'
+                | 0xc3
+                | 0xa9
+        )
+    })
+}
+
+/// Every valid UTF-8 name of at most 3 bytes over the alphabet above: the
+/// scanner (`new`, then `next_token`) returns one SYMBOL spelled exactly
+/// like the name and stops at its end (where the next call returns
+/// `Stop`: `next_token_any_step_*`) iff `spec_reads_back_as_symbol`.
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(5)]
+#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
+#[kani::stub(core::str::from_utf8, stub_from_utf8)]
+fn symbol_name_reads_back_iff_reference() {
+    let buf = [any_name_byte(), any_name_byte(), any_name_byte()];
+    let len: usize = kani::any_where(|&n: &usize| n <= 3);
+    let name = &buf[..len];
+    kani::assume(spec_utf8::<3>(name));
+    let mut scanner = FieldScanner::new(name);
+    let field = scanner.next_token();
+    let reads_back = scanner.cursor == len
+        && matches!(&field.token, FieldToken::Symbol(text) if bytes_eq(text, name));
+    let expected = spec_reads_back_as_symbol(name);
+    assert!(reads_back == expected);
+    kani::cover!(expected && len == 3 && name[0] == b'1');
+    kani::cover!(expected && len == 2 && name == *b"\xc3\xa9");
+    kani::cover!(expected && len == 2 && name == *b"<a");
+    kani::cover!(expected && len == 1 && name == *b"$");
+    kani::cover!(!expected && len == 3 && name == *b"1e1");
+    kani::cover!(!expected && len == 3 && name == *b"[a]");
+    kani::cover!(!expected && len == 2 && name == *b"$?");
+    kani::cover!(!expected && len == 2 && name == *b"a<");
+    kani::cover!(!expected && len == 2 && name[1] == 0);
+    kani::cover!(!expected && len == 0);
 }

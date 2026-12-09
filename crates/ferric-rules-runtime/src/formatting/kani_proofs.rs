@@ -198,12 +198,25 @@ fn bytes_eq<const MAX: usize>(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
+/// The `String` holding the ASCII `bytes`, built char by char so that no
+/// UTF-8 validation of symbolic bytes is needed (it is costly in Kani).
+fn ascii_string(bytes: &[u8]) -> String {
+    let mut text = String::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        assert!(bytes[i] < 0x80);
+        text.push(char::from(bytes[i]));
+        i += 1;
+    }
+    text
+}
+
 /// `parse_spec` of `modifiers` against the reference: the spec, or
 /// `Malformed`, or `FieldTooLarge` for a field above 4096, each error
 /// reporting the directive it was given. Returns whether it was accepted.
 fn check_parse_spec(bytes: &[u8]) -> bool {
-    let modifiers = core::str::from_utf8(bytes).unwrap();
-    let result = parse_spec(modifiers, "%d");
+    let modifiers = ascii_string(bytes);
+    let result = parse_spec(&modifiers, "%d");
     match (result, spec_modifiers(bytes)) {
         (Ok(spec), Some(Ok(want))) => {
             assert_eq!(spec, want);
@@ -218,6 +231,11 @@ fn check_parse_spec(bytes: &[u8]) -> bool {
     }
 }
 
+/// A modifier byte: a digit, `.` or `-`.
+fn any_modifier_byte() -> u8 {
+    kani::any_where(|b: &u8| b.is_ascii_digit() || *b == b'.' || *b == b'-')
+}
+
 /// `parse_spec` of every modifier string of 3 bytes over `0-9 . -` (every
 /// flag combination and misordering) agrees with the declarative reading
 /// of the documented `[-0]*digits[.digits]` grammar.
@@ -225,18 +243,34 @@ fn check_parse_spec(bytes: &[u8]) -> bool {
 #[kani::unwind(6)]
 #[kani::solver(kissat)]
 fn parse_spec_matches_reference_len3() {
-    let mut bytes = [0u8; 3];
-    let mut i = 0;
-    while i < 3 {
-        bytes[i] = kani::any_where(|b: &u8| b.is_ascii_digit() || *b == b'.' || *b == b'-');
-        i += 1;
-    }
+    let bytes = [
+        any_modifier_byte(),
+        any_modifier_byte(),
+        any_modifier_byte(),
+    ];
     let accepted = check_parse_spec(&bytes);
     kani::cover!(accepted && bytes == *b"-0.");
     kani::cover!(accepted && bytes == *b"0-5");
     kani::cover!(accepted && bytes == *b".05");
     kani::cover!(!accepted && bytes == *b"5-3");
     kani::cover!(!accepted && bytes == *b"..1");
+}
+
+/// `parse_spec` of every modifier string of at most 2 bytes over
+/// `0-9 . -` agrees with the reference (with `len3` above: every modifier
+/// string of at most 3 bytes).
+#[kani::proof]
+#[kani::unwind(5)]
+#[kani::solver(kissat)]
+fn parse_spec_matches_reference_len0_2() {
+    let bytes = [any_modifier_byte(), any_modifier_byte()];
+    let len: usize = kani::any_where(|&n: &usize| n <= 2);
+    let accepted = check_parse_spec(&bytes[..len]);
+    kani::cover!(accepted && len == 0);
+    kani::cover!(accepted && len == 1 && bytes[0] == b'.');
+    kani::cover!(accepted && len == 2 && bytes == *b"-9");
+    kani::cover!(!accepted && len == 2 && bytes == *b"9-");
+    kani::cover!(!accepted && len == 2 && bytes == *b"..");
 }
 
 // ---------------------------------------------------------------------------
@@ -453,8 +487,8 @@ fn check_parse_ascii<const N: usize>() -> ([u8; N], usize) {
         kani::assume(bytes[i] < 0x80);
         i += 1;
     }
-    let control = core::str::from_utf8(&bytes).unwrap();
-    (bytes, check_parse(control))
+    let control = ascii_string(&bytes);
+    (bytes, check_parse(&control))
 }
 
 /// `parse` agrees with the reference on every ASCII control string of 1
@@ -467,6 +501,35 @@ fn parse_matches_reference_ascii_len1() {
     kani::cover!(result == 1 && bytes[0] == b'%');
     kani::cover!(result == 0 && bytes[0] == 0);
     kani::cover!(result == 1 && bytes[0] == b'a');
+}
+
+/// `parse` agrees with the reference on every ASCII control string of 2
+/// bytes.
+#[kani::proof]
+#[kani::unwind(5)]
+#[kani::solver(kissat)]
+fn parse_matches_reference_ascii_len2() {
+    let (bytes, result) = check_parse_ascii::<2>();
+    kani::cover!(result == 1 && bytes == *b"%d");
+    kani::cover!(result == 1 && bytes == *b"%n");
+    kani::cover!(result == 2 && bytes == *b"a%");
+    kani::cover!(result == 0 && bytes[0] == 0);
+    kani::cover!(result == 10 && bytes == *b"%q");
+}
+
+/// `parse` agrees with the reference on every ASCII control string of 3
+/// bytes.
+#[kani::proof]
+#[kani::unwind(5)]
+#[kani::solver(kissat)]
+fn parse_matches_reference_ascii_len3() {
+    let (bytes, result) = check_parse_ascii::<3>();
+    kani::cover!(result == 1 && bytes == *b"%5d");
+    kani::cover!(result == 1 && bytes == *b"%..");
+    kani::cover!(result == 2 && bytes == *b"%%x");
+    kani::cover!(result == 2 && bytes == *b"a%t");
+    kani::cover!(result == 1 && bytes == *b"ab\0");
+    kani::cover!(result == 10 && bytes == *b"%-q");
 }
 
 /// `parse` agrees with the reference on chosen control strings of up to 4
@@ -926,6 +989,14 @@ fn append_clips_float_non_finite() {
 #[kani::unwind(20)]
 fn append_clips_float_zero() {
     check_clips_float(0.0, "x.e 0.0");
+}
+
+/// Probe: `append_clips_float(1.0)` through core's real float formatting.
+#[kani::proof]
+fn probe_append_clips_float_one_real() {
+    let mut out = String::new();
+    append_clips_float(1.0, &mut out);
+    assert!(out == "1.0");
 }
 
 // ---------------------------------------------------------------------------
