@@ -44,10 +44,11 @@
 //!   non-ASCII and invalid UTF-8) against a key over the `Utf8` variant (from
 //!   `new`) holding any of four N-byte literals (`UTF8_LITERALS_N`: the
 //!   smallest and largest scalar of each UTF-8 length, the surrogate-gap
-//!   bounds, multi-`char` strings). `..._raw2_raw2`, `..._raw1_raw2`: keys
-//!   made by `from_value` from raw `Ascii` values with any contents of the
-//!   given lengths. (`FerricString` hashing for symbolic `Utf8` content,
-//!   without the `AtomKey` wrapper: string/kani_proofs.rs.)
+//!   bounds, multi-`char` strings); each literal is shown to be matched by
+//!   some raw content (covers). `..._raw1_raw2`, `..._raw2_raw2`,
+//!   `..._raw3_raw3`: keys made by `from_value` from raw `Ascii` values with
+//!   any contents of the given lengths. (`FerricString` hashing for symbolic
+//!   `Utf8` content, without the `AtomKey` wrapper: string/kani_proofs.rs.)
 //! - `atom_key_roundtrip_scalars`, `..._fact_addresses`,
 //!   `..._empty_strings`, `..._one_byte_strings`, `..._two_byte_strings`:
 //!   `from_value` succeeds on every atom with the matching variant
@@ -83,12 +84,15 @@
 //! `Utf8` string, so it also explores the validating `Ascii` arm of `hash`
 //! on it. With symbolic `Utf8` content (one symbolic `char` against one
 //! raw byte or another `char`; two bytes validated as UTF-8 against two raw
-//! bytes) the harnesses exceeded the solver's memory, as did a `Utf8` key
-//! over the literal "a" made through `Value` and `from_value` against a
-//! one-byte raw key (so cross-representation keys are built with the
-//! `AtomKey::String` constructor).
-//! Raw `Ascii` content is symbolic but of fixed length per harness (<= 4
-//! bytes; pairs of raw keys <= 2 bytes). `Value::structural_eq` is not checked
+//! bytes; any `Utf8` content of exactly 2 bytes, taken as a 2-byte
+//! `char`-boundary prefix of a string pushed from two symbolic `char`s, so
+//! that its length is concrete, against two raw bytes) the harnesses
+//! exceeded the solver's memory, as did a `Utf8` key over the literal "a"
+//! made through `Value` and `from_value` against a one-byte raw key (so
+//! cross-representation keys are built with the `AtomKey::String`
+//! constructor). Raw `Ascii` content is symbolic but of fixed length per
+//! harness (<= 4 bytes; pairs of raw keys: lengths (1, 2), (2, 2) and
+//! (3, 3)). `Value::structural_eq` is not checked
 //! on STRING values at all (its STRING arm is `a == b` on `FerricString`,
 //! checked in string/kani_proofs.rs; modeled in
 //! verification/verus/value_structural_eq.rs): a single pair of STRING
@@ -292,13 +296,17 @@ const WRITE_CAP: usize = 16;
 /// top byte and the argument below it. A `write` entry has tag 0 and carries
 /// the slice length (bits 64..) and the first eight bytes (bits 0..64,
 /// zero-padded); a slice of more than eight bytes is followed by one entry
-/// with tag `0xff` carrying bytes 8..16. Slices longer than `WRITE_CAP` and
-/// logs longer than `LOG_CAP` fail an assertion, so a harness can never pass
-/// by truncating a log. Entry kinds are told apart by the top byte (0 for
-/// `write`, 1..=10 for the integer methods, `0xff` for a continuation), and
-/// the recorded length fixes the number of continuation entries and the
-/// padding, so the encoding is injective: equal logs mean equal call
-/// sequences.
+/// with tag `0xff` carrying bytes 8..16. The 128-bit methods record the low
+/// 64 bits under their tag, followed by a `0xff` entry with the high 64
+/// bits. Slices longer than `WRITE_CAP` and logs longer than `LOG_CAP` fail
+/// an assertion, so a harness can never pass by truncating a log. Entry
+/// kinds are told apart by the top byte (0 for `write`, 1..=12 for the
+/// integer methods, `0xff` for a continuation), and the tag and recorded
+/// length fix the number of continuation entries and the padding, so the
+/// encoding is injective: equal logs mean equal call sequences. Every
+/// stable `Hasher` method is overridden; the unstable `write_str` and
+/// `write_length_prefix` reach the recorder through their default
+/// delegations (`write` then `write_u8(0xff)`; `write_usize`).
 ///
 /// The recorder is loop-free (fixed array, unrolled packing and comparison)
 /// and allocates nothing, so it adds nothing to the harnesses' unwinding
@@ -336,6 +344,11 @@ impl RecordingHasher {
 
     fn record(&mut self, tag: u8, value: u64) {
         self.push((u128::from(tag) << 120) | u128::from(value));
+    }
+
+    fn record_wide(&mut self, tag: u8, value: u128) {
+        self.push((u128::from(tag) << 120) | (value & u128::from(u64::MAX)));
+        self.push((0xff << 120) | (value >> 64));
     }
 }
 
@@ -404,6 +417,12 @@ impl Hasher for RecordingHasher {
     }
     fn write_isize(&mut self, i: isize) {
         self.record(10, i as u64);
+    }
+    fn write_u128(&mut self, i: u128) {
+        self.record_wide(11, i);
+    }
+    fn write_i128(&mut self, i: i128) {
+        self.record_wide(12, i as u128);
     }
 }
 
@@ -916,8 +935,10 @@ const UTF8_LITERALS_4: [&str; 4] = ["\u{10000}", "\u{1f600}", "\u{10ffff}", "a\u
 /// `FerricString::new` in `Utf8` mode, holding any one of the given `N`-byte
 /// literals. The keys are built with the `AtomKey::String` constructor (the
 /// STRING arm of `from_value` is that constructor on a clone; clones are
-/// exact by `atom_key_roundtrip_*_strings`). Returns whether the keys are
-/// equal, the raw content and the index of the literal.
+/// exact by `atom_key_roundtrip_*_strings`). Covers show that the raw key
+/// equals the key of each of the four literals for some content. Returns
+/// whether the keys are equal, the raw content and the index of the
+/// literal.
 fn check_key_raw_literal<const N: usize>(lits: &[&'static str; 4]) -> (bool, [u8; N], u8) {
     let buf: [u8; N] = kani::any();
     let sel: u8 = kani::any_where(|&s: &u8| s < 4);
@@ -938,11 +959,12 @@ fn check_key_raw_literal<const N: usize>(lits: &[&'static str; 4]) -> (bool, [u8
     };
     let ka = AtomKey::String(FerricString::Ascii(buf.as_slice().into()));
     let kb = AtomKey::String(utf8);
-    (
-        check_string_key_hash(&ka, &buf, &kb, lit.as_bytes()),
-        buf,
-        sel,
-    )
+    let equal = check_string_key_hash(&ka, &buf, &kb, lit.as_bytes());
+    kani::cover!(equal && sel == 0);
+    kani::cover!(equal && sel == 1);
+    kani::cover!(equal && sel == 2);
+    kani::cover!(equal && sel == 3);
+    (equal, buf, sel)
 }
 
 /// As `atom_key_hash_consistent_with_eq`, for STRING keys across
@@ -951,9 +973,7 @@ fn check_key_raw_literal<const N: usize>(lits: &[&'static str; 4]) -> (bool, [u8
 #[kani::proof]
 #[kani::unwind(3)]
 fn atom_key_hash_strings_raw1_utf8_literal() {
-    let (equal, b, sel) = check_key_raw_literal::<1>(&UTF8_LITERALS_1);
-    kani::cover!(equal && sel == 0);
-    kani::cover!(equal && sel == 3);
+    let (equal, b, _) = check_key_raw_literal::<1>(&UTF8_LITERALS_1);
     kani::cover!(!equal && b[0] >= 0x80);
 }
 
@@ -962,10 +982,7 @@ fn atom_key_hash_strings_raw1_utf8_literal() {
 #[kani::unwind(4)]
 fn atom_key_hash_strings_raw2_utf8_literal() {
     let (equal, b, sel) = check_key_raw_literal::<2>(&UTF8_LITERALS_2);
-    kani::cover!(equal && sel == 0);
-    kani::cover!(equal && sel == 2);
-    kani::cover!(equal && sel == 3);
-    kani::cover!(!equal && b[0] == 0xC3);
+    kani::cover!(!equal && b[0] == 0xC3 && sel == 1);
 }
 
 /// As `atom_key_hash_strings_raw1_utf8_literal`, 3 bytes.
@@ -973,9 +990,7 @@ fn atom_key_hash_strings_raw2_utf8_literal() {
 #[kani::unwind(5)]
 fn atom_key_hash_strings_raw3_utf8_literal() {
     let (equal, b, sel) = check_key_raw_literal::<3>(&UTF8_LITERALS_3);
-    kani::cover!(equal && sel == 1);
-    kani::cover!(equal && sel == 3);
-    kani::cover!(!equal && b[0] == 0xED && b[1] >= 0xA0);
+    kani::cover!(!equal && b[0] == 0xED && b[1] >= 0xA0 && sel == 1);
 }
 
 /// As `atom_key_hash_strings_raw1_utf8_literal`, 4 bytes.
@@ -983,9 +998,7 @@ fn atom_key_hash_strings_raw3_utf8_literal() {
 #[kani::unwind(6)]
 fn atom_key_hash_strings_raw4_utf8_literal() {
     let (equal, b, sel) = check_key_raw_literal::<4>(&UTF8_LITERALS_4);
-    kani::cover!(equal && sel == 2);
-    kani::cover!(equal && sel == 3);
-    kani::cover!(!equal && b[0] == 0xF4 && b[1] >= 0x90);
+    kani::cover!(!equal && b[0] == 0xF4 && b[1] >= 0x90 && sel == 2);
 }
 
 /// As `atom_key_hash_consistent_with_eq`, for STRING keys made by
@@ -1008,6 +1021,17 @@ fn atom_key_hash_strings_raw2_raw2() {
     kani::cover!(equal && a[0] == 0xFF);
     kani::cover!(equal && a[0] == 0xC3 && a[1] == 0xA9);
     kani::cover!(!equal && a[0] == b[0]);
+}
+
+/// As `atom_key_hash_strings_raw2_raw2`, for any two contents of 3 bytes
+/// (E2 82 AC is U+20AC; ED A0 80 would be a surrogate, so it is not UTF-8).
+#[kani::proof]
+#[kani::unwind(5)]
+fn atom_key_hash_strings_raw3_raw3() {
+    let (equal, a, b) = check_key_raw_raw::<3, 3>();
+    kani::cover!(equal && a[0] == 0xE2 && a[1] == 0x82 && a[2] == 0xAC);
+    kani::cover!(equal && a[0] == 0xED && a[1] == 0xA0);
+    kani::cover!(!equal && a[0] == b[0] && a[1] == b[1]);
 }
 
 /// Float and integer handling exactly as documented: float identity is the
