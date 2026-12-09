@@ -17,50 +17,69 @@
 //!   NaN signs, in all four contexts.
 //! - `symbol_spelling_{crlf,tab,vtab,ff,plain}`: only `printout` at the
 //!   top level expands `crlf`, `tab`, `vtab`, `ff` (to LF, TAB, VT, FF); in
-//!   the other three contexts they stay literal, as does any other symbol;
-//!   instance names print bracketed in every context; a symbol or instance
-//!   name whose id does not resolve in the given table prints nothing [each
-//!   name interned alone].
+//!   the other three contexts they stay literal, as does any other symbol
+//!   [each name interned alone].
+//! - `instance_name_spelling`: an instance name prints bracketed in every
+//!   context (`[crlf]`, not expanded).
+//! - `unresolved_symbol_spelling`: a symbol or instance name whose id does
+//!   not resolve in the given table prints nothing, in every context.
 //! - `void_and_address_spelling`, `fact_address_spelling`: VOID prints
-//!   nothing; `<Dummy Fact>` and `<Fact-N>` (index `u64::MAX`), quoted for
+//!   nothing; `<Dummy Fact>` and `<Fact-N>` (index 42), quoted for
 //!   `save-facts`; `<ExternalAddress>`, and nothing for `save-facts`.
 //!
-//! What `explode$` reads back from these spellings (the round trip) is
-//! checked on the spellings themselves in field_scanner's proofs
-//! (`documented_spellings_scan_concrete`, `number_tokens_concrete`,
-//! `implode_string_round_trip`): scanning a `String` produced here makes
-//! the scanner's dispatch symbolic to Kani (its bytes come back from the
-//! heap), which pulls in the float parser.
+//! Stubbed harnesses (compiled only with `--cfg kani_stubbing` and run
+//! with `-Z stubbing`, as for field_scanner's proofs; not part of `just
+//! verify-kani`). They scan the printed `String` with the production field
+//! scanner, which needs field_scanner's stubs for core's `from_utf8` and
+//! `f64::from_str` (same trusted base: `from_utf8` succeeds on ASCII,
+//! `f64::from_str` on its documented grammar):
+//!
+//! - `integer_round_trip`: for every `i64`, the `implode$` and
+//!   `save-facts` spellings scan back to exactly that INTEGER, with no
+//!   `[SCANNER1]` notice and nothing after it.
+//! - `string_round_trip_implode`, `string_round_trip_save`: for every
+//!   STRING with 2 bytes of ASCII content (NUL, backspace, `"` and `\`
+//!   included), the spelling is the documented one (quoted, `"` and `\`
+//!   escaped with `\`), and it scans back to exactly the original STRING,
+//!   closed and with nothing after it, iff the content holds neither NUL
+//!   (the scanner's input ends there) nor backspace (the scanner erases
+//!   the character before it). CLIPS behaves the same; these are the only
+//!   contents for which the documented `implode$` round trip
+//!   (docs/compatibility.md) fails.
+//! - `string_display_spelling`: the shell spelling is quoted but not
+//!   escaped, so it scans back to the original only when the content holds
+//!   none of NUL, backspace, `"` and `\`.
+//!
+//! In the STRING harnesses Kani does not resolve `append_value`'s match on
+//! a STRING `Value` (its discriminant is stored in the niche of
+//! `FerricString`'s tag, next to the heap pointer) and explores every arm;
+//! without help that reaches core's float formatting and recursion into
+//! multifields (measured: a 2-byte STRING with only the FLOAT arm stubbed
+//! was still in symbolic execution after 331 s). So these harnesses also
+//! replace what the other arms call (`append_clips_float`, `Multifield`'s
+//! `Deref`, the `Display` of `i64` and `u64`) with stubs that assert they
+//! are never reached. That keeps the result sound: if an arm other than
+//! STRING were reached, the harness would fail.
 //!
 //! Gaps:
 //!
-//! - STRING values are not checked here at all. `Value` stores its
-//!   discriminant in the niche of `FerricString`'s own tag (a `Value` is 24
-//!   bytes, like a `FerricString`), next to the string's heap pointer, and
-//!   Kani does not resolve that discriminant for a STRING value even when
-//!   the value is concrete: `append_implode_field` of the concrete
-//!   `"a\"c"` explored every arm of `append_value`, including the float
-//!   formatter on reinterpreted bytes, and was abandoned after 10 minutes
-//!   at 6.3 GB (VOID and INTEGER values take 1-3 s). So the quoting and
-//!   escaping rules, and the STRING fields of multifields, are unverified;
-//!   field_scanner's `implode_string_round_trip` checks the scanner side of
-//!   the STRING round trip against the documented spelling instead.
-//! - Finite FLOATs, zero included: core's float formatting is intractable
-//!   under Kani (see formatting's proofs); a version of
-//!   `float_spelling_by_context` that also printed `0.0` and `-0.0` in all
-//!   four contexts was still in symbolic execution after 6 minutes and was
-//!   abandoned. So there is no float round trip either.
+//! - Finite FLOATs here: `append_value` hands them to `append_clips_float`,
+//!   checked in formatting's proofs (stubbed for core's float digits); the
+//!   real core formatting of a finite value is intractable, so there is no
+//!   float round trip.
+//! - Non-ASCII STRING content (the `from_utf8` stub requires ASCII), and
+//!   contents longer than 2 bytes.
 //! - Symbol and instance-name spellings only for the interned concrete
 //!   names (interning symbolic names goes through `FxHashMap` probing,
-//!   which the core proofs found intractable).
+//!   which the core proofs found intractable), and no symbol round trip.
 //! - MULTIFIELD values are not checked: their fields come back from the
 //!   multifield's heap storage with a discriminant Kani does not resolve. A
 //!   multifield of INTEGER, VOID, fact and external addresses and a nested
 //!   multifield (built with `collect`) was abandoned after 10 minutes at
-//!   6.2 GB, and a flat one of two INTEGERs and VOID built with `push` ran
-//!   out of memory. The parenthesizing and space-joining rules, and the
-//!   `printout` rule that control symbols inside a multifield stay literal,
-//!   are unverified.
+//!   6.2 GB in the previous pass, and a flat one of two INTEGERs and VOID
+//!   built with `push` ran out of memory. The parenthesizing and
+//!   space-joining rules, and the `printout` rule that control symbols
+//!   inside a multifield stay literal, are unverified.
 
 #![allow(unexpected_cfgs)]
 
