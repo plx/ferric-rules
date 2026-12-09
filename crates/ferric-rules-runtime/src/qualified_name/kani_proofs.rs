@@ -1,6 +1,68 @@
 //! Kani proof harnesses for `qualified_name`.
 //!
-//! DOC PLACEHOLDER: finalized after the measurements.
+//! The runtime module adds no code of its own: it re-exports the parser's
+//! `parse_qualified_name` and `QualifiedName`, which the loader and engine
+//! use to resolve `MODULE::name` references. These harnesses run that API
+//! through the runtime path and add what the parser's harnesses leave open:
+//! exact verdicts on malformed names (with `format!` stubbed, see below) and
+//! the round trip of texts the parser rejects. The specification is written
+//! from the documentation ("`MODULE::name` ... The `::` must appear exactly
+//! once. Empty module or name parts are invalid.", and the three documented
+//! error categories), with `"::"` occurrences found by a naive byte scan:
+//!
+//! - `check_parse`: without `"::"` the result is `Ok(Unqualified(s))`;
+//!   otherwise, split at the leftmost `"::"` into `module` and `name`, it is
+//!   `Ok(Qualified { module, name })` iff `module` and `name` are non-empty
+//!   and `name` contains no further `"::"`, and an error otherwise; the
+//!   accessors (`is_qualified`, `module_name`, `local_name`) agree.
+//! - `check_round_trip`: parsing the documented rendering (`name`, or
+//!   `module::name`) of a value gives back the same value iff the value is
+//!   canonical: unqualified without `"::"`, or qualified with non-empty parts
+//!   free of `"::"` and a module not ending in `:` (`spec_round_trips`).
+//!
+//! What is checked, on the production code (all with
+//! `#[kani::stub(std::fmt::format, format_stub)]`, run with `-Z stubbing`):
+//!
+//! - `parse_matches_spec_colon_texts_{up_to_3,4,5}`: `check_parse` on every
+//!   text of at most 5 bytes whose bytes are `:` or a letter that differs
+//!   at each position (63 texts: every placement of `:`, so every split,
+//!   leftmost-split and violation pattern up to that length; 32
+//!   unqualified, 9 qualified, 22 rejected, among them `a:::` as module `a`,
+//!   name `:`), with the class counts from an independent enumeration.
+//! - `parse_matches_spec_non_ascii`: the same on 8 texts with 2-byte
+//!   characters around and between separators (the split is a byte offset).
+//! - `round_trip_*` (8 harnesses): `check_round_trip` for every value whose
+//!   module (or no module) and name are strings of at most 2 bytes over
+//!   `{':', 'a'}` (56 values, 21 round-trip), with the count of values that
+//!   round-trip from an independent enumeration; renderings are static
+//!   literals, also checked with `check_parse`.
+//! - `entry_points_agree`: `parse_qualified_name`, `FromStr` and
+//!   `TryFrom<&str>` return the same result on five texts (qualified,
+//!   leftmost split, non-ASCII, two malformed).
+//!
+//! Observations (documented behaviour, not defects): "exactly once" means
+//! the leftmost `"::"` splits and the rest may not contain another, so
+//! `"a:::b"` parses as module `a`, name `:b`; the empty string parses as
+//! `Unqualified("")`; a `Qualified` value whose module ends in `:` (which
+//! `parse` never produces) does not survive rendering then parsing.
+//!
+//! Not covered, and why:
+//!
+//! - Error messages and `Display`. Both go through `format!`/`write!`,
+//!   which CBMC cannot execute here (formatting resolves the formatter's
+//!   function pointers to every candidate): a harness checking the three
+//!   messages was stopped after 11 minutes of CBMC time still in symbolic
+//!   execution, and one rendering three values with `Display` after 8
+//!   minutes; the parser's harnesses report the same for `format!`. The
+//!   stub replaces `std::fmt::format` by an empty string, so the harnesses
+//!   establish verdicts and values, not message text.
+//! - Symbolic contents. With a symbolic 1-byte input CBMC ran out of memory
+//!   (7 GB) after 394 s: the position found by `split_once` is symbolic, so
+//!   the length of `name` is too, which makes `str::contains` reach its
+//!   SIMD search. The specs are therefore checked on the literal tables
+//!   above (texts built at run time made CBMC lose track of the bytes in the
+//!   parser's harnesses); the class of texts is exhaustive only in where `:`
+//!   occurs, the other bytes being fixed letters. serde is not covered.
 
 use super::*;
 
@@ -20,25 +82,6 @@ fn spec_first_separator(bytes: &[u8]) -> Option<usize> {
 
 fn spec_contains_separator(bytes: &[u8]) -> bool {
     spec_first_separator(bytes).is_some()
-}
-
-/// Whether `needle` occurs in `haystack` (naive scan, written from the
-/// definition; `str::contains` would reach the SIMD search, whose
-/// intrinsics Kani does not model, on these message lengths).
-fn spec_mentions(haystack: &str, needle: &str) -> bool {
-    let (haystack, needle) = (haystack.as_bytes(), needle.as_bytes());
-    let mut start = 0;
-    while start + needle.len() <= haystack.len() {
-        let mut k = 0;
-        while k < needle.len() && haystack[start + k] == needle[k] {
-            k += 1;
-        }
-        if k == needle.len() {
-            return true;
-        }
-        start += 1;
-    }
-    false
 }
 
 /// The spec verdict of a text: which of the documented conditions a
@@ -64,7 +107,7 @@ impl SpecViolations {
 /// - otherwise split at the leftmost `"::"` into `module` and `name`: the
 ///   result is `Ok(Qualified { module, name })` iff `module` is non-empty,
 ///   `name` is non-empty and `name` contains no further `"::"`, else an
-///   error (messages: `error_messages_name_the_violation`);
+///   error (whose message is not inspected);
 /// - the accessors agree with the variant.
 fn check_parse(s: &str) -> Verdict {
     let bytes = s.as_bytes();
@@ -102,10 +145,9 @@ fn check_parse(s: &str) -> Verdict {
     Some(violations)
 }
 
-/// Replaces `std::fmt::format` (behind `format!`) in the harnesses that do
-/// not inspect error messages (with `-Z stubbing`): executing `format!` is
-/// out of reach for CBMC here (see the module doc). Messages are checked,
-/// unstubbed, in `error_messages_name_the_violation`.
+/// Replaces `std::fmt::format` (behind `format!`, which builds the error
+/// messages) with `-Z stubbing`: executing `format!` is out of reach for
+/// CBMC here (see the module doc), and the messages are not inspected.
 #[allow(dead_code)] // Referenced only by `#[kani::stub]`.
 fn format_stub(_: core::fmt::Arguments<'_>) -> String {
     String::new()
@@ -151,8 +193,8 @@ const COLON_TEXTS_UP_TO_3: [&str; 15] = [
 
 /// The same for exactly 4 bytes.
 const COLON_TEXTS_4: [&str; 16] = [
-    "abcd", ":bcd", "a:cd", "::cd", "ab:d", ":b:d", "a::d", ":::d", "abc:", ":bc:", "a:c:",
-    "::c:", "ab::", ":b::", "a:::", "::::",
+    "abcd", ":bcd", "a:cd", "::cd", "ab:d", ":b:d", "a::d", ":::d", "abc:", ":bc:", "a:c:", "::c:",
+    "ab::", ":b::", "a:::", "::::",
 ];
 
 /// The same for exactly 5 bytes.
@@ -176,18 +218,6 @@ const NON_ASCII_TEXTS: [&str; 8] = [
     "\u{e9}::\u{e8}::\u{ea}",
     "MAIN::\u{e9}t\u{e9}",
 ];
-
-/// `check_parse` on every valid UTF-8 input of 0 bytes (the empty string).
-#[kani::proof]
-#[kani::unwind(4)]
-#[kani::stub(std::fmt::format, format_stub)]
-fn parse_matches_spec_len0() {
-    let bytes: [u8; 0] = kani::any();
-    let Ok(text) = core::str::from_utf8(&bytes) else {
-        panic!("the empty string is valid UTF-8");
-    };
-    assert!(check_parse(text).is_none());
-}
 
 /// `check_parse` on every text of `COLON_TEXTS_UP_TO_3` (exact accept and
 /// reject verdicts; counts from an independent enumeration).
@@ -252,23 +282,6 @@ fn parse_matches_spec_non_ascii() {
             rejected: 3
         }
     );
-}
-
-/// Each documented error category, on one concrete input that violates
-/// only that condition: the message mentions it.
-#[kani::proof]
-#[kani::unwind(64)]
-fn error_messages_name_the_violation() {
-    for (input, phrase) in [
-        ("::a", "empty module name"),
-        ("a::", "empty name after"),
-        ("a::b::c", "multiple `::` separators"),
-    ] {
-        let Err(message) = parse_qualified_name(input) else {
-            panic!("malformed name accepted");
-        };
-        assert!(spec_mentions(&message, phrase));
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -368,36 +381,14 @@ round_trip_harnesses! {
     round_trip_unqualified: 7 => 6;
 }
 
-/// `Display` renders `module::name` and `name` exactly, on concrete values:
-/// a canonical qualified name parses back to itself; a non-canonical one
-/// whose module ends in `:` renders as `a:::b`, which parses to a different
-/// value (module `a`, name `:b`); an unqualified non-ASCII name. `FromStr`
-/// and `TryFrom<&str>` return what `parse_qualified_name` returns.
+/// The three entry points agree: `parse_qualified_name`, `FromStr`
+/// (`str::parse`) and `TryFrom<&str>` return the same result (value or
+/// error) on qualified, unqualified, non-ASCII and malformed texts.
 #[kani::proof]
-#[kani::unwind(16)]
-fn display_renders_documented_forms() {
-    let canonical = QualifiedName::Qualified {
-        module: "MAIN".to_owned(),
-        name: "x".to_owned(),
-    };
-    let rendered = canonical.to_string();
-    assert!(rendered == "MAIN::x");
-    assert!(parse_qualified_name(&rendered).as_ref().ok() == Some(&canonical));
-    let odd = QualifiedName::Qualified {
-        module: "a:".to_owned(),
-        name: "b".to_owned(),
-    };
-    let rendered = odd.to_string();
-    assert!(rendered == "a:::b");
-    assert!(!spec_round_trips(&odd));
-    let reparsed = QualifiedName::Qualified {
-        module: "a".to_owned(),
-        name: ":b".to_owned(),
-    };
-    assert!(parse_qualified_name(&rendered).as_ref().ok() == Some(&reparsed));
-    let plain = QualifiedName::Unqualified("\u{e9}".to_owned());
-    assert!(plain.to_string() == "\u{e9}");
-    for text in ["MAIN::x", "a:::b", "\u{e9}"] {
+#[kani::unwind(9)]
+#[kani::stub(std::fmt::format, format_stub)]
+fn entry_points_agree() {
+    for text in ["MAIN::x", "a:::b", "\u{e9}", "::a", "a::b::c"] {
         let expected = parse_qualified_name(text);
         assert!(QualifiedName::try_from(text) == expected);
         assert!(text.parse::<QualifiedName>() == expected);

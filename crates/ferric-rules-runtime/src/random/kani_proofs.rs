@@ -1,7 +1,82 @@
 //! Kani proof harnesses for `random` (`RandomState`, the per-engine copy of
 //! glibc's 31-word additive `random` stream).
 //!
-//! DOC PLACEHOLDER: finalized after the measurements.
+//! The reference is an independent transcription of glibc's
+//! `stdlib/random_r.c` for `TYPE_3` (degree 31, separation 3), the generator
+//! behind `srand`/`rand` on the pinned Linux CLIPS 6.30 reference:
+//! `glibc_srandom_r` (seed 0 replaced by 1; `state[0] = seed`; 30 words from
+//! the Park-Miller recurrence `16807 * x mod (2^31 - 1)` computed with
+//! Schrage's decomposition, `glibc_seed_step`; `fptr = &state[3]`,
+//! `rptr = &state[0]`; then `10 * 31 = 310` discarded draws) and
+//! `glibc_random_r` (`*fptr += (uint32_t) *rptr`, result `val >> 1`, two
+//! independently wrapping pointers). It keeps glibc's state type
+//! (`int32_t`), `uint32_t` sum and pointer structure; the `int32_t` seeding
+//! variable is held in an `i64` with its range asserted at every store, so
+//! every operation has its C value. It was not derived from random.rs, and
+//! `oracle_matches_published_streams` grounds it against glibc's published
+//! `rand()` stream for seed 1 and the reference-platform streams recorded in
+//! random.rs's unit tests.
+//!
+//! What is proved, on the production code:
+//!
+//! - `next_refines_glibc_random_r`: for every state with `front < 31` and the
+//!   glibc state related to it (`related`: the same words, `fptr = front`,
+//!   `rptr = (front + 28) % 31`), one `next()` returns glibc's result,
+//!   produces glibc's state and re-establishes the relation; the draw is in
+//!   `[0, 2^31)`; no overflow or out-of-bounds access. By induction, from
+//!   any related state every later draw agrees with glibc.
+//! - `seeded_is_safe_for_every_seed`: for every `u32` seed, `seeded` (the
+//!   recurrence, its `expect` and the 310 draws) has no arithmetic overflow
+//!   and no panic, and ends with `front = 3`.
+//! - `seeding_structure_for_every_seed` (with `next` stubbed by a counting
+//!   no-op, `-Z stubbing`): for every seed, `seeded` builds a state with
+//!   `front = 3` (glibc's pointers, under `related`), word 0 equal to the
+//!   seed with 0 replaced by 1, and words 1 to 30 below `2^31 - 1`, and then
+//!   calls `next` on it exactly 310 times (glibc's discarded draws).
+//! - `seeding_refines_glibc_seed_*` (`check_seeding`, unstubbed, one harness
+//!   per seed): for the seeds 0, 1, 2, 42, 127773, `2^31 - 2`, `2^31 - 1`,
+//!   `2^31`, `2^31 + 1` and `u32::MAX`, `seeded(seed)` is related to glibc
+//!   `srandom_r(seed)` (all 31 words bit for bit after the recurrence and the
+//!   310 discarded draws, and the pointers) and the next three draws agree.
+//! - `seed_zero_and_default_are_seed_one`: `seeded(0)` and `Default` are
+//!   exactly `seeded(1)` (glibc's documented replacement of seed 0).
+//! - `oracle_matches_published_streams`: the oracle reproduces glibc's
+//!   published `rand()` outputs for seed 1 (1804289383, 846930886,
+//!   1681692777) and the reference-platform values for seeds 42, `u32::MAX`
+//!   and `2^31`.
+//! - `next_preserves_nonzero_state`: on every in-range state with a non-zero
+//!   word, `next` keeps `front < 31` and a non-zero word.
+//! - `validate_snapshot_exact` (only with `--features serde`, where the
+//!   function exists): for every `front: usize` and every 31 words,
+//!   `validate_snapshot` accepts iff `front < 31` and some word is non-zero
+//!   (an independent predicate), and every accepted state draws without
+//!   panicking and stays accepted. Together with the two previous items it
+//!   accepts every state reachable from any seed: the state `seeded` draws
+//!   from has `front = 3` and a non-zero word 0, and `next` preserves both
+//!   properties. It is a structural check (safe to draw from, not the
+//!   all-zero stream), not a reachability check, and the code claims no
+//!   more (it has no doc comment).
+//! - `next_rejects_out_of_range_front` (`should_panic`): `next()` on an
+//!   unvalidated state with `front >= 31` panics (bounds or overflow check);
+//!   its last cover, placed after the call, is reported UNREACHABLE, which
+//!   shows that no such call returns normally.
+//!
+//! Bounds: the seeding loops are fully unrolled (30 recurrence steps, 310
+//! draws, unwind 312); the `next` harnesses are single steps on fully
+//! symbolic states.
+//!
+//! Gaps: glibc refinement of the seeded table, and hence of the stream after
+//! seeding, is proved only for the listed seeds; for an arbitrary seed only
+//! its structure (above) and safety are. With a symbolic seed, comparing
+//! the production table with the oracle needs the solver to prove that two
+//! 64-bit divisions by 127773 of equal operands agree (CBMC encodes each
+//! `/` and `%` as a separate relational divider), which exceeded the budget:
+//! the 30 words compared one step at a time timed out at 1200 s (5 solver
+//! runs of 8-154 s, the sixth unfinished), and so did the first word alone
+//! (3 solver runs of 27-323 s, the fourth unfinished); earlier attempts
+//! comparing the whole seeded state or a 16-seed window also timed out. The
+//! oracle is a transcription of glibc's algorithm, not glibc itself. The
+//! `seed` builtin's `i64 -> u32` conversion (environment.rs) is not covered.
 
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -163,29 +238,6 @@ fn glibc_view(prod: &RandomState) -> GlibcRandomData {
     }
 }
 
-/// Whether `words` is glibc's seed table for `seed`, stated word by word:
-/// `words[0]` is the (non-zero) seed and every later word is the seeding
-/// step of the one before. By induction on `i` this holds iff
-/// `words[i] == glibc_seed_table(seed).state[i]` for every `i` (both are
-/// defined by the same first word and the same step); the per-word form
-/// keeps each solver query to one step (see
-/// `seed_table_matches_glibc_for_every_seed`).
-#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
-fn is_glibc_seed_table(words: &[u32; DEG], seed: u32) -> bool {
-    if words[0] != glibc_nonzero_seed(seed) {
-        return false;
-    }
-    let mut i = 1;
-    while i < DEG {
-        let previous = i64::from(words[i - 1] as i32);
-        if words[i] as i32 != glibc_seed_step(previous) as i32 {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
 /// Independent statement of "some word is non-zero".
 fn spec_some_nonzero(words: &[u32; 31]) -> bool {
     let mut i = 0;
@@ -260,9 +312,9 @@ fn next_preserves_nonzero_state() {
 }
 
 /// `next()` on an unvalidated out-of-range `front` panics (index bounds or
-/// overflow check) instead of reading out of bounds. The last cover must be
-/// reported UNSATISFIABLE: it is the claim that no such state draws
-/// normally (`should_panic` alone only shows that some input panics).
+/// overflow check) instead of reading out of bounds. The last cover is
+/// expected to be reported UNREACHABLE: it is the claim that no such state
+/// draws normally (`should_panic` alone only shows that some input panics).
 #[kani::proof]
 #[kani::should_panic]
 fn next_rejects_out_of_range_front() {
@@ -272,67 +324,42 @@ fn next_rejects_out_of_range_front() {
     kani::cover!(front > usize::MAX - 28, "front whose rear index overflows");
     let mut state = RandomState { words, front };
     let _ = state.next();
-    kani::cover!(true, "next returned on an out-of-range front (must be UNSATISFIABLE)");
+    kani::cover!(
+        true,
+        "next returned on an out-of-range front (expected UNREACHABLE)"
+    );
 }
 
 // ---------------------------------------------------------------------------
 // Seeding, for every seed
 // ---------------------------------------------------------------------------
 
-/// For every `u32` seed, `seeded` builds glibc's seed table: with `next`
-/// replaced by a counting no-op, `seeded(seed)` returns the 31 words of
-/// glibc `srandom_r(seed)` before its discarded draws
-/// (`is_glibc_seed_table`), with `front = rand_sep = 3` (which, with
-/// `rptr = 0 = (3 + 28) % 31`, is the relation of `related`), after calling
-/// `next` exactly 310 times (glibc's `10 * rand_deg` discarded draws). Its
-/// arithmetic does not overflow and its `expect` never fires, for every
-/// seed (Kani's default checks).
+/// For every seed, the structure of `seeded` around its recurrence: with
+/// `next` replaced by a counting no-op, `seeded(seed)` calls `next` exactly
+/// 310 times (glibc's `10 * rand_deg` discarded draws) and then returns
+/// the state it drew from, whose `front` is 3 (glibc's
+/// `fptr = &state[rand_sep]`, with `rptr = &state[0]` 28 words after it
+/// modulo 31: the relation of `related`), whose word 0 is the seed with 0
+/// replaced by 1 (glibc's seed rule, so never 0), and whose other 30 words
+/// are below `2^31 - 1` (residues of the Park-Miller recurrence). The
+/// recurrence's arithmetic and its `expect` are checked for every seed.
 #[kani::proof]
 #[kani::unwind(312)]
 #[kani::stub(RandomState::next, next_counting_stub)]
-fn seed_table_matches_glibc_for_every_seed() {
-    let seed: u32 = kani::any();
-    let table = RandomState::seeded(seed);
-    assert_eq!(NEXT_CALLS.load(Ordering::Relaxed), 310);
-    assert_eq!(table.front, SEP);
-    assert!(is_glibc_seed_table(&table.words, seed));
-    assert!(table.words[0] != 0);
-    kani::cover!(seed == 0, "seed 0");
-    kani::cover!(seed >= 1 << 31, "negative int32_t seed");
-    kani::cover!(table.words[30] == 0, "recurrence collapses to 0");
-}
-
-/// The same as `seed_table_matches_glibc_for_every_seed`, compared with the
-/// whole oracle table at once (`related` against `glibc_seed_table(seed)`).
-#[kani::proof]
-#[kani::unwind(312)]
-#[kani::stub(RandomState::next, next_counting_stub)]
-fn seed_table_equals_glibc_table_for_every_seed() {
-    let seed: u32 = kani::any();
-    let table = RandomState::seeded(seed);
-    assert_eq!(NEXT_CALLS.load(Ordering::Relaxed), 310);
-    assert!(related(&table, &glibc_seed_table(seed)));
-    kani::cover!(seed == 0, "seed 0");
-    kani::cover!(seed >= 1 << 31, "negative int32_t seed");
-}
-
-/// For every seed, the first seeding step of `seeded` (the loop body of
-/// random.rs:26-30 applied to `previous = seed as i32`) gives glibc's first
-/// seeding step, and word 0 is glibc's `state[0]`.
-#[kani::proof]
-#[kani::unwind(312)]
-#[kani::stub(RandomState::next, next_counting_stub)]
-#[allow(clippy::cast_possible_wrap)]
-fn first_seed_step_matches_glibc_for_every_seed() {
+fn seeding_structure_for_every_seed() {
     let seed: u32 = kani::any();
     let table = RandomState::seeded(seed);
     assert_eq!(NEXT_CALLS.load(Ordering::Relaxed), 310);
     assert_eq!(table.front, SEP);
     assert_eq!(table.words[0], glibc_nonzero_seed(seed));
-    let expected = glibc_seed_step(i64::from(glibc_nonzero_seed(seed) as i32));
-    assert!(i64::from(table.words[1]) == expected);
+    let mut i = 1;
+    while i < DEG {
+        assert!(table.words[i] < 0x7FFF_FFFF);
+        i += 1;
+    }
     kani::cover!(seed == 0, "seed 0");
     kani::cover!(seed >= 1 << 31, "negative int32_t seed");
+    kani::cover!(table.words[30] == 0, "recurrence collapses to 0");
 }
 
 /// The unstubbed `seeded` is free of arithmetic overflow and panics for
@@ -353,15 +380,11 @@ fn seeded_is_safe_for_every_seed() {
 
 /// Seeding checks for one seed, unstubbed: `seeded(seed)` is related to
 /// glibc `srandom_r(seed)` (the table and the 310 discarded draws agree) and
-/// the next three draws agree. Also checks, on this seed, that the per-word
-/// form `is_glibc_seed_table` holds of glibc's own table.
-#[allow(clippy::cast_sign_loss)]
+/// the next three draws agree.
 fn check_seeding(seed: u32) {
     let mut prod = RandomState::seeded(seed);
     let mut glibc = glibc_srandom_r(seed);
     assert!(related(&prod, &glibc));
-    let table = glibc_seed_table(seed).state.map(|w| w as u32);
-    assert!(is_glibc_seed_table(&table, seed));
     let mut k = 0;
     while k < 3 {
         let p = prod.next();
@@ -372,28 +395,39 @@ fn check_seeding(seed: u32) {
     assert!(related(&prod, &glibc));
 }
 
-/// `check_seeding` on edge seeds: 0 (replaced by 1), 1, 2, 42, the Schrage
-/// quotient boundary 127773, `2^31 - 2`, `2^31 - 1` (whose recurrence
-/// collapses to 0, as in glibc), `2^31` and `2^31 + 1` (negative as
-/// `int32_t`) and `u32::MAX`; and `seeded(0)` and `Default` are exactly
-/// `seeded(1)`.
+macro_rules! seeding_harnesses {
+    ($($name:ident: $seed:expr;)*) => {$(
+        /// `check_seeding` on one edge seed (one harness per seed keeps the
+        /// number of properties within what Kani's driver can collect).
+        #[kani::proof]
+        #[kani::unwind(312)]
+        fn $name() {
+            check_seeding($seed);
+        }
+    )*};
+}
+
+// Edge seeds: 0 (replaced by 1), 1, 2, 42, the Schrage quotient boundary
+// 127773, `2^31 - 2`, `2^31 - 1` (whose recurrence collapses to 0, as in
+// glibc), `2^31` and `2^31 + 1` (negative as `int32_t`) and `u32::MAX`.
+seeding_harnesses! {
+    seeding_refines_glibc_seed_0: 0;
+    seeding_refines_glibc_seed_1: 1;
+    seeding_refines_glibc_seed_2: 2;
+    seeding_refines_glibc_seed_42: 42;
+    seeding_refines_glibc_seed_127773: 127_773;
+    seeding_refines_glibc_seed_2_31_minus_2: 0x7FFF_FFFE;
+    seeding_refines_glibc_seed_2_31_minus_1: 0x7FFF_FFFF;
+    seeding_refines_glibc_seed_2_31: 0x8000_0000;
+    seeding_refines_glibc_seed_2_31_plus_1: 0x8000_0001;
+    seeding_refines_glibc_seed_u32_max: u32::MAX;
+}
+
+/// `seeded(0)` and `Default` are exactly `seeded(1)` (glibc's documented
+/// replacement of seed 0).
 #[kani::proof]
 #[kani::unwind(312)]
-fn seeding_refines_glibc_at_edge_seeds() {
-    for seed in [
-        0u32,
-        1,
-        2,
-        42,
-        127_773,
-        0x7FFF_FFFE,
-        0x7FFF_FFFF,
-        0x8000_0000,
-        0x8000_0001,
-        u32::MAX,
-    ] {
-        check_seeding(seed);
-    }
+fn seed_zero_and_default_are_seed_one() {
     let zero = RandomState::seeded(0);
     let one = RandomState::seeded(1);
     let default = RandomState::default();
