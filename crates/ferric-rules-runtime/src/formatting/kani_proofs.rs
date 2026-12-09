@@ -17,9 +17,6 @@
 //!   the documented `[-0]*digits[.digits]` order (leading zeros are the
 //!   zero flag; misordered modifiers are `Malformed`, reporting the
 //!   directive).
-//! - `parse_directive_window_concrete`: a conversion 74 bytes after `%`
-//!   ends a directive and one byte later the directive is literal text
-//!   (CLIPS's 75-byte directive buffer).
 //! - `render_integer_{decimal,unsigned,octal,hex}_matches_c`: for every
 //!   `i64`, both flags, width 0..=3 and precision none or 0..=3, the
 //!   output is C's: spaces / sign / zero fill / precision zeros / the
@@ -48,33 +45,84 @@
 //!   flag and precision, at widths 0 and 3:
 //!   the byte (U+FFFD for >= 128), padded; for NUL only right-aligned
 //!   padding survives.
+//! - `parse_matches_reference_ascii_len1`: `parse` of every 1-byte ASCII
+//!   control string (NUL included) agrees with a reference parser written
+//!   from the doc comments (see the section comment above `spec_parse`).
+//! - `parse_matches_reference_chosen`: `parse` agrees with that reference
+//!   on 20 chosen control strings of up to 4 bytes, one per case of the
+//!   grammar: text runs, the five `%` controls, directives with flags,
+//!   width and precision, literal incomplete directives (at the end and
+//!   before `%`), the NUL cut, `InvalidFlag` on an ASCII byte and on a
+//!   UTF-8 lead byte (reported as U+FFFD, so no slice splits a character),
+//!   and `Malformed`, each error with the exact directive text.
+//! - `parse_field_limits_concrete`, `parse_spec_width_overflow_concrete`:
+//!   widths and precisions of 4096 are accepted (also after flags with
+//!   leading zeros); 4097, and a width whose digits overflow `usize`, are
+//!   `FieldTooLarge`, reporting the directive.
 //!
-//! The run status of each harness is in the verification report; some of
-//! the harnesses above did not finish on the 7 GB machine used.
+//! Stubbed harnesses (compiled only with `--cfg kani_stubbing`, run with
+//! `-Z stubbing`, as for field_scanner's proofs; not part of `just
+//! verify-kani`). They replace core's `<f64 as LowerExp>::fmt`, which
+//! production calls (through `format!("{:.*e}")`) for the correctly
+//! rounded digits of a finite magnitude; everything production does with
+//! that spelling runs for real:
+//!
+//! - `render_float_general_matches_c_given_digits`,
+//!   `render_float_scientific_matches_c_given_digits`: for every finite
+//!   value (any bit pattern), both flags, width <= 3 and precision none or
+//!   0..=3, `%g` and `%e` are exactly C11 7.21.6.1's, computed by a
+//!   reference from the digits and exponent of the `%e` rounding: the
+//!   notation switch (`p > x >= -4`), trailing-zero and point removal, the
+//!   `0.000ddd` form, the two-digit signed exponent, signed zero, sign and
+//!   padding. The stub writes Rust's spelling of arbitrary digits and an
+//!   exponent in -324..=308 (`ghost_digit`, `ghost_exponent`, a fixed
+//!   function of the value's bits), so this holds for whatever correctly
+//!   rounded digits core produces.
+//! - `append_clips_float_matches_c_given_digits`: the same for CLIPS's
+//!   `%.15g` with `.0` appended when the result has neither `.` nor `e`
+//!   (only the appended text decides) [15 digits; digits 13 and 14 share
+//!   bits with the exponent, so they are not independent of it].
+//! - `append_clips_float_chosen_values`: with the true 15-digit roundings
+//!   of 20 chosen values (`TRUE_DIGITS`, computed outside this crate with
+//!   CPython's correctly rounded `'%.14e'`), `append_clips_float` gives the
+//!   C `'%.15g'` spelling plus `.0`: 1.0, -1.0, 0.5, 100.0, 0.1, 0.1+0.2,
+//!   1e14 / 1e15 / 1e16 and 999999999999999.5 (the `%g` notation switch at
+//!   15 digits), 1e-4 / 1e-5 (the switch at -4), the smallest subnormal,
+//!   the largest subnormal, the smallest normal, the largest finite value,
+//!   2^53, 1.2345678901234568e17, 1234.5678 and -1.5e-7.
+//!
+//! Trusted base of the stubbed harnesses: core's `LowerExp` writes the
+//! correctly rounded digits in the shape the stub writes (and, for the
+//! chosen values, CPython's digits are those digits).
 //!
 //! Gaps:
 //!
-//! - `parse` itself is checked only on the concrete window inputs. A
-//!   reference parse compared on every ASCII control string ran out of
-//!   memory in symbolic execution at 3 and even 2 bytes (the `InvalidFlag`
-//!   path's `from_utf8_lossy` over a symbolic span, and `str::split`'s
-//!   alignment-dependent `memchr`, dominate); `parse_spec` on 4-byte
-//!   modifiers (needed to cross 4096) did not finish in 20 minutes, and on
-//!   chosen 4- to 21-byte modifiers ran out of memory. So text splitting,
-//!   `%n %r %t %v %%`, the NUL cut, `InvalidFlag` and `FieldTooLarge` are
-//!   unverified here (they are unit-tested in formatting.rs).
-//! - Finite non-zero floats. `render_float` and `append_clips_float` format
-//!   them with core's float formatting (Grisu with a Dragon bignum
-//!   fallback), and Kani does not get through it even for one concrete
-//!   value: `append_clips_float(0.1)` was still in symbolic execution of
-//!   the Dragon fallback after 11.5 minutes and was abandoned. So the
-//!   1e15/1e16 and 1e-5 boundaries, subnormals and integral values are
-//!   unverified here (they are unit-tested in formatting.rs), and the
-//!   `general` rounding and notation choice is checked only through zero.
-//! - `c_exponent` (Rust's `1.5e3` to C's `1.5e+03`) has no harness of its
-//!   own: one over every 3-byte mantissa and every exponent -400..=400 ran
-//!   out of memory after 13 minutes.
-//! - Widths and precisions are far below `MAX_FIELD`; strings are 3 bytes.
+//! - Finite non-zero floats through core's real float formatting. Kani
+//!   does not get through Grisu with its Dragon fallback even for one
+//!   concrete value (`append_clips_float(0.1)` was still in symbolic
+//!   execution of the Dragon fallback after 11.5 minutes in the previous
+//!   pass), hence the stub above. `%f` of a finite non-zero value
+//!   (`Display` with a precision) is not covered at all.
+//! - `parse` on symbolic control strings stops at 1 byte: every ASCII
+//!   string of 2 bytes ran out of memory in symbolic execution after 327 s
+//!   (the `InvalidFlag` path's `from_utf8_lossy` and owned copy over a
+//!   symbolic span, `str::split`'s `memchr` on a symbolic remainder and
+//!   the `usize` parse dominate), as in the previous pass. So text
+//!   splitting, controls, the NUL cut and the errors are checked on the
+//!   chosen strings above, `parse_spec` alone on every 3-byte modifier,
+//!   and `FieldTooLarge` only on concrete strings.
+//! - The 75-byte directive window (`DIRECTIVE_CAPACITY`) is not checked:
+//!   it needs control strings of 75 bytes or more, and `parse` of two such
+//!   concrete strings ran out of memory in symbolic execution (163 s): from
+//!   16 bytes on, `str::split`'s `memchr` takes its alignment-dependent
+//!   word-at-a-time path, which Kani models with a symbolic alignment. A
+//!   concrete harness with a 25-byte width also ran out of memory (276 s),
+//!   hence the `usize` overflow is checked on `parse_spec` alone.
+//! - Widths and precisions in the rendering harnesses are far below
+//!   `MAX_FIELD`; `%s` texts are 3 bytes.
+
+// `cfg(kani_stubbing)` gates the stubbed harnesses (see above).
+#![allow(unexpected_cfgs)]
 
 use super::*;
 
@@ -191,27 +239,311 @@ fn parse_spec_matches_reference_len3() {
     kani::cover!(!accepted && bytes == *b"..1");
 }
 
-/// The 75-byte directive window: a conversion 74 bytes after `%` ends a
-/// directive; one byte later the directive is literal text, as is an
-/// incomplete directive at the end. Over-long digit strings are too large.
-#[kani::proof]
-#[kani::unwind(80)]
-fn parse_directive_window_concrete() {
-    // `%`, 73 `-`, `d`: the conversion is the 74th byte after `%`.
-    let at_limit = "%-------------------------------------------------------------------------d";
-    let pieces = parse(at_limit).unwrap();
-    assert!(pieces.len() == 1);
-    let left = Spec {
-        left: true,
-        ..Spec::default()
+// ---------------------------------------------------------------------------
+// Reference for whole control strings, from the doc comments of `parse`,
+// `Piece`, `FormatError` and `DIRECTIVE_CAPACITY` and docs/compatibility.md
+// (`format`): the string ends at its first NUL; text runs up to the next
+// `%`; `%n %r %t %v %%` are the controls LF, CR, TAB, VT and `%`; any
+// other `%` starts a directive, whose bytes after the `%` (at most 74, as
+// CLIPS copies at most 75 bytes with the `%`) are modifiers `0-9 . -`
+// until a conversion letter `d o x u c s e f g`; a byte that is neither
+// is `InvalidFlag` (reporting the directive through that byte); a
+// directive cut short by a `%`, the end or the 75-byte limit is literal
+// text; a complete one has its modifiers read by `spec_modifiers`.
+// ---------------------------------------------------------------------------
+
+/// Longest control string in the symbolic `parse` harnesses.
+const MAX_CONTROL: usize = 4;
+
+/// A piece as the reference sees it.
+#[derive(Clone, Copy)]
+enum SpecPiece {
+    /// Literal text: the control string's bytes in this range.
+    Span(usize, usize),
+    /// A `%n`-style control: the one byte it stands for.
+    Control(u8),
+    /// A conversion letter and the modifiers' byte range.
+    Directive(u8, usize, usize),
+}
+
+/// What `parse` should return: the pieces, or an error with the byte range
+/// of the directive it reports.
+struct SpecParse {
+    pieces: [SpecPiece; MAX_CONTROL],
+    count: usize,
+    error: Option<(u8, usize, usize)>,
+}
+
+/// Error kinds in `SpecParse::error`.
+const INVALID_FLAG: u8 = 0;
+const MALFORMED: u8 = 1;
+const TOO_LARGE: u8 = 2;
+
+/// A `format` conversion letter.
+fn spec_conversion(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'd' | b'o' | b'x' | b'u' | b'c' | b's' | b'e' | b'f' | b'g'
+    )
+}
+
+/// The byte a `%n`-style control stands for.
+fn spec_control(byte: u8) -> Option<u8> {
+    match byte {
+        b'n' => Some(b'\n'),
+        b'r' => Some(b'\r'),
+        b't' => Some(b'\t'),
+        b'v' => Some(0x0b),
+        b'%' => Some(b'%'),
+        _ => None,
+    }
+}
+
+/// The reference reading of `control` (at most `MAX_CONTROL` bytes).
+fn spec_parse(control: &[u8]) -> SpecParse {
+    let mut out = SpecParse {
+        pieces: [SpecPiece::Control(0); MAX_CONTROL],
+        count: 0,
+        error: None,
     };
-    assert!(pieces[0] == Piece::Directive(Conversion::Decimal, left));
-    // `%`, 74 `-`, `d`: the window closes before the conversion.
-    let past_limit = "%--------------------------------------------------------------------------d";
-    let pieces = parse(past_limit).unwrap();
-    assert!(pieces.len() == 2);
-    assert!(matches!(pieces[0], Piece::Text(text) if text.len() == 75));
-    assert!(matches!(pieces[1], Piece::Text("d")));
+    let mut n = control.len();
+    let mut i = control.len();
+    while i > 0 {
+        i -= 1;
+        if control[i] == 0 {
+            n = i;
+        }
+    }
+    let mut i = 0;
+    while i < n {
+        let piece;
+        if control[i] != b'%' {
+            let mut j = i;
+            while j < n && control[j] != b'%' {
+                j += 1;
+            }
+            piece = SpecPiece::Span(i, j);
+            i = j;
+        } else if let Some(byte) = (i + 1 < n).then(|| spec_control(control[i + 1])).flatten() {
+            piece = SpecPiece::Control(byte);
+            i += 2;
+        } else {
+            let limit = n.min(i + 75);
+            let mut k = i + 1;
+            while k < limit
+                && control[k] != b'%'
+                && !spec_conversion(control[k])
+                && (control[k].is_ascii_digit() || control[k] == b'.' || control[k] == b'-')
+            {
+                k += 1;
+            }
+            if k < limit && spec_conversion(control[k]) {
+                match spec_modifiers(&control[i + 1..k]) {
+                    Some(Ok(_)) => piece = SpecPiece::Directive(control[k], i + 1, k),
+                    Some(Err(())) => {
+                        out.error = Some((TOO_LARGE, i, k + 1));
+                        return out;
+                    }
+                    None => {
+                        out.error = Some((MALFORMED, i, k + 1));
+                        return out;
+                    }
+                }
+                i = k + 1;
+            } else if k < limit && control[k] != b'%' {
+                out.error = Some((INVALID_FLAG, i, k + 1));
+                return out;
+            } else {
+                piece = SpecPiece::Span(i, k);
+                i = k;
+            }
+        }
+        out.pieces[out.count] = piece;
+        out.count += 1;
+    }
+    out
+}
+
+/// The conversion a letter names, per the `Conversion` doc order.
+fn spec_conversion_kind(byte: u8) -> Conversion {
+    match byte {
+        b'd' => Conversion::Decimal,
+        b'o' => Conversion::Octal,
+        b'x' => Conversion::Hex,
+        b'u' => Conversion::Unsigned,
+        b'c' => Conversion::Character,
+        b's' => Conversion::Lexeme,
+        b'e' => Conversion::Scientific,
+        b'f' => Conversion::Fixed,
+        _ => Conversion::General,
+    }
+}
+
+/// `String::from_utf8_lossy` of a directive that ends at the first byte
+/// that is not a modifier, as the reference expects it: the bytes before
+/// it, then that byte if ASCII, else U+FFFD (it is then a UTF-8 lead byte
+/// cut from its character).
+fn check_lossy_directive(got: &[u8], control: &[u8], start: usize, end: usize) {
+    let last = control[end - 1];
+    let tail: &[u8] = if last < 0x80 {
+        &[last]
+    } else {
+        "\u{fffd}".as_bytes()
+    };
+    let head = end - 1 - start;
+    assert!(got.len() == head + tail.len());
+    assert!(bytes_eq::<MAX_CONTROL>(
+        &got[..head],
+        &control[start..end - 1]
+    ));
+    assert!(bytes_eq::<3>(&got[head..], tail));
+}
+
+/// `parse(control)` against `spec_parse`. Returns the number of pieces, or
+/// 10 + the error kind, for covers.
+fn check_parse(control: &str) -> usize {
+    let bytes = control.as_bytes();
+    let expected = spec_parse(bytes);
+    match (parse(control), expected.error) {
+        (Ok(pieces), None) => {
+            assert!(pieces.len() == expected.count);
+            let mut p = 0;
+            while p < MAX_CONTROL {
+                if p < pieces.len() {
+                    match (&pieces[p], expected.pieces[p]) {
+                        (Piece::Text(text), SpecPiece::Span(a, b)) => {
+                            assert!(bytes_eq::<MAX_CONTROL>(text.as_bytes(), &bytes[a..b]));
+                        }
+                        (Piece::Text(text), SpecPiece::Control(byte)) => {
+                            assert!(bytes_eq::<1>(text.as_bytes(), &[byte]));
+                        }
+                        (Piece::Directive(kind, spec), SpecPiece::Directive(letter, a, b)) => {
+                            assert!(*kind == spec_conversion_kind(letter));
+                            assert!(spec_modifiers(&bytes[a..b]) == Some(Ok(*spec)));
+                        }
+                        _ => panic!("piece differs from the reference"),
+                    }
+                }
+                p += 1;
+            }
+            pieces.len()
+        }
+        (Err(FormatError::InvalidFlag { directive }), Some((INVALID_FLAG, a, b))) => {
+            check_lossy_directive(directive.as_bytes(), bytes, a, b);
+            10 + usize::from(INVALID_FLAG)
+        }
+        (Err(FormatError::Malformed { directive }), Some((MALFORMED, a, b))) => {
+            assert!(bytes_eq::<MAX_CONTROL>(directive.as_bytes(), &bytes[a..b]));
+            10 + usize::from(MALFORMED)
+        }
+        (Err(FormatError::FieldTooLarge { directive }), Some((TOO_LARGE, a, b))) => {
+            assert!(bytes_eq::<MAX_CONTROL>(directive.as_bytes(), &bytes[a..b]));
+            10 + usize::from(TOO_LARGE)
+        }
+        _ => panic!("parse differs from the reference"),
+    }
+}
+
+/// `parse` of every ASCII control string of exactly `N` bytes (all 128
+/// ASCII values, NUL included, at every position).
+fn check_parse_ascii<const N: usize>() -> ([u8; N], usize) {
+    let bytes: [u8; N] = kani::any();
+    let mut i = 0;
+    while i < N {
+        kani::assume(bytes[i] < 0x80);
+        i += 1;
+    }
+    let control = core::str::from_utf8(&bytes).unwrap();
+    (bytes, check_parse(control))
+}
+
+/// `parse` agrees with the reference on every ASCII control string of 1
+/// byte.
+#[kani::proof]
+#[kani::unwind(6)]
+#[kani::solver(kissat)]
+fn parse_matches_reference_ascii_len1() {
+    let (bytes, result) = check_parse_ascii::<1>();
+    kani::cover!(result == 1 && bytes[0] == b'%');
+    kani::cover!(result == 0 && bytes[0] == 0);
+    kani::cover!(result == 1 && bytes[0] == b'a');
+}
+
+/// `parse` agrees with the reference on chosen control strings of up to 4
+/// bytes, one per case of the grammar: text runs, each `%` control, a
+/// `%` control after text, directives with flags, width and precision, a
+/// literal incomplete directive at the end and before `%`, the NUL cut,
+/// `InvalidFlag` on ASCII and on a UTF-8 lead byte (reported as U+FFFD),
+/// and `Malformed` for misordered modifiers. Returns are piece counts or
+/// 10 + the error kind.
+#[kani::proof]
+#[kani::unwind(8)]
+fn parse_matches_reference_chosen() {
+    assert!(check_parse("") == 0);
+    assert!(check_parse("ab") == 1);
+    assert!(check_parse("a%nb") == 3);
+    assert!(check_parse("%r%t") == 2);
+    assert!(check_parse("%v%%") == 2);
+    assert!(check_parse("%-5x") == 1);
+    assert!(check_parse("%0.f") == 1);
+    assert!(check_parse("%.2g") == 1);
+    assert!(check_parse("%5") == 1);
+    assert!(check_parse("%5%d") == 2);
+    assert!(check_parse("ab\0%") == 1);
+    assert!(check_parse("\0%q") == 0);
+    assert!(check_parse("%5q") == 10);
+    assert!(check_parse("%é") == 10);
+    assert!(check_parse("a%-z") == 10);
+    assert!(check_parse("%5-d") == 11);
+    assert!(check_parse("%..e") == 11);
+    assert!(check_parse("%c%s") == 2);
+    assert!(check_parse("%o%u") == 2);
+    assert!(check_parse("%d%e") == 2);
+}
+
+/// `parse` at the `MAX_FIELD` (4096) limit, on chosen control strings:
+/// widths and precisions of 4096 are accepted (also after flags written
+/// with leading zeros); 4097 is `FieldTooLarge`, reporting the directive.
+/// (Strings of 16 bytes or more go through `memchr`'s alignment-dependent
+/// loop and ran out of memory; see the module doc.)
+#[kani::proof]
+#[kani::unwind(12)]
+fn parse_field_limits_concrete() {
+    let spec = |left: bool, zero: bool, width: usize, precision: Option<usize>| Spec {
+        left,
+        zero,
+        width,
+        precision,
+    };
+    let directive = |conversion: Conversion, spec: Spec| [Piece::Directive(conversion, spec)];
+    assert!(
+        parse("%4096d").unwrap() == directive(Conversion::Decimal, spec(false, false, 4096, None))
+    );
+    assert!(
+        parse("%.4096f").unwrap()
+            == directive(Conversion::Fixed, spec(false, false, 0, Some(4096)))
+    );
+    assert!(
+        parse("%-004096s").unwrap() == directive(Conversion::Lexeme, spec(true, true, 4096, None))
+    );
+    for control in ["%4097d", "%.4097e", "%1.99999g"] {
+        let Err(FormatError::FieldTooLarge { directive }) = parse(control) else {
+            panic!("not FieldTooLarge");
+        };
+        assert!(directive == control);
+    }
+}
+
+/// `parse_spec` of a width that overflows `usize` is `FieldTooLarge`
+/// (the digits parse as `usize::MAX`), reporting the directive.
+#[kani::proof]
+#[kani::unwind(30)]
+fn parse_spec_width_overflow_concrete() {
+    let result = parse_spec("99999999999999999999999", "%99999999999999999999999x");
+    let Err(FormatError::FieldTooLarge { directive }) = result else {
+        panic!("not FieldTooLarge");
+    };
+    assert!(directive == "%99999999999999999999999x");
 }
 
 // ---------------------------------------------------------------------------
@@ -707,4 +1039,474 @@ fn render_character_matches_c() {
     kani::cover!(byte == 0 && !left && wide == 2);
     kani::cover!(byte == 200 && left && wide == 5 && narrow == 3);
     kani::cover!(byte == b'A' && narrow == 1);
+}
+
+// ---------------------------------------------------------------------------
+// Finite floats with core's `LowerExp` for `f64` stubbed (`cfg(kani_stubbing)`,
+// run with `-Z stubbing`; see the module doc). Production turns Rust's
+// `{:.*e}` spelling (`d.ddde<exp>`) into C's `%e` and `%g`; these harnesses
+// check that translation against C11 7.21.6.1 for any digits and exponent
+// (`ghost_*`), and the whole CLIPS spelling for chosen values with their
+// true digits (`TRUE_DIGITS`).
+// ---------------------------------------------------------------------------
+
+/// Most digits the ghost stub writes (precision 14 is 15 digits).
+#[cfg(kani_stubbing)]
+const MAX_DIGITS: usize = 15;
+
+/// Digit `i` of the spelling the ghost stub writes for a finite
+/// non-negative value with bits `bits`: an arbitrary but fixed function of
+/// the bits, so a harness can recompute it. Zero gives all zeros, any other
+/// value a non-zero first digit. Digit 0 comes from bits 0..4 and digit
+/// `i` from bits `4i..4i+4`, so digits 0..=12 are independent of each
+/// other and of the exponent (bits 52..63).
+#[cfg(kani_stubbing)]
+fn ghost_digit(bits: u64, i: usize) -> u8 {
+    if bits == 0 {
+        0
+    } else if i == 0 {
+        1 + u8::try_from((bits & 0xf) % 9).unwrap()
+    } else {
+        u8::try_from(((bits >> (4 * i)) & 0xf) % 10).unwrap()
+    }
+}
+
+/// The decimal exponent the ghost stub writes: 0 for zero, otherwise
+/// anything in -324..=308 (the range of `f64` decimal exponents).
+#[cfg(kani_stubbing)]
+fn ghost_exponent(bits: u64) -> i32 {
+    if bits == 0 {
+        0
+    } else {
+        i32::try_from((bits >> 52) % 633).unwrap() - 324
+    }
+}
+
+/// Writes `d.ddd` and `e<exponent>` as Rust's `LowerExp` does for an
+/// explicit precision: `precision` digits after the point (no point for
+/// 0), the exponent in decimal with `-` only when negative.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn write_lower_exp(
+    f: &mut core::fmt::Formatter<'_>,
+    digit: impl Fn(usize) -> u8,
+    precision: usize,
+    exponent: i32,
+) -> core::fmt::Result {
+    use core::fmt::Write as _;
+    f.write_char(char::from(b'0' + digit(0)))?;
+    if precision > 0 {
+        f.write_char('.')?;
+    }
+    let mut i = 1;
+    while i < MAX_DIGITS {
+        if i <= precision {
+            f.write_char(char::from(b'0' + digit(i)))?;
+        }
+        i += 1;
+    }
+    f.write_char('e')?;
+    if exponent < 0 {
+        f.write_char('-')?;
+    }
+    let magnitude = exponent.unsigned_abs();
+    let hundreds = u8::try_from(magnitude / 100).unwrap();
+    let tens = u8::try_from(magnitude / 10 % 10).unwrap();
+    let ones = u8::try_from(magnitude % 10).unwrap();
+    if magnitude >= 100 {
+        f.write_char(char::from(b'0' + hundreds))?;
+    }
+    if magnitude >= 10 {
+        f.write_char(char::from(b'0' + tens))?;
+    }
+    f.write_char(char::from(b'0' + ones))
+}
+
+/// Ghost stub for `<f64 as LowerExp>::fmt`: Rust's shape with the ghost
+/// digits and exponent, standing for any correctly rounded result.
+/// Production only formats magnitudes of finite values with an explicit
+/// precision; the stub asserts that.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_lower_exp_ghost(value: &f64, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    let bits = value.to_bits();
+    kani::assert(value.is_finite() && bits >> 63 == 0, "a finite magnitude");
+    let precision = f.precision();
+    kani::assert(
+        precision.is_some_and(|p| p < MAX_DIGITS),
+        "an explicit precision",
+    );
+    let precision = precision.unwrap_or(0);
+    write_lower_exp(f, |i| ghost_digit(bits, i), precision, ghost_exponent(bits))
+}
+
+/// A spelling in a fixed buffer, for the stubbed float harnesses.
+#[cfg(kani_stubbing)]
+struct Spelling {
+    bytes: [u8; 40],
+    len: usize,
+}
+
+#[cfg(kani_stubbing)]
+impl Spelling {
+    fn new() -> Self {
+        Self {
+            bytes: [0; 40],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, byte: u8) {
+        self.bytes[self.len] = byte;
+        self.len += 1;
+    }
+
+    fn push_n(&mut self, byte: u8, count: usize) {
+        let mut i = 0;
+        while i < count {
+            self.push(byte);
+            i += 1;
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+/// C's exponent suffix: `e`, the sign, at least two digits.
+#[cfg(kani_stubbing)]
+fn spec_c_exponent(out: &mut Spelling, exponent: i32) {
+    out.push(b'e');
+    out.push(if exponent < 0 { b'-' } else { b'+' });
+    let magnitude = exponent.unsigned_abs();
+    if magnitude >= 100 {
+        out.push(b'0' + u8::try_from(magnitude / 100).unwrap());
+    }
+    out.push(b'0' + u8::try_from(magnitude / 10 % 10).unwrap());
+    out.push(b'0' + u8::try_from(magnitude % 10).unwrap());
+}
+
+/// C11 7.21.6.1 `%.{precision}e` of a value whose correctly rounded digits
+/// are `digit(0..=precision)` with exponent `exponent`.
+#[cfg(kani_stubbing)]
+fn spec_scientific(digit: &impl Fn(usize) -> u8, precision: usize, exponent: i32) -> Spelling {
+    let mut out = Spelling::new();
+    out.push(b'0' + digit(0));
+    if precision > 0 {
+        out.push(b'.');
+    }
+    let mut i = 1;
+    while i < MAX_DIGITS {
+        if i <= precision {
+            out.push(b'0' + digit(i));
+        }
+        i += 1;
+    }
+    spec_c_exponent(&mut out, exponent);
+    out
+}
+
+/// C11 7.21.6.1 `%.{p}g`, where `p` (`significant`, at least 1) digits
+/// `digit(0..p)` with exponent `x` are the `%.{p-1}e` rounding: style `f`
+/// with precision `p - 1 - x` if `p > x >= -4`, else style `e` with
+/// precision `p - 1`; then trailing zeros of the fraction are removed, and
+/// the point when no fraction remains.
+#[cfg(kani_stubbing)]
+fn spec_general(digit: &impl Fn(usize) -> u8, significant: usize, x: i32) -> Spelling {
+    let mut keep = significant;
+    while keep > 1 && digit(keep - 1) == 0 {
+        keep -= 1;
+    }
+    let mut out = Spelling::new();
+    let fixed = x >= -4 && i64::from(x) < i64::try_from(significant).unwrap();
+    if !fixed {
+        out.push(b'0' + digit(0));
+        if keep > 1 {
+            out.push(b'.');
+        }
+        let mut i = 1;
+        while i < MAX_DIGITS {
+            if i < keep {
+                out.push(b'0' + digit(i));
+            }
+            i += 1;
+        }
+        spec_c_exponent(&mut out, x);
+    } else if x < 0 {
+        out.push(b'0');
+        out.push(b'.');
+        out.push_n(b'0', usize::try_from(-x - 1).unwrap());
+        let mut i = 0;
+        while i < MAX_DIGITS {
+            if i < keep {
+                out.push(b'0' + digit(i));
+            }
+            i += 1;
+        }
+    } else {
+        // Digits 0..=x before the point (they exist: x < significant).
+        let point = usize::try_from(x).unwrap() + 1;
+        let mut i = 0;
+        while i < MAX_DIGITS {
+            if i < point {
+                out.push(b'0' + digit(i));
+            }
+            i += 1;
+        }
+        if keep > point {
+            out.push(b'.');
+        }
+        let mut i = 0;
+        while i < MAX_DIGITS {
+            if i >= point && i < keep {
+                out.push(b'0' + digit(i));
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// `sign` + `body` padded to `spec.width` as C does for a finite value.
+#[cfg(kani_stubbing)]
+fn spec_padded_long(negative: bool, body: &[u8], spec: Spec) -> Spelling {
+    let mut out = Spelling::new();
+    let pad = spec
+        .width
+        .saturating_sub(usize::from(negative) + body.len());
+    let zero_fill = spec.zero && !spec.left;
+    if !spec.left && !zero_fill {
+        out.push_n(b' ', pad);
+    }
+    if negative {
+        out.push(b'-');
+    }
+    if zero_fill {
+        out.push_n(b'0', pad);
+    }
+    let mut i = 0;
+    while i < body.len() {
+        out.push(body[i]);
+        i += 1;
+    }
+    if spec.left {
+        out.push_n(b' ', pad);
+    }
+    out
+}
+
+/// Whether `bytes` holds `byte` (for covers; `str::contains` is costly).
+#[cfg(kani_stubbing)]
+fn has_byte(bytes: &[u8], byte: u8) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == byte {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// A finite `f64` (any bit pattern that is not NaN or infinite).
+#[cfg(kani_stubbing)]
+fn any_finite() -> f64 {
+    let value = f64::from_bits(kani::any());
+    kani::assume(value.is_finite());
+    value
+}
+
+/// `render_float` `%g` of every finite value, both flags, width <= 3 and
+/// precision none (6) or 0..=3, against C11 given the ghost digits.
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(17)]
+#[kani::solver(kissat)]
+#[kani::stub(<f64 as core::fmt::LowerExp>::fmt, stub_lower_exp_ghost)]
+fn render_float_general_matches_c_given_digits() {
+    let value = any_finite();
+    let spec = Spec {
+        left: kani::any(),
+        zero: kani::any(),
+        width: kani::any_where(|w: &usize| *w <= 3),
+        precision: if kani::any() {
+            Some(kani::any_where(|p: &usize| *p <= 3))
+        } else {
+            None
+        },
+    };
+    let mut out = String::new();
+    render_float(&mut out, value, Conversion::General, spec);
+    let bits = value.abs().to_bits();
+    let significant = spec.precision.unwrap_or(6).max(1);
+    let x = ghost_exponent(bits);
+    let body = spec_general(&|i| ghost_digit(bits, i), significant, x);
+    let expected = spec_padded_long(value.is_sign_negative(), body.as_slice(), spec);
+    assert!(out.as_bytes() == expected.as_slice());
+    kani::cover!(x == -5 && significant == 6);
+    kani::cover!(x == -4 && significant == 2 && out.len() == 7);
+    kani::cover!(x == 5 && significant == 6 && !has_byte(out.as_bytes(), b'e'));
+    kani::cover!(x == 6 && significant == 6 && has_byte(out.as_bytes(), b'e'));
+    kani::cover!(x == 100 && out.len() == 7);
+    kani::cover!(value == 0.0 && value.is_sign_negative() && out.len() == 3);
+    kani::cover!(spec.precision == Some(0) && x == 0);
+}
+
+/// `render_float` `%e` of every finite value, both flags, width <= 3 and
+/// precision none (6) or 0..=3, against C11 given the ghost digits.
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(17)]
+#[kani::solver(kissat)]
+#[kani::stub(<f64 as core::fmt::LowerExp>::fmt, stub_lower_exp_ghost)]
+fn render_float_scientific_matches_c_given_digits() {
+    let value = any_finite();
+    let spec = Spec {
+        left: kani::any(),
+        zero: kani::any(),
+        width: kani::any_where(|w: &usize| *w <= 3),
+        precision: if kani::any() {
+            Some(kani::any_where(|p: &usize| *p <= 3))
+        } else {
+            None
+        },
+    };
+    let mut out = String::new();
+    render_float(&mut out, value, Conversion::Scientific, spec);
+    let bits = value.abs().to_bits();
+    let precision = spec.precision.unwrap_or(6);
+    let body = spec_scientific(&|i| ghost_digit(bits, i), precision, ghost_exponent(bits));
+    let expected = spec_padded_long(value.is_sign_negative(), body.as_slice(), spec);
+    assert!(out.as_bytes() == expected.as_slice());
+    kani::cover!(ghost_exponent(bits) == -324 && precision == 0);
+    kani::cover!(ghost_exponent(bits) == 7 && out.len() >= 5);
+    kani::cover!(value.is_sign_negative() && spec.zero && precision == 0 && out.len() == 6);
+}
+
+/// `append_clips_float` (`%.15g`, plus `.0` without `.` or `e`) of every
+/// finite value, appended after text holding `.` and `e`, against C11
+/// given the ghost digits.
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(24)]
+#[kani::solver(kissat)]
+#[kani::stub(<f64 as core::fmt::LowerExp>::fmt, stub_lower_exp_ghost)]
+fn append_clips_float_matches_c_given_digits() {
+    let value = any_finite();
+    let mut out = String::from("x.e");
+    append_clips_float(value, &mut out);
+    let bits = value.abs().to_bits();
+    let x = ghost_exponent(bits);
+    let body = spec_general(&|i| ghost_digit(bits, i), 15, x);
+    let mut expected = spec_padded_long(value.is_sign_negative(), body.as_slice(), Spec::default());
+    let has_point = expected.as_slice().iter().any(|&b| b == b'.' || b == b'e');
+    if !has_point {
+        expected.push(b'.');
+        expected.push(b'0');
+    }
+    assert!(&out.as_bytes()[..3] == b"x.e");
+    assert!(&out.as_bytes()[3..] == expected.as_slice());
+    kani::cover!(x == 14 && !has_point);
+    kani::cover!(x == 15 && has_point);
+    kani::cover!(x == -5);
+    kani::cover!(x == 3 && has_point && out.len() < 10);
+}
+
+/// The true `%.14e` digits (Rust's shape) of chosen values' magnitudes,
+/// computed with a correctly rounded conversion outside this crate (CPython
+/// `'%.14e'`), and the CLIPS spelling of each value (C `'%.15g'`, plus `.0`
+/// when that has no `.` or `e`; docs/compatibility.md gives `1.0`, `1e-05`
+/// and `1e+15`).
+#[cfg(kani_stubbing)]
+const TRUE_DIGITS: [(u64, &str, &str); 20] = [
+    (0x3ff0_0000_0000_0000, "1.00000000000000e0", "1.0"),
+    (0xbff0_0000_0000_0000, "1.00000000000000e0", "-1.0"),
+    (0x3fe0_0000_0000_0000, "5.00000000000000e-1", "0.5"),
+    (0x4059_0000_0000_0000, "1.00000000000000e2", "100.0"),
+    (0x3fb9_9999_9999_999a, "1.00000000000000e-1", "0.1"),
+    (0x3fd3_3333_3333_3334, "3.00000000000000e-1", "0.3"),
+    (
+        0x42d6_bcc4_1e90_0000,
+        "1.00000000000000e14",
+        "100000000000000.0",
+    ),
+    (0x430c_6bf5_2634_0000, "1.00000000000000e15", "1e+15"),
+    (0x4341_c379_37e0_8000, "1.00000000000000e16", "1e+16"),
+    (0x430c_6bf5_2633_fffc, "1.00000000000000e15", "1e+15"),
+    (0x3f1a_36e2_eb1c_432d, "1.00000000000000e-4", "0.0001"),
+    (0x3ee4_f8b5_88e3_68f1, "1.00000000000000e-5", "1e-05"),
+    (
+        0x0000_0000_0000_0001,
+        "4.94065645841247e-324",
+        "4.94065645841247e-324",
+    ),
+    (
+        0x000f_ffff_ffff_ffff,
+        "2.22507385850720e-308",
+        "2.2250738585072e-308",
+    ),
+    (
+        0x0010_0000_0000_0000,
+        "2.22507385850720e-308",
+        "2.2250738585072e-308",
+    ),
+    (
+        0x7fef_ffff_ffff_ffff,
+        "1.79769313486232e308",
+        "1.79769313486232e+308",
+    ),
+    (
+        0x4340_0000_0000_0000,
+        "9.00719925474099e15",
+        "9.00719925474099e+15",
+    ),
+    (
+        0x437b_69b4_ba63_0f35,
+        "1.23456789012346e17",
+        "1.23456789012346e+17",
+    ),
+    (0x4093_4a45_6d5c_faad, "1.23456780000000e3", "1234.5678"),
+    (0xbe84_21f5_f40d_8376, "1.50000000000000e-7", "-1.5e-07"),
+];
+
+/// Table stub for `<f64 as LowerExp>::fmt`: the true digits of the chosen
+/// values at precision 14 (what `append_clips_float` asks for).
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_lower_exp_table(value: &f64, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    kani::assert(f.precision() == Some(14), "precision 14");
+    let bits = value.to_bits();
+    let mut k = 0;
+    while k < TRUE_DIGITS.len() {
+        let (entry, digits, _) = TRUE_DIGITS[k];
+        if entry & !(1 << 63) == bits {
+            return f.write_str(digits);
+        }
+        k += 1;
+    }
+    kani::assert(false, "a value outside the table");
+    Ok(())
+}
+
+/// `append_clips_float` of each chosen value (`TRUE_DIGITS`) is the CLIPS
+/// spelling: 15 significant digits, the `%g` notation switch at the 1e-5
+/// and 1e15 boundaries, subnormals, the largest value, and `.0` on
+/// integral values.
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(25)]
+#[kani::stub(<f64 as core::fmt::LowerExp>::fmt, stub_lower_exp_table)]
+fn append_clips_float_chosen_values() {
+    let mut k = 0;
+    while k < TRUE_DIGITS.len() {
+        let (bits, _, clips) = TRUE_DIGITS[k];
+        let mut out = String::new();
+        append_clips_float(f64::from_bits(bits), &mut out);
+        assert!(out == clips);
+        k += 1;
+    }
 }

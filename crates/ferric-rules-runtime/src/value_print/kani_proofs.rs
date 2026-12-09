@@ -62,6 +62,8 @@
 //!   `printout` rule that control symbols inside a multifield stay literal,
 //!   are unverified.
 
+#![allow(unexpected_cfgs)]
+
 use super::*;
 use ferric_rules_core::value::{ExternalAddress, ExternalTypeId, FactAddress};
 use ferric_rules_core::{FactId, InstanceName, StringEncoding, Timestamp};
@@ -200,35 +202,21 @@ fn float_spelling_by_context() {
     check(-f64::NAN, "nan.0");
 }
 
-/// Checks the SYMBOL and INSTANCE-NAME spellings of `name` (interned
-/// alone, in a new table): `printout` at the top level prints `top`, the
-/// other contexts print the name; an instance name prints in brackets
-/// everywhere; the same ids print nothing against a table that does not
-/// hold them.
+/// Checks the SYMBOL spelling of `name` (interned alone, in a new table):
+/// `printout` at the top level prints `top`; the shell, `implode$` and
+/// `save-facts` print the name.
 fn check_symbol_spelling(name: &str, top: &str) {
     let mut symbols = SymbolTable::new();
     let id = symbols.intern_symbol(name, StringEncoding::Utf8).unwrap();
-    let empty = SymbolTable::new();
     let value = Value::Symbol(id);
     let out = printed(append_printout_value, &value, &symbols);
     assert!(bytes_eq::<BUF>(out.as_bytes(), top.as_bytes()));
-    let instance = Value::InstanceName(InstanceName::from_symbol(id));
-    let mut bracketed = Expected::new();
-    bracketed.push(b'[');
-    bracketed.push_all(name.as_bytes());
-    bracketed.push(b']');
-    let mut k = 0;
-    while k < 4 {
-        if k > 0 {
-            let out = printed(PRINTERS[k], &value, &symbols);
-            assert!(bytes_eq::<BUF>(out.as_bytes(), name.as_bytes()));
-        }
-        let out = printed(PRINTERS[k], &instance, &symbols);
-        assert!(bytes_eq::<BUF>(out.as_bytes(), bracketed.as_slice()));
-        assert!(printed(PRINTERS[k], &value, &empty).is_empty());
-        assert!(printed(PRINTERS[k], &instance, &empty).is_empty());
-        k += 1;
-    }
+    let out = printed(append_display_value, &value, &symbols);
+    assert!(bytes_eq::<BUF>(out.as_bytes(), name.as_bytes()));
+    let out = printed(append_implode_field, &value, &symbols);
+    assert!(bytes_eq::<BUF>(out.as_bytes(), name.as_bytes()));
+    let out = printed(append_save_value, &value, &symbols);
+    assert!(bytes_eq::<BUF>(out.as_bytes(), name.as_bytes()));
 }
 
 /// One harness per name: interning several names in one table goes
@@ -236,8 +224,7 @@ fn check_symbol_spelling(name: &str, top: &str) {
 macro_rules! symbol_spelling_harness {
     ($($harness:ident: $name:expr => $top:expr;)+) => {
         $(
-            /// SYMBOL and INSTANCE-NAME spellings of this name (see
-            /// `check_symbol_spelling`).
+            /// SYMBOL spellings of this name (see `check_symbol_spelling`).
             #[kani::proof]
             #[kani::unwind(10)]
             fn $harness() {
@@ -253,6 +240,40 @@ symbol_spelling_harness! {
     symbol_spelling_vtab: "vtab" => "\x0b";
     symbol_spelling_ff: "ff" => "\x0c";
     symbol_spelling_plain: "x" => "x";
+}
+
+/// An INSTANCE-NAME prints in brackets in all four contexts (`crlf` too:
+/// only a top-level SYMBOL expands) [name `crlf`].
+#[kani::proof]
+#[kani::unwind(10)]
+fn instance_name_spelling() {
+    let mut symbols = SymbolTable::new();
+    let id = symbols.intern_symbol("crlf", StringEncoding::Utf8).unwrap();
+    let instance = Value::InstanceName(InstanceName::from_symbol(id));
+    let mut k = 0;
+    while k < 4 {
+        let out = printed(PRINTERS[k], &instance, &symbols);
+        assert!(bytes_eq::<BUF>(out.as_bytes(), b"[crlf]"));
+        k += 1;
+    }
+}
+
+/// A SYMBOL or INSTANCE-NAME whose id does not resolve in the given table
+/// prints nothing, in all four contexts [an id from another table].
+#[kani::proof]
+#[kani::unwind(10)]
+fn unresolved_symbol_spelling() {
+    let mut symbols = SymbolTable::new();
+    let id = symbols.intern_symbol("x", StringEncoding::Utf8).unwrap();
+    let empty = SymbolTable::new();
+    let value = Value::Symbol(id);
+    let instance = Value::InstanceName(InstanceName::from_symbol(id));
+    let mut k = 0;
+    while k < 4 {
+        assert!(printed(PRINTERS[k], &value, &empty).is_empty());
+        assert!(printed(PRINTERS[k], &instance, &empty).is_empty());
+        k += 1;
+    }
 }
 
 /// VOID and addresses: VOID prints nothing; the dummy fact address prints
@@ -288,19 +309,274 @@ fn void_and_address_spelling() {
 }
 
 /// A fact address with an index prints `<Fact-N>` (quoted for
-/// `save-facts`) [index `u64::MAX`].
+/// `save-facts`) [index 42; with `u64::MAX` (a 27-byte spelling) the run
+/// ran out of memory in symbolic execution after 312 s].
 #[kani::proof]
-#[kani::unwind(30)]
+#[kani::unwind(12)]
 fn fact_address_spelling() {
     let symbols = SymbolTable::new();
     let fact = Value::FactAddress(FactAddress::new(
         FactId::from(slotmap::KeyData::from_ffi(1)),
         0,
         Timestamp::new(1),
-        u64::MAX,
+        42,
     ));
     let out = printed(append_implode_field, &fact, &symbols);
-    assert_eq!(out.as_str(), "<Fact-18446744073709551615>");
+    assert!(bytes_eq::<11>(out.as_bytes(), b"<Fact-42>"));
     let out = printed(append_save_value, &fact, &symbols);
-    assert_eq!(out.as_str(), "\"<Fact-18446744073709551615>\"");
+    assert!(bytes_eq::<11>(out.as_bytes(), b"\"<Fact-42>\""));
+}
+
+// ---------------------------------------------------------------------------
+// Stubbed harnesses (`cfg(kani_stubbing)`, run with `-Z stubbing`; see the
+// module doc). For a STRING value Kani does not resolve `append_value`'s
+// match, so it explores every arm; the "arm" stubs below replace what the
+// other arms call with an assertion that they are not reached, which
+// keeps the harness sound (an arm that were reached would fail it).
+// ---------------------------------------------------------------------------
+
+/// Replaces `append_clips_float` (the FLOAT arm) in STRING harnesses.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_float_arm(_value: f64, _out: &mut String) {
+    kani::assert(false, "float arm reached");
+}
+
+/// Replaces `Multifield`'s `Deref` (the MULTIFIELD arm) in STRING harnesses.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_multifield_arm(_fields: &ferric_rules_core::Multifield) -> &[Value] {
+    kani::assert(false, "multifield arm reached");
+    &[]
+}
+
+/// Replaces `i64`'s `Display` (the INTEGER arm) in STRING harnesses.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_i64_display(_n: &i64, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    kani::assert(false, "integer arm reached");
+    Ok(())
+}
+
+/// Replaces `u64`'s `Display` (the FACT-ADDRESS arm) in STRING harnesses.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_u64_display(_n: &u64, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    kani::assert(false, "fact arm reached");
+    Ok(())
+}
+
+/// The grammar the std documentation gives for `f64::from_str`, without
+/// the `inf`/`nan` alternatives (as in field_scanner's proofs).
+#[cfg(kani_stubbing)]
+#[allow(dead_code)] // Reached only through `kani::stub` (the stubs below).
+fn spec_rust_float_syntax(bytes: &[u8]) -> bool {
+    let n = bytes.len();
+    let digits_end = |from: usize| {
+        let mut i = from;
+        while i < n && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        i
+    };
+    let mut i = 0;
+    if i < n && (bytes[i] == b'+' || bytes[i] == b'-') {
+        i += 1;
+    }
+    let integral_end = digits_end(i);
+    let mut ok = integral_end > i;
+    i = integral_end;
+    if i < n && bytes[i] == b'.' {
+        let fraction_end = digits_end(i + 1);
+        ok |= fraction_end > i + 1;
+        i = fraction_end;
+    }
+    if i < n && (bytes[i] == b'e' || bytes[i] == b'E') {
+        i += 1;
+        if i < n && (bytes[i] == b'+' || bytes[i] == b'-') {
+            i += 1;
+        }
+        let exponent_end = digits_end(i);
+        ok &= exponent_end > i;
+        i = exponent_end;
+    }
+    ok && i == n
+}
+
+/// Stub for `<f64 as FromStr>::from_str`, as in field_scanner's proofs:
+/// asserts the documented grammar and returns an arbitrary value.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_f64_from_str(text: &str) -> Result<f64, core::num::ParseFloatError> {
+    kani::assert(
+        spec_rust_float_syntax(text.as_bytes()),
+        "f64::from_str could fail on a scanned number",
+    );
+    Ok(kani::any())
+}
+
+/// Stub for `core::str::from_utf8`, as in field_scanner's proofs (its only
+/// call in these harnesses is `scan_number`'s float branch): asserts that
+/// the bytes are ASCII and in the `f64::from_str` grammar, and returns the
+/// valid float spelling `0`.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_from_utf8(bytes: &[u8]) -> Result<&str, core::str::Utf8Error> {
+    let mut i = 0;
+    while i < bytes.len() {
+        kani::assert(bytes[i] < 0x80, "from_utf8 on a non-ASCII number token");
+        i += 1;
+    }
+    kani::assert(
+        spec_rust_float_syntax(bytes),
+        "f64::from_str could fail on a scanned number",
+    );
+    Ok("0")
+}
+
+/// INTEGER round trip: for every `i64`, scanning its `implode$` and
+/// `save-facts` spellings with the production field scanner gives back
+/// exactly that INTEGER, with no notice, and nothing after it.
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(23)]
+#[kani::solver(kissat)]
+#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
+#[kani::stub(core::str::from_utf8, stub_from_utf8)]
+fn integer_round_trip() {
+    use crate::field_scanner::{FieldScanner, FieldToken};
+    let number: i64 = kani::any();
+    let value = Value::Integer(number);
+    let symbols = SymbolTable::new();
+    let mut k = 2;
+    while k < 4 {
+        let out = printed(PRINTERS[k], &value, &symbols);
+        let mut scanner = FieldScanner::new(out.as_bytes());
+        let first = scanner.next_token();
+        assert!(first.token == FieldToken::Integer(number));
+        assert!(first.notice.is_none());
+        assert!(scanner.next_token().token == FieldToken::Stop);
+        k += 1;
+    }
+    kani::cover!(number == i64::MIN);
+    kani::cover!(number == i64::MAX);
+    kani::cover!(number == 0);
+}
+
+/// Prints a STRING of the given 2-byte ASCII content with `print` and
+/// checks the spelling against the documented rule (quoted; `"` and `\`
+/// escaped by a backslash when `escaped`), then scans it with the
+/// production field scanner. Returns the content and whether the scan gave
+/// back exactly the original STRING, closed, with nothing after it.
+#[cfg(kani_stubbing)]
+fn check_string_round_trip(print: Printer, escaped: bool) -> ([u8; 2], bool) {
+    use crate::field_scanner::{FieldScanner, FieldToken};
+    let bytes: [u8; 2] = kani::any();
+    kani::assume(bytes[0] < 0x80 && bytes[1] < 0x80);
+    // Built char by char: `from_utf8` is stubbed in these harnesses.
+    let mut text = String::with_capacity(2);
+    text.push(char::from(bytes[0]));
+    text.push(char::from(bytes[1]));
+    let string = ferric_rules_core::FerricString::new(&text, StringEncoding::Utf8);
+    let value = Value::String(string.unwrap());
+    let symbols = SymbolTable::new();
+    let out = printed(print, &value, &symbols);
+    core::mem::forget(value);
+
+    let mut expected = Expected::new();
+    expected.push(b'"');
+    let mut i = 0;
+    while i < 2 {
+        if escaped && (bytes[i] == b'"' || bytes[i] == b'\\') {
+            expected.push(b'\\');
+        }
+        expected.push(bytes[i]);
+        i += 1;
+    }
+    expected.push(b'"');
+    assert!(bytes_eq::<BUF>(out.as_bytes(), expected.as_slice()));
+
+    let mut scanner = FieldScanner::new(out.as_bytes());
+    let first = scanner.next_token();
+    let same = matches!(&first.token, FieldToken::String(text) if **text == bytes);
+    let round_trip =
+        same && first.notice.is_none() && scanner.next_token().token == FieldToken::Stop;
+    (bytes, round_trip)
+}
+
+/// STRING round trip through `implode$`: the spelling is the documented
+/// one, and it scans back to exactly the original STRING iff the content
+/// holds neither NUL (the scanner's input ends there) nor backspace (the
+/// scanner erases the character before it) [every ASCII content of 2
+/// bytes, `"` and `\` included].
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(6)]
+#[kani::solver(kissat)]
+#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
+#[kani::stub(core::str::from_utf8, stub_from_utf8)]
+#[kani::stub(crate::formatting::append_clips_float, stub_float_arm)]
+#[kani::stub(<ferric_rules_core::Multifield as core::ops::Deref>::deref, stub_multifield_arm)]
+#[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
+#[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
+fn string_round_trip_implode() {
+    let (bytes, round_trip) = check_string_round_trip(append_implode_field, true);
+    let clean = !bytes.contains(&0) && !bytes.contains(&0x08);
+    assert!(round_trip == clean);
+    kani::cover!(round_trip && bytes == *b"\"\\");
+    kani::cover!(round_trip && bytes == *b"a ");
+    kani::cover!(!round_trip && bytes[1] == 0);
+    kani::cover!(!round_trip && bytes[1] == 0x08);
+}
+
+/// STRING round trip through `save-facts`: as for `implode$` (the same
+/// documented escaping) [every ASCII content of 2 bytes].
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(6)]
+#[kani::solver(kissat)]
+#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
+#[kani::stub(core::str::from_utf8, stub_from_utf8)]
+#[kani::stub(crate::formatting::append_clips_float, stub_float_arm)]
+#[kani::stub(<ferric_rules_core::Multifield as core::ops::Deref>::deref, stub_multifield_arm)]
+#[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
+#[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
+fn string_round_trip_save() {
+    let (bytes, round_trip) = check_string_round_trip(append_save_value, true);
+    let clean = !bytes.contains(&0) && !bytes.contains(&0x08);
+    assert!(round_trip == clean);
+    kani::cover!(round_trip && bytes == *b"\\\"");
+    kani::cover!(!round_trip && bytes[0] == 0x08);
+}
+
+/// The shell spelling of a STRING is quoted but not escaped, so it scans
+/// back to the original only when the content holds none of NUL,
+/// backspace, `"` and `\` [every ASCII content of 2 bytes]. (This is the
+/// documented display form, not a round-trip format.)
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(6)]
+#[kani::solver(kissat)]
+#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
+#[kani::stub(core::str::from_utf8, stub_from_utf8)]
+#[kani::stub(crate::formatting::append_clips_float, stub_float_arm)]
+#[kani::stub(<ferric_rules_core::Multifield as core::ops::Deref>::deref, stub_multifield_arm)]
+#[kani::stub(<i64 as core::fmt::Display>::fmt, stub_i64_display)]
+#[kani::stub(<u64 as core::fmt::Display>::fmt, stub_u64_display)]
+fn string_display_spelling() {
+    let (bytes, round_trip) = check_string_round_trip(append_display_value, false);
+    let clean = !bytes.contains(&0)
+        && !bytes.contains(&0x08)
+        && !bytes.contains(&b'"')
+        && !bytes.contains(&b'\\');
+    assert!(round_trip == clean);
+    kani::cover!(round_trip && bytes == *b"a(");
+    kani::cover!(!round_trip && bytes == *b"a\"");
+    kani::cover!(!round_trip && bytes == *b"\\a");
 }

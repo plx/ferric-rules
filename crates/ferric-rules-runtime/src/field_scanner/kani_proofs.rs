@@ -3,16 +3,19 @@
 //!
 //! The reference these harnesses compare against is written in this file
 //! from CLIPS 6.30's scanner as documented (the module doc, docs/
-//! compatibility.md "string-to-field", and `GetToken` / `ScanSymbol` /
-//! `ScanString` / `ExpandStringWithChar`): byte-class predicates and
-//! end-position searches, not a copy of the production cursor code.
+//! compatibility.md "string-to-field" and its numeric-grammar paragraph,
+//! and `GetToken` / `ScanSymbol` / `ScanNumber` / `ScanString` /
+//! `ExpandStringWithChar`): byte-class predicates, end-position searches
+//! and a greedy reading of the number grammar
+//! `[+-]? D* (. D*)? ([eE] [+-]? D*)?`, not a copy of the production
+//! cursor code (the number state machine is in the parser crate's
+//! `numeric_scanner`, which these harnesses run but do not restate).
 //!
 //! What is proved, on the production code [bounds]:
 //!
 //! - `new_ends_at_first_nul`: `FieldScanner::new` keeps exactly the bytes
 //!   before the first NUL (all of them without one), borrowed in place, and
-//!   starts at 0 [every byte string of length <= 8]. Every other harness
-//!   relies on this invariant: a scanner's input has no NUL.
+//!   starts at 0 [every byte string of length <= 8].
 //! - `skip_blanks_matches_reference`: blank and comment skipping (space,
 //!   LF, FF, CR, tab; `;` through the next CR or LF, or the end; vertical
 //!   tab is not blank) stops exactly where CLIPS does, from every start
@@ -33,23 +36,22 @@
 //!   `print_form` is the spelling for non-value tokens and `None` for
 //!   values. First bytes: all 52 letters, all 56 UTF-8 lead bytes, all 19
 //!   other printable symbol starts, `?` `$` `<` `"`, and 11 representatives
-//!   of the 105 bytes that form a token on their own (all of them are in
-//!   the concrete harnesses below); each first byte alone and followed by every
-//!   3-byte tail of non-NUL bytes (so symbols, instance names, variables,
-//!   wildcards, global variables, escapes, backspace erasure across UTF-8
-//!   sequences, the trailing-backslash 0xff byte and unterminated strings);
-//!   blanks and a comment before a token.
+//!   of the 105 bytes that form a token on their own; each first byte alone
+//!   and followed by every 3-byte tail of non-NUL bytes (so symbols,
+//!   instance names, variables, wildcards, global variables, escapes,
+//!   backspace erasure across UTF-8 sequences, the trailing-backslash 0xff
+//!   byte and unterminated strings); blanks and a comment before a token.
 //! - `first_token_every_byte_concrete_{01_3f,40_7f,80_bf,c0_ff}`: all 255
-//!   non-NUL first bytes (including the 14 number starts), alone and
-//!   followed by `a` and a space, classify as the reference says. With the
-//!   symbolic harnesses above this makes the first-byte dispatch
-//!   exhaustive.
+//!   non-NUL first bytes (number starts included), alone and followed by
+//!   `a` and a space, give the reference's token. With the symbolic
+//!   harnesses above this makes the first-byte dispatch exhaustive.
 //! - `number_tokens_concrete`: number tokens on 28 chosen inputs, scanned
-//!   to the end: integers, `-0`, the `i64` boundaries with and without the
-//!   `[SCANNER1]` saturation notice, malformed numbers that are symbols
-//!   (and never saturate), and where a number ends (CLIPS delimiters, a
-//!   UTF-8 continuation byte or a byte >= 0xf8 ends it; a UTF-8 lead byte
-//!   makes it a symbol), with expected values written from the docs.
+//!   to the end, against expected tokens written from the docs: integers,
+//!   `-0`, the `i64` boundaries with and without the `[SCANNER1]`
+//!   saturation notice, malformed numbers that are symbols (and never
+//!   saturate), and where a number ends (CLIPS delimiters, a UTF-8
+//!   continuation byte or a byte >= 0xf8 ends it; a UTF-8 lead byte makes
+//!   it a symbol).
 //! - `implode_string_round_trip`, `implode_string_round_trip_concrete`:
 //!   the scanner side of `explode$` of `implode$`. The documented
 //!   `implode$` spelling (quoted; `"` and `\` escaped) scans back to
@@ -57,54 +59,83 @@
 //!   contains neither NUL nor backspace; otherwise the result is what CLIPS
 //!   produces (content up to the first NUL, unterminated with the notice;
 //!   backspaces erase) [every 3-byte content without NUL, `"` and `\`;
-//!   chosen contents with escapes and NULs]. CLIPS behaves the same (its
-//!   `implode$` does not escape backspace, and its strings cannot hold
-//!   NUL), so this characterizes where the documented round trip
-//!   (docs/compatibility.md, `implode$`) holds rather than showing a
-//!   defect. The spelling is built from the documented rule: that
-//!   `append_implode_field` produces it is not checked (Kani cannot print a
-//!   STRING `Value`; see value_print's proofs).
-//! - `documented_spellings_scan_concrete`: the scanner side of the round
-//!   trip for non-STRING values, on the `implode$` spellings value_print's
-//!   proofs establish: INTEGERs at the `i64` limits, a plain symbol and
-//!   `[w]` come back; `inf.0`, `-inf.0`, `nan.0`, `[]`, `42` as a symbol,
-//!   `a b`, the empty spelling (empty symbol, VOID) and `<Dummy Fact>` do
-//!   not (they follow CLIPS, so this is a characterization, not a defect).
+//!   chosen contents with escapes and NULs]. The production printer side
+//!   of this round trip is value_print's `string_round_trip_*`.
+//! - `documented_spellings_scan_concrete`: what the scanner reads back from
+//!   `implode$` spellings of non-STRING values: INTEGERs at the `i64`
+//!   limits, a plain symbol and `[w]` come back; `inf.0`, `-inf.0`,
+//!   `nan.0`, `[]`, `a b`, the empty spelling (empty symbol, VOID) and
+//!   `<Dummy Fact>` do not (CLIPS behaves the same).
 //! - `print_forms_and_notices`: the exact `print_form` texts and the
 //!   `[SCANNER1]` notices' routers and texts.
 //!
-//! Why number tokens are only checked on concrete inputs: `next_token`
-//! hands every token that starts with a digit, sign or `.` to the parser's
-//! `scan_number`, whose float branch calls `str::parse::<f64>`. Kani cannot
-//! prune that branch for symbolic bytes, and core's `dec2flt` (Eisel-Lemire
-//! with a big-decimal fallback) is far beyond this machine: `scan_number`
-//! on 2 symbolic bytes produced 5.9M variables / 36M clauses and ran out of
-//! 7 GB; restricting the alphabet to bytes that cannot form a number does
-//! not help (the branch is still explored); even the concrete token
-//! `1.5e3` ran out of memory in the slow-path loops. So every symbolic
-//! harness fixes the byte at each token start (which is why the token is
-//! read on a scanner built directly over a NUL-free input of fixed length,
-//! the invariant `new` establishes: through `new`, a symbolic NUL cut
-//! makes the dispatch symbolic), and number tokens are concrete and
-//! limited to inputs that do not parse as floats.
+//! Stubbed harnesses (compiled only with `--cfg kani_stubbing` and run
+//! with `-Z stubbing`; see below):
 //!
-//! Gaps: float tokens (`1.5`, `.5`, `1e3`) are not checked at all here;
-//! whole-input scans (`explode$` of a symbolic string) are covered by the
-//! per-token results plus progress, not by a harness; tails are 3 bytes;
-//! the integer scanner (`scan_integer` saturation) is checked only on the
-//! listed inputs. The parser crate's own `numeric_scanner` proofs, if any,
-//! are separate.
+//! - `first_token_after_{digit_0..digit_9,plus,minus,point}`: as the
+//!   `first_token_*` harnesses above, for each of the 13 number starts,
+//!   alone and followed by every non-NUL 3-byte tail: no panic (the two
+//!   `expect`s in the parser's `scan_number` included), INTEGER with its
+//!   exact value, FLOAT, or a malformed number as one SYMBOL, and the
+//!   token's end, all as the reference says.
+//!
+//! Why number tokens need stubs: `next_token` hands every token that
+//! starts with a digit, sign or `.` to the parser's `scan_number`, whose
+//! float branch calls `str::from_utf8` and `str::parse::<f64>`
+//! (numeric_scanner.rs:94-96). Kani cannot prune that branch for symbolic
+//! bytes (measured: an input over an alphabet with no `.`, `e` or `E`,
+//! built so that no float can form, still reached core's `dec2flt` in
+//! symbolic execution and was abandoned), and core's `dec2flt` is beyond
+//! this machine even on a concrete token: `scan_number(b"1.5e3")` was at
+//! 5.6 GB in the decimal slow path (`parse_decimal_seq`) after 200 s and
+//! was abandoned. So the default harnesses fix the byte at each token
+//! start, and their number tokens are concrete and never floats. The
+//! stubbed harnesses replace two core functions, not production code:
+//! `core::str::from_utf8` by `stub_from_utf8`, which asserts that the
+//! token bytes are ASCII and in the grammar the std documentation gives
+//! for `f64::from_str` and returns `"0"`, and `<f64 as FromStr>::from_str`
+//! by `stub_f64_from_str`, which asserts that grammar on its argument and
+//! returns an arbitrary `f64`. The harness therefore fails wherever either
+//! production `expect` could panic. Trusted base: `from_utf8` succeeds on
+//! ASCII, `f64::from_str` succeeds on its documented grammar, and the
+//! result of `from_utf8` in `scan_number` is used only for that parse.
+//! Float token *values* are not checked anywhere here.
+//!
+//! The stubbed harnesses are gated by `cfg(kani_stubbing)` because a
+//! `#[kani::stub]` attribute is a compile error without `-Z stubbing`, which
+//! `just verify-kani` does not pass. Run one with
+//! `RUSTFLAGS="--cfg kani_stubbing" cargo kani -p ferric-rules-runtime
+//! -Z stubbing --harness field_scanner::kani_proofs::first_token_after_digit_1
+//! --exact` (a separate `CARGO_TARGET_DIR` avoids rebuilding the default
+//! one). `unexpected_cfgs` is allowed in this module for that cfg.
+//!
+//! Gaps:
+//!
+//! - Whole inputs: every harness checks one `next_token` call (from
+//!   position 0, or 1 in `first_token_single_byte`), plus the concrete
+//!   multi-token inputs. `next_token` only reads `input[cursor..]`, so the
+//!   per-call results apply at every position, but no harness scans a
+//!   symbolic input to its end: with the stubs above, scanning every
+//!   NUL-free 2-byte input to the end without comparing tokens grew to 1.07M
+//!   program steps and ran out of memory in propositional reduction, and
+//!   with the reference comparison even 1 byte did (1.19M steps); through
+//!   `new`, whose NUL cut is symbolic, 1 byte was still in symbolic
+//!   execution after 11 minutes at 4.2 GB.
+//! - Float values (the stub returns any `f64`); integer saturation only on
+//!   the concrete inputs (symbolic tails are too short to saturate);
+//!   symbolic tails are 3 bytes.
+
+// `cfg(kani_stubbing)` gates the stubbed harnesses (see above).
+#![allow(unexpected_cfgs)]
 
 use super::*;
 
 /// Length of the symbolic tail that follows a fixed first byte.
 const TAIL: usize = 3;
 
-/// Capacity of the reference decoder's output buffer.
-const SPEC_BUF: usize = TAIL + 1;
-
-/// Longest byte string the bounded comparison accepts.
-const MAX_CMP: usize = TAIL + 1;
+/// Longest input in any symbolic harness here, and so the capacity of the
+/// reference decoder's buffer and the bound of `bytes_eq`.
+const MAX_LEN: usize = 4;
 
 // ---------------------------------------------------------------------------
 // Independent reference, written from CLIPS 6.30 `scanner.c` / `utility.c`
@@ -121,6 +152,11 @@ fn spec_letter(byte: u8) -> bool {
     (b'a'..=b'z').contains(&byte) || (b'A'..=b'Z').contains(&byte)
 }
 
+/// C `isdigit`.
+fn spec_digit(byte: u8) -> bool {
+    (b'0'..=b'9').contains(&byte)
+}
+
 /// `IsUTF8MultiByteStart`: 0xc0..=0xf7.
 fn spec_utf8_lead(byte: u8) -> bool {
     (0xc0..=0xf7).contains(&byte)
@@ -133,27 +169,49 @@ fn spec_utf8_continuation(byte: u8) -> bool {
 
 /// A byte that starts a CLIPS number (`ScanNumber`).
 fn spec_number_start(byte: u8) -> bool {
-    (b'0'..=b'9').contains(&byte) || byte == b'+' || byte == b'-' || byte == b'.'
+    spec_digit(byte) || byte == b'+' || byte == b'-' || byte == b'.'
 }
 
-/// A byte `ScanSymbol` keeps: printable and not one of `<"()&|~;` (or the
-/// space), or any UTF-8 lead or continuation byte.
-fn spec_symbol_byte(byte: u8) -> bool {
-    let delimiter = byte == b'<'
+/// One of the CLIPS token delimiters `<"()&|~;` (the space is separate).
+fn spec_delimiter(byte: u8) -> bool {
+    byte == b'<'
         || byte == b'"'
         || byte == b'('
         || byte == b')'
         || byte == b'&'
         || byte == b'|'
         || byte == b'~'
-        || byte == b';';
-    (spec_printable(byte) && !delimiter) || spec_utf8_lead(byte) || spec_utf8_continuation(byte)
+        || byte == b';'
+}
+
+/// A byte `ScanSymbol` keeps: printable and not a delimiter (or the
+/// space), or any UTF-8 lead or continuation byte.
+fn spec_symbol_byte(byte: u8) -> bool {
+    (spec_printable(byte) && !spec_delimiter(byte))
+        || spec_utf8_lead(byte)
+        || spec_utf8_continuation(byte)
+}
+
+/// A byte that ends a number in `ScanNumber`: a delimiter, the space, or a
+/// byte that is neither printable ASCII nor a UTF-8 lead byte (so a UTF-8
+/// continuation byte ends a number although it continues a symbol).
+fn spec_number_end(byte: u8) -> bool {
+    spec_delimiter(byte) || byte == b' ' || (!spec_printable(byte) && !spec_utf8_lead(byte))
 }
 
 /// The end of the run of symbol bytes starting at `from`.
 fn spec_symbol_end(input: &[u8], from: usize) -> usize {
     let mut i = from;
     while i < input.len() && spec_symbol_byte(input[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// The end of the run of digits in `input[from..to]` starting at `from`.
+fn spec_digits_end(input: &[u8], from: usize, to: usize) -> usize {
+    let mut i = from;
+    while i < to && spec_digit(input[i]) {
         i += 1;
     }
     i
@@ -185,14 +243,14 @@ fn spec_skip_blanks(input: &[u8], from: usize) -> usize {
 /// A decoded string held in a fixed buffer.
 #[derive(Clone, Copy)]
 struct SpecString {
-    bytes: [u8; SPEC_BUF],
+    bytes: [u8; MAX_LEN],
     len: usize,
 }
 
 impl SpecString {
     fn new() -> Self {
         Self {
-            bytes: [0; SPEC_BUF],
+            bytes: [0; MAX_LEN],
             len: 0,
         }
     }
@@ -209,7 +267,7 @@ fn spec_expand(out: &mut SpecString, byte: u8) {
     if byte == 0x08 {
         let mut keep = 0;
         let mut i = 1;
-        while i < SPEC_BUF {
+        while i < MAX_LEN {
             if i < out.len && !spec_utf8_continuation(out.bytes[i]) {
                 keep = i;
             }
@@ -266,8 +324,10 @@ enum SpecToken<'a> {
     Other(&'a [u8]),
     /// Decoded text, closing quote found, content held `\` or backspace.
     String(SpecString, bool, bool),
-    /// A number start: outside the symbolic harnesses (see the module doc).
-    Number,
+    /// Value and whether it saturated.
+    Integer(i64, bool),
+    /// The value itself is not part of the reference (see the module doc).
+    Float,
 }
 
 /// A variable or wildcard starting at `start` whose name, if any, starts
@@ -284,6 +344,82 @@ fn spec_variable(input: &[u8], start: usize, name: usize) -> (SpecToken<'_>, usi
     (SpecToken::Other(&input[start..end]), end)
 }
 
+/// The INTEGER value of `[+-]? digits`, saturating at the `i64` limits.
+fn spec_integer(word: &[u8]) -> SpecToken<'_> {
+    let negative = word[0] == b'-';
+    let limit: u128 = if negative { 1 << 63 } else { (1 << 63) - 1 };
+    let mut magnitude: u128 = 0;
+    let mut i = 0;
+    while i < word.len() {
+        if spec_digit(word[i]) {
+            // Capped just above the limit, so it cannot overflow.
+            magnitude = (magnitude * 10 + u128::from(word[i] - b'0')).min(limit + 1);
+        }
+        i += 1;
+    }
+    let saturated = magnitude > limit;
+    let magnitude = magnitude.min(limit);
+    // In i128, where both limits and their negations fit.
+    let signed = if negative {
+        -i128::try_from(magnitude).unwrap()
+    } else {
+        i128::try_from(magnitude).unwrap()
+    };
+    SpecToken::Integer(i64::try_from(signed).unwrap(), saturated)
+}
+
+/// `ScanNumber` from a number start at `start`. The token is the run of
+/// bytes up to the next number end (or the end of input). If the run is
+/// not a prefix of `[+-]? D* (. D*)? ([eE] [+-]? D*)?`, the first byte the
+/// grammar rejects turns the token into one SYMBOL through the following
+/// symbol bytes. Otherwise it is a number when it has a mantissa digit and
+/// an exponent (if any) has a digit: FLOAT with `.` or an exponent,
+/// INTEGER otherwise; and the run as a SYMBOL when it is not a number
+/// (`+`, `.`, `1e`, `1e+`).
+fn spec_number(input: &[u8], start: usize) -> (SpecToken<'_>, usize) {
+    let mut end = start;
+    while end < input.len() && !spec_number_end(input[end]) {
+        end += 1;
+    }
+    let mut i = start;
+    if input[i] == b'+' || input[i] == b'-' {
+        i += 1;
+    }
+    let integral_end = spec_digits_end(input, i, end);
+    let mut mantissa_digits = integral_end - i;
+    i = integral_end;
+    let mut float = false;
+    if i < end && input[i] == b'.' {
+        float = true;
+        let fraction_end = spec_digits_end(input, i + 1, end);
+        mantissa_digits += fraction_end - (i + 1);
+        i = fraction_end;
+    }
+    let mut exponent_complete = true;
+    if i < end && (input[i] == b'e' || input[i] == b'E') {
+        float = true;
+        i += 1;
+        if i < end && (input[i] == b'+' || input[i] == b'-') {
+            i += 1;
+        }
+        let exponent_end = spec_digits_end(input, i, end);
+        exponent_complete = exponent_end > i;
+        i = exponent_end;
+    }
+    if i != end {
+        let end = spec_symbol_end(input, start);
+        return (SpecToken::Symbol(&input[start..end]), end);
+    }
+    let token = if mantissa_digits == 0 || !exponent_complete {
+        SpecToken::Symbol(&input[start..end])
+    } else if float {
+        SpecToken::Float
+    } else {
+        spec_integer(&input[start..end])
+    };
+    (token, end)
+}
+
 /// The first token of `input[from..]` and the position after it.
 fn spec_first_token(input: &[u8], from: usize) -> (SpecToken<'_>, usize) {
     let start = spec_skip_blanks(input, from);
@@ -297,7 +433,7 @@ fn spec_first_token(input: &[u8], from: usize) -> (SpecToken<'_>, usize) {
         let end = spec_symbol_end(input, start + 1);
         (SpecToken::Symbol(&input[start..end]), end)
     } else if spec_number_start(byte) {
-        (SpecToken::Number, start)
+        spec_number(input, start)
     } else if byte == b'"' {
         let (text, closed, end, special) = spec_scan_string(input, start + 1);
         (SpecToken::String(text, closed, special), end)
@@ -328,15 +464,15 @@ fn spec_first_token(input: &[u8], from: usize) -> (SpecToken<'_>, usize) {
     }
 }
 
-/// Element-wise byte equality for slices of at most `MAX_CMP` bytes. The
+/// Element-wise byte equality for slices of at most `MAX_LEN` bytes. The
 /// loop has a fixed trip count, so a symbolic length does not unroll it to
 /// the harness's unwinding bound.
 fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() || a.len() > MAX_CMP {
+    if a.len() != b.len() || a.len() > MAX_LEN {
         return false;
     }
     let mut i = 0;
-    while i < MAX_CMP {
+    while i < MAX_LEN {
         if i < a.len() && a[i] != b[i] {
             return false;
         }
@@ -352,6 +488,8 @@ const SYMBOL: u8 = 2;
 const INSTANCE: u8 = 3;
 const OTHER: u8 = 4;
 const STRING: u8 = 5;
+const INTEGER: u8 = 6;
+const FLOAT: u8 = 7;
 
 /// What one `next_token` call did, for cover statements.
 #[derive(Clone, Copy)]
@@ -365,20 +503,14 @@ struct Outcome {
 /// The `print_form` CLIPS stores for an unknown byte.
 const UNPRINTABLE: &[u8] = b"<<<unprintable character>>>";
 
-/// Runs `next_token` once on a scanner at `from` over `input` (no NUL:
-/// the invariant `FieldScanner::new` establishes) and checks the token,
-/// the notice, the new cursor and `print_form` against the reference.
-fn check_next_token(input: &[u8], from: usize) -> Outcome {
-    let mut scanner = FieldScanner {
-        input,
-        cursor: from,
-    };
+/// Runs `next_token` once on `scanner` (whose input has no NUL: the
+/// invariant `FieldScanner::new` establishes) and checks the token, the
+/// notice, the new cursor and `print_form` against the reference.
+fn check_step(scanner: &mut FieldScanner<'_>) -> Outcome {
+    let input = scanner.input;
+    let from = scanner.cursor;
     let field = scanner.next_token();
     let (expected, end) = spec_first_token(input, from);
-    assert!(
-        !matches!(expected, SpecToken::Number),
-        "number starts are excluded"
-    );
 
     // The cursor lands exactly after the token, within the input, and a
     // call consumes at least one byte unless it reports the end of input.
@@ -430,9 +562,24 @@ fn check_next_token(input: &[u8], from: usize) -> Outcome {
             assert!(field.notice == expected_notice);
             STRING
         }
+        (FieldToken::Integer(got), SpecToken::Integer(want, saturated)) => {
+            assert!(*got == *want);
+            assert!(field.token.print_form().is_none());
+            let expected_notice = if *saturated {
+                Some(ScanNotice::IntegerRange)
+            } else {
+                None
+            };
+            assert!(field.notice == expected_notice);
+            INTEGER
+        }
+        (FieldToken::Float(_), SpecToken::Float) => {
+            assert!(field.token.print_form().is_none());
+            FLOAT
+        }
         _ => panic!("token kind differs from the reference"),
     };
-    if kind != STRING {
+    if kind != STRING && kind != INTEGER {
         assert!(field.notice.is_none());
     }
     Outcome {
@@ -441,6 +588,15 @@ fn check_next_token(input: &[u8], from: usize) -> Outcome {
         borrowed,
         notice: field.notice,
     }
+}
+
+/// `check_step` on a scanner at `from` over `input` (no NUL).
+fn check_from(input: &[u8], from: usize) -> Outcome {
+    let mut scanner = FieldScanner {
+        input,
+        cursor: from,
+    };
+    check_step(&mut scanner)
 }
 
 /// A symbolic tail with no NUL byte (`FieldScanner::new` cuts the input at
@@ -461,8 +617,8 @@ fn any_tail() -> [u8; TAIL] {
 /// token, and by `first_token_every_byte_concrete`.)
 fn check_first_byte(first: u8, tail: &[u8; TAIL]) -> Outcome {
     let input = [first, tail[0], tail[1], tail[2]];
-    check_next_token(&input[..1], 0);
-    check_next_token(&input, 0)
+    check_from(&input[..1], 0);
+    check_from(&input, 0)
 }
 
 /// Checks a first byte that forms a token on its own, at input lengths 1
@@ -470,10 +626,10 @@ fn check_first_byte(first: u8, tail: &[u8; TAIL]) -> Outcome {
 /// must not be read) from position 1.
 fn check_single_byte(first: u8, tail: &[u8; TAIL]) -> Outcome {
     let input = [first, tail[0], tail[1], tail[2]];
-    check_next_token(&input[..1], 0);
+    check_from(&input[..1], 0);
     let shifted = [tail[2], first, tail[0], tail[1]];
-    check_next_token(&shifted, 1);
-    check_next_token(&input, 0)
+    check_from(&shifted, 1);
+    check_from(&input, 0)
 }
 
 /// Calls `$check(byte, $tail)` for every listed byte (each one concrete,
@@ -693,7 +849,7 @@ fn first_token_after_variable_marks() {
 /// 0xff) [every non-NUL tail of 3 bytes; also from position 1 after a byte
 /// that must not be read]. All 105 such bytes are checked on concrete
 /// inputs in `first_token_every_byte_concrete_*`; with all of them here the
-/// run was still in symbolic execution after 9 minutes.
+/// run was still in symbolic execution after 9 minutes (previous pass).
 #[kani::proof]
 #[kani::unwind(6)]
 fn first_token_single_byte() {
@@ -707,52 +863,16 @@ fn first_token_single_byte() {
     kani::cover!(unknown.kind == UNKNOWN && unknown.consumed == 1);
 }
 
-/// Checks a concrete input whose first token starts with a number byte:
-/// a lone digit is that INTEGER, a lone sign or point is a SYMBOL, and a
-/// number byte followed by a letter is a malformed number, so a SYMBOL of
-/// both bytes (CLIPS `ScanNumber`, docs/compatibility.md).
-fn check_number_start(first: u8) {
-    let alone = [first];
-    let mut scanner = FieldScanner {
-        input: &alone,
-        cursor: 0,
-    };
-    let field = scanner.next_token();
-    assert!(field.notice.is_none() && scanner.cursor == 1);
-    match field.token {
-        FieldToken::Integer(value) => {
-            assert!(first.is_ascii_digit() && value == i64::from(first - b'0'));
-        }
-        FieldToken::Symbol(spelling) => {
-            assert!(!first.is_ascii_digit() && bytes_eq(&spelling, &alone));
-        }
-        _ => panic!("unexpected token"),
-    }
-    let word = [first, b'a', b' '];
-    let mut scanner = FieldScanner {
-        input: &word,
-        cursor: 0,
-    };
-    let field = scanner.next_token();
-    assert!(scanner.cursor == 2);
-    let FieldToken::Symbol(spelling) = field.token else {
-        panic!("unexpected token");
-    };
-    assert!(bytes_eq(&spelling, &word[..2]));
-}
-
 /// Every byte in `lo..=hi` as the first byte of a concrete input, alone and
 /// followed by `a` and a space: the token, the cursor and `print_form`
-/// agree with the reference (number starts with the CLIPS number grammar).
+/// agree with the reference (number starts with the CLIPS number grammar:
+/// a lone digit is an INTEGER, a lone sign or point and a number byte
+/// followed by a letter are SYMBOLs).
 fn check_every_first_byte(lo: u8, hi: u8) {
     let mut first = lo;
     loop {
-        if spec_number_start(first) {
-            check_number_start(first);
-        } else {
-            check_next_token(&[first], 0);
-            check_next_token(&[first, b'a', b' '], 0);
-        }
+        check_from(&[first], 0);
+        check_from(&[first, b'a', b' '], 0);
         if first == hi {
             break;
         }
@@ -825,20 +945,20 @@ fn first_token_after_blanks() {
     macro_rules! after_blank {
         ($($blank:expr),+) => {
             $(
-                check_next_token(&[$blank, b'a', tail[0], tail[1]], 0);
-                check_next_token(&[$blank, b'(', tail[0], tail[1]], 0);
-                check_next_token(&[$blank, 0x7f, tail[0], tail[1]], 0);
+                check_from(&[$blank, b'a', tail[0], tail[1]], 0);
+                check_from(&[$blank, b'(', tail[0], tail[1]], 0);
+                check_from(&[$blank, 0x7f, tail[0], tail[1]], 0);
             )+
         };
     }
     after_blank!(b' ', b'\t', b'\n', b'\r', 0x0c);
-    let outcome = check_next_token(&[0x0c, b'a', tail[0], tail[1]], 0);
+    let outcome = check_from(&[0x0c, b'a', tail[0], tail[1]], 0);
     kani::cover!(outcome.kind == SYMBOL && outcome.consumed == 4);
     kani::cover!(outcome.kind == SYMBOL && outcome.consumed == 2 && tail[0] == b' ');
-    check_next_token(b";x\ra", 0);
-    check_next_token(b";x\na", 0);
-    check_next_token(b"; \x0b(", 0);
-    check_next_token(b";\n\ta", 0);
+    check_from(b";x\ra", 0);
+    check_from(b";x\na", 0);
+    check_from(b"; \x0b(", 0);
+    check_from(b";\n\ta", 0);
 }
 
 /// Round trip of the documented `implode$`/`save-facts` STRING spelling
@@ -850,12 +970,12 @@ fn first_token_after_blanks() {
 /// before it, as in CLIPS. Contents with escapes and NULs are
 /// `implode_string_round_trip_concrete`.
 ///
-/// The spelling is built from the documented rule, not by
-/// `append_implode_field`: Kani cannot print a STRING `Value` (see
-/// value_print's module doc). The token is read with `scan_string` from
-/// just after the opening quote, which is what `next_token` does on a
-/// leading `"` (field_scanner.rs:109-112, checked in `first_token_string`),
-/// on a scanner built over the NUL-free spelling (`new_ends_at_first_nul`).
+/// The spelling is built from the documented rule (value_print's stubbed
+/// `string_round_trip_*` harnesses run the production printer). The token
+/// is read with `scan_string` from just after the opening quote, which is
+/// what `next_token` does on a leading `"` (field_scanner.rs:109-112,
+/// checked in `first_token_string`), on a scanner built over the NUL-free
+/// spelling (`new_ends_at_first_nul`).
 #[kani::proof]
 #[kani::unwind(6)]
 #[kani::solver(kissat)]
@@ -893,9 +1013,9 @@ fn implode_string_round_trip() {
     kani::cover!(!round_trip && bytes == [0xc3, 0xa9, 0x08] && decoded.is_empty());
 }
 
-/// Builds the documented `implode$` spelling of `content` in `out`
-/// (quoted, `"` and `\` escaped) and scans it with `next_token`, returning
-/// the decoded text and the notice.
+/// Builds the documented `implode$` spelling of `content` (quoted, `"` and
+/// `\` escaped) and scans it with `new` and `next_token`, returning the
+/// decoded text, the notice and whether the whole spelling was consumed.
 fn scan_documented_spelling(content: &[u8]) -> (Vec<u8>, Option<ScanNotice>, bool) {
     let mut spelling = Vec::new();
     spelling.push(b'"');
@@ -1045,4 +1165,130 @@ fn documented_spellings_scan_concrete() {
     check_all_tokens(b"", &[]);
     check_all_tokens(b"<Dummy Fact>", &[Sym(b"<Dummy"), Sym(b"Fact>")]);
     check_all_tokens(b"<Fact-3>", &[Sym(b"<Fact-3>")]);
+}
+
+// ---------------------------------------------------------------------------
+// Stubbed harnesses: `cfg(kani_stubbing)`, run with `-Z stubbing` (see the
+// module doc). The stub replaces core's `f64::from_str` only.
+// ---------------------------------------------------------------------------
+
+/// The grammar the std documentation gives for `f64::from_str` (`impl
+/// FromStr for f64`), for which it returns `Ok`, case-insensitively:
+/// `Sign? ( Digit+ | Digit+ '.' Digit* | Digit* '.' Digit+ ) Exp?` with
+/// `Exp ::= 'e' Sign? Digit+`. The `inf`/`infinity`/`nan` alternatives are
+/// left out, which only makes this check stricter.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn spec_rust_float_syntax(text: &[u8]) -> bool {
+    let n = text.len();
+    let mut i = 0;
+    if i < n && (text[i] == b'+' || text[i] == b'-') {
+        i += 1;
+    }
+    let integral_end = spec_digits_end(text, i, n);
+    let integral = integral_end - i;
+    i = integral_end;
+    if i < n && text[i] == b'.' {
+        let fraction_end = spec_digits_end(text, i + 1, n);
+        if integral == 0 && fraction_end == i + 1 {
+            return false;
+        }
+        i = fraction_end;
+    } else if integral == 0 {
+        return false;
+    }
+    if i < n && (text[i] == b'e' || text[i] == b'E') {
+        i += 1;
+        if i < n && (text[i] == b'+' || text[i] == b'-') {
+            i += 1;
+        }
+        let exponent_end = spec_digits_end(text, i, n);
+        if exponent_end == i {
+            return false;
+        }
+        i = exponent_end;
+    }
+    i == n
+}
+
+/// Stub for `<f64 as FromStr>::from_str`: fails the harness where the real
+/// function could return `Err` (outside the documented grammar) and
+/// otherwise returns an arbitrary `f64`.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_f64_from_str(text: &str) -> Result<f64, core::num::ParseFloatError> {
+    kani::assert(
+        spec_rust_float_syntax(text.as_bytes()),
+        "f64::from_str could fail on a scanned number",
+    );
+    Ok(kani::any())
+}
+
+/// Stub for `core::str::from_utf8`. Its only call in these harnesses is
+/// `scan_number`'s float branch (numeric_scanner.rs:94-96), which passes
+/// the token's bytes and parses the result as an `f64`, so the stub checks
+/// both obligations on those bytes: every byte is ASCII (stronger than
+/// valid UTF-8, so `expect("numeric grammar is ASCII")` cannot panic) and
+/// they are in the documented `f64::from_str` grammar (so `expect("scanned
+/// decimal float parses")` cannot panic). It returns the valid float
+/// spelling `0`, which the parse stub turns into an arbitrary `f64`. Core's
+/// validation loop on symbolic lengths, and an allocated copy of the
+/// bytes, each made the formula too large for this machine.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_from_utf8(bytes: &[u8]) -> Result<&str, core::str::Utf8Error> {
+    let mut i = 0;
+    while i < bytes.len() {
+        kani::assert(bytes[i] < 0x80, "from_utf8 on a non-ASCII number token");
+        i += 1;
+    }
+    kani::assert(
+        spec_rust_float_syntax(bytes),
+        "f64::from_str could fail on a scanned number",
+    );
+    Ok("0")
+}
+
+/// One harness per number start (digit, sign or `.`): the first token of
+/// that byte alone and followed by every non-NUL 3-byte tail is the
+/// reference's (INTEGER with its value, FLOAT, a malformed number as one
+/// SYMBOL, and its end). The covers name the kinds that byte can start.
+#[cfg(kani_stubbing)]
+macro_rules! number_start_harness {
+    ($($name:ident: $byte:expr => [$($kind:expr),+];)+) => {
+        $(
+            /// The first token after this number start (see
+            /// `number_start_harness`).
+            #[kani::proof]
+            #[kani::unwind(6)]
+            #[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
+            #[kani::stub(core::str::from_utf8, stub_from_utf8)]
+            fn $name() {
+                let tail = any_tail();
+                let outcome = check_first_byte($byte, &tail);
+                $( kani::cover!(outcome.kind == $kind && outcome.consumed == 4); )+
+                kani::cover!(outcome.consumed == 1);
+            }
+        )+
+    };
+}
+
+#[cfg(kani_stubbing)]
+number_start_harness! {
+    first_token_after_digit_0: b'0' => [INTEGER, FLOAT, SYMBOL];
+    first_token_after_digit_1: b'1' => [INTEGER, FLOAT, SYMBOL];
+    first_token_after_digit_2: b'2' => [INTEGER, FLOAT, SYMBOL];
+    first_token_after_digit_3: b'3' => [INTEGER, FLOAT, SYMBOL];
+    first_token_after_digit_4: b'4' => [INTEGER, FLOAT, SYMBOL];
+    first_token_after_digit_5: b'5' => [INTEGER, FLOAT, SYMBOL];
+    first_token_after_digit_6: b'6' => [INTEGER, FLOAT, SYMBOL];
+    first_token_after_digit_7: b'7' => [INTEGER, FLOAT, SYMBOL];
+    first_token_after_digit_8: b'8' => [INTEGER, FLOAT, SYMBOL];
+    first_token_after_digit_9: b'9' => [INTEGER, FLOAT, SYMBOL];
+    first_token_after_plus: b'+' => [INTEGER, FLOAT, SYMBOL];
+    first_token_after_minus: b'-' => [INTEGER, FLOAT, SYMBOL];
+    first_token_after_point: b'.' => [FLOAT, SYMBOL];
 }
