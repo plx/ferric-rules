@@ -24,6 +24,10 @@
 //! - `-Z c-ffi`: `CStr::from_ptr` and `CString::from_raw` call C `strlen`;
 //!   with this flag CBMC's built-in `strlen` (which carries its own pointer
 //!   checks, so a read past a buffer is reported) is used instead of failing.
+//!   Checked with a throw-away harness: `ferric_value_symbol` on a 3-byte
+//!   buffer without NUL fails with "pointer outside object bounds" in
+//!   `strlen`. That the leak check is effective is shown by the injected
+//!   defects below that are reported only as leaks.
 //! - `--memory-leak-check`: CBMC reports any heap object still allocated
 //!   when the harness ends. Together with Kani's default deallocation checks
 //!   (double free, invalid pointer, layout size) this checks that the free
@@ -218,7 +222,22 @@
 //! copied string aliasing the caller's (`multifield_copy_flat_string`); an
 //! unknown-tagged value's string freed
 //! (`free_interprets_exactly_the_active_fields`).
-//! REVIEW_MUTATIONS_PLACEHOLDER
+//!
+//! A second, independent round of injected defects (also not committed):
+//! the copy depth limit off by one (`depth >= 128`) and the ancestor range
+//! never popped were not reported by the original harnesses
+//! (`multifield_copy_nested_leaf`, `multifield_copy_second_level_string_and_leaf`
+//! still pass) and are reported by `multifield_copy_depth_128_integer` and
+//! `multifield_copy_range_stack_accepted`; partial copies not released on
+//! failure (leak, `multifield_copy_flat_string_then_unknown`); overlap
+//! detected only for identical starts (`multifield_copy_nested_overlap_root`);
+//! instance names not freed (leak, `free_interprets_exactly_the_active_fields`);
+//! an exhausted budget accepted by `ferric_to_value`
+//! (`ferric_to_value_integer`); a float's bits stored in the integer field by
+//! `value_to_ferric` (`value_round_trip_float`). One was inconclusive:
+//! dropping the initial Void write of `out_value` in the pointer-plus-length
+//! constructors made `bytes_constructors_len0`/`_len1` run out of memory
+//! (537 s / 586 s) instead of reporting the stale output.
 //!
 //! # Gaps
 //!
