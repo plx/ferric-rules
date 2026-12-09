@@ -5,7 +5,8 @@
 //! multiplied"), the constants' names, the `ResourceLimit` message
 //! ("{resource} requires at least {required}", loader.rs:536) and the
 //! comments of `check_expansion`; see the block comment below. Spec
-//! arithmetic is unbounded (`u128` on these small trees).
+//! arithmetic is unbounded (`u128`), and the spec measures of a tree are
+//! computed recursively (`spec_measures`), not by a worklist.
 //!
 //! What is proved, on the production code:
 //!
@@ -25,47 +26,49 @@
 //!   unchanged and the error names a resource whose unbounded estimate
 //!   really exceeds its limit, with `required` a lower bound of it (the
 //!   exact saturated total for the budget), and the rule's name, start line
-//!   and column. [every LHS of at most 2 CEs of depth <= 1, i.e. `or`/`and`
-//!   /`not`/`exists`/`forall`/`logical`/assigned CEs over at most 2 ordered,
-//!   template or test CEs, each fact pattern with at most one constraint of
-//!   depth <= 1 (`&`, `|`, `~`); every span (including inverted and
-//!   saturating ones) and every prior budget.] Resource names are told
-//!   apart by length and one byte here (see `classify`).
+//!   and column. [the 13 LHS shapes of `lhs_shape`: every CE kind and
+//!   wrapper, `or` nested under `not`, an assignment and another `or`,
+//!   sibling `or`s (8 alternatives), empty and one-branch groups, test CEs,
+//!   `&`/`|`/`~` field constraints; every span, including inverted ones and
+//!   ones whose byte estimate saturates, and every prior budget.] Resource
+//!   names are told apart by length and one byte here (`classify`).
 //! - `check_expansion_matches_spec_at_the_limits`: the same, with full
 //!   resource names, on the trees that reach the per-rule alternatives and
-//!   node limits: `k <= 9` binary `or` CEs and one ordered pattern with
-//!   `c <= 41` constraints, every span and prior budget.
+//!   node limits: `k` binary `or` CEs and one ordered pattern with `c`
+//!   constraints for (k, c) = (9, 0), (8, 39), (8, 40), (7, 41); every span
+//!   and prior budget.
 //! - `estimate_bounds_reference_enumeration`: a reference enumerator of the
 //!   disjunction products (below) yields at least one and at most
 //!   `alternatives` products, exactly `alternatives` for normalized shapes
 //!   (every `or` a direct conjunct with `or`-free branches); their node
 //!   counts sum to at most the charged node work and their texts (own text
 //!   of the kept elements plus the header/RHS overhead, with the rule's span
-//!   holding exactly all text) to at most the charged byte work. [an
-//!   optional CE of depth <= 2 and an optional CE of depth <= 1,
-//!   constraint-free fact patterns, own widths 0..=3, overhead 1..=256.]
+//!   holding exactly all text) to at most the charged byte work. [the shapes
+//!   of `lhs_shape`, own widths 0..=3, overhead 1..=256.]
 //! - `check_expansion_is_monotone`: if `check_expansion` accepts a rule
-//!   whose LHS wraps a CE `p` (in `not`, an assignment, `and`/`or`/`exists`/
-//!   `forall`/`logical`, alone or with a sibling, or beside a sibling
-//!   conjunct) with a span at least as long and a prior budget at least as
-//!   large, it accepts the rule whose LHS is `p` and charges it no more.
-//!   [`p` of depth <= 1 with constraint depth <= 1, sibling of depth 0,
-//!   every span and budget pair.]
+//!   whose LHS puts a CE `p` in a context (under `not` or an assignment, in
+//!   any group alone or with a sibling, or beside a sibling conjunct) with a
+//!   span at least as long and a prior budget at least as large, it accepts
+//!   the rule whose LHS is `p` and charges it no more. [3 CEs `p`, 12
+//!   contexts, every span and budget pair.]
 //!
 //! The absence of arithmetic overflow and panics in `check_source_size`,
 //! `charge`, `check_expansion` and `check` on these inputs (including the
 //! saturating products at `usize::MAX`) is covered by Kani's default checks
 //! in every harness.
 //!
-//! Gaps: tree sizes are bounded as stated; the unbounded versions of the
-//! characterization, safety, enumeration bound and monotonicity are proved
-//! on a model in verification/verus/source_limits.rs. The reference
-//! enumerator expands every `or` wherever it occurs (the full disjunctive
-//! expansion); the production pipeline (`normalize_nested_or_ces` then
-//! `expand_or_patterns`, loader.rs) is not run here: it is private to the
-//! loader, and its normalization can duplicate CEs under negation, which is
-//! why the loader re-runs `check_expansion` on its output. `read_source_file`
-//! (file I/O) is not covered.
+//! Gaps: the trees are the listed concrete shapes (only spans, widths and
+//! budgets are symbolic). Symbolic tree shapes ran CBMC out of memory (7 GB)
+//! already for LHSs of two CEs of depth 1, and so did symbolic CE kinds on a
+//! fixed skeleton; the unbounded characterization, safety, enumeration bound
+//! and monotonicity, for every tree, are proved on a model in
+//! verification/verus/source_limits.rs. The reference enumerator expands
+//! every `or` wherever it occurs (the full disjunctive expansion); the
+//! production pipeline (`normalize_nested_or_ces` then `expand_or_patterns`,
+//! loader.rs) is not run here: it is private to the loader, and its
+//! normalization can duplicate CEs under negation, which is why the loader
+//! re-runs `check_expansion` on its output. `read_source_file` (file I/O)
+//! is not covered.
 
 use super::*;
 use ferric_rules_parser::{
@@ -103,20 +106,6 @@ struct Measures {
     choices: u128,
 }
 
-impl Measures {
-    const EMPTY: Self = Self {
-        nodes: 0,
-        choices: 1,
-    };
-
-    fn join(self, other: Self) -> Self {
-        Self {
-            nodes: self.nodes + other.nodes,
-            choices: self.choices * other.choices,
-        }
-    }
-}
-
 /// A point span (spans below the rule are not read by `check_expansion`).
 fn sp() -> Span {
     Span::point(Position::new(), FileId(0))
@@ -140,186 +129,157 @@ fn width(span: &Span) -> u128 {
     (span.end.offset - span.start.offset) as u128
 }
 
-/// A leaf constraint (every non-`&`/`|`/`~` constraint is handled alike).
-fn any_leaf_constraint() -> Constraint {
-    if kani::any() {
-        Constraint::Wildcard(any_span())
-    } else {
-        Constraint::Literal(LiteralValue {
-            value: LiteralKind::Integer(0),
+// The trees are concrete (only the numbers around them are symbolic):
+// symbolic tree shapes, and even symbolic CE kinds on fixed skeletons, made
+// CBMC run out of memory (7 GB): every worklist entry then points into a
+// symbolic set of heap objects. Each node gets its own span, whose width is
+// symbolic (it is only read by the enumeration harness).
+
+fn wild() -> Constraint {
+    Constraint::Wildcard(any_span())
+}
+
+fn lit() -> Constraint {
+    Constraint::Literal(LiteralValue {
+        value: LiteralKind::Integer(0),
+        span: any_span(),
+    })
+}
+
+fn cnot(c: Constraint) -> Constraint {
+    Constraint::Not(Box::new(c), any_span())
+}
+
+fn cand(cs: Vec<Constraint>) -> Constraint {
+    Constraint::And(cs, any_span())
+}
+
+fn cor(cs: Vec<Constraint>) -> Constraint {
+    Constraint::Or(cs, any_span())
+}
+
+fn ordered(constraints: Vec<Constraint>) -> Pattern {
+    Pattern::Ordered(OrderedPattern {
+        relation: String::new(),
+        constraints,
+        span: any_span(),
+    })
+}
+
+fn template(constraints: Vec<Constraint>) -> Pattern {
+    Pattern::Template(TemplatePattern {
+        template: String::new(),
+        slot_constraints: vec![SlotConstraint {
+            slot_name: String::new(),
+            constraints,
             span: any_span(),
-        })
+        }],
+        span: any_span(),
+    })
+}
+
+fn fact() -> Pattern {
+    ordered(Vec::new())
+}
+
+fn test_ce() -> Pattern {
+    Pattern::Test(SExpr::List(Vec::new(), sp()), any_span())
+}
+
+fn not(p: Pattern) -> Pattern {
+    Pattern::Not(Box::new(p), any_span())
+}
+
+fn assigned(p: Pattern) -> Pattern {
+    Pattern::Assigned {
+        variable: String::new(),
+        pattern: Box::new(p),
+        span: any_span(),
     }
 }
 
-/// A constraint of nesting depth <= `depth`, with its spec measures.
-fn any_constraint(depth: u32) -> (Constraint, Measures) {
-    if depth > 0 {
-        match kani::any::<u8>() {
-            0 => {
-                let (inner, m) = any_constraint(depth - 1);
-                let m = Measures {
-                    nodes: m.nodes + 1,
-                    choices: 1,
-                };
-                return (Constraint::Not(Box::new(inner), any_span()), m);
-            }
-            1 => {
-                let (children, m) = any_constraints::<2>(depth - 1);
-                return (
-                    Constraint::And(children, any_span()),
-                    Measures {
-                        nodes: m.nodes + 1,
-                        choices: 1,
-                    },
-                );
-            }
-            2 => {
-                let (children, m) = any_constraints::<2>(depth - 1);
-                // A field disjunction is one test: no choices.
-                return (
-                    Constraint::Or(children, any_span()),
-                    Measures {
-                        nodes: m.nodes + 1,
-                        choices: 1,
-                    },
-                );
-            }
-            _ => {}
-        }
-    }
-    (
-        any_leaf_constraint(),
-        Measures {
-            nodes: 1,
-            choices: 1,
-        },
-    )
+fn and(ps: Vec<Pattern>) -> Pattern {
+    Pattern::And(ps, any_span())
 }
 
-/// Up to `W` constraints of depth <= `depth`.
-fn any_constraints<const W: usize>(depth: u32) -> (Vec<Constraint>, Measures) {
-    let n: usize = kani::any_where(|&n: &usize| n <= W);
-    let mut out = Vec::with_capacity(W);
-    let mut m = Measures::EMPTY;
-    let mut i = 0;
-    while i < n {
-        let (c, cm) = any_constraint(depth);
-        out.push(c);
-        m = m.join(cm);
-        i += 1;
-    }
-    (out, m)
+fn or(ps: Vec<Pattern>) -> Pattern {
+    Pattern::Or(ps, any_span())
 }
 
-/// A pattern CE of nesting depth <= `depth` whose fact patterns hold at most
-/// one constraint of depth <= `cdepth`, with its spec measures.
-fn any_pattern(depth: u32, cdepth: u32) -> (Pattern, Measures) {
-    let tag: u8 = kani::any();
-    if depth > 0 {
-        match tag {
-            0 => {
-                let (inner, m) = any_pattern(depth - 1, cdepth);
-                return (
-                    Pattern::Not(Box::new(inner), any_span()),
-                    Measures {
-                        nodes: m.nodes + 1,
-                        choices: m.choices,
-                    },
-                );
-            }
-            1 => {
-                let (inner, m) = any_pattern(depth - 1, cdepth);
-                return (
-                    Pattern::Assigned {
-                        variable: String::new(),
-                        pattern: Box::new(inner),
-                        span: any_span(),
-                    },
-                    Measures {
-                        nodes: m.nodes + 1,
-                        choices: m.choices,
-                    },
-                );
-            }
-            2..=6 => {
-                let (children, m) = any_patterns::<2>(depth - 1, cdepth);
-                let n = children.len() as u128;
-                let span = any_span();
-                let (pattern, own_choices) = match tag {
-                    2 => (Pattern::And(children, span), 1),
-                    3 => (Pattern::Or(children, span), n.max(1)),
-                    4 => (Pattern::Exists(children, span), 1),
-                    5 => (Pattern::Forall(children, span), 1),
-                    _ => (Pattern::Logical(children, span), 1),
-                };
-                return (
-                    pattern,
-                    Measures {
-                        nodes: m.nodes + 1,
-                        choices: m.choices * own_choices,
-                    },
-                );
-            }
-            _ => {}
+fn exists(ps: Vec<Pattern>) -> Pattern {
+    Pattern::Exists(ps, any_span())
+}
+
+fn forall(ps: Vec<Pattern>) -> Pattern {
+    Pattern::Forall(ps, any_span())
+}
+
+fn logical(ps: Vec<Pattern>) -> Pattern {
+    Pattern::Logical(ps, any_span())
+}
+
+/// Spec alternatives of a CE: the product of the choice counts of the
+/// pattern-level `or` CEs in it (an empty group is one choice); field
+/// disjunctions do not count. Written recursively, from the spec above.
+fn spec_choices(pattern: &Pattern) -> u128 {
+    match pattern {
+        Pattern::Or(branches, _) => {
+            (branches.len() as u128).max(1) * branches.iter().map(spec_choices).product::<u128>()
         }
-    }
-    match tag % 3 {
-        0 => {
-            let (constraints, m) = any_constraints::<1>(cdepth);
-            (
-                Pattern::Ordered(OrderedPattern {
-                    relation: String::new(),
-                    constraints,
-                    span: any_span(),
-                }),
-                Measures {
-                    nodes: m.nodes + 1,
-                    choices: 1,
-                },
-            )
-        }
-        1 => {
-            let (constraints, m) = any_constraints::<1>(cdepth);
-            (
-                Pattern::Template(TemplatePattern {
-                    template: String::new(),
-                    slot_constraints: vec![SlotConstraint {
-                        slot_name: String::new(),
-                        constraints,
-                        span: any_span(),
-                    }],
-                    span: any_span(),
-                }),
-                Measures {
-                    nodes: m.nodes + 1,
-                    choices: 1,
-                },
-            )
-        }
-        _ => (
-            Pattern::Test(SExpr::List(Vec::new(), sp()), any_span()),
-            Measures {
-                nodes: 1,
-                choices: 1,
-            },
-        ),
+        Pattern::Not(inner, _) | Pattern::Assigned { pattern: inner, .. } => spec_choices(inner),
+        Pattern::And(children, _)
+        | Pattern::Exists(children, _)
+        | Pattern::Forall(children, _)
+        | Pattern::Logical(children, _) => children.iter().map(spec_choices).product(),
+        Pattern::Ordered(_) | Pattern::Template(_) | Pattern::Test(..) => 1,
     }
 }
 
-/// Up to `W` patterns of depth <= `depth`.
-fn any_patterns<const W: usize>(depth: u32, cdepth: u32) -> (Vec<Pattern>, Measures) {
-    let n: usize = kani::any_where(|&n: &usize| n <= W);
-    let mut out = Vec::with_capacity(W);
-    let mut m = Measures::EMPTY;
-    let mut i = 0;
-    while i < n {
-        let (p, pm) = any_pattern(depth, cdepth);
-        out.push(p);
-        m = m.join(pm);
-        i += 1;
+/// Spec measures of an LHS: nodes (every CE and constraint, `ces_size`) and
+/// alternatives (`spec_choices`).
+fn spec_measures(patterns: &[Pattern]) -> Measures {
+    Measures {
+        nodes: ces_size(patterns).0,
+        choices: patterns.iter().map(spec_choices).product(),
     }
-    (out, m)
+}
+
+/// Number of `lhs_shape`s.
+const SHAPES: u8 = 13;
+
+/// The LHS shapes the characterization harnesses run on: every CE kind and
+/// wrapper, nested and sibling `or`s (also under `not`, an assignment and
+/// another `or`), empty and one-branch groups, test CEs, and field
+/// constraints with `&`, `|` and `~` (which must not multiply). Each shape
+/// is built fresh where it is used (keeping trees in a `Vec` of trees made
+/// CBMC lose track of their pointers).
+fn lhs_shape(i: u8) -> Vec<Pattern> {
+    match i {
+        0 => vec![],
+        1 => vec![ordered(vec![wild(), lit()])],
+        2 => vec![template(vec![cnot(wild()), cor(vec![lit(), wild()])])],
+        3 => vec![test_ce(), ordered(vec![cand(vec![wild(), cnot(lit())])])],
+        4 => vec![or(vec![fact(), template(vec![])])],
+        5 => vec![or(vec![])],
+        6 => vec![or(vec![fact()])],
+        7 => vec![not(or(vec![fact(), fact()]))],
+        8 => vec![assigned(or(vec![fact(), template(vec![wild()])]))],
+        9 => vec![and(vec![
+            or(vec![fact(), fact()]),
+            or(vec![fact(), fact(), fact()]),
+        ])],
+        10 => vec![
+            exists(vec![or(vec![fact(), fact()])]),
+            forall(vec![fact(), fact()]),
+            logical(vec![fact()]),
+        ],
+        11 => vec![or(vec![or(vec![fact(), fact()]), fact()])],
+        _ => vec![
+            or(vec![fact(), fact()]),
+            or(vec![fact(), fact()]),
+            or(vec![fact(), fact()]),
+        ],
+    }
 }
 
 /// A rule with the given LHS and the given span offsets; line and column
@@ -582,91 +542,49 @@ fn charge_exact() {
 // ---------------------------------------------------------------------------
 
 /// `check_expansion` agrees with the spec verdict (`check_against_spec`) on
-/// every LHS of at most 2 top-level CEs of depth <= 1 (so `or` groups of up
-/// to 2 branches) whose fact patterns hold at most one leaf constraint, for
-/// every span and every prior budget. (With constraints of depth 1 inside
-/// these trees CBMC ran out of memory; nested constraints are covered by
-/// `check_expansion_matches_spec_constraints`.)
+/// every LHS of `lhs_shape` (13 shapes of up to 9 nodes and 8
+/// alternatives), for every span (including inverted ones and ones whose
+/// byte estimate saturates `usize`) and every prior budget.
 #[kani::proof]
-#[kani::unwind(4)]
+#[kani::unwind(16)]
 fn check_expansion_matches_spec() {
-    let (patterns, m) = any_patterns::<2>(1, 0);
-    let rule = rule_with(patterns, kani::any(), kani::any());
-    let prior = (kani::any::<usize>(), kani::any::<usize>());
-    let spec = check_against_spec::<false>(&rule, m, prior);
-
-    kani::cover!(spec.ok() && spec.alternatives == 4, "accepted, two `or`s");
-    kani::cover!(!spec.per_rule_ok, "rejected by a per-rule estimate");
-    kani::cover!(
-        spec.byte_work > usize::MAX as u128,
-        "byte estimate saturates usize"
-    );
-    kani::cover!(
-        spec.per_rule_ok && !spec.budget_nodes_ok,
-        "rejected by the node budget"
-    );
-    kani::cover!(
-        spec.per_rule_ok && spec.budget_nodes_ok && !spec.budget_bytes_ok,
-        "rejected by the byte budget"
-    );
-    kani::cover!(spec.ok() && m.nodes >= 9, "accepted, nine nodes");
-    kani::cover!(
-        spec.ok() && spec_source_bytes(&rule) == 0 && rule.span.end.offset < rule.span.start.offset,
-        "accepted, inverted span"
-    );
-}
-
-/// `check_expansion` agrees with the spec verdict on every LHS made of one
-/// ordered or template pattern holding at most 2 constraints of depth <= 1
-/// (`&`, `|`, `~` over leaves: field disjunctions must not multiply the
-/// alternatives), for every span and every prior budget.
-#[kani::proof]
-#[kani::unwind(4)]
-fn check_expansion_matches_spec_constraints() {
-    let (constraints, cm) = any_constraints::<2>(1);
-    let pattern = if kani::any() {
-        Pattern::Ordered(OrderedPattern {
-            relation: String::new(),
-            constraints,
-            span: sp(),
-        })
-    } else {
-        Pattern::Template(TemplatePattern {
-            template: String::new(),
-            slot_constraints: vec![SlotConstraint {
-                slot_name: String::new(),
-                constraints,
-                span: sp(),
-            }],
-            span: sp(),
-        })
-    };
-    let m = Measures {
-        nodes: cm.nodes + 1,
-        choices: 1,
-    };
-    let rule = rule_with(vec![pattern], kani::any(), kani::any());
-    let prior = (kani::any::<usize>(), kani::any::<usize>());
-    let spec = check_against_spec::<false>(&rule, m, prior);
-
-    kani::cover!(spec.ok() && m.nodes == 7, "accepted, seven nodes");
-    kani::cover!(!spec.per_rule_ok, "rejected by a per-rule estimate");
-    kani::cover!(
-        spec.per_rule_ok && !spec.budget_nodes_ok,
-        "rejected by the node budget"
-    );
+    let mut accepted_eight = false;
+    let mut per_rule = false;
+    let mut saturating = false;
+    let mut node_budget = false;
+    let mut byte_budget = false;
+    let mut inverted = false;
+    for i in 0..SHAPES {
+        let patterns = lhs_shape(i);
+        let m = spec_measures(&patterns);
+        let rule = rule_with(patterns, kani::any(), kani::any());
+        let prior = (kani::any::<usize>(), kani::any::<usize>());
+        let spec = check_against_spec::<false>(&rule, m, prior);
+        accepted_eight |= spec.ok() && spec.alternatives == 8;
+        per_rule |= !spec.per_rule_ok;
+        saturating |= spec.byte_work > usize::MAX as u128;
+        node_budget |= spec.per_rule_ok && !spec.budget_nodes_ok;
+        byte_budget |= spec.per_rule_ok && spec.budget_nodes_ok && !spec.budget_bytes_ok;
+        inverted |= spec.ok() && rule.span.end.offset < rule.span.start.offset;
+    }
+    kani::cover!(accepted_eight, "accepted, eight alternatives");
+    kani::cover!(per_rule, "rejected by a per-rule estimate");
+    kani::cover!(saturating, "byte estimate saturates usize");
+    kani::cover!(node_budget, "rejected by the node budget");
+    kani::cover!(byte_budget, "rejected by the byte budget");
+    kani::cover!(inverted, "accepted, inverted span");
 }
 
 /// The per-rule alternatives and node limits are only reachable with larger
-/// trees: `k <= 9` binary `or` CEs followed by one ordered pattern with
-/// `c <= 41` wildcard constraints (`3k + c + 1` nodes, `2^k` alternatives).
-/// `check_expansion` agrees with the spec verdict on all of them, for every
-/// span and every prior budget.
+/// trees: `k` binary `or` CEs followed by one ordered pattern with `c`
+/// wildcard constraints (`3k + c + 1` nodes, `2^k` alternatives), for
+/// `(k, c)` = (9, 0) (alternatives over), (8, 39) (both exactly at their
+/// limits), (8, 40) (nodes over) and (7, 41). `check_expansion` agrees with
+/// the spec verdict, comparing the full resource names, for every span and
+/// every prior budget.
 #[kani::proof]
 #[kani::unwind(72)]
 fn check_expansion_matches_spec_at_the_limits() {
-    let k: usize = kani::any_where(|&k: &usize| k <= 9);
-    let c: usize = kani::any_where(|&c: &usize| c <= 41);
     let leaf = || {
         Pattern::Ordered(OrderedPattern {
             relation: String::new(),
@@ -674,40 +592,37 @@ fn check_expansion_matches_spec_at_the_limits() {
             span: sp(),
         })
     };
-    let mut patterns = Vec::with_capacity(10);
-    let mut i = 0;
-    while i < k {
-        patterns.push(Pattern::Or(vec![leaf(), leaf()], sp()));
-        i += 1;
+    let mut over_alternatives = false;
+    let mut over_nodes = false;
+    let mut at_limits = false;
+    for (k, c) in [(9usize, 0usize), (8, 39), (8, 40), (7, 41)] {
+        let mut patterns = Vec::with_capacity(k + 1);
+        for _ in 0..k {
+            patterns.push(Pattern::Or(vec![leaf(), leaf()], sp()));
+        }
+        let mut constraints = Vec::with_capacity(c);
+        for _ in 0..c {
+            constraints.push(Constraint::Wildcard(sp()));
+        }
+        patterns.push(Pattern::Ordered(OrderedPattern {
+            relation: String::new(),
+            constraints,
+            span: sp(),
+        }));
+        let m = Measures {
+            nodes: 3 * k as u128 + c as u128 + 1,
+            choices: 1u128 << k,
+        };
+        let rule = rule_with(patterns, kani::any(), kani::any());
+        let prior = (kani::any::<usize>(), kani::any::<usize>());
+        let spec = check_against_spec::<true>(&rule, m, prior);
+        over_alternatives |= spec.alternatives > 256;
+        over_nodes |= spec.alternatives == 256 && spec.node_work > 16_384;
+        at_limits |= spec.ok() && spec.alternatives == 256 && spec.node_work == 16_384;
     }
-    let mut constraints = Vec::with_capacity(41);
-    let mut j = 0;
-    while j < c {
-        constraints.push(Constraint::Wildcard(sp()));
-        j += 1;
-    }
-    patterns.push(Pattern::Ordered(OrderedPattern {
-        relation: String::new(),
-        constraints,
-        span: sp(),
-    }));
-    let m = Measures {
-        nodes: 3 * k as u128 + c as u128 + 1,
-        choices: 1u128 << k,
-    };
-    let rule = rule_with(patterns, kani::any(), kani::any());
-    let prior = (kani::any::<usize>(), kani::any::<usize>());
-    let spec = check_against_spec::<true>(&rule, m, prior);
-
-    kani::cover!(spec.alternatives > 256, "alternatives over the limit");
-    kani::cover!(
-        spec.alternatives == 256 && spec.node_work > 16_384,
-        "nodes over the limit"
-    );
-    kani::cover!(
-        spec.ok() && spec.alternatives == 256 && spec.node_work == 16_384,
-        "accepted at both limits"
-    );
+    kani::cover!(over_alternatives, "alternatives over the limit");
+    kani::cover!(over_nodes, "nodes over the limit");
+    kani::cover!(at_limits, "accepted at both limits");
 }
 
 // ---------------------------------------------------------------------------
@@ -872,77 +787,74 @@ fn has_choice(pattern: &Pattern) -> bool {
     }
 }
 
-/// Every product the estimate admits is covered: for every LHS made of an
-/// optional CE of depth <= 2 (so `or` groups nested in any CE, including
-/// `not`/`exists` and other `or`s) followed by an optional CE of depth <= 1,
-/// with constraint-free fact patterns, every own-width assignment and every
-/// RHS size, `check_expansion` accepts from an empty budget, and the
-/// reference enumeration has
+/// Every product the estimate admits is covered: for every LHS of
+/// `lhs_shape` (so `or` groups nested in `not`, an assignment, other groups
+/// and other `or`s), every own width (0..=3 bytes per element) and every
+/// header/RHS overhead (1..=256 bytes), `check_expansion` accepts from an
+/// empty budget, and the reference enumeration has
 ///
-/// - at most `alternatives` products (`products * source_bytes <= charged
-///   bytes`, with `source_bytes >= 1`), exactly as many when every `or` is a
-///   direct conjunct of the LHS whose branches contain no `or` (the shape
-///   `normalize_nested_or_ces` produces before `expand_or_patterns`);
+/// - at least one and at most `alternatives` products
+///   (`products * source_bytes <= charged bytes`, with `source_bytes >= 1`),
+///   exactly as many when every `or` is a direct conjunct of the LHS whose
+///   branches contain no `or` (the shape `normalize_nested_or_ces` produces
+///   before `expand_or_patterns`);
 /// - in total at most the charged node work (`nodes * alternatives`); and
 /// - in total at most the charged byte work (`source_bytes * alternatives`),
 ///   where a product's text is its kept CEs' and constraints' own text plus
 ///   the rule's header and RHS (`overhead`), and the rule's span is exactly
 ///   all of its text.
 #[kani::proof]
-#[kani::unwind(9)]
+#[kani::unwind(16)]
 fn estimate_bounds_reference_enumeration() {
-    let mut patterns = Vec::with_capacity(2);
-    if kani::any() {
-        patterns.push(any_pattern(2, 0).0);
-    }
-    if kani::any() {
-        patterns.push(any_pattern(1, 0).0);
-    }
-    let (_, lhs_bytes) = ces_size(&patterns);
-    let overhead = usize::from(kani::any::<u8>()) + 1;
-    let start: usize = kani::any_where(|&s: &usize| s <= 1 << 40);
-    let end = start + lhs_bytes as usize + overhead;
-    let rule = rule_with(patterns, start, end);
-    let source_bytes = (end - start) as u128;
+    let mut eight = false;
+    let mut strict = false;
+    let mut below = false;
+    let mut tight = false;
+    for i in 0..SHAPES {
+        let patterns = lhs_shape(i);
+        let (_, lhs_bytes) = ces_size(&patterns);
+        let overhead = usize::from(kani::any::<u8>()) + 1;
+        let start: usize = kani::any_where(|&s: &usize| s <= 1 << 40);
+        let end = start + lhs_bytes as usize + overhead;
+        let rule = rule_with(patterns, start, end);
+        let source_bytes = (end - start) as u128;
 
-    let mut budget = LoadBudget::default();
-    assert!(check_expansion(&rule, &mut budget).is_ok());
-    let charged_nodes = budget.nodes as u128;
-    let charged_bytes = budget.bytes as u128;
+        let mut budget = LoadBudget::default();
+        assert!(check_expansion(&rule, &mut budget).is_ok());
+        let charged_nodes = budget.nodes as u128;
+        let charged_bytes = budget.bytes as u128;
 
-    let products = expand_conjunction(&rule.patterns);
-    let count = products.len() as u128;
-    let mut total_nodes = 0u128;
-    let mut total_bytes = 0u128;
-    for product in &products {
-        assert!(!product.iter().any(has_choice));
-        let (n, b) = ces_size(product);
-        total_nodes += n;
-        total_bytes += b + overhead as u128;
+        let products = expand_conjunction(&rule.patterns);
+        let count = products.len() as u128;
+        let mut total_nodes = 0u128;
+        let mut total_bytes = 0u128;
+        for product in &products {
+            assert!(!product.iter().any(has_choice));
+            let (n, b) = ces_size(product);
+            total_nodes += n;
+            total_bytes += b + overhead as u128;
+        }
+        assert!(count >= 1);
+        assert!(count * source_bytes <= charged_bytes);
+        assert!(total_nodes <= charged_nodes);
+        assert!(total_bytes <= charged_bytes);
+
+        let normalized = rule.patterns.iter().all(|p| match p {
+            Pattern::Or(branches, _) => !branches.iter().any(has_choice),
+            p => !has_choice(p),
+        });
+        if normalized {
+            assert!(count * source_bytes == charged_bytes);
+        }
+        eight |= count == 8 && normalized;
+        strict |= count * source_bytes < charged_bytes;
+        below |= !normalized && count > 1;
+        tight |= total_bytes == charged_bytes && count > 1;
     }
-    assert!(count >= 1);
-    assert!(count * source_bytes <= charged_bytes);
-    assert!(total_nodes <= charged_nodes);
-    assert!(total_bytes <= charged_bytes);
-
-    let normalized = rule.patterns.iter().all(|p| match p {
-        Pattern::Or(branches, _) => !branches.iter().any(has_choice),
-        p => !has_choice(p),
-    });
-    if normalized {
-        assert_eq!(count * source_bytes, charged_bytes);
-    }
-
-    kani::cover!(count == 4, "four products");
-    kani::cover!(
-        count == 2 && !normalized,
-        "`or` below another CE: estimate strict"
-    );
-    kani::cover!(count == 4 && normalized, "two top-level `or`s: exact");
-    kani::cover!(
-        total_nodes == charged_nodes && count > 1,
-        "node bound tight with several products"
-    );
+    kani::cover!(eight, "three top-level `or`s: eight products, exact");
+    kani::cover!(strict, "nested `or`: estimate above the product count");
+    kani::cover!(below, "`or` below another CE");
+    kani::cover!(tight, "byte bound tight with several products");
 }
 
 // ---------------------------------------------------------------------------
@@ -950,65 +862,70 @@ fn estimate_bounds_reference_enumeration() {
 // ---------------------------------------------------------------------------
 
 /// The estimate is monotone in its sub-results: if `check_expansion`
-/// accepts a rule whose LHS is `C[p]` — `p` wrapped by any CE (`not`, a fact
-/// assignment, `and`/`or`/`exists`/`forall`/`logical` with a sibling or
-/// alone) or with a sibling conjunct — with a span at least as long and a
-/// prior budget at least as large, then it accepts the rule whose LHS is
-/// `p` and charges it no more node or byte work, for every `p` of depth
-/// <= 1 (fact patterns with at most one leaf constraint), sibling of depth
-/// 0, span pair and budget pair.
+/// accepts a rule whose LHS is `C[p]` -- `p` under `not` or a fact
+/// assignment, in an `and`/`or`/`exists`/`forall`/`logical` group alone or
+/// with a sibling (either order), or beside a sibling conjunct -- with a
+/// span at least as long and a prior budget at least as large, then it
+/// accepts the rule whose LHS is `p` and charges it no more node or byte
+/// work. For `p` in {ordered pattern with a constraint, `(or F T)`,
+/// `(not (and F F))`}, sibling `F`, every one of the 12 contexts, every
+/// span pair and every budget pair.
 #[kani::proof]
-#[kani::unwind(4)]
+#[kani::unwind(40)]
 fn check_expansion_is_monotone() {
-    let (p, _) = any_pattern(1, 0);
-    let (q, _) = any_pattern(0, 0);
-    let wrap: u8 = kani::any_where(|&w: &u8| w <= 8);
-    let inner = p.clone();
-    let pair = |p: Pattern, q: Pattern| {
-        if kani::any() {
-            vec![p, q]
-        } else {
-            vec![q, p]
+    let mut crossed = false;
+    let mut accepted_or = false;
+    for base in 0..3u8 {
+        for context in 0..12u8 {
+            let p = match base {
+                0 => ordered(vec![wild()]),
+                1 => or(vec![fact(), template(vec![])]),
+                _ => not(and(vec![fact(), fact()])),
+            };
+            let inner = p.clone();
+            let q = fact();
+            let big_lhs = match context {
+                0 => vec![not(inner)],
+                1 => vec![assigned(inner)],
+                2 => vec![and(vec![inner, q])],
+                3 => vec![and(vec![q, inner])],
+                4 => vec![or(vec![inner, q])],
+                5 => vec![or(vec![q, inner])],
+                6 => vec![or(vec![inner])],
+                7 => vec![exists(vec![inner, q])],
+                8 => vec![forall(vec![q, inner])],
+                9 => vec![logical(vec![inner])],
+                10 => vec![inner, q],
+                _ => vec![q, inner],
+            };
+            let small_bytes: usize = kani::any();
+            let big_bytes: usize = kani::any_where(|&b: &usize| b >= small_bytes);
+            let small = rule_with(vec![p], 0, small_bytes);
+            let big = rule_with(big_lhs, 0, big_bytes);
+            let small_prior: (usize, usize) = (kani::any(), kani::any());
+            let big_prior: (usize, usize) = (
+                kani::any_where(|&n: &usize| n >= small_prior.0),
+                kani::any_where(|&b: &usize| b >= small_prior.1),
+            );
+            let mut small_budget = LoadBudget {
+                nodes: small_prior.0,
+                bytes: small_prior.1,
+            };
+            let mut big_budget = LoadBudget {
+                nodes: big_prior.0,
+                bytes: big_prior.1,
+            };
+            let big_ok = check_expansion(&big, &mut big_budget).is_ok();
+            let small_ok = check_expansion(&small, &mut small_budget).is_ok();
+            if big_ok {
+                assert!(small_ok);
+                assert!(small_budget.nodes - small_prior.0 <= big_budget.nodes - big_prior.0);
+                assert!(small_budget.bytes - small_prior.1 <= big_budget.bytes - big_prior.1);
+            }
+            crossed |= !big_ok && small_ok;
+            accepted_or |= big_ok && base == 1 && context == 4;
         }
-    };
-    let big_lhs = match wrap {
-        0 => vec![Pattern::Not(Box::new(inner), sp())],
-        1 => vec![Pattern::Assigned {
-            variable: String::new(),
-            pattern: Box::new(inner),
-            span: sp(),
-        }],
-        2 => vec![Pattern::And(pair(inner, q), sp())],
-        3 => vec![Pattern::Or(pair(inner, q), sp())],
-        4 => vec![Pattern::Or(vec![inner], sp())],
-        5 => vec![Pattern::Exists(pair(inner, q), sp())],
-        6 => vec![Pattern::Forall(pair(inner, q), sp())],
-        7 => vec![Pattern::Logical(vec![inner], sp())],
-        _ => pair(inner, q),
-    };
-    let small_bytes: usize = kani::any();
-    let big_bytes: usize = kani::any_where(|&b: &usize| b >= small_bytes);
-    let small = rule_with(vec![p], 0, small_bytes);
-    let big = rule_with(big_lhs, 0, big_bytes);
-    let mut small_budget = LoadBudget {
-        nodes: kani::any(),
-        bytes: kani::any(),
-    };
-    let mut big_budget = LoadBudget {
-        nodes: kani::any_where(|&n: &usize| n >= small_budget.nodes),
-        bytes: kani::any_where(|&b: &usize| b >= small_budget.bytes),
-    };
-    let small_prior = (small_budget.nodes, small_budget.bytes);
-    let big_prior = (big_budget.nodes, big_budget.bytes);
-    let big_ok = check_expansion(&big, &mut big_budget).is_ok();
-    let small_ok = check_expansion(&small, &mut small_budget).is_ok();
-    if big_ok {
-        assert!(small_ok);
-        assert!(small_budget.nodes - small_prior.0 <= big_budget.nodes - big_prior.0);
-        assert!(small_budget.bytes - small_prior.1 <= big_budget.bytes - big_prior.1);
     }
-
-    kani::cover!(big_ok && wrap == 3, "`or` with a sibling branch accepted");
-    kani::cover!(!big_ok && small_ok, "wrapping crosses a limit");
-    kani::cover!(big_ok && wrap == 8, "extra conjunct accepted");
+    kani::cover!(crossed, "wrapping crosses a limit");
+    kani::cover!(accepted_or, "`or` inside an `or` with a sibling accepted");
 }
