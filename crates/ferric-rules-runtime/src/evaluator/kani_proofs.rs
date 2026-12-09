@@ -25,10 +25,10 @@
 //! one to three operands. Operand types are fixed per call and every
 //! INTEGER/FLOAT combination is enumerated (`nums_of_pattern`): with
 //! symbolic types one two-operand query ran for over ten minutes.
-//! `Domain::Sparse` (INTEGERs `a << s` with `a: i8`; FLOATs with at most 8
-//! significant mantissa bits but any sign and exponent) is used for `*`,
-//! whose exact products are intractable with full payloads, and for the
-//! bounded INTEGER-prefix harnesses below.
+//! `Domain::Sparse` (INTEGERs `a << s` with `a: i8`; FLOATs whose low 44
+//! fraction bits are zero, i.e. at most 8 stored fraction bits, with any
+//! sign and exponent) is used for `*`, whose exact products are intractable
+//! with full payloads, and for the bounded INTEGER-prefix harnesses below.
 //!
 //! References are written from the documentation, not from the code:
 //! - `+ - *`: CLIPS 6.30 Basic Programming Guide 12.5.1: INTEGER arithmetic
@@ -64,18 +64,32 @@
 //!   FLOAT (sign bit flipped / cleared, NaNs included).
 //! - `/` (all payloads): `DivisionByZero` exactly for an INTEGER 0, 0.0 or
 //!   -0.0 divisor, otherwise a FLOAT, no panic; `(/ x 1)` and `(/ x 1.0)`
-//!   return x converted to FLOAT.
+//!   return x converted to FLOAT. Exact IEEE quotients for every FLOAT
+//!   dividend with each of the divisors 3, -7, 9223372036854775807, 0.375,
+//!   -2.5, 1.5 * 2^-999 and 1.5 * 2^999, and for every INTEGER dividend with
+//!   3, -2.5, 0.375 and 9223372036854775807 (one harness per divisor).
 //! - `div` (all payloads): FLOAT operands truncate toward zero (saturating,
 //!   NaN to 0); `DivisionByZero` exactly when the converted divisor is 0
 //!   (any FLOAT in (-1, 1), NaN); otherwise an INTEGER, except for converted
 //!   operands (-2^63, -1); `(div x 1)`, `(div x 1.0)` and `(div x 1.5)`
-//!   return x converted. Exact quotients for INTEGERs in the `i8` range.
+//!   return x converted. Exact quotients for INTEGERs in the `i8` range, and
+//!   for every INTEGER dividend with each of the INTEGER divisors 2, 3, -3,
+//!   10, -1 (dividend -2^63 excluded), 2^63 - 1 and -2^63 and the FLOAT
+//!   divisors 2.5, -7.9 and 1e19 (-0.5 gives `DivisionByZero`), checked
+//!   against a division-free characterization of truncating division
+//!   (x = q * y + r, |r| < |y|, r zero or of x's sign).
 //! - `mod`: on two INTEGERs (all payloads) `DivisionByZero` exactly for 0,
 //!   otherwise an INTEGER, -2^63 mod -1 = 0, no panic; a FLOAT zero divisor
 //!   of either sign is `DivisionByZero` for any dividend; exact remainders
-//!   (dividend's sign) for INTEGERs in the `i8` range; for divisor 1 or 1.0
+//!   (dividend's sign) for INTEGERs in the `i8` range and for every INTEGER
+//!   dividend with each INTEGER divisor listed for `div` (same
+//!   characterization, jointly with `div`'s quotient); for divisor 1 or 1.0
 //!   and every dividend, the documented formula (`x - trunc(x)` for a FLOAT
-//!   operand, 0 for two INTEGERs).
+//!   operand, 0 for two INTEGERs); the same formula, exactly, for every
+//!   finite or NaN FLOAT dividend with the divisors 2, 3, 0.375, -2.5 and
+//!   1.5 * 2^-999 (covers include values where C's `fmod` differs, e.g.
+//!   `(mod 1e17 3)` is 0.0, not 1.0) and for every INTEGER dividend with
+//!   -2.5; an infinite dividend gives NaN.
 //! - `min`/`max`: one `extremum_step` from a selection of either type and a
 //!   candidate of either type keeps exactly (type and bits) the operand the
 //!   reference keeps, and the tracked `Numeric` stays that operand's; this
@@ -149,15 +163,19 @@
 //!   -9223372036854775807)` is -9223372036854775808.
 //!
 //! Gaps:
-//! - Exact quotients and remainders of `/`, `div` and `mod` beyond the cases
-//!   above, and exact products of `*` beyond sparse operands: CBMC encodes
-//!   each division and multiplication separately, and even two identical
-//!   `i64` or `f64` divisions in one harness could not be proved equal
-//!   within 180 s (a 16-bit integer division within 240 s, an
-//!   8-bit-mantissa float division within 400 s, a full-payload two-operand
-//!   product within 400 s). `mod` with FLOAT operands other than divisor 1
-//!   (or zero) is not checked: one query over the three FLOAT type patterns
-//!   did not finish in 20 minutes.
+//! - Exact quotients and remainders of `/`, `div` and `mod` for a symbolic
+//!   divisor beyond the cases above, and exact products of `*` beyond sparse
+//!   operands: CBMC encodes each division and multiplication separately, and
+//!   even two identical `i64` or `f64` divisions of symbolic operands in one
+//!   harness could not be proved equal within 180 s (a 16-bit integer
+//!   division within 240 s, an 8-bit-mantissa float division within 400 s,
+//!   a full-payload two-operand product within 400 s); FLOAT `mod` over the
+//!   three FLOAT type patterns did not finish in 20 minutes. A concrete
+//!   divisor with a short mantissa makes these tractable (seconds for `/`,
+//!   up to four minutes for a FLOAT `mod`), hence the
+//!   `*_by_concrete_divisor*` harnesses; divisors with a full 53-bit
+//!   mantissa (0.1, 1e-300, 1e300) did not finish in 420 s, even for FLOAT
+//!   dividends.
 //! - The builtins' operand evaluation and its order, arity checks,
 //!   `clips_bool` (interning TRUE/FALSE) and the `EvalContext` plumbing; the
 //!   restated `min`/`max` and chain loops are not executed from the
@@ -180,6 +198,11 @@
 //! - Out-of-range FLOAT to INTEGER conversion is characterized (saturation,
 //!   NaN to 0) rather than checked against a document: none states it, and
 //!   CLIPS's C cast is undefined there.
+//! - NaN in the orderings: the reference follows docs/compatibility.md
+//!   ("satisfies the ordering"), so `(> nan 1)` is FALSE. CLIPS 6.30's
+//!   comparison functions, as recalled, reject a link by testing the negated
+//!   relation (`>` fails when `a <= b`), which would make every ordering
+//!   with a NaN operand TRUE; this was not checked against a CLIPS binary.
 
 use super::*;
 use std::mem::ManuallyDrop;
@@ -1012,8 +1035,10 @@ fn sub_unary_matches_reference_except_min_integer() {
 // within 240 s). The harnesses therefore check, for all operands, how
 // operands are converted and when the result is an error, an INTEGER or a
 // FLOAT (`*_classification_*`); the value for a divisor of 1, which shows
-// the dividend's conversion and the operand order (`*_by_one_*`); and exact
-// values for INTEGER operands in the `i8` range (`*_small_integers_*`).
+// the dividend's conversion and the operand order (`*_by_one_*`); exact
+// values for INTEGER operands in the `i8` range (`*_small_integers_*`); and
+// exact values for every dividend with each of a set of concrete divisors
+// (`*_by_concrete_divisor*`).
 
 /// `/` converts both operands to FLOAT (C's `(double)`), reports division by
 /// a zero divisor of either sign, and otherwise returns the IEEE quotient.
@@ -1317,6 +1342,277 @@ fn mod_by_one_matches_formula() {
         | by_one::<0>(Num::F(1.0))
         | by_one::<1>(Num::F(1.0));
     kani::cover!(negative_fraction, "negative fractional FLOAT");
+}
+
+// Exact quotients and remainders for concrete divisors. With a concrete
+// divisor whose mantissa is short CBMC simplifies the division circuit, and
+// every dividend payload is tractable (seconds per divisor for `/`, about
+// two minutes for `div`/`mod` together and for each FLOAT `mod`), so the
+// values of `/`, `div` and `mod` are checked exactly for a spread of
+// divisors of both types, signs and magnitudes. This is what rules out
+// computing a result another way (e.g. `lhs * (1.0 / rhs)`, a Euclidean or
+// floored quotient or remainder, or C's `fmod`), which the classification
+// and divisor-1 harnesses above cannot distinguish (checked by mutation).
+
+/// Observations: [a finite nonzero quotient, a finite dividend whose
+/// quotient overflows to an infinity, a nonzero subnormal quotient, `(/ 10
+/// 3)`, an INTEGER dividend that does not convert exactly].
+fn check_float_div_by<const MASK: u32>(divisor: Value) -> [bool; 5] {
+    let [x] = nums_of_pattern::<1, MASK>();
+    let values = ManuallyDrop::new([x.value(), divisor]);
+    let result = ManuallyDrop::new(div_values(&*values, None));
+    let [a, b] = operands_of(&values);
+    let expected = spec_float_div(a, b);
+    check(&result, "/", expected);
+    let quotient = match expected {
+        Outcome::Flt(q) => q,
+        _ => f64::NAN,
+    };
+    [
+        quotient.is_finite() && quotient != 0.0,
+        a.to_f64().is_finite() && quotient.is_infinite(),
+        quotient != 0.0 && quotient.abs() < f64::MIN_POSITIVE,
+        matches!((a, b), (Num::I(10), Num::I(3))),
+        matches!(a, Num::I(i) if i.unsigned_abs() > 1 << 53 && i % 2 != 0),
+    ]
+}
+
+/// 1.5 * 2^-999 and 1.5 * 2^999: extreme magnitudes with a short mantissa.
+/// (Divisors with a full 53-bit mantissa, such as 0.1, 1e-300 or 1e300, did
+/// not finish in 420 s even with a FLOAT dividend.)
+const TINY_DIVISOR: f64 = f64::from_bits(0x0188_0000_0000_0000);
+const HUGE_DIVISOR: f64 = f64::from_bits(0x7e68_0000_0000_0000);
+
+/// One harness per concrete divisor of `/`: a single query over seven
+/// divisors did not finish in 900 s.
+macro_rules! float_div_by_concrete_divisor {
+    ($($(#[$doc:meta])* $name:ident: $mask:literal / $divisor:expr, [$($k:literal => $msg:literal),*];)*) => {$(
+        $(#[$doc])*
+        #[kani::proof]
+        #[kani::unwind(6)]
+        fn $name() {
+            let seen = check_float_div_by::<$mask>($divisor);
+            kani::cover!(seen[0], "finite nonzero quotient");
+            $(kani::cover!(seen[$k], $msg);)*
+        }
+    )*};
+}
+
+float_div_by_concrete_divisor! {
+    /// `/` with every FLOAT dividend and the divisor 3 returns the IEEE
+    /// quotient of the operands converted to FLOAT (`spec_float_div`). The
+    /// harnesses below do the same for other divisors and dividend types;
+    /// together they rule out computing the quotient another way (e.g. as
+    /// `lhs * (1.0 / rhs)`), which `float_div_by_one_returns_dividend`
+    /// cannot distinguish. (Exact quotients for a symbolic divisor remain
+    /// intractable; see the section comment above.)
+    float_div_by_concrete_divisor_3: 1 / Value::Integer(3), [2 => "subnormal quotient"];
+    /// As `float_div_by_concrete_divisor_3`, divisor -7.
+    float_div_by_concrete_divisor_minus_7: 1 / Value::Integer(-7), [2 => "subnormal quotient"];
+    /// As `float_div_by_concrete_divisor_3`, divisor 9223372036854775807 (an
+    /// INTEGER that converts inexactly, to 2^63).
+    float_div_by_concrete_divisor_i64_max: 1 / Value::Integer(i64::MAX), [2 => "subnormal quotient"];
+    /// As `float_div_by_concrete_divisor_3`, divisor 0.375.
+    float_div_by_concrete_divisor_0_375: 1 / Value::Float(0.375), [1 => "quotient overflows"];
+    /// As `float_div_by_concrete_divisor_3`, divisor -2.5.
+    float_div_by_concrete_divisor_minus_2_5: 1 / Value::Float(-2.5), [2 => "subnormal quotient"];
+    /// As `float_div_by_concrete_divisor_3`, divisor 1.5 * 2^-999 (about
+    /// 2.8e-301).
+    float_div_by_concrete_divisor_tiny: 1 / Value::Float(TINY_DIVISOR), [1 => "quotient overflows"];
+    /// As `float_div_by_concrete_divisor_3`, divisor 1.5 * 2^999 (about
+    /// 8.0e300).
+    float_div_by_concrete_divisor_huge: 1 / Value::Float(HUGE_DIVISOR), [2 => "subnormal quotient"];
+    /// As `float_div_by_concrete_divisor_3`, for every INTEGER dividend
+    /// (converted to the nearest double); the documented `(/ 10 3)` is a
+    /// cover.
+    float_div_of_integer_by_concrete_divisor_3: 0 / Value::Integer(3),
+        [3 => "(/ 10 3)", 4 => "INTEGER dividend converts inexactly"];
+    /// As `float_div_of_integer_by_concrete_divisor_3`, divisor -2.5.
+    float_div_of_integer_by_concrete_divisor_minus_2_5: 0 / Value::Float(-2.5),
+        [4 => "INTEGER dividend converts inexactly"];
+    /// As `float_div_of_integer_by_concrete_divisor_3`, divisor 0.375.
+    float_div_of_integer_by_concrete_divisor_0_375: 0 / Value::Float(0.375),
+        [4 => "INTEGER dividend converts inexactly"];
+    /// As `float_div_of_integer_by_concrete_divisor_3`, divisor
+    /// 9223372036854775807 (both operands may convert inexactly).
+    float_div_of_integer_by_concrete_divisor_i64_max: 0 / Value::Integer(i64::MAX),
+        [4 => "INTEGER dividend converts inexactly"];
+}
+
+/// Truncating division (C's `/` and `%` on `long long`, which CLIPS's `div`
+/// and `mod` use; corpus stdlib/006_integer_division_signs and
+/// 007_modulo_signs), stated without dividing: `q` and `r` are the quotient
+/// and remainder of `x` by `y` exactly when x = q * y + r, |r| < |y|, and r
+/// is 0 or has the sign of x. These conditions determine q and r uniquely.
+fn is_truncating_division(x: i64, y: i64, q: i64, r: i128) -> bool {
+    let (x, y, q) = (i128::from(x), i128::from(y), i128::from(q));
+    q * y + r == x && r.abs() < y.abs() && (r == 0 || (r < 0) == (x < 0))
+}
+
+/// The payload of an INTEGER result; any other result fails the harness.
+fn integer_result(result: &Result<Value, EvalError>) -> i64 {
+    match result {
+        Ok(Value::Integer(i)) => *i,
+        _ => panic!("expected an INTEGER result"),
+    }
+}
+
+/// `div` and `mod` of every INTEGER by the INTEGER `y`: the quotient and the
+/// remainder are those of truncating division. `(div -2^63 -1)` panics (the
+/// defect `int_div_classification_matches_reference` reports), so for that
+/// pair only `mod` is checked (0).
+///
+/// Observations: [negative dividend with a nonzero remainder, dividend
+/// -2^63].
+fn check_div_mod_by(y: i64) -> [bool; 2] {
+    let x: i64 = kani::any();
+    let values = ManuallyDrop::new([Value::Integer(x), Value::Integer(y)]);
+    let remainder = ManuallyDrop::new(mod_numeric(Numeric::Int(x), Numeric::Int(y), None));
+    let r = integer_result(&remainder);
+    if x == i64::MIN && y == -1 {
+        assert_eq!(r, 0);
+    } else {
+        let quotient = ManuallyDrop::new(int_div_values(&*values, None));
+        let q = integer_result(&quotient);
+        assert!(is_truncating_division(x, y, q, i128::from(r)));
+    }
+    [x < 0 && r != 0, x == i64::MIN]
+}
+
+/// `div` of every INTEGER by the FLOAT `d`: `d` truncates toward zero to
+/// `y` (`spec_div_operand`), and the result is `DivisionByZero` if `y` is 0
+/// and otherwise the truncated quotient by `y`, whose remainder is computed
+/// here exactly.
+fn check_div_by_float(d: f64) -> bool {
+    let x: i64 = kani::any();
+    let y = spec_div_operand(Num::F(d));
+    let values = ManuallyDrop::new([Value::Integer(x), Value::Float(d)]);
+    let result = ManuallyDrop::new(int_div_values(&*values, None));
+    if y == 0 {
+        check(&result, "div", Outcome::DivZero);
+    } else {
+        let q = integer_result(&result);
+        let r = i128::from(x) - i128::from(q) * i128::from(y);
+        assert!(is_truncating_division(x, y, q, r));
+    }
+    x < 0
+}
+
+/// `div` and `mod` on every INTEGER dividend with the INTEGER divisors 2, 3,
+/// -3, 10, -1, 9223372036854775807 and -9223372036854775808 return the
+/// truncating quotient and remainder (dividend's sign), characterized
+/// independently of division by `is_truncating_division`; `div` with the
+/// FLOAT divisors 2.5, -7.9 and 1e19 divides by the truncated divisor (2, -7
+/// and, saturated, 9223372036854775807), and -0.5 (truncating to 0) is
+/// `DivisionByZero`. Excluded: `(div -2^63 -1)`, which panics (see the
+/// failing `int_div_classification_matches_reference`).
+#[kani::proof]
+#[kani::unwind(4)]
+fn int_div_and_mod_by_concrete_divisors_match_truncating_division() {
+    let seen = observe_all!(
+        check_div_mod_by(2),
+        check_div_mod_by(3),
+        check_div_mod_by(-3),
+        check_div_mod_by(10),
+        check_div_mod_by(-1),
+        check_div_mod_by(i64::MAX),
+        check_div_mod_by(i64::MIN),
+    );
+    kani::cover!(seen[0], "negative dividend, nonzero remainder");
+    kani::cover!(seen[1], "dividend -2^63");
+    let negative = check_div_by_float(2.5)
+        | check_div_by_float(-7.9)
+        | check_div_by_float(1e19)
+        | check_div_by_float(-0.5);
+    kani::cover!(negative, "negative dividend, FLOAT divisor");
+}
+
+/// Observations: [a finite result, `(mod 7.5 2)` => 1.5
+/// (docs/compatibility.md), `(mod 1e17 3)` => 0.0 (C's `fmod` gives 1.0),
+/// `(mod 1e17 0.375)` => 0.0 (`fmod` gives 0.25), an infinite remainder from
+/// a finite dividend (the quotient overflows)].
+fn check_mod_by<const MASK: u32>(divisor: Num) -> [bool; 5] {
+    let [x] = nums_of_pattern::<1, MASK>();
+    // Infinite dividends: `mod_of_infinite_dividend_is_nan`.
+    kani::assume(!x.to_f64().is_infinite());
+    let result = ManuallyDrop::new(mod_numeric(x.numeric(), divisor.numeric(), None));
+    let expected = spec_mod(x, divisor);
+    check(&result, "mod", expected);
+    let r = match expected {
+        Outcome::Flt(r) => r,
+        _ => f64::NAN,
+    };
+    let (a, b) = (x.to_f64(), divisor.to_f64());
+    [
+        r.is_finite(),
+        a == 7.5 && b == 2.0 && r == 1.5,
+        a == 1e17 && b == 3.0 && r.to_bits() == 0,
+        a == 1e17 && b == 0.375 && r.to_bits() == 0,
+        a.is_finite() && r.is_infinite(),
+    ]
+}
+
+/// One harness per concrete divisor of `mod` with a FLOAT operand (as for
+/// `/`, where one query over seven divisors did not finish in 900 s).
+macro_rules! mod_by_concrete_divisor {
+    ($($(#[$doc:meta])* $name:ident: $mask:literal mod $divisor:expr, [$($k:literal => $msg:literal),*];)*) => {$(
+        $(#[$doc])*
+        #[kani::proof]
+        #[kani::unwind(6)]
+        fn $name() {
+            let seen = check_mod_by::<$mask>($divisor);
+            kani::cover!(seen[0], "finite result");
+            $(kani::cover!(seen[$k], $msg);)*
+        }
+    )*};
+}
+
+mod_by_concrete_divisor! {
+    /// `mod` with every finite or NaN FLOAT dividend and the divisor 2
+    /// follows the documented formula `a - trunc(a / b) * b` (not C's
+    /// `fmod`) exactly; the harnesses below do the same for other divisors
+    /// and INTEGER dividends, and their covers show values where the formula
+    /// and `fmod` differ. Infinite dividends are excluded only because `inf -
+    /// inf` trips Kani's NaN-generation check (see the module doc); they are
+    /// checked in `mod_of_infinite_dividend_is_nan`.
+    mod_by_concrete_divisor_2: 1 mod Num::I(2), [1 => "(mod 7.5 2) => 1.5"];
+    /// As `mod_by_concrete_divisor_2`, divisor 3.
+    mod_by_concrete_divisor_3: 1 mod Num::I(3), [2 => "(mod 1e17 3) => 0.0, fmod 1.0"];
+    /// As `mod_by_concrete_divisor_2`, divisor 0.375.
+    mod_by_concrete_divisor_0_375: 1 mod Num::F(0.375),
+        [3 => "(mod 1e17 0.375) => 0.0, fmod 0.25", 4 => "quotient overflows"];
+    /// As `mod_by_concrete_divisor_2`, divisor -2.5.
+    mod_by_concrete_divisor_minus_2_5: 1 mod Num::F(-2.5), [];
+    /// As `mod_by_concrete_divisor_2`, divisor 1.5 * 2^-999.
+    mod_by_concrete_divisor_tiny: 1 mod Num::F(TINY_DIVISOR), [4 => "quotient overflows"];
+    /// As `mod_by_concrete_divisor_2`, for every INTEGER dividend (converted
+    /// to the nearest double) and the divisor -2.5.
+    mod_of_integer_by_concrete_divisor_minus_2_5: 0 mod Num::F(-2.5), [];
+}
+
+/// `mod` of an infinite FLOAT is NaN by the documented formula (the
+/// quotient and its product with the divisor are infinite), for each
+/// divisor of the `mod_by_concrete_divisor_*` harnesses. Kani's
+/// NaN-generation check reports `inf - inf` here, by design (see the module
+/// doc); the assertions are the content.
+#[kani::proof]
+#[kani::unwind(6)]
+fn mod_of_infinite_dividend_is_nan() {
+    let x = if kani::any() {
+        f64::INFINITY
+    } else {
+        f64::NEG_INFINITY
+    };
+    for divisor in [
+        Numeric::Int(2),
+        Numeric::Int(3),
+        Numeric::Flt(0.375),
+        Numeric::Flt(-2.5),
+        Numeric::Flt(TINY_DIVISOR),
+    ] {
+        let result = ManuallyDrop::new(mod_numeric(Numeric::Flt(x), divisor, None));
+        assert!(matches!(&*result, Ok(Value::Float(r)) if r.is_nan()));
+    }
 }
 
 // ---------------------------------------------------------------------------
