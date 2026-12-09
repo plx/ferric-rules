@@ -19,8 +19,6 @@
 //!   the declarative reading of the documented `[-0]*digits[.digits]`
 //!   order (leading zeros are the zero flag; misordered modifiers are
 //!   `Malformed`, reporting the directive).
-//! - `parse_matches_reference_ascii_len1`: `parse` of every 1-byte ASCII
-//!   control string (NUL included) agrees with the reference parser.
 //! - `parse_matches_reference_chosen`: `parse` agrees with the reference
 //!   on 20 chosen control strings of up to 4 bytes, one per case of the
 //!   grammar: text runs, the five `%` controls, directives with flags,
@@ -89,16 +87,17 @@
 //! - `%s` (`render_lexeme`) only for 2-byte texts and two widths: every
 //!   3-byte text with a symbolic width <= 4 and precision <= 3 ran out of
 //!   memory after 163 s of symbolic execution (1.5M steps).
-//! - `parse` on symbolic control strings stops at 1 byte: every ASCII
-//!   string of 2 bytes ran out of memory after 381 s, and after 790 s in
-//!   a variant that built the string char by char and stubbed `memchr`
-//!   and `String::from_utf8_lossy` (behind `InvalidFlag`);
-//!   `split_digits`'s char searcher and the `usize` parse over symbolic
-//!   bytes dominate. Longer strings are covered only by the chosen strings
-//!   above; modifier strings alone (`parse_spec`) up to 3 bytes. A
-//!   symbolic modifier length of at most 2 ran out of memory after 68 s,
-//!   so `parse_spec` lengths are concrete per harness. `FieldTooLarge` is
-//!   checked only on concrete strings.
+//! - `parse` on symbolic control strings is not covered: every ASCII
+//!   string of 1 byte ran out of memory after 388 s, every one of 2 bytes
+//!   after 381 s, and after 790 s in a variant that built the string char
+//!   by char and stubbed `memchr` and `String::from_utf8_lossy` (behind
+//!   `InvalidFlag`); `split_digits`'s char searcher, the `usize` parse and
+//!   `from_utf8_lossy` over symbolic bytes dominate. Control strings are
+//!   covered by the chosen strings above, and modifiers alone
+//!   (`parse_spec`) symbolically up to 3 bytes. A symbolic modifier length
+//!   of at most 2 ran out of memory after 68 s, so `parse_spec` lengths are
+//!   concrete per harness. `FieldTooLarge` is checked only on concrete
+//!   strings.
 //! - Integer conversions (`render_integer`, `%d %u %o %x`) are not
 //!   covered. Production formats the digits with `format!` / `to_string`
 //!   and pads with `String::extend` loops, and Kani did not finish any
@@ -469,31 +468,6 @@ fn check_parse(control: &str) -> usize {
         }
         _ => panic!("parse differs from the reference"),
     }
-}
-
-/// `parse` of every ASCII control string of exactly `N` bytes (all 128
-/// ASCII values, NUL included, at every position).
-fn check_parse_ascii<const N: usize>() -> ([u8; N], usize) {
-    let bytes: [u8; N] = kani::any();
-    let mut i = 0;
-    while i < N {
-        kani::assume(bytes[i] < 0x80);
-        i += 1;
-    }
-    let control = core::str::from_utf8(&bytes).unwrap();
-    (bytes, check_parse(control))
-}
-
-/// `parse` agrees with the reference on every ASCII control string of 1
-/// byte.
-#[kani::proof]
-#[kani::unwind(6)]
-#[kani::solver(kissat)]
-fn parse_matches_reference_ascii_len1() {
-    let (bytes, result) = check_parse_ascii::<1>();
-    kani::cover!(result == 1 && bytes[0] == b'%');
-    kani::cover!(result == 0 && bytes[0] == 0);
-    kani::cover!(result == 1 && bytes[0] == b'a');
 }
 
 /// `parse` agrees with the reference on chosen control strings of up to 4

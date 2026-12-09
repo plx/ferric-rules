@@ -7,7 +7,7 @@
 //!
 //! Expected spellings are written from the doc comments of the four
 //! functions and docs/compatibility.md (`printout`, `implode$`, FLOAT
-//! output), and from C's `%lld` for integers.
+//! output).
 //!
 //! What is proved, on the production code [bounds]:
 //!
@@ -17,8 +17,8 @@
 //!   `printout` at the top level expands `crlf`, `tab`, `vtab`, `ff` (to
 //!   LF, TAB, VT, FF); the shell, `implode$` and `save-facts` print every
 //!   symbol verbatim. The `implode$` spelling then reads back as the same
-//!   SYMBOL for `crlf`, `tab`, `vtab`, `ff`, `x`, `1st` and
-//!   `ét`; it does not for symbols spelled as another token, as in CLIPS:
+//!   SYMBOL for `crlf`, `tab`, `vtab`, `ff`, `x`, `1st` and `ét`; it
+//!   does not for symbols spelled as another token, as in CLIPS:
 //!   `12` reads back as INTEGER 12, `[w]` as INSTANCE-NAME `w`, `?x` as a
 //!   variable token (a STRING for `explode$`), `a b` as two SYMBOLs, and the
 //!   empty symbol as nothing. Which names read back in general is
