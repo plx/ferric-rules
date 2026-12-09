@@ -217,21 +217,13 @@ check-examples-sync:
 # Run every Kani harness and every Verus proof
 verify: verify-kani verify-verus
 
-# Run the Kani bounded model-checking harnesses (all crates, or one crate)
-verify-kani crate="":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [[ -n "{{crate}}" ]]; then
-        cargo kani -p "{{crate}}"
-        exit 0
-    fi
-    for pkg in ferric-rules-core ferric-rules-parser ferric-rules-runtime ferric-rules-ffi; do
-        cargo kani -p "$pkg"
-    done
+# Run the Kani bounded model-checking harnesses one at a time (all crates, one crate, or a filter)
+verify-kani crate="" filter="":
+    scripts/verify-kani.sh '{{crate}}' '{{filter}}'
 
 # Run one Kani harness by its full path (e.g. `just verify-kani-harness ferric-rules-core ordered_set::kani_refinement::promotion_refines_spec`)
 verify-kani-harness crate harness:
-    cargo kani -p {{crate}} --harness {{harness}} --exact
+    scripts/verify-kani.sh '{{crate}}' '{{harness}}'
 
 # Check the Verus proofs under verification/verus/
 verify-verus:
