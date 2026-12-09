@@ -87,13 +87,6 @@
 //!   `expect`s in the parser's `scan_number` included), INTEGER with its
 //!   exact value, FLOAT, or a malformed number as one SYMBOL, and the
 //!   token's end, all as the reference says.
-//! - `first_token_any_first_byte`: every non-NUL first byte (a symbolic
-//!   byte, number starts included), alone and followed by `a` and a space,
-//!   gives the reference's token. With the per-byte harnesses above, which
-//!   add symbolic tails, this makes the first-byte dispatch exhaustive.
-//!   (Four default-config harnesses that checked the 255 bytes one by one
-//!   on concrete inputs were removed: the first, bytes 0x01..=0x3f, was
-//!   killed after 896 s.)
 //! - `next_token_any_step_len2`: one `next_token` call on every reachable
 //!   scanner state over an alphabet of 23 bytes (NUL, `"`, `\`, both
 //!   parentheses, `0`, `9`, both signs, `.`, `e`, space, LF, TAB, `;`, `?`,
@@ -167,6 +160,17 @@
 //!   through `new` to `Stop` in one looping harness (no reference
 //!   comparison) took 275 s of symbolic execution (1.5M steps) and then
 //!   ran out of memory in propositional reduction.
+//! - First bytes compared with the reference: the 161 bytes named above
+//!   (letters, UTF-8 lead bytes, the other printable symbol starts, `?`
+//!   `$` `<` `"`, the 13 number starts, the 11 single-byte
+//!   representatives, the blanks and `;`). The other 94 bytes that form a
+//!   token on their own (`)`, `~`, the remaining control bytes, the other
+//!   UTF-8 continuation bytes and 0xf9..=0xfe) only have the per-step
+//!   structural checks, and only where they are in its alphabet. One
+//!   harness over every first byte with a symbolic byte (stubbed) ran out
+//!   of memory after 338 s of symbolic execution (1.2M steps); four
+//!   default-config harnesses that took the 255 bytes one by one were
+//!   removed after the first (0x01..=0x3f) was killed at 896 s.
 //! - Lengths: symbolic inputs are at most 4 bytes, so integer saturation is
 //!   checked only on the concrete inputs; the per-byte harnesses use all
 //!   non-NUL tails, the per-step harnesses a 23-byte alphabet (no ETX,
@@ -913,10 +917,8 @@ fn first_token_after_variable_marks() {
 /// First tokens that are a single byte, for representatives of each kind
 /// (`(`, `|`, `&`; ETX; the unknown bytes 0x01, VT, DEL, 0x80, 0xbf, 0xf8,
 /// 0xff) [every non-NUL tail of 3 bytes; also from position 1 after a byte
-/// that must not be read]. All 105 such bytes are checked, with shorter
-/// inputs, in the stubbed `first_token_any_first_byte`; with all of them
-/// here the run was still in symbolic execution after 9 minutes (earlier
-/// pass).
+/// that must not be read]. With all 105 such bytes here the run was still
+/// in symbolic execution after 9 minutes (earlier pass).
 #[kani::proof]
 #[kani::unwind(6)]
 fn first_token_single_byte() {
@@ -1312,28 +1314,6 @@ number_start_harness! {
     first_token_after_plus: b'+' => [INTEGER, FLOAT, SYMBOL];
     first_token_after_minus: b'-' => [INTEGER, FLOAT, SYMBOL];
     first_token_after_point: b'.' => [FLOAT, SYMBOL];
-}
-
-/// Every non-NUL first byte at once (stubbed as above, so that a symbolic
-/// first byte may reach the number scanner): the first token of the byte
-/// alone and followed by `a` and a space is the reference's. With the
-/// symbolic-tail harnesses this makes the first-byte dispatch exhaustive.
-#[cfg(kani_stubbing)]
-#[kani::proof]
-#[kani::unwind(5)]
-#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
-#[kani::stub(core::str::from_utf8, stub_from_utf8)]
-fn first_token_any_first_byte() {
-    let first: u8 = kani::any_where(|b: &u8| *b != 0);
-    let alone = check_from(&[first], 0);
-    let followed = check_from(&[first, b'a', b' '], 0);
-    kani::cover!(alone.kind == UNKNOWN && first == 0x1f);
-    kani::cover!(alone.kind == STOP && first == 0x03);
-    kani::cover!(alone.kind == INTEGER);
-    kani::cover!(followed.kind == SYMBOL && followed.consumed == 2 && first == b'7');
-    kani::cover!(followed.kind == OTHER && first == b'?' && followed.consumed == 2);
-    kani::cover!(followed.kind == STRING && followed.notice.is_some());
-    kani::cover!(followed.kind == UNKNOWN && first == 0xfe);
 }
 
 // ---------------------------------------------------------------------------
