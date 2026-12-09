@@ -20,8 +20,9 @@
 //!   SYMBOL for `crlf`, `tab`, `vtab`, `ff`, `x`, `1st` and `ét`; it
 //!   does not for symbols spelled as another token, as in CLIPS:
 //!   `12` reads back as INTEGER 12, `[w]` as INSTANCE-NAME `w`, `?x` as a
-//!   variable token (a STRING for `explode$`), `a b` as two SYMBOLs, and the
-//!   empty symbol as nothing. Which names read back in general is
+//!   variable token (which `explode$` turns into a STRING, per
+//!   docs/compatibility.md; not checked here), `a b` as two SYMBOLs, and
+//!   the empty symbol as nothing. Which names read back in general is
 //!   field_scanner's `symbol_name_reads_back_iff_reference_*`.
 //! - `instance_name_spelling`: an instance name prints bracketed in every
 //!   context (`[crlf]`, not expanded) and reads back as the same instance
@@ -45,16 +46,21 @@
 //!   that has no `.` or `e`, computed outside this crate with CPython; the
 //!   production printer for finite non-zero values is not covered, see
 //!   formatting's proofs), and `f64::from_str` by a table of the correctly
-//!   rounded values of those spellings (CPython `float()`). Proved: the
-//!   `implode$` and `save-facts` spellings are `append_clips_float`'s,
-//!   unchanged; each scans back as one FLOAT (the `.0` keeps integral
-//!   values from reading back as INTEGERs) with no notice and nothing after
-//!   it; and the value read back is the original for exactly 11 of them:
-//!   15 significant digits do not name 0.1 + 0.2, 1/3, 2^53,
-//!   1.2345678901234568e17 or 999999999999999.5, and the largest finite
-//!   value prints as `1.79769313486232e+308`, which reads back as
-//!   infinity. (That `inf.0`, `-inf.0` and `nan.0` read back as SYMBOLs is
-//!   field_scanner's `documented_spellings_scan_concrete`.)
+//!   rounded values of those spellings (CPython `float()`). Proved on the
+//!   production code: the `implode$` and `save-facts` printers write
+//!   `append_clips_float`'s text unchanged; each table spelling scans back
+//!   as one FLOAT (the `.0` keeps integral values from reading back as
+//!   INTEGERs) with no notice and nothing after it, holding exactly what
+//!   `f64::from_str` returns for the whole spelling. Which values come back
+//!   exactly (11 of the 17: 15 significant digits do not name 0.1 + 0.2,
+//!   1/3, 2^53, 1.2345678901234568e17 or 999999999999999.5, and the
+//!   largest finite value prints as `1.79769313486232e+308`, which reads
+//!   back as infinity) is a fact about the two trusted tables, not about
+//!   production code: the harness asserts it only as a check of the
+//!   tables, and it describes Ferric only if production's `%.15g` text and
+//!   core's `f64::from_str` agree with them, which is not verified. (That
+//!   `inf.0`, `-inf.0` and `nan.0` read back as SYMBOLs is field_scanner's
+//!   `documented_spellings_scan_concrete`.)
 //!
 //! Gaps:
 //!
@@ -438,8 +444,9 @@ fn stub_from_utf8_table(bytes: &[u8]) -> Result<&str, core::str::Utf8Error> {
 /// spellings are `append_clips_float`'s (no quoting or other change); the
 /// spelling scans back as one FLOAT token (never an INTEGER or SYMBOL,
 /// which is what the `.0` is for) with no notice and nothing after it,
-/// whose value is the table's parse of the spelling. Returns whether that
-/// is the original value.
+/// whose value is the table's parse of the spelling. Returns whether the
+/// table's parse is the original value (a property of the trusted table
+/// alone).
 #[cfg(kani_stubbing)]
 fn check_float_round_trip(k: usize) -> bool {
     let symbols = SymbolTable::new();
@@ -459,8 +466,10 @@ fn check_float_round_trip(k: usize) -> bool {
     parsed == bits
 }
 
-/// The FLOAT round trip of every chosen value (`FLOATS`), with the 11 that
-/// come back exactly.
+/// The FLOAT round trip of every chosen value (`FLOATS`). `expected`
+/// records which of them the trusted tables bring back exactly (11); that
+/// comparison involves only table constants, so it checks the tables, not
+/// production code.
 #[cfg(kani_stubbing)]
 #[kani::proof]
 #[kani::unwind(25)]

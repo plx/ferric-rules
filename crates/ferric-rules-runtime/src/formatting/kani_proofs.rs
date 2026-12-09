@@ -42,7 +42,7 @@
 //!   flag and precision, at widths 0 and 3: the byte (U+FFFD for >= 128),
 //!   padded; for NUL only right-aligned padding survives.
 //!
-//! Stubbed harness (compiled only with `--cfg kani_stubbing`, run with
+//! Stubbed harnesses (compiled only with `--cfg kani_stubbing`, run with
 //! `-Z stubbing`, as for field_scanner's proofs; not part of `just
 //! verify-kani`):
 //!
@@ -53,6 +53,22 @@
 //!   `core::slice::memchr::memchr` (behind `str::split`) by a plain scan
 //!   (trusted: `memchr` returns the first index of its byte); core's
 //!   version reads words at an alignment Kani treats as unknown.
+//! - `append_clips_float_point_zero_{short_texts,three_characters,
+//!   typical_spellings}`: `append_clips_float`'s own rule, with the
+//!   production `render_float` replaced by a stub that asserts it is
+//!   called as `%.15g` (`General`, precision 15, no flags, width 0) and
+//!   writes a text the harness chooses: the output is that text, once,
+//!   followed by `.0` exactly when it has neither `.` nor `e`, and only
+//!   the appended part of the output decides [every text of at most 3
+//!   characters over `. e 1`, and 10 typical `%.15g` spellings such as
+//!   `1e+15`, `-0`, `inf`; all concrete]. The `%.15g` text of finite
+//!   values is not covered (see the gaps).
+//! - `render_lexeme_chosen`: `%s` on 9 chosen texts and specs (padding on
+//!   either side, the `0` flag ignored, precision cutting bytes, a cut
+//!   through `é` giving U+FFFD with padding counted from the bytes C
+//!   writes, the NUL cut, the empty text), against glibc `printf` output
+//!   and the documented U+FFFD difference [concrete; `memchr` stubbed as
+//!   above].
 //!
 //! Gaps:
 //!
@@ -80,7 +96,8 @@
 //!   -0.0) is not covered: production spells it through the same
 //!   `format!` paths (`general`, `c_exponent`, `{:.*}`), so the zero
 //!   harnesses of the previous pass were removed with the others above.
-//! - `%s` (`render_lexeme`) is not covered: every 3-byte UTF-8 text with
+//! - `%s` (`render_lexeme`) is covered only on the chosen concrete cases
+//!   above: every 3-byte UTF-8 text with
 //!   a symbolic width <= 4 and precision <= 3 ran out of memory after
 //!   163 s of symbolic execution (1.5M steps), and every 2-byte text at
 //!   widths 0 and 3 with precision <= 2 after 631 s (3.0M steps); the
@@ -108,7 +125,11 @@
 //!   with those specs after 221 s (1.5M steps); 9 concrete values (unwind
 //!   25) were abandoned after 12 minutes of symbolic execution, and so were
 //!   the 64-bit extremes with two concrete specs. The C reference for these
-//!   conversions (written from C11 7.21.6.1) was removed with them.
+//!   conversions (written from C11 7.21.6.1) was removed with them. A review
+//!   probe with one concrete spec (`%05d`) and every value in -999..=999
+//!   (unwind 8) also ran out of memory in propositional reduction, after
+//!   16 s of symbolic execution (285K steps); `u64::to_string` goes through
+//!   core's `_fmt_inner` there, and the padding loops have symbolic counts.
 //! - Widths and precisions in the rendering harnesses are far below
 //!   `MAX_FIELD`.
 
@@ -841,4 +862,223 @@ fn parse_directive_window_concrete() {
     assert!(outside.len() == 76);
     let pieces = parse(outside).unwrap();
     assert!(pieces == [Piece::Text(&outside[..75]), Piece::Text("d")]);
+}
+
+// ---------------------------------------------------------------------------
+// `append_clips_float`'s own rule (`cfg(kani_stubbing)`): `render_float` is
+// stubbed, so this covers what `append_clips_float` adds to the `%.15g`
+// text, not that text (see the module doc).
+// ---------------------------------------------------------------------------
+
+/// Longest spelling the `render_float` stub writes.
+#[cfg(kani_stubbing)]
+const STUB_SPELLING: usize = 7;
+
+/// The characters the `render_float` stub can write: those of C `%g`
+/// spellings, including `.` and `e`, which decide the rule.
+#[cfg(kani_stubbing)]
+const SPELLING_CHARS: [u8; 11] = [
+    b'.', b'e', b'0', b'1', b'5', b'-', b'+', b'i', b'n', b'f', b'a',
+];
+
+/// Appends `SPELLING_CHARS[selector]`.
+#[cfg(kani_stubbing)]
+// Called only by the stub below, which rustc does not see as reached.
+#[allow(dead_code)]
+fn push_spelling_char(out: &mut String, selector: u8) {
+    match selector {
+        0 => out.push('.'),
+        1 => out.push('e'),
+        2 => out.push('0'),
+        3 => out.push('1'),
+        4 => out.push('5'),
+        5 => out.push('-'),
+        6 => out.push('+'),
+        7 => out.push('i'),
+        8 => out.push('n'),
+        9 => out.push('f'),
+        _ => out.push('a'),
+    }
+}
+
+/// Stub for `render_float`: checks that it is asked for CLIPS's `%.15g`
+/// (`General`, precision 15, no flags, no width) and appends the text the
+/// harness encoded in the value's bits (its length in the low byte, then
+/// one `SPELLING_CHARS` index per byte), so the stub needs no shared state.
+#[cfg(kani_stubbing)]
+// Reached only through `kani::stub`, which rustc does not see.
+#[allow(dead_code)]
+fn stub_render_float_spelling(out: &mut String, value: f64, conversion: Conversion, spec: Spec) {
+    kani::assert(
+        conversion == Conversion::General,
+        "append_clips_float renders with %g",
+    );
+    kani::assert(
+        spec == Spec {
+            left: false,
+            zero: false,
+            width: 0,
+            precision: Some(15),
+        },
+        "append_clips_float renders with %.15g and no flags",
+    );
+    let raw = value.to_bits().to_le_bytes();
+    let len = usize::from(raw[0]);
+    let mut i = 0;
+    while i < STUB_SPELLING {
+        if i < len {
+            push_spelling_char(out, raw[i + 1]);
+        }
+        i += 1;
+    }
+}
+
+/// `append_clips_float` after `.e` when `render_float` writes `text`
+/// (characters of `SPELLING_CHARS`, at most `STUB_SPELLING`): the result
+/// is `.e`, then `text`, then `.0` exactly when `text` has neither `.` nor
+/// `e`. Returns whether `.0` was expected.
+#[cfg(kani_stubbing)]
+fn check_point_zero_rule(text: &str) -> bool {
+    let text = text.as_bytes();
+    let mut encoded = [0u8; 8];
+    encoded[0] = u8::try_from(text.len()).unwrap();
+    let mut decided = false;
+    let mut i = 0;
+    while i < text.len() {
+        let mut selector = 0;
+        while SPELLING_CHARS[selector] != text[i] {
+            selector += 1;
+        }
+        encoded[i + 1] = u8::try_from(selector).unwrap();
+        decided |= text[i] == b'.' || text[i] == b'e';
+        i += 1;
+    }
+    let mut out = String::from(".e");
+    append_clips_float(f64::from_bits(u64::from_le_bytes(encoded)), &mut out);
+    let mut expected = Expected::new();
+    expected.push_all(b".e");
+    expected.push_all(text);
+    if !decided {
+        expected.push_all(b".0");
+    }
+    assert!(bytes_eq::<11>(out.as_bytes(), expected.as_slice()));
+    !decided
+}
+
+/// Calls `check_point_zero_rule` once per listed text (one call site
+/// each, so every text stays concrete to Kani) and counts the texts that
+/// get `.0`.
+#[cfg(kani_stubbing)]
+macro_rules! point_zero_cases {
+    ($($text:expr),+ $(,)?) => {{
+        let mut appended = 0;
+        $( appended += usize::from(check_point_zero_rule($text)); )+
+        appended
+    }};
+}
+
+/// `append_clips_float` (CLIPS `FloatToString`: `%.15g`, plus `.0` when
+/// that has no `.` or exponent) renders with `%.15g`, once, and appends
+/// `.0` exactly when the rendered text has neither `.` nor `e`, appended
+/// after `.e` so that only the rendered text decides [every text of at most
+/// 2 characters over `. e 1`]. `render_float` is replaced by
+/// `stub_render_float_spelling`; the `%.15g` text itself is covered only
+/// for the non-finite values (`append_clips_float_non_finite`). The texts
+/// are concrete, one call site each: with symbolic characters, the
+/// `[char; 2]` searcher behind `str::contains` decodes UTF-8 at symbolic
+/// positions, and the run ran out of memory (1.5M steps after 372 s of
+/// symbolic execution, with one concrete length per call). All 50 texts of
+/// the three `append_clips_float_point_zero_*` harnesses in one harness ran
+/// the Kani driver out of memory.
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(12)]
+#[kani::stub(crate::formatting::render_float, stub_render_float_spelling)]
+fn append_clips_float_point_zero_short_texts() {
+    let appended =
+        point_zero_cases!("", ".", "e", "1", "..", ".e", ".1", "e.", "ee", "e1", "1.", "1e", "11",);
+    // `""`, `1` and `11`.
+    assert!(appended == 3);
+}
+
+/// As `append_clips_float_point_zero_short_texts`, for every text of 3
+/// characters over `. e 1`.
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(12)]
+#[kani::stub(crate::formatting::render_float, stub_render_float_spelling)]
+fn append_clips_float_point_zero_three_characters() {
+    let appended = point_zero_cases!(
+        "...", "..e", "..1", ".e.", ".ee", ".e1", ".1.", ".1e", ".11", "e..", "e.e", "e.1", "ee.",
+        "eee", "ee1", "e1.", "e1e", "e11", "1..", "1.e", "1.1", "1e.", "1ee", "1e1", "11.", "11e",
+        "111",
+    );
+    // Only `111`.
+    assert!(appended == 1);
+}
+
+/// As `append_clips_float_point_zero_short_texts`, for 10 typical `%.15g`
+/// spellings (`0`, `-0`, `100`, `0.1`, `1e+15`, `1e-05`, `-5e+15`, `inf`,
+/// `-inf`, `nan`).
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(12)]
+#[kani::stub(crate::formatting::render_float, stub_render_float_spelling)]
+fn append_clips_float_point_zero_typical_spellings() {
+    let appended = point_zero_cases!(
+        "0", "-0", "100", "0.1", "1e+15", "1e-05", "-5e+15", "inf", "-inf", "nan",
+    );
+    // `0`, `-0`, `100`, `inf`, `-inf` and `nan`.
+    assert!(appended == 6);
+}
+
+/// `render_lexeme` of `text` with these flags, width and precision is
+/// `expected`.
+#[cfg(kani_stubbing)]
+fn check_lexeme(
+    text: &str,
+    left: bool,
+    zero: bool,
+    width: usize,
+    precision: Option<usize>,
+    expected: &str,
+) {
+    let mut out = String::new();
+    render_lexeme(
+        &mut out,
+        text,
+        Spec {
+            left,
+            zero,
+            width,
+            precision,
+        },
+    );
+    assert!(out == expected);
+}
+
+/// `%s` (`render_lexeme`) on chosen texts and specs, against C11
+/// 7.21.6.1 with the documented differences (module doc of formatting.rs,
+/// docs/compatibility.md `format`): the text ends at its first NUL; the
+/// precision is the most bytes written and the width counts bytes; `-`
+/// pads on the right, otherwise spaces pad on the left (the `0` flag is
+/// ignored); a cut through a multi-byte character writes U+FFFD where C
+/// writes the partial bytes, with padding still counted from the bytes C
+/// writes. The stub replaces core's `memchr` (behind `str::split`) as in
+/// `parse_directive_window_concrete`. Symbolic text is not covered (see the
+/// module doc).
+#[cfg(kani_stubbing)]
+#[kani::proof]
+#[kani::unwind(8)]
+#[kani::stub(core::slice::memchr::memchr, stub_memchr)]
+fn render_lexeme_chosen() {
+    check_lexeme("ab", false, false, 4, None, "  ab");
+    check_lexeme("ab", true, true, 4, None, "ab  ");
+    check_lexeme("ab", false, true, 3, None, " ab");
+    check_lexeme("abc", false, false, 0, Some(2), "ab");
+    check_lexeme("abc", true, false, 1, Some(0), " ");
+    check_lexeme("\u{e9}x", false, false, 3, Some(1), "  \u{fffd}");
+    check_lexeme("\u{e9}x", true, false, 4, Some(2), "\u{e9}  ");
+    check_lexeme("a\0b", true, false, 3, None, "a  ");
+    check_lexeme("", false, false, 2, Some(0), "  ");
 }

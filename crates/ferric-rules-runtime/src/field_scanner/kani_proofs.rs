@@ -98,14 +98,17 @@
 //!   otherwise consumes at least one byte, so (by induction over calls,
 //!   since the scanner's state is the input and the cursor) a scan from 0
 //!   ends with `Stop` at the end after at most len + 1 calls; symbols,
-//!   variables and instance names are non-empty and borrowed from the bytes
-//!   just consumed; a STRING is shorter than its spelling and an
+//!   variables and instance names are non-empty slices of the input itself
+//!   (pointer identity) within the bytes just consumed; a STRING is
+//!   shorter than its spelling and an
 //!   unterminated one runs to the end; the only notice is the
 //!   unterminated-string one. And the module doc's UTF-8 claim: for valid
 //!   UTF-8 input and a cursor on a character boundary (as every reachable
 //!   cursor is, by the same induction), the call ends on a boundary and
 //!   every token is valid UTF-8 except a STRING whose content ends in a
-//!   backslash at the end of the input.
+//!   backslash at the end of the input. On every input, a STRING's text
+//!   ends in that 0xff byte exactly when the string is unterminated and
+//!   its content ends in an odd run of backslashes.
 //! - `symbol_name_reads_back_iff_reference_*`: the scanner side of the
 //!   SYMBOL round trip (`implode$` writes a symbol as its name, value_print
 //!   `symbol_*`): a valid UTF-8 name reads back as exactly that SYMBOL,
@@ -1450,9 +1453,9 @@ struct Step {
 ///   the end of the input (the alphabet has no ETX) and otherwise consumes
 ///   at least one byte. By induction over the calls, scanning any such
 ///   input from 0 ends with `Stop` at its end after at most len + 1 calls;
-/// - a SYMBOL, variable/wildcard or instance name is borrowed from the
-///   bytes just consumed (an instance name between `[` and `]`), and is
-///   not empty; a STRING is shorter than the bytes consumed, and an
+/// - a SYMBOL, variable/wildcard or instance name is not empty and is a
+///   slice of the input (pointer identity) within the bytes just consumed
+///   (an instance name between `[` and `]`); a STRING is shorter than the bytes consumed, and an
 ///   unterminated one runs to the end; the only notice is the
 ///   unterminated-string one (no integer of `N` bytes saturates);
 /// - for valid UTF-8 input and a cursor on a character boundary (as every
@@ -1460,7 +1463,9 @@ struct Step {
 ///   character boundary and the token's bytes are valid UTF-8, except a
 ///   STRING whose content ends in a backslash at the end of the input,
 ///   which ends in 0xff (the exception the module doc of field_scanner.rs
-///   states).
+///   states);
+/// - on every input, a STRING's text ends in 0xff exactly when it is
+///   unterminated and its content ends in an odd run of backslashes.
 #[cfg(kani_stubbing)]
 fn check_any_step<const N: usize>() -> Step {
     let mut buf = [0u8; N];
@@ -1497,7 +1502,14 @@ fn check_any_step<const N: usize>() -> Step {
         FieldToken::Symbol(text) | FieldToken::Other(text) => {
             assert!(matches!(text, Cow::Borrowed(_)));
             assert!(!text.is_empty());
+            // Within the bytes this call consumed, and the input's own
+            // bytes there, not a copy.
+            assert!(text.len() <= after - from);
             assert!(ends_at::<N>(text, input, after));
+            assert!(core::ptr::eq(
+                text.as_ptr(),
+                input[after - text.len()..].as_ptr()
+            ));
             token_utf8 = spec_utf8::<N>(text);
             step.kind = if matches!(field.token, FieldToken::Symbol(_)) {
                 SYMBOL
@@ -1508,10 +1520,14 @@ fn check_any_step<const N: usize>() -> Step {
         FieldToken::InstanceName(name) => {
             assert!(matches!(name, Cow::Borrowed(_)));
             assert!(!name.is_empty());
-            assert!(after >= name.len() + 2);
+            assert!(name.len() + 2 <= after - from);
             assert!(input[after - 1] == b']');
             assert!(input[after - name.len() - 2] == b'[');
             assert!(ends_at::<N>(name, input, after - 1));
+            assert!(core::ptr::eq(
+                name.as_ptr(),
+                input[after - 1 - name.len()..].as_ptr()
+            ));
             token_utf8 = spec_utf8::<N>(name);
             step.kind = INSTANCE;
         }
@@ -1521,6 +1537,25 @@ fn check_any_step<const N: usize>() -> Step {
                 assert!(after == input.len());
                 step.unterminated = true;
             }
+            // The text ends in C's EOF byte 0xff (not in the alphabet)
+            // exactly when the string is unterminated and its content ends
+            // in an escaping backslash: an odd run of backslashes at the end
+            // of the input, after the opening quote.
+            let quote = spec_skip_blanks(input, from);
+            assert!(input[quote] == b'"');
+            let mut trailing = 0;
+            let mut run = true;
+            let mut i = 0;
+            while i < N {
+                if run && quote + 1 + i < input.len() && input[input.len() - 1 - i] == b'\\' {
+                    trailing += 1;
+                } else {
+                    run = false;
+                }
+                i += 1;
+            }
+            let escaped_eof = field.notice.is_some() && trailing % 2 == 1;
+            assert!((text.last() == Some(&0xff)) == escaped_eof);
             token_utf8 = spec_utf8::<N>(text);
             if !token_utf8 && valid && boundary(from) {
                 // The documented exception: an escaped end of input.
