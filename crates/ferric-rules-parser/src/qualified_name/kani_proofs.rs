@@ -1,7 +1,8 @@
 //! Kani proof harnesses for `qualified_name` (see docs/verification.md).
 //!
-//! What is proved, on the production code (inputs are the static literal
-//! tables below; every string in them is checked):
+//! What is proved, on the production code with `format!` stubbed (see
+//! "Running and trusted base"; inputs are the static literal tables below,
+//! and every string in them is checked):
 //!
 //! - `parse_accepts_documented_grammar_{0,1,2,3}`: for every string of at
 //!   most 4 characters over `{':', 'a', 'é'}` (121 strings),
@@ -63,7 +64,9 @@
 //!   natively yields `a:::a` (and every value of `PARTS` formats as
 //!   documented natively); the counterexample is spurious, so `Display`
 //!   assertions are not used and `Display` is not proved (the round trip
-//!   above is stated on the documented text form).
+//!   above is stated on the documented text form). (Re-checked: the fully
+//!   concrete harness fails in 6 s at unwind 8 with that assertion as the
+//!   only failed check; native execution prints `a:::a`.)
 //! - Strings built at run time: CBMC does not resolve bytes read back from
 //!   heap strings, so with run-time-built inputs the error branches (and
 //!   `format!`) become reachable; an enumeration over such strings did not
