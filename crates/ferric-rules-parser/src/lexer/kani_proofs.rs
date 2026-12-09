@@ -11,8 +11,11 @@
 //! counts characters); CLIPS 6.30's symbol characters (printable ASCII
 //! except `<"()&|~;`, as documented for
 //! `numeric_scanner::is_symbol_continuation`); the escape rule documented at
-//! lexer.rs:302 and, for comparison, CLIPS 6.30's; and declarative
-//! maximal-munch descriptions of each token.
+//! lexer.rs:302 (completed from the code for `\r` and for other escapes,
+//! which the comment does not mention, so for those the oracle pins the
+//! current behaviour rather than checking it independently) and, for
+//! comparison, CLIPS 6.30's; and declarative maximal-munch descriptions of
+//! each token.
 //!
 //! Character predicates:
 //! - `is_symbol_char_on_ascii_is_clips_minus_four_plus_less_than`: on ASCII,
@@ -73,14 +76,21 @@
 //!   `lex_whole_source_comments_strings_numbers`: token spans are non-empty,
 //!   in bounds, ordered and non-overlapping; every byte outside them is
 //!   whitespace or comment; every span's positions equal the independent
-//!   count; `lex_first` returns exactly the tokens of the first
+//!   count; and `lex_first` returns exactly the tokens of the first
 //!   expression (up to the first token at which the count of `(` minus `)`
-//!   is at most zero); the spans are exactly the byte ranges written by hand
-//!   from the token grammar; and the source text under each span, lexed on
-//!   its own, is exactly that token [three concrete sources covering every
-//!   token kind but `Float`, CR, LF and CRLF, comments, escapes and `é`].
+//!   is at most zero) [three concrete sources covering every token kind but
+//!   `Float`, CR, LF and CRLF, comments, escapes and `é`]. These do not
+//!   look at token kinds or values.
 //! - `lex_whole_source_nested_expression`: the same on `((a)b)c`, where
 //!   `lex_first` must track nesting depth (6 of 7 tokens).
+//! - `lex_tokens_relex_variables`, `lex_tokens_relex_operators`,
+//!   `lex_tokens_relex_globals_and_instances`,
+//!   `lex_tokens_relex_strings_and_numbers` (`check_relex`): the token
+//!   spans are exactly the byte ranges written by hand from the token
+//!   grammar, and the source text under each span, lexed on its own, is
+//!   exactly that token, so no token depends on context outside its span
+//!   [the concrete sources `?x<-$?y`, `(=&|~:)`, `?*M::g* [i] =>` and
+//!   `"a\"\n" 1st -7`].
 //! - `lex_reports_unterminated_strings_in_bounds` [concrete sources].
 //! - `lex_at_shifts_positions_by_the_start`: `lex_at` equals `lex` with
 //!   lines shifted by `line - 1` and first-line columns by `column - 1`
@@ -144,11 +154,13 @@
 //! token harnesses also ran out of memory). Concrete lexing is itself
 //! costly under Kani (tens of seconds per call), which limited the concrete
 //! sources to the ones above: a harness with six longer sources did not
-//! finish in 20 minutes. Re-lexing tokens is cheap only when each token's
-//! text is sliced at constant offsets (`check_relex`); slicing at offsets
-//! read back from the token vector did not finish in 20 minutes for
-//! `(r ?x<-$?y)`. So the re-lex property is checked on the four concrete
-//! whole sources only, not on symbolic text.
+//! finish in 20 minutes. An earlier attempt to re-lex every token of
+//! `(r ?x<-$?y)` also did not finish in 20 minutes; slicing each token's
+//! text at constant, hand-written offsets (`check_relex`) makes re-lexing
+//! cheap (20 to 40 seconds per short source), but adding it to the
+//! whole-source harnesses made the SAT solver run out of memory, so the
+//! re-lex property is checked on the four short concrete sources above
+//! only, not on symbolic text.
 
 use super::*;
 
@@ -976,8 +988,8 @@ fn check_tokens(source: &str, file: FileId, tokens: &[SpannedToken]) {
 /// The token spans of `tokens` are exactly `bounds` (byte ranges written by
 /// hand from the token grammar), and the source text under each span,
 /// lexed on its own, is exactly that token. The ranges are constants so
-/// that each re-lexed text is a concrete slice: slicing at offsets read
-/// back from the token vector makes CBMC treat the text as symbolic.
+/// that each re-lexed text is a concrete slice (an earlier attempt that
+/// re-lexed at offsets read back from the token vector did not finish).
 fn check_relex(source: &str, tokens: &[SpannedToken], bounds: &[(usize, usize)]) {
     assert_eq!(tokens.len(), bounds.len());
     let mut k = 0;
@@ -993,12 +1005,16 @@ fn check_relex(source: &str, tokens: &[SpannedToken], bounds: &[(usize, usize)])
     }
 }
 
-/// `check_tokens` and `check_relex` on a concrete source that lexes
-/// without errors.
-fn check_whole_source(source: &str, bounds: &[(usize, usize)]) {
+/// `check_tokens` on a concrete source that lexes without errors.
+fn check_whole_source(source: &str) {
     let file = FileId(7);
     let tokens = lex(source, file).expect("the source lexes");
     check_tokens(source, file, &tokens);
+}
+
+/// `check_relex` on the tokens `lex` returns for `source`.
+fn check_source_relexes(source: &str, bounds: &[(usize, usize)]) {
+    let tokens = lex(source, FileId(0)).expect("the source lexes");
     check_relex(source, &tokens, bounds);
 }
 
@@ -1007,10 +1023,7 @@ fn check_whole_source(source: &str, bounds: &[(usize, usize)]) {
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_whole_source_rule_shape() {
-    check_whole_source(
-        "(r ?x<-$?y)",
-        &[(0, 1), (1, 2), (3, 5), (5, 7), (7, 10), (10, 11)],
-    );
+    check_whole_source("(r ?x<-$?y)");
 }
 
 /// `check_whole_source` on globals, instance names, `=>`, CRLF and every
@@ -1018,19 +1031,7 @@ fn lex_whole_source_rule_shape() {
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_whole_source_globals_and_operators() {
-    check_whole_source(
-        "?*M::g* [i] =>\r\n= &|~:",
-        &[
-            (0, 7),
-            (8, 11),
-            (12, 14),
-            (16, 17),
-            (18, 19),
-            (19, 20),
-            (20, 21),
-            (21, 22),
-        ],
-    );
+    check_whole_source("?*M::g* [i] =>\r\n= &|~:");
 }
 
 /// `check_whole_source` on a comment ended by CRLF, a string with escapes,
@@ -1039,10 +1040,7 @@ fn lex_whole_source_globals_and_operators() {
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_whole_source_comments_strings_numbers() {
-    check_whole_source(
-        "; c\r\n\"a\\\"\\n\" 1st\r-7 \u{e9}\n",
-        &[(5, 12), (13, 16), (17, 19), (20, 22)],
-    );
+    check_whole_source("; c\r\n\"a\\\"\\n\" 1st\r-7 \u{e9}\n");
 }
 
 /// `check_whole_source` on nested parentheses followed by a second
@@ -1053,10 +1051,42 @@ fn lex_whole_source_comments_strings_numbers() {
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_whole_source_nested_expression() {
-    check_whole_source(
-        "((a)b)c",
-        &[(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)],
-    );
+    check_whole_source("((a)b)c");
+}
+
+/// `check_relex` on the variables of the rule-shaped source: `?x` stops
+/// before `<-`, and `$?y`.
+#[kani::proof]
+#[kani::unwind(12)]
+fn lex_tokens_relex_variables() {
+    let bounds = [(0, 2), (2, 4), (4, 7)];
+    check_source_relexes("?x<-$?y", &bounds);
+}
+
+/// `check_relex` on a module-qualified global, an instance name and `=>`.
+#[kani::proof]
+#[kani::unwind(16)]
+fn lex_tokens_relex_globals_and_instances() {
+    let bounds = [(0, 7), (8, 11), (12, 14)];
+    check_source_relexes("?*M::g* [i] =>", &bounds);
+}
+
+/// `check_relex` on parentheses and every single-character operator (`=`
+/// before a non-symbol character is `Equals`).
+#[kani::proof]
+#[kani::unwind(12)]
+fn lex_tokens_relex_operators() {
+    let bounds = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)];
+    check_source_relexes("(=&|~:)", &bounds);
+}
+
+/// `check_relex` on a string with escapes, a number-like symbol and an
+/// integer.
+#[kani::proof]
+#[kani::unwind(16)]
+fn lex_tokens_relex_strings_and_numbers() {
+    let bounds = [(0, 7), (8, 11), (12, 14)];
+    check_source_relexes("\"a\\\"\\n\" 1st -7", &bounds);
 }
 
 /// On a source with an unterminated string, `lex` reports one
