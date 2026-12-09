@@ -82,7 +82,10 @@ fn mixed_arithmetic_converts_the_integer_prefix_at_the_first_float() {
     assert_float("(* 9007199254740993 3 1.0)", 27_021_597_764_222_980.0);
     // The INTEGER prefix wraps, like any INTEGER arithmetic, before it is
     // converted.
-    assert_float("(+ 9223372036854775807 1 0.0)", -9_223_372_036_854_775_808.0);
+    assert_float(
+        "(+ 9223372036854775807 1 0.0)",
+        -9_223_372_036_854_775_808.0,
+    );
     // After the first FLOAT, each operand is converted and applied on its own.
     assert_float("(+ 0.5 9007199254740993 1)", 9_007_199_254_740_992.0);
     assert_float("(- 0.5 9007199254740993 1)", -9_007_199_254_740_992.0);
@@ -130,7 +133,12 @@ fn division_takes_two_or_more_operands() {
     assert_integer("(div 100.9 2.9 5.5)", 10);
     assert_integer("(funcall div 100 2 5)", 10);
     assert_integer("(div (expand$ (create$ 100 2 5)))", 10);
-    for source in ["(/ 100 2 0)", "(/ 100 2 0.0)", "(/ 100 2 -0.0)", "(/ 0 0 1)"] {
+    for source in [
+        "(/ 100 2 0)",
+        "(/ 100 2 0.0)",
+        "(/ 100 2 -0.0)",
+        "(/ 0 0 1)",
+    ] {
         assert_division_by_zero(source, "/");
     }
     for source in ["(div 100 2 0)", "(div 100 2 0.5)", "(div 0 0 1)"] {
