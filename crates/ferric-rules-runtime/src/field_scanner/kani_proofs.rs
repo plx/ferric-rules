@@ -651,12 +651,16 @@ fn any_tail() -> [u8; TAIL] {
     tail
 }
 
-/// Checks the first token of `first` followed by any prefix of `tail` (0
-/// to 3 bytes: the input length is symbolic), scanning from position 0.
+/// Checks the first token of `first` alone and followed by `tail`,
+/// scanning from position 0; returns the outcome for the longer input.
+/// Both lengths are concrete: with a symbolic length, symbolic execution
+/// merges the in-bounds and out-of-bounds reads of the first byte, the
+/// dispatch on it is no longer concrete, and the number arm pulls in
+/// core's `dec2flt` (measured: out of memory after 350 s).
 fn check_first_byte(first: u8, tail: &[u8; TAIL]) -> Outcome {
     let input = [first, tail[0], tail[1], tail[2]];
-    let len: usize = kani::any_where(|&n: &usize| (1..=TAIL + 1).contains(&n));
-    check_from(&input[..len], 0)
+    check_from(&input[..1], 0);
+    check_from(&input, 0)
 }
 
 /// Checks a first byte that forms a token on its own, at input lengths 1
@@ -798,7 +802,7 @@ fn print_forms_and_notices() {
 }
 
 /// First tokens that start with one of the 26 upper-case ASCII letters
-/// [every non-NUL tail of 0..=3 bytes].
+/// [the byte alone and followed by every non-NUL 3-byte tail].
 #[kani::proof]
 #[kani::unwind(6)]
 fn first_token_after_upper_letter() {
@@ -814,7 +818,7 @@ fn first_token_after_upper_letter() {
 }
 
 /// First tokens that start with one of the 26 lower-case ASCII letters
-/// [every non-NUL tail of 0..=3 bytes].
+/// [the byte alone and followed by every non-NUL 3-byte tail].
 #[kani::proof]
 #[kani::unwind(6)]
 fn first_token_after_lower_letter() {
@@ -829,8 +833,8 @@ fn first_token_after_lower_letter() {
     kani::cover!(probe.kind == SYMBOL && probe.consumed == 2 && tail[1] == b'(');
 }
 
-/// First tokens that start with a UTF-8 lead byte 0xc0..=0xdb [every
-/// non-NUL tail of 0..=3 bytes].
+/// First tokens that start with a UTF-8 lead byte 0xc0..=0xdb [the byte
+/// alone and followed by every non-NUL 3-byte tail].
 #[kani::proof]
 #[kani::unwind(6)]
 fn first_token_after_utf8_lead_c0_db() {
@@ -844,8 +848,8 @@ fn first_token_after_utf8_lead_c0_db() {
     kani::cover!(probe.kind == SYMBOL && probe.consumed == 1);
 }
 
-/// First tokens that start with a UTF-8 lead byte 0xdc..=0xf7 [every
-/// non-NUL tail of 0..=3 bytes].
+/// First tokens that start with a UTF-8 lead byte 0xdc..=0xf7 [the byte
+/// alone and followed by every non-NUL 3-byte tail].
 #[kani::proof]
 #[kani::unwind(6)]
 fn first_token_after_utf8_lead_dc_f7() {
@@ -861,7 +865,7 @@ fn first_token_after_utf8_lead_dc_f7() {
 
 /// First tokens that start with one of the 19 other printable bytes that
 /// begin a symbol or instance name (`!#%'*,/:=>@[\]^_` and backtick, `{`,
-/// `}`) [every non-NUL tail of 0..=3 bytes].
+/// `}`) [the byte alone and followed by every non-NUL 3-byte tail].
 #[kani::proof]
 #[kani::unwind(6)]
 fn first_token_after_other_printable() {
@@ -878,7 +882,7 @@ fn first_token_after_other_printable() {
 }
 
 /// First tokens that start with `?`, `$` or `<`: variables, wildcards and
-/// symbols [every non-NUL tail of 0..=3 bytes].
+/// symbols [the byte alone and followed by every non-NUL 3-byte tail].
 #[kani::proof]
 #[kani::unwind(6)]
 fn first_token_after_variable_marks() {
@@ -964,7 +968,8 @@ fn first_token_every_byte_concrete_c0_ff() {
 
 /// A first token that is a quoted string: escapes, backspace erasure
 /// (including whole UTF-8 sequences), the trailing-backslash 0xff byte, the
-/// unterminated notice, and borrowing [every non-NUL tail of 0..=3 bytes].
+/// unterminated notice, and borrowing [the quote alone and followed by
+/// every non-NUL 3-byte tail].
 #[kani::proof]
 #[kani::unwind(6)]
 #[kani::solver(kissat)]
