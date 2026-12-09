@@ -32,12 +32,6 @@
 //!   widths and precisions of 4096 are accepted (also after flags with
 //!   leading zeros); 4097, and a width whose digits overflow `usize`, are
 //!   `FieldTooLarge`, reporting the directive.
-//! - `render_integer_{decimal,unsigned,octal,hex}_matches_c`: for every
-//!   `i64`, both flags, width 0..=3 and precision none or 0..=3, the
-//!   output is C's: spaces / sign / zero fill / precision zeros / the
-//!   canonical digits of |value| (`%d`) or of the 64-bit two's complement
-//!   (`%u %o %x`, lowercase), no digits for 0 with precision 0, the zero
-//!   flag ignored with `-` or a precision.
 //! - `render_float_{inf,neg_inf,nan,neg_nan}_matches_c` (NaNs with the
 //!   quiet-NaN payload, both signs): each of these values, every
 //!   conversion, both flags, width <= 4 and precision none or <= 2:
@@ -106,6 +100,18 @@
 //!   `FieldTooLarge` is checked only on concrete strings; modifier strings
 //!   of a symbolic length of at most 2 ran out of memory after 68 s, so
 //!   `parse_spec` lengths are concrete per harness.
+//! - Integer conversions (`render_integer`, `%d %u %o %x`) are not
+//!   covered. Production formats the digits with `format!` / `to_string`
+//!   and pads with `String::extend` loops, and Kani did not finish any
+//!   harness on it: every `i64` with every spec of width and precision
+//!   <= 3 spent 1095 s (`%d`, 2.0M steps) and 1086 s (`%x`, 2.3M steps) in
+//!   symbolic execution and then ran out of memory in propositional
+//!   reduction; -999..=999 with those specs (`%d`, unwind 8) ran out of
+//!   memory there after 41 s of symbolic execution; three concrete values
+//!   with those specs after 221 s (1.5M steps); 9 concrete values (unwind
+//!   25) were abandoned after 12 minutes of symbolic execution, and so were
+//!   the 64-bit extremes with two concrete specs. The C reference for these
+//!   conversions (written from C11 7.21.6.1) was removed with them.
 //! - Widths and precisions in the rendering harnesses are far below
 //!   `MAX_FIELD`; `%s` texts are 3 bytes.
 
@@ -186,8 +192,10 @@ fn bytes_eq<const MAX: usize>(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
-/// The `String` holding the ASCII `bytes`, built char by char so that no
-/// UTF-8 validation of symbolic bytes is needed (it is costly in Kani).
+/// The `String` holding the ASCII `bytes`, built char by char (for the
+/// `from_utf8_lossy` stub, which cannot call `from_utf8` on its own input
+/// without validating it again).
+#[cfg(kani_stubbing)]
 fn ascii_string(bytes: &[u8]) -> String {
     let mut text = String::new();
     let mut i = 0;
@@ -203,8 +211,8 @@ fn ascii_string(bytes: &[u8]) -> String {
 /// `Malformed`, or `FieldTooLarge` for a field above 4096, each error
 /// reporting the directive it was given. Returns whether it was accepted.
 fn check_parse_spec(bytes: &[u8]) -> bool {
-    let modifiers = ascii_string(bytes);
-    let result = parse_spec(&modifiers, "%d");
+    let modifiers = core::str::from_utf8(bytes).unwrap();
+    let result = parse_spec(modifiers, "%d");
     match (result, spec_modifiers(bytes)) {
         (Ok(spec), Some(Ok(want))) => {
             assert_eq!(spec, want);
@@ -488,8 +496,8 @@ fn check_parse_ascii<const N: usize>() -> ([u8; N], usize) {
         kani::assume(bytes[i] < 0x80);
         i += 1;
     }
-    let control = ascii_string(&bytes);
-    (bytes, check_parse(&control))
+    let control = core::str::from_utf8(&bytes).unwrap();
+    (bytes, check_parse(control))
 }
 
 /// `parse` agrees with the reference on every ASCII control string of 1
@@ -632,165 +640,6 @@ fn parse_spec_width_overflow_concrete() {
         panic!("not FieldTooLarge");
     };
     assert!(directive == "%99999999999999999999999x");
-}
-
-// ---------------------------------------------------------------------------
-// Integer conversions: an independent reference from C `printf` semantics
-// (C11 7.21.6.1): the canonical base-10/8/16 digits of the magnitude (no
-// leading zeros; none at all for zero with precision 0), at least
-// `precision` digits by left zero-padding, a `-` for negative `%d`, then
-// padding to `width`: on the right with `-`, else with zeros after the
-// sign when `0` is given without a precision, else with spaces on the left.
-// ---------------------------------------------------------------------------
-
-/// Largest output the integer harnesses produce (sign + 22 octal digits).
-const MAX_INT_OUT: usize = 24;
-
-/// Largest width and precision in the integer harnesses.
-const MAX_INT_FIELD: usize = 3;
-
-/// Number of base-`radix` digits of `magnitude` (at least one).
-fn spec_digit_count(magnitude: u64, radix: u64) -> usize {
-    let mut count = 1;
-    let mut power = u128::from(radix);
-    let mut k = 0;
-    while k < 22 {
-        if u128::from(magnitude) >= power {
-            count += 1;
-        }
-        power *= u128::from(radix);
-        k += 1;
-    }
-    count
-}
-
-/// Checks one `render_integer` output against the C semantics above.
-fn check_integer_output(out: &[u8], conversion: Conversion, value: i64, spec: Spec) {
-    let radix: u64 = match conversion {
-        Conversion::Octal => 8,
-        Conversion::Hex => 16,
-        _ => 10,
-    };
-    let negative = conversion == Conversion::Decimal && value < 0;
-    // `%d` prints |value|; `%o %x %u` print the 64-bit two's complement.
-    let magnitude: u64 = if negative {
-        u64::try_from(-i128::from(value)).unwrap()
-    } else {
-        value as u64
-    };
-    let digits = if magnitude == 0 && spec.precision == Some(0) {
-        0
-    } else {
-        spec_digit_count(magnitude, radix)
-    };
-    let zeros = spec.precision.unwrap_or(0).saturating_sub(digits);
-    let body = usize::from(negative) + zeros + digits;
-    let pad = spec.width.saturating_sub(body);
-    let (lead, fill, trail) = if spec.left {
-        (0, 0, pad)
-    } else if spec.zero && spec.precision.is_none() {
-        (0, pad, 0)
-    } else {
-        (pad, 0, 0)
-    };
-    assert_eq!(out.len(), lead + body + fill + trail);
-    let sign_end = lead + usize::from(negative);
-    let zeros_end = sign_end + fill + zeros;
-    let digits_end = zeros_end + digits;
-    let mut parsed: u128 = 0;
-    let mut i = 0;
-    while i < MAX_INT_OUT {
-        if i < out.len() {
-            let byte = out[i];
-            if i < lead {
-                assert_eq!(byte, b' ');
-            } else if i < sign_end {
-                assert_eq!(byte, b'-');
-            } else if i < zeros_end {
-                assert_eq!(byte, b'0');
-            } else if i < digits_end {
-                let digit = match byte {
-                    b'0'..=b'9' => byte - b'0',
-                    b'a'..=b'f' => byte - b'a' + 10,
-                    _ => panic!("not a digit"),
-                };
-                assert!(u64::from(digit) < radix);
-                // No leading zero, except the single digit of zero.
-                assert!(i > zeros_end || digit != 0 || magnitude == 0);
-                parsed = parsed * u128::from(radix) + u128::from(digit);
-            } else {
-                assert_eq!(byte, b' ');
-            }
-        }
-        i += 1;
-    }
-    assert_eq!(parsed, u128::from(magnitude));
-}
-
-/// `render_integer` for `conversion`, every `i64`, both flags, width
-/// 0..=3 and precision none or 0..=3. Returns (value, spec, output length)
-/// for covers.
-fn check_render_integer(conversion: Conversion) -> (i64, Spec, usize) {
-    let value: i64 = kani::any();
-    let spec = Spec {
-        left: kani::any(),
-        zero: kani::any(),
-        width: kani::any_where(|w: &usize| *w <= MAX_INT_FIELD),
-        precision: if kani::any() {
-            Some(kani::any_where(|p: &usize| *p <= MAX_INT_FIELD))
-        } else {
-            None
-        },
-    };
-    let mut out = String::new();
-    render_integer(&mut out, conversion, value, spec);
-    check_integer_output(out.as_bytes(), conversion, value, spec);
-    (value, spec, out.len())
-}
-
-/// `%d` agrees with the C reference.
-#[kani::proof]
-#[kani::unwind(25)]
-#[kani::solver(kissat)]
-fn render_integer_decimal_matches_c() {
-    let (value, spec, len) = check_render_integer(Conversion::Decimal);
-    kani::cover!(value == i64::MIN && len == 20);
-    kani::cover!(
-        value < 0 && value > -10 && spec.zero && !spec.left && spec.precision.is_none() && len == 3
-    );
-    kani::cover!(value == 0 && spec.precision == Some(0) && spec.width == 0 && len == 0);
-    kani::cover!(value > 0 && value < 10 && spec.left && spec.width == 3 && len == 3);
-    kani::cover!(value > 0 && value < 10 && spec.precision == Some(2) && spec.width == 3);
-}
-
-/// `%u` agrees with the C reference.
-#[kani::proof]
-#[kani::unwind(25)]
-#[kani::solver(kissat)]
-fn render_integer_unsigned_matches_c() {
-    let (value, spec, len) = check_render_integer(Conversion::Unsigned);
-    kani::cover!(value == -1 && len == 20);
-    kani::cover!(value == 7 && spec.zero && spec.width == 3 && spec.precision.is_none());
-}
-
-/// `%o` agrees with the C reference.
-#[kani::proof]
-#[kani::unwind(25)]
-#[kani::solver(kissat)]
-fn render_integer_octal_matches_c() {
-    let (value, spec, len) = check_render_integer(Conversion::Octal);
-    kani::cover!(value == -1 && len == 22);
-    kani::cover!(value == 7 && spec.zero && spec.width == 3 && spec.precision.is_none());
-}
-
-/// `%x` agrees with the C reference.
-#[kani::proof]
-#[kani::unwind(25)]
-#[kani::solver(kissat)]
-fn render_integer_hex_matches_c() {
-    let (value, spec, len) = check_render_integer(Conversion::Hex);
-    kani::cover!(value == -1 && len == 16);
-    kani::cover!(value == 0xa && spec.precision == Some(3) && len == 3);
 }
 
 // ---------------------------------------------------------------------------

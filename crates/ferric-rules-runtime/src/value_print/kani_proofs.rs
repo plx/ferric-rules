@@ -11,10 +11,6 @@
 //!
 //! What is proved, on the production code [bounds]:
 //!
-//! - `integer_spelling_by_context`: every `i64` prints, in all four
-//!   contexts, as `-` (when negative) and the canonical decimal digits of
-//!   its magnitude (no leading zeros; the digits read back as |n|), appended
-//!   after the text already in the output.
 //! - `float_spelling_by_context`: `inf.0`, `-inf.0`, and `nan.0` for both
 //!   NaN signs, in all four contexts.
 //! - `symbol_*` (one harness per name; each interns one name): only
@@ -43,9 +39,6 @@
 //! `f64::from_str` (same trusted base: `from_utf8` succeeds on ASCII,
 //! `f64::from_str` on its documented grammar):
 //!
-//! - `integer_round_trip`: for every `i64`, the `implode$` and
-//!   `save-facts` spellings scan back to exactly that INTEGER, with no
-//!   `[SCANNER1]` notice and nothing after it.
 //! - `string_round_trip_implode`, `string_round_trip_save`: for every
 //!   STRING with 2 bytes of ASCII content (NUL, backspace, `"` and `\`
 //!   included), the spelling is the documented one (quoted, `"` and `\`
@@ -104,6 +97,11 @@
 //!   chosen values only, against tables of correctly rounded results.
 //!   Non-ASCII STRING content (the `from_utf8` stub requires ASCII) and
 //!   contents longer than 2 bytes are not covered.
+//! - INTEGER spellings and their round trip: `append_value` spells an
+//!   INTEGER with `write!`, which Kani does not get through here (see
+//!   formatting's proofs for `format!`): every `i64` in all four contexts
+//!   did not finish within 600 s. The scanner side (INTEGER tokens and
+//!   saturation) is in field_scanner's proofs.
 //! - MULTIFIELD values are not checked: their fields come back from the
 //!   multifield's storage with a discriminant Kani does not resolve. A
 //!   multifield of INTEGER, VOID, fact and external addresses and a nested
@@ -184,46 +182,6 @@ fn printed(print: Printer, value: &Value, symbols: &SymbolTable) -> String {
     print(value, symbols, &mut out);
     assert_eq!(out.as_bytes()[0], b'p');
     out.split_off(1)
-}
-
-/// INTEGER spellings: in every context, every `i64` prints as C's `%lld`:
-/// an optional `-`, then the canonical decimal digits of its magnitude.
-#[kani::proof]
-#[kani::unwind(22)]
-#[kani::solver(kissat)]
-fn integer_spelling_by_context() {
-    let number: i64 = kani::any();
-    let value = Value::Integer(number);
-    let symbols = SymbolTable::new();
-    let reference = printed(append_implode_field, &value, &symbols);
-    let out = reference.as_bytes();
-    let negative = number < 0;
-    assert_eq!(out[0] == b'-', negative);
-    let digits = &out[usize::from(negative)..];
-    assert!(!digits.is_empty() && digits.len() <= 19);
-    assert!(digits[0] != b'0' || digits.len() == 1);
-    let mut magnitude: u128 = 0;
-    let mut i = 0;
-    while i < 20 {
-        if i < digits.len() {
-            assert!(digits[i].is_ascii_digit());
-            magnitude = magnitude * 10 + u128::from(digits[i] - b'0');
-        }
-        i += 1;
-    }
-    assert_eq!(magnitude, i128::from(number).unsigned_abs());
-    // The other contexts spell it identically.
-    let mut k = 0;
-    while k < 4 {
-        if k != 2 {
-            let other = printed(PRINTERS[k], &value, &symbols);
-            assert!(bytes_eq::<20>(other.as_bytes(), out));
-        }
-        k += 1;
-    }
-    kani::cover!(number == i64::MIN);
-    kani::cover!(number == 0);
-    kani::cover!(number == i64::MAX);
 }
 
 /// FLOAT spellings of the non-finite values (see the module doc): CLIPS's
@@ -525,34 +483,6 @@ fn stub_from_utf8(bytes: &[u8]) -> Result<&str, core::str::Utf8Error> {
         "f64::from_str could fail on a scanned number",
     );
     Ok("0")
-}
-
-/// INTEGER round trip: for every `i64`, scanning its `implode$` and
-/// `save-facts` spellings with the production field scanner gives back
-/// exactly that INTEGER, with no notice, and nothing after it.
-#[cfg(kani_stubbing)]
-#[kani::proof]
-#[kani::unwind(23)]
-#[kani::solver(kissat)]
-#[kani::stub(<f64 as core::str::FromStr>::from_str, stub_f64_from_str)]
-#[kani::stub(core::str::from_utf8, stub_from_utf8)]
-fn integer_round_trip() {
-    let number: i64 = kani::any();
-    let value = Value::Integer(number);
-    let symbols = SymbolTable::new();
-    let mut k = 2;
-    while k < 4 {
-        let out = printed(PRINTERS[k], &value, &symbols);
-        let mut scanner = FieldScanner::new(out.as_bytes());
-        let first = scanner.next_token();
-        assert!(first.token == FieldToken::Integer(number));
-        assert!(first.notice.is_none());
-        assert!(scanner.next_token().token == FieldToken::Stop);
-        k += 1;
-    }
-    kani::cover!(number == i64::MIN);
-    kani::cover!(number == i64::MAX);
-    kani::cover!(number == 0);
 }
 
 /// Prints a STRING of the given 2-byte ASCII content with `print` and
