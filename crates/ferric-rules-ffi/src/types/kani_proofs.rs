@@ -936,6 +936,33 @@ unsafe fn assert_flat_copy(copy: &FerricValue, source: &Fields, text: &[u8]) {
     assert_eq!(copied, expected);
 }
 
+/// Release the copy of an accepted flat element by its documented
+/// ownership: a text value owns its string, nothing else owns anything.
+/// Together with the leak check this shows that the copy owns exactly these
+/// allocations (an extra one would leak; a missing or shared one would be a
+/// double or invalid free). Production's `ferric_value_free` is checked on
+/// owned trees by `free_owned_tree_*`: run on a copy, Kani's symbolic
+/// execution of its recursion ran out of memory (see the module docs).
+unsafe fn release_flat_copy(copy: &FerricValue, source: &Fields) {
+    if spec_is_text(source.tag) {
+        release_c_string(copy.string_ptr);
+    }
+}
+
+/// Release the copy of an accepted array of flat elements: each element,
+/// then the array itself (only a non-empty array is allocated).
+unsafe fn release_array_copy(copy: &FerricValue, elements: &[Fields]) {
+    let len = elements.len();
+    let mut i = 0;
+    while i < len {
+        release_flat_copy(&*copy.multifield_ptr.add(i), &elements[i]);
+        i += 1;
+    }
+    if len > 0 {
+        release_array(copy.multifield_ptr, len);
+    }
+}
+
 /// `ferric_value_multifield_copy` on `L` borrowed flat elements of the given
 /// shapes (texts of 0..=2 arbitrary bytes) into stale `out_value` storage:
 /// the result code and `out_value` match the specification; an accepted
@@ -1004,11 +1031,7 @@ fn check_flat_copy<const L: usize>(shapes: [Flat; L]) {
         unsafe { assert_flat_copy(&*out.multifield_ptr.add(i), &sources[i], &text[..length]) };
         i += 1;
     }
-    assert_eq!(
-        unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut out) },
-        FerricError::Ok
-    );
-    assert_eq!(global_errors(), 0);
+    unsafe { release_array_copy(&out, &sources) };
     kani::cover!(true);
 }
 
@@ -1280,12 +1303,22 @@ fn check_nested_first_level(x: Option<(Target, usize)>, y_shares_child: bool) {
         } else {
             assert_flat_copy(&*copies.add(1), &y_fields, &[]);
         }
+        // The copy owns exactly: each non-empty nested array, the string
+        // in each copy of `child`, and the top-level array.
+        let x_len = x_fields.mf_len;
+        match x {
+            Some((Target::Leaf, _)) => release_array_copy(&*copies, &leaf_fields[..x_len]),
+            Some((Target::Child1, _)) => {
+                release_array_copy(&*copies, &child_fields[1..1 + x_len]);
+            }
+            Some(_) => release_array_copy(&*copies, &child_fields[..x_len]),
+            None => {}
+        }
+        if y_shares_child {
+            release_array_copy(&*copies.add(1), &child_fields);
+        }
+        release_array(copies, 2);
     }
-    assert_eq!(
-        unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut out) },
-        FerricError::Ok
-    );
-    assert_eq!(global_errors(), 0);
 }
 
 macro_rules! nested_first_level_harnesses {
@@ -1439,12 +1472,19 @@ fn check_nested_second_level(shapes: [Second; 2]) {
             }
             i += 1;
         }
+        // The copy owns exactly: the arrays copied from `leaf`, the copied
+        // strings, the copy of `child` and the top-level array.
+        let mut i = 0;
+        while i < 2 {
+            match shapes[i] {
+                Second::Array(_, len) => release_array_copy(&*copies.add(i), &leaf_fields[..len]),
+                _ => release_flat_copy(&*copies.add(i), &child_fields[i]),
+            }
+            i += 1;
+        }
+        release_array(copies, 2);
+        release_array(top, 2);
     }
-    assert_eq!(
-        unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut out) },
-        FerricError::Ok
-    );
-    assert_eq!(global_errors(), 0);
 }
 
 macro_rules! nested_second_level_harnesses {
@@ -1506,26 +1546,30 @@ fn copy_nesting_chain(levels: usize, payload: i64) -> (FerricError, FerricValue)
 }
 
 /// 128 nested levels are accepted and copied exactly (every level a fresh
-/// one-element array; the integer at the bottom), and the copy is released.
+/// one-element array; the integer at the bottom); the copy owns exactly
+/// those arrays.
 #[kani::proof]
 #[kani::unwind(131)]
 #[kani::stub(crate::error::set_global_error, stub_set_global_error)]
 #[kani::stub(std::fmt::format, stub_format)]
 fn multifield_copy_accepts_128_nested_levels() {
     let payload: i64 = kani::any();
-    let (rc, mut out) = copy_nesting_chain(128, payload);
+    let (rc, out) = copy_nesting_chain(128, payload);
     assert_eq!(rc, FerricError::Ok);
     assert_eq!(global_errors(), 0);
     // `out` holds the top-level array (one element, the outermost of the
-    // 128 nested multifields).
+    // 128 nested multifields): 129 one-element arrays in all.
+    let mut arrays = [ptr::null_mut::<FerricValue>(); CHAIN];
     let mut level = &out;
-    let mut multifields = 0;
+    let mut count = 0;
     while level.value_type == 5 {
         assert_eq!(level.multifield_len, 1);
+        assert!(!level.multifield_ptr.is_null());
+        arrays[count] = level.multifield_ptr;
         level = unsafe { &*level.multifield_ptr };
-        multifields += 1;
+        count += 1;
     }
-    assert_eq!(multifields, 129);
+    assert_eq!(count, 129);
     assert_eq!(
         fields(level),
         Fields {
@@ -1534,10 +1578,12 @@ fn multifield_copy_accepts_128_nested_levels() {
             ..VOID
         }
     );
-    assert_eq!(
-        unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut out) },
-        FerricError::Ok
-    );
+    // The copy owns exactly these 129 arrays (see `release_flat_copy`).
+    let mut i = 0;
+    while i < count {
+        unsafe { release_array(arrays[i], 1) };
+        i += 1;
+    }
 }
 
 /// 129 nested levels are rejected with `FERRIC_ERROR_INVALID_ARGUMENT`,
