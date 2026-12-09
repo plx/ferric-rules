@@ -1174,8 +1174,10 @@ unsafe fn release_array_copy(copy: &FerricValue, elements: &[Fields]) {
 /// `ferric_value_multifield_copy` on `L` borrowed flat elements of the given
 /// shapes (texts of 0..=2 arbitrary bytes) into stale `out_value` storage:
 /// the result code and `out_value` match the specification; an accepted
-/// copy is exact and independent of the caller's storage and is released by
-/// `ferric_value_free`; a rejected one leaves nothing allocated.
+/// copy is exact and independent of the caller's storage and owns exactly
+/// the allocations its documented ownership names (released here by
+/// `release_array_copy`, not by `ferric_value_free`; see the module docs); a
+/// rejected one leaves nothing allocated.
 fn check_flat_copy<const L: usize>(shapes: [Flat; L]) {
     // One flat buffer holds element i's text at bytes 3i..3i+3 (L <= 2):
     // with a two-dimensional array, Kani 0.68 did not copy the second row
@@ -1206,16 +1208,39 @@ fn check_flat_copy<const L: usize>(shapes: [Flat; L]) {
         accepted &= spec_flat_ok(shapes[i]);
         i += 1;
     }
-    if !accepted {
+    if accepted {
+        check_accepted_flat_copy(
+            &out,
+            rc,
+            &original_texts,
+            text_ptrs,
+            poison_ptr,
+            elements_ptr,
+            &sources,
+        );
+    } else {
         assert_eq!(rc, FerricError::InvalidArgument);
         assert_eq!(fields(&out), VOID);
         assert_eq!(global_errors(), 1);
-        kani::cover!(true);
-        return;
     }
+    // The end is reachable (each harness has one fixed shape, so only one of
+    // the two branches above is taken).
+    kani::cover!(true);
+}
+
+/// The success half of `check_flat_copy`.
+fn check_accepted_flat_copy<const L: usize>(
+    out: &FerricValue,
+    rc: FerricError,
+    original_texts: &[u8; 6],
+    text_ptrs: [*mut u8; L],
+    poison_ptr: *mut u8,
+    elements_ptr: *mut FerricValue,
+    sources: &[Fields; L],
+) {
     assert_eq!(rc, FerricError::Ok);
     assert_eq!(global_errors(), 0);
-    let produced = fields(&out);
+    let produced = fields(out);
     assert_eq!(
         produced,
         Fields {
@@ -1243,8 +1268,7 @@ fn check_flat_copy<const L: usize>(shapes: [Flat; L]) {
         unsafe { assert_flat_copy(&*out.multifield_ptr.add(i), &sources[i], &text[..length]) };
         i += 1;
     }
-    unsafe { release_array_copy(&out, &sources) };
-    kani::cover!(true);
+    unsafe { release_array_copy(out, sources) };
 }
 
 macro_rules! flat_copy_harnesses {
@@ -1339,8 +1363,9 @@ enum Target {
     Child1,
     Leaf,
     /// One byte past the start of `child`: not aligned for `FerricValue`.
-    /// Outside the documented contract (an active array pointer must address
-    /// initialized values); production rejects it before reading.
+    /// Used only with length 0 (accepted, never dereferenced); a non-empty
+    /// misaligned array is outside the documented contract and its rejection
+    /// is not proved (see Gaps).
     Misaligned,
 }
 
@@ -1419,11 +1444,12 @@ unsafe fn assert_array_copy(
 /// First level: `root = [x, y]` where each of `x`, `y` is an integer
 /// (`None`) or a multifield `(target, length)`; `child = [Integer, String]`,
 /// `leaf = [Integer]`, payloads and text symbolic. Checks the documented
-/// acceptance (non-empty arrays through `root` are cycles; null and
-/// misaligned non-empty arrays are rejected; two elements may share an
-/// array) and the exact deep copy, independent of the caller's storage and
-/// with shared sources copied twice; the copy owns exactly its arrays and
-/// strings.
+/// acceptance (non-empty arrays through `root` are cycles; null non-empty
+/// arrays are rejected) and the exact deep copy, independent of the caller's
+/// storage; the copy owns exactly its arrays and strings (released by
+/// `release_array_copy`). The instantiated scenarios have at most one
+/// multifield element (sharing one array between `x` and `y` was
+/// intractable, see Gaps).
 fn check_nested_first_level(x: Option<(Target, usize)>, y: Option<(Target, usize)>) {
     let mut text: [u8; 2] = kani::any();
     text[1] = 0;
@@ -1575,8 +1601,11 @@ enum Second {
 /// `child = [c0, c1]` of the given shapes, `leaf = [Integer]`. A non-empty
 /// array inside `child` is accepted only when it targets `leaf`: targeting
 /// `root` (the grandparent) or `child` itself is a cycle. Checks the
-/// documented acceptance and the exact two-level deep copy (two elements may
-/// share `leaf`), released by `ferric_value_free`.
+/// documented acceptance and the exact two-level deep copy, which owns
+/// exactly its arrays and strings (released by `release_array_copy` /
+/// `release_flat_copy`, not by `ferric_value_free`). The instantiated
+/// scenarios never target `root` with a non-empty array and never let both
+/// elements of `child` share `leaf` (both intractable, see Gaps).
 fn check_nested_second_level(shapes: [Second; 2]) {
     // Texts at bytes 0..2 and 2..4 of one flat buffer (see
     // `check_flat_copy`).
@@ -1771,4 +1800,624 @@ fn halt_reason_mapping_matches_header() {
     for (reason, number) in mapped {
         assert_eq!(FerricHaltReason::from(reason) as u32, number);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Multifield deep copy: depth limit and the ancestor-range stack
+// ---------------------------------------------------------------------------
+
+/// What `outer` (the array copied at the chosen nesting level) holds in the
+/// depth-limit harnesses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Below {
+    /// An integer: no array below `outer`.
+    Integer,
+    /// An empty multifield (null pointer): one more nesting level, no array.
+    EmptyMultifield,
+    /// A multifield over `leaf = [Integer]`: one more nesting level.
+    Leaf,
+}
+
+/// The documented nesting limit at its boundary: "nesting deeper than 128
+/// levels" is rejected (types.rs:787-791); "no deeper than 128 nested
+/// multifield levels" (docs/compatibility.md, structured values); the unit
+/// test `copy_rejects_excessive_acyclic_nesting_before_recursive_free_is_unsafe`
+/// accepts 128 nested multifield values and rejects 129. So a value tree is
+/// accepted iff its deepest multifield level is at most 128, counting the
+/// top-level array as level 0 and every nested multifield (empty or not) as
+/// one level more than its container. A 129-level chain is out of Kani's
+/// reach through the public entry point (see Gaps), so this calls the
+/// private `copy_borrowed_ferric_values` with the level `LEVEL` of the array
+/// `outer` it copies (`ferric_value_multifield_copy` passes 0 for the
+/// top-level array, types.rs:829, and each nested multifield adds one,
+/// types.rs:914). `outer = [x]` where `x` is given by `below`. The ancestors
+/// of `outer` are not materialized (the range stack starts empty; the depth
+/// check does not read it). Also checked: the range stack is empty again
+/// afterwards, an accepted copy is exact, and a rejected one leaves nothing
+/// allocated.
+fn check_depth_limit<const LEVEL: usize>(below: Below) {
+    let integer: i64 = kani::any();
+    let mut leaf = [__ferric_ffi_impl_ferric_value_integer(integer)];
+    let outer = [match below {
+        Below::Integer => __ferric_ffi_impl_ferric_value_integer(integer),
+        Below::EmptyMultifield => multifield_value(ptr::null_mut(), 0),
+        Below::Leaf => multifield_value(leaf.as_mut_ptr(), 1),
+    }];
+    let mut ranges = Vec::new();
+    let result = unsafe { copy_borrowed_ferric_values(outer.as_ptr(), 1, LEVEL, &mut ranges) };
+    assert!(ranges.is_empty());
+    let deepest = if below == Below::Integer {
+        LEVEL
+    } else {
+        LEVEL + 1
+    };
+    let Ok(copied) = result else {
+        assert!(deepest > 128);
+        kani::cover!(true);
+        return;
+    };
+    assert!(deepest <= 128);
+    let copy = copied.into_multifield();
+    assert_eq!(copy.multifield_len, 1);
+    let element = unsafe { &*copy.multifield_ptr };
+    match below {
+        Below::Integer => assert_eq!(
+            fields(element),
+            Fields {
+                tag: 1,
+                integer,
+                ..VOID
+            }
+        ),
+        Below::EmptyMultifield => assert_eq!(fields(element), Fields { tag: 5, ..VOID }),
+        Below::Leaf => {
+            assert_eq!(
+                fields(element),
+                Fields {
+                    tag: 5,
+                    mf_ptr: element.multifield_ptr.addr(),
+                    mf_len: 1,
+                    ..VOID
+                }
+            );
+            assert_ne!(element.multifield_ptr, leaf.as_mut_ptr());
+            assert_eq!(
+                fields(unsafe { &*element.multifield_ptr }),
+                Fields {
+                    tag: 1,
+                    integer,
+                    ..VOID
+                }
+            );
+            unsafe { release_array(element.multifield_ptr, 1) };
+        }
+    }
+    unsafe { release_array(copy.multifield_ptr, 1) };
+    kani::cover!(true);
+}
+
+macro_rules! depth_limit_harnesses {
+    ($($name:ident => ($level:literal, $below:expr)),* $(,)?) => {$(
+        #[kani::proof]
+        #[kani::unwind(3)]
+        #[kani::stub(crate::error::set_global_error, stub_set_global_error)]
+        #[kani::stub(std::fmt::format, stub_format)]
+        fn $name() {
+            check_depth_limit::<$level>($below);
+        }
+    )*};
+}
+
+depth_limit_harnesses!(
+    multifield_copy_depth_128_integer => (128, Below::Integer),
+    multifield_copy_depth_129_integer => (129, Below::Integer),
+    multifield_copy_depth_127_leaf => (127, Below::Leaf),
+    multifield_copy_depth_128_leaf => (128, Below::Leaf),
+    multifield_copy_depth_127_empty => (127, Below::EmptyMultifield),
+    multifield_copy_depth_128_empty => (128, Below::EmptyMultifield),
+);
+
+/// Where the nested array of the range-stack harnesses points.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StackTarget {
+    /// An unrelated array: accepted.
+    Leaf,
+    /// `outer` itself: a cycle.
+    Outer,
+    /// `other`, whose range is on the stack as a stand-in ancestor.
+    Ancestor,
+}
+
+/// The ancestor-range stack is restored on return, on success and on
+/// failure. This is what makes sharing legal: siblings are each checked
+/// against their own ancestors only, so two elements may reference one array
+/// (only "cyclic or ancestor-overlapping" storage is rejected,
+/// types.rs:787-791; the direct sharing scenario is intractable, see Gaps).
+/// The stack starts with the range of a caller array `other` (a stand-in
+/// ancestor); `outer = [multifield over target]` is copied. Afterwards the
+/// stack holds exactly the initial range again, and the outcome matches the
+/// specification (a cycle or an ancestor overlap is rejected).
+fn check_range_stack(target: StackTarget) {
+    let mut leaf = [__ferric_ffi_impl_ferric_value_integer(kani::any())];
+    let mut other = [__ferric_ffi_impl_ferric_value_integer(kani::any())];
+    let mut outer = [FerricValue::void()];
+    let pointer = match target {
+        StackTarget::Leaf => leaf.as_mut_ptr(),
+        StackTarget::Outer => outer.as_mut_ptr(),
+        StackTarget::Ancestor => other.as_mut_ptr(),
+    };
+    outer[0] = multifield_value(pointer, 1);
+    let other_start = other.as_ptr().addr();
+    let ancestor = BorrowedValueRange {
+        start: other_start,
+        end: other_start + std::mem::size_of::<FerricValue>(),
+    };
+    let mut ranges = vec![ancestor];
+    let result = unsafe { copy_borrowed_ferric_values(outer.as_ptr(), 1, 0, &mut ranges) };
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0], ancestor);
+    assert_eq!(result.is_ok(), target == StackTarget::Leaf);
+    if let Ok(copied) = result {
+        let copy = copied.into_multifield();
+        unsafe {
+            release_array((*copy.multifield_ptr).multifield_ptr, 1);
+            release_array(copy.multifield_ptr, 1);
+        }
+    }
+    kani::cover!(true);
+}
+
+macro_rules! range_stack_harnesses {
+    ($($name:ident => $target:expr),* $(,)?) => {$(
+        #[kani::proof]
+        #[kani::unwind(3)]
+        #[kani::stub(crate::error::set_global_error, stub_set_global_error)]
+        #[kani::stub(std::fmt::format, stub_format)]
+        fn $name() {
+            check_range_stack($target);
+        }
+    )*};
+}
+
+range_stack_harnesses!(
+    multifield_copy_range_stack_accepted => StackTarget::Leaf,
+    multifield_copy_range_stack_cycle => StackTarget::Outer,
+    multifield_copy_range_stack_ancestor => StackTarget::Ancestor,
+);
+
+// ---------------------------------------------------------------------------
+// Value <-> FerricValue conversions (engine-independent paths)
+// ---------------------------------------------------------------------------
+
+/// Stand-in for the engine argument of `value_to_ferric` / `ferric_to_value`
+/// on paths that must not use it. TRUSTED harness glue: `Engine::new` is out
+/// of Kani's reach (see Gaps), so this is a dangling, aligned reference that
+/// addresses no object, made by transmuting `NonNull::dangling()` (creating
+/// it with `NonNull::as_mut` is itself reported by Kani as an invalid
+/// dereference). That does not meet Rust's validity requirement for
+/// references, which Kani does not check; but any read or write through it is
+/// reported as an invalid-pointer dereference (sanity-checked, not committed:
+/// a harness reading `Engine::max_call_depth` through it fails with
+/// "dereference failure: pointer invalid"). Harnesses using it therefore also
+/// prove that the explored paths never touch the engine.
+fn detached_engine<'a>() -> &'a mut Engine {
+    unsafe { std::mem::transmute::<ptr::NonNull<Engine>, &'a mut Engine>(ptr::NonNull::dangling()) }
+}
+
+/// The engine-independent part of the documented contract of
+/// `ferric_to_value` for one value whose pointers are null: is it accepted at
+/// nesting `depth`? Integers and floats are; an empty multifield is iff
+/// `depth` is below `HOST_VALUE_MAX_DEPTH` (host.rs:15 "Maximum host
+/// multifield nesting"; the top-level field is depth 0, engine.rs:1658);
+/// unknown tags (types.rs:459-461), Void ("void cannot be stored in a
+/// fact"), ExternalAddress (docs/compatibility.md: "Engine assertion and
+/// value-conversion APIs reject `ExternalAddress`"), null text pointers and a
+/// null non-empty array are rejected.
+fn spec_ferric_to_value_ok(tag: u32, mf_len: usize, depth: usize) -> bool {
+    match tag {
+        1 | 2 => true,
+        5 => mf_len == 0 && depth < HOST_VALUE_MAX_DEPTH,
+        _ => false,
+    }
+}
+
+/// A borrowed C value with the given tag, any payload and array length, null
+/// string and array pointers, and a garbage external pointer.
+fn null_pointer_value(tag: u32) -> FerricValue {
+    FerricValue {
+        value_type: tag,
+        integer: kani::any(),
+        float: kani::any(),
+        string_ptr: ptr::null_mut(),
+        multifield_ptr: ptr::null_mut(),
+        multifield_len: kani::any(),
+        external_type_id: kani::any(),
+        external_pointer: garbage(),
+    }
+}
+
+/// Assert that `value` is the conversion of the accepted C value `source`:
+/// the same integer, the same float bits, or an empty multifield.
+fn assert_host_scalar(value: &Value, source: &Fields) {
+    match (source.tag, value) {
+        (1, Value::Integer(i)) => assert_eq!(*i, source.integer),
+        (2, Value::Float(f)) => assert_eq!(f.to_bits(), source.float_bits),
+        (5, Value::Multifield(m)) => assert!(m.is_empty()),
+        _ => panic!("converted to the wrong kind"),
+    }
+}
+
+/// `ferric_to_value` (C value -> engine value; the structured assertion APIs
+/// call it, engine.rs:1658 and :2598) on one value with any `u32` tag other
+/// than Multifield (5; see `ferric_to_value_empty_multifield`), any payload,
+/// null pointers, any value budget and any depth: the discriminant is
+/// validated without UB and the result matches `spec_ferric_to_value_ok`; a
+/// zero budget is rejected ("too many values in one assertion"); an accepted
+/// value consumes exactly one unit of budget and converts exactly. (A
+/// symbolic tag including 5 ran out of memory after 484 s in the recursive
+/// drop glue of `Value`.) Accepted values are scalars, which own no heap
+/// memory, so they are forgotten rather than dropped (dropping a `Value` of
+/// symbolic kind makes Kani unfold the recursive drop glue of every kind); a
+/// heap-owning result would be reported by the leak check.
+#[kani::proof]
+#[kani::unwind(3)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn ferric_to_value_validates_non_multifield_tags() {
+    let tag: u32 = kani::any_where(|tag: &u32| *tag != 5);
+    let value = null_pointer_value(tag);
+    let source = fields(&value);
+    let budget: usize = kani::any();
+    let depth: usize = kani::any();
+    let mut remaining = budget;
+    let result = unsafe { ferric_to_value(&value, detached_engine(), depth, &mut remaining) };
+    let accepted = budget > 0 && spec_ferric_to_value_ok(tag, source.mf_len, depth);
+    match result {
+        Ok(host) => {
+            assert!(accepted);
+            assert_eq!(remaining, budget - 1);
+            assert_host_scalar(host.as_value(), &source);
+            std::mem::forget(host);
+            kani::cover!(tag == 1);
+            kani::cover!(tag == 2);
+        }
+        Err(message) => {
+            assert!(!accepted);
+            drop(message);
+            kani::cover!(tag > 7);
+            kani::cover!(spec_is_text(tag) && budget > 0);
+            kani::cover!(budget == 0 && tag == 1);
+        }
+    }
+}
+
+/// `ferric_to_value` on a Multifield with a null array and any length, any
+/// budget and any depth: accepted iff the length is 0, the budget is non-zero
+/// and the depth is below `HOST_VALUE_MAX_DEPTH`; the result is an empty
+/// multifield and consumes one unit of budget.
+#[kani::proof]
+#[kani::unwind(3)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn ferric_to_value_empty_multifield() {
+    let value = null_pointer_value(5);
+    let source = fields(&value);
+    let budget: usize = kani::any();
+    let depth: usize = kani::any();
+    let mut remaining = budget;
+    let result = unsafe { ferric_to_value(&value, detached_engine(), depth, &mut remaining) };
+    let accepted = budget > 0 && spec_ferric_to_value_ok(5, source.mf_len, depth);
+    if let Ok(host) = result {
+        assert!(accepted);
+        assert_eq!(remaining, budget - 1);
+        assert_host_scalar(host.as_value(), &source);
+        kani::cover!(depth == HOST_VALUE_MAX_DEPTH - 1);
+    } else {
+        assert!(!accepted);
+        kani::cover!(source.mf_len == 0 && depth == HOST_VALUE_MAX_DEPTH && budget > 0);
+        kani::cover!(source.mf_len > 0 && depth == 0 && budget > 0);
+    }
+}
+
+/// `ferric_to_value` on a multifield over the caller array
+/// `[Integer, Float]` (any payloads, null pointers), any budget and any
+/// depth: accepted iff the multifield is acceptable at `depth` and the budget
+/// covers it and both elements (one unit each); the result holds the two
+/// numbers in order (float bit-exact) and the budget drops by exactly three.
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn ferric_to_value_nested_numbers() {
+    let mut elements = [null_pointer_value(1), null_pointer_value(2)];
+    let sources = [fields(&elements[0]), fields(&elements[1])];
+    let root = multifield_value(elements.as_mut_ptr(), 2);
+    let budget: usize = kani::any();
+    let depth: usize = kani::any();
+    let mut remaining = budget;
+    let result = unsafe { ferric_to_value(&root, detached_engine(), depth, &mut remaining) };
+    let accepted = budget >= 3 && depth < HOST_VALUE_MAX_DEPTH;
+    if let Ok(host) = result {
+        assert!(accepted);
+        assert_eq!(remaining, budget - 3);
+        let Value::Multifield(values) = host.as_value() else {
+            panic!("converted to the wrong kind");
+        };
+        assert_eq!(values.len(), 2);
+        assert_host_scalar(&values[0], &sources[0]);
+        assert_host_scalar(&values[1], &sources[1]);
+        kani::cover!(depth == HOST_VALUE_MAX_DEPTH - 1 && budget == 3);
+    } else {
+        assert!(!accepted);
+        kani::cover!(budget == 2 && depth == 0);
+        kani::cover!(budget == 3 && depth == HOST_VALUE_MAX_DEPTH);
+    }
+}
+
+/// `ferric_to_value` on a multifield over `[Integer, x]` where `x` has any
+/// tag that is neither a number nor a multifield (so: Void, a text kind with
+/// a null pointer, ExternalAddress or an unknown tag), with a sufficient
+/// budget and depth 0: always rejected; the integer already converted is
+/// released (leak-free).
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn ferric_to_value_nested_rejection() {
+    let tag: u32 = kani::any_where(|tag: &u32| !matches!(*tag, 1 | 2 | 5));
+    let mut elements = [null_pointer_value(1), null_pointer_value(tag)];
+    let root = multifield_value(elements.as_mut_ptr(), 2);
+    let mut remaining = 3;
+    match unsafe { ferric_to_value(&root, detached_engine(), 0, &mut remaining) } {
+        Ok(host) => {
+            std::mem::forget(host);
+            panic!("a nested non-number was accepted");
+        }
+        Err(message) => drop(message),
+    }
+    kani::cover!(tag > 7);
+    kani::cover!(tag == 0);
+}
+
+/// A number of either kind with any payload.
+fn any_number() -> Value {
+    if kani::any() {
+        Value::Integer(kani::any())
+    } else {
+        Value::Float(kani::any())
+    }
+}
+
+/// The documented C form of a number or Void (types.rs:251-262): the active
+/// field only, everything else zero/null.
+fn expected_scalar_fields(value: &Value) -> Fields {
+    match value {
+        Value::Integer(i) => Fields {
+            tag: 1,
+            integer: *i,
+            ..VOID
+        },
+        Value::Float(f) => Fields {
+            tag: 2,
+            float_bits: f.to_bits(),
+            ..VOID
+        },
+        Value::Void => VOID,
+        _ => panic!("not a scalar"),
+    }
+}
+
+/// Assert that two numbers are the same (floats bit-exact).
+fn assert_same_number(a: &Value, b: &Value) {
+    match (a, b) {
+        (Value::Integer(x), Value::Integer(y)) => assert_eq!(x, y),
+        (Value::Float(x), Value::Float(y)) => assert_eq!(x.to_bits(), y.to_bits()),
+        _ => panic!("different kinds"),
+    }
+}
+
+/// Round trip of numbers and Void: `value_to_ferric` produces the documented
+/// C form; `ferric_to_value` gives the same number back (Void is rejected:
+/// it cannot be stored in a fact); `ferric_value_free` releases the C form
+/// (leak-free). Values of symbolic kind own no heap memory here and are
+/// forgotten rather than dropped (see
+/// `ferric_to_value_validates_non_multifield_tags`).
+#[kani::proof]
+#[kani::unwind(3)]
+#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn value_round_trip_scalars() {
+    let value = if kani::any() {
+        any_number()
+    } else {
+        Value::Void
+    };
+    let mut converted = value_to_ferric(&value, detached_engine()).expect("scalars convert");
+    assert_eq!(fields(&converted), expected_scalar_fields(&value));
+    let mut remaining = 1;
+    match unsafe { ferric_to_value(&converted, detached_engine(), 0, &mut remaining) } {
+        Ok(host) => {
+            assert!(!value.is_void());
+            assert_same_number(host.as_value(), &value);
+            std::mem::forget(host);
+        }
+        Err(message) => {
+            assert!(value.is_void());
+            drop(message);
+        }
+    }
+    assert_eq!(
+        unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut converted) },
+        FerricError::Ok
+    );
+    kani::cover!(matches!(value, Value::Float(_)));
+    kani::cover!(value.is_void());
+    std::mem::forget(value);
+}
+
+/// Round trip of the nested multifield `[Integer, [Float]]` (any payloads):
+/// `value_to_ferric` builds the documented tree (fresh non-null arrays of the
+/// right lengths, exact elements, inactive fields cleared), `ferric_to_value`
+/// gives the same tree back (float bit-exact) consuming one unit of budget
+/// per value, and `ferric_value_free` releases every allocation (leak-free).
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn value_round_trip_nested_multifield() {
+    let a = Value::Integer(kani::any());
+    let b = Value::Float(kani::any());
+    let inner = Value::Multifield(Box::new([b.clone()].into_iter().collect()));
+    let value = Value::Multifield(Box::new([a.clone(), inner].into_iter().collect()));
+    let mut converted = value_to_ferric(&value, detached_engine()).expect("numbers convert");
+    let top = fields(&converted);
+    assert_eq!(
+        top,
+        Fields {
+            tag: 5,
+            mf_ptr: top.mf_ptr,
+            mf_len: 2,
+            ..VOID
+        }
+    );
+    unsafe {
+        let elements = converted.multifield_ptr;
+        assert!(!elements.is_null());
+        assert_eq!(fields(&*elements), expected_scalar_fields(&a));
+        let nested = fields(&*elements.add(1));
+        assert_eq!(
+            nested,
+            Fields {
+                tag: 5,
+                mf_ptr: nested.mf_ptr,
+                mf_len: 1,
+                ..VOID
+            }
+        );
+        assert!(nested.mf_ptr != 0);
+        assert_eq!(
+            fields(&*(*elements.add(1)).multifield_ptr),
+            expected_scalar_fields(&b)
+        );
+    }
+    let mut remaining = 3;
+    let back = unsafe { ferric_to_value(&converted, detached_engine(), 0, &mut remaining) }
+        .expect("the tree converts back");
+    let Value::Multifield(values) = back.as_value() else {
+        panic!("converted to the wrong kind");
+    };
+    assert_eq!(values.len(), 2);
+    assert_same_number(&values[0], &a);
+    let Value::Multifield(inner_back) = &values[1] else {
+        panic!("converted to the wrong kind");
+    };
+    assert_eq!(inner_back.len(), 1);
+    assert_same_number(&inner_back[0], &b);
+    assert_eq!(remaining, 0);
+    assert_eq!(
+        unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut converted) },
+        FerricError::Ok
+    );
+    assert_eq!(global_errors(), 0);
+}
+
+/// `value_to_ferric` on a string of two arbitrary bytes forming valid UTF-8:
+/// a string without NUL becomes the documented C form (tag 4, a fresh
+/// NUL-terminated copy of exactly its bytes); one with an embedded NUL is
+/// rejected (types.rs:372-374: "return an error instead of silently becoming
+/// an empty or truncated C string"). Both are leak-free.
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn value_to_ferric_strings() {
+    let bytes: [u8; 2] = kani::any();
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        kani::cover!(true);
+        return;
+    };
+    let value = Value::String(ferric_rules_core::FerricString::Utf8(text.into()));
+    match value_to_ferric(&value, detached_engine()) {
+        Ok(mut converted) => {
+            assert!(spec_first_nul(&bytes).is_none());
+            let produced = fields(&converted);
+            assert_eq!(
+                produced,
+                Fields {
+                    tag: 4,
+                    string: produced.string,
+                    ..VOID
+                }
+            );
+            assert_ne!(produced.string, bytes.as_ptr().addr());
+            unsafe { assert_c_string_eq(converted.string_ptr, &bytes) };
+            assert_eq!(
+                unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut converted) },
+                FerricError::Ok
+            );
+            kani::cover!(bytes[0] >= 0x80);
+        }
+        Err(_) => {
+            assert!(spec_first_nul(&bytes).is_some());
+            kani::cover!(bytes[0] != 0);
+        }
+    }
+}
+
+/// `value_to_ferric` rejects `address` (types.rs:375-377: fact addresses and
+/// host external identities cannot be represented), also as the second
+/// element of a multifield after a string was converted: the partial
+/// conversion is released (leak-free).
+fn check_address_rejected(address: Value) {
+    assert!(value_to_ferric(&address, detached_engine()).is_err());
+    let text = Value::String(ferric_rules_core::FerricString::Utf8("a".into()));
+    let value = Value::Multifield(Box::new([text, address].into_iter().collect()));
+    assert!(value_to_ferric(&value, detached_engine()).is_err());
+    assert_eq!(global_errors(), 0);
+    kani::cover!(true);
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn value_to_ferric_rejects_fact_address() {
+    check_address_rejected(Value::FactAddress(ferric_rules_core::FactAddress::dummy()));
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn value_to_ferric_rejects_external_address() {
+    check_address_rejected(Value::ExternalAddress(ferric_rules_core::ExternalAddress {
+        type_id: ferric_rules_core::ExternalTypeId(kani::any()),
+        token: kani::any(),
+    }));
+}
+
+/// TEMPORARY sanity check (not committed): the detached engine stand-in is
+/// reported when a converter does use the engine.
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn zz_sanity_detached_engine_is_reported() {
+    let text = *b"a\0";
+    let value = text_value(FerricValueType::String, text.as_ptr().cast_mut().cast());
+    let mut remaining = 1;
+    let result = unsafe { ferric_to_value(&value, detached_engine(), 0, &mut remaining) };
+    std::mem::forget(result);
+}
+
+#[kani::proof]
+fn zz_sanity_detached_engine_read_is_reported() {
+    let depth = detached_engine().max_call_depth();
+    std::hint::black_box(depth);
+}
+
+/// TEMPORARY sanity check (not committed): an unterminated caller buffer is
+/// reported as an out-of-bounds read by the strlen model.
+#[kani::proof]
+#[kani::unwind(6)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn zz_sanity_unterminated_read_is_reported() {
+    let buf: [u8; 3] = kani::any_where(|b: &[u8; 3]| b[0] != 0 && b[1] != 0 && b[2] != 0);
+    let value = unsafe { __ferric_ffi_impl_ferric_value_symbol(buf.as_ptr().cast()) };
+    unsafe { __ferric_ffi_impl_ferric_string_free(value.string_ptr) };
 }
