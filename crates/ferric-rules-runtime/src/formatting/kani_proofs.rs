@@ -38,10 +38,6 @@
 //! - `append_clips_float_non_finite`: `inf.0`, `-inf.0` and `nan.0` (both
 //!   NaN signs), appended after text that already contains `.` and `e`
 //!   (only the appended part decides the `.0`).
-//! - `render_lexeme_matches_c`: every UTF-8 text of 2 bytes, both flags,
-//!   widths 0 and 3 and precision none or <= 2: the text up to its first
-//!   NUL, cut to `precision` bytes (a cut inside a character leaves
-//!   U+FFFD, the documented accepted difference), padded by the bytes used.
 //! - `render_character_matches_c`: every byte, both alignments, any zero
 //!   flag and precision, at widths 0 and 3: the byte (U+FFFD for >= 128),
 //!   padded; for NUL only right-aligned padding survives.
@@ -84,9 +80,12 @@
 //!   -0.0) is not covered: production spells it through the same
 //!   `format!` paths (`general`, `c_exponent`, `{:.*}`), so the zero
 //!   harnesses of the previous pass were removed with the others above.
-//! - `%s` (`render_lexeme`) only for 2-byte texts and two widths: every
-//!   3-byte text with a symbolic width <= 4 and precision <= 3 ran out of
-//!   memory after 163 s of symbolic execution (1.5M steps).
+//! - `%s` (`render_lexeme`) is not covered: every 3-byte UTF-8 text with
+//!   a symbolic width <= 4 and precision <= 3 ran out of memory after
+//!   163 s of symbolic execution (1.5M steps), and every 2-byte text at
+//!   widths 0 and 3 with precision <= 2 after 631 s (3.0M steps); the
+//!   `from_utf8_lossy` and `split('\0')` calls over symbolic bytes
+//!   dominate.
 //! - `parse` on symbolic control strings is not covered: every ASCII
 //!   string of 1 byte ran out of memory after 388 s, every one of 2 bytes
 //!   after 381 s, and after 790 s in a variant that built the string char
@@ -111,7 +110,7 @@
 //!   the 64-bit extremes with two concrete specs. The C reference for these
 //!   conversions (written from C11 7.21.6.1) was removed with them.
 //! - Widths and precisions in the rendering harnesses are far below
-//!   `MAX_FIELD`; `%s` texts are 3 bytes.
+//!   `MAX_FIELD`.
 
 // `cfg(kani_stubbing)` gates the stubbed harnesses (see above).
 #![allow(unexpected_cfgs)]
@@ -720,81 +719,8 @@ fn append_clips_float_non_finite() {
 }
 
 // ---------------------------------------------------------------------------
-// `%s` and `%c`.
+// `%c`.
 // ---------------------------------------------------------------------------
-
-/// `render_lexeme` of the UTF-8 text `bytes` with the given width, both
-/// flags and precision none or <= 2: the text up to its first NUL, cut to
-/// `precision` bytes, padded to `width` bytes (by the bytes used, as C
-/// counts); a cut inside a multi-byte character leaves U+FFFD for its kept
-/// bytes. Returns (spec, whether a character was cut).
-fn check_lexeme<const N: usize>(bytes: &[u8; N], text: &str, width: usize) -> (Spec, bool) {
-    let spec = Spec {
-        left: kani::any(),
-        zero: kani::any(),
-        width,
-        precision: if kani::any() {
-            Some(kani::any_where(|p: &usize| *p <= 2))
-        } else {
-            None
-        },
-    };
-    let mut out = String::new();
-    render_lexeme(&mut out, text, spec);
-
-    let mut nul = N;
-    let mut i = N;
-    while i > 0 {
-        i -= 1;
-        if bytes[i] == 0 {
-            nul = i;
-        }
-    }
-    let used = spec.precision.map_or(nul, |p| p.min(nul));
-    // The kept bytes end inside a character when the next byte continues it.
-    let cut = used < nul && (0x80..=0xbf).contains(&bytes[used]);
-    let mut body = Expected::new();
-    if cut {
-        let mut start = used;
-        while start > 0 && (0x80..=0xbf).contains(&bytes[start]) {
-            start -= 1;
-        }
-        body.push_all(&bytes[..start]);
-        body.push_all("\u{fffd}".as_bytes());
-    } else {
-        body.push_all(&bytes[..used]);
-    }
-    let pad = spec.width.saturating_sub(used);
-    let mut expected = Expected::new();
-    if !spec.left {
-        expected.push_n(b' ', pad);
-    }
-    expected.push_all(body.as_slice());
-    if spec.left {
-        expected.push_n(b' ', pad);
-    }
-    assert!(bytes_eq::<8>(out.as_bytes(), expected.as_slice()));
-    (spec, cut)
-}
-
-/// `render_lexeme` of every UTF-8 text of 2 bytes (see `check_lexeme`) at
-/// widths 0 and 3. (Every text of 3 bytes with a symbolic width <= 4 ran
-/// out of memory after 163 s of symbolic execution.)
-#[kani::proof]
-#[kani::unwind(10)]
-#[kani::solver(kissat)]
-fn render_lexeme_matches_c() {
-    let bytes: [u8; 2] = kani::any();
-    let text = core::str::from_utf8(&bytes);
-    kani::assume(text.is_ok());
-    let text = text.unwrap();
-    let (spec, cut) = check_lexeme(&bytes, text, 0);
-    kani::cover!(cut && spec.precision == Some(1));
-    let (spec, cut) = check_lexeme(&bytes, text, 3);
-    kani::cover!(cut && spec.left);
-    kani::cover!(!cut && bytes[1] == 0 && !spec.left);
-    kani::cover!(!cut && bytes[0] >= 0xc2 && spec.precision.is_none());
-}
 
 /// `render_character` of `byte` with width `width`: the byte (U+FFFD for
 /// >= 128) padded to the width; for NUL, only right-aligned padding
