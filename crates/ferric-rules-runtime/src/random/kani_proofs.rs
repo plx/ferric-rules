@@ -29,10 +29,11 @@
 //!   recurrence, its `expect` and the 310 draws) has no arithmetic overflow
 //!   and no panic, and ends with `front = 3`.
 //! - `seeding_structure_for_every_seed` (with `next` stubbed by a counting
-//!   no-op, `-Z stubbing`): for every seed, `seeded` builds a state with
+//!   no-op, `-Z stubbing`, so that `seeded` returns the state its discarded
+//!   draws start from, random.rs:32-36): for every seed, that state has
 //!   `front = 3` (glibc's pointers, under `related`), word 0 equal to the
-//!   seed with 0 replaced by 1, and words 1 to 30 below `2^31 - 1`, and then
-//!   calls `next` on it exactly 310 times (glibc's discarded draws).
+//!   seed with 0 replaced by 1, and words 1 to 30 below `2^31 - 1`, and
+//!   `next` is called exactly 310 times (glibc's discarded draws).
 //! - `seeding_refines_glibc_seed_*` (`check_seeding`, unstubbed, one harness
 //!   per seed): for the seeds 0, 1, 2, 42, 127773, `2^31 - 2`, `2^31 - 1`,
 //!   `2^31`, `2^31 + 1` and `u32::MAX`, `seeded(seed)` is related to glibc
@@ -50,12 +51,13 @@
 //!   function exists): for every `front: usize` and every 31 words,
 //!   `validate_snapshot` accepts iff `front < 31` and some word is non-zero
 //!   (an independent predicate), and every accepted state draws without
-//!   panicking and stays accepted. Together with the two previous items it
-//!   accepts every state reachable from any seed: the state `seeded` draws
-//!   from has `front = 3` and a non-zero word 0, and `next` preserves both
-//!   properties. It is a structural check (safe to draw from, not the
-//!   all-zero stream), not a reachability check, and the code claims no
-//!   more (it has no doc comment).
+//!   panicking and stays accepted. With `seeding_structure_for_every_seed`
+//!   and `next_preserves_nonzero_state` it accepts every state reachable
+//!   from any seed: the state `seeded` draws from has `front = 3` and a
+//!   non-zero word 0, and `next` preserves both properties. It is a
+//!   structural check (safe to draw from, not the all-zero stream), not a
+//!   reachability check, and the code claims no more (it has no doc
+//!   comment).
 //! - `next_rejects_out_of_range_front` (`should_panic`): `next()` on an
 //!   unvalidated state with `front >= 31` panics (bounds or overflow check);
 //!   its last cover, placed after the call, is reported UNREACHABLE, which
@@ -73,8 +75,9 @@
 //! `/` and `%` as a separate relational divider), which exceeded the budget:
 //! the 30 words compared one step at a time timed out at 1200 s (5 solver
 //! runs of 8-154 s, the sixth unfinished), and so did the first word alone
-//! (3 solver runs of 27-323 s, the fourth unfinished); earlier attempts
-//! comparing the whole seeded state or a 16-seed window also timed out. The
+//! (3 solver runs of 27-323 s, the fourth unfinished); the notes of an
+//! earlier attempt report the same for comparing the whole seeded state
+//! (with kissat and cadical) and for a 16-seed window. The
 //! oracle is a transcription of glibc's algorithm, not glibc itself. The
 //! `seed` builtin's `i64 -> u32` conversion (environment.rs) is not covered.
 
