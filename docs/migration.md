@@ -382,6 +382,13 @@ The fixes for issue #413 change these command-line and inspection behaviors:
 See [Command-line evaluation and inspection](compatibility.md#command-line-evaluation-and-inspection)
 for the full contract.
 
+## Pre-1.0 Python support range
+
+The Python binding now requires GIL-enabled CPython 3.12 through 3.15; support
+for 3.9, 3.10 and 3.11 has been dropped. Host wheels are tagged `cp312-abi3`
+and no longer install on older interpreters. Upgrade to CPython 3.12 or newer
+before updating.
+
 ## Step 1: Check Feature Coverage
 
 Review your CLIPS codebase for features that Ferric does not support:

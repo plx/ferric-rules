@@ -37,13 +37,8 @@ for project in crates/ferric-rules-python tools/ferric-tools; do
         status=1
         continue
     fi
-    audit=(--locked "$evidence/$name" --strict --format json)
-    if [[ "$project" == crates/ferric-rules-python ]]; then
-        # pytest 8 is needed only for Python 3.9 tests. conftest.py supplies a
-        # private random basetemp; remove when pytest backports or 3.9 is retired.
-        audit+=(--ignore-vuln GHSA-6w46-j5rx-g56g)
-    fi
-    check "$name" uvx --from pip-audit==2.10.1 pip-audit "${audit[@]}"
+    check "$name" uvx --from pip-audit==2.10.1 pip-audit \
+        --locked "$evidence/$name" --strict --format json
 done
 
 exit "$status"

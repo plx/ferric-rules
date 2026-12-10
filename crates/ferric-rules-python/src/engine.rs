@@ -82,8 +82,10 @@ impl OwnedEngine {
 }
 
 thread_local! {
-    // Python allocation/conversion may invoke user finalizers. Reject same-engine
-    // reentry on this native thread instead of waiting for our own reservation.
+    // Python conversion can run user code while the reservation is held: an
+    // unsupported-value error formats the type's `__name__`, which may be a str
+    // subclass with `__str__`. Reject same-engine reentry on this native thread
+    // instead of waiting for our own reservation.
     static ACTIVE_ENGINES: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
 }
 
