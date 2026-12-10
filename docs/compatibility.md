@@ -2300,6 +2300,10 @@ this field does not create a transferable Rust host token. Multifield-copy input
 must be acyclic and no deeper than 128 nested multifield levels.
 
 Other borrowed pointers must **not** be freed by the caller.
+`ferric_last_error_global` remains valid until a later call on the same thread
+records or clears a global error (`ferric_clear_error_global` or any failing
+call); repeated `ferric_last_error_global` calls do not invalidate it and
+return the same pointer while the message is unchanged.
 `ferric_engine_last_error` remains valid until the next borrowed last-error
 read on that engine or engine destruction; error writers and the copy API do
 not invalidate it. `ferric_engine_get_output` returns a per-engine,

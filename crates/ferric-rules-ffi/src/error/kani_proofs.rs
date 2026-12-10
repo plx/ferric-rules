@@ -110,10 +110,15 @@
 //!   messages that both read as the empty string. A changed text
 //!   (different, shorter or longer, or the prefix of an interior-NUL
 //!   message) gets a valid pointer to the new text, which a further read
-//!   returns again without freeing it; a clear gives null. Every pointer is
-//!   read after the last read call, so the pre-fix accessor fails these
-//!   with "deallocated dynamic object". [Concrete messages of at most 2
-//!   bytes, one scenario per harness.]
+//!   returns again without freeing it; a clear gives null. Keeping the
+//!   pointer across a clear or a new record of the same text is more than
+//!   the documented contract promises (such a call may invalidate it);
+//!   those scenarios characterize the implementation. Every pointer is
+//!   read after the last read call, so the pre-fix accessor fails every
+//!   scenario that reads a message twice ("deallocated dynamic object" or
+//!   the pointer-equality assertion); `global_borrowed_pointer_null_after_clear`,
+//!   whose second read is null, passes on it too. [Concrete messages of at
+//!   most 2 bytes, one scenario per harness.]
 //! - `generated_wrappers_agree_with_implementations`: for
 //!   `ferric_last_error_global_copy` and `ferric_clear_error_global`, the
 //!   exported wrapper and the generated `__ferric_ffi_impl_*` function give
@@ -695,7 +700,7 @@ fn stub_cstring_default() -> CString {
 }
 
 macro_rules! global_borrowed_accessor_nul_message_harnesses {
-    ($($name:ident: $n:literal;)*) => {$(
+    ($($name:ident: $n:literal $(, $after_prefix:ident)?;)*) => {$(
         /// Characterization (undocumented behaviour, see the module gaps):
         /// when the stored global message contains an interior NUL,
         /// `ferric_last_error_global` returns a non-null pointer to the
@@ -724,15 +729,21 @@ macro_rules! global_borrowed_accessor_nul_message_harnesses {
             assert_eq!(unsafe { *ptr }, 0);
             assert!(global_is(Some(text)));
             kani::cover!(text.as_bytes()[0] == 0);
-            kani::cover!(text.as_bytes()[0] != 0);
+            // Only from two bytes on can the NUL follow a non-empty prefix
+            // (which the result then drops); a cover that cannot be
+            // satisfied is not emitted for one byte.
+            $(
+                let $after_prefix = text.as_bytes()[0] != 0;
+                kani::cover!($after_prefix);
+            )?
         }
     )*};
 }
 
 global_borrowed_accessor_nul_message_harnesses! {
     global_borrowed_accessor_nul_message_yields_empty_string_len1: 1;
-    global_borrowed_accessor_nul_message_yields_empty_string_len2: 2;
-    global_borrowed_accessor_nul_message_yields_empty_string_len3: 3;
+    global_borrowed_accessor_nul_message_yields_empty_string_len2: 2, nul_after_prefix;
+    global_borrowed_accessor_nul_message_yields_empty_string_len3: 3, nul_after_prefix;
 }
 
 /// Regression for a fixed defect: the pointer from `ferric_last_error_global`
