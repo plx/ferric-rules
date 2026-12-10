@@ -82,9 +82,9 @@
 //!   it with duplicates allowed.
 //! - Known gap: there is no mechanical link to the production code. Bounded
 //!   Kani checking of the same oracle on the production `ReteNetwork` was
-//!   measured as intractable (see
-//!   crates/ferric-rules-core/src/rete/kani_e2e_proofs.rs), so fidelity rests
-//!   on the line-by-line correspondence documented on each spec function.
+//!   measured as intractable (see "Known gaps" in docs/verification.md), so
+//!   fidelity rests on the line-by-line correspondence documented on each
+//!   spec function.
 use vstd::multiset::Multiset;
 use vstd::prelude::*;
 

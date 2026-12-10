@@ -7541,6 +7541,3 @@ mod activation_basis_tests {
 
 #[cfg(kani)]
 mod kani_proofs;
-
-#[cfg(kani)]
-mod kani_e2e_proofs;
