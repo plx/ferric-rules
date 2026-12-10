@@ -28,14 +28,24 @@ toolchain, independent of `rust-toolchain.toml`. Then:
 | Command | What it runs |
 | --- | --- |
 | `just verify` | Every Kani harness and every Verus proof |
-| `just verify-kani [crate]` | All Kani harnesses, or one crate's |
+| `just verify-kani [crate] [filter]` | All Kani harnesses, one crate's, or those whose path contains `filter` |
 | `just verify-kani-harness <crate> <harness>` | One Kani harness, e.g. `just verify-kani-harness ferric-rules-core ordered_set::kani_refinement::promotion_refines_spec` |
 | `just verify-verus` | Every file under `verification/verus/` |
 
 Verus checks every file in a few seconds. Kani harnesses range from under a
-second to roughly 20 minutes, and the heaviest need about 7 GB of memory. Run
-them one at a time on small machines: `cargo kani --harness <path> --exact`
-under `ulimit -v`.
+second to roughly 20 minutes, and the heaviest need about 7 GB of memory, so
+the Kani recipes run [`scripts/verify-kani.sh`](../scripts/verify-kani.sh),
+which runs one harness at a time under a memory limit and a timeout and passes
+each harness the flags its proof file documents: `-Z stubbing` outside the
+core crate, `-Z c-ffi` and CBMC's leak check for the C ABI value harnesses,
+and `--features serde`. The arithmetic harnesses in the runtime's
+`evaluator` also get `--no-overflow-checks`. It turns off CBMC's own
+arithmetic checks, including its NaN check, which fails on operations such as
+`inf - inf` that CLIPS defines to return NaN; Rust's overflow and
+division-by-zero assertions are part of the compiled code and still fail a
+harness. `scripts/verify-kani.sh --list` prints every harness with its
+flags. A full run takes many hours; a single crate or filter is the usual way
+to re-check a change.
 
 Ordinary builds never compile proof code. Harness modules are gated by
 `#[cfg(kani)]`, and the workspace declares `cfg(kani)` as an expected
@@ -71,7 +81,7 @@ the authoritative description of the file. The rules all proof files follow:
   code and confirmed a proof failed.
 - **No proof shortcuts.** Verus files use no `assume`, `admit`,
   `external_body` or `assume_specification` for anything with proof weight.
-  The single trusted wrapper is marked `// TRUSTED:` (see
+  The few trusted wrappers are marked `// TRUSTED:` (see
   [Trusted base](#trusted-base)).
 
 ## What is verified
@@ -89,9 +99,32 @@ the authoritative description of the file. The rules all proof files follow:
 | Agenda and conflict strategies | Every ordering type is a lawful total order. `build_key` implements Depth, Breadth, LEX and MEA exactly as documented. Sequence counters never overflow. | `conflict_strategy.rs` (+ refinement harnesses): total orders, the documented strategy semantics, `pop` returns the maximum, and operations preserve the agenda invariant. `agenda_sequence_rebase.rs`: rebasing preserves relative order. |
 | Compiler, validation, snapshots | Limit checks are exact; condition validation accepts per spec. Diagnostic codes are the documented stable codes. Snapshot invariant checks never panic on malformed input and accept every normal state. | `core_compiler.rs`: validation accepts exactly the specified condition trees and reports the real demand, beta-node budgeting is exact and bounds every installation, and alpha/join nodes are shared exactly when their keys are equal. `pattern_restrictions.rs`: the loader's pattern-restriction validator reports E0001–E0003/E0005 exactly for the documented violations. |
 
-### Parser, runtime and C ABI
+### Parser (`ferric-rules-parser`)
 
-<!-- Filled in by the outward pass. -->
+| Area | Kani, on production code (bounded) | Verus, on a model (unbounded) |
+| --- | --- | --- |
+| Positions and spans | `Position::advance` adds the UTF-8 length to the offset, moves to column 1 of the next line on LF and to the next column otherwise, and saturates instead of overflowing, for every character and position. `Span::merge` takes the minimum start and maximum end, and is associative, idempotent and commutative on offsets; merging spans of different files is rejected. | — |
+| Lexer | On ASCII, symbol characters are exactly CLIPS's set minus `,` `` ` `` `?` `:` plus `<` (a [documented difference](compatibility.md)). String literals follow CLIPS's `ScanString` rule, where a backslash makes the next character literal, for 11 chosen characters (escaped and unescaped, multi-byte included); a literal backspace character is kept, a [documented difference](compatibility.md). Variables, globals, multifield variables, symbols and instance names read exactly their maximal source text. On whole concrete sources, token spans are in bounds, ordered and separated only by whitespace and comments, positions match an independent line/column count, the text under each span re-lexes to the same token, and `lex_at` shifts every position by its start exactly. | — |
+| Numbers | The byte classifiers equal CLIPS's for every byte. `scan_integer` returns the exact value, saturating at the `i64` limits with the overflow flag exactly when it clamps, for every integer token of up to 21 bytes. `scan_number` equals the model's executable code on every input of up to 5 bytes. | `numeric_scanner.rs` (+ refinement harnesses): for input of any length, scanning never panics or overflows, the token ends exactly at the first CLIPS delimiter, and its kind and value follow CLIPS's number grammar. |
+| S-expressions, qualified names | `parse_atom` maps every token to the atom its documentation names, `skip_current_list` consumes exactly one list, and lexer errors pass through unchanged. Qualified-name parsing accepts exactly the documented grammar and rejects everything else on every string of up to 4 characters over `:`, `a`, `é`; the text form of every value built from short parts parses back to that value exactly when it is unambiguous. | — |
+
+### Runtime (`ferric-rules-runtime`)
+
+| Area | Kani, on production code (bounded) | Verus, on a model (unbounded) |
+| --- | --- | --- |
+| Arithmetic and comparison | The numeric kernels of `+ - * / div mod abs round ceiling floor integer float` against a reference written from CLIPS 6.30's documentation and `bmathfun.c`, with every operand ranging over every `i64` and `f64` payload unless stated. INTEGER results wrap on overflow and never panic. Sums and differences (two operands, and three of selected types) are exact, with FLOAT results bit-exact and a mixed operation converting the exact INTEGER prefix at the first FLOAT; products are exact on sparse payloads and correctly typed on all. Division by zero is reported exactly when a divisor is zero, on two and three operands; quotients and remainders are exact for every dividend with chosen concrete divisors (symbolic divisors are intractable). FLOAT-to-INTEGER conversion truncates and saturates, with NaN giving 0. Numeric comparisons and comparison chains, `min`/`max` steps, `eq` against `=`, `evenp`/`oddp` and truthiness match their documentation. | — |
+| Field scanner (`string-to-field`, `explode$`, `read`) | One `next_token` call from the start agrees with a reference transcribed from CLIPS's `GetToken` for 161 first bytes followed by any 3-byte tail. On every input of up to 2 bytes each call stays in bounds and makes progress, so a whole scan terminates. Blank and comment skipping, string escapes, `implode$` string round trips, and which names read back as the same SYMBOL are characterized exactly. | — |
+| `format` and printing | Control-string parsing agrees with a declarative reference (modifiers of up to 3 bytes, field-size limits, the directive window). Non-finite floats and `%c` render as C does; CLIPS's `.0` suffix rule is exact. Symbols, instance names and floats print correctly in every printing context, and their `implode$` spellings read back as the same value. | — |
+| Random numbers | `next` refines glibc's `random_r` from every state. Seeding is panic-free for every seed and bit-exact against glibc's `srandom_r` for ten edge seeds. Snapshot validation accepts exactly the documented states. | — |
+| Source limits | The source-size check and the load budget accept exactly within their limits and charge exactly, for every `usize`. `check_expansion` matches its specification on empty and one-node rule conditions. | `source_limits.rs`: `check_expansion` is exact for condition trees of any size and shape, and never overflows. |
+| Qualified names | Parsing matches its specification on every text of up to 5 bytes with any placement of `:`, and on non-ASCII text; rendering then parsing returns the same value. | — |
+
+### C ABI (`ferric-rules-ffi`)
+
+| Area | Kani, on production code (bounded) |
+| --- | --- |
+| Values | Type and configuration discriminants are validated exactly for every `u32`. String constructors copy exactly the bytes before the NUL, or exactly the given bytes when they are well-formed UTF-8 without NUL (every sequence of up to 4 bytes), and never read out of bounds. `ferric_value_free` and `ferric_value_array_free` release exactly the active owned fields, with no leak or double free, and leave unknown-tag payloads alone. `ferric_value_multifield` deep-copies flat and two-level arrays exactly, rejects cycles, ancestor overlaps and null pointers with no leak, and enforces the 128-level limit at its boundary. Scalar conversions to and from engine values round-trip. |
+| Errors and buffers | Every `*_copy` buffer function meets its documented contract (status, `*out_len`, contents, truncation) for every message of up to 4 bytes and ASCII messages of up to 32. The global and per-engine error channels refine a simple model over every 3-step sequence of operations. Borrowed per-engine error pointers survive every operation documented not to invalidate them; the pointer returned by `ferric_last_error_global` stays valid until the error text changes (concrete scenarios with messages of up to 2 bytes). Error codes and panic sentinels have their documented values. C strings decode to exactly the well-formed UTF-8 before the NUL, reading nothing past it. Null engine handles are rejected with the documented diagnostic. |
 
 ## Trusted base
 
@@ -104,9 +137,23 @@ Results rest on:
   refinement harness. The model follows the production function cited in it.
   Reviewers checked this by reading it line by line and by mutation testing,
   not mechanically.
-- **One trusted wrapper.** In `sequence_match.rs`, `slice_from_ref` states the
-  documented behaviour of `std::slice::from_ref`, for which `vstd` has no
-  specification.
+- **Two trusted Verus wrappers.** In `sequence_match.rs`, `slice_from_ref`
+  states the documented behaviour of `std::slice::from_ref`, for which `vstd`
+  has no specification. In `numeric_scanner.rs`, `parse_decimal_float` stands
+  for `f64::from_str`: the model proves that every float spelling it passes is
+  in that function's documented grammar, but not the converted value.
+- **Kani stubs outside the core.** Some harnesses replace a standard-library
+  function that Kani cannot execute with a stub marked `TRUSTED` in the proof
+  file: `std::fmt::format` (so error-message text is not verified),
+  `f64::from_str`, `str::from_utf8` on ASCII input, `memchr`,
+  `std::panic::catch_unwind` (as `Ok(f())`), thread-local access, and
+  `CString::default`. One printing harness compares against `%.15g` spellings
+  computed with CPython.
+- **Engine-handle glue in C ABI harnesses.** Kani cannot build an `Engine`, so
+  harnesses for the error accessors use a handle with only its diagnostic
+  fields initialized, and scalar value conversions use an engine reference
+  that is never read. Both rely on the documented design that these paths
+  touch only those fields.
 - **Stated preconditions.** Where a harness constrains its inputs, the
   constraint is a documented or enforced precondition, and the harness cites
   where it is documented or enforced. An example is the ASCII invariant of
@@ -118,9 +165,21 @@ Results rest on:
   `ReteNetwork` end to end, `AlphaNetwork`, populated beta, negative, exists
   and NCC memories, and the variable indexes. Kani either cannot construct
   them (std `RandomState`) or cannot finish within memory once a few
-  hash-table insertions happen. `rete_incremental.rs`, `rete_e2e.rs`,
-  `support_counting.rs` and the memory models prove these algorithms
-  unboundedly, but on models.
+  hash-table insertions happen: even an empty `ReteNetwork` built field by
+  field fails, because CBMC loses pointer precision on hash tables held in
+  heap buffers. `rete_incremental.rs`, `rete_e2e.rs`, `support_counting.rs`
+  and the memory models prove these algorithms unboundedly, but on models.
+- **Anything that needs an `Engine`.** For the same reason, built-in functions
+  are checked through their numeric kernels, not through operand evaluation
+  and arity checking, and C ABI calls that load, run, assert or read output
+  are not checked.
+- **The S-expression tree builder.** `Parser::parse_all` (tree shape, list
+  spans, the 64-level nesting limit) is not verified: CBMC loses track of
+  tokens read back from the heap, so even one-token streams run out of memory.
+  The lexer is checked on templated and concrete sources, not on arbitrary
+  text.
+- **Float text.** Decimal-to-float conversion is trusted, and formatting of
+  finite floats (`%f`, `%e`, `%g` and CLIPS's `%.15g`) is not covered.
 - **Bounds.** Kani results hold only within each harness's stated bounds,
   typically up to three facts or tokens, strings of up to 2–4 bytes, and
   operation sequences of up to five steps.

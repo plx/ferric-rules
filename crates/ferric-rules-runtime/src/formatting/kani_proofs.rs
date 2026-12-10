@@ -43,8 +43,8 @@
 //!   padded; for NUL only right-aligned padding survives.
 //!
 //! Stubbed harnesses (compiled only with `--cfg kani_stubbing`, run with
-//! `-Z stubbing`, as for field_scanner's proofs; not part of `just
-//! verify-kani`):
+//! `-Z stubbing`, as for field_scanner's proofs; `just verify-kani` passes
+//! both):
 //!
 //! - `parse_directive_window_concrete`: the 75-byte directive window
 //!   (`DIRECTIVE_CAPACITY`): a conversion letter at offset 74 completes the

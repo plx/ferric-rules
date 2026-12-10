@@ -144,9 +144,9 @@
 //! value_print's `float_round_trip_chosen_values` checks chosen ones.
 //!
 //! The stubbed harnesses are gated by `cfg(kani_stubbing)` because a
-//! `#[kani::stub]` attribute is a compile error without `-Z stubbing`, which
-//! `just verify-kani` does not pass. Run one with
-//! `RUSTFLAGS="--cfg kani_stubbing" cargo kani -p ferric-rules-runtime
+//! `#[kani::stub]` attribute is a compile error without `-Z stubbing`.
+//! `just verify-kani` builds the runtime crate with both. To run one by
+//! hand: `RUSTFLAGS="--cfg kani_stubbing" cargo kani -p ferric-rules-runtime
 //! -Z stubbing --harness field_scanner::kani_proofs::first_token_after_digit_1
 //! --exact` (a separate `CARGO_TARGET_DIR` avoids rebuilding the default
 //! one). `unexpected_cfgs` is allowed in this module for that cfg.

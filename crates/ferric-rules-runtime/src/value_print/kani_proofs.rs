@@ -34,8 +34,8 @@
 //!   `save-facts`.
 //!
 //! Stubbed harnesses (compiled only with `--cfg kani_stubbing` and run
-//! with `-Z stubbing`, as for field_scanner's proofs; not part of `just
-//! verify-kani`):
+//! with `-Z stubbing`, as for field_scanner's proofs; `just verify-kani`
+//! passes both):
 //!
 //! - `float_round_trip_chosen_values`: the scanner side of the FLOAT round
 //!   trip, for 17 chosen finite FLOATs (1.0, -1.0, 0.1, 0.1 + 0.2, 1/3,
