@@ -8,9 +8,9 @@
 //! `Engine`, and `Engine::new` reaches `std::sys::random::linux::getrandom`
 //! (a std hash map with `RandomState` inside the engine), which Kani cannot
 //! model. The numeric kernel of each builtin (everything after its operands
-//! are evaluated and arity-checked) was therefore moved, with an identical
-//! body, into a private function that the builtin calls: `add_values`,
-//! `sub_values`, `mul_values`, `div_values`, `int_div_values`,
+//! are evaluated and arity-checked) is therefore a private function that the
+//! builtin calls: `add_values`, `sub_values`, `mul_values` (all three
+//! through `fold_arithmetic`), `div_values`, `int_div_values`,
 //! `mod_numeric`, `abs_values`, `round_values`, `ceiling_values`,
 //! `floor_values`, `to_integer_value`, `to_float_value`, `integer_is_even`,
 //! `integer_is_odd`, and, for the builtins that evaluate their operands
@@ -28,19 +28,28 @@
 //! `Domain::Sparse` (INTEGERs `a << s` with `a: i8`; FLOATs whose low 44
 //! fraction bits are zero, i.e. at most 8 stored fraction bits, with any
 //! sign and exponent) is used for `*`, whose exact products are intractable
-//! with full payloads, and for the bounded INTEGER-prefix harnesses below.
+//! with full payloads.
 //!
 //! References are written from the documentation, not from the code:
-//! - `+ - *`: CLIPS 6.30 Basic Programming Guide 12.5.1: INTEGER arithmetic
-//!   until the first FLOAT operand, after which "the function return value
-//!   and integer arguments are converted to a float". INTEGER overflow
-//!   wraps (two's complement): no document promises otherwise, and
-//!   docs/compatibility.md contrasts lowered join tests that fail "instead
-//!   of wrapping".
-//! - `/ div mod abs round ceiling floor integer float`, the comparisons and
-//!   `eq`: docs/compatibility.md 16.10 and the functions' doc comments, with
-//!   the CLIPS 6.30 reference corpus (tests/clips_compat/corpus/stdlib)
-//!   where cited. `mod`'s FLOAT result is the documented formula
+//! - `+ - *`: CLIPS 6.30 Basic Programming Guide 12.5.1 and bmathfun.c
+//!   (`AdditionFunction`, `SubtractionFunction`, `MultiplicationFunction`):
+//!   INTEGER arithmetic until the first FLOAT operand, which is applied to
+//!   the INTEGER total converted once (`(double) ltotal OP x`); after that
+//!   "the function return value and integer arguments are converted to a
+//!   float", each operand on its own. `-` starts from its first operand.
+//! - INTEGER overflow wraps (two's complement) in `+ - * div abs` and unary
+//!   `-` (docs/compatibility.md 16.10): the one unrepresentable result,
+//!   2^63 (negating, taking `abs` of, or dividing by -1 the INTEGER -2^63),
+//!   is -2^63 (`spec_wrap`).
+//! - `/` and `div`: CLIPS 6.30 `DivisionFunction` (with auto-float-dividend
+//!   on, its default) and `DivFunction`: two or more operands; the first,
+//!   converted (to FLOAT for `/`, to INTEGER for `div`), starts the
+//!   quotient, and each later operand, converted the same way, divides it,
+//!   with a zero check per divisor.
+//! - `mod abs round ceiling floor integer float`, the comparisons and `eq`:
+//!   docs/compatibility.md 16.10 and the functions' doc comments, with the
+//!   CLIPS 6.30 reference corpus (tests/clips_compat/corpus/stdlib) where
+//!   cited. `mod`'s FLOAT result is the documented formula
 //!   `a - trunc(a / b) * b`.
 //! - FLOAT to INTEGER (`div` operands, `round`, `ceiling`, `floor`,
 //!   `integer`) is checked against `spec_trunc_parts`, which decodes the
@@ -52,32 +61,43 @@
 //!   back from the values passed to the kernel (`operands_of`).
 //!
 //! What is proved:
-//! - `+`, `-` (2 operands of every type combination; 3 INTEGERs or 3
-//!   FLOATs) and `*` (2 sparse operands of every type combination): result
-//!   type (all INTEGER stays INTEGER, any FLOAT makes FLOAT), wrapping
-//!   INTEGER result, bit-exact FLOAT result (any NaN for NaN). `*` on all
-//!   payloads (2 operands of every type combination; 3 INTEGERs, INTEGER,
-//!   INTEGER, FLOAT and 3 FLOATs): result type only. For INTEGER, INTEGER,
-//!   FLOAT, on sparse operands: agreement when both INTEGERs have magnitude
-//!   at most 2^52 (`+`) or 2^20 (`-`). `+`/`*` with no operands give 0/1.
-//! - Unary `-` and `abs`: exact for every INTEGER except -2^63 and for every
-//!   FLOAT (sign bit flipped / cleared, NaNs included).
-//! - `/` (all payloads): `DivisionByZero` exactly for an INTEGER 0, 0.0 or
-//!   -0.0 divisor, otherwise a FLOAT, no panic; `(/ x 1)` and `(/ x 1.0)`
-//!   return x converted to FLOAT. Exact IEEE quotients for every FLOAT
-//!   dividend with each of the divisors 3, -7, 9223372036854775807, 0.375,
-//!   -2.5, 1.5 * 2^-999 and 1.5 * 2^999, and for every INTEGER dividend with
-//!   3, -2.5, 0.375 and 9223372036854775807 (one harness per divisor).
+//! - `+`, `-` (2 operands of every type combination; 3 INTEGERs; INTEGER,
+//!   INTEGER, FLOAT; 3 FLOATs) and `*` (2 sparse operands of every type
+//!   combination; INTEGER, INTEGER, FLOAT on sparse operands): result type
+//!   (all INTEGER stays INTEGER, any FLOAT makes FLOAT), wrapping INTEGER
+//!   result, bit-exact FLOAT result (any NaN for NaN), including the
+//!   conversion of the exact INTEGER prefix at the first FLOAT
+//!   (`(+ 9007199254740993 1 0.5)` is 9007199254740994.0, `(* 0 -5 1.0)`
+//!   is 0.0). `*` on all payloads (2 operands of every type combination;
+//!   3 INTEGERs, INTEGER, INTEGER, FLOAT and 3 FLOATs): result type only.
+//!   `+`/`*` with no operands give 0/1.
+//! - Unary `-` and `abs`: exact for every INTEGER (-2^63 wraps to itself)
+//!   and every FLOAT (sign bit flipped / cleared, NaNs included).
+//! - `/` (all payloads): on two operands, `DivisionByZero` exactly for an
+//!   INTEGER 0, 0.0 or -0.0 divisor, otherwise a FLOAT, no panic;
+//!   `(/ x 1)` and `(/ x 1.0)` return x converted to FLOAT. Exact IEEE
+//!   quotients for every FLOAT dividend with each of the divisors 3, -7,
+//!   9223372036854775807, 0.375, -2.5, 1.5 * 2^-999 and 1.5 * 2^999, and for
+//!   every INTEGER dividend with 3, -2.5, 0.375 and 9223372036854775807 (one
+//!   harness per divisor). On three operands of every type combination,
+//!   `DivisionByZero` exactly when the second or the third operand is a
+//!   zero, otherwise a FLOAT; exact running quotients for every FLOAT
+//!   dividend with the divisors 3, -2.5 and every INTEGER dividend with 2, 5.
 //! - `div` (all payloads): FLOAT operands truncate toward zero (saturating,
-//!   NaN to 0); `DivisionByZero` exactly when the converted divisor is 0
-//!   (any FLOAT in (-1, 1), NaN); otherwise an INTEGER, except for converted
-//!   operands (-2^63, -1); `(div x 1)`, `(div x 1.0)` and `(div x 1.5)`
-//!   return x converted. Exact quotients for INTEGERs in the `i8` range, and
-//!   for every INTEGER dividend with each of the INTEGER divisors 2, 3, -3,
-//!   10, -1 (dividend -2^63 excluded), 2^63 - 1 and -2^63 and the FLOAT
-//!   divisors 2.5, -7.9 and 1e19 (-0.5 gives `DivisionByZero`), checked
-//!   against a division-free characterization of truncating division
-//!   (x = q * y + r, |r| < |y|, r zero or of x's sign).
+//!   NaN to 0); on two operands, `DivisionByZero` exactly when the converted
+//!   divisor is 0 (any FLOAT in (-1, 1), NaN), otherwise an INTEGER, and
+//!   converted operands (-2^63, -1) give -2^63; `(div x 1)`, `(div x 1.0)`
+//!   and `(div x 1.5)` return x converted. Exact quotients for INTEGERs in
+//!   the `i8` range, and for every INTEGER dividend with each of the INTEGER
+//!   divisors 2, 3, -3, 10, -1, 2^63 - 1 and -2^63 and the FLOAT divisors
+//!   2.5, -7.9 and 1e19 (-0.5 gives `DivisionByZero`), checked against a
+//!   division-free characterization of truncating division (x = q * y + r,
+//!   |r| < |y|, r zero or of x's sign). On three operands of every type
+//!   combination, `DivisionByZero` exactly when the second or the third
+//!   operand converts to 0, otherwise an INTEGER, no panic when a step
+//!   wraps; exact running quotients for every INTEGER and FLOAT dividend
+//!   with the divisor sequences (2, -3), (-7.9, 10) and (-1, -1), and for
+//!   the dividend -2^63 with (-1, 2), (2, -1) and (1, -1) (a step wraps).
 //! - `mod`: on two INTEGERs (all payloads) `DivisionByZero` exactly for 0,
 //!   otherwise an INTEGER, -2^63 mod -1 = 0, no panic; a FLOAT zero divisor
 //!   of either sign is `DivisionByZero` for any dividend; exact remainders
@@ -107,25 +127,30 @@
 //!   and `eq` implies `=` except on NaN.
 //! - `evenp`/`oddp`: exactly the two's-complement low bit, for every
 //!   INTEGER.
-//! - `round` (FLOAT): `ceil(x - 0.5)` exactly in range (covers include the
+//! - `round` (FLOAT):`ceil(x - 0.5)` exactly in range (covers include the
 //!   documented `(round 2.5)` => 2, `(round -2.5)` => -3 and
 //!   `(round -0.49999999999999994)` => -1); `ceiling`/`floor` (FLOAT): exact
 //!   ceiling/floor in range; all three saturate out of range and map NaN to
-//!   0. On INTEGERs all three are the identity up to magnitude 2^53.
+//!   0. On INTEGERs all three are the identity, for every INTEGER.
 //! - `integer`/`float`: identity on their own type; `integer` truncates
 //!   (saturating, NaN to 0); `float` rounds to the nearest double.
 //! - `as_numeric`/`as_float` keep INTEGER/FLOAT payloads (`as_float` rounds
 //!   INTEGERs to nearest) and reject VOID, STRING, MULTIFIELD, FACT-ADDRESS
 //!   and EXTERNAL-ADDRESS with a `TypeError` naming the function, "INTEGER
 //!   or FLOAT", the CLIPS type name and the span; every kernel reports a
-//!   VOID operand in each position as such a `TypeError` with its own
-//!   function name.
+//!   VOID operand in each position (first, second, and third for `+ - * /
+//!   div`) as such a `TypeError` with its own function name.
 //! - `is_truthy`: false for the interned FALSE symbol and VOID; true for the
 //!   INSTANCE-NAME `[FALSE]`, the STRING "FALSE", an empty multifield, and
 //!   every INTEGER and FLOAT (0, -0.0 and NaN included).
 //!
-//! No harness reaches a panic, arithmetic overflow or out-of-bounds access
-//! other than the defects below.
+//! No harness reaches a panic, arithmetic overflow or out-of-bounds access.
+//! No known defect remains: the harnesses found that `div` panicked on
+//! -2^63 and -1, that `abs` and unary `-` overflowed on -2^63, that mixed
+//! `+ - *` converted each INTEGER on its own instead of the INTEGER prefix,
+//! and that `ceiling`/`floor` changed INTEGERs beyond 2^53; those were fixed
+//! (regression tests in tests/builtin_compatibility.rs and the evaluator's
+//! unit tests), and the harnesses that reported them now verify.
 //!
 //! NaN generation. Kani's default checks include CBMC's NaN check, which
 //! fails on any floating-point operation that produces NaN from non-NaN
@@ -136,31 +161,6 @@
 //! exactly those NaN checks as FAILURE (in the kernel and, where it performs
 //! the same operation, in the reference); every other check in them,
 //! including every assertion, is SUCCESS.
-//!
-//! Defects (harnesses left failing, with reproductions through
-//! `Engine::eval_str` and `ferric run`, debug and release builds):
-//! - `int_div_classification_matches_reference`: `div` panics ("attempt to
-//!   divide with overflow", every build profile) when the converted operands
-//!   are -2^63 and -1: `(div -9223372036854775808 -1)`, `(div -1e19 -1)`.
-//! - `abs_matches_reference`: `(abs -9223372036854775808)` panics in debug
-//!   builds ("attempt to negate with overflow") and returns
-//!   -9223372036854775808 in release builds.
-//! - `sub_unary_matches_reference`: unary `-` has the same overflow, but no
-//!   source reaches it (`-` requires two operands at load, after `funcall`
-//!   and after `expand$`).
-//! - `{add,sub,mul}_integer_prefix_then_float_matches_clips_reference`:
-//!   INTEGER, INTEGER, FLOAT operands are converted one by one instead of
-//!   accumulating the INTEGERs first, so results differ from the BPG once
-//!   the INTEGER prefix is not exact as a double or overflows:
-//!   `(+ 9007199254740993 1 0.5)` is 9007199254740992.0 in Ferric and
-//!   9007199254740994.0 by the reference. For `*` this also flips the sign
-//!   of a zero product (`mul_integer_prefix_then_float_matches_when_prefix_exact`):
-//!   `(* 0 -5 1.0)` is -0.0 in Ferric and 0.0 by the reference. (The
-//!   reference is the BPG text; it was not compared against a CLIPS binary.)
-//! - `rounding_integers_match_reference`: `ceiling`/`floor` convert INTEGER
-//!   operands to FLOAT, so `(ceiling 9007199254740993)` is
-//!   9007199254740992, below its operand, and `(floor
-//!   -9223372036854775807)` is -9223372036854775808.
 //!
 //! Gaps:
 //! - Exact quotients and remainders of `/`, `div` and `mod` for a symbolic
@@ -179,7 +179,9 @@
 //! - The builtins' operand evaluation and its order, arity checks,
 //!   `clips_bool` (interning TRUE/FALSE) and the `EvalContext` plumbing; the
 //!   restated `min`/`max` and chain loops are not executed from the
-//!   builtins.
+//!   builtins. (The builtins evaluate every operand before the kernel runs;
+//!   CLIPS stops evaluating at the first non-numeric operand or, for `/`
+//!   and `div`, at the first zero divisor.)
 //! - `min`/`max` over three operands of mixed types run end to end (all six
 //!   mixed patterns in one harness exhausted memory after about 250 s: the
 //!   second step overwrites a selection of symbolic type and CBMC unrolls
@@ -189,15 +191,19 @@
 //!   operator; two-operand mixed combinations are covered. Exact
 //!   three-operand products: three sparse INTEGERs did not finish in
 //!   600 s, three sparse INTEGERs or FLOATs in 900 s.
-//! - More than three operands; the transcendental functions and `pi`; `eq`
-//!   and `neq` on non-numeric values (see ferric-rules-core
+//! - More than three operands; exact three-operand quotients of `/` and
+//!   `div` beyond the listed divisor sequences; the transcendental functions
+//!   and `pi`; `eq` and `neq` on non-numeric values (see ferric-rules-core
 //!   value/kani_proofs.rs); `as_numeric`/`as_float` on SYMBOL and
 //!   INSTANCE-NAME values (same match arm as the other non-numeric kinds; a
 //!   harness interning a symbol did not finish in 20 minutes);
 //!   `is_truthy` on symbols other than FALSE.
 //! - Out-of-range FLOAT to INTEGER conversion is characterized (saturation,
-//!   NaN to 0) rather than checked against a document: none states it, and
-//!   CLIPS's C cast is undefined there.
+//!   NaN to 0) against docs/compatibility.md, which states it; CLIPS's C
+//!   cast is undefined there, so no CLIPS behaviour is compared.
+//! - INTEGER wrapping is likewise Ferric's documented choice: CLIPS's C
+//!   signed arithmetic is undefined on overflow (`LLONG_MIN / -1` traps on
+//!   common hardware).
 //! - NaN in the orderings: the reference follows docs/compatibility.md
 //!   ("satisfies the ordering"), so `(> nan 1)` is FALSE. CLIPS 6.30's
 //!   comparison functions, as recalled, reject a link by testing the negated
