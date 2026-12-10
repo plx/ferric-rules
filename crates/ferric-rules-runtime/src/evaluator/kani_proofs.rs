@@ -153,8 +153,10 @@
 //! unit tests), and the harnesses that reported them now verify.
 //!
 //! NaN generation. Kani's default checks include CBMC's NaN check, which
-//! fails on any floating-point operation that produces NaN from non-NaN
-//! operands (inf - inf, 0 * inf, inf / inf). CLIPS defines these results
+//! fails on a floating-point operation that produces NaN from non-NaN
+//! operands (inf - inf, inf / inf, inf * 0; for a product, CBMC 6.11 flags
+//! only an infinite left operand times zero, not zero times an infinite
+//! right operand, as a two-harness probe showed). CLIPS defines these results
 //! (docs/compatibility.md: NaN arguments "return nan.0"; corpus
 //! stdlib/403b_math_nan_propagates computes `(- (exp 1000) (exp 1000))`),
 //! so they are not defects. The harnesses whose doc comments say so report
@@ -736,7 +738,7 @@ fn sub_two_operands_match_clips_reference() {
 /// Two operands of `*`, every type combination, sparse operands (see
 /// `Domain::Sparse`; with all payloads the query did not finish in 400 s):
 /// agrees with the reference, including INTEGER products that wrap. Kani's
-/// NaN-generation check fails (0 * inf).
+/// NaN-generation check fails (inf * 0).
 #[kani::proof]
 #[kani::unwind(5)]
 fn mul_two_sparse_operands_match_clips_reference() {
@@ -769,7 +771,7 @@ fn sub_three_operands_match_clips_reference() {
 /// `*` with operands of every type and every payload yields an INTEGER
 /// exactly when all operands are INTEGERs and a FLOAT otherwise, without
 /// panicking (the product values are checked on sparse operands above).
-/// Kani's NaN-generation check fails (0 * inf).
+/// Kani's NaN-generation check fails (inf * 0).
 #[kani::proof]
 #[kani::unwind(5)]
 fn mul_result_types_match_clips_reference() {
@@ -826,9 +828,11 @@ fn sub_integer_prefix_then_float_matches_clips_reference() {
 /// converts to 0.0 whatever the signs (`(* 0 -5 1.0)` is 0.0; converting
 /// each INTEGER gave 0.0 * -5.0 = -0.0). With full payloads an inexact
 /// prefix also matters: `(* 9007199254740993 3 1.0)` is
-/// 27021597764222980.0 (`Engine::eval_str`; not a Kani result). Kani's
-/// NaN-generation check fails (0 * inf, in the kernel and the reference);
-/// see the module doc.
+/// 27021597764222980.0 (`Engine::eval_str`; not a Kani result). Every check
+/// succeeds, NaN checks included: a NaN product does occur (0 * inf), but
+/// the left operand of the one FLOAT product here is the converted INTEGER
+/// prefix, which is finite, and CBMC's NaN check does not flag zero times an
+/// infinite right operand (see the module doc).
 #[kani::proof]
 #[kani::unwind(5)]
 fn mul_integer_prefix_then_float_matches_clips_reference() {
