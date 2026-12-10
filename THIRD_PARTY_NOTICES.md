@@ -504,7 +504,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- clipboard-win 5.4.1 (`BSL-1.0`) - https://github.com/DoumanAsh/clipboard-win
+- clipboard-win 5.5.0 (`BSL-1.0`) - https://github.com/DoumanAsh/clipboard-win
 
 ```text
 Boost Software License - Version 1.0 - August 17th, 2003
@@ -2130,18 +2130,18 @@ Used by:
 - linux-raw-sys 0.12.1 (`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`) - https://github.com/sunfishcode/linux-raw-sys
 - linux-raw-sys 0.4.15 (`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`) - https://github.com/sunfishcode/linux-raw-sys
 - once_cell 1.21.4 (`MIT OR Apache-2.0`) - https://github.com/matklad/once_cell
-- pin-project-lite 0.2.17 (`Apache-2.0 OR MIT`) - https://github.com/taiki-e/pin-project-lite
+- pin-project-lite 0.2.19 (`Apache-2.0 OR MIT`) - https://github.com/taiki-e/pin-project-lite
 - portable-atomic 1.14.0 (`Apache-2.0 OR MIT`) - https://github.com/taiki-e/portable-atomic
 - proc-macro2 1.0.107 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/proc-macro2
 - quote 1.0.47 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/quote
 - rustix 0.38.44 (`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`) - https://github.com/bytecodealliance/rustix
-- rustix 1.1.4 (`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`) - https://github.com/bytecodealliance/rustix
+- rustix 1.1.6 (`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`) - https://github.com/bytecodealliance/rustix
 - rustversion 1.0.23 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/rustversion
 - semver 1.0.28 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/semver
-- serde 1.0.229 (`MIT OR Apache-2.0`) - https://github.com/serde-rs/serde
-- serde_core 1.0.229 (`MIT OR Apache-2.0`) - https://github.com/serde-rs/serde
-- serde_derive 1.0.229 (`MIT OR Apache-2.0`) - https://github.com/serde-rs/serde
-- serde_json 1.0.151 (`MIT OR Apache-2.0`) - https://github.com/serde-rs/json
+- serde 1.0.230 (`MIT OR Apache-2.0`) - https://github.com/serde-rs/serde
+- serde_core 1.0.230 (`MIT OR Apache-2.0`) - https://github.com/serde-rs/serde
+- serde_derive 1.0.230 (`MIT OR Apache-2.0`) - https://github.com/serde-rs/serde
+- serde_json 1.0.157 (`MIT OR Apache-2.0`) - https://github.com/serde-rs/json
 - syn 2.0.119 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/syn
 - syn 3.0.3 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/syn
 - thiserror-impl 2.0.19 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/thiserror
