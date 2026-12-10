@@ -1151,8 +1151,8 @@ fn check_int_div_kind<const MASK: u32>() -> [bool; 4] {
 /// When the converted operands are -2^63 and -1 (e.g.
 /// `(div -9223372036854775808 -1)`, or `(div -1e19 -1)`, where the FLOAT
 /// saturates to -2^63) the quotient wraps to -2^63; that panicked ("attempt
-/// to divide with overflow", every build profile) before `int_div_values`
-/// used `wrapping_div`.
+/// to divide with overflow", every build profile) before `div`'s kernel
+/// (now `int_div_operands`) used `wrapping_div`.
 #[kani::proof]
 #[kani::unwind(5)]
 fn int_div_classification_matches_reference() {
