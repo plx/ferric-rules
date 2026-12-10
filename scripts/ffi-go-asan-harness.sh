@@ -13,6 +13,14 @@ if [[ $(uname -s) != Linux ]]; then
 fi
 
 asan_toolchain="${FERRIC_ASAN_TOOLCHAIN:-nightly-2025-11-04}"
+# Go before 1.25.10 (and 1.26.0-1.26.2) leaves stale LeakSanitizer root regions
+# behind when a heap-arena hint fails (golang/go#74476). With glibc >= 2.42 on
+# Linux >= 6.13, thread stacks later mapped into that range get MADV_GUARD_INSTALL
+# guard pages, which /proc/self/maps reports as readable, so the exit-time leak
+# scan faults ("Tracer caught signal 11"). Run the Go side on a fixed toolchain.
+# This deliberately overrides any inherited GOTOOLCHAIN (actions/setup-go exports
+# GOTOOLCHAIN=local); set FERRIC_ASAN_GO_TOOLCHAIN=local to use the installed go.
+asan_go_toolchain="${FERRIC_ASAN_GO_TOOLCHAIN:-go1.25.14+auto}"
 case "$(uname -m)" in
 x86_64)
     asan_target="x86_64-unknown-linux-gnu"
@@ -73,6 +81,7 @@ fi
 cp "$staticlib" "$go_staticlib"
 
 cd bindings/go
+GOTOOLCHAIN="$asan_go_toolchain" \
 ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=1:halt_on_error=1}" \
     go test -asan -count=1 \
         -run '^(TestEngineRealFFIPostClose|TestManualFFIValueConversionEdges|TestMultifieldAllocatorProvenanceRoundTrip|TestMultifieldCopyDepthBoundaryCleansUp|TestValueMultifieldCopy.*)$' \
