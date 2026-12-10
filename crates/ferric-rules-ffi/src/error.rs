@@ -183,24 +183,34 @@ pub(crate) fn map_load_error(err: &LoadError) -> FerricError {
 /// Retrieve the last global error message as a C string pointer.
 ///
 /// Returns a pointer to a NUL-terminated UTF-8 string, or null if no error
-/// is stored. The returned pointer is valid only until the next FFI call
-/// that may modify the global error channel.
+/// is stored. The string is borrowed from the calling thread's global error
+/// channel:
+///
+/// - Repeated calls to `ferric_last_error_global` do not invalidate it:
+///   while the stored message is unchanged, they return the same pointer.
+/// - A later call on this thread that records or clears a global error
+///   invalidates it: `ferric_clear_error_global`, or a failing call that
+///   records its message here. Treat every failing FFI call as such a call.
 ///
 /// # Safety
 ///
 /// The returned pointer must not be freed by the caller and must not be
-/// used after any subsequent FFI call that may modify the error channel.
+/// used after a later call on this thread records or clears a global error.
 #[cfg_attr(ferric_ffi_compile, ffi_export)]
 #[no_mangle]
 pub unsafe extern "C" fn ferric_last_error_global() -> *const c_char {
     with_global_error(|msg| match msg {
         Some(msg) => {
+            // The empty string stands in for a message with an interior NUL.
             let cstring = CString::new(msg).unwrap_or_default();
-            LAST_CSTRING.with(|c| {
-                *c.borrow_mut() = Some(cstring);
-                c.borrow()
-                    .as_ref()
-                    .map_or(std::ptr::null(), |cs| cs.as_ptr())
+            LAST_CSTRING.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                // Replacing the cached string frees the one returned earlier,
+                // so keep it while it already holds the same text.
+                if cache.as_ref() != Some(&cstring) {
+                    *cache = Some(cstring);
+                }
+                cache.as_ref().map_or(std::ptr::null(), |cs| cs.as_ptr())
             })
         }
         None => std::ptr::null(),

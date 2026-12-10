@@ -2225,7 +2225,9 @@ message to both that engine's snapshot and the calling thread's global
 fallback. Failures before handle validation (for example, creation or
 null-handle errors) update only the global channel. Engine snapshots are
 independent: an operation on one engine does not overwrite another engine's
-message.
+message. The error readers never replace the message they read: a null
+`out_len` passed to `ferric_engine_last_error_copy` (with a valid handle) or
+`ferric_last_error_global_copy` is reported only by the return code.
 
 Bindings should prefer the per-engine channel for engine operations and use the
 global channel as a fallback or for pre-engine failures.
@@ -2354,6 +2356,10 @@ this field does not create a transferable Rust host token. Multifield-copy input
 must be acyclic and no deeper than 128 nested multifield levels.
 
 Other borrowed pointers must **not** be freed by the caller.
+`ferric_last_error_global` remains valid until a later call on the same thread
+records or clears a global error (`ferric_clear_error_global` or any failing
+call); repeated `ferric_last_error_global` calls do not invalidate it and
+return the same pointer while the message is unchanged.
 `ferric_engine_last_error` remains valid until the next borrowed last-error
 read on that engine or engine destruction; error writers and the copy API do
 not invalidate it. `ferric_engine_get_output` returns a per-engine,

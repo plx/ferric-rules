@@ -85,7 +85,7 @@
 //!   "engine pointer is null" in the global channel only (lib.rs: failures
 //!   before handle validation update only the global channel), no write
 //!   to the caller buffer, 0 stored to a non-null `*out_len` as their
-//!   contract tables state (engine.rs:614-625, 963-975), and the `channel`
+//!   contract tables state (engine.rs:620-631, 967-979), and the `channel`
 //!   argument (passed dangling) never read. [3-byte buffer, null or not;
 //!   any `buf_len`; `out_len` null or not.]
 //! - `null_engine_borrowed_accessors_return_null`: `ferric_engine_last_error`
@@ -95,12 +95,13 @@
 //!   panic containment is a no-op for a null handle.
 //! - `live_engine_last_error_copy_meets_contract` (partial handle, through
 //!   the wrapper): `ferric_engine_last_error_copy` meets the copy contract
-//!   (`spec_copy`, table at engine.rs:614-625) on the engine snapshot:
-//!   exact status, `*out_len` and buffer; reading changes neither channel
-//!   nor the admission flag. A null `out_len` gives `InvalidArgument`, writes
-//!   nothing to the caller, and publishes "out_len pointer is null" to both
-//!   channels, replacing the snapshot that was to be read (characterization;
-//!   the global variant publishes nothing). [Snapshot none or every ASCII
+//!   (`spec_copy`, table at engine.rs:620-631) on the engine snapshot:
+//!   exact status, `*out_len` and buffer. A null `out_len` gives
+//!   `InvalidArgument` and writes nothing to the caller. No call changes
+//!   either channel or the admission flag: like the global variant, the
+//!   reader never replaces the message it reads (regression: a null
+//!   `out_len` used to publish "out_len pointer is null" to both channels,
+//!   replacing the snapshot that was to be read). [Snapshot none or every ASCII
 //!   message of length <= 3, NUL included; 5-byte buffer, null or not;
 //!   every `buf_len`; `out_len` null or not; prior global state empty or
 //!   set.]
@@ -329,7 +330,7 @@ struct CopySpec {
 
 /// The copy contract for a present source string, written from
 /// `copy_str_to_buffer`'s doc (engine.rs:371-380), the `_copy` tables
-/// (engine.rs:614-625, 963-975) and docs/compatibility.md "Copy-to-Buffer Contract":
+/// (engine.rs:620-631, 967-979) and docs/compatibility.md "Copy-to-Buffer Contract":
 /// size query → `Ok` with the needed size; enough room → `Ok`, string +
 /// NUL; `0 < buf_len < needed` → `BufferTooSmall` with a `buf_len - 1` byte
 /// prefix + NUL; `buf_len == 0` with a buffer → `BufferTooSmall`, nothing
@@ -371,7 +372,7 @@ fn spec_copy_present(len: usize, buf_is_null: bool, buf_len: usize) -> CopySpec 
 }
 
 /// The full copy contract of the error-copy exports, including the "No
-/// error stored" row of the table at engine.rs:614-625 (`NotFound`,
+/// error stored" row of the table at engine.rs:620-631 (`NotFound`,
 /// `*out_len = 0`, nothing written); a present message follows
 /// `spec_copy_present`.
 fn spec_copy(msg_len: Option<usize>, buf_is_null: bool, buf_len: usize) -> CopySpec {
@@ -862,7 +863,7 @@ fn record_boundary_panic_ignores_null_engine() {
 /// (engine.rs:42-45, `validate_engine_ptr` at engine.rs:146-151); the
 /// error accessors and `record_boundary_panic` deliberately skip
 /// active-call admission and project only `diagnostics` (engine.rs:321-328,
-/// 583-584, 632-656, 665-672); and the admission guard projects only
+/// 583-584, 638-660, 669-676); and the admission guard projects only
 /// `call_active` before it rejects a call (engine.rs:242-261, 289-303). The
 /// harnesses using it do not prove the absence of reads of the
 /// uninitialised fields (Kani's default checks do not track
@@ -892,17 +893,19 @@ fn handle_call_active(handle: &MaybeUninit<FerricEngine>) -> bool {
 }
 
 /// `ferric_engine_last_error_copy` on a live handle (through its generated
-/// wrapper) meets the documented copy contract (table at engine.rs:614-625,
+/// wrapper) meets the documented copy contract (table at engine.rs:620-631,
 /// "Same contract as `ferric_last_error_global_copy`") on the engine's
 /// error snapshot: exact status, `*out_len` and buffer contents for every
 /// snapshot state (none, or every ASCII message of length <= 3, NUL
 /// included), null or non-null `buf` (5 bytes), every `buf_len` and any
-/// prior `*out_len`. Reading the error changes neither channel and does
-/// not take the admission guard. A null `out_len` gives `InvalidArgument`
-/// with nothing written to the caller; as for every failure on a validated
-/// handle (lib.rs "Error-channel synchronization"), "out_len pointer is
-/// null" is published to both channels, replacing the snapshot that was to
-/// be read (characterization: the global variant does not publish).
+/// prior `*out_len`. A null `out_len` gives `InvalidArgument` with nothing
+/// written to the caller. In every case, the null-`out_len` one included,
+/// the call changes neither channel (engine.rs doc of
+/// `ferric_engine_last_error_copy` and lib.rs "Error-channel
+/// synchronization": an error reader never replaces the message it reads,
+/// as for `ferric_last_error_global_copy`) and does not take the admission
+/// guard. Regression: a null `out_len` used to publish "out_len pointer is
+/// null" to both channels, replacing the snapshot that was to be read.
 #[kani::proof]
 #[kani::unwind(25)]
 #[kani::stub(catch_unwind, stub_catch_unwind)]
@@ -946,15 +949,14 @@ fn live_engine_last_error_copy_meets_contract() {
         assert_eq!(status, FerricError::InvalidArgument);
         assert_eq!(out_len, out_init);
         assert_eq!(buf, orig);
-        assert!(both_channels_hold(diagnostics, b"out_len pointer is null"));
     } else {
         let spec = spec_copy(present.then_some(text.len()), buf_is_null, buf_len);
         assert_eq!(status, spec.status);
         assert_eq!(out_len, spec.out_len);
         check_buffer(spec, text.as_bytes(), &orig, &buf, buf_len);
-        assert!(engine_message_is(diagnostics, present.then_some(text)));
-        assert!(global_message_is(global_prior.then_some("q")));
     }
+    assert!(engine_message_is(diagnostics, present.then_some(text)));
+    assert!(global_message_is(global_prior.then_some("q")));
     assert!(!handle_call_active(&handle));
 
     kani::cover!(out_is_null && present);
@@ -1121,7 +1123,7 @@ fn live_engine_record_boundary_panic_and_clear_error() {
 /// `ferric_engine_get_output_copy` (through its wrapper) returns
 /// `InternalError` before touching the runtime engine or the channel
 /// argument (passed dangling), stores 0 to a non-null `*out_len` (table at
-/// engine.rs:963-975: every failure before the copy reports 0), leaves the
+/// engine.rs:967-979: every failure before the copy reports 0), leaves the
 /// caller buffer untouched, publishes the reentrancy diagnostic to both
 /// channels (lib.rs "Error-channel synchronization"), and leaves the guard
 /// held by the active call (engine.rs:242-261).
@@ -1159,7 +1161,7 @@ fn live_engine_reentrant_output_copy_is_rejected() {
 // ---------------------------------------------------------------------------
 
 /// `FerricSerializationFormat::from_raw` accepts exactly the documented C
-/// values (engine.rs:2715-2742, ferric.h `FERRIC_SERIALIZATION_FORMAT_*`
+/// values (engine.rs:2719-2746, ferric.h `FERRIC_SERIALIZATION_FORMAT_*`
 /// assertions): 1 is JSON and 2 is CBOR; every other `u32`, including the
 /// removed codec values 0, 3 and 4, is rejected. Accepted values round-trip
 /// (`as u32`) and map to the runtime format of the same name.
