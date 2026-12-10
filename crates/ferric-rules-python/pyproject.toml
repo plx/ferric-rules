@@ -39,8 +39,11 @@ dev = [
     "maturin>=1.0,<2.0",
 ]
 
+# Do not set `locked` here: it also applies to builds from an sdist. Maturin
+# copies the whole workspace Cargo.lock into the sdist but trims the workspace
+# to the binding's crates, so a locked build there cannot prune the lockfile and
+# fails. Repository builds pass `--locked` to `maturin build`/`develop` instead.
 [tool.maturin]
 features = ["pyo3/extension-module", "pyo3/abi3-py312"]
 include = [{ path = "README.md", format = "sdist" }]
-locked = true
 strip = false
