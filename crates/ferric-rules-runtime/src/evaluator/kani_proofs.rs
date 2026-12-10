@@ -997,7 +997,7 @@ fn run_unary(kernel: Kernel, name: &str, spec: fn(Num) -> Outcome) {
 /// itself (`(abs -9223372036854775808)` panicked in debug builds before
 /// `abs_values` used `wrapping_abs`).
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(7)]
 fn abs_matches_reference() {
     run_unary(abs_values, "abs", spec_abs);
 }
@@ -1008,7 +1008,7 @@ fn abs_matches_reference() {
 /// requires two operands at load (builtin_validation.rs `"2*n"`) and after
 /// `expand$` or `funcall` (`validate_runtime_arity`).
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(7)]
 fn sub_unary_matches_reference() {
     run_unary(sub_values, "-", spec_negate);
 }

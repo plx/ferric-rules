@@ -98,8 +98,7 @@ fn mixed_product_of_an_integer_zero_prefix_is_positive_zero() {
     let Ok(Value::Float(product)) = eval("(* 0 -5 1.0)") else {
         panic!("(* 0 -5 1.0) is not a FLOAT");
     };
-    assert_eq!(product, 0.0);
-    assert!(!product.is_sign_negative());
+    assert!(product == 0.0 && !product.is_sign_negative(), "{product:?}");
     assert_eq!(
         output("(defrule check => (printout t (* 0 -5 1.0) crlf))"),
         "0.0\n"
