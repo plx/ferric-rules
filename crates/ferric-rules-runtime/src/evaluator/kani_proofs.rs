@@ -20,6 +20,10 @@
 //! `Value::structural_eq` directly; for `min`/`max` and the chains they
 //! restate the builtin's three-line loop around the production step.
 //!
+//! Running. No extra flags or features: `cargo kani -p ferric-rules-runtime
+//! --harness evaluator::kani_proofs::<name> --exact`, one harness at a time.
+//! Most harnesses finish within a minute; the slowest take about six.
+//!
 //! Inputs. Unless stated otherwise every operand ranges over every `i64` and
 //! every `f64` bit pattern (NaNs, infinities, signed zeros, subnormals), with
 //! one to three operands. Operand types are fixed per call and every
