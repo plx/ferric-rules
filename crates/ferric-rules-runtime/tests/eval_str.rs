@@ -571,6 +571,54 @@ fn excerpt_entry_points_locate_diagnostics_in_the_enclosing_source() {
     ));
 }
 
+/// Excerpt locations saturate at `u32::MAX` instead of overflowing (which
+/// panicked in debug builds and wrapped to column 0 in release builds).
+#[test]
+fn excerpt_entry_points_accept_a_start_at_u32_max() {
+    let mut engine = Engine::new(EngineConfig::default());
+    assert!(matches!(
+        engine.eval_str_at("1", 1, u32::MAX).unwrap(),
+        Value::Integer(1)
+    ));
+    assert!(matches!(
+        engine.eval_str_at("2", u32::MAX, u32::MAX).unwrap(),
+        Value::Integer(2)
+    ));
+    engine
+        .load_str_at("(defglobal ?*x* = 1)", 1, u32::MAX)
+        .unwrap();
+    engine
+        .load_str_at("(defglobal ?*y* = 2)\n", u32::MAX, 1)
+        .unwrap();
+    assert!(matches!(
+        engine.eval_str("(+ ?*x* ?*y*)").unwrap(),
+        Value::Integer(3)
+    ));
+    let error = engine
+        .eval_str_at("(missing-function)", 1, u32::MAX)
+        .unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains(&format!("column {}", u32::MAX)), "{text}");
+}
+
+/// A start line or column of 0 is treated as 1, so every reported location
+/// stays 1-indexed, including the start reported for an empty excerpt.
+#[test]
+fn excerpt_entry_points_treat_a_zero_start_as_one() {
+    let mut engine = Engine::new(EngineConfig::default());
+    let error = engine.eval_str_at("", 0, 0).unwrap_err();
+    assert!(error.to_string().contains("line 1, column 1"), "{error}");
+    let error = engine.eval_str_at(" ; nothing", 0, 7).unwrap_err();
+    assert!(error.to_string().contains("line 1, column 7"), "{error}");
+    let error = engine.eval_str_at("(missing-function)", 0, 0).unwrap_err();
+    assert!(error.to_string().contains("line 1, column 1"), "{error}");
+    let errors = engine
+        .load_str_at("(defrule r =>\n  (missing-function))", 0, 0)
+        .unwrap_err();
+    let text = errors[0].to_string();
+    assert!(text.contains("line 2, column 3"), "{text}");
+}
+
 /// An engine whose current module `A` owns `?*g*` = 1.
 fn engine_with_global_in_module_a() -> Engine {
     let mut engine = engine_in_module_a();

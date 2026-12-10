@@ -298,19 +298,13 @@ impl<'a> Lexer<'a> {
                 break;
             } else if ch == '\\' {
                 self.advance();
+                // As in CLIPS 6.30 `ScanString`, a backslash makes the next
+                // character literal, whatever it is: `\"` is `"`, `\\` is `\`,
+                // `\n` is `n` and `\q` is `q` (there are no control-character
+                // escapes; source text uses `crlf` and `tab` for those). A
+                // backslash at the end of input leaves the string unterminated.
                 if let Some(escaped) = self.advance() {
-                    // Simple escape handling: \n, \t, \", \\
-                    match escaped {
-                        'n' => string.push('\n'),
-                        't' => string.push('\t'),
-                        'r' => string.push('\r'),
-                        '"' => string.push('"'),
-                        '\\' => string.push('\\'),
-                        _ => {
-                            string.push('\\');
-                            string.push(escaped);
-                        }
-                    }
+                    string.push(escaped);
                 }
             } else {
                 string.push(ch);
@@ -742,6 +736,32 @@ mod tests {
         assert!(matches!(tokens[0].token, Token::String(ref s) if s == "hello \"world\""));
     }
 
+    /// Lexes `source` as one string literal and returns its contents.
+    fn string_contents(source: &str) -> String {
+        match lex(source, file()).unwrap().as_slice() {
+            [SpannedToken {
+                token: Token::String(contents),
+                ..
+            }] => contents.clone(),
+            other => panic!("expected one string token for {source:?}, got {other:?}"),
+        }
+    }
+
+    /// As in CLIPS 6.30 `ScanString`, a backslash makes the next character
+    /// literal: there are no control-character escapes.
+    #[test]
+    fn lex_string_backslash_makes_the_next_character_literal() {
+        assert_eq!(string_contents(r#""a\nb""#), "anb");
+        assert_eq!(string_contents(r#""\t\r""#), "tr");
+        assert_eq!(string_contents(r#""\q""#), "q");
+        assert_eq!(string_contents(r#""a\\b""#), r"a\b");
+        assert_eq!(string_contents(r#""a\"b""#), r#"a"b"#);
+        assert_eq!(string_contents(r#""\\n""#), r"\n");
+        // An escaped line ending or multi-byte character is kept as is.
+        assert_eq!(string_contents("\"a\\\nb\""), "a\nb");
+        assert_eq!(string_contents("\"\\é\""), "é");
+    }
+
     #[test]
     fn lex_unterminated_string() {
         let result = lex(r#""hello"#, file());
@@ -749,6 +769,19 @@ mod tests {
         let errors = result.unwrap_err();
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].kind, ParseErrorKind::UnterminatedString);
+    }
+
+    /// A backslash at the end of input escapes nothing: the string is still
+    /// unterminated, and an escaped quote does not close it.
+    #[test]
+    fn lex_string_ending_in_a_backslash_is_unterminated() {
+        for source in [r#""abc\"#, r#""abc\""#, r#""\\\""#] {
+            let errors = lex(source, file()).unwrap_err();
+            assert_eq!(errors.len(), 1, "{source:?}");
+            assert_eq!(errors[0].kind, ParseErrorKind::UnterminatedString);
+            assert_eq!(errors[0].span.start.offset, 0);
+            assert_eq!(errors[0].span.end.offset, source.len());
+        }
     }
 
     #[test]
@@ -1117,3 +1150,6 @@ mod proptests {
         }
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs;

@@ -40,16 +40,10 @@ release binaries); the script runs pip-audit through `uvx`.
 
 ## Reviewed exceptions
 
-The pytest exception below was reviewed on September 6, 2026 and is passed
-only for the binding's lockfile. There are no Rust or npm advisory exceptions,
-severity cutoffs, or package-wide suppressions. Cargo-deny's
-`unused-ignored-advisory = "deny"` remains enabled. New security findings require
-fixing or an applicability decision in the same reviewed change; this exception
-does not accept future advisories for the dependency.
-
-| Advisory and affected surface | Applicability, mitigation, and reconsideration condition |
-| --- | --- |
-| [GHSA-6w46-j5rx-g56g](https://github.com/advisories/GHSA-6w46-j5rx-g56g), pytest 8.4.2 in Python 3.9 development tests | The patched pytest 9 requires Python >=3.10. Keep the declared Python 3.9 binding support: the suite's `conftest.py` creates an unpredictable private parent using `TemporaryDirectory` and configures pytest's `basetemp` inside it, avoiding the shared `/tmp/pytest-of-USER` path. A regression checks ownership and mode 0700 on POSIX. pytest is absent from wheels. Explicit `--basetemp` overrides are the caller's responsibility. Remove when a fixed Python-3.9-compatible pytest exists or Python 3.9 support is deliberately retired. |
+There are no Rust, npm, or Python advisory exceptions, severity cutoffs, or
+package-wide suppressions. Cargo-deny's `unused-ignored-advisory = "deny"`
+remains enabled. New security findings require fixing or an applicability
+decision, recorded here, in the same reviewed change.
 
 ## Reviewed overrides
 
@@ -72,8 +66,7 @@ Pygments, and pytest on Python >=3.10. Removing the experimental bincode,
 MessagePack and Postcard snapshot codecs later removed bincode
 (RUSTSEC-2025-0141), paste/rmp (RUSTSEC-2024-0436) and postcard from the
 dependency graph. Upgrading PyO3 to 0.29.3 removed the remaining Rust advisory
-exceptions for RUSTSEC-2025-0020 and RUSTSEC-2026-0177; the pytest exception
-above remains.
+exceptions for RUSTSEC-2025-0020 and RUSTSEC-2026-0177.
 
 Rust license allowlists, crate-specific MPL permission for the cbindgen build
 tool, and generated [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) remain.

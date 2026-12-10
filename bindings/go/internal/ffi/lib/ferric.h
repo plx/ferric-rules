@@ -29,7 +29,10 @@
  * Every failed raw-engine call involving a validated handle publishes
  * the same current message to that engine's snapshot and the calling
  * thread's global fallback. Failures before handle validation update
- * only the global channel.
+ * only the global channel. The error readers are the exception: they
+ * never replace the message they read, so ferric_engine_last_error_copy()
+ * with a valid handle, like ferric_last_error_global_copy(), reports a
+ * null out_len only through its return code.
  *
  * ============================================================
  * PANIC CONTAINMENT
@@ -64,8 +67,11 @@
  *    ferric_engine_new(). Must free with ferric_engine_free().
  *
  * 2. Borrowed error pointers: ferric_last_error_global() remains
- *    valid until the next call that may modify that thread's global
- *    error channel. ferric_engine_last_error() remains valid until
+ *    valid until a later call on that thread records or clears a
+ *    global error (ferric_clear_error_global() or any failing
+ *    call). Repeated ferric_last_error_global() calls do not
+ *    invalidate it: while the message is unchanged they return the
+ *    same pointer. ferric_engine_last_error() remains valid until
  *    the next borrowed read on that engine or engine destruction;
  *    error writers and the copy API do not invalidate it. Do NOT
  *    free either pointer.
@@ -458,6 +464,12 @@ const char * FERRIC_NULL_TERMINATED ferric_engine_last_error(const struct Ferric
 // A size query and a later copy are separate snapshots. If the error changes
 // between those calls, the copy may return `BufferTooSmall` with the newer
 // required size; callers should resize and retry.
+//
+// Like the global variant, reading never replaces an error message: on a
+// non-null `engine` neither error channel is written, and a null `out_len`
+// is reported only by its return code. A null `engine` is a failure before
+// handle validation and records "engine pointer is null" in the global
+// channel only.
 //
 // ## Contract
 //
@@ -1276,13 +1288,19 @@ void ferric_bytes_free(uint8_t *data, uintptr_t len);
 // Retrieve the last global error message as a C string pointer.
 //
 // Returns a pointer to a NUL-terminated UTF-8 string, or null if no error
-// is stored. The returned pointer is valid only until the next FFI call
-// that may modify the global error channel.
+// is stored. The string is borrowed from the calling thread's global error
+// channel:
+//
+// - Repeated calls to `ferric_last_error_global` do not invalidate it:
+//   while the stored message is unchanged, they return the same pointer.
+// - A later call on this thread that records or clears a global error
+//   invalidates it: `ferric_clear_error_global`, or a failing call that
+//   records its message here. Treat every failing FFI call as such a call.
 //
 // # Safety
 //
 // The returned pointer must not be freed by the caller and must not be
-// used after any subsequent FFI call that may modify the error channel.
+// used after a later call on this thread records or clears a global error.
 const char * FERRIC_NULL_TERMINATED ferric_last_error_global(void);
 
 // Clear the global error channel.

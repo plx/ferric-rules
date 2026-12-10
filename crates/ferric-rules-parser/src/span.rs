@@ -39,13 +39,23 @@ impl Position {
     ///
     /// If the character is a newline, increments the line counter
     /// and resets the column to 1. Otherwise, increments the column.
+    /// The offset grows by the character's UTF-8 length.
+    ///
+    /// Every field saturates instead of overflowing: the line and the
+    /// column stay at `u32::MAX` once they reach it (a newline still resets
+    /// the column to 1), and the offset stays at `usize::MAX`. A position
+    /// therefore stays 1-indexed whatever line and column it starts from,
+    /// such as an excerpt placed near `u32::MAX` with
+    /// [`crate::parse_sexprs_at`]. Offsets into a `str` never get there (a
+    /// `str` holds at most `isize::MAX` bytes), so only a position built by
+    /// hand can saturate its offset.
     pub fn advance(&mut self, ch: char) {
-        self.offset += ch.len_utf8();
+        self.offset = self.offset.saturating_add(ch.len_utf8());
         if ch == '\n' {
-            self.line += 1;
+            self.line = self.line.saturating_add(1);
             self.column = 1;
         } else {
-            self.column += 1;
+            self.column = self.column.saturating_add(1);
         }
     }
 }
@@ -276,6 +286,48 @@ mod tests {
     }
 
     #[test]
+    fn position_advance_saturates_the_column() {
+        let mut pos = Position {
+            offset: 7,
+            line: 3,
+            column: u32::MAX - 1,
+        };
+        pos.advance('a');
+        assert_eq!((pos.offset, pos.line, pos.column), (8, 3, u32::MAX));
+        pos.advance('é');
+        assert_eq!((pos.offset, pos.line, pos.column), (10, 3, u32::MAX));
+        // A newline still starts the next line at column 1.
+        pos.advance('\n');
+        assert_eq!((pos.offset, pos.line, pos.column), (11, 4, 1));
+    }
+
+    #[test]
+    fn position_advance_saturates_the_line() {
+        let mut pos = Position {
+            offset: 0,
+            line: u32::MAX - 1,
+            column: 5,
+        };
+        pos.advance('\n');
+        assert_eq!((pos.offset, pos.line, pos.column), (1, u32::MAX, 1));
+        pos.advance('\n');
+        assert_eq!((pos.offset, pos.line, pos.column), (2, u32::MAX, 1));
+        pos.advance('a');
+        assert_eq!((pos.offset, pos.line, pos.column), (3, u32::MAX, 2));
+    }
+
+    #[test]
+    fn position_advance_saturates_the_offset() {
+        let mut pos = Position {
+            offset: usize::MAX - 1,
+            line: 1,
+            column: 1,
+        };
+        pos.advance('é');
+        assert_eq!((pos.offset, pos.line, pos.column), (usize::MAX, 1, 2));
+    }
+
+    #[test]
     fn span_point_creates_zero_width_span() {
         let pos = Position::new();
         let file_id = FileId(0);
@@ -317,3 +369,6 @@ mod tests {
         assert_eq!(merged.end.offset, 15);
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs;

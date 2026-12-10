@@ -32,7 +32,10 @@ pub const HEADER_PREAMBLE: &str = r"/*
  * Every failed raw-engine call involving a validated handle publishes
  * the same current message to that engine's snapshot and the calling
  * thread's global fallback. Failures before handle validation update
- * only the global channel.
+ * only the global channel. The error readers are the exception: they
+ * never replace the message they read, so ferric_engine_last_error_copy()
+ * with a valid handle, like ferric_last_error_global_copy(), reports a
+ * null out_len only through its return code.
  *
  * ============================================================
  * PANIC CONTAINMENT
@@ -67,8 +70,11 @@ pub const HEADER_PREAMBLE: &str = r"/*
  *    ferric_engine_new(). Must free with ferric_engine_free().
  *
  * 2. Borrowed error pointers: ferric_last_error_global() remains
- *    valid until the next call that may modify that thread's global
- *    error channel. ferric_engine_last_error() remains valid until
+ *    valid until a later call on that thread records or clears a
+ *    global error (ferric_clear_error_global() or any failing
+ *    call). Repeated ferric_last_error_global() calls do not
+ *    invalidate it: while the message is unchanged they return the
+ *    same pointer. ferric_engine_last_error() remains valid until
  *    the next borrowed read on that engine or engine destruction;
  *    error writers and the copy API do not invalidate it. Do NOT
  *    free either pointer.

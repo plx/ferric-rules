@@ -1024,9 +1024,9 @@ Ferric's engine core is reachable from other languages via `ferric-rules-ffi`
 - **Go**: `bindings/go` provides an idiomatic `Engine` façade; see its
   [README](../bindings/go/README.md).
 - **Python**: `crates/ferric-rules-python` exposes `import ferric` through
-  `cp39-abi3` wheels for GIL-enabled CPython 3.9 through 3.14. Python 3.15,
-  free-threaded CPython, subinterpreters, and other interpreters are not
-  currently supported. `Engine` operations serialize across threads without
+  `cp312-abi3` wheels for GIL-enabled CPython 3.12 through 3.15. Free-threaded
+  CPython, subinterpreters, and other interpreters are not currently
+  supported. `Engine` operations serialize across threads without
   waiting for the native mutex under the GIL; the documented load/run/snapshot/
   file cohort also releases the GIL during work. Active-run-only `halt()` and
   synchronous, idempotent `close()` may run on any supported Python thread;

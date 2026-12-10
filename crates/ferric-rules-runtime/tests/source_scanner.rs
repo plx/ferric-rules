@@ -1,4 +1,5 @@
-//! Source facts and the runtime field scanner share CLIPS numeric tokenization.
+//! Source text and the runtime field scanner share CLIPS numeric tokenization
+//! and string escapes.
 
 use ferric_rules_core::Fact;
 use ferric_rules_runtime::{Engine, EngineConfig, HaltReason, LoadError, RunLimit, Value};
@@ -147,4 +148,31 @@ fn cr_comments_end_and_diagnostic_lines_match_other_line_endings() {
         assert_eq!(error.span.start.line, 3, "{newline:?}");
         assert_eq!(error.span.start.column, 1, "{newline:?}");
     }
+}
+
+fn is_true(engine: &Engine, value: &Value) -> bool {
+    matches!(value, Value::Symbol(symbol) if engine.resolve_core_symbol(*symbol) == Some("TRUE"))
+}
+
+/// In source strings, as in CLIPS 6.30 and in the field scanner behind
+/// `string-to-field`, `explode$` and `read`, a backslash makes the next
+/// character literal: `"a\nb"` is `anb` (there is no newline escape; use
+/// `crlf`) and `"\q"` is `q`.
+#[test]
+fn source_strings_follow_the_field_scanner_backslash_rule() {
+    let mut engine = Engine::new(EngineConfig::utf8());
+    let same = engine
+        .eval_str(r#"(eq "a\nb" (string-to-field "\"a\\nb\""))"#)
+        .unwrap();
+    assert!(is_true(&engine, &same), "{same:?}");
+    let same = engine.eval_str(r#"(eq "a\nb" "anb")"#).unwrap();
+    assert!(is_true(&engine, &same), "{same:?}");
+    assert!(matches!(
+        engine.eval_str(r#"(str-length "\q")"#).unwrap(),
+        Value::Integer(1)
+    ));
+    assert!(matches!(
+        engine.eval_str(r#"(str-length "\t\r\\\"")"#).unwrap(),
+        Value::Integer(4)
+    ));
 }

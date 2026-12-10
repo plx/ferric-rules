@@ -611,6 +611,12 @@ pub unsafe extern "C" fn ferric_engine_last_error(engine: *const FerricEngine) -
 /// between those calls, the copy may return `BufferTooSmall` with the newer
 /// required size; callers should resize and retry.
 ///
+/// Like the global variant, reading never replaces an error message: on a
+/// non-null `engine` neither error channel is written, and a null `out_len`
+/// is reported only by its return code. A null `engine` is a failure before
+/// handle validation and records "engine pointer is null" in the global
+/// channel only.
+///
 /// ## Contract
 ///
 /// | Condition | Return | `*out_len` |
@@ -645,11 +651,9 @@ pub unsafe extern "C" fn ferric_engine_last_error_copy(
         }
     };
     if out_len.is_null() {
-        return set_engine_error_for_handle(
-            handle,
-            FerricError::InvalidArgument,
-            "out_len pointer is null".to_string(),
-        );
+        // Like `ferric_last_error_global_copy`: a reader reports misuse only
+        // through its return code, so the error being read is not replaced.
+        return FerricError::InvalidArgument;
     }
     let state = lock_unpoisoned(diagnostics(handle));
     copy_error_to_buffer(state.error_state.message(), buf, buf_len, out_len)
@@ -3067,3 +3071,6 @@ pub unsafe extern "C" fn ferric_bytes_free(data: *mut u8, len: usize) {
     let slice_ptr = std::ptr::slice_from_raw_parts_mut(data, len);
     drop(Box::from_raw(slice_ptr));
 }
+
+#[cfg(kani)]
+mod kani_proofs;

@@ -33,8 +33,8 @@ if [[ ${#wheels[@]} -ne 1 ]]; then
     exit 1
 fi
 wheel_name="${wheels[0]##*/}"
-if [[ "$wheel_name" != *-cp39-abi3-*.whl ]]; then
-    echo "python-consumer-smoke: expected a cp39-abi3 host wheel, got $wheel_name" >&2
+if [[ "$wheel_name" != *-cp312-abi3-*.whl ]]; then
+    echo "python-consumer-smoke: expected a cp312-abi3 host wheel, got $wheel_name" >&2
     exit 1
 fi
 uv venv --python "$python_path" "$smoke_dir/venv"
