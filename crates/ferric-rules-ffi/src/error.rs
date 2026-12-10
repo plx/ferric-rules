@@ -183,28 +183,49 @@ pub(crate) fn map_load_error(err: &LoadError) -> FerricError {
 /// Retrieve the last global error message as a C string pointer.
 ///
 /// Returns a pointer to a NUL-terminated UTF-8 string, or null if no error
-/// is stored. The returned pointer is valid only until the next FFI call
-/// that may modify the global error channel.
+/// is stored. The string is borrowed from the calling thread's global error
+/// channel:
+///
+/// - Repeated calls to `ferric_last_error_global` do not invalidate it:
+///   while the stored message is unchanged they return the same pointer.
+/// - Any later call on this thread that records or clears a global error
+///   invalidates it. That includes `ferric_clear_error_global` and may be
+///   any FFI call that fails.
 ///
 /// # Safety
 ///
 /// The returned pointer must not be freed by the caller and must not be
-/// used after any subsequent FFI call that may modify the error channel.
+/// used after a later call on this thread records or clears a global error.
 #[cfg_attr(ferric_ffi_compile, ffi_export)]
 #[no_mangle]
 pub unsafe extern "C" fn ferric_last_error_global() -> *const c_char {
     with_global_error(|msg| match msg {
-        Some(msg) => {
-            let cstring = CString::new(msg).unwrap_or_default();
-            LAST_CSTRING.with(|c| {
-                *c.borrow_mut() = Some(cstring);
-                c.borrow()
-                    .as_ref()
-                    .map_or(std::ptr::null(), |cs| cs.as_ptr())
-            })
-        }
+        Some(msg) => LAST_CSTRING.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            // Replacing the cached string frees the one returned earlier, so
+            // keep it while it already holds the text this call returns.
+            let reusable = cache
+                .as_ref()
+                .is_some_and(|cached| cached.as_bytes() == borrowed_c_text(msg));
+            if !reusable {
+                *cache = Some(CString::new(msg).unwrap_or_default());
+            }
+            cache.as_ref().map_or(std::ptr::null(), |cs| cs.as_ptr())
+        }),
         None => std::ptr::null(),
     })
+}
+
+/// The bytes, without the NUL terminator, of the C string that
+/// [`ferric_last_error_global`] returns for `msg`: the message itself, or
+/// the empty string when an interior NUL keeps it from being a C string
+/// (`CString::new(msg).unwrap_or_default()`).
+fn borrowed_c_text(msg: &str) -> &[u8] {
+    if msg.as_bytes().contains(&0) {
+        &[]
+    } else {
+        msg.as_bytes()
+    }
 }
 
 /// Clear the global error channel.

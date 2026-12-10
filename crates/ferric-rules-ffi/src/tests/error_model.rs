@@ -1,10 +1,12 @@
 //! Tests for the FFI error model.
 
+use crate::engine::ferric_engine_load_string;
 use crate::error::{
     clear_global_error, ferric_clear_error_global, ferric_last_error_global, map_engine_error,
     map_load_error, set_engine_and_global_error, set_global_error, with_global_error,
     EngineErrorState, FerricError,
 };
+use std::ffi::{CStr, CString};
 
 #[test]
 fn ferric_error_ok_is_zero() {
@@ -141,6 +143,63 @@ fn global_error_c_api_returns_message() {
         assert!(!ptr.is_null());
         let cstr = std::ffi::CStr::from_ptr(ptr);
         assert_eq!(cstr.to_str().unwrap(), "hello from FFI");
+    }
+    clear_global_error();
+}
+
+#[test]
+fn global_error_pointer_survives_a_repeated_read() {
+    // A second read does not change the global channel, so it must not
+    // invalidate the pointer the first read returned. Each read used to
+    // replace the cached C string, freeing the first pointer's buffer.
+    let source = CString::new("(defrule r =>)").unwrap();
+    unsafe {
+        assert_eq!(
+            ferric_engine_load_string(std::ptr::null_mut(), source.as_ptr()),
+            FerricError::NullPointer
+        );
+        let first = ferric_last_error_global();
+        let second = ferric_last_error_global();
+        assert!(!first.is_null());
+        assert_eq!(first, second, "an unchanged message keeps its pointer");
+        assert_eq!(
+            CStr::from_ptr(first).to_str().unwrap(),
+            "engine pointer is null"
+        );
+    }
+    clear_global_error();
+}
+
+#[test]
+fn global_error_pointer_for_a_changed_message_reads_the_new_message() {
+    set_global_error("first failure".to_string());
+    unsafe {
+        let first = ferric_last_error_global();
+        assert_eq!(CStr::from_ptr(first).to_str().unwrap(), "first failure");
+
+        set_global_error("second failure".to_string());
+        let second = ferric_last_error_global();
+        assert!(!second.is_null());
+        assert_eq!(CStr::from_ptr(second).to_str().unwrap(), "second failure");
+
+        // The new pointer is in turn kept by a repeated read.
+        assert_eq!(ferric_last_error_global(), second);
+        assert_eq!(CStr::from_ptr(second).to_str().unwrap(), "second failure");
+    }
+    clear_global_error();
+}
+
+#[test]
+fn global_error_pointer_for_an_interior_nul_message_survives_a_repeated_read() {
+    // A message with an interior NUL is not a C string: the accessor returns
+    // the empty string for it, and keeps that pointer too.
+    set_global_error("bad\0message".to_string());
+    unsafe {
+        let first = ferric_last_error_global();
+        let second = ferric_last_error_global();
+        assert!(!first.is_null());
+        assert_eq!(first, second, "an unchanged message keeps its pointer");
+        assert_eq!(CStr::from_ptr(first).to_bytes(), b"");
     }
     clear_global_error();
 }

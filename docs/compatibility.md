@@ -2169,7 +2169,9 @@ message to both that engine's snapshot and the calling thread's global
 fallback. Failures before handle validation (for example, creation or
 null-handle errors) update only the global channel. Engine snapshots are
 independent: an operation on one engine does not overwrite another engine's
-message.
+message. The error readers never replace the message they read: a null
+`out_len` passed to `ferric_engine_last_error_copy` (with a valid handle) or
+`ferric_last_error_global_copy` is reported only by the return code.
 
 Bindings should prefer the per-engine channel for engine operations and use the
 global channel as a fallback or for pre-engine failures.
