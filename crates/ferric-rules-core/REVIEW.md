@@ -18,16 +18,17 @@ regressions, and they rarely show up in a small test.
   break the `docs/snapshots.md` promise that a restore preserves later rule
   behaviour. The established pattern: `remove_cascade` may return its results in
   any order, and `retract_fact` then sorts them by explicit keys.
+
 - **Indexed and scan paths agree.** `collect_candidate_facts` and
   `collect_candidate_parent_tokens` (`rete.rs`) switch to a hash index at
   `INDEX_SCAN_THRESHOLD` (16). Both paths must return the same candidates in the
   same order: alpha oldest-first, beta newest-first. A change to
   `values_join_eq`, `AtomKey` or `AtomKey::from_value` must keep "join `Equal` ⇔
-  equal `AtomKey`" true; the Kani index lemma in `rete/kani_proofs.rs` states it.
-  Otherwise results change only once a memory holds 16 or more entries.
+  equal `AtomKey`" true; the Kani index lemma in `rete/kani_proofs.rs` states
+  it. Otherwise results change only once a memory holds 16 or more entries.
 - **Index maintenance.** Flag any of these:
-  - writing to an indexed beta memory with plain `BetaMemory::insert` instead
-    of `insert_indexed`;
+  - writing to an indexed beta memory with plain `BetaMemory::insert` instead of
+    `insert_indexed`;
   - calling `request_index_empty` / `request_var_index_empty` on a memory that
     may already be populated (online rule installation reuses populated
     memories);
@@ -36,6 +37,7 @@ regressions, and they rarely show up in a small test.
 
   The compiler (`compiler.rs`) and activation (`rete.rs`) must pick tests
   through the same `indexable_tests` selection.
+
 - **Three-valued comparisons.** `NotEqual` is not `!Equal`. Undefined
   comparisons fail both:
   - `Void` operands;
@@ -45,11 +47,13 @@ regressions, and they rarely show up in a small test.
 
   Cross-type `Equal` is false, so cross-type `NotEqual` is true. The alpha form
   (`ConstantTestType::*SlotOffset` in `alpha.rs`) and the join form
-  (`JoinTestType::*Offset` in `rete.rs`) of the same constraint must agree.
-- **Scoping in negated groups.** Variables bound only inside
-  `not` / `exists` / NCC subnetworks must not become visible to later patterns.
-  Only the positive branch extends `bound_vars` in `compiler.rs`, and NCCs work
-  on a clone of the bound set.
+  (`JoinTestType::*Offset`, defined in `beta.rs` and evaluated in `rete.rs`) of
+  the same constraint must agree.
+
+- **Scoping in negated groups.** Variables bound only inside `not` / `exists` /
+  NCC subnetworks must not become visible to later patterns. Only the positive
+  branch extends `bound_vars` in `compiler.rs`, and NCCs work on a clone of the
+  bound set.
 - **Failure-atomic rule installation.** Every fallible step (validation,
   variable map, node budget) runs before the network is mutated. A new `?` or
   early error return after node construction has started can leave a half-built
@@ -64,19 +68,19 @@ regressions, and they rarely show up in a small test.
     `FactBase::try_assert_fact`, because `assert_fact` panics).
 - **Complete cleanup.** Any new structure that holds a `TokenId`, `FactId`,
   `NodeId` or `RuleId` must be cleaned up in all three of `retract_fact`,
-  `remove_rules` (including alpha-memory remapping) and
-  `clear_working_memory`. It must also be covered by `validate_consistency`.
-  Existing holders show the scale: agenda indexes, beta variable indexes,
-  negative/exists/NCC maps (with `block_order` and `primary_result`), pending
-  events and NCC batches.
+  `remove_rules` (including alpha-memory remapping) and `clear_working_memory`.
+  It must also be covered by `validate_consistency`. Existing holders show the
+  scale: agenda indexes, beta variable indexes, negative/exists/NCC maps (with
+  `block_order` and `primary_result`), pending events and NCC batches.
 - **Snapshot state is untrusted input** (`snapshot.rs`).
   - A new field that is not derived, marked `serde(skip)` or given a silent
     `serde(default)`, loses data on restore.
-  - A new persisted field without validation lets crafted bytes panic or
-    corrupt the engine.
+  - A new persisted field without validation lets crafted bytes panic or corrupt
+    the engine.
   - Persisted derived indexes must equal a from-scratch rebuild exactly
-    (membership, order, no empty buckets). Otherwise the write-side read-back
-    check fails and a live engine cannot be saved at all.
+    (membership, order, no empty buckets). Otherwise `Engine::serialize`, which
+    runs the same restore validation on the live engine before encoding, fails,
+    and a live engine cannot be saved at all.
 - **`AgendaKey` / `StrategyOrd` field order is semantics** (`agenda.rs`, derived
   `Ord`). Reordering fields, inserting one before `seq`, or ending the key on
   anything but the unique `seq` changes firing order. These types are also
@@ -91,6 +95,13 @@ regressions, and they rarely show up in a small test.
   validated limits: `MAX_RULE_CONDITIONS` and `MAX_ALPHA_TESTS` in
   `compiler.rs`, plus the NCC depth and beta-path limits in `docs/snapshots.md`.
   Anything unbounded overflows the stack on user rules or crafted snapshots.
+- **The beta root token.** The beta root memory holds exactly one permanent
+  empty-prefix token (`seed_root_token`), and `validate_consistency` requires
+  it. Nothing may retract or cascade-remove it. A leading `not`, `exists`,
+  `test` or NCC, and an empty-LHS rule, start matching only from a left
+  activation by that token: `activate_root_children` at installation and the
+  re-seed in `clear_working_memory` on reset. A path that skips either leaves
+  those rules silently never firing.
 
 ## Always check
 
@@ -106,12 +117,22 @@ regressions, and they rarely show up in a small test.
   - an update to the "Activation Ordering Contract" in `docs/compatibility.md`.
 - **Online installation.** New node kinds or memories must be populated when
   facts already exist (`backfill_memory`, `request_index`, `request_var_index`,
-  `initialize_beta_frontier`). Tests should assert facts *before* loading the
+  `initialize_beta_frontier`). Tests should assert facts _before_ loading the
   rule.
 - **Per-fact or per-token loops.** Check new loops against
-  `crates/ferric-rules/tests/scaling_tests.rs`. Ask for `just scaling-check`
-  output when a hot path changes, because those tests are `#[ignore]` and run
-  only through that recipe.
+  `crates/ferric-rules/tests/scaling_tests.rs`. Those tests are `#[ignore]`, but
+  the `scaling.yml` workflow runs `just scaling-check` on PRs to `main` that
+  touch `crates/**`, so do not ask for local output there. A stacked PR gets no
+  CI, so ask for its output.
 - **Proof obligations.** If the PR changes a function that a Verus model cites
   or a Kani harness exercises, the root file's formal-verification rules apply.
   Run `grep -n '<file>.rs' verification/verus/*.rs` to find the models.
+- **Memory caller protocol.** The Verus memory models assume preconditions that
+  `rete.rs` enforces, not the memories themselves. They are listed under "Caller
+  protocol" in `verification/verus/negative_memory.rs`, `exists_memory.rs` and
+  `ncc_memory.rs`, and in the abstractions of `beta_memory.rs`. For example:
+  `remove_unblocked` before `add_blocker`, a fresh `allocate_block_order` value
+  for each new block order, `set_satisfied` only after `add_support`, and a
+  token's own bindings passed to `insert_indexed` / `remove_indexed`. A new or
+  changed call to a memory operation must keep them, even when no function a
+  model cites changes.

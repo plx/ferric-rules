@@ -18,9 +18,9 @@ path:
   `verification/`;
 - infrastructure: `.github/`, `scripts/`, `site/` and `docs/`.
 
-Directories named `tests`, `examples`, `fixtures` and similar cannot carry
-their own `REVIEW.md`. Their rules are in the "Paths without their own
-REVIEW.md" section below.
+Directories named `tests`, `examples`, `fixtures` and similar cannot carry their
+own `REVIEW.md`. Their rules are in the "Paths without their own REVIEW.md"
+section below.
 
 ## What Important means here
 
@@ -29,8 +29,8 @@ Reserve **Important** for findings that would cause one of these:
 - **Wrong engine results.** Wrong firings, wrong firing order, or wrong output
   relative to CLIPS 6.30, unless the PR records the divergence in
   `docs/compatibility.md` and the corpus or policy files.
-- **Memory unsafety or undefined behaviour,** especially at the C ABI, or a
-  Rust panic that can cross an `extern "C"` boundary.
+- **Memory unsafety or undefined behaviour,** especially at the C ABI, or a Rust
+  panic that can cross an `extern "C"` boundary.
 - **Crashes or unbounded work on untrusted input:** a panic, abort, stack
   overflow or allocation blow-up reachable from rule source, builtin arguments,
   input lines, host values passed through any binding, or snapshot bytes.
@@ -53,7 +53,7 @@ The following repository rules from `AGENTS.md` are also **Important**:
 - committed measurement dumps, evidence JSON, or audit and execution-record
   documents;
 - in-repo plan documents, or turning `docs/history.md` into a status log;
-- tests that assert the literal text of CI workflow YAML (or of the `justfile`).
+- tests that assert the literal text of CI workflow YAML.
 
 Style, naming, wording, comment polish, refactoring suggestions and test
 organization are **Nit** at most.
@@ -79,9 +79,10 @@ code) over style.
 - **Performance claims** need release `cargo bench` Criterion medians, before
   and after, on the same machine. **Complexity claims** must name what N counts
   and the loop nesting that grows with it, or cite `just scaling-check` output.
-  Timings from `cargo test`, `--test` runs or debug builds are invalid.
-- **Panic and resource-exhaustion claims** need a concrete user-controlled
-  input that reaches the site past the existing validation (depth, size and item
+  Timings from `cargo test` (including `cargo test --bench`) or debug builds are
+  invalid; `just scaling-check` counts only for its scaling ratios.
+- **Panic and resource-exhaustion claims** need a concrete user-controlled input
+  that reaches the site past the existing validation (depth, size and item
   limits). An `expect` on a stated internal invariant is not a finding on its
   own.
 - **Race, deadlock and use-after-free claims** must describe an interleaving
@@ -89,23 +90,27 @@ code) over style.
 - **"Nondeterministic order" claims** must show the order reaching observable
   behaviour without being re-sorted by an explicit chronology key.
 - **"CI would catch this" / "CI doesn't cover this"** must be checked against
-  the workflow's triggers and the commands it runs. Workflows trigger only for
-  PRs targeting `main`, so a stacked PR gets no CI at all.
+  the workflow's triggers and the commands it runs. Apart from `site-check.yml`,
+  which runs on any PR touching `site/**`, workflows trigger only for PRs
+  targeting `main`, so a stacked PR gets no other CI. `ci.yml` skips site-only
+  changes, and `swift.yml` and `scaling.yml` are path-filtered.
 
 ## Do not report
 
 ### Mechanically enforced by CI
 
-- Formatting: `cargo fmt`, ruff format, and prettier in `site/`.
+- Formatting: `cargo fmt`, ruff format for `tools/ferric-tools`, and prettier in
+  `site/`.
 - Lints: clippy with `-D warnings` across all targets (the workspace denies
-  `clippy::all` and warns on `clippy::pedantic`, so pedantic findings are
-  errors too, also with `--features tracing`), ruff check for
-  `tools/ferric-tools`, golangci-lint for `bindings/go`, `tsc --strict` for
-  `packages/ferric`, and cspell, `astro check` and `tsgo` for `site/`.
+  `clippy::all` and warns on `clippy::pedantic`, so pedantic findings are errors
+  too, also with `--features tracing`), ruff check for `tools/ferric-tools`,
+  golangci-lint for `bindings/go`, `tsc --strict` for `packages/ferric`, and
+  cspell, `astro check` and `tsgo` for `site/`.
 - Tests: `cargo test --workspace` (plus the FFI crate with `serde`), the Python
   binding tests on CPython 3.12–3.15, Node package tests, `go test -race`, the
   FFI ASan/UBSan, TSan, panic-containment and Go ASan harnesses, the
-  cross-binding conformance suite, and the `tools/ferric-tools` pytest suite.
+  cross-binding conformance suite, the `tools/ferric-tools` pytest suite, and
+  the Swift package tests (`swift.yml`, path-filtered).
 - MSRV `cargo check` (Rust 1.75 for the workspace, 1.83 for the Python crate).
 - The users-guide example runs and `docs/users-guide.md` snippet sync.
 - `ferric.h` and its Go copy matching the generated header.
@@ -140,12 +145,14 @@ feature CI does not enable, or a workflow trigger that skips the job.
   - An invalid redefinition leaves the old construct in place.
   - Multi-construct loads are incremental and do not roll back earlier
     successes.
-  - Diagnostic wording that differs from CLIPS is fine, because the corpus
-    compares program output, not Ferric's error text.
+  - Diagnostic wording that differs from CLIPS is fine. The corpus compares
+    program output, not Ferric's error text, except where gap entries pin
+    Ferric's diagnostics or `recoverable_*` cases require CLIPS's exact notices;
+    `cargo test` checks those.
 - **Modules.** Facts are global across modules, and template spellings must be
   distinct across modules.
-- **`initial-fact`.** It is hidden from host queries and protected from
-  retract, modify and duplicate.
+- **`initial-fact`.** It is hidden from host queries and protected from retract,
+  modify and duplicate.
 - **Restore.** It does not re-evaluate stored expressions, install callbacks or
   enable output events. Host fact handles and symbols do not survive a restore.
 - **Printing.** `printout` does not escape STRING fields inside multifields;
@@ -153,14 +160,15 @@ feature CI does not enable, or a workflow trigger that skips the job.
 - **Lexer and syntax.**
   - Lexer symbol-character rules differ from CLIPS, and string literals have no
     `\n`-style control escapes.
-  - The 64-level S-expression nesting cap and the limit of four nested
-    `not` / `exists` / `forall` levels are deliberate safety limits.
+  - The 64-level S-expression nesting cap and the limit of four nested `not` /
+    `exists` / `forall` levels are deliberate safety limits.
   - COOL constructs and `logical` are rejected by design.
 - **Empty listings.** `(facts)`, `(rules)` and `(agenda)` print nothing when
   empty, matching CLIPS.
 - **CLI.**
-  - Every router channel, `werror` and `stderr` included, goes to process
-    stdout in emission order.
+  - Every standard router channel (`STANDARD_CHANNELS`), `werror` and `stderr`
+    included, goes to process stdout in emission order; output to other channel
+    names is not printed.
   - REPL errors do not change the exit code.
   - The hidden `compat-observe` subcommand does not follow the human output
     contract.
@@ -174,15 +182,18 @@ feature CI does not enable, or a workflow trigger that skips the job.
 
 ### Intentional implementation choices
 
-- **Hashing.** FxHash (`rustc-hash`) is used instead of std `HashMap`. It is
-  stable from run to run, and std's `RandomState` cannot run under Kani.
+- **Hashing.** FxHash (`rustc-hash`) in the engine's internal tables is a
+  deliberate speed choice (see its comment in the root `Cargo.toml`). Neither it
+  nor the std `HashMap`s that remain are findings on their own; observable order
+  that depends on map iteration still is.
 - **Deliberate fail-fast panics:**
-  - `expect` on counter exhaustion and on stated internal invariants;
+  - `expect` on counter exhaustion inside the documented panicking helpers
+    (user-input and restore paths must use the `try_*` forms), and on stated
+    internal invariants;
   - the `assert!` in `request_*_empty`;
   - `debug_assert_consistency` being available in all profiles.
-- **`serde(skip)` on lazily rebuilt derived indexes:** structural
-  fingerprints, chronology trees, `rule_ordering`, `ncc_entry_waits` and
-  `auto_focus_rules`.
+- **`serde(skip)` on lazily rebuilt derived indexes:** structural fingerprints,
+  chronology trees, `rule_ordering`, `ncc_entry_waits` and `auto_focus_rules`.
 - **Runtime internals.**
   - Atomics in `EngineConfig` keep `Engine` `Sync`.
   - `RuleIndex` is `Vec<Option<T>>`, and IDs stay dense through slot reuse.
@@ -190,14 +201,14 @@ feature CI does not enable, or a workflow trigger that skips the job.
 - **Retired numbers.** Removed snapshot codec and format numbers are rejected
   and never reused.
 - **Benchmarks and tests.**
-  - The scaling tests are `#[ignore]` and run only through
-    `just scaling-check`.
+  - The scaling tests are `#[ignore]` and run only through `just scaling-check`.
   - Corpus `gap` cases are active characterizations, not skipped tests.
   - `benches/support` allows `dead_code`, and `ferric-rules-bench-gen`
     duplicates the bench generators.
 - **Dependency and crate settings.**
-  - Exact `=` pins in `[workspace.dependencies]` (MSRV rationale is in the
-    comments) and `=0.1.0` on the internal path dependencies.
+  - Exact `=` pins in `[workspace.dependencies]` (kept for the Rust 1.75 MSRV;
+    only some carry a comment) and `=0.1.0` on the internal path dependencies
+    (required for publishing, per their comment).
   - `multiple-versions = "warn"` in `deny.toml`.
   - The Python crate's MSRV of 1.83, its `unsafe_code = "allow"`, its
     `strip = "none"` release override, and the absence of `locked` in its
@@ -211,24 +222,25 @@ feature CI does not enable, or a workflow trigger that skips the job.
     overlapping or reentrant call returns `INTERNAL_ERROR`.
   - `ferric_engine_free_unchecked` is an ABI alias of `ferric_engine_free`.
   - `THREAD_VIOLATION` stays defined but is never returned.
-  - In `boundary.rs`, poisoning is ignored, `AssertUnwindSafe` is used, panic
-    payloads are not formatted, and a secondary payload is forgotten.
+  - Mutex poisoning is ignored (`lock_unpoisoned` in `engine.rs`). In
+    `boundary.rs`, `AssertUnwindSafe` is used, panic payloads are not formatted,
+    and a secondary payload is forgotten.
   - Borrowed last-error readers return `""` for a message containing NUL.
-  - Operations inside `unsafe fn` bodies carry no `// SAFETY:` comments
-    (edition 2021).
+  - Operations inside `unsafe fn` bodies carry no `// SAFETY:` comments (edition
+    2021).
 - **Fact addresses.** Fact-address values are rejected on output in every
   binding, so whole-memory fact enumeration fails when any fact holds one. This
   is tracked by an open issue.
 - **Go.**
-  - There is no `runtime.KeepAlive`: the lease mutex keeps the engine
-    reachable.
+  - There is no `runtime.KeepAlive`: the lease mutex keeps the engine reachable.
   - `Halt()` cannot interrupt `Run`; cancel the context instead.
-  - Methods without the `E` suffix drop errors.
+  - Convenience methods with an `...E` variant (`Rules`, `AgendaSize`,
+    `GetOutput` and so on) drop errors, as do `Halt` and `ClearDiagnostics`.
   - Go's 128-level multifield limit mirrors the C copy constructor, not the
     runtime's 32.
 - **Swift.**
-  - `NativeState.close()` clears the handle *before* freeing it (the opposite
-    of Go, and deliberate).
+  - `NativeState.close()` clears the handle _before_ freeing it (the opposite of
+    Go, and deliberate).
   - `deinit` cleans up asynchronously.
   - `halt()` leaves queued runs alone.
 - **Node.**
@@ -237,7 +249,8 @@ feature CI does not enable, or a workflow trigger that skips the job.
   - Integers come back as `number` or `bigint` depending on magnitude, while
     fact IDs are always `bigint`.
   - A host abort resolves with a partial `HaltRequested` result.
-  - `EnginePool.create` throws `RangeError` synchronously.
+  - `EnginePool.create` throws `RangeError` synchronously for an invalid
+    `threads` or `queueCapacity` option.
   - There is no worker respawn and no cross-slot retry on overflow.
   - One inert once-listener remains after a root dispatch.
   - Leases do not roll back state.
@@ -252,19 +265,22 @@ feature CI does not enable, or a workflow trigger that skips the job.
   - Mutex poisoning is ignored.
   - `testing`-feature exports exist.
   - The binding's tests are not ruff-checked.
-  - The distribution name is a placeholder and there is no publishing
-    workflow, by design.
+  - The distribution name is a placeholder and there is no publishing workflow,
+    by design.
 
 ### Intentional tooling and CI choices
 
 - **CI scope.**
-  - GitHub Actions are pinned to major tags, not SHAs.
+  - GitHub Actions are pinned to major tags or moving refs
+    (`dtolnay/rust-toolchain@stable`, `taiki-e/install-action@just`), not SHAs.
   - CI is deliberately small:
-    - benchmarks, thresholds and CLIPS comparisons run weekly or on dispatch;
+    - `benchmarks.yml` (bench smoke, thresholds and the CLIPS comparative
+      benchmarks) runs weekly or on dispatch;
     - `perf-compare.yml` is manual;
     - MSRV jobs only run `cargo check` against the committed lockfile;
     - site-only PRs skip `ci.yml`.
-  - `rust-cache` saves only on `main`.
+  - In `ci.yml` and `scaling.yml`, `rust-cache` saves only on `main`
+    (`save-if`).
   - A Dependency Policy failure on an unrelated PR usually means a newly
     published advisory.
 - **Compatibility workflows.**
@@ -293,8 +309,8 @@ feature CI does not enable, or a workflow trigger that skips the job.
   the documented `svgo` override.
 - **Formal verification.**
   - Kani and Verus are not run in CI.
-  - Citation line drift from unrelated edits is at most a Nit, and only when
-    the PR edits the cited function.
+  - Citation line drift from unrelated edits is at most a Nit, and only when the
+    PR edits the cited function.
   - Refinement harnesses copy their model on purpose.
   - Evaluator harnesses run with `--no-overflow-checks`.
   - C ABI proof files use `unsafe` and `MaybeUninit`.
@@ -320,20 +336,26 @@ feature CI does not enable, or a workflow trigger that skips the job.
   Those crates cannot inherit the workspace table because they allow unsafe
   code.
 - **Build profiles.**
-  - `ffi-dev` and `ffi-release` keep `panic = "unwind"`, and the release
-    profile must not switch to `panic = "abort"`.
+  - `ffi-dev` and `ffi-release` keep `panic = "unwind"`, and the release profile
+    must not switch to `panic = "abort"`.
   - The release profile keeps `lto = true` and `codegen-units = 1`, because
     benchmark comparability depends on it.
 - **Dependencies and licenses.**
   - `Cargo.lock` changes come with `THIRD_PARTY_NOTICES.md` regenerated by
     `just license-notices`, not edited by hand.
   - Resolution stays MSRV-aware, using the commands in `README.md`.
-  - The `allow` list in `deny.toml` and the `accepted` list in `about.toml`
-    stay identical. A copyleft license is only ever a crate-scoped exception,
-    never a global allow.
+  - The `allow` list in `deny.toml` and the `accepted` list in `about.toml` stay
+    identical. A copyleft license is only ever a crate-scoped exception, never a
+    global allow.
   - A new advisory ignore or npm `overrides` entry needs an applicability
     decision in `docs/dependency-security-policy.md` in the same PR; overrides
     also need a removal condition.
+- **Moved, renamed or deleted files.** Nothing checks links to repository files:
+  the `github.com/plx/ferric-rules/(blob|tree)/main/...` links in `site/src/`,
+  the relative links in `docs/` and READMEs, or `#anchor` links.
+  `site-check.yml` runs only for `site/**` changes, and it never fetches
+  external links anyway. When a PR moves, renames or deletes a file, grep for
+  links to it.
 - **Line endings.** A corpus file that contains literal CR bytes needs its own
   `-text` line in `.gitattributes`. Do not weaken
   `tests/clips_compat/corpus/** text eol=lf`.
@@ -348,19 +370,18 @@ feature CI does not enable, or a workflow trigger that skips the job.
     `verification/verus/*.rs`.
   - **Vacuous harnesses (Important).** A harness with `kani::assume` /
     `any_where` but no satisfiable `kani::cover!`. A `should_panic` harness
-    where an earlier call can panic. A check of state the harness never
-    creates.
-  - **Copied oracles (Important).** A non-refinement harness whose oracle
-    reuses production code. Oracles must be independent.
+    where an earlier call can panic. A check of state the harness never creates.
+  - **Copied oracles (Important).** A non-refinement harness whose oracle reuses
+    production code. Oracles must be independent.
   - **Overclaims (Important).** A harness header or `docs/verification.md` that
     claims more than the bounds prove. The Kani runner's own fail-open risks are
     in `scripts/REVIEW.md`.
-  - **Visibility.** Proof modules are child modules, so production visibility
-    is never widened for them.
+  - **Visibility.** Proof modules are child modules, so production visibility is
+    never widened for them.
 - **`.claude/` changes.**
   - Adding `hooks` or broad `permissions.allow` to the checked-in
-    `.claude/settings.json` is Important, because it affects every
-    contributor's agent.
+    `.claude/settings.json` is Important, because it affects every contributor's
+    agent.
   - Skills that run shell commands or change GitHub state keep
     `disable-model-invocation: true`.
   - Agent and skill guidance must match the repository (crate names, lint
@@ -383,6 +404,7 @@ feature CI does not enable, or a workflow trigger that skips the job.
   Such a change needs a confirmed, minimized CLIPS discrepancy and a linked
   issue. A gap for a regression the PR itself introduces is never acceptable.
   Fixing a gap means removing its manifest entry.
+
 - **Architecture-independent goldens.** For example, the sign of NaN differs
   between amd64 and arm64, so a golden must not depend on it.
 - **Corpus program rules** (see the corpus README). Each program:
@@ -390,9 +412,10 @@ feature CI does not enable, or a workflow trigger that skips the job.
   - fires fewer than 1,000 rules per run;
   - prints no text that looks like a CLIPS diagnostic code;
   - tests one observable distinction.
-- **Counts.** Case and gap counts in the corpus `README.md`, `GAPS.md`,
-  `COVERAGE.md`, `docs/compatibility.md` and the site move together. Nothing
-  enforces this.
+- **Counts.** Case and gap counts in the corpus `README.md`,
+  `docs/compatibility.md` and the site's compatibility and home pages move
+  together, and `GAPS.md` describes every active gap. Nothing enforces this. The
+  219 in `COVERAGE.md` is the historical initial inventory.
 
 ### `tests/examples/` (semantic differential lane and third-party programs)
 
@@ -403,17 +426,22 @@ feature CI does not enable, or a workflow trigger that skips the job.
   - Rewriting expectations in `compat-oracles.json` to match new Ferric output
     without pinned-CLIPS evidence.
   - Adding the `fact-order` normalizer to a scenario that tests ordering.
-- **CI policy edits.** Any change to `compat-ci-policy.json` that departs from
-  the control locked in `ci_gate.py` weakens the gate.
+- **CI policy edits.** `ci_gate.py` rejects a `compat-ci-policy.json` that
+  departs from its `_LOCKED_CONTROL`, so the risk is a PR that changes that
+  locked control or relaxes the equality check; either weakens the gate.
 - **New semantic scenario.** It needs:
   - the fixture;
   - a v2 declaration with source and plan digests;
   - a policy entry in sorted order;
   - a `REQUIRED_CASE_ISSUES` entry;
-  - updated scenario counts in `ferric-semantic/README.md`, `SOURCES.md`,
-    `docs/compatibility-assessment.md` and `docs/project-overview.md`.
-- **New divergent case.** It needs matching rows in the "Known Differential
-  Gaps" tables of `docs/compatibility.md` and of the site's compatibility page.
+  - updated scenario and oracle-identity counts in `ferric-semantic/README.md`,
+    `SOURCES.md`, `docs/compatibility.md`, `docs/compatibility-assessment.md`,
+    `docs/project-overview.md` and the site's compatibility page.
+- **New divergent case.** Both `docs/compatibility.md` and the site's
+  compatibility page need a `## Known Differential Gaps` section (absent while
+  every case is equivalent) with a row giving the case ID, issue URL and family.
+  `tools/ferric-tools/tests/test_compat_documentation.py` checks this, but only
+  for `FR-*` IDs, so an `RH-CORE-*` divergence also needs that test extended.
 - **New third-party source.** It needs a `SOURCES.md` row (upstream URL,
   counts), a `THIRD_PARTY.md` entry for non-MIT/Apache licenses, and updated
   inventory counts.
@@ -424,15 +452,16 @@ feature CI does not enable, or a workflow trigger that skips the job.
 
 - **Weakening conformance (Important).**
   - Narrowing `required_bindings` to skip a failing binding.
-  - Adding a deviation without `rationale`, `since` and an *open*
-    `tracking_issue`.
+  - Adding a deviation without `rationale`, `since` and a `tracking_issue`. A
+    temporary deviation cites an open issue; a deliberate one may cite the
+    closed issue that decided it.
   - Editing `canonical` to match one binding.
   - An adapter reporting literal canonical values instead of observing the
     engine.
 - **New case.** It is implemented in all five adapters (Rust, C, Go, Node,
-  Python), added to `REQUIRED_SEMANTICS`, and comes with a `suite_version`
-  bump. Canonical results use the shared, language-neutral vocabulary;
-  binding-specific behaviour goes only in `deviations`.
+  Python), lists any new semantic in `REQUIRED_SEMANTICS`, and comes with a
+  `suite_version` bump. Canonical results use the shared, language-neutral
+  vocabulary; binding-specific behaviour goes only in `deviations`.
 
 ### `examples/`
 
@@ -448,9 +477,15 @@ feature CI does not enable, or a workflow trigger that skips the job.
 
   `swift.yml` does not trigger on it, so check the Swift copy by hand.
 
+- **`launch-selection.clp` is also `RH-CORE-035`.** It is a byte-identical copy
+  of `tests/examples/ferric-semantic/rh-core-035.clp`, whose CLIPS evidence is
+  pinned in `compat-oracles.json`. Nothing checks that they match, so an edit to
+  one without the other leaves the embedding example without CLIPS evidence.
+
 ### `tests/fixtures/`
 
 - **`tests/fixtures/cli/check_invalid.clp`** must stay a load error. The CLI
   exit-code contract tests depend on it.
-- **FFI fixtures** under `tests/fixtures/ffi/` must keep exercising the C ABI
-  harness paths they were written for.
+- **FFI fixtures** under `tests/fixtures/ffi/` are only checked for existence
+  (`crates/ferric-rules-ffi/src/tests/test_helpers.rs`). No test loads them, so
+  an edit to one is not evidence of C ABI behaviour.

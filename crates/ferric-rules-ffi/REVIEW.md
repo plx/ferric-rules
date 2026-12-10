@@ -6,34 +6,38 @@ includes `ferric.h`, `build.rs`, `cbindgen.toml` and the C harnesses in
 
 The C ABI contract is stated in `docs/compatibility.md` §16.13, and the same
 contract text also appears in four other places: the header preamble, export
-rustdoc, the "Contracts" section of `src/lib.rs`, and the `src/engine.rs`
-module doc. Unsafe code is allowed in this crate, so the compiler checks far
-less here than elsewhere.
+rustdoc, the "Contracts" section of `src/lib.rs`, and the `src/engine.rs` module
+doc. Unsafe code is allowed in this crate, so the compiler checks far less here
+than elsewhere.
 
 ## Treat as Important
 
 - **Exports outside the panic wrapper.**
-  - Every `extern "C" fn ferric_*` carries `#[cfg_attr(ferric_ffi_compile,
-    ffi_export ...)]` and `#[no_mangle]` immediately above it.
+  - Every `extern "C" fn ferric_*` carries
+    `#[cfg_attr(ferric_ffi_compile, ffi_export ...)]` and `#[no_mangle]` within
+    the six lines above it, the window the audit scans. Serde-only exports put
+    `#[cfg(feature = "serde")]` between those attributes and the `fn`.
   - It must live in `engine.rs`, `error.rs` or `types.rs`. The export audit in
     `src/tests/header.rs` scans only those files.
-  - Ownership-consuming (free) exports use `#[ffi_export(global_only)]`.
+  - Exports that consume an `engine` handle (`ferric_engine_free`,
+    `ferric_engine_free_unchecked`) use `#[ffi_export(global_only)]`. Value,
+    string and byte frees have no `engine` parameter and need no flag.
 - **Process termination from caller input.** Panic containment does not cover
   stack overflow or an out-of-memory abort, so flag:
   - an allocation sized by the caller without a cap, such as
-    `Vec::with_capacity(count)` without the `HOST_VALUE_MAX_ITEMS` check used
-    by the assert exports;
+    `Vec::with_capacity(count)` without the `HOST_VALUE_MAX_ITEMS` check used by
+    the assert exports;
   - recursion over a caller-supplied value tree without the depth and cycle
     bounds (`HOST_VALUE_MAX_DEPTH` in `ferric_to_value`, and
     `MAX_MULTIFIELD_COPY_DEPTH` with the range-overlap check in `types.rs`).
 - **Rust enums read from C memory.** Any discriminant the caller writes
-  (`FerricValue.value_type`, `FerricConfig` fields, the serialization format)
-  is read as a `u32` and validated with `from_raw` / `TryFrom` before use. A
-  `#[repr(C)]` Rust enum as a parameter or as a caller-filled field is UB on
-  bad input. Rust enums are fine only for values Rust writes, such as out-params.
+  (`FerricValue.value_type`, `FerricConfig` fields, the serialization format) is
+  read as a `u32` and validated with `from_raw` / `TryFrom` before use. A
+  `#[repr(C)]` Rust enum as a parameter or as a caller-filled field is UB on bad
+  input. Rust enums are fine only for values Rust writes, such as out-params.
 - **Handle aliasing and guard bypass.**
-  - Never form `&FerricEngine` or `&mut FerricEngine`; project individual
-    fields instead.
+  - Never form `&FerricEngine` or `&mut FerricEngine`; project individual fields
+    instead.
   - `engine`, `output_cstrings` (a `RefCell`) and
     `logical_run_continuation_ready` (a `Cell`) are touched only through
     `borrow_engine_mut` / `borrow_engine_checked`, which hold the admission
@@ -55,45 +59,56 @@ less here than elsewhere.
     channel.
   - Before validation, a failure writes only the global channel.
   - A bare `return FerricError::X` after validation is a bug.
-  - The error readers themselves write neither channel.
+  - With a valid handle, the error readers write neither channel. A null
+    `engine` is a pre-validation failure and writes the global channel.
 - **Borrowed pointer lifetimes.**
   - Output C strings are cached per engine and channel. The entry is reused
     while its text is unchanged.
   - Every path that can clear runtime output must prune `output_cstrings`. That
-    includes run, step and continue, because rule actions can call `(reset)`
-    and `(clear)`.
+    includes run, step and continue, because rule actions can call `(reset)` and
+    `(clear)`.
   - `ferric_last_error_global` returns the same pointer while its text is
     unchanged.
-  - A thread-local or cross-engine slot for borrowed strings is a
+  - A thread-local or cross-engine slot for per-engine borrowed strings
+    (`ferric_engine_last_error`, `ferric_engine_get_output`) is a
     dangling-pointer bug.
 - **Out-params and copy contracts.**
-  - Value out-params are set to Void before any failure path
-    (`write_value_to_ffi`).
+  - The `*_bytes` constructors and `ferric_value_multifield_copy` set the value
+    out-param to Void before validation and leave it Void on every failure.
+    Value lookups (`ferric_engine_get_fact_field`, `_get_global`,
+    `_get_fact_slot_by_name`) set it to Void just before conversion, so a
+    conversion failure leaves Void (`write_value_to_ffi`).
   - Copy APIs follow the §16.13 table: truncation is `BufferTooSmall`, never
     `Ok`, and a null `out_len` is never written.
   - Use `copy_str_to_buffer` / `copy_error_to_buffer`, not new copy loops.
 - **Freeing.**
   - Validate the tag first, and leak rather than free on an unknown tag.
-  - Free only storage Rust allocated: `CString::into_raw`,
-    `Box<[FerricValue]>`, and `Box<[u8]>` with its exact length.
+  - Free only storage Rust allocated: `CString::into_raw`, `Box<[FerricValue]>`,
+    and `Box<[u8]>` with its exact length.
   - Caller-allocated trees must never reach Rust cleanup.
-- **Embedded NUL on output.** Legacy C-string and `FerricValue` output returns
-  `InvalidArgument`, never an empty or truncated string.
-- **ABI numbers are permanent.** Never change or reuse a numeric value.
-  Retired `FerricError` codes and serialization formats stay retired (see
-  `error.rs` and `engine.rs`). Changing the field order or width of
-  `FerricValue` or `FerricConfig` breaks the ABI.
-- **Panic strategy.** `ffi-dev` and `ffi-release` keep `panic = "unwind"`, and
-  `[profile.release]` must not switch to `panic = "abort"`. The Go build and the
-  C conformance adapter link the plain release profile.
+- **Embedded NUL on output.** `FerricValue` egress (fact fields, globals and
+  named slots, including nested multifields) returns `InvalidArgument` and
+  leaves Void. `ferric_engine_get_output` returns NULL and records
+  `InvalidArgument`. Neither may yield an empty or truncated string.
+- **ABI numbers are permanent.** Never change or reuse a numeric value. Retired
+  `FerricError` codes and serialization formats stay retired (see `error.rs` and
+  `engine.rs`). Changing the field order or width of `FerricValue` or
+  `FerricConfig` breaks the ABI.
+- **Generated header location.** `build.rs` writes `ferric.h` only into
+  `OUT_DIR`, and only `just generate-ffi-header` copies it into the tracked
+  `ferric.h` and the Go copy. A build script that writes into the source tree
+  rewrites tracked files on ordinary builds, breaks read-only and vendored
+  builds, and races between parallel profile builds. CI cannot see this, because
+  the bytes it writes match the committed header.
+- **Test-only panic injection.** `maybe_inject_test_panic` in `src/boundary.rs`
+  stays behind `cfg(ferric_ffi_test_panic_injection)`. `build.rs` sets that cfg
+  only when `FERRIC_FFI_TEST_PANIC_INJECTION_BUILD=1`, as
+  `scripts/ffi-panic-harness.sh` does. If the gate is removed, any process with
+  `FERRIC_FFI_TEST_PANIC` set makes the named export fail with its panic
+  sentinel.
 
 ## Always check
 
-- **Header regeneration.** Any change to an export signature, an export's
-  rustdoc, a `#[repr(C)]` type, or the `build.rs` preamble or annotations needs
-  `just generate-ffi-header`. That updates both copies, `ferric.h` and
-  `bindings/go/internal/ffi/lib/ferric.h`, byte-identically. The header must
-  still compile as C11 and as C++98 with `-pedantic-errors`.
 - **Adding or removing an export.**
   - Update the export count asserted in `src/tests/header.rs` and in
     `scripts/ffi-panic-harness.sh`.
@@ -108,9 +123,12 @@ less here than elsewhere.
   - `STATIC_ASSERTIONS` in `build.rs`;
   - the contract-lock tests;
   - `from_raw` and its expected-range messages;
-  - `free_value_resources`, `copy_borrowed_ferric_value` and
-    `ferric_to_value`;
+  - `free_value_resources`, `copy_borrowed_ferric_value` and `ferric_to_value`;
   - `tests/c/discriminant_abuse.c`;
+  - the `[export] include` list in `cbindgen.toml`, when the enum crosses only
+    as a raw `u32` (as `FerricValueType`, `FerricStringEncoding`,
+    `FerricConflictStrategy` and `FerricSerializationFormat` do). cbindgen emits
+    only the types it reaches from an exported signature or finds in that list;
   - Go `types.go` / `values.go` and Swift `Native.swift`;
   - `docs/migration.md`.
 - **ABI removals, renames or behaviour changes** need a "Pre-1.0 …" entry in
@@ -125,11 +143,11 @@ less here than elsewhere.
 
 ## Evidence required
 
-- A use-after-free or race finding names an interleaving the contract allows:
-  a diagnostic reader during an admitted call, a pointer used inside its
-  documented window, or state shared across engines. "The host could call after
-  free" is not a finding; it is the host's documented obligation.
+- A use-after-free or race finding names an interleaving the contract allows: a
+  diagnostic reader during an admitted call, a pointer used inside its
+  documented window, or state shared across engines.
 - "A panic reaches C" needs a concrete export without the wrapper, an
   uncontained callback, or an abort path.
-- An ABI-break finding cites the header diff that `just generate-ffi-header`
-  produces.
+- An ABI-break finding cites the Rust signature, `#[repr(C)]` layout or
+  discriminant change that causes it, plus the matching `ferric.h` hunk when the
+  PR regenerated the header.

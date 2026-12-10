@@ -7,9 +7,10 @@ semantic regressions) and `benches/` (the Criterion suites).
 ## Treat as Important
 
 - **Facade paths are public API.** The facade re-exports `core`, `parser` and
-  `runtime`, and forwards the `serde` and `tracing` features. Every guide
-  example and binding uses these paths, so renaming or removing one breaks the
-  API.
+  `runtime`, and forwards the `serde` and `tracing` features. Embedders, the
+  users-guide examples and `tools/bindings-conformance-adapter` use these paths
+  (the language bindings depend on the internal crates directly), so renaming or
+  removing one breaks the API.
 - **Scaling tests keep their teeth** (`tests/scaling_tests.rs`). Each test
   measures two input sizes 4x apart and asserts a time ratio of at most 8.0,
   between linear (~4) and quadratic (~16). Each of these silently disables the
@@ -20,12 +21,17 @@ semantic regressions) and `benches/` (the Criterion suites).
   - moving O(N) setup into the timed closure.
 
   Treat them as Important unless the PR justifies the change with release
-  measurements. Each test also asserts that its workload actually ran (rules
-  fired, halt reason, fact count), so a fast failure cannot pass. Keep those
-  assertions.
-- **Benchmark oracles** (`benches/support/`, `benches/README.md`).
-  - Every workload validates its result inside `bench_function`, before
-    `b.iter`.
+  measurements. Tests from `test_scaling_exists_support_assertion` onward also
+  assert that their workload actually ran (rules fired, halt reason, fact
+  count), so a fast failure cannot pass; the first five only `unwrap()` results.
+  Keep those assertions, and expect them in new tests.
+
+- **Benchmark oracles** (`benches/support/` and the repository-root
+  `benches/README.md`).
+  - Every workload validates its result before Criterion starts timing, normally
+    inside `bench_function` before `b.iter`. The existing exception is
+    `rhs_query_product_*` in `query_bench.rs`, which checks inside the timed
+    routine.
   - Expected values come from a model of the workload, never from recorded
     engine output.
   - `run().unwrap()` alone is not an oracle. Check `HaltReason::AgendaEmpty`,
@@ -33,10 +39,10 @@ semantic regressions) and `benches/` (the Criterion suites).
 - **Benchmark IDs are referenced elsewhere.** Criterion group and function IDs
   are hard-coded in `scripts/bench-thresholds.sh` and in
   `tools/ferric-tools/src/ferric_tools/perf/collect.py`. Renaming or regrouping
-  breaks the threshold gate and perf comparison. A semantic change to a
-  workload gets a new ID, so old timings are never compared against new ones.
-- **Corpus runner comparison stays byte-exact**
-  (`tests/compat_corpus/main.rs`). Each of these hides divergences:
+  breaks the threshold gate and perf comparison. A semantic change to a workload
+  gets a new ID, so old timings are never compared against new ones.
+- **Corpus runner comparison stays byte-exact** (`tests/compat_corpus/main.rs`).
+  Each of these hides divergences:
   - trimming output;
   - sorting output;
   - widening diagnostic stripping;
@@ -44,18 +50,29 @@ semantic regressions) and `benches/` (the Criterion suites).
 
   Every gap must carry an issue link.
 
+- **Corpus replay modes stay complete** (`tests/compat_corpus/main.rs`). Besides
+  the normal run, every conforming case is replayed from a snapshot restored
+  before the first firing, in every `SerializationFormat` (CBOR also before each
+  of the first `RESTORED_FIRINGS` firings), and with rules loaded after reset,
+  with and without a restore. Each of these hides snapshot and backfill
+  regressions:
+  - dropping a mode or a format;
+  - lowering `RESTORED_FIRINGS`;
+  - extending the late-rule any-order comparison to the other modes.
+
 ## Always check
 
 - **Scaling-test count.** Adding or removing a scaling test updates the count
-  ("fourteen") and the list in `AGENTS.md`, `docs/project-overview.md` and the
-  site's architecture page.
+  ("fourteen") in `AGENTS.md`, `docs/project-overview.md`,
+  `site/src/content/docs/docs/architecture.md` and `site/src/pages/index.astro`,
+  and the test lists in `AGENTS.md` and the architecture page.
 - **Bench generators.** Changes to the waltz, manners, join, churn and negation
   generators are mirrored in `crates/ferric-rules-bench-gen/src/main.rs`. The
-  inventory in `benches/README.md` must still match.
+  inventory in the root `benches/README.md` must still match.
 - **Bench oracles do not run on PRs.** `benchmarks.yml` is weekly, and
   `cargo test` does not run `[[bench]]` targets. For bench changes, ask for
-  `cargo bench -p ferric-rules --bench <name> -- --test`;
-  `serialization_bench` also needs `--features serde`.
+  `cargo bench -p ferric-rules --bench <name> -- --test`; `serialization_bench`
+  also needs `--features serde`.
 - **Semantic regressions.** Expectations in
   `tests/ferric_semantic_regressions.rs` are Ferric-authored. Changing one to
   match new behaviour needs CLIPS evidence or a documented divergence.

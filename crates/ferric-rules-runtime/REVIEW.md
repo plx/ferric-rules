@@ -15,9 +15,11 @@ updating it, is a finding.
     `ActionError` (through stored action diagnostics), `EngineConfig`,
     `OutputRouter`, `ModuleRegistry`, template, rule and function metadata, core
     Rete types, and parser AST types stored in function bodies.
-  - Modifying an existing `tests/fixtures/snapshots/schema-N.cbor` is also
-    Important. Those fixtures are immutable by design: replacing one would hide
-    an incompatible layout change.
+  - Modifying `tests/fixtures/snapshots/legacy-raw.cbor`, or the `schema-N.cbor`
+    of a superseded schema, is also Important. Those bytes are frozen: replacing
+    one would hide an incompatible layout change. Only the current-schema
+    fixture may be regenerated, with its ignored regeneration test, after an
+    intentional change to its unreleased layout (see the fixture README).
 - **Restored state lost, unchecked or executed.**
   - A new `Engine` field that `into_engine` sets to a default must be genuinely
     transient (host-session state or an active-evaluation scope). Otherwise
@@ -28,28 +30,28 @@ updating it, is a finding.
   - Restore never evaluates stored code: no salience, default, predicate or
     query-restriction expressions run.
 - **Panics or unbounded work on user input.**
-  - Flag `unwrap`, `expect`, indexing, slicing (byte slicing of UTF-8
-    included) and unchecked arithmetic on anything derived from rule source,
-    builtin arguments, input lines, host values or snapshot bytes.
+  - Flag `unwrap`, `expect`, indexing, slicing (byte slicing of UTF-8 included)
+    and unchecked arithmetic on anything derived from rule source, builtin
+    arguments, input lines, host values or snapshot bytes.
   - Recursion over user-shaped data must stay within the documented limits:
     `MAX_EXPRESSION_DEPTH`, the call-depth cap in `config.rs` and
     `HOST_VALUE_MAX_DEPTH`. Otherwise it uses an explicit work stack, as
     `serialization.rs` and `host.rs` do.
-  - A new evaluation root (load-time salience, defaults, initializers,
-    `eval` / `build`) starts from `eval_depth_floor`.
+  - A new evaluation root (load-time salience, defaults, initializers, `eval` /
+    `build`) starts from `eval_depth_floor`.
   - Every path that ingests source text goes through `check_source_size` /
     `read_source_file` in `source_limits.rs`.
 - **INTEGER arithmetic.** CLIPS INTEGER operations use explicit `wrapping_`,
   `checked_` or `saturating_` methods. Plain `+ - * neg abs` panics in debug
   builds and wraps silently in release. The documented semantics are in
   `docs/compatibility.md` "Math Functions": wrapping, saturating float→int,
-  NaN→0, and operands evaluated only up to the first error. Also flag
-  truncating `as` casts of user `i64` values.
+  NaN→0, and operands evaluated only up to the first error. Also flag truncating
+  `as` casts of user `i64` values.
 - **Output order and float spelling.**
-  - Evaluator output is queued as printout events. A direct `router.write`
-    must flush that queue first (`write_output`, `flush_expression_output`).
-  - Every evaluation boundary drains the queue: loader initializers, nested
-    body items, `clear` and `reset`.
+  - Evaluator output is queued as printout events. A direct `router.write` must
+    flush that queue first (`write_output`, `flush_expression_output`).
+  - Every evaluation boundary drains the queue: loader initializers, nested body
+    items, `clear` and `reset`.
   - FLOATs in CLIPS-visible text go through `formatting::append_clips_float` or
     `value_print`, which produce `%.15g` plus `.0`, and `nan.0`. Never use Rust
     `{}` or `{:?}`.
@@ -63,8 +65,8 @@ updating it, is a finding.
     `with_local_scope`). A manual push followed by `?`, `return` or `break`
     leaks the hold.
   - Code that removes or replaces constructs (`clear`, `build`, redefinition,
-    `undef*`) must respect those holds and report the CLIPS error
-    (CONSTRCT1, CSTRCPSR4).
+    `undef*`) must respect those holds and report the CLIPS error (CONSTRCT1,
+    CSTRCPSR4).
 - **Same fact, every entry point.** One fact form must produce identical facts
   from:
   - top-level `assert` and RHS `assert`;
@@ -72,9 +74,8 @@ updating it, is a finding.
   - `assert-string` and `load-facts`;
   - the host API.
 - **Module and binding time.**
-  - Name lookups resolve in the module CLIPS uses at that point: the
-    assertion's source module, or the current module after a root `reset` or
-    `clear`.
+  - Name lookups resolve in the module CLIPS uses at that point: the assertion's
+    source module, or the current module after a root `reset` or `clear`.
   - A decision made at load time is not re-resolved at fire time against
     registries that may have changed since.
 - **Native fast paths.** A native fast path that replaces an expression must
@@ -82,17 +83,17 @@ updating it, is a finding.
   SYMBOL vs STRING, `i64` limits and exact ordered arity.
 - **Failure class and stage.** A builtin fails the way CLIPS 6.30 does, at the
   same stage.
-  - Load-time rejection uses the restriction strings in
-    `builtin_validation.rs`, which mirror CLIPS `get-function-restrictions`.
-    Load checks stricter than CLIPS reject valid programs.
+  - Load-time rejection uses the restriction strings in `builtin_validation.rs`,
+    which mirror CLIPS `get-function-restrictions`. Load checks stricter than
+    CLIPS reject valid programs.
   - A halting RHS error yields `HaltReason::ActionError` and skips the rest of
     the RHS.
   - A recoverable condition returns FALSE and continues.
 - **Host values and handles** (`src/host.rs`, `docs/host-api.md`).
   - Host-facing APIs validate through `HostValue`.
   - They reject raw core symbols, `FactAddress`, `Void` and over-limit values.
-  - A foreign or stale `FactHandle` returns `ForeignHandle` / `FactNotFound`
-    and never selects some other fact.
+  - A foreign or stale `FactHandle` returns `ForeignHandle` / `FactNotFound` and
+    never selects some other fact.
 - **Focus and the run loop.**
   - `run` and `step` fire only activations from the module on top of the focus
     stack.
@@ -100,48 +101,72 @@ updating it, is a finding.
   - A chunked `continue_run` must give the same result as one equivalent run
     (`docs/compatibility.md` "Logical Run Continuation").
   - An action error does not set the halt flag.
+- **Loop and query budget.** A new loop, query traversal or delayed query body
+  charges the shared per-activation budget
+  (`EngineConfig::max_action_loop_iterations`) through
+  `evaluator::consume_action_loop_iteration`, which reports
+  `ActionIterationLimit`. A new evaluation entry point starts the budget with
+  `begin_action_loop_budget_if_inactive` (as `eval_with_budget` does). Skipping
+  either lets rule source drive unbounded work.
+- **Host value portability.** Only host values containing a SYMBOL or
+  INSTANCE-NAME carry an engine owner (`HostFact::value` in `src/host.rs`).
+  Integers, floats, strings and symbol-free multifields captured from a fact
+  stay portable to other engines and after `clear`. Stamping an owner on them
+  makes valid assertions fail with `ForeignHandle`. `HostValue::multifield`
+  rejects mixed owners, and a raw symbol never borrows provenance from an owned
+  neighbour.
 
 ## Always check
 
 - **Builtin added or changed.** Update in the same PR:
-  - `is_builtin_callable` and `dispatch_builtin` in the evaluator, plus the
-    introspection and environment `is_builtin` lists;
+  - `is_builtin_callable` and `dispatch_builtin` in the evaluator or, for a
+    builtin implemented in `introspection.rs` or `environment.rs`, that module's
+    `is_builtin` list and `eval` (the evaluator delegates to them);
   - the restriction table in `builtin_validation.rs`;
   - the `docs/compatibility.md` §16.10 entry;
   - a corpus case with a CLIPS golden.
 
   A function recognized but not dispatchable is a common miss.
+
 - **Snapshot schema bump checklist.**
   - A new `schema-N.clp` / `schema-N.cbor` pair with a resume test.
   - A test that schema N−1 is rejected.
   - The fixture README.
-  - `docs/snapshots.md`: the current-schema sentence, the envelope table row
-    and the rejection paragraph.
+  - `docs/snapshots.md`: the current-schema sentence, the envelope table row and
+    the rejection paragraph.
   - `docs/migration.md`: the schema section and its list of rejected schemas.
     That list has been missed before.
+  - The site pages that state the current schema version:
+    `site/src/content/docs/docs/embedding.md` and
+    `site/src/content/docs/docs/index.md`.
 - **Public API changes.** A new variant on `EngineError`, `EvalError`,
   `ActionError`, `LoadError`, `HaltReason`, `SerializationError` or `Value`, or
-  any new public field or signature, needs a `docs/migration.md` entry. The
-  compiler checks the FFI, Python and Node mappings. It does not check
-  `bindings/go`, `bindings/swift` or `packages/ferric/src/types.ts`, so check
-  those by hand.
+  any new public field on a struct that callers build with a literal, or any
+  changed or removed public item or signature, needs a `docs/migration.md`
+  entry. A purely additive API, such as a new method, does not. The compiler
+  checks the FFI, Python and Node mappings. It does not check `bindings/go`,
+  `bindings/swift` or `packages/ferric/src/types.ts`, so check those by hand.
 - **New `Value` variant.** Also update the `value_print` contexts, host
-  provenance checks, `builtin_validation::literal_matches` and snapshot
-  validation.
-- **Numeric and formatting kernels.** The Kani harnesses under
-  `src/{evaluator,formatting,value_print,field_scanner}/kani_proofs.rs` call
-  these kernels by name, so the root file's formal-verification rules apply.
-- **Limit constants.** A change to any of these updates `docs/snapshots.md`
-  "Envelope and limits" and `docs/compatibility.md` "Source and compiled network
-  limits", and keeps `serialization/acceptance_tests.rs` passing:
+  provenance checks and snapshot validation. If the variant also gets a source
+  literal (a new parser `LiteralKind`), update
+  `builtin_validation::literal_matches` as well.
+- **Kernels with Kani harnesses.** The harnesses under
+  `src/{evaluator,formatting,value_print,field_scanner,source_limits,random,qualified_name}/kani_proofs.rs`
+  call production kernels by name, so the root file's formal-verification rules
+  apply to changes in those modules.
+- **Limit constants.** A change to any of these updates every doc that states
+  it, including `docs/snapshots.md` "Envelope and limits",
+  `docs/compatibility.md` ("Source and compiled network limits", "Recursive
+  Calls", "Slots" and "I/O Functions"), `docs/host-api.md` and the TypeScript
+  binding docs. It also keeps `serialization/acceptance_tests.rs` passing:
   - source bytes, expression depth and the call cap;
   - `HOST_VALUE_MAX_*`;
   - snapshot byte, step and depth limits;
   - format width and precision limits;
   - derived-default bounds.
-- **Tracing macro arguments.** Arguments to `ferric_span!` / `ferric_event!`
-  are side-effect free, because the macros compile to nothing without the
-  `tracing` feature.
+- **Tracing macro arguments.** Arguments to `ferric_span!` / `ferric_event!` are
+  side-effect free, because the macros compile to nothing without the `tracing`
+  feature.
 
 ## Evidence required
 
@@ -150,5 +175,5 @@ updating it, is a finding.
   payload that decodes and then breaks an invariant.
 - An output-order finding shows the sequence of queued and direct writes that
   produces the wrong order.
-- A thread-safety finding needs a real path that mutates shared state. `Send +
-  Sync` is asserted at compile time (`tests/thread_transfer.rs`).
+- A thread-safety finding needs a real path that mutates shared state.
+  `Send + Sync` is asserted at compile time (`tests/thread_transfer.rs`).

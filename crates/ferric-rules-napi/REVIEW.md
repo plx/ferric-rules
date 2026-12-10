@@ -7,10 +7,10 @@ wins.
 
 ## Treat as Important
 
-- **Reentrancy.** Every `#[napi]` `Engine` method takes `&self` and holds one
-  engine reservation (`self.state()` / `engine()` in `src/engine.rs`) for the
-  whole call, including the staging of JS values. `js_to_owned` can run user
-  getters that call back into the same engine. Flag `&mut self` receivers,
+- **Reentrancy.** Every `#[napi]` `Engine` instance method takes `&self` and
+  holds one engine reservation (`self.state()` / `engine()` in `src/engine.rs`)
+  for the whole call, including the staging of JS values. `js_to_owned` can run
+  user getters that call back into the same engine. Flag `&mut self` receivers,
   dropping and re-taking the reservation mid-call, and runtime references that
   escape the reservation.
 - **Engine construction.** Anything that returns an `Engine` goes through the
@@ -30,33 +30,33 @@ wins.
   - CLIPS integers become `number` inside the safe-integer range and `bigint`
     outside it.
   - Fact IDs are always `bigint`.
-- **Address values.** Outgoing `Value::FactAddress` and
-  `Value::ExternalAddress` raise an error. They must never become `null`, a
-  number or a fact ID.
+- **Address values.** Outgoing `Value::FactAddress` and `Value::ExternalAddress`
+  raise an error. They must never become `null`, a number or a fact ID.
 - **Input shape.**
   - `null` and `undefined` are rejected at any depth.
-  - Nesting stays capped at `HOST_VALUE_MAX_DEPTH`, and the total value count
-    at `HOST_VALUE_MAX_ITEMS`.
+  - Nesting stays capped at `HOST_VALUE_MAX_DEPTH`, and the total value count at
+    `HOST_VALUE_MAX_ITEMS`.
   - The symbol marker is accepted only as an own boolean `true` beside a string
     `value`.
 - **Error classes.** `engine_error_class` and `load_error_class` are exhaustive
   matches, and a new runtime error variant needs a deliberate class (contract
   §6.1), not a `_ =>` fallback. Every prefix must also exist in `ERROR_REGISTRY`
   (`packages/ferric/src/types.ts`) and `FERRIC_ERROR_CODES`
-  (`packages/ferric/src/wire.ts`); otherwise JS sees a plain `Error`. Keep the
+  (`packages/ferric/src/wire.ts`); otherwise the sync `Engine` throws a plain
+  `Error` and the worker path a generic `FerricError`. Keep the
   parse-before-compile precedence in `load_errors_to_napi`.
 - **Enum discriminants are ABI.** Strategy, Encoding, Format, HaltReason and
   FactType values are duplicated in `packages/ferric/src/types.ts` and as
-  numeric literals in `worker.ts` / `pool-worker.ts`. Renumbering is a break.
-  Removed snapshot formats stay rejected, and their numbers are never reused
-  (see `src/config.rs`).
+  numeric literals in `worker.ts` / `pool-worker.ts` (HaltReason only).
+  Renumbering is a break. Removed snapshot formats stay rejected, and their
+  numbers are never reused (see `src/config.rs`).
 
 ## Always check
 
 - **New or changed `#[napi]` methods** update all of the following in the same
   PR:
-  - `NativeEngine` in `packages/ferric/src/native.ts`, which the public
-    `Engine` type derives from;
+  - `NativeEngine` in `packages/ferric/src/native.ts`, which the public `Engine`
+    type derives from;
   - the worker dispatch, plus `pool-worker.ts` and `EngineProxy` if the method
     is exposed there;
   - `EngineHandle`;
@@ -75,5 +75,5 @@ wins.
 
 ## Evidence required
 
-- A precision or truncation finding must name the exact value (for example
-  2^53, or `u32::MAX + 1`) and the conversion that loses it.
+- A precision or truncation finding must name the exact value (for example 2^53,
+  or `u32::MAX + 1`) and the conversion that loses it.

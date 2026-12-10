@@ -10,17 +10,15 @@ Important**, even if every test still passes.
 ## Treat as Important
 
 - **Oracle evaluation fails closed.** `evaluate_oracle` (`compat/oracle.py`)
-  runs two comparisons: each engine against the declaration
-  (`_compare_engine`), and the two engines against each other
-  (`_compare_engines`). Equivalence requires `VALID` evidence on both sides and
-  zero mismatches. Flag any change that drops a comparison scope or a compared
-  field, or that maps `MISSING` or `INVALID` evidence to anything other than
-  unassessed or evidence-failure.
-- **Normalizers stay narrow.** The only normalizers are `fact-ids`,
-  `fact-order` and `float-format`. Each applies only to a declaration that names
-  it, never globally. Flag a new or broadened normalizer. Float normalization
-  must never drop significant digits; an earlier bug turned `10.0001` into
-  `10.`.
+  runs two comparisons: each engine against the declaration (`_compare_engine`),
+  and the two engines against each other (`_compare_engines`). Equivalence
+  requires `VALID` evidence on both sides and zero mismatches. Flag any change
+  that drops a comparison scope or a compared field, or that maps `MISSING` or
+  `INVALID` evidence to anything other than unassessed or evidence-failure.
+- **Normalizers stay narrow.** The only normalizers are `fact-ids`, `fact-order`
+  and `float-format`. Each applies only to a declaration that names it, never
+  globally. Flag a new or broadened normalizer. Float normalization must never
+  drop significant digits; an earlier bug turned `10.0001` into `10.`.
 - **No vacuous passes.** A declaration needs at least one fixture-specific
   effect. The empty-output control must prove both its effect and zero fixture
   firings (`compat/ci_gate.py`).
@@ -51,9 +49,14 @@ Important**, even if every test still passes.
   - an executed fixture becoming unassessed or absent.
 
   Removing a gap case is never a "fix".
-- **Container isolation.** `docker run` calls that execute fixture code keep
+
+- **Container isolation.** The corpus reference run (`run_reference` in
+  `compat/corpus.py`) keeps
   `--network none --read-only --cap-drop ALL --security-opt no-new-privileges`
-  and force-remove the named container on timeout (see `compat/corpus.py`).
+  and force-removes its named container on timeout. The other fixture-executing
+  `docker run` calls (`scripts/clips-reference.sh` for `compat/run.py`, and
+  `perf/collect.py`) lack these flags, so moving a corpus run onto them weakens
+  isolation.
 - **Head tooling runs against the base checkout.** `compat-compare.yml` and
   `perf-compare.yml` run this package from the PR head against the base
   revision. Hard-coded crate names, paths or manifest schemas that break on an
@@ -64,10 +67,15 @@ Important**, even if every test still passes.
     under `.ferric-compat/`.
   - Relative `--ferric-bin` paths are resolved before any change of working
     directory.
-  - A truncated authenticated record means an interrupted run, never a harness
-    pass.
-- **Scanner** (`compat/scan.py`). It stays aware of strings, comments and
-  instance names. Scanner findings never count as execution results.
+  - A run killed by timeout or signal before the observer finished any
+    authenticated record (empty lifecycle, only the issues in
+    `_EMPTY_INTERRUPTION_PROTOCOL_ISSUES` such as `truncated-native-record`) is
+    recorded as that interruption, not as a harness failure. Do not extend that
+    allowance to runs that produced authenticated evidence.
+- **Scanner** (`compat/scan.py`, using `scan_features` in `_clips_parser.py`).
+  Strings, comments and symbol substrings never create detections, and
+  tokenization follows CLIPS 6.30 `ScanSymbol` terminators. Scanner findings
+  never count as execution results.
 - **Bindings-conformance runner** (`bindings_conformance.py`).
   - Keep `REQUIRED_BINDINGS` and `REQUIRED_SEMANTICS`.
   - Omitted, duplicate or unknown case IDs stay errors.
@@ -81,9 +89,11 @@ Important**, even if every test still passes.
   must be mirrored in the others:
   - `docker/clips-reference/ferric-clips-observer.c`;
   - `crates/ferric-rules-cli/src/commands/compat_observe.rs`;
-  - `compat/oracle.py`, `compat/run.py` and `compat/projection.py`.
+  - `compat/clips_oracle.py` (native record parsing and HMAC checks),
+    `compat/oracle.py`, `compat/run.py` and `compat/projection.py`.
 
   Scenario size limits must also stay identical across the three.
+
 - **Lockfile.** `uv.lock` stays current; CI uses `--locked`.
 
 ## Evidence required

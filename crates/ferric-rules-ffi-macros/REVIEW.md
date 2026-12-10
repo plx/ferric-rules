@@ -14,19 +14,21 @@ ABI. Every exported function in `crates/ferric-rules-ffi` depends on it.
 
   Flag a change that lets the implementation keep `pub`, `extern "C"` or
   `#[no_mangle]`, or that calls it outside `invoke`.
+
 - **Per-engine panic diagnostics depend on the parameter name.** Only a
   parameter named exactly `engine`, of type `*const FerricEngine` or
   `*mut FerricEngine`, gets the per-engine panic diagnostic. A change to that
   detection, or a new export whose handle parameter has another name, silently
   loses the documented per-engine message.
-- **`global_only`.** Ownership-consuming exports must use `global_only`.
+- **`global_only`.** An export that consumes its `engine` handle
+  (`ferric_engine_free`, `ferric_engine_free_unchecked`) must use `global_only`.
   Otherwise the containment path would lock the diagnostics mutex inside a
   handle that may already be freed.
-- **Test-only code paths.** Panic injection stays behind
-  `cfg(ferric_ffi_test_panic_injection)`, never in normal builds.
 
 ## Always check
 
-- Macro changes come with `cargo test -p ferric-rules-ffi` and
-  `just ffi-panic-harness`, which exercises both the debug and the release FFI
-  profiles.
+- A behaviour change to wrapper generation or panic-target inference comes with
+  a test that fails without it: a case in
+  `crates/ferric-rules-ffi/tests/c/panic_containment.c` (which CI's
+  `just ffi-panic-harness` runs under `ffi-dev` and `ffi-release`) or a Rust
+  test in `crates/ferric-rules-ffi`.

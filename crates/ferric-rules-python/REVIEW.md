@@ -12,12 +12,15 @@ contract" is normative.
   - Short operations use `try_lock`. If the mutex is busy, they wait for it
     while detached, then retry attached.
   - Long operations acquire and release the mutex entirely while detached.
-  - Inputs are size-checked and copied into owned values before detaching (see
-    `src/engine.rs`).
+  - Inputs (source text, snapshot bytes, paths) are copied into owned values
+    before detaching. Only `from_snapshot` checks a size first, against
+    `MAX_SNAPSHOT_BYTES` (see `src/engine.rs`).
 - **Reentrancy.** Any path that converts Python values while holding the engine
   reservation goes through `EngineOperationGuard`. Reentry must raise
-  `FerricRuntimeError`, not deadlock. Python `__eq__`, `__hash__` and
-  `__index__` can call back into the engine.
+  `FerricRuntimeError`, not deadlock. User code can still run during conversion,
+  for example when an unsupported value's error formats its type's `__name__`,
+  which may be a `str` subclass with `__str__` (the `conversion_reentry`
+  scenario in `tests/fixtures/gil_release_handoff.py`).
 - **Lifecycle.**
   - Flag any `unsafe impl Send` or `unsafe impl Sync` on `PyEngine`.
   - Flag any return of creator-thread affinity or thread-local ownership.
@@ -29,7 +32,8 @@ contract" is normative.
   - Each chunk's terminal result is kept.
   - `LimitReached` while the engine is halted becomes `HaltRequested`.
   - Deterministic tests for this live in `tests/test_gil_release.py`.
-- **Error mapping** (`src/error.rs`).
+- **Error mapping** (`src/error.rs`, plus `snapshot_file_error_to_pyerr` and the
+  snapshot errors in `src/engine.rs`).
   - Every `EngineError` and `LoadError` variant is matched explicitly. A `_ =>`
     arm hides new native errors.
   - Snapshot failures map to `FerricSerializationError`, and I/O failures to
@@ -41,9 +45,9 @@ contract" is normative.
   - `bool` is checked before `int`, and `None` is rejected.
   - Fact and external addresses raise `TypeError`. They never become `None` or
     an `int`.
-  - `Symbol`, `String` and `InstanceName` compare equal only to the same
-    wrapper type, and `__hash__` includes a type tag. Equal values with unequal
-    hashes break `dict` and `set` (see `TestHashContract`).
+  - `Symbol`, `String` and `InstanceName` compare equal only to the same wrapper
+    type, and `__hash__` includes a type tag. Equal values with unequal hashes
+    break `dict` and `set` (see `TestHashContract`).
   - The `HOST_VALUE_MAX_DEPTH` and `HOST_VALUE_MAX_ITEMS` budgets stay in force.
   - Template slots are resolved through the template's id, never by template
     name alone.
@@ -54,10 +58,19 @@ contract" is normative.
     `pyproject.toml`).
   - `testing` never becomes a default feature. The consumer smoke asserts that
     the wheel has no `engine_instance_count`.
-  - `PYO3_USE_ABI3_FORWARD_COMPATIBILITY` is forbidden, as
-    `tests/test_support_contract.py` enforces.
+  - `PYO3_USE_ABI3_FORWARD_COMPATIBILITY` is forbidden.
+    `tests/test_support_contract.py` checks only the `justfile`, so look for it
+    in workflows and scripts too.
   - `#[pymodule(gil_used = true)]` stays, because free-threaded CPython is not
     supported.
+- **`halt()` and close cancellation.** `halt()` only sets the token that
+  `ActiveRunControl::publish` created for the active run. It must never set
+  engine state such as `is_halted`, or an idle halt would latch onto the next
+  run. `publish` must keep rechecking `closing` after storing its token under
+  the mutex, which closes the race with a concurrent `close()`. See
+  `test_idle_and_closed_halt_are_idempotent_and_do_not_latch` in
+  `tests/test_gil_release.py` and the `foreign_close` scenario in
+  `tests/fixtures/gil_release_handoff.py`.
 
 ## Always check
 
@@ -66,9 +79,13 @@ contract" is normative.
   - `uv.lock`;
   - `SUPPORTED_MINORS` in `tests/test_support_contract.py`;
   - the Python matrix in `.github/workflows/ci.yml`;
-  - the `cp312-abi3` wheel glob in `scripts/python-consumer-smoke.sh`.
-- **Public name added or removed:** update `tests/test_public_surface.py`, the
-  README, and the bindings-conformance case and Python adapter.
+  - the `cp312-abi3` wheel glob in `scripts/python-consumer-smoke.sh`;
+  - the README ("Supported Python and platforms" and the wheel tag under
+    "Building from source") and the Python entry in `docs/users-guide.md`.
+- **Public name added or removed:** update `tests/test_public_surface.py` and
+  the README. If the name exposes a semantic the other bindings share, also add
+  a bindings-conformance case and handle it in
+  `tests/bindings_conformance_adapter.py`.
 - **GIL release list:** an operation that starts or stops releasing the GIL
   updates the README list (which says it is exact) and
   `tests/test_gil_release.py`.
@@ -77,6 +94,12 @@ contract" is normative.
   `just license-notices`) consistent.
 - **Python dependency changes** update `uv.lock`. CI runs `uv --locked`, and
   `scripts/dependency-check.sh` runs `pip-audit` against the lockfile.
+- **`testing`-feature tests.** Only the "Exercise deterministic GIL and shutdown
+  observations" step in `.github/workflows/ci.yml` builds with
+  `--features testing`, and it runs only `tests/test_gil_release.py`,
+  `tests/test_threading.py` and `tests/test_public_surface.py`. A test gated on
+  `engine_instance_count` or `engine_run_active` in any other file is always
+  skipped in CI unless that step lists the file.
 
 ## Evidence required
 

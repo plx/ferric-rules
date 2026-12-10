@@ -1,34 +1,33 @@
 # Review instructions: `packages/ferric` (`@ferric-rules/node`)
 
-These checks add to the root `REVIEW.md` for changes under this directory. They
-also apply to `src/` and the package's tests. The normative contract is
-`docs/typescript-binding-normative-contract.md`, and it wins over the code and
-the other `docs/typescript-binding-*.md` files. "§" below refers to its
-sections.
+These checks add to the root `REVIEW.md` for changes under this directory. The
+normative contract is `docs/typescript-binding-normative-contract.md`, and it
+wins over the code and the other `docs/typescript-binding-*.md` files. "§" below
+refers to its sections.
 
 ## Treat as Important
 
 - **Run batching** (`batchedRun` in `src/worker.ts`, duplicated in
   `src/pool-worker.ts`).
-  - The first chunk calls native `run()`, and later chunks call
-    `__continueRun`.
+  - The first chunk calls native `run()`, and later chunks call `__continueRun`.
   - After `LimitReached`, check in this order (§5.1): the caller's exhausted
     limit (LimitReached), then a host abort (partial `HaltRequested`), then
     `isHalted` (`HaltRequested`).
   - A host abort never calls native `halt()` (§7.1).
-  - `run({ limit: 0 })` really calls native `run(0)` (§5.5).
+  - `run({ limit: 0 })` really calls native `run(0)` (§5 item 5).
 - **Send rollback.** Every `postMessage` made after a pending entry is
   registered needs a try/catch that rolls back exactly that entry
-  (`this.pending.get(id) === entry`) and rejects the returned Promise with the
-  exact thrown value.
-  - Promise-returning APIs never throw synchronously.
+  (`this.pending.get(id) === entry` in `EngineHandle`, `slot.pending` in
+  `EnginePool.dispatchRequest`) and rejects the returned Promise with the exact
+  thrown value.
+  - A send failure rejects the returned Promise and never escapes as a
+    synchronous throw (§8.1 item 2).
   - Request IDs and the round-robin cursor are never rewound.
   - A pool send failure stays local to its request (§8.1).
 - **`EngineHandle` lifecycle.**
-  - `close()` returns one shared Promise and rejects every pending request,
-    even if `terminate()` fails (§4.2).
-  - A worker `error` or `exit`, including exit code 0, rejects all pending
-    work.
+  - `close()` returns one shared Promise and rejects every pending request, even
+    if `terminate()` fails (§4.2).
+  - A worker `error` or `exit`, including exit code 0, rejects all pending work.
   - A failed `create()` terminates the worker exactly once, awaits it, then
     rejects with the original error object.
 - **`EnginePool` faults and close.**
@@ -44,27 +43,28 @@ sections.
   - A lease exclusively holds a whole worker slot.
   - Leases are admitted FIFO per slot, and proxy calls are serialized.
   - The `AsyncLocalStorage` reentrancy guard wraps the whole
-    `Promise.resolve(fn(proxy))` in `src/engine-pool.ts`. Narrowing it caused a
-    deadlock once.
-  - Every proxy method passes `withActiveLease` before validation or
-    allocation. Precedence is: inactive proxy, then failed slot, then closed,
-    then `AbortError` (§7.3).
+    `Promise.resolve(fn(proxy))` in `src/engine-pool.ts`. Narrowing it lets a
+    returned thenable's `then` reenter the same pool and deadlock behind its own
+    lease.
+  - Every proxy method passes `withActiveLease` before validation or allocation.
+    Precedence is: inactive proxy, then failed slot, then closed, then
+    `AbortError` (§7.3).
 - **Backpressure.**
-  - Capacity is counted per selected slot, across the root queue, waiting
-    leases and the lease-private queue.
+  - Capacity is counted per selected slot, across the root queue, waiting leases
+    and the lease-private queue.
   - Overflow returns a rejected Promise with `EnginePoolQueueFullError` and
     never retries on another slot.
   - The capacity check runs after the lifecycle, abort and validation gates and
     before any bookkeeping (§4.5).
 - **Values crossing the worker boundary.**
-  - Outbound values go through `toWire` and then `fromWireToNative`, and
-    results come back through `toWire` and then `fromWire`.
+  - Outbound values go through `toWire` and then `fromWireToNative`, and results
+    come back through `toWire` and then `fromWire`.
   - Symbols and instance names come back as class instances, strings stay
     strings, and fact IDs stay `bigint`.
   - Conformance-matrix rows: B-002, B-004, D-008 and E-010.
 - **Snapshot buffers.** Copy into an owned `ArrayBuffer` before transferring.
-  Transferring `buf.buffer` directly can detach the caller's `Buffer`, or Node's
-  shared pool memory.
+  Transferring `buf.buffer` directly detaches the caller's `Buffer`, and for a
+  pooled `Buffer` it makes `postMessage` throw `DataCloneError`.
 - **Error reconstruction** (`src/native.ts`, `reconstructError` in
   `engine-handle.ts` and `engine-pool.ts`).
   - Errors thrown by property access are converted too: `Reflect.get` stays
@@ -87,6 +87,28 @@ sections.
   runtime API added after Node 22.0 passes CI and still breaks the floor, unless
   `engines`, contract §2, the README, the API doc and the CI version all change
   together.
+- **Failed-create cause.** When `terminate()` also fails,
+  `attachCreateCleanupCause` in `src/engine-handle.ts` attaches that failure as
+  `cause` whenever it can define or redefine an own configurable `cause` on the
+  primary `Error`, and folds an existing cause into an `AggregateError`. Cleanup
+  never wraps or replaces the primary: a frozen error, a non-configurable own
+  `cause` or a non-`Error` primary becomes the rejection unchanged (§4.2 item 6,
+  matrix D-010).
+- **Send rollback completeness.** Besides deleting the exact pending entry, an
+  owned pool rollback decrements the slot's in-flight count exactly once,
+  removes the request's abort listener, wakes pending-drain waiters, and then
+  continues the lease-private or root FIFO. A queued entry's capacity unit was
+  already reclaimed at dequeue and must not be reclaimed again. `EngineHandle`
+  send failures also remove the `run` abort listener (§8.1 items 3, 5 and 7,
+  §4.5 item 10).
+- **Replaceable signal hooks.** `signal.addEventListener` is user code and can
+  reenter the pool. `evaluate` and proxy `run` install their listener only after
+  the capacity gate, then reapply the lifetime, closed, terminal, abort and
+  capacity gates before allocating an ID (`sendToSlot` / `sendOnLease` in
+  `src/engine-pool.ts`). A queued entry enters its FIFO before its dequeue
+  listener is registered. If registration throws while the entry is still
+  queued, it is removed, reclaimed and rejected with the thrown value (§4.5
+  items 7 and 9).
 
 ## Always check
 
@@ -98,8 +120,7 @@ sections.
 - **Mirrored code changes in pairs.**
   - `worker.ts` ↔ `pool-worker.ts`: batching, dispatch, buffer transfer and
     error payloads.
-  - `engine-handle.ts` ↔ `engine-pool.ts`: `reconstructError` and send
-    rollback.
+  - `engine-handle.ts` ↔ `engine-pool.ts`: `reconstructError` and send rollback.
   - Method lists: `NativeEngine` ↔ worker dispatch ↔ `EngineHandle` ↔
     `pool-worker.ts` / `EngineProxy` / `makeProxy` ↔ the API doc.
 - **Version bumps** move all of these together:
@@ -111,14 +132,14 @@ sections.
 - **`scripts/test-node-package-artifact.mjs`** must keep its coverage.
   - It installs offline into a consumer directory outside the checkout, with an
     empty cache.
-  - It exercises CommonJS, ESM, dynamic import, Node16/NodeNext type
-    resolution and the worker path, and asserts the version and the
-    `__continueRun` privacy check.
+  - It exercises CommonJS, ESM, dynamic import, Node16/NodeNext type resolution
+    and the worker path, and asserts the version and the `__continueRun` privacy
+    check.
   - Flag anything that weakens these. It also reads
     `examples/embedding/launch-selection.clp`.
 - **Tests.**
-  - Use the deterministic seams from `docs/typescript-binding-test-spec.md`,
-    not sleeps.
+  - Use the deterministic seams from `docs/typescript-binding-test-spec.md`, not
+    sleeps.
   - Subprocess tests exit naturally, with no `process.exit()` or `unref()`.
   - Conformance adapters read results from the engine and never report
     constants.
@@ -136,8 +157,7 @@ sections.
   event and microtask interleaving and the contract clause it violates. The
   contract fixes precedence deliberately (§7.3, §8.1).
 - **Leak claims** (listeners, workers, pending entries) must show the path that
-  leaves the resource behind. One inert once-listener after a successful root
-  dispatch is intentional (`docs/typescript-binding-architecture.md`).
+  leaves the resource behind.
 - **Node-compatibility claims** must name the API and the Node version that
   introduced it.
 - **"Missing test" claims** require grepping the test titles for the matrix ID
