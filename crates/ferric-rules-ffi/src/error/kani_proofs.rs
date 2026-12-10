@@ -747,11 +747,11 @@ fn global_borrowed_pointer_survives_second_borrowed_read() {
     let first = unsafe { ferric_last_error_global() };
     let second = unsafe { ferric_last_error_global() };
     assert!(!first.is_null());
-    assert_eq!(first, second);
-    assert!(global_is(Some("e")));
     // Read after the second call: a freed buffer fails Kani's pointer checks.
     assert_eq!(unsafe { *first }, b'e'.cast_signed());
     assert_eq!(unsafe { *first.add(1) }, 0);
+    assert_eq!(first, second);
+    assert!(global_is(Some("e")));
 }
 
 /// The C text the borrowed accessor returns for a stored message, written
@@ -819,13 +819,16 @@ fn check_borrowed_pointer_reuse<'a>(
         Some(message) => {
             let text = spec_borrowed_text(message);
             let reused = text == first_text;
+            // Each pointer is read after the last read call: a freed buffer
+            // fails Kani's pointer checks.
             if reused {
+                assert_reads(p0, text);
                 assert_eq!(p1, p0);
             } else {
-                assert_eq!(unsafe { ferric_last_error_global() }, p1);
+                let p2 = unsafe { ferric_last_error_global() };
+                assert_reads(p1, text);
+                assert_eq!(p2, p1);
             }
-            // After the last read: a freed buffer fails Kani's pointer checks.
-            assert_reads(p1, text);
             reused
         }
     };
