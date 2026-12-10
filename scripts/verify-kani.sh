@@ -188,6 +188,10 @@ for crate in "${crates[@]}"; do
 done
 
 if ! $list_only; then
+    if ((passed + ${#failed[@]} == 0)); then
+        echo "no harness matched; see scripts/verify-kani.sh --list" >&2
+        exit 1
+    fi
     echo "Kani: $passed verified, ${#failed[@]} not verified"
     if ((${#failed[@]} > 0)); then
         printf '  %s\n' "${failed[@]}"
