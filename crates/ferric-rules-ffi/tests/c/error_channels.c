@@ -131,6 +131,17 @@ int main(void) {
         failures++;
     }
     failures += expect_global_error("engine pointer is null");
+
+    /* A repeated borrowed read leaves the global channel unchanged, so the
+     * first pointer stays valid and the same pointer is returned. */
+    const char *borrowed = ferric_last_error_global();
+    const char *reread = ferric_last_error_global();
+    if (borrowed == NULL ||
+        strcmp(borrowed, "engine pointer is null") != 0 ||
+        reread != borrowed) {
+        fprintf(stderr, "repeated global read invalidated the first pointer\n");
+        failures++;
+    }
     failures += expect_engine_error(first, "out_count pointer is null");
     failures += expect_engine_error(second, second_missing);
 
