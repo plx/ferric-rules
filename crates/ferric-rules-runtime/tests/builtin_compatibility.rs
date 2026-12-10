@@ -118,6 +118,18 @@ fn integer_division_and_abs_wrap_at_the_smallest_integer() {
     assert_integer("(abs -9223372036854775807)", i64::MAX);
 }
 
+/// CLIPS 6.30's `AbsFunction` (bmathfun.c) negates a FLOAT only when it is
+/// `< 0.0`, so -0.0 keeps its sign.
+#[test]
+fn float_abs_negates_only_values_below_zero() {
+    assert_float("(abs -0.0)", -0.0);
+    assert_float("(abs -1.5)", 1.5);
+    assert_eq!(
+        output(r#"(defrule check => (printout t (abs -0.0) "|" (abs -1.5) crlf))"#),
+        "-0.0|1.5\n"
+    );
+}
+
 /// INTEGER `+`, `-` and `*` wrap on 64-bit overflow (docs/compatibility.md),
 /// on every step, including the INTEGER prefix of a mixed call before it is
 /// converted to FLOAT.

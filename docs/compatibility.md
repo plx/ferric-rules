@@ -1468,7 +1468,7 @@ its fields have been expanded.
 | `/` | Division; two or more operands, always FLOAT | `(/ 10 3)` => `3.333...`; `(/ 100 2 5)` => `10.0` |
 | `div` | Integer division; two or more operands, FLOAT operands truncated first | `(div 10 3)` => `3`; `(div 100 2 5)` => `10` |
 | `mod` | Remainder; FLOAT `a - trunc(a / b) * b` if either operand is FLOAT, as in CLIPS (not C `fmod`) | `(mod 7.5 2)` => `1.5` |
-| `abs` | Absolute value | `(abs -5)` => `5` |
+| `abs` | Absolute value; a FLOAT is negated only when `< 0.0`, as in CLIPS, so `-0.0` and NaN keep their sign | `(abs -5)` => `5`; `(abs -0.0)` => `-0.0` |
 | `min` | Minimum | `(min 3 7)` => `3` |
 | `max` | Maximum | `(max 3 7)` => `7` |
 | `**` | Power | `(** 2 10)` => `1024.0` |

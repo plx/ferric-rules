@@ -4142,13 +4142,15 @@ fn builtin_abs(
     abs_values(&values, span)
 }
 
-/// Numeric kernel of `abs`, applied to its evaluated operand. INTEGER
-/// `abs` wraps like the rest of INTEGER arithmetic: -9223372036854775808,
-/// the one INTEGER without a positive counterpart, maps to itself.
+/// Numeric kernel of `abs`, applied to its evaluated operand. As in CLIPS,
+/// a FLOAT is negated only when it is `< 0.0`, so -0.0 and NaN keep their
+/// sign bit (`f64::abs` would clear it). INTEGER `abs` wraps like the rest
+/// of INTEGER arithmetic: -9223372036854775808, the one INTEGER without a
+/// positive counterpart, maps to itself.
 fn abs_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
     match as_numeric(&values[0], "abs", span)? {
         Numeric::Int(i) => Ok(Value::Integer(i.wrapping_abs())),
-        Numeric::Flt(f) => Ok(Value::Float(f.abs())),
+        Numeric::Flt(f) => Ok(Value::Float(if f < 0.0 { -f } else { f })),
     }
 }
 
@@ -10312,6 +10314,15 @@ mod tests {
         let expr = call("abs", vec![float(-3.125)]);
         let result = eval_expr(&expr).unwrap();
         assert!(result.structural_eq(&Value::Float(3.125)));
+    }
+
+    #[test]
+    fn eval_abs_float_keeps_sign_bit_of_negative_zero_and_nan() {
+        // CLIPS negates a FLOAT only when it is `< 0.0`; neither value is.
+        let zero = eval_expr(&call("abs", vec![float(-0.0)])).unwrap();
+        assert!(matches!(zero, Value::Float(f) if f.to_bits() == (-0.0_f64).to_bits()));
+        let nan = eval_expr(&call("abs", vec![float(-f64::NAN)])).unwrap();
+        assert!(matches!(nan, Value::Float(f) if f.is_nan() && f.is_sign_negative()));
     }
 
     // -------------------------------------------------------------------

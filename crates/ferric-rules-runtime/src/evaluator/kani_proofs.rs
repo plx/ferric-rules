@@ -58,7 +58,10 @@
 //!   converted (to FLOAT for `/`, to INTEGER for `div`), starts the
 //!   quotient, and each later operand, converted the same way, divides it,
 //!   with a zero check per divisor.
-//! - `mod abs round ceiling floor integer float`, the comparisons and `eq`:
+//! - `abs`: CLIPS 6.30 `AbsFunction` (bmathfun.c) negates its operand only
+//!   when it is below zero (`< 0.0` for a FLOAT), so -0.0 and NaNs are
+//!   returned unchanged.
+//! - `mod round ceiling floor integer float`, the comparisons and `eq`:
 //!   docs/compatibility.md 16.10 and the functions' doc comments, with the
 //!   CLIPS 6.30 reference corpus (tests/clips_compat/corpus/stdlib) where
 //!   cited. `mod`'s FLOAT result is the documented formula
@@ -84,7 +87,9 @@
 //!   3 INTEGERs, INTEGER, INTEGER, FLOAT and 3 FLOATs): result type only.
 //!   `+`/`*` with no operands give 0/1.
 //! - Unary `-` and `abs`: exact for every INTEGER (-2^63 wraps to itself)
-//!   and every FLOAT (sign bit flipped / cleared, NaNs included).
+//!   and every FLOAT. `-` flips the sign bit (any NaN for NaN); `abs` flips
+//!   it for a FLOAT below zero and returns any other, -0.0 and every NaN
+//!   included, bit for bit.
 //! - `/` (all payloads): on two operands, `DivisionByZero` exactly for an
 //!   INTEGER 0, 0.0 or -0.0 divisor, otherwise a FLOAT, no panic;
 //!   `(/ x 1)` and `(/ x 1.0)` return x converted to FLOAT. Exact IEEE
@@ -162,7 +167,9 @@
 //! `+ - *` converted each INTEGER on its own instead of the INTEGER prefix,
 //! and that `ceiling`/`floor` changed INTEGERs beyond 2^53; those were fixed
 //! (regression tests in tests/builtin_compatibility.rs and the evaluator's
-//! unit tests), and the harnesses that reported them now verify.
+//! unit tests), and the harnesses that reported them now verify. The `abs`
+//! reference first cleared a FLOAT's sign bit, as the kernel did; CLIPS
+//! keeps it for -0.0 and NaNs, so both now follow `AbsFunction`.
 //!
 //! NaN generation. Kani's default checks include CBMC's NaN check, which
 //! fails on a floating-point operation that produces NaN from non-NaN
@@ -461,6 +468,9 @@ fn same_float(a: f64, b: f64) -> bool {
 enum Outcome {
     Int(i64),
     Flt(f64),
+    /// A FLOAT with exactly these bits, a NaN's sign and payload included:
+    /// the result of an operation that returns its operand or negates it.
+    FltBits(f64),
     /// `EvalError::DivisionByZero` naming the function.
     DivZero,
 }
@@ -472,6 +482,9 @@ fn check(result: &Result<Value, EvalError>, function: &str, expected: Outcome) {
         }
         Outcome::Flt(x) => {
             assert!(matches!(result, Ok(Value::Float(y)) if same_float(*y, x)));
+        }
+        Outcome::FltBits(x) => {
+            assert!(matches!(result, Ok(Value::Float(y)) if y.to_bits() == x.to_bits()));
         }
         Outcome::DivZero => {
             assert!(matches!(
@@ -929,12 +942,26 @@ fn spec_negate(n: Num) -> Outcome {
     }
 }
 
-/// `abs` clears the sign bit of a FLOAT; an INTEGER's magnitude is exact,
-/// wrapping: |-2^63| is -2^63.
+/// `abs` as CLIPS 6.30's `AbsFunction` (bmathfun.c) computes it: an operand
+/// below zero is negated, any other is returned unchanged. A FLOAT is below
+/// zero when its sign bit is set and the rest of its encoding is a nonzero
+/// magnitude no larger than infinity's; -0.0 and NaNs of either sign are
+/// not, so they keep every bit, and negation flips the sign bit. An
+/// INTEGER's magnitude is exact, wrapping: |-2^63| is -2^63.
 fn spec_abs(n: Num) -> Outcome {
     match n {
         Num::I(i) => Outcome::Int(spec_wrap(i128::from(i).abs())),
-        Num::F(f) => Outcome::Flt(f64::from_bits(f.to_bits() & !SIGN_BIT)),
+        Num::F(f) => {
+            let bits = f.to_bits();
+            let magnitude = bits & !SIGN_BIT;
+            let below_zero =
+                bits & SIGN_BIT != 0 && magnitude != 0 && magnitude <= f64::INFINITY.to_bits();
+            Outcome::FltBits(f64::from_bits(if below_zero {
+                bits ^ SIGN_BIT
+            } else {
+                bits
+            }))
+        }
     }
 }
 
@@ -972,10 +999,11 @@ fn run_unary(kernel: Kernel, name: &str, spec: fn(Num) -> Outcome) {
 }
 
 /// `abs` agrees with the reference for every INTEGER and every FLOAT bit
-/// pattern: a FLOAT's sign bit is cleared, an INTEGER's magnitude is exact,
-/// and -2^63, the one INTEGER without a positive counterpart, wraps to
-/// itself (`(abs -9223372036854775808)` panicked in debug builds before
-/// `abs_values` used `wrapping_abs`).
+/// pattern: a FLOAT below zero has its sign bit flipped and any other FLOAT,
+/// -0.0 and every NaN included, is returned bit for bit; an INTEGER's
+/// magnitude is exact, and -2^63, the one INTEGER without a positive
+/// counterpart, wraps to itself (`(abs -9223372036854775808)` panicked in
+/// debug builds before `abs_values` used `wrapping_abs`).
 #[kani::proof]
 #[kani::unwind(7)]
 fn abs_matches_reference() {
@@ -1034,7 +1062,7 @@ fn check_kind(result: &Result<Value, EvalError>, function: &str, expected: Outco
         Outcome::Int(_) => {
             assert!(matches!(result, Ok(Value::Integer(_))));
         }
-        Outcome::Flt(_) => {
+        Outcome::Flt(_) | Outcome::FltBits(_) => {
             assert!(matches!(result, Ok(Value::Float(_))));
         }
         Outcome::DivZero => check(result, function, expected),
