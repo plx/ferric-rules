@@ -4089,7 +4089,9 @@ fn builtin_abs(
     let values = eval_args(ctx, args)?;
     match as_numeric(&values[0], "abs", span)? {
         Numeric::Int(i) => Ok(Value::Integer(i.abs())),
-        Numeric::Flt(f) => Ok(Value::Float(f.abs())),
+        // CLIPS negates a FLOAT only when it is `< 0.0`, so `-0.0` and NaN
+        // keep their sign bit (unlike `f64::abs`, which clears it).
+        Numeric::Flt(f) => Ok(Value::Float(if f < 0.0 { -f } else { f })),
     }
 }
 
@@ -10166,6 +10168,15 @@ mod tests {
         let expr = call("abs", vec![float(-3.125)]);
         let result = eval_expr(&expr).unwrap();
         assert!(result.structural_eq(&Value::Float(3.125)));
+    }
+
+    #[test]
+    fn eval_abs_float_keeps_sign_bit_of_negative_zero_and_nan() {
+        // CLIPS negates a FLOAT only when it is `< 0.0`; neither value is.
+        let zero = eval_expr(&call("abs", vec![float(-0.0)])).unwrap();
+        assert!(matches!(zero, Value::Float(f) if f.to_bits() == (-0.0_f64).to_bits()));
+        let nan = eval_expr(&call("abs", vec![float(-f64::NAN)])).unwrap();
+        assert!(matches!(nan, Value::Float(f) if f.is_nan() && f.is_sign_negative()));
     }
 
     // -------------------------------------------------------------------

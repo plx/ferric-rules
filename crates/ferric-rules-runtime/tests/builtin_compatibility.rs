@@ -38,6 +38,15 @@ fn modulo_preserves_fractional_operands_and_result_kind() {
     );
 }
 
+// CLIPS 6.30 negates a FLOAT only when it is `< 0.0`, so `-0.0` keeps its sign.
+#[test]
+fn float_abs_negates_only_values_below_zero() {
+    assert_eq!(
+        output(r#"(defrule check => (printout t (abs -0.0) "|" (abs -1.5) crlf))"#),
+        "-0.0|1.5\n"
+    );
+}
+
 #[test]
 fn both_length_names_count_lexeme_bytes_and_multifield_fields() {
     assert_eq!(
