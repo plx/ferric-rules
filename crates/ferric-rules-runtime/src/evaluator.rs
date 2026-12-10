@@ -3885,26 +3885,31 @@ fn eval_args(ctx: &mut EvalContext<'_>, args: &[RuntimeExpr]) -> Result<Vec<Valu
 // Arithmetic built-ins
 // ---------------------------------------------------------------------------
 
+// The builtins `+ - * / div` pass their operands to the kernels as an
+// iterator that evaluates each argument only when the kernel reads it. As in
+// CLIPS 6.30 (each of `AdditionFunction` .. `DivFunction` calls
+// `GetNumericArgument` per operand), an operand that is not a number, or a
+// zero divisor of `/` or `div`, ends the call before any later operand is
+// evaluated.
+
 /// `+` (variadic, 0+ args, identity=0)
 fn builtin_add(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
-    let values = eval_args(ctx, args)?;
-    add_values(&values, span)
+    add_operands(
+        args.iter()
+            .map(|arg| as_numeric(&eval_inner(ctx, arg)?, "+", span)),
+    )
 }
 
-/// Numeric kernel of `+`, applied to its evaluated operands.
-fn add_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
-    fold_arithmetic(
-        Numeric::Int(0),
-        values,
-        "+",
-        span,
-        i64::wrapping_add,
-        |a, b| a + b,
-    )
+/// Numeric kernel of `+`: the sum of its operands, read in order (see
+/// `fold_arithmetic`).
+fn add_operands(
+    operands: impl Iterator<Item = Result<Numeric, EvalError>>,
+) -> Result<Value, EvalError> {
+    fold_arithmetic(Numeric::Int(0), operands, i64::wrapping_add, |a, b| a + b)
 }
 
 /// The running total of `+`, `-` and `*` as CLIPS 6.30 keeps it (Basic
@@ -3915,18 +3920,16 @@ fn add_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, Eval
 /// OP x`); after that, every operand, INTEGER or FLOAT, is converted to
 /// FLOAT and applied to the FLOAT total. So `(+ 9007199254740993 1 0.5)` is
 /// 9007199254740994.0, which converting each INTEGER on its own would round
-/// to 9007199254740992.0.
+/// to 9007199254740992.0. The first operand that is an error ends the fold.
 #[allow(clippy::cast_precision_loss)]
 fn fold_arithmetic(
     mut total: Numeric,
-    operands: &[Value],
-    function: &str,
-    span: Option<&SourceSpan>,
+    operands: impl Iterator<Item = Result<Numeric, EvalError>>,
     integer_op: impl Fn(i64, i64) -> i64,
     float_op: impl Fn(f64, f64) -> f64,
 ) -> Result<Value, EvalError> {
     for operand in operands {
-        total = match (total, as_numeric(operand, function, span)?) {
+        total = match (total, operand?) {
             (Numeric::Int(a), Numeric::Int(b)) => Numeric::Int(integer_op(a, b)),
             (Numeric::Int(a), Numeric::Flt(b)) => Numeric::Flt(float_op(a as f64, b)),
             (Numeric::Flt(a), Numeric::Int(b)) => Numeric::Flt(float_op(a, b as f64)),
@@ -3946,21 +3949,24 @@ fn builtin_sub(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_min("-", args, 1, span)?;
-    let values = eval_args(ctx, args)?;
-    sub_values(&values, span)
+    sub_operands(
+        args.iter()
+            .map(|arg| as_numeric(&eval_inner(ctx, arg)?, "-", span)),
+    )
 }
 
-/// Numeric kernel of `-`, applied to its evaluated operands: the first
-/// operand starts the total (see `fold_arithmetic`), and each later one is
-/// subtracted from it.
-fn sub_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
-    let Some((first, rest)) = values.split_first() else {
+/// Numeric kernel of `-`: the first operand starts the total (see
+/// `fold_arithmetic`), and each later one is subtracted from it.
+fn sub_operands(
+    mut operands: impl ExactSizeIterator<Item = Result<Numeric, EvalError>>,
+) -> Result<Value, EvalError> {
+    let Some(first) = operands.next() else {
         // Not reachable from the builtin, which requires an operand; CLIPS's
         // `SubtractionFunction` returns its initial total, 0.
         return Ok(Value::Integer(0));
     };
-    let first = as_numeric(first, "-", span)?;
-    if rest.is_empty() {
+    let first = first?;
+    if operands.len() == 0 {
         // Unary negation. Not reachable from source (`-` takes two or more
         // operands at load, after `funcall` and after `expand$`). INTEGER
         // negation wraps like the rest of INTEGER arithmetic, so
@@ -3971,7 +3977,7 @@ fn sub_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, Eval
             Numeric::Flt(f) => Value::Float(-f),
         });
     }
-    fold_arithmetic(first, rest, "-", span, i64::wrapping_sub, |a, b| a - b)
+    fold_arithmetic(first, operands, i64::wrapping_sub, |a, b| a - b)
 }
 
 /// `*` (variadic, 0+ args, identity=1)
@@ -3980,20 +3986,18 @@ fn builtin_mul(
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
-    let values = eval_args(ctx, args)?;
-    mul_values(&values, span)
+    mul_operands(
+        args.iter()
+            .map(|arg| as_numeric(&eval_inner(ctx, arg)?, "*", span)),
+    )
 }
 
-/// Numeric kernel of `*`, applied to its evaluated operands.
-fn mul_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
-    fold_arithmetic(
-        Numeric::Int(1),
-        values,
-        "*",
-        span,
-        i64::wrapping_mul,
-        |a, b| a * b,
-    )
+/// Numeric kernel of `*`: the product of its operands, read in order (see
+/// `fold_arithmetic`).
+fn mul_operands(
+    operands: impl Iterator<Item = Result<Numeric, EvalError>>,
+) -> Result<Value, EvalError> {
+    fold_arithmetic(Numeric::Int(1), operands, i64::wrapping_mul, |a, b| a * b)
 }
 
 /// `/` (2+ args, float division)
@@ -4003,24 +4007,30 @@ fn builtin_div(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_min("/", args, 2, span)?;
-    let values = eval_args(ctx, args)?;
-    div_values(&values, span)
+    div_operands(
+        args.iter()
+            .map(|arg| as_float(&eval_inner(ctx, arg)?, "/", span)),
+        span,
+    )
 }
 
-/// Numeric kernel of `/`, applied to its evaluated operands, as CLIPS 6.30's
-/// `DivisionFunction` computes it with auto-float-dividend on (the
-/// default): the first operand, converted to FLOAT, starts the quotient, and
-/// each later operand, converted to FLOAT, divides it. A zero divisor
-/// (INTEGER 0, 0.0 or -0.0) in any position is an error.
-fn div_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
-    let Some((dividend, divisors)) = values.split_first() else {
+/// Numeric kernel of `/`, on its operands converted to FLOAT, as CLIPS
+/// 6.30's `DivisionFunction` computes it with auto-float-dividend on (the
+/// default): the first operand starts the quotient, and each later operand
+/// divides it. A zero divisor (INTEGER 0, 0.0 or -0.0) in any position is an
+/// error, read before the operands after it.
+fn div_operands(
+    mut operands: impl Iterator<Item = Result<f64, EvalError>>,
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
+    let Some(dividend) = operands.next() else {
         // Not reachable from the builtin, which requires two operands;
         // CLIPS's `DivisionFunction` returns its initial total, 1.0.
         return Ok(Value::Float(1.0));
     };
-    let mut quotient = as_float(dividend, "/", span)?;
-    for divisor in divisors {
-        let divisor = as_float(divisor, "/", span)?;
+    let mut quotient = dividend?;
+    for divisor in operands {
+        let divisor = divisor?;
         if divisor == 0.0 {
             return Err(EvalError::DivisionByZero {
                 function: "/".to_string(),
@@ -4039,8 +4049,11 @@ fn builtin_int_div(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_min("div", args, 2, span)?;
-    let values = eval_args(ctx, args)?;
-    int_div_values(&values, span)
+    int_div_operands(
+        args.iter()
+            .map(|arg| int_div_operand(&eval_inner(ctx, arg)?, span)),
+        span,
+    )
 }
 
 /// An operand of `div` as an INTEGER: a FLOAT truncates toward zero,
@@ -4054,22 +4067,25 @@ fn int_div_operand(value: &Value, span: Option<&SourceSpan>) -> Result<i64, Eval
     })
 }
 
-/// Numeric kernel of `div`, applied to its evaluated operands, as CLIPS
-/// 6.30's `DivFunction` computes it: every operand is converted to an
-/// INTEGER (`int_div_operand`), the first starts the quotient, and each later
-/// one divides it, truncating toward zero. A divisor that converts to 0 is
-/// an error. The quotient wraps like the rest of INTEGER arithmetic, so the
-/// one quotient that is not representable, -9223372036854775808 divided by
-/// -1, is -9223372036854775808.
-fn int_div_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
-    let Some((dividend, divisors)) = values.split_first() else {
+/// Numeric kernel of `div`, on its operands converted to INTEGERs
+/// (`int_div_operand`), as CLIPS 6.30's `DivFunction` computes it: the
+/// first operand starts the quotient, and each later one divides it,
+/// truncating toward zero. A divisor that converts to 0 is an error, read
+/// before the operands after it. The quotient wraps like the rest of INTEGER
+/// arithmetic, so the one quotient that is not representable,
+/// -9223372036854775808 divided by -1, is -9223372036854775808.
+fn int_div_operands(
+    mut operands: impl Iterator<Item = Result<i64, EvalError>>,
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
+    let Some(dividend) = operands.next() else {
         // Not reachable from the builtin, which requires two operands;
         // CLIPS's `DivFunction` returns its initial total, 1.
         return Ok(Value::Integer(1));
     };
-    let mut quotient = int_div_operand(dividend, span)?;
-    for divisor in divisors {
-        let divisor = int_div_operand(divisor, span)?;
+    let mut quotient = dividend?;
+    for divisor in operands {
+        let divisor = divisor?;
         if divisor == 0 {
             return Err(EvalError::DivisionByZero {
                 function: "div".to_string(),

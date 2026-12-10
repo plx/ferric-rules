@@ -145,6 +145,68 @@ fn division_takes_two_or_more_operands() {
     }
 }
 
+/// Each later operand divides the running quotient, in source order: with
+/// -9223372036854775808, -1 and 2 the first step wraps (to
+/// -9223372036854775808) before the second halves it, and the FLOAT
+/// quotients round at each step.
+#[test]
+fn division_applies_divisors_left_to_right() {
+    assert_integer(
+        "(div -9223372036854775808 -1 2)",
+        -4_611_686_018_427_387_904,
+    );
+    assert_integer("(div -9223372036854775808 2 -1)", 4_611_686_018_427_387_904);
+    assert_float("(/ 1 3 0.1)", 1.0 / 3.0 / 0.1);
+    assert_float("(/ 1 0.1 3)", 1.0 / 0.1 / 3.0);
+    assert_ne!(
+        (1.0f64 / 3.0 / 0.1).to_bits(),
+        (1.0f64 / 0.1 / 3.0).to_bits()
+    );
+}
+
+/// As in CLIPS 6.30, whose arithmetic functions read each operand with
+/// `GetNumericArgument` in turn, `+ - * / div` evaluate an operand only
+/// after the earlier ones were accepted: a non-numeric operand, or a zero
+/// divisor of `/` or `div`, ends the call (and the rule's actions) before
+/// any later operand is evaluated.
+#[test]
+fn arithmetic_stops_evaluating_operands_at_the_first_error() {
+    for (call, error) in [
+        ("(+ (create$ x) LATER)", "type error"),
+        ("(- (create$ x) LATER)", "type error"),
+        ("(* (create$ x) LATER)", "type error"),
+        ("(/ (create$ x) LATER)", "type error"),
+        ("(div (create$ x) LATER)", "type error"),
+        ("(/ 2 (create$ x) LATER)", "type error"),
+        ("(div 2 (create$ x) LATER)", "type error"),
+        ("(/ 2 0 LATER)", "division by zero"),
+        ("(/ 2 1 -0.0 LATER)", "division by zero"),
+        ("(div 2 0.5 LATER)", "division by zero"),
+        ("(div 2 1 0 LATER)", "division by zero"),
+    ] {
+        let call = call.replace("LATER", "(progn (printout t later) 1)");
+        let mut engine = Engine::with_rules(&format!(
+            "(defrule fail => (printout t first) {call} (assert (after)))"
+        ))
+        .unwrap();
+        assert_eq!(
+            engine.run(RunLimit::Unlimited).unwrap().halt_reason,
+            HaltReason::ActionError,
+            "{call}"
+        );
+        assert_eq!(engine.fact_count(), 0, "{call}");
+        assert_eq!(engine.get_output("t"), Some("first"), "{call}");
+        assert!(
+            engine
+                .action_diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.to_string().contains(error)),
+            "{call}: {:?}",
+            engine.action_diagnostics()
+        );
+    }
+}
+
 /// `ceiling` and `floor` return an INTEGER operand unchanged, as `round`
 /// does; only a FLOAT operand is rounded.
 #[test]

@@ -9,16 +9,21 @@
 //! (a std hash map with `RandomState` inside the engine), which Kani cannot
 //! model. The numeric kernel of each builtin (everything after its operands
 //! are evaluated and arity-checked) is therefore a private function that the
-//! builtin calls: `add_values`, `sub_values`, `mul_values` (all three
-//! through `fold_arithmetic`), `div_values`, `int_div_values`,
-//! `mod_numeric`, `abs_values`, `round_values`, `ceiling_values`,
-//! `floor_values`, `to_integer_value`, `to_float_value`, `integer_is_even`,
-//! `integer_is_odd`, and, for the builtins that evaluate their operands
-//! lazily, one loop step: `extremum_step` (`min`/`max`) and `cmp_chain_link`
-//! (comparison chains). The harnesses call these production functions and
-//! `NumericComparison::matches`, `as_numeric`, `as_float`, `is_truthy` and
-//! `Value::structural_eq` directly; for `min`/`max` and the chains they
-//! restate the builtin's three-line loop around the production step.
+//! builtin calls: `mod_numeric`, `abs_values`, `round_values`,
+//! `ceiling_values`, `floor_values`, `to_integer_value`, `to_float_value`,
+//! `integer_is_even`, `integer_is_odd`; for `+ - * / div`, which, as in
+//! CLIPS, evaluate each operand only when the previous ones were accepted,
+//! `add_operands`, `sub_operands`, `mul_operands` (all three through
+//! `fold_arithmetic`), `div_operands` and `int_div_operands`, which take an
+//! iterator of converted operands (the harnesses call them through
+//! `add_values` .. `int_div_values`, defined below, which read evaluated
+//! values with the builtin's own conversion); and, for `min`/`max` and the
+//! comparison chains, which also evaluate lazily, one loop step:
+//! `extremum_step` and `cmp_chain_link`. The harnesses call these
+//! production functions and `NumericComparison::matches`, `as_numeric`,
+//! `as_float`, `int_div_operand`, `is_truthy` and `Value::structural_eq`
+//! directly; for `min`/`max` and the chains they restate the builtin's
+//! three-line loop around the production step.
 //!
 //! Running. No extra flags or features: `cargo kani -p ferric-rules-runtime
 //! --harness evaluator::kani_proofs::<name> --exact`, one harness at a time.
@@ -185,9 +190,10 @@
 //! - The builtins' operand evaluation and its order, arity checks,
 //!   `clips_bool` (interning TRUE/FALSE) and the `EvalContext` plumbing; the
 //!   restated `min`/`max` and chain loops are not executed from the
-//!   builtins. (The builtins evaluate every operand before the kernel runs;
-//!   CLIPS stops evaluating at the first non-numeric operand or, for `/`
-//!   and `div`, at the first zero divisor.)
+//!   builtins. That `+ - * / div` stop reading (and so evaluating) operands
+//!   at the first error follows from the kernels returning on it, which the
+//!   harnesses check only through the result (tests in
+//!   tests/builtin_compatibility.rs check the evaluation itself).
 //! - `min`/`max` over three operands of mixed types run end to end (all six
 //!   mixed patterns in one harness exhausted memory after about 250 s: the
 //!   second step overwrites a selection of symbolic type and CBMC unrolls
@@ -218,6 +224,39 @@
 
 use super::*;
 use std::mem::ManuallyDrop;
+
+// ---------------------------------------------------------------------------
+// Kernels of `+ - * / div` on evaluated operands
+// ---------------------------------------------------------------------------
+
+// The builtins `+ - * / div` pass their kernels (`add_operands` ..
+// `int_div_operands`) an iterator that evaluates each argument when it is
+// read and converts it with `as_numeric`, `as_float` or `int_div_operand`
+// under the builtin's name. These entry points read already evaluated values
+// with the same conversion and name instead.
+
+fn add_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
+    add_operands(values.iter().map(|value| as_numeric(value, "+", span)))
+}
+
+fn sub_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
+    sub_operands(values.iter().map(|value| as_numeric(value, "-", span)))
+}
+
+fn mul_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
+    mul_operands(values.iter().map(|value| as_numeric(value, "*", span)))
+}
+
+fn div_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
+    div_operands(values.iter().map(|value| as_float(value, "/", span)), span)
+}
+
+fn int_div_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
+    int_div_operands(
+        values.iter().map(|value| int_div_operand(value, span)),
+        span,
+    )
+}
 
 // ---------------------------------------------------------------------------
 // Abstract operands
