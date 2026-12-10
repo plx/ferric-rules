@@ -51,6 +51,18 @@ does not accept future advisories for the dependency.
 | --- | --- |
 | [GHSA-6w46-j5rx-g56g](https://github.com/advisories/GHSA-6w46-j5rx-g56g), pytest 8.4.2 in Python 3.9 development tests | The patched pytest 9 requires Python >=3.10. Keep the declared Python 3.9 binding support: the suite's `conftest.py` creates an unpredictable private parent using `TemporaryDirectory` and configures pytest's `basetemp` inside it, avoiding the shared `/tmp/pytest-of-USER` path. A regression checks ownership and mode 0700 on POSIX. pytest is absent from wheels. Explicit `--basetemp` overrides are the caller's responsibility. Remove when a fixed Python-3.9-compatible pytest exists or Python 3.9 support is deliberately retired. |
 
+## Reviewed overrides
+
+When a fixed version exists but an intermediate package's declared range
+excludes it, an npm `overrides` entry may lock the fixed version instead of
+adding an advisory exception. The scanner then audits the versions actually
+locked. Each override needs an applicability decision and a removal condition
+here. The override below was reviewed on December 10, 2026.
+
+| Override and affected surface | Applicability, verification, and removal condition |
+| --- | --- |
+| `site`: under `svgo`, `css-select` ^7.0.0 and `css-what` ^8.1.0, for [GHSA-4x64-245j-54h4](https://github.com/advisories/GHSA-4x64-245j-54h4), [GHSA-2xp8-p559-r942](https://github.com/advisories/GHSA-2xp8-p559-r942) and [GHSA-9j36-46c5-8qff](https://github.com/advisories/GHSA-9j36-46c5-8qff) (css-what <8.1.0) | Every Astro 7 release depends on svgo ^4.1.0, and svgo 4.1.0, the latest release, requires css-what ^7 and css-select ^6, so no in-range update exists. Astro loads svgo only when `experimental.svgOptimizer` is configured. The site does not configure it, so the build never parses selectors with css-what, and the advisories are not reachable from the site. The override keeps the vulnerable versions out of the lockfile anyway. With it, svgo 4.1.0 produced byte-identical output on the site's SVGs and a selector-heavy fixture under preset-default, inlineStyles, removeDeprecatedAttrs and removeAttributesBySelector. Re-run that comparison before enabling `experimental.svgOptimizer`. Remove the override when the svgo version Astro depends on accepts css-what >=8.1.0. |
+
 ## September 6 replacement evidence
 
 The baseline scan at `a38de6a852cce3f503467cd000ba7b182c4b5b30` reproduced
