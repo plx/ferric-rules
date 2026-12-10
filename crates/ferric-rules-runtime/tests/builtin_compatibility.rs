@@ -118,6 +118,29 @@ fn integer_division_and_abs_wrap_at_the_smallest_integer() {
     assert_integer("(abs -9223372036854775807)", i64::MAX);
 }
 
+/// INTEGER `+`, `-` and `*` wrap on 64-bit overflow (docs/compatibility.md),
+/// on every step, including the INTEGER prefix of a mixed call before it is
+/// converted to FLOAT.
+#[test]
+fn integer_sum_difference_and_product_wrap_on_overflow() {
+    assert_integer("(+ 9223372036854775807 1)", i64::MIN);
+    assert_integer("(+ 9223372036854775807 1 -1)", i64::MAX);
+    assert_integer("(- -9223372036854775808 1)", i64::MAX);
+    assert_integer("(- -9223372036854775808 1 -1)", i64::MIN);
+    assert_integer("(* 4611686018427387904 2)", i64::MIN);
+    assert_integer("(* 4611686018427387904 4 3)", 0);
+    // The prefix wraps to 2^63 - 1, which converts to 2^63.
+    assert_float(
+        "(- -9223372036854775808 1 0.0)",
+        9_223_372_036_854_775_808.0,
+    );
+    assert_float("(* 4611686018427387904 4 1.0)", 0.0);
+    assert_float(
+        "(* 4611686018427387904 2 -1.0)",
+        9_223_372_036_854_775_808.0,
+    );
+}
+
 /// `/` and `div` take two or more operands, as in CLIPS 6.30 (`(/ <n> <n>+)`):
 /// each later operand divides the running quotient, and a zero divisor in
 /// any position is an error.

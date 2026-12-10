@@ -1513,6 +1513,11 @@ operand that truncates to `0`, such as `0.5`, for `div`) is a division-by-zero
 error. `/` converts every operand to FLOAT, as CLIPS does with its default
 auto-float-dividend setting.
 
+As in CLIPS, `+`, `-`, `*`, `/` and `div` evaluate their operands in order
+and stop at the first one that is not a number or, for `/` and `div`, at the
+first zero divisor: the operands after it are not evaluated, so
+`(/ 1 0 (printout t x))` reports the division by zero without printing.
+
 FLOAT-to-INTEGER conversions (`integer`, the operands of `div`, and `round`,
 `ceiling` and `floor` of a FLOAT) saturate at the 64-bit limits and map NaN to
 `0`: `(integer 1e30)` is `9223372036854775807`. CLIPS uses a C cast there,
