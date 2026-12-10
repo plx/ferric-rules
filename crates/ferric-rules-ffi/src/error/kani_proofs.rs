@@ -34,14 +34,15 @@
 //!   (access during thread teardown).
 //! - `<CString as Default>::default` -> `stub_cstring_default` (the empty C
 //!   string, as std documents it), only in
-//!   `global_borrowed_accessor_nul_message_yields_empty_string`: the real
+//!   `global_borrowed_accessor_nul_message_yields_empty_string` and
+//!   `global_borrowed_pointer_reused_exactly_while_text_unchanged`: the real
 //!   function uses a `c""` literal, which Kani 0.68 does not support.
 //!
 //! # What is proved, on the production code (bounds in brackets)
 //!
 //! - `copy_error_to_buffer_meets_contract_len{0..4}` and
 //!   `copy_error_to_buffer_meets_contract_symbolic_len`: `copy_error_to_buffer`
-//!   meets `spec_copy`, written from the contract table at error.rs:219-232
+//!   meets `spec_copy`, written from the contract table at error.rs:240-253
 //!   (repeated in ferric.h and docs/compatibility.md "Copy-to-Buffer
 //!   Contract"): exact status; exact `*out_len` (0 without a message, else
 //!   message length + 1, also when truncating); exact buffer contents: the
@@ -56,13 +57,13 @@
 //!   length + 2 bytes (34) with arbitrary contents; every `buf_len` up to
 //!   the buffer size, any `usize` for a null `buf`; any prior `*out_len`.]
 //!   The undocumented case (null `buf` with `buf_len > 0`) is
-//!   `InvalidArgument` per error.rs:282; that it also stores the needed size
+//!   `InvalidArgument` per error.rs:303; that it also stores the needed size
 //!   to `*out_len` is asserted as a characterization.
 //! - `global_copy_export_meets_contract`: the exported
 //!   `ferric_last_error_global_copy`, through its generated
 //!   panic-containment wrapper, meets the same specification on the
 //!   current global message, returns `InvalidArgument` without writing
-//!   anything for a null `out_len` (error.rs:228), and leaves the channel
+//!   anything for a null `out_len` (error.rs:249), and leaves the channel
 //!   unchanged. [ASCII messages of length <= 3 (NUL included); channel
 //!   empty, set, replaced or cleared; 6-byte buffer; every `buf_len`.]
 //! - `global_and_engine_channels_refine_option_model`: over every sequence
@@ -89,6 +90,20 @@
 //!   channel keeps the full message. Undocumented: the function doc
 //!   promises the last error message. [ASCII messages of length <= 3 that
 //!   contain a NUL.]
+//! - `global_borrowed_pointer_survives_second_borrowed_read` (regression for
+//!   a fixed use-after-free): a second `ferric_last_error_global` read of an
+//!   unchanged message returns the same pointer, and the first pointer still
+//!   reads the message, as error.rs:186-198 and ferric.h OWNERSHIP AND
+//!   LIFETIME item 2 document. [Concrete message.]
+//! - `global_borrowed_pointer_reused_exactly_while_text_unchanged`
+//!   (`CString::default` stubbed): over every sequence of three steps (record
+//!   a message, clear, or nothing; then read), each read returns null iff
+//!   the channel is empty, else a pointer to exactly the message's C text
+//!   (the message, or the empty string for an interior NUL) and a NUL; when
+//!   the latest earlier non-null read returned the same text, it is the same
+//!   pointer and its buffer is still allocated. So the cached string is
+//!   replaced exactly when a read finds a different text. [ASCII messages of
+//!   length <= 2, NUL included.]
 //! - `generated_wrappers_agree_with_implementations`: for
 //!   `ferric_last_error_global_copy` and `ferric_clear_error_global`, the
 //!   exported wrapper and the generated `__ferric_ffi_impl_*` function give
@@ -104,19 +119,6 @@
 //!   crosses the ABI as a return value), so there is no Rust decoder to
 //!   check; `spec_meaning`'s exhaustive `match` makes a new variant a
 //!   compile error here.
-//!
-//! # Expected failure (reported defect)
-//!
-//! - `global_borrowed_pointer_survives_second_borrowed_read` FAILS by
-//!   design: the documented lifetime of the `ferric_last_error_global`
-//!   pointer ("valid only until the next FFI call that may modify the
-//!   global error channel", error.rs:186-192 and ferric.h) is not honoured:
-//!   a second borrowed read, which leaves the channel unchanged, frees the
-//!   buffer of the first pointer (Kani: "dereference failure: deallocated
-//!   dynamic object" on reading it). See the harness documentation. Also
-//!   reproduced through the C ABI: AddressSanitizer reports a
-//!   heap-use-after-free when a C host reads the first pointer after a
-//!   second `ferric_last_error_global()` call.
 //!
 //! # Gaps
 //!
@@ -231,7 +233,7 @@ struct CopySpec {
     nul_at: Option<usize>,
 }
 
-/// The copy contract, written from the table at error.rs:219-232 (repeated
+/// The copy contract, written from the table at error.rs:240-253 (repeated
 /// in ferric.h and docs/compatibility.md "Copy-to-Buffer Contract"):
 ///
 /// - no message: `NotFound`, `*out_len = 0`;
@@ -245,7 +247,7 @@ struct CopySpec {
 ///   `*out_len = needed`.
 ///
 /// Not in the table: null `buf` with `buf_len > 0`. The safety section only
-/// allows a null `buf` for a size query; error.rs:282 and the engine
+/// allows a null `buf` for a size query; error.rs:303 and the engine
 /// variant's diagnostic ("non-zero buf_len with null buf") classify it as
 /// `InvalidArgument`. That `*out_len` then receives the needed size is not
 /// documented anywhere; it is asserted as a characterization of the code.
@@ -323,7 +325,7 @@ fn check_buffer<const CAP: usize>(
 /// One fully symbolic call of `copy_error_to_buffer` with the message
 /// `text` (present or absent), a caller buffer of `CAP` bytes holding
 /// arbitrary data, null or non-null `buf`, any `buf_len` (`<= CAP` when
-/// `buf` is non-null: the documented precondition error.rs:263), and any
+/// `buf` is non-null: the documented precondition error.rs:284), and any
 /// prior `*out_len`. Returns `(spec, present, buf_is_null, buf_len)`.
 fn run_copy_error_to_buffer<const CAP: usize>(text: &str) -> (CopySpec, bool, bool, usize) {
     let present: bool = kani::any();
@@ -449,7 +451,7 @@ fn global_is(expected: Option<&str>) -> bool {
 /// observes exactly the model after each step and `EngineErrorState::message`
 /// observes the engine model. The model, from the function docs: `set*`
 /// stores the message (error.rs:60, 70, 119), clearing stores nothing
-/// (error.rs:85, 124, 210), `set_engine_and_global_error` stores the same
+/// (error.rs:85, 124, 231), `set_engine_and_global_error` stores the same
 /// message in both (error.rs:78-79), and `try_set_global_error` gives up
 /// without panicking when the slot is already borrowed (error.rs:65-69).
 #[kani::proof]
@@ -540,7 +542,7 @@ fn set_global_error_panics_while_channel_borrowed() {
 /// allowed, possibly after an earlier message was cleared or replaced),
 /// every null / non-null `buf` (6 bytes) and `out_len`, and every `buf_len`;
 /// a null `out_len` gives `InvalidArgument` and writes nothing
-/// (error.rs:228); the call never changes the channel.
+/// (error.rs:249); the call never changes the channel.
 #[kani::proof]
 #[kani::unwind(7)]
 #[kani::stub(catch_unwind, stub_catch_unwind)]
@@ -608,7 +610,7 @@ fn global_copy_export_meets_contract() {
 /// ASCII message of length `<= 3` without NUL].
 ///
 /// Not covered here: a stored message with an interior NUL. It cannot be a
-/// C string; the code then returns `CString::default()` (error.rs:198),
+/// C string; the code then returns `CString::default()` (error.rs:211),
 /// whose `c""` literal Kani 0.68 does not support ("C string literal is not
 /// currently supported"), so that path is excluded by an assumption; it is
 /// characterized, with that function stubbed, by
@@ -653,7 +655,7 @@ fn stub_cstring_default() -> CString {
 
 /// Characterization (undocumented behaviour, see the module gaps): when the
 /// stored global message contains an interior NUL, `ferric_last_error_global`
-/// returns a non-null pointer to the EMPTY string (error.rs:198,
+/// returns a non-null pointer to the EMPTY string (error.rs:211,
 /// `unwrap_or_default`), neither null nor the prefix before the NUL; the
 /// channel keeps the full message, which the copy API returns exactly
 /// (`global_copy_export_meets_contract`). The function doc promises "the
@@ -679,18 +681,18 @@ fn global_borrowed_accessor_nul_message_yields_empty_string() {
     kani::cover!(text.len() == 3 && text.as_bytes()[0] != 0);
 }
 
-/// EXPECTED TO FAIL (documentation/implementation mismatch, reported as a
-/// defect): error.rs:186-192 and the ferric.h preamble ("remains valid
-/// until the next call that may modify that thread's global error
-/// channel") promise that the pointer from `ferric_last_error_global`
-/// stays valid until the global channel may change. A second borrowed
-/// read does not change the channel (`global_borrowed_accessor_returns_message`
-/// shows the message is untouched), yet it replaces the cached `CString`
-/// (error.rs:199-200), which frees the first pointer's buffer: reading it
-/// afterwards is a use-after-free (Kani: "dereference failure: deallocated
-/// dynamic object"). The per-engine accessor documents this invalidation
-/// explicitly ("until the next borrowed read on that engine"); the global
-/// one does not.
+/// Regression for a fixed defect: the pointer from `ferric_last_error_global`
+/// survives a second borrowed read of an unchanged message. error.rs:186-198
+/// and ferric.h (OWNERSHIP AND LIFETIME item 2) document that repeated reads
+/// do not invalidate it and return the same pointer while the message is
+/// unchanged; only a later call that records or clears a global error does.
+/// The second read used to replace the cached `CString` anyway, freeing the
+/// first pointer's buffer (Kani: "dereference failure: deallocated dynamic
+/// object"; AddressSanitizer: heap-use-after-free in a C host). Checked: both
+/// reads return the same non-null pointer, which after the second read still
+/// reads exactly the message and a NUL, and the channel is unchanged.
+/// [Concrete message; symbolic messages and interleaved writes:
+/// `global_borrowed_pointer_reused_exactly_while_text_unchanged`.]
 #[kani::proof]
 #[kani::unwind(3)]
 #[kani::stub(catch_unwind, stub_catch_unwind)]
@@ -699,11 +701,110 @@ fn global_borrowed_pointer_survives_second_borrowed_read() {
     set_global_error(String::from("e"));
     let first = unsafe { ferric_last_error_global() };
     let second = unsafe { ferric_last_error_global() };
-    assert!(!first.is_null() && !second.is_null());
-    // The channel still holds "e": per the documented lifetime, `first` is
-    // still valid.
+    assert!(!first.is_null());
+    assert_eq!(first, second);
     assert!(global_is(Some("e")));
+    // Read after the second call: a freed buffer fails Kani's pointer checks.
     assert_eq!(unsafe { *first }, b'e'.cast_signed());
+    assert_eq!(unsafe { *first.add(1) }, 0);
+}
+
+/// The C text the borrowed accessor returns for a stored message, written
+/// from its documented and characterized behaviour: the message bytes, or
+/// the EMPTY string when an interior NUL keeps the message from being a C
+/// string (`global_borrowed_accessor_nul_message_yields_empty_string`).
+fn spec_borrowed_text(message: &str) -> &[u8] {
+    let bytes = message.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0 {
+            return &[];
+        }
+        i += 1;
+    }
+    bytes
+}
+
+/// Reference semantics of the borrowed accessor's string cache, over every
+/// sequence of three steps, each one of { record a global error (every
+/// ASCII message of length <= 2, interior NUL included), clear the channel,
+/// nothing } followed by a `ferric_last_error_global` read. Each read
+/// returns:
+///
+/// - null exactly when the channel is empty (error.rs:185-186);
+/// - otherwise a non-null pointer that reads exactly
+///   `spec_borrowed_text(message)` and a NUL; and if the latest earlier
+///   non-null read returned the same text, the SAME pointer (error.rs:189-190),
+///   whose buffer is therefore still allocated (Kani's pointer checks).
+///
+/// Hence a pointer stays valid across repeated reads, and also across an
+/// empty read, a clear or a rewrite with the same text (the docs promise
+/// less there: such calls may invalidate it). It is replaced exactly when a
+/// read finds a different text; whether the replacement gets a new address
+/// is not pinned. Reads leave the channel unchanged. [`CString::default`
+/// stubbed for the interior-NUL case, see the module documentation.]
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(catch_unwind, stub_catch_unwind)]
+#[kani::stub(LocalKey::try_with, LocalKeyStub::try_with)]
+#[kani::stub(<CString as std::default::Default>::default, stub_cstring_default)]
+fn global_borrowed_pointer_reused_exactly_while_text_unchanged() {
+    let b0: [u8; 2] = kani::any();
+    let b1: [u8; 2] = kani::any();
+    let b2: [u8; 2] = kani::any();
+    let texts = [
+        any_ascii_prefix(&b0, kani::any()),
+        any_ascii_prefix(&b1, kani::any()),
+        any_ascii_prefix(&b2, kani::any()),
+    ];
+    let mut model: Option<&str> = None;
+    // Pointer and text of the latest non-null read.
+    let mut last: Option<(*const c_char, &[u8])> = None;
+    let mut reused = [false; 3];
+    let mut ops = [0u8; 3];
+    for (step, text) in texts.into_iter().enumerate() {
+        let op: u8 = kani::any_where(|op: &u8| *op < 3);
+        ops[step] = op;
+        match op {
+            0 => {
+                set_global_error(text.to_string());
+                model = Some(text);
+            }
+            1 => {
+                clear_global_error();
+                model = None;
+            }
+            _ => {}
+        }
+
+        let ptr = unsafe { ferric_last_error_global() };
+        match model {
+            None => assert!(ptr.is_null()),
+            Some(message) => {
+                let expected = spec_borrowed_text(message);
+                assert!(!ptr.is_null());
+                if let Some((previous, previous_text)) = last {
+                    if previous_text == expected {
+                        assert_eq!(ptr, previous);
+                        reused[step] = true;
+                    }
+                }
+                let mut i = 0;
+                while i < expected.len() {
+                    assert_eq!(unsafe { *ptr.add(i) }.cast_unsigned(), expected[i]);
+                    i += 1;
+                }
+                assert_eq!(unsafe { *ptr.add(expected.len()) }, 0);
+                last = Some((ptr, expected));
+            }
+        }
+        assert!(global_is(model));
+    }
+    kani::cover!(ops == [0, 2, 2] && reused[1] && reused[2]);
+    kani::cover!(ops == [0, 1, 0] && texts[0] == texts[2] && reused[2]);
+    kani::cover!(ops == [0, 0, 2] && texts[0] != texts[1] && !reused[1] && reused[2]);
+    kani::cover!(ops == [0, 0, 0] && texts[0] != texts[1] && reused[1]);
+    kani::cover!(ops == [0, 0, 0] && texts[1].len() == 2 && texts[2].is_empty() && reused[2]);
 }
 
 // ---------------------------------------------------------------------------
