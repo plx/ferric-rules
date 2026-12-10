@@ -1599,7 +1599,9 @@ In source strings, as in CLIPS, a backslash makes the next character literal:
 and `"\q"` is `q`. There are no control-character escapes; use `crlf` and
 `tab` in output calls, or a line break inside the string itself. The field
 scanner reads quoted strings the same way, so `(eq "a\nb" (string-to-field
-"\"a\\nb\""))` is TRUE.
+"\"a\\nb\""))` is TRUE. One difference remains: a backspace character (U+0008)
+inside a source string is kept, while CLIPS and the field scanner delete the
+character before it.
 
 Symbol characters differ between source text (including `load-facts`) and the
 field scanner. CLIPS and the field scanner continue a symbol through every
@@ -1607,7 +1609,8 @@ printable ASCII character except `<"()&|~;` and space, and through every byte
 of a non-ASCII character. Ferric's source lexer instead stops a symbol at `,`,
 `` ` ``, `?` and `:`, treats `<` as a symbol character, and accepts only
 alphanumeric non-ASCII characters; this keeps module separators (`MAIN::x`),
-variables and the `<-` and `<=` spellings working. So `(create$ a<b)` is one symbol, but
+variables and the `<-` and `<=` spellings working. So in Ferric source
+`(create$ a<b)` is one symbol (CLIPS reads `a` and `<b`), but
 `(explode$ "a<b")` gives two fields, `a` and `<b`. In the other direction,
 `(explode$ "a,b")` is one symbol, as are `a?b`, `a:b`, `` a`b `` and text with a
 non-ASCII character that is not alphanumeric, such as U+00A0 (no-break space)

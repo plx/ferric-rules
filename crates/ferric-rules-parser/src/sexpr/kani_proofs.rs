@@ -318,8 +318,8 @@ fn reference_skip_list(kinds: &[u8], i: usize) -> usize {
 /// adds no diagnostics and its depth counter never underflows. Checked on
 /// every stream `t (` followed by `AFTER` tokens (each of `t` and the
 /// `AFTER` tokens any of `(`, `)`, atom), starting at that `(` (the
-/// documented precondition, `debug_assert!`ed at sexpr.rs:360 and
-/// guaranteed by the only caller, sexpr.rs:263-271). This covers every
+/// documented precondition, `debug_assert!`ed at sexpr.rs:361 and
+/// guaranteed by the only caller, sexpr.rs:264-272). This covers every
 /// list of up to `AFTER + 1` tokens that is closed within the stream and
 /// every list left unclosed at its end. The stream length is concrete: with
 /// a symbolic length and start (up to 9 tokens) the SAT solver ran out of

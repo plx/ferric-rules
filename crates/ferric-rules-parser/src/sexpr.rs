@@ -882,7 +882,48 @@ mod proptests {
         )
     }
 
+    /// Checks that `expr` and every list nested in it start at their `(`,
+    /// enclose each of their items, and end at their `)`, at the end of
+    /// their last item (a list left unclosed at the end of input), or, when
+    /// empty and unclosed, right after their `(`.
+    fn check_list_spans(source: &str, expr: &SExpr) -> Result<(), TestCaseError> {
+        let Some(items) = expr.as_list() else {
+            return Ok(());
+        };
+        let span = expr.span();
+        prop_assert_eq!(source.as_bytes()[span.start.offset], b'(');
+        for item in items {
+            prop_assert!(span.start.offset < item.span().start.offset);
+            prop_assert!(item.span().end.offset <= span.end.offset);
+            check_list_spans(source, item)?;
+        }
+        let closed = source.as_bytes()[span.end.offset - 1] == b')'
+            && items
+                .last()
+                .map_or(true, |last| last.span().end.offset < span.end.offset);
+        if !closed {
+            let end = items
+                .last()
+                .map_or(span.start.offset + 1, |last| last.span().end.offset);
+            prop_assert_eq!(span.end.offset, end, "{:?} in {:?}", span, source);
+            if let Some(last) = items.last() {
+                prop_assert_eq!(span.end, last.span().end);
+            }
+        }
+        Ok(())
+    }
+
     proptest! {
+        /// Every list, closed or left unclosed at the end of input, encloses
+        /// its items, whatever errors the input has.
+        #[test]
+        fn lists_enclose_their_items(s in "[()a ]{0,30}") {
+            let result = parse_sexprs(&s, file());
+            for expr in &result.exprs {
+                check_list_spans(&s, expr)?;
+            }
+        }
+
         /// The parser should never panic on arbitrary ASCII input.
         #[test]
         fn parse_never_panics(s in "[\\x20-\\x7e]{0,100}") {

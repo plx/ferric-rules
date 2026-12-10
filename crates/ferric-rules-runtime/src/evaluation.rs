@@ -38,8 +38,9 @@ impl Engine {
     /// Like [`Self::eval_str`], for an excerpt that begins at `line`/`column`
     /// of a larger source; diagnostics report locations in that source.
     ///
-    /// Any `u32` start is accepted: a line or column that would pass
-    /// `u32::MAX` stays at `u32::MAX` instead of overflowing.
+    /// Any `u32` start is accepted: a line or column of 0 is treated as 1,
+    /// and one that would pass `u32::MAX` stays at `u32::MAX` instead of
+    /// overflowing.
     pub fn eval_str_at(
         &mut self,
         source: &str,
@@ -54,9 +55,13 @@ impl Engine {
             ));
         }
         if parsed.exprs.len() != 1 {
-            let (line, column) = parsed.exprs.get(1).map_or((line, column), |expression| {
-                (expression.span().start.line, expression.span().start.column)
-            });
+            // With no expression at all, report the (1-indexed) start.
+            let (line, column) = parsed
+                .exprs
+                .get(1)
+                .map_or((line.max(1), column.max(1)), |expression| {
+                    (expression.span().start.line, expression.span().start.column)
+                });
             return Err(LoadError::Compile(format!(
                 "expected exactly one expression at line {line}, column {column}; found {}",
                 parsed.exprs.len()
