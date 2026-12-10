@@ -25,9 +25,12 @@
 //! directly; for `min`/`max` and the chains they restate the builtin's
 //! three-line loop around the production step.
 //!
-//! Running. No extra flags or features: `cargo kani -p ferric-rules-runtime
-//! --harness evaluator::kani_proofs::<name> --exact`, one harness at a time.
-//! Most harnesses finish within a minute; the slowest take about six.
+//! Running. `just verify-kani ferric-rules-runtime evaluator::` runs them
+//! all; by hand, one at a time: `cargo kani -p ferric-rules-runtime
+//! --no-overflow-checks --harness evaluator::kani_proofs::<name> --exact`
+//! (no other flags or features are needed; see "NaN generation" below for
+//! `--no-overflow-checks`). Most harnesses finish within a minute; the
+//! slowest take about six.
 //!
 //! Inputs. Unless stated otherwise every operand ranges over every `i64` and
 //! every `f64` bit pattern (NaNs, infinities, signed zeros, subnormals), with
@@ -168,10 +171,18 @@
 //! right operand, as a two-harness probe showed). CLIPS defines these results
 //! (docs/compatibility.md: NaN arguments "return nan.0"; corpus
 //! stdlib/403b_math_nan_propagates computes `(- (exp 1000) (exp 1000))`),
-//! so they are not defects. The harnesses whose doc comments say so report
-//! exactly those NaN checks as FAILURE (in the kernel and, where it performs
-//! the same operation, in the reference); every other check in them,
-//! including every assertion, is SUCCESS.
+//! so they are not defects. Without `--no-overflow-checks`, the harnesses
+//! whose doc comments say so report exactly those NaN checks as FAILURE (in
+//! the kernel and, where it performs the same operation, in the reference);
+//! every other check in them, including every assertion, is SUCCESS.
+//! `--no-overflow-checks` turns off CBMC's NaN check together with its other
+//! arithmetic checks, and then every harness here verifies. Rust's own
+//! overflow and division assertions are compiled into the code and still
+//! apply: with `i64::wrapping_add` in `add_operands` replaced by `a + b`,
+//! `add_two_operands_match_clips_reference` fails with "attempt to add with
+//! overflow", and with `wrapping_div` in `int_div_operands` replaced by `/`,
+//! `int_div_classification_matches_reference` fails with "attempt to divide
+//! with overflow".
 //!
 //! Gaps:
 //! - Exact quotients and remainders of `/`, `div` and `mod` for a symbolic
