@@ -200,32 +200,21 @@ pub(crate) fn map_load_error(err: &LoadError) -> FerricError {
 #[no_mangle]
 pub unsafe extern "C" fn ferric_last_error_global() -> *const c_char {
     with_global_error(|msg| match msg {
-        Some(msg) => LAST_CSTRING.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            // Replacing the cached string frees the one returned earlier, so
-            // keep it while it already holds the text this call returns.
-            let reusable = cache
-                .as_ref()
-                .is_some_and(|cached| cached.as_bytes() == borrowed_c_text(msg));
-            if !reusable {
-                *cache = Some(CString::new(msg).unwrap_or_default());
-            }
-            cache.as_ref().map_or(std::ptr::null(), |cs| cs.as_ptr())
-        }),
+        Some(msg) => {
+            // The empty string stands in for a message with an interior NUL.
+            let cstring = CString::new(msg).unwrap_or_default();
+            LAST_CSTRING.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                // Replacing the cached string frees the one returned earlier,
+                // so keep it while it already holds the same text.
+                if cache.as_ref() != Some(&cstring) {
+                    *cache = Some(cstring);
+                }
+                cache.as_ref().map_or(std::ptr::null(), |cs| cs.as_ptr())
+            })
+        }
         None => std::ptr::null(),
     })
-}
-
-/// The bytes, without the NUL terminator, of the C string that
-/// [`ferric_last_error_global`] returns for `msg`: the message itself, or
-/// the empty string when an interior NUL keeps it from being a C string
-/// (`CString::new(msg).unwrap_or_default()`).
-fn borrowed_c_text(msg: &str) -> &[u8] {
-    if msg.as_bytes().contains(&0) {
-        &[]
-    } else {
-        msg.as_bytes()
-    }
 }
 
 /// Clear the global error channel.
