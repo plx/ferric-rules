@@ -15,9 +15,12 @@
 #
 # Harnesses run one at a time because the heaviest need about 7 GB. Each build
 # configuration gets its own target directory under target/kani-verify/, so
-# switching between them never rebuilds. Per-harness logs go to
-# target/kani-verify/logs/. The exit status is non-zero if any harness does not
-# report VERIFICATION SUCCESSFUL or leaves a `kani::cover!` unsatisfied.
+# switching between them never rebuilds. Listing a configuration's harnesses
+# uses a separate directory (list-<build>), because every single-harness run
+# leaves a metadata file naming only that harness next to the full one.
+# Per-harness logs go to target/kani-verify/logs/. The exit status is non-zero
+# if any harness does not report VERIFICATION SUCCESSFUL or leaves a
+# `kani::cover!` unsatisfied.
 set -euo pipefail
 
 root="$(git rev-parse --show-toplevel)"
@@ -103,7 +106,7 @@ with_rustflags() {
 harnesses_of_build() {
     local build="$1" crate rustflags flags dir log metadata
     IFS='|' read -r crate rustflags flags <<<"${builds[$build]}"
-    dir="$work/$build"
+    dir="$work/list-$build"
     log="$work/logs/$build.codegen.log"
     mkdir -p "$(dirname "$log")"
     # shellcheck disable=SC2086 # flags are deliberately word-split
