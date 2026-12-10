@@ -7,8 +7,9 @@ capture, and snapshot serialization.
 
 ## Release status
 
-The repository supports local source builds and host wheels. CI builds a host
-wheel and exercises it from a fresh virtual environment outside the checkout.
+The repository supports local source builds, host wheels, and source
+distributions (sdists). CI builds a host wheel and an sdist and exercises each
+from a fresh virtual environment outside the checkout.
 Public registry publication is not currently planned; these checks do not imply
 a tagged or stable PyPI release.
 
@@ -21,7 +22,7 @@ target covers every supported minor.
 Python 3.15, PyPy, GraalPy, free-threaded CPython, CPython subinterpreters,
 and cross-platform wheel distribution are outside the current support contract.
 Local builds use the host's native compiler and linker; CI checks source tests
-and the isolated host-wheel consumer on its configured runners.
+and the isolated host-wheel and sdist consumers on its configured runners.
 
 ## Example
 
@@ -194,9 +195,15 @@ From a repository checkout:
 ```sh
 cd crates/ferric-rules-python
 uv sync --locked
-uv run --locked maturin develop --release
+uv run --locked maturin develop --locked --release
 uv run --locked pytest tests/ -v
 ```
+
+`uv run --locked maturin sdist`, run in the same directory, writes an sdist
+(`ferric-<version>.tar.gz`) to the workspace's `target/wheels/`. Installing it
+with `pip install` builds the extension with the requirements above. The sdist
+carries the workspace `Cargo.lock`; its build drops the entries the binding does
+not use and keeps the locked versions of the rest.
 
 To check installation independently of the development environment, run from
 the repository root:
@@ -207,9 +214,10 @@ scripts/python-consumer-smoke.sh
 
 The script installs the locked Maturin dependency into a temporary environment,
 leaving the development `.venv` untouched, and builds one release `cp39-abi3`
-wheel for the host. It installs that wheel into a fresh virtual environment
-outside the checkout and runs Python in isolated mode. The consumer verifies its import location,
-rule execution, facts, output, and snapshot restoration. An optional interpreter
+wheel for the host. It then builds an sdist and a second wheel from that sdist
+alone. It installs each wheel into its own fresh virtual environment outside the
+checkout and runs Python in isolated mode. Each consumer verifies its import
+location, rule execution, facts, output, and snapshot restoration. An optional interpreter
 path selects the Python used for both the build and consumer:
 `scripts/python-consumer-smoke.sh /path/to/python3.14`.
 

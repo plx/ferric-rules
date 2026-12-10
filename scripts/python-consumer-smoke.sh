@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build one host wheel and use it from a fresh environment outside the checkout.
+# Build one host wheel and one sdist, and use each from a fresh environment
+# outside the checkout.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 package="$root/crates/ferric-rules-python"
@@ -21,32 +22,47 @@ if root == temporary or root in temporary.parents:
     raise SystemExit("python-consumer-smoke: TMPDIR must be outside the checkout")
 ' "$root" "$smoke_dir"
 # The locked maturin comes from a throwaway environment, not the project .venv.
-UV_PROJECT_ENVIRONMENT="$smoke_dir/build-env" uv sync --project "$package" \
+build_env="$smoke_dir/build-env"
+UV_PROJECT_ENVIRONMENT="$build_env" uv sync --project "$package" \
     --locked --no-install-project --python "$python_path" --quiet
-"$smoke_dir/build-env/bin/maturin" build \
-    --manifest-path "$package/Cargo.toml" --release --locked \
-    --interpreter "$python_path" --out "$smoke_dir/wheels"
 shopt -s nullglob
-wheels=("$smoke_dir"/wheels/*.whl)
-if [[ ${#wheels[@]} -ne 1 ]]; then
-    echo "python-consumer-smoke: expected one host wheel, found ${#wheels[@]}" >&2
-    exit 1
-fi
-wheel_name="${wheels[0]##*/}"
-if [[ "$wheel_name" != *-cp39-abi3-*.whl ]]; then
-    echo "python-consumer-smoke: expected a cp39-abi3 host wheel, got $wheel_name" >&2
-    exit 1
-fi
-uv venv --python "$python_path" "$smoke_dir/venv"
-consumer_python="$smoke_dir/venv/bin/python"
-uv pip install --python "$consumer_python" --no-index "${wheels[0]}"
-cd "$smoke_dir"
-"$consumer_python" -I - <<'PY'
+
+# Print the only file in a directory whose name matches a glob, or fail.
+only_artifact() {
+    local description="$1" directory="$2" name_glob="$3"
+    # shellcheck disable=SC2206 # name_glob is meant to expand.
+    local matches=("$directory"/$name_glob)
+    if [[ ${#matches[@]} -ne 1 ]]; then
+        echo "python-consumer-smoke: expected one $description, found ${#matches[@]}" >&2
+        return 1
+    fi
+    printf '%s\n' "${matches[0]}"
+}
+
+# Print the only wheel in a directory, failing unless it is a cp39-abi3 wheel.
+only_abi3_wheel() {
+    local wheel
+    wheel="$(only_artifact "host wheel" "$1" '*.whl')" || return 1
+    if [[ "${wheel##*/}" != *-cp39-abi3-*.whl ]]; then
+        echo "python-consumer-smoke: expected a cp39-abi3 host wheel, got ${wheel##*/}" >&2
+        return 1
+    fi
+    printf '%s\n' "$wheel"
+}
+
+# Install one wheel into a fresh virtual environment and exercise it.
+consume_wheel() {
+    local label="$1" wheel="$2"
+    local venv="$smoke_dir/venv-$label"
+    uv venv --python "$python_path" "$venv"
+    uv pip install --python "$venv/bin/python" --no-index "$wheel"
+    (cd "$smoke_dir" && "$venv/bin/python" -I - "$label") <<'PY'
 from pathlib import Path
 import sys
 
 import ferric
 
+label = sys.argv[1]
 assert sys.prefix != sys.base_prefix, "consumer must use its fresh virtual environment"
 module = Path(ferric.__file__).resolve()
 assert Path(sys.prefix).resolve() in module.parents, f"import escaped the consumer: {module}"
@@ -77,5 +93,22 @@ with ferric.Engine.from_source(source) as engine:
 with ferric.Engine.from_snapshot(checkpoint) as restored:
     consume(restored)
 
-print("Python host-wheel consumer: isolated import, rule execution, facts, output and snapshot resume passed")
+print(f"Python {label} consumer: isolated import, rule execution, facts, output and snapshot resume passed")
 PY
+}
+
+"$build_env/bin/maturin" build \
+    --manifest-path "$package/Cargo.toml" --release --locked \
+    --interpreter "$python_path" --out "$smoke_dir/wheels"
+wheel="$(only_abi3_wheel "$smoke_dir/wheels")"
+consume_wheel host-wheel "$wheel"
+
+# Build a wheel from the sdist alone through its PEP 517 backend, using the
+# locked maturin rather than an isolated build environment.
+"$build_env/bin/maturin" sdist \
+    --manifest-path "$package/Cargo.toml" --out "$smoke_dir/sdist"
+sdist="$(only_artifact sdist "$smoke_dir/sdist" '*.tar.gz')"
+(cd "$smoke_dir" && uv build --no-config --wheel --no-build-isolation \
+    --python "$build_env/bin/python" --out-dir "$smoke_dir/sdist-wheels" "$sdist")
+wheel="$(only_abi3_wheel "$smoke_dir/sdist-wheels")"
+consume_wheel sdist "$wheel"

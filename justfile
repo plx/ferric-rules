@@ -151,9 +151,9 @@ py-test:
 
 # Build and test Python bindings
 py-bindings-test:
-    cd crates/ferric-rules-python && uv run maturin develop --quiet && .venv/bin/python -m pytest tests/
+    cd crates/ferric-rules-python && uv run maturin develop --locked --quiet && .venv/bin/python -m pytest tests/
 
-# Build one host wheel and exercise it from a fresh external Python environment
+# Build a host wheel and an sdist and exercise each from a fresh external Python environment
 python-consumer-smoke:
     scripts/python-consumer-smoke.sh
 
@@ -163,7 +163,7 @@ bindings-conformance:
     just build-napi
     just ts-build
     cd packages/ferric && npm run test:bindings-conformance:types
-    cd crates/ferric-rules-python && uv run maturin develop --quiet
+    cd crates/ferric-rules-python && uv run maturin develop --locked --quiet
     ./scripts/build-bindings-conformance-c.sh
     uv run --project tools/ferric-tools ferric-bindings-conformance
 
