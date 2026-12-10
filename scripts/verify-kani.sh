@@ -138,7 +138,15 @@ for crate in "${crates[@]}"; do
     [[ -n "${builds_of_crate[$crate]:-}" ]] || { echo "unknown crate: $crate" >&2; exit 2; }
     for build in ${builds_of_crate[$crate]}; do
         IFS='|' read -r _ rustflags build_flags <<<"${builds[$build]}"
-        mapfile -t harnesses < <(harnesses_of_build "$build" | sort)
+        # Discover in this shell, not a process substitution, so a codegen
+        # failure counts as a failed run instead of an empty harness list.
+        listing="$work/list-$build.harnesses"
+        mkdir -p "$work"
+        if ! harnesses_of_build "$build" >"$listing"; then
+            failed+=("$crate $build (harness discovery)")
+            continue
+        fi
+        mapfile -t harnesses < <(sort "$listing")
         # A filter that names a harness exactly selects only that harness.
         exact=false
         for harness in "${harnesses[@]}"; do
@@ -187,7 +195,13 @@ for crate in "${crates[@]}"; do
     done
 done
 
-if ! $list_only; then
+if $list_only; then
+    if ((${#failed[@]} > 0)); then
+        echo "harness discovery failed:" >&2
+        printf '  %s\n' "${failed[@]}" >&2
+        exit 1
+    fi
+else
     if ((passed + ${#failed[@]} == 0)); then
         echo "no harness matched; see scripts/verify-kani.sh --list" >&2
         exit 1
