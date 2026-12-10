@@ -22,10 +22,24 @@ pub struct NumberScan {
 
 /// Scan a CLIPS number-like token beginning with a digit, `.`, `+`, or `-`.
 ///
-/// Malformed numbers consume the entire symbol spelling, including its UTF-8
-/// bytes. Valid numbers retain their integer or float type; integers saturate
-/// at the `i64` limits. The caller owns whitespace, comments, and source-end
+/// Valid numbers retain their integer or float type; integers saturate at the
+/// `i64` limits. The caller owns whitespace, comments, and source-end
 /// handling. Empty input or an initial delimiter consumes no bytes.
+///
+/// As in CLIPS 6.30 `ScanNumber`, the token ends at the end of input, at one of
+/// the delimiters `<"()&|~;` or a space, or at any other byte that is not
+/// printable ASCII and, after the first byte, does not start a UTF-8 sequence
+/// (a control character, DEL, a UTF-8 continuation byte 0x80..=0xbf, or
+/// 0xf8..=0xff). Any other byte that cannot continue the number makes the
+/// token a symbol, which then runs through every byte that
+/// [`is_symbol_continuation`] accepts, continuation bytes included; a
+/// malformed number therefore consumes its whole symbol spelling, multi-byte
+/// UTF-8 characters included. A continuation byte right after a numeric
+/// prefix still ends the token: `scan_number(b"1\x80tail ")` consumes one
+/// byte as `Integer(1)`, while `scan_number(b"1a\x80tail ")` consumes the
+/// 7-byte symbol. Valid UTF-8 never has a continuation byte after an ASCII
+/// byte, so callers that scan `str` data from a character boundary (the
+/// source lexer and the runtime field scanner) never see that case.
 #[must_use]
 pub fn scan_number(input: &[u8]) -> NumberScan {
     let mut cursor = 0;
@@ -255,3 +269,9 @@ mod tests {
         }
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs;
+
+#[cfg(kani)]
+mod kani_refinement;

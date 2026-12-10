@@ -8,10 +8,11 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 PYPROJECT = REPO_ROOT / "crates" / "ferric-rules-python" / "pyproject.toml"
 JUSTFILE = REPO_ROOT / "justfile"
 UV_LOCK = REPO_ROOT / "crates" / "ferric-rules-python" / "uv.lock"
+WORKSPACE_CARGO = REPO_ROOT / "Cargo.toml"
 
-SUPPORTED_MINORS = ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
-REQUIRES_PYTHON = ">=3.9,<3.15"
-LOCK_REQUIRES_PYTHON = ">=3.9, <3.15"
+SUPPORTED_MINORS = ["3.12", "3.13", "3.14", "3.15"]
+REQUIRES_PYTHON = ">=3.12,<3.16"
+LOCK_REQUIRES_PYTHON = ">=3.12, <3.16"
 
 
 def _accepts_minor(specifier: str, minor: str) -> bool:
@@ -42,17 +43,16 @@ def test_python_metadata_declares_the_supported_range():
         pyproject,
     )
     assert classifiers == SUPPORTED_MINORS
-    assert "3.15" not in classifiers
+    assert "3.16" not in classifiers
 
     expected_acceptance = {
-        "3.8": False,
-        "3.9": True,
-        "3.10": True,
-        "3.11": True,
+        "3.9": False,
+        "3.11": False,
         "3.12": True,
         "3.13": True,
         "3.14": True,
-        "3.15": False,
+        "3.15": True,
+        "3.16": False,
     }
     actual_acceptance = {
         minor: _accepts_minor(requires_python.group(1), minor)
@@ -75,6 +75,17 @@ def test_lockfile_carries_the_same_python_range():
     assert "".join(lock_range.group(1).split()) == "".join(
         project_range.group(1).split()
     )
+
+
+def test_stable_abi_floor_matches_the_oldest_supported_minor():
+    pyproject = PYPROJECT.read_text(encoding="utf-8")
+    workspace = WORKSPACE_CARGO.read_text(encoding="utf-8")
+
+    abi3_floor = "abi3-py" + SUPPORTED_MINORS[0].replace(".", "")
+    assert re.findall(r'"pyo3/(abi3-py\d+)"', pyproject) == [abi3_floor]
+    pyo3_dependency = re.search(r"^pyo3\s*=\s*\{[^}]*\}", workspace, re.MULTILINE)
+    assert pyo3_dependency is not None
+    assert re.findall(r'"(abi3-py\d+)"', pyo3_dependency.group(0)) == [abi3_floor]
 
 
 def test_supported_builds_do_not_use_pyo3_forward_compatibility_escape_hatch():

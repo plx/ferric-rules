@@ -15,12 +15,12 @@ a tagged or stable PyPI release.
 
 ## Supported Python and platforms
 
-The binding supports GIL-enabled CPython 3.9 through 3.14. Wheels use
-PyO3's stable ABI with a Python/ABI tag of `cp39-abi3`, so one wheel per native
+The binding supports GIL-enabled CPython 3.12 through 3.15. Wheels use
+PyO3's stable ABI with a Python/ABI tag of `cp312-abi3`, so one wheel per native
 target covers every supported minor.
 
-Python 3.15, PyPy, GraalPy, free-threaded CPython, CPython subinterpreters,
-and cross-platform wheel distribution are outside the current support contract.
+PyPy, GraalPy, free-threaded CPython, CPython subinterpreters, and
+cross-platform wheel distribution are outside the current support contract.
 Local builds use the host's native compiler and linker; CI checks source tests
 and the isolated host-wheel and sdist consumers on its configured runners.
 
@@ -213,13 +213,13 @@ scripts/python-consumer-smoke.sh
 ```
 
 The script installs the locked Maturin dependency into a temporary environment,
-leaving the development `.venv` untouched, and builds one release `cp39-abi3`
+leaving the development `.venv` untouched, and builds one release `cp312-abi3`
 wheel for the host. It then builds an sdist and a second wheel from that sdist
 alone. It installs each wheel into its own fresh virtual environment outside the
 checkout and runs Python in isolated mode. Each consumer verifies its import
 location, rule execution, facts, output, and snapshot restoration. An optional interpreter
 path selects the Python used for both the build and consumer:
-`scripts/python-consumer-smoke.sh /path/to/python3.14`.
+`scripts/python-consumer-smoke.sh /path/to/python3.15`.
 
 ## License
 

@@ -348,26 +348,28 @@ def _conversion_reentry():
     engine = ferric.Engine()
     results = []
 
-    class Meta(type):
-        def __getattribute__(cls, name):
-            # Unsupported-value errors inspect the Python type's name. A
-            # metaclass makes that ordinary conversion path reenter publicly.
-            if name == "__name__":
-                for operation in (
-                    lambda: engine.fact_count,
-                    lambda: engine.load("(defrule next =>)"),
-                    engine.close,
-                ):
-                    try:
-                        operation()
-                    except ferric.FerricRuntimeError as exc:
-                        results.append(str(exc))
-                    else:
-                        results.append("unexpected success")
-            return super().__getattribute__(name)
+    class ReentrantName(str):
+        def __str__(self):
+            # Unsupported-value errors format the type's `__name__`. A heap
+            # type's name may be a str subclass, so formatting it runs this
+            # method while conversion still holds the engine reservation.
+            for operation in (
+                lambda: engine.fact_count,
+                lambda: engine.load("(defrule next =>)"),
+                engine.close,
+            ):
+                try:
+                    operation()
+                except ferric.FerricRuntimeError as exc:
+                    results.append(str(exc))
+                else:
+                    results.append("unexpected success")
+            return str.__str__(self)
 
-    class Unsupported(metaclass=Meta):
+    class Unsupported:
         pass
+
+    Unsupported.__name__ = ReentrantName("Unsupported")
 
     try:
         engine.assert_fact("item", Unsupported())

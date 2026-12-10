@@ -198,6 +198,11 @@ pub fn parse_sexprs(source: &str, file_id: FileId) -> ParseResult {
 /// relative to `source`. This keeps an excerpt's diagnostics located without
 /// re-lexing the text that precedes it.
 ///
+/// A `line` or `column` of 0 is treated as 1, and any other `u32` start is
+/// accepted: a line or column that would pass `u32::MAX` stays at
+/// `u32::MAX` instead of overflowing (see [`crate::Position::advance`]), so
+/// every location stays 1-indexed.
+///
 /// # Examples
 ///
 /// ```
@@ -297,13 +302,20 @@ impl Parser {
             }
         }
 
+        // Close the lists still open at the end of input, innermost first: the
+        // error points at the `(`, and the list's span runs from the `(` to
+        // the end of its last item (an enclosed unclosed list included).
         while let Some(frame) = frames.pop() {
             self.errors.push(ParseError::new(
                 "unclosed parenthesis",
                 frame.start_span,
                 ParseErrorKind::UnclosedParen,
             ));
-            let expr = SExpr::List(frame.items, frame.start_span);
+            let span = frame
+                .items
+                .last()
+                .map_or(frame.start_span, |last| frame.start_span.merge(last.span()));
+            let expr = SExpr::List(frame.items, span);
             append_expr(expr, &mut frames, &mut exprs);
         }
 
@@ -683,6 +695,45 @@ mod tests {
         assert_eq!(result.exprs.len(), 1); // Still produces a list
     }
 
+    fn offsets(span: Span) -> (usize, usize) {
+        (span.start.offset, span.end.offset)
+    }
+
+    /// An unclosed list still encloses its items: its span runs from its `(`
+    /// to the end of its last item, while the error points at the `(`.
+    #[test]
+    fn unclosed_list_span_encloses_its_items() {
+        let result = parse_sexprs("(a b", file());
+        assert_eq!(offsets(result.exprs[0].span()), (0, 4));
+        let end = result.exprs[0].span().end;
+        assert_eq!((end.line, end.column), (1, 5));
+        assert_eq!(offsets(result.errors[0].span), (0, 1));
+
+        // Nested: the inner list is closed first, so the outer one encloses it.
+        let result = parse_sexprs("((a) (b", file());
+        let outer = &result.exprs[0];
+        assert_eq!(offsets(outer.span()), (0, 7));
+        let items = outer.as_list().unwrap();
+        assert_eq!(offsets(items[0].span()), (1, 4));
+        assert_eq!(offsets(items[1].span()), (5, 7));
+        let errors: Vec<_> = result
+            .errors
+            .iter()
+            .map(|error| (error.kind, offsets(error.span)))
+            .collect();
+        assert_eq!(
+            errors,
+            [
+                (ParseErrorKind::UnclosedParen, (5, 6)),
+                (ParseErrorKind::UnclosedParen, (0, 1)),
+            ]
+        );
+
+        // An empty unclosed list keeps the span of its `(`.
+        let result = parse_sexprs("x (", file());
+        assert_eq!(offsets(result.exprs[1].span()), (2, 3));
+    }
+
     #[test]
     fn parse_unexpected_close_paren() {
         let result = parse_sexprs(")", file());
@@ -733,6 +784,39 @@ mod tests {
             ),
             (9, 4)
         );
+    }
+
+    #[test]
+    fn excerpt_columns_saturate_at_u32_max() {
+        let result = parse_sexprs_at("(a)\nb", file(), 1, u32::MAX - 1);
+        assert!(result.errors.is_empty());
+        let list = result.exprs[0].span();
+        assert_eq!((list.start.line, list.start.column), (1, u32::MAX - 1));
+        assert_eq!((list.end.line, list.end.column), (1, u32::MAX));
+        assert_eq!(list.end.offset, 3);
+        let item = result.exprs[0].as_list().unwrap()[0].span();
+        assert_eq!((item.start.column, item.end.column), (u32::MAX, u32::MAX));
+        // The next line starts at column 1 again.
+        let b = result.exprs[1].span();
+        assert_eq!((b.start.line, b.start.column, b.end.column), (2, 1, 2));
+    }
+
+    #[test]
+    fn excerpt_lines_saturate_at_u32_max() {
+        let result = parse_sexprs_at("a\nb\r\nc", file(), u32::MAX - 1, 9);
+        assert!(result.errors.is_empty());
+        let lines: Vec<_> = result
+            .exprs
+            .iter()
+            .map(|expr| (expr.span().start.line, expr.span().start.column))
+            .collect();
+        assert_eq!(lines, [(u32::MAX - 1, 9), (u32::MAX, 1), (u32::MAX, 1)]);
+        assert_eq!(result.exprs[2].span().start.offset, 5);
+
+        let lex_error = parse_sexprs_at("\n\"open", file(), u32::MAX, u32::MAX);
+        let span = lex_error.errors[0].span;
+        assert_eq!((span.start.line, span.start.column), (u32::MAX, 1));
+        assert_eq!((span.end.line, span.end.column), (u32::MAX, 6));
     }
 
     #[test]
@@ -798,7 +882,48 @@ mod proptests {
         )
     }
 
+    /// Checks that `expr` and every list nested in it start at their `(`,
+    /// enclose each of their items, and end at their `)`, at the end of
+    /// their last item (a list left unclosed at the end of input), or, when
+    /// empty and unclosed, right after their `(`.
+    fn check_list_spans(source: &str, expr: &SExpr) -> Result<(), TestCaseError> {
+        let Some(items) = expr.as_list() else {
+            return Ok(());
+        };
+        let span = expr.span();
+        prop_assert_eq!(source.as_bytes()[span.start.offset], b'(');
+        for item in items {
+            prop_assert!(span.start.offset < item.span().start.offset);
+            prop_assert!(item.span().end.offset <= span.end.offset);
+            check_list_spans(source, item)?;
+        }
+        let closed = source.as_bytes()[span.end.offset - 1] == b')'
+            && items
+                .last()
+                .map_or(true, |last| last.span().end.offset < span.end.offset);
+        if !closed {
+            let end = items
+                .last()
+                .map_or(span.start.offset + 1, |last| last.span().end.offset);
+            prop_assert_eq!(span.end.offset, end, "{:?} in {:?}", span, source);
+            if let Some(last) = items.last() {
+                prop_assert_eq!(span.end, last.span().end);
+            }
+        }
+        Ok(())
+    }
+
     proptest! {
+        /// Every list, closed or left unclosed at the end of input, encloses
+        /// its items, whatever errors the input has.
+        #[test]
+        fn lists_enclose_their_items(s in "[()a ]{0,30}") {
+            let result = parse_sexprs(&s, file());
+            for expr in &result.exprs {
+                check_list_spans(&s, expr)?;
+            }
+        }
+
         /// The parser should never panic on arbitrary ASCII input.
         #[test]
         fn parse_never_panics(s in "[\\x20-\\x7e]{0,100}") {
@@ -906,3 +1031,6 @@ mod first_expression_tests {
         }
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs;

@@ -251,6 +251,55 @@ fn engine_copy_null_out_len() {
 }
 
 #[test]
+fn engine_copy_null_out_len_keeps_the_error_being_read() {
+    // Same contract as `ferric_last_error_global_copy`: a null out_len is
+    // reported only by the return code. It used to publish "out_len pointer
+    // is null" to both channels, replacing the engine error being read.
+    unsafe {
+        let engine = ferric_engine_new();
+        (*engine).set_error_for_test("engine failure".to_string());
+        set_global_error("global failure".to_string());
+
+        let mut buf = make_buf(64);
+        let result = ferric_engine_last_error_copy(
+            engine,
+            buf.as_mut_ptr().cast::<c_char>(),
+            buf.len(),
+            std::ptr::null_mut(),
+        );
+        assert_eq!(result, FerricError::InvalidArgument);
+        assert!(buf.iter().all(|&b| b == 0), "buffer should not be written");
+
+        let mut out_len: usize = 0;
+        let result = ferric_engine_last_error_copy(
+            engine,
+            buf.as_mut_ptr().cast::<c_char>(),
+            buf.len(),
+            &mut out_len,
+        );
+        assert_eq!(result, FerricError::Ok);
+        assert_eq!(
+            buf_as_str(buf.as_ptr().cast::<c_char>(), out_len - 1),
+            "engine failure"
+        );
+
+        let result = ferric_last_error_global_copy(
+            buf.as_mut_ptr().cast::<c_char>(),
+            buf.len(),
+            &mut out_len,
+        );
+        assert_eq!(result, FerricError::Ok);
+        assert_eq!(
+            buf_as_str(buf.as_ptr().cast::<c_char>(), out_len - 1),
+            "global failure"
+        );
+
+        ferric_engine_free(engine);
+    }
+    clear_global_error();
+}
+
+#[test]
 fn engine_copy_null_engine() {
     // Null engine pointer → NullPointer, *out_len = 0.
     unsafe {

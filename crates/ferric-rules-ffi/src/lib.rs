@@ -13,7 +13,10 @@
 //! - **Error-channel synchronization**: Any failed call involving a validated
 //!   raw-engine handle publishes the same current message to that engine's
 //!   snapshot and the calling thread's global fallback. Failures before handle
-//!   validation can update only the global channel.
+//!   validation can update only the global channel. The error readers never
+//!   replace the message they read: `ferric_engine_last_error_copy` on a valid
+//!   handle, like `ferric_last_error_global_copy`, reports a null `out_len`
+//!   only through its return code.
 //!
 //! - **Serialized thread transfer**: Raw handles may move between OS threads.
 //!   The host serializes runtime calls and protects the allocation against

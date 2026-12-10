@@ -39,12 +39,12 @@ only_artifact() {
     printf '%s\n' "${matches[0]}"
 }
 
-# Print the only wheel in a directory, failing unless it is a cp39-abi3 wheel.
+# Print the only wheel in a directory, failing unless it is a cp312-abi3 wheel.
 only_abi3_wheel() {
     local wheel
     wheel="$(only_artifact "host wheel" "$1" '*.whl')" || return 1
-    if [[ "${wheel##*/}" != *-cp39-abi3-*.whl ]]; then
-        echo "python-consumer-smoke: expected a cp39-abi3 host wheel, got ${wheel##*/}" >&2
+    if [[ "${wheel##*/}" != *-cp312-abi3-*.whl ]]; then
+        echo "python-consumer-smoke: expected a cp312-abi3 host wheel, got ${wheel##*/}" >&2
         return 1
     fi
     printf '%s\n' "$wheel"
