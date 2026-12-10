@@ -205,6 +205,54 @@ fn global_error_pointer_for_an_interior_nul_message_survives_a_repeated_read() {
 }
 
 #[test]
+fn global_error_pointer_never_keeps_a_stale_text() {
+    // The cached C string may be kept only when it holds exactly the new
+    // text: not when the new text merely has the same length, extends it,
+    // is a prefix of it, or is the empty string that stands in for an
+    // interior-NUL message.
+    let cases: [(&str, &str, &[u8]); 5] = [
+        ("failure one", "failure two", b"failure two"),
+        (
+            "engine failure",
+            "engine failure: detail",
+            b"engine failure: detail",
+        ),
+        (
+            "engine failure: detail",
+            "engine failure",
+            b"engine failure",
+        ),
+        ("engine failure", "engine\0failure", b""),
+        ("bad\0message", "message", b"message"),
+    ];
+    for (first, second, expected) in cases {
+        set_global_error(first.to_string());
+        unsafe {
+            let p0 = ferric_last_error_global();
+            assert!(!p0.is_null());
+
+            set_global_error(second.to_string());
+            let p1 = ferric_last_error_global();
+            assert!(!p1.is_null());
+            assert_eq!(
+                CStr::from_ptr(p1).to_bytes(),
+                expected,
+                "{first:?} -> {second:?}"
+            );
+
+            // The new pointer is in turn kept by a repeated read.
+            assert_eq!(ferric_last_error_global(), p1);
+            assert_eq!(
+                CStr::from_ptr(p1).to_bytes(),
+                expected,
+                "{first:?} -> {second:?}"
+            );
+        }
+        clear_global_error();
+    }
+}
+
+#[test]
 fn global_clear_c_api_works() {
     set_global_error("some error".to_string());
     ferric_clear_error_global();
