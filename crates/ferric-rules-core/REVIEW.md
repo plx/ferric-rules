@@ -1,0 +1,117 @@
+# Review instructions: `crates/ferric-rules-core`
+
+These checks add to the root `REVIEW.md` for changes under this directory. This
+crate is the Rete network. Its bugs surface as wrong firings, wrong firing
+order, state that diverges after a snapshot restore, or complexity-class
+regressions, and they rarely show up in a small test.
+
+## Treat as Important
+
+- **Observable order comes from recorded chronology.** Firing, propagation and
+  focus order must never depend on any of these:
+  - `FxHashMap` / `FxHashSet` / `SlotMap` iteration order;
+  - raw `TokenId` / `FactId` comparisons.
+
+  Use timestamps, `ActivationSeq`, `block_order`, beta `NodeId` or `OrderedSet`.
+  FxHash is stable run to run, so this does not show up as flakiness. It shows
+  up after a snapshot restore, which rebuilds maps, and after slot reuse. Both
+  break the `docs/snapshots.md` promise that a restore preserves later rule
+  behaviour. The established pattern: `remove_cascade` may return its results in
+  any order, and `retract_fact` then sorts them by explicit keys.
+- **Indexed and scan paths agree.** `collect_candidate_facts` and
+  `collect_candidate_parent_tokens` (`rete.rs`) switch to a hash index at
+  `INDEX_SCAN_THRESHOLD` (16). Both paths must return the same candidates in the
+  same order: alpha oldest-first, beta newest-first. A change to
+  `values_join_eq`, `AtomKey` or `AtomKey::from_value` must keep "join `Equal` ⇔
+  equal `AtomKey`" true; the Kani index lemma in `rete/kani_proofs.rs` states it.
+  Otherwise results change only once a memory holds 16 or more entries.
+- **Index maintenance.** Flag any of these:
+  - writing to an indexed beta memory with plain `BetaMemory::insert` instead
+    of `insert_indexed`;
+  - calling `request_index_empty` / `request_var_index_empty` on a memory that
+    may already be populated (online rule installation reuses populated
+    memories);
+  - a new matching path that bypasses `indexable_tests` and
+    `collect_candidate_*`, which silently becomes Θ(N²).
+
+  The compiler (`compiler.rs`) and activation (`rete.rs`) must pick tests
+  through the same `indexable_tests` selection.
+- **Three-valued comparisons.** `NotEqual` is not `!Equal`. Undefined
+  comparisons fail both:
+  - `Void` operands;
+  - NaN in ordering tests;
+  - non-numeric operands to numeric tests;
+  - overflowing offsets.
+
+  Cross-type `Equal` is false, so cross-type `NotEqual` is true. The alpha form
+  (`ConstantTestType::*SlotOffset` in `alpha.rs`) and the join form
+  (`JoinTestType::*Offset` in `rete.rs`) of the same constraint must agree.
+- **Scoping in negated groups.** Variables bound only inside
+  `not` / `exists` / NCC subnetworks must not become visible to later patterns.
+  Only the positive branch extends `bound_vars` in `compiler.rs`, and NCCs work
+  on a clone of the bound set.
+- **Failure-atomic rule installation.** Every fallible step (validation,
+  variable map, node budget) runs before the network is mutated. A new `?` or
+  early error return after node construction has started can leave a half-built
+  network behind.
+- **No counter wraparound.** `ActivationSeq`, `block_order`, NCC parent ranks,
+  timestamps and node IDs use checked arithmetic. On exhaustion each one either
+  rebases every live holder, suspended ones included, or panics with a
+  documented message.
+  - Beta `NodeId`s are never recycled: they are the creation chronology behind
+    "newest subscriber first" and `installation_frontier`.
+  - User-input and restore paths use the `try_*` forms (for example
+    `FactBase::try_assert_fact`, because `assert_fact` panics).
+- **Complete cleanup.** Any new structure that holds a `TokenId`, `FactId`,
+  `NodeId` or `RuleId` must be cleaned up in all three of `retract_fact`,
+  `remove_rules` (including alpha-memory remapping) and
+  `clear_working_memory`. It must also be covered by `validate_consistency`.
+  Existing holders show the scale: agenda indexes, beta variable indexes,
+  negative/exists/NCC maps (with `block_order` and `primary_result`), pending
+  events and NCC batches.
+- **Snapshot state is untrusted input** (`snapshot.rs`).
+  - A new field that is not derived, marked `serde(skip)` or given a silent
+    `serde(default)`, loses data on restore.
+  - A new persisted field without validation lets crafted bytes panic or
+    corrupt the engine.
+  - Persisted derived indexes must equal a from-scratch rebuild exactly
+    (membership, order, no empty buckets). Otherwise the write-side read-back
+    check fails and a live engine cannot be saved at all.
+- **`AgendaKey` / `StrategyOrd` field order is semantics** (`agenda.rs`, derived
+  `Ord`). Reordering fields, inserting one before `seq`, or ending the key on
+  anything but the unique `seq` changes firing order. These types are also
+  serialized.
+- **Eq / Hash / Borrow consistency.**
+  - `FerricString` hashes exactly like `str`.
+  - `FactAddress` equality and hashing ignore the public index.
+  - Floats compare by bit pattern, so `-0.0 ≠ 0.0`.
+  - Structural fingerprints used for duplicate detection stay consistent with
+    `structural_eq`.
+- **Bounded recursion.** Recursion over network structure stays within the
+  validated limits: `MAX_RULE_CONDITIONS` and `MAX_ALPHA_TESTS` in
+  `compiler.rs`, plus the NCC depth and beta-path limits in `docs/snapshots.md`.
+  Anything unbounded overflows the stack on user rules or crafted snapshots.
+
+## Always check
+
+- **Serde-derived types.** A change to the fields, variants or field order of a
+  serde-derived type needs the full snapshot schema bump, because these types
+  are reachable from the engine snapshot. The checklist is in
+  `crates/ferric-rules-runtime/REVIEW.md`; restore validation goes in
+  `snapshot.rs`.
+- **Activation or blocker order changes** need all of:
+  - CLIPS-verified corpus cases under `tests/clips_compat/corpus/`;
+  - updated `gap` entries in its `manifest.json`. A gap records Ferric's exact
+    current output, so fixing one means editing or removing it;
+  - an update to the "Activation Ordering Contract" in `docs/compatibility.md`.
+- **Online installation.** New node kinds or memories must be populated when
+  facts already exist (`backfill_memory`, `request_index`, `request_var_index`,
+  `initialize_beta_frontier`). Tests should assert facts *before* loading the
+  rule.
+- **Per-fact or per-token loops.** Check new loops against
+  `crates/ferric-rules/tests/scaling_tests.rs`. Ask for `just scaling-check`
+  output when a hot path changes, because those tests are `#[ignore]` and run
+  only through that recipe.
+- **Proof obligations.** If the PR changes a function that a Verus model cites
+  or a Kani harness exercises, the root file's formal-verification rules apply.
+  Run `grep -n '<file>.rs' verification/verus/*.rs` to find the models.
