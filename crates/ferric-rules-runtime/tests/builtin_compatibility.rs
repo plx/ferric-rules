@@ -1,5 +1,6 @@
 //! Existing built-ins agree with CLIPS value, failure, and source-validation rules.
-use ferric_rules_runtime::{Engine, EngineConfig, HaltReason, RunLimit};
+use ferric_rules_runtime::evaluator::EvalError;
+use ferric_rules_runtime::{Engine, EngineConfig, EvalStrError, HaltReason, RunLimit, Value};
 
 fn output(source: &str) -> String {
     let mut engine = Engine::new(EngineConfig::utf8());
@@ -11,6 +12,38 @@ fn output(source: &str) -> String {
         engine.action_diagnostics()
     );
     engine.get_output("t").unwrap_or_default().to_owned()
+}
+
+fn eval(source: &str) -> Result<Value, EvalStrError> {
+    Engine::new(EngineConfig::utf8()).eval_str(source)
+}
+
+fn assert_integer(source: &str, expected: i64) {
+    match eval(source) {
+        Ok(Value::Integer(actual)) => assert_eq!(actual, expected, "{source}"),
+        other => panic!("{source}: expected INTEGER {expected}, got {other:?}"),
+    }
+}
+
+/// Compares bit patterns, so the sign of a zero counts.
+fn assert_float(source: &str, expected: f64) {
+    match eval(source) {
+        Ok(Value::Float(actual)) => assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "{source}: {actual:?} != {expected:?}"
+        ),
+        other => panic!("{source}: expected FLOAT {expected:?}, got {other:?}"),
+    }
+}
+
+fn assert_division_by_zero(source: &str, function: &str) {
+    match eval(source) {
+        Err(EvalStrError::Evaluation(EvalError::DivisionByZero { function: f, .. })) => {
+            assert_eq!(f, function, "{source}");
+        }
+        other => panic!("{source}: expected division by zero, got {other:?}"),
+    }
 }
 
 #[test]
@@ -36,6 +69,177 @@ fn modulo_preserves_fractional_operands_and_result_kind() {
         ),
         "1|1.0|1.5|0.0|-1.5|1.5|-1.5\n"
     );
+}
+
+/// CLIPS 6.30 (BPG 12.5.1; `AdditionFunction`, `SubtractionFunction` and
+/// `MultiplicationFunction`) keeps an exact INTEGER total until the first
+/// FLOAT operand and converts that total once, so INTEGERs beyond 2^53 are
+/// not rounded one by one.
+#[test]
+fn mixed_arithmetic_converts_the_integer_prefix_at_the_first_float() {
+    assert_float("(+ 9007199254740993 1 0.5)", 9_007_199_254_740_994.0);
+    assert_float("(- 9007199254740993 1 0.5)", 9_007_199_254_740_992.0);
+    assert_float("(* 9007199254740993 3 1.0)", 27_021_597_764_222_980.0);
+    // The INTEGER prefix wraps, like any INTEGER arithmetic, before it is
+    // converted.
+    assert_float(
+        "(+ 9223372036854775807 1 0.0)",
+        -9_223_372_036_854_775_808.0,
+    );
+    // After the first FLOAT, each operand is converted and applied on its own.
+    assert_float("(+ 0.5 9007199254740993 1)", 9_007_199_254_740_992.0);
+    assert_float("(- 0.5 9007199254740993 1)", -9_007_199_254_740_992.0);
+}
+
+/// The INTEGER product 0 converts to 0.0; converting each operand instead
+/// would give 0.0 * -5.0 = -0.0.
+#[test]
+fn mixed_product_of_an_integer_zero_prefix_is_positive_zero() {
+    let Ok(Value::Float(product)) = eval("(* 0 -5 1.0)") else {
+        panic!("(* 0 -5 1.0) is not a FLOAT");
+    };
+    assert!(product == 0.0 && !product.is_sign_negative(), "{product:?}");
+    assert_eq!(
+        output("(defrule check => (printout t (* 0 -5 1.0) crlf))"),
+        "0.0\n"
+    );
+}
+
+/// INTEGER arithmetic wraps on 64-bit overflow: the one `div` quotient and
+/// the one `abs` value that are not representable give
+/// -9223372036854775808 instead of panicking.
+#[test]
+fn integer_division_and_abs_wrap_at_the_smallest_integer() {
+    assert_integer("(div -9223372036854775808 -1)", i64::MIN);
+    // -1e19 truncates (saturating) to -9223372036854775808.
+    assert_integer("(div -1e19 -1)", i64::MIN);
+    assert_integer("(div -9223372036854775808 1 -1)", i64::MIN);
+    assert_integer("(abs -9223372036854775808)", i64::MIN);
+    assert_integer("(abs -9223372036854775807)", i64::MAX);
+}
+
+/// INTEGER `+`, `-` and `*` wrap on 64-bit overflow (docs/compatibility.md),
+/// on every step, including the INTEGER prefix of a mixed call before it is
+/// converted to FLOAT.
+#[test]
+fn integer_sum_difference_and_product_wrap_on_overflow() {
+    assert_integer("(+ 9223372036854775807 1)", i64::MIN);
+    assert_integer("(+ 9223372036854775807 1 -1)", i64::MAX);
+    assert_integer("(- -9223372036854775808 1)", i64::MAX);
+    assert_integer("(- -9223372036854775808 1 -1)", i64::MIN);
+    assert_integer("(* 4611686018427387904 2)", i64::MIN);
+    assert_integer("(* 4611686018427387904 4 3)", 0);
+    // The prefix wraps to 2^63 - 1, which converts to 2^63.
+    assert_float(
+        "(- -9223372036854775808 1 0.0)",
+        9_223_372_036_854_775_808.0,
+    );
+    assert_float("(* 4611686018427387904 4 1.0)", 0.0);
+    assert_float(
+        "(* 4611686018427387904 2 -1.0)",
+        9_223_372_036_854_775_808.0,
+    );
+}
+
+/// `/` and `div` take two or more operands, as in CLIPS 6.30 (`(/ <n> <n>+)`):
+/// each later operand divides the running quotient, and a zero divisor in
+/// any position is an error.
+#[test]
+fn division_takes_two_or_more_operands() {
+    assert_float("(/ 100 2 5)", 10.0);
+    assert_float("(/ 100 2.5 -4)", -10.0);
+    assert_float("(funcall / 100 2 5)", 10.0);
+    assert_float("(/ (expand$ (create$ 100 2 5)))", 10.0);
+    assert_integer("(div 100 2 5)", 10);
+    // Each FLOAT operand truncates first: 100 div 2 div 5.
+    assert_integer("(div 100.9 2.9 5.5)", 10);
+    assert_integer("(funcall div 100 2 5)", 10);
+    assert_integer("(div (expand$ (create$ 100 2 5)))", 10);
+    for source in [
+        "(/ 100 2 0)",
+        "(/ 100 2 0.0)",
+        "(/ 100 2 -0.0)",
+        "(/ 0 0 1)",
+    ] {
+        assert_division_by_zero(source, "/");
+    }
+    for source in ["(div 100 2 0)", "(div 100 2 0.5)", "(div 0 0 1)"] {
+        assert_division_by_zero(source, "div");
+    }
+}
+
+/// Each later operand divides the running quotient, in source order: with
+/// -9223372036854775808, -1 and 2 the first step wraps (to
+/// -9223372036854775808) before the second halves it, and the FLOAT
+/// quotients round at each step.
+#[test]
+fn division_applies_divisors_left_to_right() {
+    assert_integer(
+        "(div -9223372036854775808 -1 2)",
+        -4_611_686_018_427_387_904,
+    );
+    assert_integer("(div -9223372036854775808 2 -1)", 4_611_686_018_427_387_904);
+    assert_float("(/ 1 3 0.1)", 1.0 / 3.0 / 0.1);
+    assert_float("(/ 1 0.1 3)", 1.0 / 0.1 / 3.0);
+    assert_ne!(
+        (1.0f64 / 3.0 / 0.1).to_bits(),
+        (1.0f64 / 0.1 / 3.0).to_bits()
+    );
+}
+
+/// As in CLIPS 6.30, whose arithmetic functions read each operand with
+/// `GetNumericArgument` in turn, `+ - * / div` evaluate an operand only
+/// after the earlier ones were accepted: a non-numeric operand, or a zero
+/// divisor of `/` or `div`, ends the call (and the rule's actions) before
+/// any later operand is evaluated.
+#[test]
+fn arithmetic_stops_evaluating_operands_at_the_first_error() {
+    for (call, error) in [
+        ("(+ (create$ x) LATER)", "type error"),
+        ("(- (create$ x) LATER)", "type error"),
+        ("(* (create$ x) LATER)", "type error"),
+        ("(/ (create$ x) LATER)", "type error"),
+        ("(div (create$ x) LATER)", "type error"),
+        ("(/ 2 (create$ x) LATER)", "type error"),
+        ("(div 2 (create$ x) LATER)", "type error"),
+        ("(/ 2 0 LATER)", "division by zero"),
+        ("(/ 2 1 -0.0 LATER)", "division by zero"),
+        ("(div 2 0.5 LATER)", "division by zero"),
+        ("(div 2 1 0 LATER)", "division by zero"),
+    ] {
+        let call = call.replace("LATER", "(progn (printout t later) 1)");
+        let mut engine = Engine::with_rules(&format!(
+            "(defrule fail => (printout t first) {call} (assert (after)))"
+        ))
+        .unwrap();
+        assert_eq!(
+            engine.run(RunLimit::Unlimited).unwrap().halt_reason,
+            HaltReason::ActionError,
+            "{call}"
+        );
+        assert_eq!(engine.fact_count(), 0, "{call}");
+        assert_eq!(engine.get_output("t"), Some("first"), "{call}");
+        assert!(
+            engine
+                .action_diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.to_string().contains(error)),
+            "{call}: {:?}",
+            engine.action_diagnostics()
+        );
+    }
+}
+
+/// `ceiling` and `floor` return an INTEGER operand unchanged, as `round`
+/// does; only a FLOAT operand is rounded.
+#[test]
+fn ceiling_and_floor_keep_integer_operands_exact() {
+    assert_integer("(ceiling 9007199254740993)", 9_007_199_254_740_993);
+    assert_integer("(floor 9007199254740993)", 9_007_199_254_740_993);
+    assert_integer("(ceiling -9223372036854775807)", -9_223_372_036_854_775_807);
+    assert_integer("(floor -9223372036854775807)", -9_223_372_036_854_775_807);
+    assert_integer("(ceiling 2.5)", 3);
+    assert_integer("(floor -2.5)", -3);
 }
 
 #[test]

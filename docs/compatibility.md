@@ -1465,8 +1465,8 @@ its fields have been expanded.
 | `+` | Addition | `(+ 1 2)` => `3` |
 | `-` | Subtraction | `(- 10 3)` => `7` |
 | `*` | Multiplication | `(* 4 5)` => `20` |
-| `/` | Division | `(/ 10 3)` => `3.333...` |
-| `div` | Integer division | `(div 10 3)` => `3` |
+| `/` | Division; two or more operands, always FLOAT | `(/ 10 3)` => `3.333...`; `(/ 100 2 5)` => `10.0` |
+| `div` | Integer division; two or more operands, FLOAT operands truncated first | `(div 10 3)` => `3`; `(div 100 2 5)` => `10` |
 | `mod` | Remainder; FLOAT `a - trunc(a / b) * b` if either operand is FLOAT, as in CLIPS (not C `fmod`) | `(mod 7.5 2)` => `1.5` |
 | `abs` | Absolute value | `(abs -5)` => `5` |
 | `min` | Minimum | `(min 3 7)` => `3` |
@@ -1474,8 +1474,8 @@ its fields have been expanded.
 | `**` | Power | `(** 2 10)` => `1024.0` |
 | `sqrt` | Square root | `(sqrt 16)` => `4.0` |
 | `round` | Round to nearest integer; half ties choose the lower integer, INTEGER inputs stay exact | `(round 2.5)` => `2`; `(round -2.5)` => `-3` |
-| `ceiling` | Round up to integer | `(ceiling 3.1)` => `4` |
-| `floor` | Round down to integer | `(floor 3.9)` => `3` |
+| `ceiling` | Round up to integer; INTEGER inputs stay exact | `(ceiling 3.1)` => `4` |
+| `floor` | Round down to integer; INTEGER inputs stay exact | `(floor 3.9)` => `3` |
 | `pi` | Pi constant | `(pi)` => `3.14159...` |
 | `exp` | e^x | `(exp 1)` => `2.718...` |
 | `log` | Natural logarithm | `(log 2.718)` => `~1.0` |
@@ -1491,6 +1491,38 @@ its fields have been expanded.
 `min` and `max` return the selected operand with its own type, the first on a
 tie: `(max 1 1.0)` is `1`. For a FLOAT, `round` computes `ceil(x - 0.5)` as
 CLIPS does, so `(round -0.49999999999999994)` is `-1`.
+
+INTEGER `+`, `-`, `*`, `div` and `abs` wrap on 64-bit overflow (two's
+complement) rather than failing: `(+ 9223372036854775807 1)`,
+`(div -9223372036854775808 -1)` and `(abs -9223372036854775808)` are all
+`-9223372036854775808`. CLIPS leaves these cases to C's signed arithmetic,
+which is undefined.
+
+With mixed operands, `+`, `-` and `*` follow CLIPS: the INTEGER operands
+before the first FLOAT are combined exactly as INTEGERs (wrapping), and that
+total is converted to FLOAT once, when the first FLOAT operand is applied;
+every later operand is converted to FLOAT on its own. So
+`(+ 9007199254740993 1 0.5)` is `9007199254740994.0` (converting each INTEGER
+separately would give `9007199254740992.0`) and `(* 0 -5 1.0)` is `0.0`, not
+`-0.0`. Two-operand calls are unaffected.
+
+`/` and `div` take two or more operands: the first starts the quotient and
+each later operand divides it, so `(/ 100 2 5)` is `10.0` and `(div 100 2 5)`
+is `10`. A zero divisor in any position (`0`, `0.0` or `-0.0` for `/`; any
+operand that truncates to `0`, such as `0.5`, for `div`) is a division-by-zero
+error. `/` converts every operand to FLOAT, as CLIPS does with its default
+auto-float-dividend setting.
+
+As in CLIPS, `+`, `-`, `*`, `/` and `div` evaluate their operands in order
+and stop at the first one that is not a number or, for `/` and `div`, at the
+first zero divisor: the operands after it are not evaluated, so
+`(/ 1 0 (printout t x))` reports the division by zero without printing.
+
+FLOAT-to-INTEGER conversions (`integer`, the operands of `div`, and `round`,
+`ceiling` and `floor` of a FLOAT) saturate at the 64-bit limits and map NaN to
+`0`: `(integer 1e30)` is `9223372036854775807`. CLIPS uses a C cast there,
+whose result is undefined. `round`, `ceiling` and `floor` return an INTEGER
+operand unchanged, so `(ceiling 9007199254740993)` is `9007199254740993`.
 
 Domain errors in `sqrt`, `asin`, `acos`, `acosh`, `atanh`, `log`, `log10`,
 and `**` stop the current run with an `EMATHFUN1` diagnostic. Zero logarithm

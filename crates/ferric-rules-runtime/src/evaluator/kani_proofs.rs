@@ -8,17 +8,26 @@
 //! `Engine`, and `Engine::new` reaches `std::sys::random::linux::getrandom`
 //! (a std hash map with `RandomState` inside the engine), which Kani cannot
 //! model. The numeric kernel of each builtin (everything after its operands
-//! are evaluated and arity-checked) was therefore moved, with an identical
-//! body, into a private function that the builtin calls: `add_values`,
-//! `sub_values`, `mul_values`, `div_values`, `int_div_values`,
-//! `mod_numeric`, `abs_values`, `round_values`, `ceiling_values`,
-//! `floor_values`, `to_integer_value`, `to_float_value`, `integer_is_even`,
-//! `integer_is_odd`, and, for the builtins that evaluate their operands
-//! lazily, one loop step: `extremum_step` (`min`/`max`) and `cmp_chain_link`
-//! (comparison chains). The harnesses call these production functions and
-//! `NumericComparison::matches`, `as_numeric`, `as_float`, `is_truthy` and
-//! `Value::structural_eq` directly; for `min`/`max` and the chains they
-//! restate the builtin's three-line loop around the production step.
+//! are evaluated and arity-checked) is therefore a private function that the
+//! builtin calls: `mod_numeric`, `abs_values`, `round_values`,
+//! `ceiling_values`, `floor_values`, `to_integer_value`, `to_float_value`,
+//! `integer_is_even`, `integer_is_odd`; for `+ - * / div`, which, as in
+//! CLIPS, evaluate each operand only when the previous ones were accepted,
+//! `add_operands`, `sub_operands`, `mul_operands` (all three through
+//! `fold_arithmetic`), `div_operands` and `int_div_operands`, which take an
+//! iterator of converted operands (the harnesses call them through
+//! `add_values` .. `int_div_values`, defined below, which read evaluated
+//! values with the builtin's own conversion); and, for `min`/`max` and the
+//! comparison chains, which also evaluate lazily, one loop step:
+//! `extremum_step` and `cmp_chain_link`. The harnesses call these
+//! production functions and `NumericComparison::matches`, `as_numeric`,
+//! `as_float`, `int_div_operand`, `is_truthy` and `Value::structural_eq`
+//! directly; for `min`/`max` and the chains they restate the builtin's
+//! three-line loop around the production step.
+//!
+//! Running. No extra flags or features: `cargo kani -p ferric-rules-runtime
+//! --harness evaluator::kani_proofs::<name> --exact`, one harness at a time.
+//! Most harnesses finish within a minute; the slowest take about six.
 //!
 //! Inputs. Unless stated otherwise every operand ranges over every `i64` and
 //! every `f64` bit pattern (NaNs, infinities, signed zeros, subnormals), with
@@ -28,19 +37,28 @@
 //! `Domain::Sparse` (INTEGERs `a << s` with `a: i8`; FLOATs whose low 44
 //! fraction bits are zero, i.e. at most 8 stored fraction bits, with any
 //! sign and exponent) is used for `*`, whose exact products are intractable
-//! with full payloads, and for the bounded INTEGER-prefix harnesses below.
+//! with full payloads.
 //!
 //! References are written from the documentation, not from the code:
-//! - `+ - *`: CLIPS 6.30 Basic Programming Guide 12.5.1: INTEGER arithmetic
-//!   until the first FLOAT operand, after which "the function return value
-//!   and integer arguments are converted to a float". INTEGER overflow
-//!   wraps (two's complement): no document promises otherwise, and
-//!   docs/compatibility.md contrasts lowered join tests that fail "instead
-//!   of wrapping".
-//! - `/ div mod abs round ceiling floor integer float`, the comparisons and
-//!   `eq`: docs/compatibility.md 16.10 and the functions' doc comments, with
-//!   the CLIPS 6.30 reference corpus (tests/clips_compat/corpus/stdlib)
-//!   where cited. `mod`'s FLOAT result is the documented formula
+//! - `+ - *`: CLIPS 6.30 Basic Programming Guide 12.5.1 and bmathfun.c
+//!   (`AdditionFunction`, `SubtractionFunction`, `MultiplicationFunction`):
+//!   INTEGER arithmetic until the first FLOAT operand, which is applied to
+//!   the INTEGER total converted once (`(double) ltotal OP x`); after that
+//!   "the function return value and integer arguments are converted to a
+//!   float", each operand on its own. `-` starts from its first operand.
+//! - INTEGER overflow wraps (two's complement) in `+ - * div abs` and unary
+//!   `-` (docs/compatibility.md 16.10): the one unrepresentable result,
+//!   2^63 (negating, taking `abs` of, or dividing by -1 the INTEGER -2^63),
+//!   is -2^63 (`spec_wrap`).
+//! - `/` and `div`: CLIPS 6.30 `DivisionFunction` (with auto-float-dividend
+//!   on, its default) and `DivFunction`: two or more operands; the first,
+//!   converted (to FLOAT for `/`, to INTEGER for `div`), starts the
+//!   quotient, and each later operand, converted the same way, divides it,
+//!   with a zero check per divisor.
+//! - `mod abs round ceiling floor integer float`, the comparisons and `eq`:
+//!   docs/compatibility.md 16.10 and the functions' doc comments, with the
+//!   CLIPS 6.30 reference corpus (tests/clips_compat/corpus/stdlib) where
+//!   cited. `mod`'s FLOAT result is the documented formula
 //!   `a - trunc(a / b) * b`.
 //! - FLOAT to INTEGER (`div` operands, `round`, `ceiling`, `floor`,
 //!   `integer`) is checked against `spec_trunc_parts`, which decodes the
@@ -52,32 +70,43 @@
 //!   back from the values passed to the kernel (`operands_of`).
 //!
 //! What is proved:
-//! - `+`, `-` (2 operands of every type combination; 3 INTEGERs or 3
-//!   FLOATs) and `*` (2 sparse operands of every type combination): result
-//!   type (all INTEGER stays INTEGER, any FLOAT makes FLOAT), wrapping
-//!   INTEGER result, bit-exact FLOAT result (any NaN for NaN). `*` on all
-//!   payloads (2 operands of every type combination; 3 INTEGERs, INTEGER,
-//!   INTEGER, FLOAT and 3 FLOATs): result type only. For INTEGER, INTEGER,
-//!   FLOAT, on sparse operands: agreement when both INTEGERs have magnitude
-//!   at most 2^52 (`+`) or 2^20 (`-`). `+`/`*` with no operands give 0/1.
-//! - Unary `-` and `abs`: exact for every INTEGER except -2^63 and for every
-//!   FLOAT (sign bit flipped / cleared, NaNs included).
-//! - `/` (all payloads): `DivisionByZero` exactly for an INTEGER 0, 0.0 or
-//!   -0.0 divisor, otherwise a FLOAT, no panic; `(/ x 1)` and `(/ x 1.0)`
-//!   return x converted to FLOAT. Exact IEEE quotients for every FLOAT
-//!   dividend with each of the divisors 3, -7, 9223372036854775807, 0.375,
-//!   -2.5, 1.5 * 2^-999 and 1.5 * 2^999, and for every INTEGER dividend with
-//!   3, -2.5, 0.375 and 9223372036854775807 (one harness per divisor).
+//! - `+`, `-` (2 operands of every type combination; 3 INTEGERs; INTEGER,
+//!   INTEGER, FLOAT; 3 FLOATs) and `*` (2 sparse operands of every type
+//!   combination; INTEGER, INTEGER, FLOAT on sparse operands): result type
+//!   (all INTEGER stays INTEGER, any FLOAT makes FLOAT), wrapping INTEGER
+//!   result, bit-exact FLOAT result (any NaN for NaN), including the
+//!   conversion of the exact INTEGER prefix at the first FLOAT
+//!   (`(+ 9007199254740993 1 0.5)` is 9007199254740994.0, `(* 0 -5 1.0)`
+//!   is 0.0). `*` on all payloads (2 operands of every type combination;
+//!   3 INTEGERs, INTEGER, INTEGER, FLOAT and 3 FLOATs): result type only.
+//!   `+`/`*` with no operands give 0/1.
+//! - Unary `-` and `abs`: exact for every INTEGER (-2^63 wraps to itself)
+//!   and every FLOAT (sign bit flipped / cleared, NaNs included).
+//! - `/` (all payloads): on two operands, `DivisionByZero` exactly for an
+//!   INTEGER 0, 0.0 or -0.0 divisor, otherwise a FLOAT, no panic;
+//!   `(/ x 1)` and `(/ x 1.0)` return x converted to FLOAT. Exact IEEE
+//!   quotients for every FLOAT dividend with each of the divisors 3, -7,
+//!   9223372036854775807, 0.375, -2.5, 1.5 * 2^-999 and 1.5 * 2^999, and for
+//!   every INTEGER dividend with 3, -2.5, 0.375 and 9223372036854775807 (one
+//!   harness per divisor). On three operands of every type combination,
+//!   `DivisionByZero` exactly when the second or the third operand is a
+//!   zero, otherwise a FLOAT; exact running quotients for every FLOAT
+//!   dividend with the divisors 3, -2.5 and every INTEGER dividend with 2, 5.
 //! - `div` (all payloads): FLOAT operands truncate toward zero (saturating,
-//!   NaN to 0); `DivisionByZero` exactly when the converted divisor is 0
-//!   (any FLOAT in (-1, 1), NaN); otherwise an INTEGER, except for converted
-//!   operands (-2^63, -1); `(div x 1)`, `(div x 1.0)` and `(div x 1.5)`
-//!   return x converted. Exact quotients for INTEGERs in the `i8` range, and
-//!   for every INTEGER dividend with each of the INTEGER divisors 2, 3, -3,
-//!   10, -1 (dividend -2^63 excluded), 2^63 - 1 and -2^63 and the FLOAT
-//!   divisors 2.5, -7.9 and 1e19 (-0.5 gives `DivisionByZero`), checked
-//!   against a division-free characterization of truncating division
-//!   (x = q * y + r, |r| < |y|, r zero or of x's sign).
+//!   NaN to 0); on two operands, `DivisionByZero` exactly when the converted
+//!   divisor is 0 (any FLOAT in (-1, 1), NaN), otherwise an INTEGER, and
+//!   converted operands (-2^63, -1) give -2^63; `(div x 1)`, `(div x 1.0)`
+//!   and `(div x 1.5)` return x converted. Exact quotients for INTEGERs in
+//!   the `i8` range, and for every INTEGER dividend with each of the INTEGER
+//!   divisors 2, 3, -3, 10, -1, 2^63 - 1 and -2^63 and the FLOAT divisors
+//!   2.5, -7.9 and 1e19 (-0.5 gives `DivisionByZero`), checked against a
+//!   division-free characterization of truncating division (x = q * y + r,
+//!   |r| < |y|, r zero or of x's sign). On three operands of every type
+//!   combination, `DivisionByZero` exactly when the second or the third
+//!   operand converts to 0, otherwise an INTEGER, no panic when a step
+//!   wraps; exact running quotients for every INTEGER and FLOAT dividend
+//!   with the divisor sequences (2, -3), (-7.9, 10) and (-1, -1), and for
+//!   the dividend -2^63 with (-1, 2), (2, -1) and (1, -1) (a step wraps).
 //! - `mod`: on two INTEGERs (all payloads) `DivisionByZero` exactly for 0,
 //!   otherwise an INTEGER, -2^63 mod -1 = 0, no panic; a FLOAT zero divisor
 //!   of either sign is `DivisionByZero` for any dividend; exact remainders
@@ -107,60 +136,42 @@
 //!   and `eq` implies `=` except on NaN.
 //! - `evenp`/`oddp`: exactly the two's-complement low bit, for every
 //!   INTEGER.
-//! - `round` (FLOAT): `ceil(x - 0.5)` exactly in range (covers include the
+//! - `round` (FLOAT):`ceil(x - 0.5)` exactly in range (covers include the
 //!   documented `(round 2.5)` => 2, `(round -2.5)` => -3 and
 //!   `(round -0.49999999999999994)` => -1); `ceiling`/`floor` (FLOAT): exact
 //!   ceiling/floor in range; all three saturate out of range and map NaN to
-//!   0. On INTEGERs all three are the identity up to magnitude 2^53.
+//!   0. On INTEGERs all three are the identity, for every INTEGER.
 //! - `integer`/`float`: identity on their own type; `integer` truncates
 //!   (saturating, NaN to 0); `float` rounds to the nearest double.
 //! - `as_numeric`/`as_float` keep INTEGER/FLOAT payloads (`as_float` rounds
 //!   INTEGERs to nearest) and reject VOID, STRING, MULTIFIELD, FACT-ADDRESS
 //!   and EXTERNAL-ADDRESS with a `TypeError` naming the function, "INTEGER
 //!   or FLOAT", the CLIPS type name and the span; every kernel reports a
-//!   VOID operand in each position as such a `TypeError` with its own
-//!   function name.
+//!   VOID operand in each position (first, second, and third for `+ - * /
+//!   div`) as such a `TypeError` with its own function name.
 //! - `is_truthy`: false for the interned FALSE symbol and VOID; true for the
 //!   INSTANCE-NAME `[FALSE]`, the STRING "FALSE", an empty multifield, and
 //!   every INTEGER and FLOAT (0, -0.0 and NaN included).
 //!
-//! No harness reaches a panic, arithmetic overflow or out-of-bounds access
-//! other than the defects below.
+//! No harness reaches a panic, arithmetic overflow or out-of-bounds access.
+//! No known defect remains: the harnesses found that `div` panicked on
+//! -2^63 and -1, that `abs` and unary `-` overflowed on -2^63, that mixed
+//! `+ - *` converted each INTEGER on its own instead of the INTEGER prefix,
+//! and that `ceiling`/`floor` changed INTEGERs beyond 2^53; those were fixed
+//! (regression tests in tests/builtin_compatibility.rs and the evaluator's
+//! unit tests), and the harnesses that reported them now verify.
 //!
 //! NaN generation. Kani's default checks include CBMC's NaN check, which
-//! fails on any floating-point operation that produces NaN from non-NaN
-//! operands (inf - inf, 0 * inf, inf / inf). CLIPS defines these results
+//! fails on a floating-point operation that produces NaN from non-NaN
+//! operands (inf - inf, inf / inf, inf * 0; for a product, CBMC 6.11 flags
+//! only an infinite left operand times zero, not zero times an infinite
+//! right operand, as a two-harness probe showed). CLIPS defines these results
 //! (docs/compatibility.md: NaN arguments "return nan.0"; corpus
 //! stdlib/403b_math_nan_propagates computes `(- (exp 1000) (exp 1000))`),
 //! so they are not defects. The harnesses whose doc comments say so report
 //! exactly those NaN checks as FAILURE (in the kernel and, where it performs
 //! the same operation, in the reference); every other check in them,
 //! including every assertion, is SUCCESS.
-//!
-//! Defects (harnesses left failing, with reproductions through
-//! `Engine::eval_str` and `ferric run`, debug and release builds):
-//! - `int_div_classification_matches_reference`: `div` panics ("attempt to
-//!   divide with overflow", every build profile) when the converted operands
-//!   are -2^63 and -1: `(div -9223372036854775808 -1)`, `(div -1e19 -1)`.
-//! - `abs_matches_reference`: `(abs -9223372036854775808)` panics in debug
-//!   builds ("attempt to negate with overflow") and returns
-//!   -9223372036854775808 in release builds.
-//! - `sub_unary_matches_reference`: unary `-` has the same overflow, but no
-//!   source reaches it (`-` requires two operands at load, after `funcall`
-//!   and after `expand$`).
-//! - `{add,sub,mul}_integer_prefix_then_float_matches_clips_reference`:
-//!   INTEGER, INTEGER, FLOAT operands are converted one by one instead of
-//!   accumulating the INTEGERs first, so results differ from the BPG once
-//!   the INTEGER prefix is not exact as a double or overflows:
-//!   `(+ 9007199254740993 1 0.5)` is 9007199254740992.0 in Ferric and
-//!   9007199254740994.0 by the reference. For `*` this also flips the sign
-//!   of a zero product (`mul_integer_prefix_then_float_matches_when_prefix_exact`):
-//!   `(* 0 -5 1.0)` is -0.0 in Ferric and 0.0 by the reference. (The
-//!   reference is the BPG text; it was not compared against a CLIPS binary.)
-//! - `rounding_integers_match_reference`: `ceiling`/`floor` convert INTEGER
-//!   operands to FLOAT, so `(ceiling 9007199254740993)` is
-//!   9007199254740992, below its operand, and `(floor
-//!   -9223372036854775807)` is -9223372036854775808.
 //!
 //! Gaps:
 //! - Exact quotients and remainders of `/`, `div` and `mod` for a symbolic
@@ -179,7 +190,10 @@
 //! - The builtins' operand evaluation and its order, arity checks,
 //!   `clips_bool` (interning TRUE/FALSE) and the `EvalContext` plumbing; the
 //!   restated `min`/`max` and chain loops are not executed from the
-//!   builtins.
+//!   builtins. That `+ - * / div` stop reading (and so evaluating) operands
+//!   at the first error follows from the kernels returning on it, which the
+//!   harnesses check only through the result (tests in
+//!   tests/builtin_compatibility.rs check the evaluation itself).
 //! - `min`/`max` over three operands of mixed types run end to end (all six
 //!   mixed patterns in one harness exhausted memory after about 250 s: the
 //!   second step overwrites a selection of symbolic type and CBMC unrolls
@@ -189,15 +203,19 @@
 //!   operator; two-operand mixed combinations are covered. Exact
 //!   three-operand products: three sparse INTEGERs did not finish in
 //!   600 s, three sparse INTEGERs or FLOATs in 900 s.
-//! - More than three operands; the transcendental functions and `pi`; `eq`
-//!   and `neq` on non-numeric values (see ferric-rules-core
+//! - More than three operands; exact three-operand quotients of `/` and
+//!   `div` beyond the listed divisor sequences; the transcendental functions
+//!   and `pi`; `eq` and `neq` on non-numeric values (see ferric-rules-core
 //!   value/kani_proofs.rs); `as_numeric`/`as_float` on SYMBOL and
 //!   INSTANCE-NAME values (same match arm as the other non-numeric kinds; a
 //!   harness interning a symbol did not finish in 20 minutes);
 //!   `is_truthy` on symbols other than FALSE.
 //! - Out-of-range FLOAT to INTEGER conversion is characterized (saturation,
-//!   NaN to 0) rather than checked against a document: none states it, and
-//!   CLIPS's C cast is undefined there.
+//!   NaN to 0) against docs/compatibility.md, which states it; CLIPS's C
+//!   cast is undefined there, so no CLIPS behaviour is compared.
+//! - INTEGER wrapping is likewise Ferric's documented choice: CLIPS's C
+//!   signed arithmetic is undefined on overflow (`LLONG_MIN / -1` traps on
+//!   common hardware).
 //! - NaN in the orderings: the reference follows docs/compatibility.md
 //!   ("satisfies the ordering"), so `(> nan 1)` is FALSE. CLIPS 6.30's
 //!   comparison functions, as recalled, reject a link by testing the negated
@@ -206,6 +224,39 @@
 
 use super::*;
 use std::mem::ManuallyDrop;
+
+// ---------------------------------------------------------------------------
+// Kernels of `+ - * / div` on evaluated operands
+// ---------------------------------------------------------------------------
+
+// The builtins `+ - * / div` pass their kernels (`add_operands` ..
+// `int_div_operands`) an iterator that evaluates each argument when it is
+// read and converts it with `as_numeric`, `as_float` or `int_div_operand`
+// under the builtin's name. These entry points read already evaluated values
+// with the same conversion and name instead.
+
+fn add_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
+    add_operands(values.iter().map(|value| as_numeric(value, "+", span)))
+}
+
+fn sub_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
+    sub_operands(values.iter().map(|value| as_numeric(value, "-", span)))
+}
+
+fn mul_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
+    mul_operands(values.iter().map(|value| as_numeric(value, "*", span)))
+}
+
+fn div_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
+    div_operands(values.iter().map(|value| as_float(value, "/", span)), span)
+}
+
+fn int_div_values(values: &[Value], span: Option<&SourceSpan>) -> Result<Value, EvalError> {
+    int_div_operands(
+        values.iter().map(|value| int_div_operand(value, span)),
+        span,
+    )
+}
 
 // ---------------------------------------------------------------------------
 // Abstract operands
@@ -401,9 +452,6 @@ enum Outcome {
     Flt(f64),
     /// `EvalError::DivisionByZero` naming the function.
     DivZero,
-    /// The reference leaves the result unspecified (the value is not
-    /// representable); only freedom from panics is required.
-    Unspecified,
 }
 
 fn check(result: &Result<Value, EvalError>, function: &str, expected: Outcome) {
@@ -420,7 +468,6 @@ fn check(result: &Result<Value, EvalError>, function: &str, expected: Outcome) {
                 Err(EvalError::DivisionByZero { function: f, span: None }) if f == function
             ));
         }
-        Outcome::Unspecified => {}
     }
 }
 
@@ -641,31 +688,17 @@ fn arith_name(op: ArithOp) -> &'static str {
 
 /// `+`, `-` or `*` on `N` operands typed by `MASK` and drawn from `domain`
 /// agrees with the BPG reference: type contagion, wrapping INTEGER
-/// arithmetic, and the exact FLOAT value. With `prefix_bound`, the INTEGER
-/// operands that precede the first FLOAT operand are assumed to have at most
-/// that magnitude.
+/// arithmetic, and the exact FLOAT value.
 ///
-/// Observations: [two INTEGERs whose exact result overflows, NaN result,
-/// non-NaN FLOAT result, an INTEGER before the first FLOAT of at least half
-/// the bound (2^50 without a bound)].
-fn check_arith<const N: usize, const MASK: u32>(
-    op: ArithOp,
-    domain: Domain,
-    prefix_bound: Option<i64>,
-) -> [bool; 4]
+/// Observations: [an INTEGER step overflows (and wraps) before the first
+/// FLOAT, NaN result, non-NaN FLOAT result, an INTEGER of magnitude at least
+/// 2^50 before the first FLOAT].
+fn check_arith<const N: usize, const MASK: u32>(op: ArithOp, domain: Domain) -> [bool; 4]
 where
     Operands: Pattern<N>,
 {
     let nums: [Num; N] = nums_in::<N, MASK>(domain);
-    let bound = prefix_bound.unwrap_or(1 << 51);
     let prefix = || nums.iter().take_while(|n| !n.is_float());
-    if prefix_bound.is_some() {
-        for n in prefix() {
-            if let Num::I(i) = *n {
-                kani::assume(-bound <= i && i <= bound);
-            }
-        }
-    }
     let values = values_of(nums);
     let result = ManuallyDrop::new(run_arith(op, &*values));
     let expected = spec_arith(op, &operands_of(&values));
@@ -674,13 +707,13 @@ where
         integer_step_wraps(op, &nums),
         matches!(expected, Num::F(f) if f.is_nan()),
         matches!(expected, Num::F(f) if !f.is_nan()),
-        prefix().any(|n| matches!(n, Num::I(i) if i.unsigned_abs() >= bound.unsigned_abs() / 2)),
+        prefix().any(|n| matches!(n, Num::I(i) if i.unsigned_abs() >= 1 << 50)),
     ]
 }
 
 macro_rules! arith_patterns {
-    ($n:literal, $op:expr, $domain:expr, $bound:expr, [$($mask:literal),*]) => {
-        observe_all!($(check_arith::<$n, $mask>($op, $domain, $bound)),*)
+    ($n:literal, $op:expr, $domain:expr, [$($mask:literal),*]) => {
+        observe_all!($(check_arith::<$n, $mask>($op, $domain)),*)
     };
 }
 
@@ -710,19 +743,13 @@ fn integer_step_wraps(op: ArithOp, nums: &[Num]) -> bool {
     false
 }
 
-/// Covers for the arithmetic harnesses: NaN result, non-NaN FLOAT result,
-/// and a large INTEGER before the first FLOAT.
+/// Covers for the arithmetic harnesses, over the observations of
+/// `check_arith`.
 fn cover_arith(seen: &[bool; 4]) {
+    kani::cover!(seen[0], "an INTEGER step overflows and wraps");
     kani::cover!(seen[1], "NaN result");
     kani::cover!(seen[2], "non-NaN FLOAT result");
     kani::cover!(seen[3], "large INTEGER before the first FLOAT");
-}
-
-/// `cover_arith`, plus a cover that an INTEGER step overflows and wraps
-/// (omitted by the harnesses that bound their INTEGERs).
-fn cover_arith_with_wrap(seen: &[bool; 4]) {
-    kani::cover!(seen[0], "an INTEGER step overflows and wraps");
-    cover_arith(seen);
 }
 
 /// Two operands of `+`, every INTEGER/FLOAT type combination, all payloads:
@@ -731,11 +758,10 @@ fn cover_arith_with_wrap(seen: &[bool; 4]) {
 #[kani::proof]
 #[kani::unwind(5)]
 fn add_two_operands_match_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(
+    cover_arith(&arith_patterns!(
         2,
         ArithOp::Add,
         Domain::Full,
-        None,
         [0, 1, 2, 3]
     ));
 }
@@ -744,11 +770,10 @@ fn add_two_operands_match_clips_reference() {
 #[kani::proof]
 #[kani::unwind(5)]
 fn sub_two_operands_match_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(
+    cover_arith(&arith_patterns!(
         2,
         ArithOp::Sub,
         Domain::Full,
-        None,
         [0, 1, 2, 3]
     ));
 }
@@ -756,15 +781,14 @@ fn sub_two_operands_match_clips_reference() {
 /// Two operands of `*`, every type combination, sparse operands (see
 /// `Domain::Sparse`; with all payloads the query did not finish in 400 s):
 /// agrees with the reference, including INTEGER products that wrap. Kani's
-/// NaN-generation check fails (0 * inf).
+/// NaN-generation check fails (inf * 0).
 #[kani::proof]
 #[kani::unwind(5)]
 fn mul_two_sparse_operands_match_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(
+    cover_arith(&arith_patterns!(
         2,
         ArithOp::Mul,
         Domain::Sparse,
-        None,
         [0, 1, 2, 3]
     ));
 }
@@ -777,32 +801,20 @@ fn mul_two_sparse_operands_match_clips_reference() {
 #[kani::proof]
 #[kani::unwind(5)]
 fn add_three_operands_match_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(
-        3,
-        ArithOp::Add,
-        Domain::Full,
-        None,
-        [0, 7]
-    ));
+    cover_arith(&arith_patterns!(3, ArithOp::Add, Domain::Full, [0, 7]));
 }
 
 /// As `add_three_operands_match_clips_reference`, for `-`.
 #[kani::proof]
 #[kani::unwind(5)]
 fn sub_three_operands_match_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(
-        3,
-        ArithOp::Sub,
-        Domain::Full,
-        None,
-        [0, 7]
-    ));
+    cover_arith(&arith_patterns!(3, ArithOp::Sub, Domain::Full, [0, 7]));
 }
 
 /// `*` with operands of every type and every payload yields an INTEGER
 /// exactly when all operands are INTEGERs and a FLOAT otherwise, without
 /// panicking (the product values are checked on sparse operands above).
-/// Kani's NaN-generation check fails (0 * inf).
+/// Kani's NaN-generation check fails (inf * 0).
 #[kani::proof]
 #[kani::unwind(5)]
 fn mul_result_types_match_clips_reference() {
@@ -830,87 +842,44 @@ fn mul_result_types_match_clips_reference() {
     kani::cover!(nan, "NaN product");
 }
 
-/// EXPECTED TO FAIL (divergence from CLIPS): for INTEGER, INTEGER, FLOAT
-/// operands Ferric converts each INTEGER to FLOAT on its own and adds in
-/// FLOAT, while the BPG accumulates the INTEGERs exactly and converts the
-/// running total once at the first FLOAT. They differ when the INTEGER
-/// prefix is not exact as a double, e.g. `(+ 9007199254740993 1 0.5)`:
-/// Ferric 9007199254740992.0, reference 9007199254740994.0.
+/// INTEGER, INTEGER, FLOAT operands of `+`, all payloads: agrees with the
+/// reference, which accumulates the INTEGERs exactly (wrapping) and converts
+/// the running total once, at the first FLOAT, as CLIPS 6.30 does. This
+/// differs from converting each INTEGER on its own when the INTEGER prefix
+/// is not exact as a double, e.g. `(+ 9007199254740993 1 0.5)` is
+/// 9007199254740994.0 (converting each INTEGER gave 9007199254740992.0),
+/// or when it wraps.
 #[kani::proof]
 #[kani::unwind(5)]
 fn add_integer_prefix_then_float_matches_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(3, ArithOp::Add, Domain::Full, None, [4]));
+    cover_arith(&arith_patterns!(3, ArithOp::Add, Domain::Full, [4]));
 }
 
-/// EXPECTED TO FAIL (divergence from CLIPS), as for `+`:
-/// `(- 9007199254740993 1 0.5)` is 9007199254740990.0 in Ferric and
-/// 9007199254740992.0 by the reference.
+/// As `add_integer_prefix_then_float_matches_clips_reference`, for `-`:
+/// `(- 9007199254740993 1 0.5)` is 9007199254740992.0 (converting each
+/// INTEGER gave 9007199254740990.0).
 #[kani::proof]
 #[kani::unwind(5)]
 fn sub_integer_prefix_then_float_matches_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(3, ArithOp::Sub, Domain::Full, None, [4]));
+    cover_arith(&arith_patterns!(3, ArithOp::Sub, Domain::Full, [4]));
 }
 
-/// EXPECTED TO FAIL (divergence from CLIPS), as for `+`, on sparse operands:
-/// an INTEGER prefix whose product overflows differs (the reference wraps
-/// before converting, e.g. `(* 4611686018427387904 4 1.0)`: Ferric
-/// 1.8446744073709552e19, reference 0.0). With full payloads an inexact
-/// prefix also differs: `(* 9007199254740993 3 1.0)` is
-/// 27021597764222976.0 in Ferric and 27021597764222980.0 by the reference
-/// (`Engine::eval_str`; not a Kani result).
+/// As `add_integer_prefix_then_float_matches_clips_reference`, for `*`, on
+/// sparse operands: an INTEGER prefix whose product wraps converts after
+/// wrapping (`(* 4611686018427387904 4 1.0)` is 0.0; converting each
+/// INTEGER gave 1.8446744073709552e19), and a zero INTEGER product
+/// converts to 0.0 whatever the signs (`(* 0 -5 1.0)` is 0.0; converting
+/// each INTEGER gave 0.0 * -5.0 = -0.0). With full payloads an inexact
+/// prefix also matters: `(* 9007199254740993 3 1.0)` is
+/// 27021597764222980.0 (`Engine::eval_str`; not a Kani result). Every check
+/// succeeds, NaN checks included: a NaN product does occur (0 * inf), but
+/// the left operand of the one FLOAT product here is the converted INTEGER
+/// prefix, which is finite, and CBMC's NaN check does not flag zero times an
+/// infinite right operand (see the module doc).
 #[kani::proof]
 #[kani::unwind(5)]
 fn mul_integer_prefix_then_float_matches_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(3, ArithOp::Mul, Domain::Sparse, None, [4]));
-}
-
-/// INTEGER, INTEGER, FLOAT operands of `+` agree with the reference when
-/// both INTEGERs have magnitude at most 2^52 (every partial sum is then
-/// exact as a double), on sparse operands (with all payloads the query did
-/// not finish in 900 s). The failing
-/// `add_integer_prefix_then_float_matches_clips_reference` covers the rest.
-#[kani::proof]
-#[kani::unwind(5)]
-fn add_integer_prefix_then_float_matches_when_prefix_exact() {
-    cover_arith(&arith_patterns!(
-        3,
-        ArithOp::Add,
-        Domain::Sparse,
-        Some(1 << 52),
-        [4]
-    ));
-}
-
-/// As `add_integer_prefix_then_float_matches_when_prefix_exact`, for `-`,
-/// with INTEGERs of magnitude at most 2^20 (with 2^52 the query did not
-/// finish in 900 s).
-#[kani::proof]
-#[kani::unwind(5)]
-fn sub_integer_prefix_then_float_matches_when_prefix_exact() {
-    cover_arith(&arith_patterns!(
-        3,
-        ArithOp::Sub,
-        Domain::Sparse,
-        Some(1 << 20),
-        [4]
-    ));
-}
-
-/// EXPECTED TO FAIL (divergence from CLIPS): unlike `+` and `-`, `*` differs
-/// from the reference even for small INTEGERs (here magnitude at most 2^26
-/// on sparse operands, so every product is exact), in the sign of a zero
-/// product: `(* 0 -5 1.0)` is -0.0 in Ferric (0.0 * -5.0 = -0.0) and 0.0 by
-/// the reference (the INTEGER product 0 converts to 0.0).
-#[kani::proof]
-#[kani::unwind(5)]
-fn mul_integer_prefix_then_float_matches_when_prefix_exact() {
-    cover_arith(&arith_patterns!(
-        3,
-        ArithOp::Mul,
-        Domain::Sparse,
-        Some(1 << 26),
-        [4]
-    ));
+    cover_arith(&arith_patterns!(3, ArithOp::Mul, Domain::Sparse, [4]));
 }
 
 /// `+` and `*` with no operands return their INTEGER identities 0 and 1
@@ -927,20 +896,33 @@ fn empty_sum_and_product_are_identities() {
 // Unary `-` and `abs`
 // ---------------------------------------------------------------------------
 
+/// An exact INTEGER result in [-2^63, 2^64) reduced modulo 2^64 into the
+/// INTEGER range (two's-complement wrapping): results of 2^63 or more lose
+/// 2^64. The only results of negation, `abs` and `div` that need this are
+/// 2^63 (of -2^63), which wraps to -2^63.
+fn spec_wrap(exact: i128) -> i64 {
+    let wrapped = if exact > i128::from(i64::MAX) {
+        exact - (1 << 64)
+    } else {
+        exact
+    };
+    i64::try_from(wrapped).unwrap()
+}
+
 /// Negation flips the sign bit of a FLOAT (including zeros and NaNs); an
-/// INTEGER negates exactly, and -(-2^63) is not representable.
+/// INTEGER negates exactly, wrapping: -(-2^63) is -2^63.
 fn spec_negate(n: Num) -> Outcome {
     match n {
-        Num::I(i) => i64::try_from(-i128::from(i)).map_or(Outcome::Unspecified, Outcome::Int),
+        Num::I(i) => Outcome::Int(spec_wrap(-i128::from(i))),
         Num::F(f) => Outcome::Flt(f64::from_bits(f.to_bits() ^ SIGN_BIT)),
     }
 }
 
 /// `abs` clears the sign bit of a FLOAT; an INTEGER's magnitude is exact,
-/// and |-2^63| is not representable.
+/// wrapping: |-2^63| is -2^63.
 fn spec_abs(n: Num) -> Outcome {
     match n {
-        Num::I(i) => i64::try_from(i128::from(i).abs()).map_or(Outcome::Unspecified, Outcome::Int),
+        Num::I(i) => Outcome::Int(spec_wrap(i128::from(i).abs())),
         Num::F(f) => Outcome::Flt(f64::from_bits(f.to_bits() & !SIGN_BIT)),
     }
 }
@@ -948,17 +930,9 @@ fn spec_abs(n: Num) -> Outcome {
 type Kernel = fn(&[Value], Option<&SourceSpan>) -> Result<Value, EvalError>;
 
 /// Observations: [negative INTEGER, the largest INTEGER, -2^63 + 1, NaN,
-/// negative zero].
-fn check_unary<const MASK: u32>(
-    kernel: Kernel,
-    name: &str,
-    spec: fn(Num) -> Outcome,
-    exclude_min_integer: bool,
-) -> [bool; 5] {
+/// negative zero, -2^63].
+fn check_unary<const MASK: u32>(kernel: Kernel, name: &str, spec: fn(Num) -> Outcome) -> [bool; 6] {
     let nums = nums_of_pattern::<1, MASK>();
-    if exclude_min_integer {
-        kani::assume(!matches!(nums[0], Num::I(i64::MIN)));
-    }
     let values = values_of(nums);
     let result = ManuallyDrop::new(kernel(&*values, None));
     let [n] = operands_of(&values);
@@ -969,59 +943,43 @@ fn check_unary<const MASK: u32>(
         matches!(n, Num::I(i) if i == i64::MIN + 1),
         matches!(n, Num::F(f) if f.is_nan()),
         matches!(n, Num::F(f) if f.to_bits() == SIGN_BIT),
+        matches!(n, Num::I(i64::MIN)),
     ]
 }
 
-fn run_unary(kernel: Kernel, name: &str, spec: fn(Num) -> Outcome, exclude_min_integer: bool) {
+fn run_unary(kernel: Kernel, name: &str, spec: fn(Num) -> Outcome) {
     let seen = observe_all!(
-        check_unary::<0>(kernel, name, spec, exclude_min_integer),
-        check_unary::<1>(kernel, name, spec, exclude_min_integer),
+        check_unary::<0>(kernel, name, spec),
+        check_unary::<1>(kernel, name, spec),
     );
     kani::cover!(seen[0], "negative INTEGER");
     kani::cover!(seen[1], "largest INTEGER");
     kani::cover!(seen[2], "-2^63 + 1");
     kani::cover!(seen[3], "NaN");
     kani::cover!(seen[4], "negative zero");
+    kani::cover!(seen[5], "-2^63");
 }
 
-/// EXPECTED TO FAIL (defect): `abs` of the INTEGER -2^63 evaluates
-/// `i64::abs`, which overflows: Kani reports "attempt to negate with
-/// overflow" (a panic in debug builds; release builds wrap and return
-/// -2^63). Every other INTEGER and every FLOAT is exact, as
-/// `abs_matches_reference_except_min_integer` proves.
+/// `abs` agrees with the reference for every INTEGER and every FLOAT bit
+/// pattern: a FLOAT's sign bit is cleared, an INTEGER's magnitude is exact,
+/// and -2^63, the one INTEGER without a positive counterpart, wraps to
+/// itself (`(abs -9223372036854775808)` panicked in debug builds before
+/// `abs_values` used `wrapping_abs`).
 #[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(7)]
 fn abs_matches_reference() {
-    run_unary(abs_values, "abs", spec_abs, false);
+    run_unary(abs_values, "abs", spec_abs);
 }
 
-/// `abs` agrees with the reference for every INTEGER other than -2^63
-/// (excluded: see the failing `abs_matches_reference`) and every FLOAT
-/// bit pattern.
+/// Unary `-` agrees with the reference for every INTEGER and every FLOAT bit
+/// pattern: a FLOAT's sign bit is flipped, an INTEGER negates exactly, and
+/// -2^63 wraps to itself. The path is not reachable from source: `-`
+/// requires two operands at load (builtin_validation.rs `"2*n"`) and after
+/// `expand$` or `funcall` (`validate_runtime_arity`).
 #[kani::proof]
-#[kani::unwind(6)]
-fn abs_matches_reference_except_min_integer() {
-    run_unary(abs_values, "abs", spec_abs, true);
-}
-
-/// EXPECTED TO FAIL (latent defect): unary `-` negates an INTEGER with `-i`,
-/// which overflows for -2^63 ("attempt to negate with overflow"). The
-/// path is not reachable from source: `-` requires two operands at load
-/// (builtin_validation.rs `"2*n"`) and after `expand$` or `funcall`
-/// (`validate_runtime_arity`). See also
-/// `sub_unary_matches_reference_except_min_integer`.
-#[kani::proof]
-#[kani::unwind(6)]
+#[kani::unwind(7)]
 fn sub_unary_matches_reference() {
-    run_unary(sub_values, "-", spec_negate, false);
-}
-
-/// Unary `-` agrees with the reference for every INTEGER other than -2^63
-/// and every FLOAT bit pattern.
-#[kani::proof]
-#[kani::unwind(6)]
-fn sub_unary_matches_reference_except_min_integer() {
-    run_unary(sub_values, "-", spec_negate, true);
+    run_unary(sub_values, "-", spec_negate);
 }
 
 // ---------------------------------------------------------------------------
@@ -1038,17 +996,24 @@ fn sub_unary_matches_reference_except_min_integer() {
 // the dividend's conversion and the operand order (`*_by_one_*`); exact
 // values for INTEGER operands in the `i8` range (`*_small_integers_*`); and
 // exact values for every dividend with each of a set of concrete divisors
-// (`*_by_concrete_divisor*`).
+// (`*_by_concrete_divisor*`). `/` and `div` take two or more operands; the
+// `*_three_operands_*` harnesses below check the running quotient.
 
-/// `/` converts both operands to FLOAT (C's `(double)`), reports division by
-/// a zero divisor of either sign, and otherwise returns the IEEE quotient.
-fn spec_float_div(a: Num, b: Num) -> Outcome {
-    let (x, y) = (a.to_f64(), b.to_f64());
-    if y == 0.0 {
-        Outcome::DivZero
-    } else {
-        Outcome::Flt(x / y)
+/// `/` (CLIPS 6.30 `DivisionFunction`, with auto-float-dividend on, its
+/// default): the first operand, converted to FLOAT (C's `(double)`), starts
+/// the quotient; each later operand, converted to FLOAT, divides it (IEEE
+/// division), and a zero divisor of either sign in any position is
+/// `DivisionByZero`.
+fn spec_float_div(nums: &[Num]) -> Outcome {
+    let mut quotient = nums[0].to_f64();
+    for divisor in &nums[1..] {
+        let divisor = divisor.to_f64();
+        if divisor == 0.0 {
+            return Outcome::DivZero;
+        }
+        quotient /= divisor;
     }
+    Outcome::Flt(quotient)
 }
 
 /// Like `check`, but for a FLOAT or INTEGER outcome only the result's type
@@ -1061,7 +1026,7 @@ fn check_kind(result: &Result<Value, EvalError>, function: &str, expected: Outco
         Outcome::Flt(_) => {
             assert!(matches!(result, Ok(Value::Float(_))));
         }
-        Outcome::DivZero | Outcome::Unspecified => check(result, function, expected),
+        Outcome::DivZero => check(result, function, expected),
     }
 }
 
@@ -1071,7 +1036,7 @@ fn check_float_div_kind<const MASK: u32>() -> [bool; 3] {
     let values = values_of(nums);
     let result = ManuallyDrop::new(div_values(&*values, None));
     let [a, b] = operands_of(&values);
-    let expected = spec_float_div(a, b);
+    let expected = spec_float_div(&[a, b]);
     check_kind(&result, "/", expected);
     [
         matches!(expected, Outcome::DivZero),
@@ -1129,94 +1094,78 @@ fn spec_div_operand(n: Num) -> i64 {
     }
 }
 
-/// `div` divides the converted operands, truncating toward zero (as C's
-/// `/` does; corpus stdlib/006_integer_division_signs: `(div -7 3)` is -2),
-/// and reports a zero converted divisor. The quotient -2^63 / -1 = 2^63 is
-/// not representable.
-fn spec_int_div(a: Num, b: Num) -> Outcome {
-    let (x, y) = (spec_div_operand(a), spec_div_operand(b));
-    if y == 0 {
-        Outcome::DivZero
-    } else {
-        x.checked_div(y).map_or(Outcome::Unspecified, Outcome::Int)
+/// `div` (CLIPS 6.30 `DivFunction`): every operand is converted
+/// (`spec_div_operand`); the first starts the quotient, and each later one
+/// divides it, truncating toward zero (as C's `/` does; corpus
+/// stdlib/006_integer_division_signs: `(div -7 3)` is -2); a divisor that
+/// converts to 0 is `DivisionByZero`. Quotients wrap like the rest of
+/// INTEGER arithmetic: the one quotient that is not representable,
+/// -2^63 / -1 = 2^63, is -2^63.
+fn spec_int_div(nums: &[Num]) -> Outcome {
+    let mut quotient = spec_div_operand(nums[0]);
+    for divisor in &nums[1..] {
+        let divisor = spec_div_operand(*divisor);
+        if divisor == 0 {
+            return Outcome::DivZero;
+        }
+        quotient = match quotient.checked_div(divisor) {
+            Some(q) => q,
+            // Only -2^63 / -1 overflows; its exact quotient is -(-2^63).
+            None => spec_wrap(-i128::from(quotient)),
+        };
     }
+    Outcome::Int(quotient)
 }
 
-/// Whether `div` operands convert to -2^63 and -1 (quotient 2^63).
+/// Whether `div` operands convert to -2^63 and -1 (exact quotient 2^63).
 fn int_div_overflows(nums: [Num; 2]) -> bool {
     spec_div_operand(nums[0]) == i64::MIN && spec_div_operand(nums[1]) == -1
 }
 
 /// Observations: [zero divisor, nonzero FLOAT divisor truncating to zero,
-/// INTEGER result].
-fn check_int_div_kind(nums: [Num; 2], exclude_overflow: bool) -> [bool; 3] {
-    if exclude_overflow {
-        kani::assume(!int_div_overflows(nums));
-    }
+/// INTEGER result, the quotient wraps].
+fn check_int_div_kind<const MASK: u32>() -> [bool; 4] {
+    let nums = nums_of_pattern::<2, MASK>();
     let values = values_of(nums);
     let [a, b] = operands_of(&values);
     let result = ManuallyDrop::new(int_div_values(&*values, None));
-    let expected = spec_int_div(a, b);
-    check_kind(&result, "div", expected);
+    let expected = spec_int_div(&[a, b]);
+    let wraps = int_div_overflows([a, b]);
+    if wraps {
+        // The one value checked here: it needs no symbolic division.
+        check(&result, "div", expected);
+    } else {
+        check_kind(&result, "div", expected);
+    }
     [
         matches!(expected, Outcome::DivZero),
         matches!(b, Num::F(f) if f != 0.0) && spec_div_operand(b) == 0,
         matches!(expected, Outcome::Int(_)),
+        wraps,
     ]
 }
 
-/// The operands of every type pattern, and whether any of them reaches the
-/// overflowing quotient (stated before the kernel runs, since that path
-/// panics).
-fn int_div_operands() -> ([[Num; 2]; 4], bool) {
-    let operands = [
-        nums_of_pattern::<2, 0>(),
-        nums_of_pattern::<2, 1>(),
-        nums_of_pattern::<2, 2>(),
-        nums_of_pattern::<2, 3>(),
-    ];
-    let overflow = int_div_overflows(operands[0])
-        || int_div_overflows(operands[1])
-        || int_div_overflows(operands[2])
-        || int_div_overflows(operands[3]);
-    (operands, overflow)
-}
-
-fn run_int_div_kind(operands: [[Num; 2]; 4], exclude_overflow: bool) {
+/// For every pair of INTEGER/FLOAT operands, `div` gives `DivisionByZero`
+/// exactly when the converted divisor is 0 (including any FLOAT strictly
+/// between -1 and 1, and NaN) and an INTEGER otherwise, without panicking.
+/// When the converted operands are -2^63 and -1 (e.g.
+/// `(div -9223372036854775808 -1)`, or `(div -1e19 -1)`, where the FLOAT
+/// saturates to -2^63) the quotient wraps to -2^63; that panicked ("attempt
+/// to divide with overflow", every build profile) before `div`'s kernel
+/// (now `int_div_operands`) used `wrapping_div`.
+#[kani::proof]
+#[kani::unwind(5)]
+fn int_div_classification_matches_reference() {
     let seen = observe_all!(
-        check_int_div_kind(operands[0], exclude_overflow),
-        check_int_div_kind(operands[1], exclude_overflow),
-        check_int_div_kind(operands[2], exclude_overflow),
-        check_int_div_kind(operands[3], exclude_overflow),
+        check_int_div_kind::<0>(),
+        check_int_div_kind::<1>(),
+        check_int_div_kind::<2>(),
+        check_int_div_kind::<3>(),
     );
     kani::cover!(seen[0], "zero divisor");
     kani::cover!(seen[1], "fractional FLOAT divisor truncates to zero");
     kani::cover!(seen[2], "INTEGER quotient");
-}
-
-/// EXPECTED TO FAIL (defect): `div` computes `lhs / rhs` on `i64`, which
-/// panics ("attempt to divide with overflow", in every build profile) when
-/// the converted operands are -2^63 and -1, e.g. `(div -9223372036854775808
-/// -1)` or `(div -1e19 -1)` (the FLOAT saturates to -2^63). Otherwise, for
-/// every pair of INTEGER/FLOAT operands, `DivisionByZero` exactly when the
-/// converted divisor is 0 (including any FLOAT strictly between -1 and 1,
-/// and NaN) and an INTEGER otherwise
-/// (`int_div_classification_matches_reference_except_overflow`).
-#[kani::proof]
-#[kani::unwind(5)]
-fn int_div_classification_matches_reference() {
-    let (operands, overflow) = int_div_operands();
-    kani::cover!(overflow, "operands converting to -2^63 and -1");
-    run_int_div_kind(operands, false);
-}
-
-/// As `int_div_classification_matches_reference`, excluding converted
-/// operands (-2^63, -1).
-#[kani::proof]
-#[kani::unwind(5)]
-fn int_div_classification_matches_reference_except_overflow() {
-    let (operands, _) = int_div_operands();
-    run_int_div_kind(operands, true);
+    kani::cover!(seen[3], "operands converting to -2^63 and -1");
 }
 
 /// `(div x 1)`, `(div x 1.0)` and `(div x 1.5)` return x converted to an
@@ -1254,7 +1203,7 @@ fn int_div_and_mod_small_integers_match_reference() {
     let values = ManuallyDrop::new([Value::Integer(x), Value::Integer(y)]);
     let quotient = ManuallyDrop::new(int_div_values(&*values, None));
     let remainder = ManuallyDrop::new(mod_numeric(Numeric::Int(x), Numeric::Int(y), None));
-    check(&quotient, "div", spec_int_div(Num::I(x), Num::I(y)));
+    check(&quotient, "div", spec_int_div(&[Num::I(x), Num::I(y)]));
     check(&remainder, "mod", spec_mod(Num::I(x), Num::I(y)));
     kani::cover!(x == -7 && y == 3, "(div -7 3), (mod -7 3)");
     kani::cover!(y == 0, "zero divisor");
@@ -1362,7 +1311,7 @@ fn check_float_div_by<const MASK: u32>(divisor: Value) -> [bool; 5] {
     let values = ManuallyDrop::new([x.value(), divisor]);
     let result = ManuallyDrop::new(div_values(&*values, None));
     let [a, b] = operands_of(&values);
-    let expected = spec_float_div(a, b);
+    let expected = spec_float_div(&[a, b]);
     check(&result, "/", expected);
     let quotient = match expected {
         Outcome::Flt(q) => q,
@@ -1458,9 +1407,9 @@ fn integer_result(result: &Result<Value, EvalError>) -> i64 {
 }
 
 /// `div` and `mod` of every INTEGER by the INTEGER `y`: the quotient and the
-/// remainder are those of truncating division. `(div -2^63 -1)` panics (the
-/// defect `int_div_classification_matches_reference` reports), so for that
-/// pair only `mod` is checked (0).
+/// remainder are those of truncating division, except that -2^63 by -1,
+/// whose quotient 2^63 is not representable, gives the wrapped quotient
+/// -2^63 and the remainder 0.
 ///
 /// Observations: [negative dividend with a nonzero remainder, dividend
 /// -2^63].
@@ -1468,12 +1417,13 @@ fn check_div_mod_by(y: i64) -> [bool; 2] {
     let x: i64 = kani::any();
     let values = ManuallyDrop::new([Value::Integer(x), Value::Integer(y)]);
     let remainder = ManuallyDrop::new(mod_numeric(Numeric::Int(x), Numeric::Int(y), None));
+    let quotient = ManuallyDrop::new(int_div_values(&*values, None));
     let r = integer_result(&remainder);
+    let q = integer_result(&quotient);
     if x == i64::MIN && y == -1 {
+        assert_eq!(q, spec_wrap(1 << 63));
         assert_eq!(r, 0);
     } else {
-        let quotient = ManuallyDrop::new(int_div_values(&*values, None));
-        let q = integer_result(&quotient);
         assert!(is_truncating_division(x, y, q, i128::from(r)));
     }
     [x < 0 && r != 0, x == i64::MIN]
@@ -1501,11 +1451,10 @@ fn check_div_by_float(d: f64) -> bool {
 /// `div` and `mod` on every INTEGER dividend with the INTEGER divisors 2, 3,
 /// -3, 10, -1, 9223372036854775807 and -9223372036854775808 return the
 /// truncating quotient and remainder (dividend's sign), characterized
-/// independently of division by `is_truncating_division`; `div` with the
-/// FLOAT divisors 2.5, -7.9 and 1e19 divides by the truncated divisor (2, -7
-/// and, saturated, 9223372036854775807), and -0.5 (truncating to 0) is
-/// `DivisionByZero`. Excluded: `(div -2^63 -1)`, which panics (see the
-/// failing `int_div_classification_matches_reference`).
+/// independently of division by `is_truncating_division`, and
+/// `(div -2^63 -1)` wraps to -2^63; `div` with the FLOAT divisors 2.5, -7.9
+/// and 1e19 divides by the truncated divisor (2, -7 and, saturated,
+/// 9223372036854775807), and -0.5 (truncating to 0) is `DivisionByZero`.
 #[kani::proof]
 #[kani::unwind(4)]
 fn int_div_and_mod_by_concrete_divisors_match_truncating_division() {
@@ -1525,6 +1474,197 @@ fn int_div_and_mod_by_concrete_divisors_match_truncating_division() {
         | check_div_by_float(1e19)
         | check_div_by_float(-0.5);
     kani::cover!(negative, "negative dividend, FLOAT divisor");
+}
+
+// `/` and `div` with three operands. CLIPS 6.30 accepts `(/ <n> <n>+)` and
+// `(div <n> <n>+)`: the classification harnesses check, for all operands
+// of every type pattern, where a zero divisor is reported and that the
+// running quotient never panics; the `*_by_concrete_divisors_*` harnesses
+// check exact values for every dividend with fixed divisor sequences (as
+// for two operands, symbolic divisors are intractable).
+
+/// Observations: [the second operand is a zero divisor, only the third is,
+/// FLOAT result].
+fn check_float_div_three_kind<const MASK: u32>() -> [bool; 3] {
+    let nums = nums_of_pattern::<3, MASK>();
+    let values = values_of(nums);
+    let result = ManuallyDrop::new(div_values(&*values, None));
+    let operands = operands_of(&values);
+    let expected = spec_float_div(&operands);
+    check_kind(&result, "/", expected);
+    let zero = |n: Num| n.to_f64() == 0.0;
+    [
+        zero(operands[1]),
+        !zero(operands[1]) && zero(operands[2]),
+        matches!(expected, Outcome::Flt(_)),
+    ]
+}
+
+/// `/` on three operands of every INTEGER/FLOAT type pattern and payload:
+/// `DivisionByZero` exactly when the second or the third operand is
+/// INTEGER 0, 0.0 or -0.0, and a FLOAT otherwise, without panicking. Kani's
+/// NaN-generation check fails (inf / inf, in the kernel and the reference);
+/// see the module doc.
+#[kani::proof]
+#[kani::unwind(5)]
+fn float_div_three_operands_classification_matches_reference() {
+    let seen = observe_all!(
+        check_float_div_three_kind::<0>(),
+        check_float_div_three_kind::<1>(),
+        check_float_div_three_kind::<2>(),
+        check_float_div_three_kind::<3>(),
+        check_float_div_three_kind::<4>(),
+        check_float_div_three_kind::<5>(),
+        check_float_div_three_kind::<6>(),
+        check_float_div_three_kind::<7>(),
+    );
+    kani::cover!(seen[0], "zero second operand");
+    kani::cover!(seen[1], "zero third operand only");
+    kani::cover!(seen[2], "FLOAT quotient");
+}
+
+/// Observations: [a finite nonzero quotient, `(/ 100 2 5)` => 10.0].
+fn check_float_div_by_two<const MASK: u32>(first: Value, second: Value) -> [bool; 2] {
+    let [x] = nums_of_pattern::<1, MASK>();
+    let values = ManuallyDrop::new([x.value(), first, second]);
+    let result = ManuallyDrop::new(div_values(&*values, None));
+    let operands = operands_of(&values);
+    let expected = spec_float_div(&operands);
+    check(&result, "/", expected);
+    [
+        matches!(expected, Outcome::Flt(q) if q.is_finite() && q != 0.0),
+        matches!(operands[0], Num::I(100))
+            && matches!(expected, Outcome::Flt(q) if q.to_bits() == 10.0f64.to_bits()),
+    ]
+}
+
+/// `/` with every FLOAT dividend and the divisors 3 and -2.5 returns
+/// `(x / 3.0) / -2.5` exactly: the first operand starts the quotient and
+/// each later one divides the running quotient, in order.
+#[kani::proof]
+#[kani::unwind(5)]
+fn float_div_three_operands_by_concrete_divisors_3_minus_2_5() {
+    let seen = check_float_div_by_two::<1>(Value::Integer(3), Value::Float(-2.5));
+    kani::cover!(seen[0], "finite nonzero quotient");
+}
+
+/// As `float_div_three_operands_by_concrete_divisors_3_minus_2_5`, for
+/// every INTEGER dividend (converted to the nearest double) and the
+/// divisors 2 and 5; `(/ 100 2 5)` => 10.0 is a cover.
+#[kani::proof]
+#[kani::unwind(5)]
+fn float_div_three_operands_of_integer_by_concrete_divisors_2_5() {
+    let seen = check_float_div_by_two::<0>(Value::Integer(2), Value::Integer(5));
+    kani::cover!(seen[0], "finite nonzero quotient");
+    kani::cover!(seen[1], "(/ 100 2 5) => 10.0");
+}
+
+/// Observations: [the second operand converts to 0, only the third does,
+/// INTEGER result, a quotient wraps].
+fn check_int_div_three_kind<const MASK: u32>() -> [bool; 4] {
+    let nums = nums_of_pattern::<3, MASK>();
+    let values = values_of(nums);
+    let result = ManuallyDrop::new(int_div_values(&*values, None));
+    let operands = operands_of(&values);
+    let expected = spec_int_div(&operands);
+    check_kind(&result, "div", expected);
+    let [a, b, c] = operands;
+    let (x, y, z) = (
+        spec_div_operand(a),
+        spec_div_operand(b),
+        spec_div_operand(c),
+    );
+    [
+        y == 0,
+        y != 0 && z == 0,
+        matches!(expected, Outcome::Int(_)),
+        (x == i64::MIN && y == -1) || (x == i64::MIN && y == 1 && z == -1),
+    ]
+}
+
+/// `div` on three operands of every INTEGER/FLOAT type pattern and payload:
+/// `DivisionByZero` exactly when the second or the third operand converts
+/// to 0, and an INTEGER otherwise, without panicking, including when a
+/// step's quotient wraps (`(div -9223372036854775808 1 -1)`).
+#[kani::proof]
+#[kani::unwind(5)]
+fn int_div_three_operands_classification_matches_reference() {
+    let seen = observe_all!(
+        check_int_div_three_kind::<0>(),
+        check_int_div_three_kind::<1>(),
+        check_int_div_three_kind::<2>(),
+        check_int_div_three_kind::<3>(),
+        check_int_div_three_kind::<4>(),
+        check_int_div_three_kind::<5>(),
+        check_int_div_three_kind::<6>(),
+        check_int_div_three_kind::<7>(),
+    );
+    kani::cover!(seen[0], "second operand converts to 0");
+    kani::cover!(seen[1], "only the third operand converts to 0");
+    kani::cover!(seen[2], "INTEGER quotient");
+    kani::cover!(seen[3], "a quotient wraps");
+}
+
+/// `div` of the dividend `x` (an INTEGER or a FLOAT, by `MASK`) by the
+/// concrete divisors `first` and `second`, neither converting to 0: the
+/// result is the truncating quotient of the converted dividend by the
+/// product of the converted divisors. Truncating x by y and then by z
+/// equals truncating x by y * z (both are sign(x * y * z) * floor(|x| / |y|
+/// / |z|), and floor(floor(a / b) / c) = floor(a / (b * c)) for positive
+/// integers), so this is the running quotient of `DivFunction` whenever no
+/// step wraps; the divisors below are chosen so that this holds for every
+/// dividend (with -1, -1 the wrapped -2^63 wraps back).
+///
+/// Observations: [negative dividend with a nonzero remainder, converted
+/// dividend -2^63].
+fn check_int_div_by_two<const MASK: u32>(first: Value, second: Value) -> [bool; 2] {
+    let [x] = nums_of_pattern::<1, MASK>();
+    let values = ManuallyDrop::new([x.value(), first, second]);
+    let result = ManuallyDrop::new(int_div_values(&*values, None));
+    let [a, b, c] = operands_of(&values);
+    let (x, y, z) = (
+        spec_div_operand(a),
+        spec_div_operand(b),
+        spec_div_operand(c),
+    );
+    let q = integer_result(&result);
+    let product = y * z;
+    let r = i128::from(x) - i128::from(q) * i128::from(product);
+    assert!(is_truncating_division(x, product, q, r));
+    [x < 0 && r != 0, x == i64::MIN]
+}
+
+/// `div` on three operands with every INTEGER and every FLOAT dividend and
+/// the divisor sequences (2, -3), (-7.9, 10) (FLOAT divisors truncate:
+/// -7) and (-1, -1) returns the truncating running quotient; with -2^63
+/// and -1 the quotient wraps at each step (`(div -2^63 -1 -1)` is -2^63,
+/// `(div -2^63 -1 2)` is -2^62, `(div -2^63 2 -1)` is 2^62).
+#[kani::proof]
+#[kani::unwind(5)]
+fn int_div_three_operands_by_concrete_divisors_match_truncating_division() {
+    let seen = observe_all!(
+        check_int_div_by_two::<0>(Value::Integer(2), Value::Integer(-3)),
+        check_int_div_by_two::<0>(Value::Float(-7.9), Value::Integer(10)),
+        check_int_div_by_two::<0>(Value::Integer(-1), Value::Integer(-1)),
+        check_int_div_by_two::<1>(Value::Integer(2), Value::Integer(-3)),
+        check_int_div_by_two::<1>(Value::Float(-7.9), Value::Integer(10)),
+        check_int_div_by_two::<1>(Value::Integer(-1), Value::Integer(-1)),
+    );
+    kani::cover!(seen[0], "negative dividend, nonzero remainder");
+    kani::cover!(seen[1], "dividend -2^63");
+    for (divisors, expected) in [
+        ([-1, 2], -(1 << 62)),
+        ([2, -1], 1 << 62),
+        ([1, -1], i64::MIN),
+    ] {
+        let values = ManuallyDrop::new([
+            Value::Integer(i64::MIN),
+            Value::Integer(divisors[0]),
+            Value::Integer(divisors[1]),
+        ]);
+        let result = ManuallyDrop::new(int_div_values(&*values, None));
+        check(&result, "div", Outcome::Int(expected));
+    }
 }
 
 /// Observations: [a finite result, `(mod 7.5 2)` => 1.5
@@ -1946,8 +2086,9 @@ fn spec_round(n: Num) -> Outcome {
     }
 }
 
-/// `ceiling`/`floor` ("Round up/down to integer"): the mathematical ceiling
-/// or floor of the operand.
+/// `ceiling`/`floor` ("Round up/down to integer"; docs/compatibility.md:
+/// INTEGER inputs stay exact): an INTEGER is its own ceiling and floor; a
+/// FLOAT gives its mathematical ceiling or floor, saturated, NaN to 0.
 fn spec_ceiling_floor(n: Num, mode: Rounding) -> Outcome {
     match n {
         Num::I(i) => Outcome::Int(i),
@@ -1955,11 +2096,8 @@ fn spec_ceiling_floor(n: Num, mode: Rounding) -> Outcome {
     }
 }
 
-fn check_rounding<const MASK: u32>(integer_bound: Option<i64>) -> Num {
+fn check_rounding<const MASK: u32>() -> Num {
     let nums = nums_of_pattern::<1, MASK>();
-    if let (Some(bound), Num::I(i)) = (integer_bound, nums[0]) {
-        kani::assume(-bound <= i && i <= bound);
-    }
     let values = values_of(nums);
     let round = ManuallyDrop::new(round_values(&*values, None));
     let ceiling = ManuallyDrop::new(ceiling_values(&*values, None));
@@ -1981,7 +2119,7 @@ fn check_rounding<const MASK: u32>(integer_bound: Option<i64>) -> Num {
 #[kani::proof]
 #[kani::unwind(2)]
 fn rounding_floats_match_reference() {
-    let n = check_rounding::<1>(None);
+    let n = check_rounding::<1>();
     let Num::F(f) = n else { unreachable!() };
     let round = |expected: i64| matches!(spec_round(n), Outcome::Int(r) if r == expected);
     kani::cover!(f == 2.5 && round(2), "(round 2.5) => 2");
@@ -1997,30 +2135,23 @@ fn rounding_floats_match_reference() {
     );
 }
 
-/// EXPECTED TO FAIL (defect): `ceiling` and `floor` convert an INTEGER
-/// operand to FLOAT first (`as_float`), so INTEGERs beyond 2^53 come back
-/// changed: `(ceiling 9007199254740993)` is 9007199254740992, below its
-/// operand. `round` keeps INTEGERs exact, as documented. See
-/// `rounding_integers_match_reference_up_to_2_53` for the exact range.
+/// `round`, `ceiling` and `floor` return every INTEGER unchanged, as
+/// documented for `round`. (`ceiling` and `floor` used to convert an
+/// INTEGER operand to FLOAT first, so INTEGERs beyond 2^53 came back
+/// changed: `(ceiling 9007199254740993)` was 9007199254740992.)
 #[kani::proof]
 #[kani::unwind(2)]
 fn rounding_integers_match_reference() {
-    let n = check_rounding::<0>(None);
+    let n = check_rounding::<0>();
     kani::cover!(
-        matches!(n, Num::I(i) if i.unsigned_abs() > 1 << 53),
-        "INTEGER beyond 2^53"
+        matches!(n, Num::I(i) if i.unsigned_abs() > 1 << 53 && i % 2 != 0),
+        "odd INTEGER beyond 2^53"
     );
-}
-
-/// `round`, `ceiling` and `floor` return every INTEGER of magnitude at most
-/// 2^53 unchanged (the failing `rounding_integers_match_reference` shows
-/// larger INTEGERs change under `ceiling`/`floor`).
-#[kani::proof]
-#[kani::unwind(2)]
-fn rounding_integers_match_reference_up_to_2_53() {
-    let n = check_rounding::<0>(Some(1 << 53));
-    kani::cover!(matches!(n, Num::I(i) if i == 1 << 53), "2^53");
-    kani::cover!(matches!(n, Num::I(i) if i == -(1 << 53)), "-2^53");
+    kani::cover!(matches!(n, Num::I(i64::MAX)), "largest INTEGER");
+    kani::cover!(
+        matches!(n, Num::I(i) if i == i64::MIN + 1),
+        "-9223372036854775807"
+    );
 }
 
 /// `integer` returns an INTEGER unchanged and truncates a FLOAT toward zero
@@ -2141,17 +2272,23 @@ fn kernels_reject_non_numeric_operands() {
     let i: i64 = kani::any();
     let void_first = ManuallyDrop::new([Value::Void, Value::Integer(i)]);
     let void_second = ManuallyDrop::new([Value::Integer(i), Value::Void]);
+    let void_third = ManuallyDrop::new([Value::Integer(i), Value::Integer(1), Value::Void]);
     let void_only = ManuallyDrop::new([Value::Void]);
     rejects_void(add_values, "+", &*void_first);
     rejects_void(add_values, "+", &*void_second);
+    rejects_void(add_values, "+", &*void_third);
     rejects_void(sub_values, "-", &*void_first);
     rejects_void(sub_values, "-", &*void_second);
+    rejects_void(sub_values, "-", &*void_third);
     rejects_void(mul_values, "*", &*void_first);
     rejects_void(mul_values, "*", &*void_second);
+    rejects_void(mul_values, "*", &*void_third);
     rejects_void(div_values, "/", &*void_first);
     rejects_void(div_values, "/", &*void_second);
+    rejects_void(div_values, "/", &*void_third);
     rejects_void(int_div_values, "div", &*void_first);
     rejects_void(int_div_values, "div", &*void_second);
+    rejects_void(int_div_values, "div", &*void_third);
     rejects_void(sub_values, "-", &*void_only);
     rejects_void(abs_values, "abs", &*void_only);
     rejects_void(round_values, "round", &*void_only);
