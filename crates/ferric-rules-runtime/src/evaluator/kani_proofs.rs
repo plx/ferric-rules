@@ -1685,6 +1685,7 @@ fn int_div_three_operands_by_concrete_divisors_match_truncating_division() {
         check_int_div_by_two::<0>(Value::Integer(-1), Value::Integer(-1)),
         check_int_div_by_two::<1>(Value::Integer(2), Value::Integer(-3)),
         check_int_div_by_two::<1>(Value::Float(-7.9), Value::Integer(10)),
+        check_int_div_by_two::<1>(Value::Integer(-1), Value::Integer(-1)),
     );
     kani::cover!(seen[0], "negative dividend, nonzero remainder");
     kani::cover!(seen[1], "dividend -2^63");
