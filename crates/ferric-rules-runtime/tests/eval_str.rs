@@ -594,7 +594,9 @@ fn excerpt_entry_points_accept_a_start_at_u32_max() {
         engine.eval_str("(+ ?*x* ?*y*)").unwrap(),
         Value::Integer(3)
     ));
-    let error = engine.eval_str_at("(missing-function)", 1, u32::MAX).unwrap_err();
+    let error = engine
+        .eval_str_at("(missing-function)", 1, u32::MAX)
+        .unwrap_err();
     let text = error.to_string();
     assert!(text.contains(&format!("column {}", u32::MAX)), "{text}");
 }

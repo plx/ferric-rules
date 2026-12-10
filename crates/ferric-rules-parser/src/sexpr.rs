@@ -198,9 +198,10 @@ pub fn parse_sexprs(source: &str, file_id: FileId) -> ParseResult {
 /// relative to `source`. This keeps an excerpt's diagnostics located without
 /// re-lexing the text that precedes it.
 ///
-/// A `line` or `column` of 0 is treated as 1. Any `u32` start is accepted:
-/// lines and columns past `u32::MAX` saturate at `u32::MAX` (see
-/// [`crate::Position::advance`]) instead of overflowing.
+/// A `line` or `column` of 0 is treated as 1, and any other `u32` start is
+/// accepted: a line or column that would pass `u32::MAX` stays at
+/// `u32::MAX` instead of overflowing (see [`crate::Position::advance`]), so
+/// every location stays 1-indexed.
 ///
 /// # Examples
 ///
