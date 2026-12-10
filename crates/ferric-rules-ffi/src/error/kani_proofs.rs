@@ -890,8 +890,8 @@ global_borrowed_pointer_scenarios! {
         "\"ab\", read, record \"a\": the new pointer reads \"a\".",
         "ab", || record("a"), reused = false;
     global_borrowed_pointer_follows_longer_text:
-        "\"a\", read, record \"ab\": the new pointer reads \"ab\".",
-        "a", || record("ab"), reused = false;
+        "\"\", read, record \"a\": the new pointer reads \"a\".",
+        "", || record("a"), reused = false;
     global_borrowed_pointer_shared_by_interior_nul_messages:
         "\"a\\0\", read, record \"\\0\": both read as the empty string, so the pointer is kept.",
         "a\0", || record("\0"), reused = true;
