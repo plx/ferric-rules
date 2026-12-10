@@ -7,7 +7,7 @@
 //! it: specifications, ghost variables, proof blocks, the closure's
 //! `ensures` and the `Structural` derive are removed, and
 //! `parse_decimal_float` (the Verus file's one `external_body`) keeps its
-//! body, which is production's numeric_scanner.rs:94-96. The harnesses run
+//! body, which is production's numeric_scanner.rs:108-110. The harnesses run
 //! the transcription and production on the same inputs, and also check
 //! production directly against oracles written from the documentation.
 //!
@@ -132,16 +132,17 @@
 //! but not by `scan_integer_matches_oracle_20` (verified, 65 s), which is
 //! why the symbolic-length harness exists.
 //!
-//! # Observation (documentation, not reachable from the callers)
+//! # A stray continuation byte (not reachable from the callers)
 //!
 //! `scan_number(b"1\x80tail ")` returns `consumed: 1, Integer(1)`: after a
-//! numeric prefix a stray continuation byte ends the number (as the
-//! `number_delimiter` rule `!is_ascii_graphic && !is_utf8_start` says),
-//! although `is_symbol_continuation(0x80)` is true and the function doc
-//! says malformed numbers consume "the entire symbol spelling, including
-//! its UTF-8 bytes"; `scan_number(b"1a\x80tail ")` consumes 7 bytes. Valid
-//! UTF-8 never has a continuation byte after an ASCII byte, so the lexer and
-//! the field scanner (which scan `str` data) never see this.
+//! numeric prefix a stray continuation byte ends the token (the CLIPS
+//! `ScanNumber` rule of `number_delimiter`, `!is_ascii_graphic &&
+//! !is_utf8_start`), although `is_symbol_continuation(0x80)` is true, so
+//! `scan_number(b"1a\x80tail ")` consumes 7 bytes. The `scan_number` doc
+//! states this rule and both examples; `scan_number_exact_boundary_N` pins
+//! it on arbitrary bytes. Valid UTF-8 never has a continuation byte after
+//! an ASCII byte, so the lexer and the field scanner (which scan `str` data)
+//! never see this.
 //!
 //! # Not covered
 //!
@@ -512,7 +513,7 @@ macro_rules! scan_integer_refinement {
 
 /// CLIPS delimiter, written from the documentation: a symbol "continues
 /// through printable ASCII except the delimiters `<"()&|~ ;` and through
-/// UTF-8 bytes" (numeric_scanner.rs:124; UTF-8 bytes are 0x80..=0xf7), and
+/// UTF-8 bytes" (numeric_scanner.rs:138; UTF-8 bytes are 0x80..=0xf7), and
 /// a number-like lexeme "runs to the next CLIPS delimiter"
 /// (docs/migration.md:294).
 fn clips_delimiter_oracle(byte: u8) -> bool {

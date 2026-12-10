@@ -61,7 +61,7 @@
 //! remove the cost but needs `-Z stubbing`, which would break the crate's
 //! plain `cargo kani` run. So the "every input up to ~5 bytes" reference
 //! check, float values (documented as Rust's correctly rounded parse of the
-//! consumed ASCII spelling, numeric_scanner.rs:92-96), and the claim that
+//! consumed ASCII spelling, numeric_scanner.rs:106-110), and the claim that
 //! the float spelling always satisfies `f64::from_str`'s grammar (so the
 //! `expect` cannot fire) are not proved here; they rest on the unit tests
 //! and proptests in numeric_scanner.rs.
@@ -337,7 +337,7 @@ fn number_delimiter_matches_clips() {
 const SHORT_DIGITS: usize = 9;
 
 /// `scan_integer`'s precondition, enforced by its only caller: it is called
-/// at numeric_scanner.rs:100 only when the scanned spelling is in the number
+/// at numeric_scanner.rs:114 only when the scanned spelling is in the number
 /// language, has a mantissa digit and no `.` or exponent, i.e. it is exactly
 /// `[+-]? D+`. These harnesses therefore build only such spellings.
 ///

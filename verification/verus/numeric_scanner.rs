@@ -8,7 +8,7 @@
 //!
 //! * CLIPS delimiters (`clips_delimiter`): a symbol "continues through
 //!   printable ASCII except the delimiters `<"()&|~ ;` and through UTF-8
-//!   bytes" (numeric_scanner.rs:124), and a lexeme starting with a digit,
+//!   bytes" (numeric_scanner.rs:138), and a lexeme starting with a digit,
 //!   sign or `.` "runs to the next CLIPS delimiter" (docs/migration.md:294).
 //!   UTF-8 bytes are vstd's continuation and 2/3/4-byte leading bytes
 //!   (0x80..=0xf7, the range CLIPS 6.30 accepts).
@@ -46,7 +46,7 @@
 //!   or starts with an ASCII byte, `consumed` is exactly the first CLIPS
 //!   delimiter or the end (`is_token_end`). That is the callers' domain: the
 //!   source lexer scans a `&str` from a char boundary at `0-9 . + -`
-//!   (lexer.rs:212-213, 418) and the field scanner scans a suffix, starting
+//!   (lexer.rs:212-213, 412) and the field scanner scans a suffix, starting
 //!   at `0-9 - + .`, of `str::as_bytes` truncated at NUL
 //!   (field_scanner.rs:91-92, 108, 243; evaluator.rs:5636, 5663, 7058);
 //! * for all other inputs the boundary is characterized exactly too: it is
@@ -57,8 +57,8 @@
 //!   exception is unique (`lemma_utf8_stop_unique`) and never arises in the
 //!   callers' domain (`lemma_callers_domain_has_no_utf8_stop`, from
 //!   `lemma_utf8_continuation_follows_non_ascii`). `example_scans` shows
-//!   it on `1` followed by byte 0x80 (the token is `1`, where the documented
-//!   boundary would include the stray byte);
+//!   it on `1` followed by byte 0x80 (the token is `1`, where `is_token_end`
+//!   would include the stray byte);
 //! * `scan_integer` (precondition `integer_text`, which `scan_number`
 //!   establishes): returns `clamp_i64(integer_value(bytes))` and sets the
 //!   overflow flag exactly when clamping occurred; `checked_mul`,
@@ -84,7 +84,7 @@
 //! # Abstractions and trusted base
 //!
 //! * TRUSTED `parse_decimal_float`, the one `external_body`: models
-//!   numeric_scanner.rs:94-96 (`str::from_utf8(..).expect(..)` then
+//!   numeric_scanner.rs:108-110 (`str::from_utf8(..).expect(..)` then
 //!   `parse::<f64>().expect(..)`); vstd specifies neither. Trusted: per the
 //!   core documentation, `from_utf8` succeeds on valid UTF-8 and
 //!   `f64::from_str` succeeds on every string of its documented grammar
@@ -118,12 +118,13 @@
 //!   local-constraint definition is used and that equivalence is not
 //!   proved.
 //! * Whether CLIPS 6.30 itself treats a stray continuation byte after a
-//!   number as a delimiter is not checked here; the exception is stated as
-//!   the model's exact behaviour, not as a CLIPS requirement. It disagrees
-//!   with the letter of the `scan_number` doc ("malformed numbers consume
-//!   the entire symbol spelling, including its UTF-8 bytes"):
-//!   `scan_number(b"1\x80tail ")` returns `Integer(1)` after one byte, while
-//!   `is_symbol_continuation(0x80)` holds. No caller can pass such input.
+//!   number as a delimiter is not checked here (the parser's
+//!   `number_delimiter_matches_clips` Kani harness checks `number_delimiter`
+//!   against CLIPS `ScanNumber`'s rule); the exception is stated as the
+//!   model's exact behaviour. The `scan_number` doc states it, with the
+//!   example `scan_number(b"1\x80tail ")`, which returns `Integer(1)` after
+//!   one byte although `is_symbol_continuation(0x80)` holds. No caller can
+//!   pass such input.
 
 use verus_builtin_macros::*;
 use vstd::prelude::*;
@@ -177,7 +178,7 @@ pub open spec fn utf8_byte(b: u8) -> bool {
 
 /// A CLIPS token delimiter: a symbol "continues through printable ASCII
 /// except the delimiters `<"()&|~ ;` and through UTF-8 bytes"
-/// (numeric_scanner.rs:124, the doc of `is_symbol_continuation`), and a
+/// (numeric_scanner.rs:138, the doc of `is_symbol_continuation`), and a
 /// number-like lexeme "runs to the next CLIPS delimiter"
 /// (docs/migration.md:294).
 pub open spec fn clips_delimiter(b: u8) -> bool {
@@ -366,10 +367,10 @@ pub open spec fn has_utf8_stop(s: Seq<u8>) -> bool {
 }
 
 // ===================================================================
-// Model types (numeric_scanner.rs:5-21, 111-117)
+// Model types (numeric_scanner.rs:5-21, 125-131)
 // ===================================================================
 
-/// Models numeric_scanner.rs:111 enum NumberPhase.
+/// Models numeric_scanner.rs:125 enum NumberPhase.
 #[derive(Clone, Copy, PartialEq, Eq, Structural)]
 pub enum NumberPhase {
     Sign,
@@ -419,7 +420,7 @@ pub fn is_ascii_graphic(byte: u8) -> (r: bool)
     byte >= b'!' && byte <= b'~'
 }
 
-/// Models numeric_scanner.rs:120 fn is_utf8_start
+/// Models numeric_scanner.rs:134 fn is_utf8_start
 /// (`(0xc0..=0xf7).contains(&byte)`).
 pub fn is_utf8_start(byte: u8) -> (r: bool)
     ensures
@@ -428,7 +429,7 @@ pub fn is_utf8_start(byte: u8) -> (r: bool)
     0xc0 <= byte && byte <= 0xf7
 }
 
-/// Models numeric_scanner.rs:125 fn is_symbol_continuation.
+/// Models numeric_scanner.rs:139 fn is_symbol_continuation.
 pub fn is_symbol_continuation(byte: u8) -> (r: bool)
     ensures
         r == !clips_delimiter(byte),
@@ -445,7 +446,7 @@ pub open spec fn number_delimiter_spec(byte: Option<u8>, phase: NumberPhase) -> 
     }
 }
 
-/// Models numeric_scanner.rs:132 fn number_delimiter.
+/// Models numeric_scanner.rs:146 fn number_delimiter.
 fn number_delimiter(byte: Option<u8>, phase: NumberPhase) -> (r: bool)
     ensures
         r == number_delimiter_spec(byte, phase),
@@ -488,7 +489,7 @@ pub open spec fn scan_inv(
     &&& floating == (has_point(s.subrange(0, c)) || has_exp(s.subrange(0, c)))
 }
 
-/// `mantissa_digit` after the adjustment at numeric_scanner.rs:61-66.
+/// `mantissa_digit` after the adjustment at numeric_scanner.rs:75-80.
 pub open spec fn final_mantissa_digit(phase: NumberPhase, t: Seq<u8>) -> bool {
     digit_before_exp(t) && !(phase == NumberPhase::ExponentStart || (phase
         == NumberPhase::ExponentValue && is_sign(t.last())))
@@ -833,7 +834,7 @@ pub proof fn lemma_integer_not_float(t: Seq<u8>)
 }
 
 /// The classification performed after the scan loop
-/// (numeric_scanner.rs:89-102) is exactly the documented one.
+/// (numeric_scanner.rs:103-116) is exactly the documented one.
 pub proof fn lemma_classify(t: Seq<u8>, phase: NumberPhase, floating: bool)
     requires
         viable(t),
@@ -983,7 +984,7 @@ pub proof fn lemma_classify(t: Seq<u8>, phase: NumberPhase, floating: bool)
 }
 
 /// Every FLOAT token is in the grammar `f64::from_str` documents, so the
-/// `expect` at numeric_scanner.rs:96 cannot panic.
+/// `expect` at numeric_scanner.rs:110 cannot panic.
 pub proof fn lemma_float_is_rust_f64(t: Seq<u8>)
     requires
         float_text(t),
@@ -997,7 +998,7 @@ pub proof fn lemma_float_is_rust_f64(t: Seq<u8>)
 }
 
 /// ASCII text is valid UTF-8 (vstd's definition), so the `expect` at
-/// numeric_scanner.rs:94 cannot panic.
+/// numeric_scanner.rs:108 cannot panic.
 pub proof fn lemma_ascii_is_utf8(t: Seq<u8>)
     requires
         forall|i: int| 0 <= i < t.len() ==> #[trigger] t[i] < 0x80,
@@ -1161,12 +1162,12 @@ pub proof fn lemma_digits_value_step(d: Seq<u8>, i: int)
 }
 
 // ===================================================================
-// Exec model of scan_integer (numeric_scanner.rs:142)
+// Exec model of scan_integer (numeric_scanner.rs:156)
 // ===================================================================
 
 /// Models `<[u8]>::strip_prefix` with a one-byte prefix (core: "If the
 /// slice starts with `prefix`, returns the subslice after the prefix,
-/// wrapped in `Some`"), as called at numeric_scanner.rs:145-146.
+/// wrapped in `Some`"), as called at numeric_scanner.rs:159-160.
 fn strip_prefix(bytes: &[u8], prefix: u8) -> (r: Option<&[u8]>)
     ensures
         match r {
@@ -1205,7 +1206,7 @@ fn wrapping_sub_unsigned(lhs: i64, rhs: u64) -> (r: i64)
     }
 }
 
-/// Models numeric_scanner.rs:142 fn scan_integer. The `for` loop over
+/// Models numeric_scanner.rs:156 fn scan_integer. The `for` loop over
 /// `digits.unwrap_or(bytes)` is a `while` loop over its indices.
 fn scan_integer(bytes: &[u8]) -> (r: (i64, bool))
     requires
@@ -1321,10 +1322,10 @@ fn scan_integer(bytes: &[u8]) -> (r: (i64, bool))
 }
 
 // ===================================================================
-// Exec model of scan_number (numeric_scanner.rs:30)
+// Exec model of scan_number (numeric_scanner.rs:44)
 // ===================================================================
 
-// TRUSTED: models numeric_scanner.rs:94-96,
+// TRUSTED: models numeric_scanner.rs:108-110,
 // `std::str::from_utf8(bytes).expect("numeric grammar is ASCII")` followed
 // by `text.parse().expect("scanned decimal float parses")`. vstd has no
 // specification of `str::from_utf8` or `f64::from_str`. Trusted: per the
@@ -1345,7 +1346,7 @@ fn parse_decimal_float(bytes: &[u8]) -> (value: f64)
     text.parse().expect("scanned decimal float parses")
 }
 
-/// Models numeric_scanner.rs:30 fn scan_number. The `match`, its arms
+/// Models numeric_scanner.rs:44 fn scan_number. The `match`, its arms
 /// and guards, the `loop`, the symbol tail and the classification are
 /// transcribed one to one; `while input.get(cursor).copied()
 /// .is_some_and(is_symbol_continuation)` is written as a `match` on

@@ -1120,6 +1120,10 @@ impl Engine {
     /// Like [`Self::load_str`], for an excerpt that begins at `line`/`column`
     /// of a larger source; diagnostics report locations in that source.
     ///
+    /// Any `u32` start is accepted: a line or column of 0 is treated as 1,
+    /// and one that would pass `u32::MAX` stays at `u32::MAX` instead of
+    /// overflowing.
+    ///
     /// # Errors
     ///
     /// Returns the same errors as [`Self::load_str`].
