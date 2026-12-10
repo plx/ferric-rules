@@ -67,14 +67,26 @@ profile_for() {
 
 # Run a command with RUSTFLAGS set to $1, or unset when $1 is empty (an empty
 # RUSTFLAGS reaches the Kani compiler as an empty file-name argument).
-# Kani reports an unsatisfiable or unreachable `kani::cover!` in its summary
-# ("** 1 of 2 cover properties satisfied") but still verifies the harness. The
-# proofs' non-vacuity rule needs every cover satisfied, so check the summary.
+# Kani reports covers in a summary such as "** 1 of 2 cover properties satisfied
+# (1 unreachable)" but verifies the harness whatever they say. The proofs'
+# non-vacuity rule needs every cover satisfied, except in a `should_panic`
+# harness, whose one cover placed after the panicking call must be unreachable
+# (showing the call never returns) while every other cover is satisfied.
 covers_satisfied() {
-    local line
+    local line satisfied total unreachable=0
     line="$(grep -E '^ *\*\* [0-9]+ of [0-9]+ cover properties satisfied' "$1" | tail -1)" || return 0
     [[ -z "$line" ]] && return 0
-    [[ "$line" =~ \*\*\ ([0-9]+)\ of\ ([0-9]+)\  ]] && [[ "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]]
+    [[ "$line" =~ \*\*\ ([0-9]+)\ of\ ([0-9]+)\  ]] || return 1
+    satisfied=${BASH_REMATCH[1]}
+    total=${BASH_REMATCH[2]}
+    if [[ "$line" =~ \(([0-9]+)\ unreachable\) ]]; then
+        unreachable=${BASH_REMATCH[1]}
+    fi
+    if grep -q '^VERIFICATION:- SUCCESSFUL (encountered one or more panics as expected)' "$1"; then
+        ((satisfied + unreachable == total && unreachable <= 1))
+    else
+        ((satisfied == total))
+    fi
 }
 
 with_rustflags() {

@@ -47,10 +47,10 @@ That flag turns off CBMC's own arithmetic checks, including its NaN check,
 which fails on operations such as `inf - inf` that CLIPS defines to return
 NaN; Rust's overflow and division-by-zero assertions are part of the compiled
 code and still fail a harness. A harness passes only if Kani reports it
-verified and every `kani::cover!` in it satisfied.
-`scripts/verify-kani.sh --list` prints every harness with its flags. A full
-run takes many hours; a single crate or filter is the usual way to re-check a
-change.
+verified and every `kani::cover!` in it satisfied; Kani itself does not fail
+a harness for an unsatisfied cover. `scripts/verify-kani.sh --list` prints
+every harness with its flags. A full run takes many hours; a single crate or
+filter is the usual way to re-check a change.
 
 Ordinary builds never compile proof code. Harness modules are gated by
 `#[cfg(kani)]`, and the workspace declares `cfg(kani)` as an expected
@@ -81,8 +81,10 @@ the authoritative description of the file. The rules all proof files follow:
 - **Non-vacuity.** Every harness that constrains its inputs (`kani::assume`,
   `kani::any_where`) also has `kani::cover!` statements showing its
   interesting paths are reachable, and each must be reported as satisfied.
-  About half the Verus files also carry concrete witness lemmas for the same
-  purpose.
+  A `should_panic` harness also places one cover after the call that must
+  panic; it must be reported unreachable, showing that the call never
+  returns. About half the Verus files also carry concrete witness lemmas for
+  the same purpose.
 - **Fidelity.** Every Verus model function cites the production function it
   follows (`file.rs:LINE`) and keeps its branch structure. The file's header
   documents every abstraction. Reviewers checked fidelity line by line and
