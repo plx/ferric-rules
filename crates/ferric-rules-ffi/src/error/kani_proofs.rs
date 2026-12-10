@@ -100,16 +100,16 @@
 //!   (`CString::default` stubbed) check the reference semantics of the
 //!   borrowed pointer, `check_borrowed_pointer_reuse`: record a message and
 //!   read; then record a message, clear, or clear, read and record; then
-//!   read twice. Every read returns null iff
-//!   the channel is empty, else a pointer to exactly the message's C text
-//!   (the message, or the empty string for an interior NUL) and a NUL; the
-//!   two final reads return the same pointer; and the first pointer is
-//!   returned again, still allocated, exactly when the text is unchanged:
-//!   the same message recorded again (also after a clear and a null read),
-//!   or two messages that both read as the empty string. A changed text
+//!   read again. Every read returns null iff the channel is empty, else a
+//!   pointer to exactly the message's C text (the message, or the empty
+//!   string for an interior NUL) and a NUL. The first pointer is returned
+//!   again, still allocated, exactly when the text is unchanged: the same
+//!   message recorded again (also after a clear and a null read), or two
+//!   messages that both read as the empty string. A changed text
 //!   (different, shorter or longer, or the prefix of an interior-NUL
-//!   message) gets a valid pointer to the new text, and a clear gives null.
-//!   [Concrete messages of at most 2 bytes, one scenario per harness.]
+//!   message) gets a valid pointer to the new text, which a further read
+//!   returns again without freeing it; a clear gives null. [Concrete
+//!   messages of at most 2 bytes, one scenario per harness.]
 //! - `generated_wrappers_agree_with_implementations`: for
 //!   `ferric_last_error_global_copy` and `ferric_clear_error_global`, the
 //!   exported wrapper and the generated `__ferric_ffi_impl_*` function give
