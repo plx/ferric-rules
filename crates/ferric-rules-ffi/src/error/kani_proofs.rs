@@ -784,16 +784,18 @@ fn assert_reads(ptr: *const c_char, text: &[u8]) {
 
 /// Reference semantics of the borrowed accessor's string cache, for one
 /// scenario: record `first` and read (`p0`); run `between`, which returns
-/// the message the channel then holds; read twice (`p1`, `p2`). Writing
-/// `text(m)` for `spec_borrowed_text(m)`:
+/// the message the channel then holds; read again (`p1`). Writing `text(m)`
+/// for `spec_borrowed_text(m)`:
 ///
 /// - `p0` reads exactly `text(first)` and a NUL;
-/// - for an empty channel `p1` is null (error.rs:185-186); otherwise `p1`
-///   reads exactly `text(m)` and a NUL, and it is the SAME pointer as `p0`
-///   when `text(m) == text(first)` (error.rs:189-190), so `p0` is still
-///   allocated; for a different text it is a valid pointer to the new text
-///   (whether its address is new is not pinned);
-/// - `p2 == p1`, and `p1` still reads its text after the read of `p2`;
+/// - for an empty channel `p1` is null (error.rs:185-186);
+/// - otherwise, when `text(m) == text(first)`, `p1` is the SAME pointer as
+///   `p0` (error.rs:189-190) and still reads `text(m)` and a NUL, so `p0`
+///   was not freed;
+/// - otherwise `p1` is a valid pointer to exactly `text(m)` and a NUL
+///   (whether its address is new is not pinned), and a further read returns
+///   `p1` again without freeing it (the new pointer is in turn kept; for a
+///   kept `p0` this is `global_borrowed_pointer_survives_second_borrowed_read`);
 /// - the reads leave the channel unchanged.
 ///
 /// Returns whether `p1 == p0` was required.
@@ -809,20 +811,24 @@ fn check_borrowed_pointer_reuse<'a>(
     let model = between();
 
     let p1 = unsafe { ferric_last_error_global() };
-    let p2 = unsafe { ferric_last_error_global() };
-    assert_eq!(p2, p1);
-    let mut reused = false;
-    match model {
-        None => assert!(p1.is_null()),
+    let reused = match model {
+        None => {
+            assert!(p1.is_null());
+            false
+        }
         Some(message) => {
             let text = spec_borrowed_text(message);
-            if text == first_text {
+            let reused = text == first_text;
+            if reused {
                 assert_eq!(p1, p0);
-                reused = true;
+            } else {
+                assert_eq!(unsafe { ferric_last_error_global() }, p1);
             }
+            // After the last read: a freed buffer fails Kani's pointer checks.
             assert_reads(p1, text);
+            reused
         }
-    }
+    };
     assert!(global_is(model));
     reused
 }
