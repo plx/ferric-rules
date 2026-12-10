@@ -118,8 +118,9 @@
 //! last item, so it encloses its items (`parse_sexprs("(a b", FileId(0))`
 //! gives a list spanning bytes 0..4, and `((a) (b` an outer list spanning
 //! 0..7 around the inner one), while its `UnclosedParen` error keeps the
-//! span of the `(` (unit test `unclosed_list_span_encloses_its_items`;
-//! before that fix such a list kept the span of its `(` only, 0..1);
+//! span of the `(` (unit test `unclosed_list_span_encloses_its_items` and
+//! proptest `lists_enclose_their_items`; before that fix such a list kept
+//! the span of its `(` only, 0..1);
 //! `parse_sexprs_at` accepts every `u32` start line and column, saturating
 //! at `u32::MAX` (unit tests `excerpt_columns_saturate_at_u32_max` and
 //! `excerpt_lines_saturate_at_u32_max`; `lex_at_never_panics` in
