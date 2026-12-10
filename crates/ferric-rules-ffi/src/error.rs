@@ -187,10 +187,10 @@ pub(crate) fn map_load_error(err: &LoadError) -> FerricError {
 /// channel:
 ///
 /// - Repeated calls to `ferric_last_error_global` do not invalidate it:
-///   while the stored message is unchanged they return the same pointer.
-/// - Any later call on this thread that records or clears a global error
-///   invalidates it. That includes `ferric_clear_error_global` and may be
-///   any FFI call that fails.
+///   while the stored message is unchanged, they return the same pointer.
+/// - A later call on this thread that records or clears a global error
+///   invalidates it: `ferric_clear_error_global`, or a failing call that
+///   records its message here. Treat every failing FFI call as such a call.
 ///
 /// # Safety
 ///
