@@ -65,8 +65,9 @@
 //!
 //! * `ReteNetwork::validate_snapshot_checked`, `validate_ncc_paths`,
 //!   `alpha_memory_entry_types` and `ReteCompiler::validate_snapshot_checked`
-//!   need a `ReteNetwork`, which CBMC cannot build here (measured by the
-//!   beta and rete end-to-end proof modules: `BetaNetwork::new`'s single
+//!   need a `ReteNetwork`, which CBMC cannot build here (measured in the
+//!   beta proof module and in the end-to-end attempts summarized under
+//!   "Known gaps" in docs/verification.md: `BetaNetwork::new`'s single
 //!   node-map insertion ran out of memory after 318 s, and `ReteNetwork::new`
 //!   reaches `RandomState`'s `getrandom` through the std `HashSet` of
 //!   disabled rules and ran out of memory after about 420 s). The alpha-cache

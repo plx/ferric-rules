@@ -67,8 +67,9 @@
 //!   and the path cache).
 //! * `ensure_join_node`, `compile_rule`, `compile_conditions`,
 //!   `install_condition_plan` and `remove_rules` need a `BetaNetwork` or a
-//!   `ReteNetwork`, which CBMC cannot build here (measured by the beta and
-//!   rete end-to-end proof modules: `BetaNetwork::new`'s single node-map
+//!   `ReteNetwork`, which CBMC cannot build here (measured in the beta proof
+//!   module and in the end-to-end attempts summarized under "Known gaps" in
+//!   docs/verification.md: `BetaNetwork::new`'s single node-map
 //!   insertion ran out of memory after 318 s, and `ReteNetwork::new` reaches
 //!   `RandomState`'s `getrandom` and ran out of memory after about 420 s), so
 //!   "compiled networks pass `validate_consistency`" is not checked here.

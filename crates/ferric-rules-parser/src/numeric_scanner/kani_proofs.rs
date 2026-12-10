@@ -64,7 +64,12 @@
 //! consumed ASCII spelling, numeric_scanner.rs:106-110), and the claim that
 //! the float spelling always satisfies `f64::from_str`'s grammar (so the
 //! `expect` cannot fire) are not proved here; they rest on the unit tests
-//! and proptests in numeric_scanner.rs.
+//! and proptests in numeric_scanner.rs. kani_refinement.rs, which is run
+//! with `-Z stubbing`, covers the first: every input of up to 5 bytes
+//! against the Verus model's executable code and the documented boundary
+//! and kind, plus every INTEGER token of up to 21 bytes
+//! (`scan_integer_matches_oracle_up_to_21`); the Verus model proves the
+//! grammar claim for its transcription of the scanner.
 
 use super::*;
 

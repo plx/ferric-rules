@@ -17,7 +17,7 @@
 # configuration gets its own target directory under target/kani-verify/, so
 # switching between them never rebuilds. Per-harness logs go to
 # target/kani-verify/logs/. The exit status is non-zero if any harness does not
-# report VERIFICATION SUCCESSFUL.
+# report VERIFICATION SUCCESSFUL or leaves a `kani::cover!` unsatisfied.
 set -euo pipefail
 
 root="$(git rev-parse --show-toplevel)"
@@ -67,6 +67,16 @@ profile_for() {
 
 # Run a command with RUSTFLAGS set to $1, or unset when $1 is empty (an empty
 # RUSTFLAGS reaches the Kani compiler as an empty file-name argument).
+# Kani reports an unsatisfiable or unreachable `kani::cover!` in its summary
+# ("** 1 of 2 cover properties satisfied") but still verifies the harness. The
+# proofs' non-vacuity rule needs every cover satisfied, so check the summary.
+covers_satisfied() {
+    local line
+    line="$(grep -E '^ *\*\* [0-9]+ of [0-9]+ cover properties satisfied' "$1" | tail -1)" || return 0
+    [[ -z "$line" ]] && return 0
+    [[ "$line" =~ \*\*\ ([0-9]+)\ of\ ([0-9]+)\  ]] && [[ "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]]
+}
+
 with_rustflags() {
     local rustflags="$1"
     shift
@@ -148,12 +158,15 @@ for crate in "${crates[@]}"; do
             ) >"$log" 2>&1
             set -e
             elapsed=$((SECONDS - start))
-            if grep -q '^VERIFICATION:- SUCCESSFUL' "$log"; then
-                passed=$((passed + 1))
-                printf 'ok     %5ss  %s %s\n' "$elapsed" "$crate" "$harness"
-            else
+            if ! grep -q '^VERIFICATION:- SUCCESSFUL' "$log"; then
                 failed+=("$crate $harness")
                 printf 'FAILED %5ss  %s %s  (log: %s)\n' "$elapsed" "$crate" "$harness" "$log"
+            elif ! covers_satisfied "$log"; then
+                failed+=("$crate $harness (unsatisfied cover)")
+                printf 'COVER  %5ss  %s %s  (unsatisfied cover; log: %s)\n' "$elapsed" "$crate" "$harness" "$log"
+            else
+                passed=$((passed + 1))
+                printf 'ok     %5ss  %s %s\n' "$elapsed" "$crate" "$harness"
             fi
         done
     done

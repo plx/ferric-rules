@@ -33,12 +33,10 @@
 //! * Corollary for the two compilations of one predicate (alpha
 //!   `*SlotOffset` tests, join `*Offset` tests): the join offset harnesses
 //!   here and the alpha slot-offset harnesses match the same reference, so
-//!   the forms agree for `=`, `>`, `<`, `>=`, `<=`; for `neq`/`<>` the join
-//!   form is "defined and unequal" while the alpha form is the complement of
-//!   `EqualSlotOffset` (alpha::kani_proofs), so they disagree exactly when
-//!   the comparison is undefined (non-numeric operand, NaN or overflowing
-//!   sum) — see the defect report. (Harnesses evaluating both forms at once
-//!   ran out of memory.)
+//!   the two forms agree for all six comparisons, including `neq`/`<>`,
+//!   where both fail an undefined comparison (non-numeric operand, NaN or
+//!   overflowing sum). (Harnesses evaluating both forms at once ran out of
+//!   memory.)
 //!
 //! Bounds: scalar atoms and numbers range over all payloads; strings have
 //! at most one byte (or are one of three fixed UTF-8 texts) and appear only
