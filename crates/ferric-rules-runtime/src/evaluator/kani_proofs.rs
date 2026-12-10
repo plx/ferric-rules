@@ -643,31 +643,17 @@ fn arith_name(op: ArithOp) -> &'static str {
 
 /// `+`, `-` or `*` on `N` operands typed by `MASK` and drawn from `domain`
 /// agrees with the BPG reference: type contagion, wrapping INTEGER
-/// arithmetic, and the exact FLOAT value. With `prefix_bound`, the INTEGER
-/// operands that precede the first FLOAT operand are assumed to have at most
-/// that magnitude.
+/// arithmetic, and the exact FLOAT value.
 ///
-/// Observations: [two INTEGERs whose exact result overflows, NaN result,
-/// non-NaN FLOAT result, an INTEGER before the first FLOAT of at least half
-/// the bound (2^50 without a bound)].
-fn check_arith<const N: usize, const MASK: u32>(
-    op: ArithOp,
-    domain: Domain,
-    prefix_bound: Option<i64>,
-) -> [bool; 4]
+/// Observations: [an INTEGER step overflows (and wraps) before the first
+/// FLOAT, NaN result, non-NaN FLOAT result, an INTEGER of magnitude at least
+/// 2^50 before the first FLOAT].
+fn check_arith<const N: usize, const MASK: u32>(op: ArithOp, domain: Domain) -> [bool; 4]
 where
     Operands: Pattern<N>,
 {
     let nums: [Num; N] = nums_in::<N, MASK>(domain);
-    let bound = prefix_bound.unwrap_or(1 << 51);
     let prefix = || nums.iter().take_while(|n| !n.is_float());
-    if prefix_bound.is_some() {
-        for n in prefix() {
-            if let Num::I(i) = *n {
-                kani::assume(-bound <= i && i <= bound);
-            }
-        }
-    }
     let values = values_of(nums);
     let result = ManuallyDrop::new(run_arith(op, &*values));
     let expected = spec_arith(op, &operands_of(&values));
@@ -676,13 +662,13 @@ where
         integer_step_wraps(op, &nums),
         matches!(expected, Num::F(f) if f.is_nan()),
         matches!(expected, Num::F(f) if !f.is_nan()),
-        prefix().any(|n| matches!(n, Num::I(i) if i.unsigned_abs() >= bound.unsigned_abs() / 2)),
+        prefix().any(|n| matches!(n, Num::I(i) if i.unsigned_abs() >= 1 << 50)),
     ]
 }
 
 macro_rules! arith_patterns {
-    ($n:literal, $op:expr, $domain:expr, $bound:expr, [$($mask:literal),*]) => {
-        observe_all!($(check_arith::<$n, $mask>($op, $domain, $bound)),*)
+    ($n:literal, $op:expr, $domain:expr, [$($mask:literal),*]) => {
+        observe_all!($(check_arith::<$n, $mask>($op, $domain)),*)
     };
 }
 
@@ -712,19 +698,13 @@ fn integer_step_wraps(op: ArithOp, nums: &[Num]) -> bool {
     false
 }
 
-/// Covers for the arithmetic harnesses: NaN result, non-NaN FLOAT result,
-/// and a large INTEGER before the first FLOAT.
+/// Covers for the arithmetic harnesses, over the observations of
+/// `check_arith`.
 fn cover_arith(seen: &[bool; 4]) {
+    kani::cover!(seen[0], "an INTEGER step overflows and wraps");
     kani::cover!(seen[1], "NaN result");
     kani::cover!(seen[2], "non-NaN FLOAT result");
     kani::cover!(seen[3], "large INTEGER before the first FLOAT");
-}
-
-/// `cover_arith`, plus a cover that an INTEGER step overflows and wraps
-/// (omitted by the harnesses that bound their INTEGERs).
-fn cover_arith_with_wrap(seen: &[bool; 4]) {
-    kani::cover!(seen[0], "an INTEGER step overflows and wraps");
-    cover_arith(seen);
 }
 
 /// Two operands of `+`, every INTEGER/FLOAT type combination, all payloads:
@@ -733,11 +713,10 @@ fn cover_arith_with_wrap(seen: &[bool; 4]) {
 #[kani::proof]
 #[kani::unwind(5)]
 fn add_two_operands_match_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(
+    cover_arith(&arith_patterns!(
         2,
         ArithOp::Add,
         Domain::Full,
-        None,
         [0, 1, 2, 3]
     ));
 }
@@ -746,11 +725,10 @@ fn add_two_operands_match_clips_reference() {
 #[kani::proof]
 #[kani::unwind(5)]
 fn sub_two_operands_match_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(
+    cover_arith(&arith_patterns!(
         2,
         ArithOp::Sub,
         Domain::Full,
-        None,
         [0, 1, 2, 3]
     ));
 }
@@ -762,11 +740,10 @@ fn sub_two_operands_match_clips_reference() {
 #[kani::proof]
 #[kani::unwind(5)]
 fn mul_two_sparse_operands_match_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(
+    cover_arith(&arith_patterns!(
         2,
         ArithOp::Mul,
         Domain::Sparse,
-        None,
         [0, 1, 2, 3]
     ));
 }
@@ -779,26 +756,14 @@ fn mul_two_sparse_operands_match_clips_reference() {
 #[kani::proof]
 #[kani::unwind(5)]
 fn add_three_operands_match_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(
-        3,
-        ArithOp::Add,
-        Domain::Full,
-        None,
-        [0, 7]
-    ));
+    cover_arith(&arith_patterns!(3, ArithOp::Add, Domain::Full, [0, 7]));
 }
 
 /// As `add_three_operands_match_clips_reference`, for `-`.
 #[kani::proof]
 #[kani::unwind(5)]
 fn sub_three_operands_match_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(
-        3,
-        ArithOp::Sub,
-        Domain::Full,
-        None,
-        [0, 7]
-    ));
+    cover_arith(&arith_patterns!(3, ArithOp::Sub, Domain::Full, [0, 7]));
 }
 
 /// `*` with operands of every type and every payload yields an INTEGER
@@ -842,7 +807,7 @@ fn mul_result_types_match_clips_reference() {
 #[kani::proof]
 #[kani::unwind(5)]
 fn add_integer_prefix_then_float_matches_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(3, ArithOp::Add, Domain::Full, None, [4]));
+    cover_arith(&arith_patterns!(3, ArithOp::Add, Domain::Full, [4]));
 }
 
 /// As `add_integer_prefix_then_float_matches_clips_reference`, for `-`:
@@ -851,7 +816,7 @@ fn add_integer_prefix_then_float_matches_clips_reference() {
 #[kani::proof]
 #[kani::unwind(5)]
 fn sub_integer_prefix_then_float_matches_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(3, ArithOp::Sub, Domain::Full, None, [4]));
+    cover_arith(&arith_patterns!(3, ArithOp::Sub, Domain::Full, [4]));
 }
 
 /// As `add_integer_prefix_then_float_matches_clips_reference`, for `*`, on
@@ -867,56 +832,7 @@ fn sub_integer_prefix_then_float_matches_clips_reference() {
 #[kani::proof]
 #[kani::unwind(5)]
 fn mul_integer_prefix_then_float_matches_clips_reference() {
-    cover_arith_with_wrap(&arith_patterns!(3, ArithOp::Mul, Domain::Sparse, None, [4]));
-}
-
-/// INTEGER, INTEGER, FLOAT operands of `+` agree with the reference when
-/// both INTEGERs have magnitude at most 2^52 (every partial sum is then
-/// exact as a double), on sparse operands (with all payloads the query did
-/// not finish in 900 s). The failing
-/// `add_integer_prefix_then_float_matches_clips_reference` covers the rest.
-#[kani::proof]
-#[kani::unwind(5)]
-fn add_integer_prefix_then_float_matches_when_prefix_exact() {
-    cover_arith(&arith_patterns!(
-        3,
-        ArithOp::Add,
-        Domain::Sparse,
-        Some(1 << 52),
-        [4]
-    ));
-}
-
-/// As `add_integer_prefix_then_float_matches_when_prefix_exact`, for `-`,
-/// with INTEGERs of magnitude at most 2^20 (with 2^52 the query did not
-/// finish in 900 s).
-#[kani::proof]
-#[kani::unwind(5)]
-fn sub_integer_prefix_then_float_matches_when_prefix_exact() {
-    cover_arith(&arith_patterns!(
-        3,
-        ArithOp::Sub,
-        Domain::Sparse,
-        Some(1 << 20),
-        [4]
-    ));
-}
-
-/// INTEGER, INTEGER, FLOAT operands of `*` agree with the reference when
-/// both INTEGERs have magnitude at most 2^26 (every product exact), on
-/// sparse operands, including the sign of a zero product: `(* 0 -5 1.0)` is
-/// 0.0 (the INTEGER product 0 converts to 0.0; converting each INTEGER gave
-/// 0.0 * -5.0 = -0.0). Kani's NaN-generation check fails (0 * inf).
-#[kani::proof]
-#[kani::unwind(5)]
-fn mul_integer_prefix_then_float_matches_when_prefix_exact() {
-    cover_arith(&arith_patterns!(
-        3,
-        ArithOp::Mul,
-        Domain::Sparse,
-        Some(1 << 26),
-        [4]
-    ));
+    cover_arith(&arith_patterns!(3, ArithOp::Mul, Domain::Sparse, [4]));
 }
 
 /// `+` and `*` with no operands return their INTEGER identities 0 and 1
