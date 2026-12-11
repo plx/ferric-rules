@@ -1,0 +1,103 @@
+# Review instructions: `tools/ferric-tools`
+
+These checks add to the root `REVIEW.md` for changes under this directory. This
+package implements the compatibility gates described in
+`docs/compatibility-assessment.md`, and that document is the contract.
+
+The organizing rule: **any change that lets a gate pass when it should fail is
+Important**, even if every test still passes.
+
+## Treat as Important
+
+- **Oracle evaluation fails closed.** `evaluate_oracle` (`compat/oracle.py`)
+  runs two comparisons: each engine against the declaration (`_compare_engine`),
+  and the two engines against each other (`_compare_engines`). Equivalence
+  requires `VALID` evidence on both sides and zero mismatches. Flag any change
+  that drops a comparison scope or a compared field, or that maps `MISSING` or
+  `INVALID` evidence to anything other than unassessed or evidence-failure.
+- **Normalizers stay narrow.** The only normalizers are `fact-ids`, `fact-order`
+  and `float-format`. Each applies only to a declaration that names it, never
+  globally. Flag a new or broadened normalizer. Float normalization must never
+  drop significant digits; an earlier bug turned `10.0001` into `10.`.
+- **No vacuous passes.** A declaration needs at least one fixture-specific
+  effect. The empty-output control must prove both its effect and zero fixture
+  firings (`compat/ci_gate.py`).
+- **Semantic gate** (`compat/semantic_gate.py`).
+  - The policy's case IDs must equal `REQUIRED_CASE_ISSUES` exactly, sorted,
+    with matching issue URLs.
+  - A divergent case needs a reason, exact mismatch pins and a Ferric
+    fingerprint, and its `tracking_issue` must equal the case's `issue`.
+  - A divergence that starts matching CLIPS must fail the gate, so the policy
+    gets updated.
+  - Reference provenance and per-platform binary digests stay validated.
+- **CI gate** (`compat/ci_gate.py`).
+  - The oracle registry must exactly match the claimed fixtures.
+  - The manifest summary is recomputed rather than trusted.
+  - The candidate commit SHA and binary digest are required.
+- **Corpus contract mirror.** `CASE_FIELDS` and `NOTICE_FLAGS` in
+  `compat/corpus_summary.py` mirror the `deny_unknown_fields` `Case` struct in
+  `crates/ferric-rules/tests/compat_corpus/`.
+  - Every flag that changes how output is compared must be hashed into the
+    scenario contract. Missing flags once let a dropped gap read as a fix.
+  - The notice allowlists in `compat/corpus.py` are exact, and each opt-in must
+    match at least once. Broadening a regex or the preamble stripping loosens
+    the reference check.
+- **Regression classification** (`compat/diff.py`). These must keep counting as
+  regressions:
+  - evidence failure;
+  - `equivalent` becoming `divergent`;
+  - an executed fixture becoming unassessed or absent.
+
+  Removing a gap case is never a "fix".
+
+- **Container isolation.** The corpus reference run (`run_reference` in
+  `compat/corpus.py`) keeps
+  `--network none --read-only --cap-drop ALL --security-opt no-new-privileges`
+  and force-removes its named container on timeout. The other fixture-executing
+  `docker run` calls (`scripts/clips-reference.sh` for `compat/run.py`, and
+  `perf/collect.py`) lack these flags, so moving a corpus run onto them weakens
+  isolation.
+- **Head tooling runs against the base checkout.** `compat-compare.yml` and
+  `perf-compare.yml` run this package from the PR head against the base
+  revision. Hard-coded crate names, paths or manifest schemas that break on an
+  older base are Important. `perf/collect.py` handles both crate layouts, and
+  both v3 and v4 manifests must still parse.
+- **Paths and records.**
+  - Files passed to `scripts/clips-reference.sh` stay inside the repository,
+    under `.ferric-compat/`.
+  - Relative `--ferric-bin` paths are resolved before any change of working
+    directory.
+  - A run killed by timeout or signal before the observer finished any
+    authenticated record (empty lifecycle, only the issues in
+    `_EMPTY_INTERRUPTION_PROTOCOL_ISSUES` such as `truncated-native-record`) is
+    recorded as that interruption, not as a harness failure. Do not extend that
+    allowance to runs that produced authenticated evidence.
+- **Scanner** (`compat/scan.py`, using `scan_features` in `_clips_parser.py`).
+  Strings, comments and symbol substrings never create detections, and
+  tokenization follows CLIPS 6.30 `ScanSymbol` terminators. Scanner findings
+  never count as execution results.
+- **Bindings-conformance runner** (`bindings_conformance.py`).
+  - Keep `REQUIRED_BINDINGS` and `REQUIRED_SEMANTICS`.
+  - Omitted, duplicate or unknown case IDs stay errors.
+  - A recorded deviation whose binding now matches canonical must fail.
+
+## Always check
+
+- **Negative tests.** Every gate change comes with a test showing the gate
+  rejects the bad input it is meant to catch.
+- **Observation protocol.** It has three implementations, and a change to one
+  must be mirrored in the others:
+  - `docker/clips-reference/ferric-clips-observer.c`;
+  - `crates/ferric-rules-cli/src/commands/compat_observe.rs`;
+  - `compat/clips_oracle.py` (native record parsing and HMAC checks),
+    `compat/oracle.py`, `compat/run.py` and `compat/projection.py`.
+
+  Scenario size limits must also stay identical across the three.
+
+- **Lockfile.** `uv.lock` stays current; CI uses `--locked`.
+
+## Evidence required
+
+- A "weakens the gate" finding must name a concrete manifest, observation or
+  policy input that is accepted after the change but was rejected before, and
+  cite the condition that changed.
