@@ -62,6 +62,7 @@ A release is conformant only if all are true:
 | `A-005` | `Engine` supports `[Symbol.dispose](): void` for `using`. | Runtime check + `using` integration test on supported Node. | Engine lifecycle + examples | TSB-006 | PASS |
 | `A-006` | `EngineHandle` and `EnginePool` support `[Symbol.asyncDispose](): Promise<void>`. | Runtime `await using` test. | EngineHandle/Pool lifecycle | TSB-006 | PASS |
 | `A-007` | Public declarations export `FactId = bigint` and `FactIdInput = FactId \| number`; all fact-ID producer, snapshot, and consumer signatures use them consistently. | Strict type assertions against sync, handle, and pool surfaces. | Fact identifier representation | FR-NODE-001 | PASS |
+| `A-008` | The usage examples in the API reference and the package README compile unchanged. | Extract every fence that imports `@ferric-rules/node` and compile it as a strict NodeNext module against `dist/index.d.ts`. | Contract section 2.2 | - | PASS |
 
 ### B) Value Conversion and Fact Shape
 

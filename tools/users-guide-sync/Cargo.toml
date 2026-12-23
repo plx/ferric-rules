@@ -1,6 +1,6 @@
 [package]
 name = "users-guide-sync"
-description = "Verifies that the inlined code blocks in docs/users-guide.md still appear in the example projects."
+description = "Verifies that code blocks in the users guide and on the documentation site still match the example projects."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

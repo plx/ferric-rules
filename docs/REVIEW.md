@@ -41,6 +41,9 @@ change as well as the reader.
 - **Users guide.** Code blocks in `users-guide.md` tagged
   `<!-- example: path -->` must match their example crate, and CI checks this
   with `just check-examples-sync`. Untagged blocks are unchecked, so read them.
+- **TypeScript usage examples.** `npm run test:runtime:types` compiles the
+  `typescript` fences in `typescript-binding-api.md` and the package README that
+  import `@ferric-rules/node`. Other fences there are unchecked.
 - **Site pages.** The site keeps its own condensed versions of several topics
   under `site/src/content/docs/docs/` (compatibility, architecture, embedding,
   getting started). They are rewrites, not copies. A changed fact (counts, known

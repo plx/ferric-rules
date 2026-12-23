@@ -2,7 +2,8 @@
 
 These checks add to the root `REVIEW.md` for changes under this directory.
 `site-check.yml` already runs prettier, cspell, `astro check`, `tsgo`, the
-build, Playwright internal-link checks and axe accessibility checks. Spend
+build, Playwright internal-link checks, axe accessibility checks and the check
+that tagged code examples match their crates in `examples/users-guide/`. Spend
 review attention on what those checks miss.
 
 ## Treat as Important
@@ -26,6 +27,8 @@ review attention on what those checks miss.
 
 ## Always check
 
+- **Published code.** A new Rust or CLIPS example carries an `example` marker
+  naming a crate file, and `tools/users-guide-sync` lists its page.
 - **New or renamed pages** update the sidebar and the `docs.pages` list (the
   landing page's documentation cards) in `src/site.config.mjs`, and the
   `docsPages` list in `tests/site.spec.ts`. A page missing from `docsPages` gets

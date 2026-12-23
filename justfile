@@ -171,13 +171,13 @@ bindings-conformance:
 # ── Composite checks ────────────────────────────────────────────────────────
 
 # Full check (no auto-fix): formatting, clippy, tests, cargo check, examples, Python, Go/TS lint, license notices
-check: fmt-check clippy test cargo-check check-examples py-fmt-check py-lint py-test py-bindings-test go-lint ts-lint license-notices-check
+check: fmt-check clippy test cargo-check check-examples check-examples-sync py-fmt-check py-lint py-test py-bindings-test go-lint ts-lint license-notices-check
 
 # Alias for `check`
 preflight: check
 
 # PR preflight: like `check`, but auto-fixes formatting/lint and regenerates license notices; also checks the FFI header
-preflight-pr: fmt clippy test cargo-check check-examples py-fmt py-lint-fix py-test py-bindings-test go-lint ts-lint license-notices check-ffi-header
+preflight-pr: fmt clippy test cargo-check check-examples check-examples-sync py-fmt py-lint-fix py-test py-bindings-test go-lint ts-lint license-notices check-ffi-header
 
 # ── User-guide examples ─────────────────────────────────────────────────────
 
@@ -207,7 +207,7 @@ check-examples:
         fi
     done
 
-# Verify the inlined snippets in docs/users-guide.md match the example projects.
+# Verify the code published in docs/users-guide.md and on the site matches the example projects.
 check-examples-sync:
     cargo run --quiet -p users-guide-sync -- check
 

@@ -1,0 +1,14 @@
+[package]
+name = "users-guide-00-getting-started"
+description = "The program from the documentation site's getting-started page."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ferric-rules = { workspace = true }
+
+[lints]
+workspace = true

@@ -16,6 +16,7 @@ const externalRel = (href: string) =>
 const externalTarget = (href: string) =>
   isExternal(href) ? "_blank" : undefined;
 
+// example-file: 00-landing/src/rules.clp
 const clipsExample = String.raw`(defrule flag-faulty-sensor
   (declare (salience 10))
   (sensor-error ?id)
@@ -29,6 +30,7 @@ const clipsExample = String.raw`(defrule flag-faulty-sensor
   =>
   (assert (alert ?id high-temperature)))`;
 
+// example: 00-landing/src/main.rs
 const rustExample = String.raw`use ferric_rules::runtime::{Engine, RunLimit};
 
 let mut engine = Engine::with_rules(

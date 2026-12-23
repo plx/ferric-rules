@@ -112,7 +112,8 @@ code) over style.
   cross-binding conformance suite, the `tools/ferric-tools` pytest suite, and
   the Swift package tests (`swift.yml`, path-filtered).
 - MSRV `cargo check` (Rust 1.75 for the workspace, 1.83 for the Python crate).
-- The users-guide example runs and `docs/users-guide.md` snippet sync.
+- The users-guide example runs, and the snippet sync for `docs/users-guide.md`
+  and the site's getting-started and landing pages.
 - `ferric.h` and its Go copy matching the generated header.
 - `THIRD_PARTY_NOTICES.md` freshness, cargo-deny (advisories, bans, licenses,
   sources), npm audit and pip-audit.
@@ -473,7 +474,8 @@ feature CI does not enable, or a workflow trigger that skips the job.
 
 - **Users guide.** Each `examples/users-guide/*` crate asserts its own results,
   because `just check-examples` discards stdout. Snippets in
-  `docs/users-guide.md` tagged `<!-- example: path -->` must match the crate.
+  `docs/users-guide.md` tagged `<!-- example: path -->` must match the crate, as
+  must the site's getting-started and landing-page code.
 - **`examples/embedding/launch-selection.clp`** is consumed by:
   - the Swift tests, as a byte-identical copy in
     `bindings/swift/Tests/FerricTests/Fixtures/launch.clp`;
