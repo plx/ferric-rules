@@ -137,7 +137,11 @@ that touch Rust crates or Cargo manifests (`scaling.yml`).
   - path-filtered: `scaling.yml` (Rust crates or manifests), `swift.yml`
     (the Swift binding and the crates beneath it), and `site-check.yml` /
     `site-publish.yml` (`site/`);
-  - weekly or manual: `benchmarks.yml`; `perf-compare.yml` is manual only.
+  - weekly or manual: `benchmarks.yml`, and `dependency-update.yml` (refreshes
+    every lockfile in one pull request on Monday and merges it on Thursday if
+    all of its checks pass; see
+    [dependency checks](dependency-security-policy.md#weekly-updates));
+    `perf-compare.yml` is manual only.
 - `site/` — the Astro/Starlight documentation site.
 - `examples/embedding/` — shared example program used by consumer smokes.
 

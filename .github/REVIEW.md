@@ -12,7 +12,8 @@ job succeed while skipping or weakening its check is Important.**
   name. Flag any of these:
   - renaming that job's `name:`;
   - adding `paths`, `paths-ignore` or extra branch filters to
-    `pr-assessment.yml`;
+    `pr-assessment.yml` (its dispatch trigger exists only for
+    `dependency-update.yml`);
   - removing `if: always()` from the gate job (GitHub reports a skipped required
     job as success);
   - weakening `test "$COMPAT_RESULT" = success`;
@@ -34,8 +35,16 @@ job succeed while skipping or weakening its check is Important.**
     again.
   - Write scopes appear only in `pr-assessment.yml` (`pull-requests: write`,
     granted at workflow level and repeated on the comment job, the only job that
-    uses it) and in `site-publish.yml` (`pages`, `id-token`). Flag a write scope
-    anywhere else.
+    uses it), in `site-publish.yml` (`pages`, `id-token`), and on the `propose`
+    and `merge` jobs of `dependency-update.yml` (`actions`, `contents`,
+    `pull-requests`). Flag a write scope anywhere else.
+- **Unattended merges.** `dependency-update.yml` is the only workflow that
+  merges. Flag any of these:
+  - running an updater, a package manager or repository code in a job that holds
+    its write token (the `refresh` job stays read-only);
+  - widening the list of files its patch may change;
+  - dropping a workflow from `CHECK_WORKFLOWS`, or accepting a conclusion other
+    than `success`, a run on another commit, or a head commit by a person.
 - **Path filters cover every input.** A path-filtered workflow lists every file
   its jobs read:
   - the scripts it invokes, and any scripts those scripts call;

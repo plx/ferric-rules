@@ -38,6 +38,30 @@ not a separate graph-authentication protocol. Install Cargo tools with
 `cargo install --locked cargo-about --version 0.9.0 --features cli` (or upstream
 release binaries); the script runs pip-audit through `uvx`.
 
+## Weekly updates
+
+`dependency-update.yml` keeps the locked graphs current:
+
+- **Monday:** it runs `just update-dependencies`, which moves every Cargo, npm,
+  uv and Go lockfile to the newest versions the manifests allow (never past the
+  Rust MSRV) and regenerates `THIRD_PARTY_NOTICES.md`. The result is one pull
+  request from `automation/dependency-update`, with the full set of checks
+  started on it.
+- **Thursday:** it scans the same commit again for new advisories and merges the
+  pull request if the newest run of every check on that commit succeeded.
+
+A failed check leaves the pull request open. Push a fix to its branch and merge
+it yourself (the workflow never merges or overwrites a branch whose last commit
+is by a person), or leave it for the next Monday run to replace. Close the pull
+request to skip a week. Either half can also be dispatched by hand.
+
+The workflow does not change version constraints in manifests, `=` pins, GitHub
+Actions, or the tool versions listed above. It needs the repository setting
+"Allow GitHub Actions to create and approve pull requests"
+(Settings → Actions → General); without it the Monday run fails when it opens the
+pull request. A merge made with the workflow's token does not start the
+push-triggered workflows on `main`, because GitHub suppresses them.
+
 ## Reviewed exceptions
 
 There are no Rust, npm, or Python advisory exceptions, severity cutoffs, or

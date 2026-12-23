@@ -10,6 +10,7 @@ on:
     paths:
       - "site/**"
       - ".github/workflows/site-check.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read

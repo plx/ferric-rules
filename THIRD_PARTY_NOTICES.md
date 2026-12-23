@@ -28,7 +28,7 @@ acceptable license is selected for notice generation.
 
 Used by:
 
-- target-lexicon 0.13.5 (`Apache-2.0 WITH LLVM-exception`) - https://github.com/bytecodealliance/target-lexicon
+- target-lexicon 0.13.6 (`Apache-2.0 WITH LLVM-exception`) - https://github.com/bytecodealliance/target-lexicon
 
 ```text
 
@@ -471,7 +471,7 @@ Used by:
 
 Used by:
 
-- error-code 3.3.2 (`BSL-1.0`) - https://github.com/DoumanAsh/error-code
+- error-code 3.4.0 (`BSL-1.0`) - https://github.com/DoumanAsh/error-code
 
 ```text
 Boost Software License - Version 1.0 - August 17th, 2003
@@ -580,7 +580,6 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- lazy_static 1.5.0 (`MIT OR Apache-2.0`) - https://github.com/rust-lang-nursery/lazy-static.rs
 - rayon-core 1.12.1 (`MIT OR Apache-2.0`) - https://github.com/rayon-rs/rayon
 - rayon 1.10.0 (`MIT OR Apache-2.0`) - https://github.com/rayon-rs/rayon
 
@@ -617,7 +616,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- cfg-if 1.0.4 (`MIT OR Apache-2.0`) - https://github.com/rust-lang/cfg-if
+- cfg-if 1.0.5 (`MIT OR Apache-2.0`) - https://github.com/rust-lang/cfg-if
 - js-sys 0.3.94 (`MIT OR Apache-2.0`) - https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys
 - wait-timeout 0.2.1 (`MIT OR Apache-2.0`) - https://github.com/alexcrichton/wait-timeout
 - wasm-bindgen-macro-support 0.2.117 (`MIT OR Apache-2.0`) - https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro-support
@@ -659,7 +658,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- errno 0.3.14 (`MIT OR Apache-2.0`) - https://github.com/lambda-fairy/rust-errno
+- errno 0.3.15 (`MIT OR Apache-2.0`) - https://github.com/lambda-fairy/rust-errno
 
 ```text
 Copyright (c) 2014 Chris Wong
@@ -730,12 +729,12 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- bitflags 2.13.1 (`MIT OR Apache-2.0`) - https://github.com/bitflags/bitflags
-- log 0.4.33 (`MIT OR Apache-2.0`) - https://github.com/rust-lang/log
+- bitflags 2.13.2 (`MIT OR Apache-2.0`) - https://github.com/bitflags/bitflags
+- log 0.4.35 (`MIT OR Apache-2.0`) - https://github.com/rust-lang/log
 - num-traits 0.2.19 (`MIT OR Apache-2.0`) - https://github.com/rust-num/num-traits
-- regex-automata 0.4.16 (`MIT OR Apache-2.0`) - https://github.com/rust-lang/regex
-- regex-syntax 0.8.11 (`MIT OR Apache-2.0`) - https://github.com/rust-lang/regex
-- regex 1.13.1 (`MIT OR Apache-2.0`) - https://github.com/rust-lang/regex
+- regex-automata 0.4.19 (`MIT OR Apache-2.0`) - https://github.com/rust-lang/regex
+- regex-syntax 0.8.12 (`MIT OR Apache-2.0`) - https://github.com/rust-lang/regex
+- regex 1.13.2 (`MIT OR Apache-2.0`) - https://github.com/rust-lang/regex
 
 ```text
 Copyright (c) 2014 The Rust Project Developers
@@ -805,7 +804,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- either 1.17.0 (`MIT OR Apache-2.0`) - https://github.com/rayon-rs/either
+- either 1.19.0 (`MIT OR Apache-2.0`) - https://github.com/rayon-rs/either
 - itertools 0.10.5 (`MIT OR Apache-2.0`) - https://github.com/rust-itertools/itertools
 
 ```text
@@ -1119,7 +1118,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- equivalent 1.0.2 (`Apache-2.0 OR MIT`) - https://github.com/indexmap-rs/equivalent
+- equivalent 1.0.3 (`Apache-2.0 OR MIT`) - https://github.com/indexmap-rs/equivalent
 
 ```text
 Copyright (c) 2016--2023
@@ -1224,7 +1223,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- autocfg 1.5.1 (`Apache-2.0 OR MIT`) - https://github.com/cuviper/autocfg
+- autocfg 1.5.2 (`Apache-2.0 OR MIT`) - https://github.com/cuviper/autocfg
 
 ```text
 Copyright (c) 2018 Josh Stone
@@ -1259,7 +1258,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- smallvec 1.15.2 (`MIT OR Apache-2.0`) - https://github.com/servo/rust-smallvec
+- smallvec 1.16.7 (`MIT OR Apache-2.0`) - https://github.com/smallvec/smallvec
 
 ```text
 Copyright (c) 2018 The Servo Project Developers
@@ -1458,7 +1457,7 @@ SOFTWARE.
 
 Used by:
 
-- bumpalo 3.20.3 (`MIT OR Apache-2.0`) - https://github.com/fitzgen/bumpalo
+- bumpalo 3.20.4 (`MIT OR Apache-2.0`) - https://github.com/fitzgen/bumpalo
 
 ```text
 Copyright (c) 2019 Nick Fitzgerald
@@ -1528,10 +1527,10 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- tracing-core 0.1.36 (`MIT`) - https://github.com/tokio-rs/tracing
+- tracing-core 0.1.37 (`MIT`) - https://github.com/tokio-rs/tracing
 - tracing-log 0.2.0 (`MIT`) - https://github.com/tokio-rs/tracing
-- tracing-subscriber 0.3.23 (`MIT`) - https://github.com/tokio-rs/tracing
-- tracing 0.1.44 (`MIT`) - https://github.com/tokio-rs/tracing
+- tracing-subscriber 0.3.24 (`MIT`) - https://github.com/tokio-rs/tracing
+- tracing 0.1.45 (`MIT`) - https://github.com/tokio-rs/tracing
 
 ```text
 Copyright (c) 2019 Tokio Contributors
@@ -1711,16 +1710,16 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- anstream 1.0.0 (`MIT OR Apache-2.0`) - https://github.com/rust-cli/anstyle.git
-- anstyle-parse 1.0.0 (`MIT OR Apache-2.0`) - https://github.com/rust-cli/anstyle.git
-- anstyle-query 1.1.5 (`MIT OR Apache-2.0`) - https://github.com/rust-cli/anstyle.git
-- anstyle-wincon 3.0.11 (`MIT OR Apache-2.0`) - https://github.com/rust-cli/anstyle.git
-- anstyle 1.0.14 (`MIT OR Apache-2.0`) - https://github.com/rust-cli/anstyle.git
+- anstream 1.0.1 (`MIT OR Apache-2.0`) - https://github.com/rust-cli/anstyle.git
+- anstyle-parse 1.0.1 (`MIT OR Apache-2.0`) - https://github.com/rust-cli/anstyle.git
+- anstyle-query 1.1.6 (`MIT OR Apache-2.0`) - https://github.com/rust-cli/anstyle.git
+- anstyle-wincon 3.0.12 (`MIT OR Apache-2.0`) - https://github.com/rust-cli/anstyle.git
+- anstyle 1.0.15 (`MIT OR Apache-2.0`) - https://github.com/rust-cli/anstyle.git
 - clap 4.5.61 (`MIT OR Apache-2.0`) - https://github.com/clap-rs/clap
 - clap_builder 4.5.61 (`MIT OR Apache-2.0`) - https://github.com/clap-rs/clap
 - clap_derive 4.5.61 (`MIT OR Apache-2.0`) - https://github.com/clap-rs/clap
 - clap_lex 1.0.1 (`MIT OR Apache-2.0`) - https://github.com/clap-rs/clap
-- colorchoice 1.0.5 (`MIT OR Apache-2.0`) - https://github.com/rust-cli/anstyle.git
+- colorchoice 1.0.6 (`MIT OR Apache-2.0`) - https://github.com/rust-cli/anstyle.git
 - is_terminal_polyfill 1.70.2 (`MIT OR Apache-2.0`) - https://github.com/polyfill-rs/is_terminal_polyfill
 - once_cell_polyfill 1.70.2 (`MIT OR Apache-2.0`) - https://github.com/polyfill-rs/once_cell_polyfill
 - serde_spanned 0.6.9 (`MIT OR Apache-2.0`) - https://github.com/toml-rs/toml
@@ -1756,7 +1755,7 @@ SOFTWARE.
 
 Used by:
 
-- libc 0.2.189 (`MIT OR Apache-2.0`) - https://github.com/rust-lang/libc
+- libc 0.2.192 (`MIT OR Apache-2.0`) - https://github.com/rust-lang/libc
 
 ```text
 Copyright (c) The Rust Project Developers
@@ -1791,7 +1790,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- rand 0.8.7 (`MIT OR Apache-2.0`) - https://github.com/rust-random/rand
+- rand 0.8.8 (`MIT OR Apache-2.0`) - https://github.com/rust-random/rand
 - rand_chacha 0.3.1 (`MIT OR Apache-2.0`) - https://github.com/rust-random/rand
 - rand_core 0.6.4 (`MIT OR Apache-2.0`) - https://github.com/rust-random/rand
 - rand_xorshift 0.3.0 (`MIT OR Apache-2.0`) - https://github.com/rust-random/rngs
@@ -1830,7 +1829,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- zerocopy 0.8.55 (`BSD-2-Clause OR Apache-2.0 OR MIT`) - https://github.com/google/zerocopy
+- zerocopy 0.8.66 (`BSD-2-Clause OR Apache-2.0 OR MIT`) - https://github.com/google/zerocopy
 
 ```text
 Copyright 2023 The Fuchsia Authors
@@ -2122,20 +2121,21 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- anyhow 1.0.104 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/anyhow
+- anyhow 1.0.105 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/anyhow
 - fastrand 2.5.0 (`Apache-2.0 OR MIT`) - https://github.com/smol-rs/fastrand
-- hermit-abi 0.5.2 (`MIT OR Apache-2.0`) - https://github.com/hermit-os/hermit-rs
+- hermit-abi 0.5.3 (`MIT OR Apache-2.0`) - https://github.com/hermit-os/hermit-rs
 - is-terminal 0.4.17 (`MIT`) - https://github.com/sunfishcode/is-terminal
-- itoa 1.0.18 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/itoa
+- itoa 1.0.19 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/itoa
+- lazy_static 1.5.1 (`MIT OR Apache-2.0`) - https://github.com/rust-lang-nursery/lazy-static.rs
 - linux-raw-sys 0.12.1 (`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`) - https://github.com/sunfishcode/linux-raw-sys
 - linux-raw-sys 0.4.15 (`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`) - https://github.com/sunfishcode/linux-raw-sys
 - once_cell 1.21.4 (`MIT OR Apache-2.0`) - https://github.com/matklad/once_cell
 - pin-project-lite 0.2.19 (`Apache-2.0 OR MIT`) - https://github.com/taiki-e/pin-project-lite
-- portable-atomic 1.14.0 (`Apache-2.0 OR MIT`) - https://github.com/taiki-e/portable-atomic
+- portable-atomic 1.15.0 (`Apache-2.0 OR MIT`) - https://github.com/taiki-e/portable-atomic
 - proc-macro2 1.0.107 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/proc-macro2
 - quote 1.0.47 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/quote
 - rustix 0.38.44 (`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`) - https://github.com/bytecodealliance/rustix
-- rustix 1.1.6 (`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`) - https://github.com/bytecodealliance/rustix
+- rustix 1.1.7 (`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`) - https://github.com/bytecodealliance/rustix
 - rustversion 1.0.23 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/rustversion
 - semver 1.0.28 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/semver
 - serde 1.0.230 (`MIT OR Apache-2.0`) - https://github.com/serde-rs/serde
@@ -2143,10 +2143,10 @@ Used by:
 - serde_derive 1.0.230 (`MIT OR Apache-2.0`) - https://github.com/serde-rs/serde
 - serde_json 1.0.157 (`MIT OR Apache-2.0`) - https://github.com/serde-rs/json
 - syn 2.0.119 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/syn
-- syn 3.0.3 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/syn
-- thiserror-impl 2.0.19 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/thiserror
-- thiserror 2.0.19 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/thiserror
-- unicode-ident 1.0.24 (`(MIT OR Apache-2.0) AND Unicode-3.0`) - https://github.com/dtolnay/unicode-ident
+- syn 3.0.10 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/syn
+- thiserror-impl 2.0.20 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/thiserror
+- thiserror 2.0.20 (`MIT OR Apache-2.0`) - https://github.com/dtolnay/thiserror
+- unicode-ident 1.0.27 (`(MIT OR Apache-2.0) AND Unicode-3.0`) - https://github.com/dtolnay/unicode-ident
 - wasi 0.11.1+wasi-snapshot-preview1 (`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`) - https://github.com/bytecodealliance/wasi
 - zmij 1.0.23 (`MIT`) - https://github.com/dtolnay/zmij
 
@@ -2286,9 +2286,9 @@ SOFTWARE.
 
 Used by:
 
-- aho-corasick 1.1.4 (`Unlicense OR MIT`) - https://github.com/BurntSushi/aho-corasick
-- memchr 2.8.3 (`Unlicense OR MIT`) - https://github.com/BurntSushi/memchr
-- walkdir 2.5.0 (`Unlicense OR MIT`) - https://github.com/BurntSushi/walkdir
+- aho-corasick 1.1.5 (`Unlicense OR MIT`) - https://github.com/BurntSushi/aho-corasick
+- memchr 2.8.4 (`Unlicense OR MIT`) - https://github.com/BurntSushi/memchr
+- walkdir 2.5.1 (`Unlicense OR MIT`) - https://github.com/BurntSushi/walkdir
 
 ```text
 The MIT License (MIT)
@@ -2509,9 +2509,9 @@ SOFTWARE.
 
 Used by:
 
-- crossbeam-deque 0.8.7 (`MIT OR Apache-2.0`) - https://github.com/crossbeam-rs/crossbeam
-- crossbeam-epoch 0.9.20 (`MIT OR Apache-2.0`) - https://github.com/crossbeam-rs/crossbeam
-- crossbeam-utils 0.8.22 (`MIT OR Apache-2.0`) - https://github.com/crossbeam-rs/crossbeam
+- crossbeam-deque 0.8.8 (`MIT OR Apache-2.0`) - https://github.com/crossbeam-rs/crossbeam
+- crossbeam-epoch 0.9.21 (`MIT OR Apache-2.0`) - https://github.com/crossbeam-rs/crossbeam
+- crossbeam-utils 0.8.23 (`MIT OR Apache-2.0`) - https://github.com/crossbeam-rs/crossbeam
 
 ```text
 The MIT License (MIT)
@@ -3084,7 +3084,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 Used by:
 
-- unicode-ident 1.0.24 (`(MIT OR Apache-2.0) AND Unicode-3.0`) - https://github.com/dtolnay/unicode-ident
+- unicode-ident 1.0.27 (`(MIT OR Apache-2.0) AND Unicode-3.0`) - https://github.com/dtolnay/unicode-ident
 
 ```text
 UNICODE LICENSE V3

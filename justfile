@@ -428,6 +428,10 @@ doc-open:
 dependency-policy:
     ./scripts/dependency-check.sh
 
+# Move every lockfile to the newest versions its constraints allow
+update-dependencies:
+    ./scripts/update-dependencies.sh
+
 # Regenerate Rust third-party license notices from the locked Cargo graph
 license-notices:
     ./scripts/license-notices.sh generate
