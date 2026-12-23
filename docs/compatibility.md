@@ -1613,20 +1613,23 @@ spelling. `string-to-field` ignores the text after the first field and returns
 `EOF` for empty input. Integers outside the 64-bit range saturate, and an
 unterminated string keeps its text; for these CLIPS writes a `[SCANNER1]`
 notice to the `wwarning` or `werror` router, and so does Ferric (`ferric run`
-prints only `t`, so it does not show them). A string that ends in a backslash
+prints both routers on stdout, like `t`). A string that ends in a backslash
 at the end of input gives CLIPS a byte that is not UTF-8, which Ferric holds as
 U+FFFD (an [accepted permanent difference](#accepted-utf-8-and-format-divergences)).
 
 Source text and `load-facts` share the field scanner's numeric grammar. Forms
 such as `1.`, `.5`, and `1.e3` are floats; `1st`, `0x10`, and incomplete
 exponents such as `5e` are single symbols. Source integers outside the signed
-64-bit range saturate too, but the source lexer has no warning channel and
-does not emit the `[SCANNER1]` notice. This includes `load-facts` at run
-time, where CLIPS prints that warning within the program's output for each
-overflowing integer and Ferric prints nothing. Comments end at CR or LF,
-including files that use CR-only line endings. A form feed is whitespace
-within a line. A NUL or ETX (U+0003) between tokens ends the source, so the
-text after it is not read.
+64-bit range saturate too, and each writes the same `[SCANNER1]` notice to
+`wwarning`, whether it is read by a load, a top-level command, `load-facts`,
+`eval`, `build` or `assert-string`. Ferric reads all the source of a load, or a
+whole dynamic form or fact, before acting on it, so those notices come before
+any other output of the load, and a rejected form can also have notices for
+integers after its error, where CLIPS stops reading.
+
+Comments end at CR or LF, including files that use CR-only line endings. A form
+feed is whitespace within a line. A NUL or ETX (U+0003) between tokens ends the
+source, so the text after it is not read.
 
 In source strings, as in CLIPS, a backslash makes the next character literal:
 `"a\"b"` contains a quote and `"a\\b"` one backslash, but `"a\nb"` is `anb`

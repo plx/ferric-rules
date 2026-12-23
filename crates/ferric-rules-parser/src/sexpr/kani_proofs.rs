@@ -130,6 +130,7 @@
 //! "S-expression nesting depth 65 exceeds maximum of 64".
 
 use super::*;
+use crate::lexer::lex;
 use crate::span::Position;
 
 // ---------------------------------------------------------------------------

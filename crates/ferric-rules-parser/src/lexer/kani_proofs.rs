@@ -945,7 +945,8 @@ fn check_tokens(source: &str, file: FileId, tokens: &[SpannedToken]) {
     }
     assert_only_whitespace_and_comments(bytes, previous_end, bytes.len());
 
-    let first = lex_first(source, file).expect("the first expression lexes");
+    let first = lex_first(source, file).tokens;
+    let first = first.expect("the first expression lexes");
     assert_eq!(first.len(), spec_first_expression_len(tokens));
     assert_eq!(first[..], tokens[..first.len()]);
 }
@@ -1074,9 +1075,11 @@ fn lex_reports_unterminated_strings_in_bounds() {
     assert_eq!(errors[0].kind, ParseErrorKind::UnterminatedString);
     assert_eq!(errors[0].span, expected);
     // `lex_first` stops after `(a)` and never reaches the string.
-    let first = lex_first(source, FileId(0)).expect("first expression");
+    let first = lex_first(source, FileId(0)).tokens;
+    let first = first.expect("first expression");
     assert_eq!(first.len(), 3);
-    let errors = lex_first(" \"x", FileId(0)).expect_err("unterminated string");
+    let first = lex_first(" \"x", FileId(0)).tokens;
+    let errors = first.expect_err("unterminated string");
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].span.start.offset, 1);
     assert_eq!(errors[0].span.end.offset, 3);
@@ -1111,8 +1114,8 @@ fn spec_capped_u32_sum(a: u32, b: u32) -> u32 {
     }
 }
 
-/// `lex_at(source, file, line, column)` returns exactly `lex(source, file)`
-/// with every position moved to start at `line.max(1)`/`column.max(1)`:
+/// The tokens or errors of `lex_at(source, file, line, column)` are exactly
+/// those of `lex(source, file)` with every position moved to start at `line.max(1)`/`column.max(1)`:
 /// offsets unchanged, lines shifted by `line - 1`, and columns on the first
 /// line shifted by `column - 1` (the `parse_sexprs_at` contract), each
 /// shifted value capped at `u32::MAX` (the documented saturation of
@@ -1147,7 +1150,8 @@ fn lex_at_shifts_positions_by_the_start() {
     };
 
     let base = lex(source, FileId(0)).expect("the source lexes");
-    let moved = lex_at(source, FileId(0), line, column).expect("the source lexes");
+    let moved = lex_at(source, FileId(0), line, column).tokens;
+    let moved = moved.expect("the source lexes");
     assert_eq!(base.len(), moved.len());
     for (a, b) in base.iter().zip(moved.iter()) {
         assert_eq!(a.token, b.token);
@@ -1156,7 +1160,8 @@ fn lex_at_shifts_positions_by_the_start() {
     }
 
     let base = lex(open, FileId(0)).expect_err("unterminated");
-    let moved = lex_at(open, FileId(0), line, column).expect_err("unterminated");
+    let moved = lex_at(open, FileId(0), line, column).tokens;
+    let moved = moved.expect_err("unterminated");
     assert_eq!(base.len(), moved.len());
     assert_eq!(base[0].kind, moved[0].kind);
     assert_eq!(shift(base[0].span.start), moved[0].span.start);
@@ -1183,5 +1188,5 @@ fn lex_at_shifts_positions_by_the_start() {
 fn lex_at_never_panics() {
     let line: u32 = kani::any();
     let column: u32 = kani::any();
-    let _ = lex_at("a\nb", FileId(0), line, column);
+    let _ = lex_at("a\nb", FileId(0), line, column).tokens;
 }

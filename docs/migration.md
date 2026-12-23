@@ -295,7 +295,8 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
   delimiter. `(place 1st)` now has one field, not `1 st`; `1-2`, `0x10`,
   `12abc` and `5e` are single SYMBOLs; `1.`, `.5` and `1.e3` are FLOATs (`.5`
   was a SYMBOL). Integers outside the signed 64-bit range saturate instead of
-  rejecting the file. A `;` comment ends at CR as well as LF. The parser no
+  rejecting the file, and each writes a `[SCANNER1]` notice to `wwarning`,
+  which `ferric run` prints. A `;` comment ends at CR as well as LF. The parser no
   longer reports `ParseErrorKind::InvalidNumber`.
 - Top-level `assert` evaluates field expressions and globals in the module
   current at its source position, and deffacts evaluate theirs at each reset
@@ -338,6 +339,10 @@ Use `crlf` and `tab` in `printout`, or a line break inside the string.
 Source text, `load-facts` files and dynamic source now read a form feed as
 whitespace and a NUL or ETX between tokens as the end of the source. Each of
 these used to reject the whole source as an unexpected character.
+
+`ferric_rules_parser::ParseResult` has a new public field,
+`integer_overflows`, with the spans of the saturated integers. Struct literals
+must add it; `..ParseResult::default()` leaves it empty.
 
 ## Pre-1.0 shell and inspection changes
 

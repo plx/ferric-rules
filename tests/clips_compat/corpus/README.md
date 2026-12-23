@@ -147,7 +147,9 @@ and retain failure artifacts as well as successful results.
 - A separate exception is the two recoverable `[SCANNER1]` scanner notices (integer
   overflow, unterminated string). CLIPS prints them on its warning and error
   routers, interleaved with `t` in the oracle; the runner removes them from the
-  oracle and compares them with Ferric's `wwarning` and `werror` output.
+  oracle and compares them with Ferric's `wwarning` and `werror` output. Those
+  written while the program loads precede the oracle's frame, so neither runner
+  compares them.
 
 ## Conformance versus characterization
 

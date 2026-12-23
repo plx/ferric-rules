@@ -23,11 +23,13 @@ use ferric_rules_parser::{
     interpret_constructs, parse_sexprs, parse_sexprs_at, ActionExpr, Atom, Constraint, Construct,
     FactBody, FileId, FunctionCall, FunctionConstruct, GenericConstruct, GlobalConstruct,
     InterpretError, InterpreterConfig, LiteralKind, MethodConstruct, ModuleConstruct,
-    OrderedPattern, ParseError, Pattern, RuleConstruct, SExpr, SlotType, Span, TemplateConstruct,
+    OrderedPattern, ParseError, ParseErrorKind, Pattern, RuleConstruct, SExpr, SlotType, Span,
+    TemplateConstruct,
 };
 
 use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
 use crate::engine::{Engine, EngineError};
+use crate::field_scanner::ScanNotice;
 use crate::functions::{insert_module_entry, GenericFunction, UserFunction};
 use crate::templates::RegisteredTemplate;
 use crate::tracing_support::{ferric_event, ferric_span};
@@ -1161,6 +1163,8 @@ impl Engine {
             parse_error_count = parse_result.errors.len(),
             "load_parse_complete"
         );
+        self.queue_integer_range_notices(parse_result.integer_overflows.len());
+        self.flush_expression_output();
 
         // Convert parse errors to LoadError
         if !parse_result.errors.is_empty() {
@@ -1814,27 +1818,53 @@ impl Engine {
         Ok(())
     }
 
+    /// Queue the notice that the CLIPS scanner writes for an integer outside
+    /// the signed 64-bit range, once for each of `count` source integers.
+    pub(crate) fn queue_integer_range_notices(&mut self, count: usize) {
+        if count > 0 {
+            let notice = ScanNotice::IntegerRange;
+            self.globals
+                .push_printout_event(notice.router().to_owned(), notice.text().repeat(count));
+        }
+    }
+
     /// Reuse source fact validation without publishing a temporary definition.
     pub(crate) fn load_facts_str(&mut self, contents: &str) -> Result<usize, LoadError> {
         crate::source_limits::check_source_size(contents.len())?;
         let parsed = parse_sexprs(contents, FileId(0));
-        let first_error = parsed
+        // CLIPS writes its notices as it reads each fact, before asserting it,
+        // and reads nothing after the token or fact that ends the file.
+        let mut unread = parsed.integer_overflows.as_slice();
+        let mut read_to = |engine: &mut Self, offset: usize| {
+            let count = unread.partition_point(|span| span.start.offset < offset);
+            unread = &unread[count..];
+            engine.queue_integer_range_notices(count);
+        };
+        let mut first_error = parsed
             .errors
             .into_iter()
             .min_by_key(|error| error.span.start.offset);
         // A lexical error discards every expression, so recover the complete
-        // facts before the first error from the source that precedes it. Its
-        // own errors (an unclosed fact cut short) only bound the prefix.
-        let (expressions, cutoff) = match &first_error {
+        // facts before the first error from the source that precedes it. Of its
+        // own errors, a stray `)` ends the file first; the others (an unclosed
+        // fact cut short) only bound the prefix.
+        let (expressions, cutoff) = match &mut first_error {
             None => (parsed.exprs, usize::MAX),
-            Some(error) => {
-                let offset = error.span.start.offset;
+            Some(first) => {
+                let offset = first.span.start.offset;
                 let prefix = parse_sexprs(contents.get(..offset).unwrap_or(""), FileId(0));
-                let cutoff = prefix
+                let earlier = prefix
                     .errors
-                    .iter()
-                    .map(|error| error.span.start.offset)
-                    .fold(offset, usize::min);
+                    .into_iter()
+                    .min_by_key(|error| error.span.start.offset);
+                let cutoff = earlier
+                    .as_ref()
+                    .map_or(offset, |error| error.span.start.offset);
+                if let Some(stray) =
+                    earlier.filter(|error| error.kind == ParseErrorKind::UnexpectedCloseParen)
+                {
+                    *first = stray;
+                }
                 (prefix.exprs, cutoff)
             }
         };
@@ -1843,6 +1873,7 @@ impl Engine {
             if expression.span().end.offset > cutoff {
                 break;
             }
+            read_to(self, expression.span().end.offset);
             // As in CLIPS, the first token that does not open a fact ends the
             // file quietly: earlier facts stay and everything after it,
             // including a later syntax error, is ignored.
@@ -1882,11 +1913,17 @@ impl Engine {
         }
         match first_error {
             // A stray closing parenthesis is another token that ends the file.
-            Some(error)
-                if !contents
-                    .get(error.span.start.offset..)
-                    .is_some_and(|rest| rest.starts_with(')')) =>
-            {
+            Some(error) if error.kind != ParseErrorKind::UnexpectedCloseParen => {
+                // The failing fact is read up to the error, or to the end of
+                // the file when it is never closed.
+                read_to(
+                    self,
+                    if error.kind == ParseErrorKind::UnclosedParen {
+                        usize::MAX
+                    } else {
+                        error.span.start.offset
+                    },
+                );
                 Err(LoadError::Parse(error))
             }
             _ => Ok(count),

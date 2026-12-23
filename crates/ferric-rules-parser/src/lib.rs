@@ -13,7 +13,7 @@
 //!
 //! ## Parser API
 //!
-//! Stage 1 exposes `parse_sexprs(...) -> ParseResult { exprs, errors }`.
+//! Stage 1 exposes `parse_sexprs(...) -> ParseResult { exprs, errors, .. }`.
 //! Lex errors short-circuit into parse errors (no partial token-stream parse
 //! attempt). Stage 2 construct interpretation consumes `ParseResult` directly.
 //!

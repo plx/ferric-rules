@@ -13252,6 +13252,17 @@
         "defrule",
         "comments"
       ]
+    },
+    {
+      "path": "stdlib/449_dynamic_source_integer_overflow.clp",
+      "level": "boundary",
+      "covers": [
+        "source-scanner",
+        "integer-overflow",
+        "eval",
+        "assert-string",
+        "build"
+      ]
     }
   ]
 }

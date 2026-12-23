@@ -1,7 +1,7 @@
 //! S-expression tree types and parser.
 
 use crate::error::{LexError, ParseError, ParseErrorKind};
-use crate::lexer::{lex, SpannedToken, Token};
+use crate::lexer::{lex_at, lex_first, Lexed, SpannedToken, Token};
 use crate::span::{FileId, Span};
 
 /// Maximum supported nesting depth for S-expression lists.
@@ -160,6 +160,13 @@ pub struct ParseResult {
     pub exprs: Vec<SExpr>,
     /// Parse errors encountered.
     pub errors: Vec<ParseError>,
+    /// Spans of the integers outside the signed 64-bit range, in source order.
+    ///
+    /// These saturate, as in CLIPS 6.30, which also prints a `[SCANNER1]`
+    /// notice for each one it reads. They are listed whether or not the source
+    /// has errors.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub integer_overflows: Vec<Span>,
 }
 
 impl ParseResult {
@@ -189,7 +196,7 @@ impl ParseResult {
 /// assert_eq!(result.exprs.len(), 1);
 /// ```
 pub fn parse_sexprs(source: &str, file_id: FileId) -> ParseResult {
-    parse_tokens(lex(source, file_id))
+    parse_sexprs_at(source, file_id, 1, 1)
 }
 
 /// Parse an excerpt whose first character is at `line`/`column` of its file.
@@ -214,7 +221,13 @@ pub fn parse_sexprs(source: &str, file_id: FileId) -> ParseResult {
 /// assert_eq!((span.end.line, span.end.column), (4, 4));
 /// ```
 pub fn parse_sexprs_at(source: &str, file_id: FileId, line: u32, column: u32) -> ParseResult {
-    parse_tokens(crate::lexer::lex_at(source, file_id, line, column))
+    parse_lexed(lex_at(source, file_id, line, column))
+}
+
+fn parse_lexed(lexed: Lexed) -> ParseResult {
+    let mut result = parse_tokens(lexed.tokens);
+    result.integer_overflows = lexed.integer_overflows;
+    result
 }
 
 fn parse_tokens(tokens: Result<Vec<SpannedToken>, Vec<LexError>>) -> ParseResult {
@@ -222,8 +235,8 @@ fn parse_tokens(tokens: Result<Vec<SpannedToken>, Vec<LexError>>) -> ParseResult
         Ok(tokens) => Parser::new(tokens).parse_all(),
         // Lex errors are reported as parse errors.
         Err(lex_errors) => ParseResult {
-            exprs: Vec::new(),
             errors: lex_errors.into_iter().map(ParseError::from).collect(),
+            ..ParseResult::default()
         },
     }
 }
@@ -231,7 +244,7 @@ fn parse_tokens(tokens: Result<Vec<SpannedToken>, Vec<LexError>>) -> ParseResult
 /// Parse one expression, ignoring subsequent input, as CLIPS `eval` and `build` do.
 /// Trailing input is not lexed; errors within the first expression remain errors.
 pub fn parse_first_sexpr(source: &str, file_id: FileId) -> ParseResult {
-    parse_tokens(crate::lexer::lex_first(source, file_id))
+    parse_lexed(lex_first(source, file_id))
 }
 
 struct Parser {
@@ -322,6 +335,7 @@ impl Parser {
         ParseResult {
             exprs,
             errors: self.errors,
+            ..ParseResult::default()
         }
     }
 
@@ -575,6 +589,52 @@ mod tests {
         } else {
             panic!("expected list");
         }
+    }
+
+    /// Only INTEGER tokens outside the 64-bit range are listed, whatever
+    /// errors the source has; `parse_first_sexpr` lists those it read.
+    #[test]
+    fn integer_overflows_are_listed_in_source_order() {
+        let big = "99999999999999999999";
+        let texts = |source: &str, result: &ParseResult| -> Vec<String> {
+            result
+                .integer_overflows
+                .iter()
+                .map(|span| source[span.start.offset..span.end.offset].to_owned())
+                .collect()
+        };
+        let quiet = format!(
+            "(a 9223372036854775807 -9223372036854775808 1e400 {big}.0 {big}x x{big} \"{big}\" ?{big}) ; {big}"
+        );
+        let result = parse_sexprs(&quiet, file());
+        assert!(result.errors.is_empty());
+        assert!(result.integer_overflows.is_empty());
+
+        for (tail, valid) in [("", true), (" (", false), (" )", false), (" \"open", false)] {
+            let source = format!("(a {big}) -{big} (b +{big} 9223372036854775808){tail}");
+            let result = parse_sexprs(&source, file());
+            assert_eq!(result.errors.is_empty(), valid, "{source}");
+            assert_eq!(
+                texts(&source, &result),
+                [
+                    big,
+                    &format!("-{big}"),
+                    &format!("+{big}"),
+                    "9223372036854775808"
+                ],
+                "{source}"
+            );
+            let first = parse_first_sexpr(&source, file());
+            assert!(first.errors.is_empty());
+            assert_eq!(texts(&source, &first), [big]);
+        }
+
+        let source = format!("(a {big} \u{1} {big})");
+        assert_eq!(texts(&source, &parse_first_sexpr(&source, file())), [big]);
+        assert_eq!(texts(&source, &parse_sexprs(&source, file())), [big, big]);
+        let excerpt = parse_sexprs_at(&source, file(), 7, 3);
+        let start = excerpt.integer_overflows[0].start;
+        assert_eq!((start.line, start.column, start.offset), (7, 6, 3));
     }
 
     #[test]

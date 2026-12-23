@@ -72,26 +72,29 @@ impl SpannedToken {
 /// Returns a vector of `LexError` if any lexical errors are encountered
 /// (unterminated strings, invalid characters, etc.).
 pub fn lex(source: &str, file_id: FileId) -> Result<Vec<SpannedToken>, Vec<LexError>> {
-    let lexer = Lexer::new(source, file_id);
-    lexer.lex_all()
+    lex_at(source, file_id, 1, 1).tokens
 }
 
-pub(crate) fn lex_first(source: &str, file_id: FileId) -> Result<Vec<SpannedToken>, Vec<LexError>> {
+/// The result of one pass over a source.
+pub(crate) struct Lexed {
+    pub(crate) tokens: Result<Vec<SpannedToken>, Vec<LexError>>,
+    /// Spans of the integers outside the signed 64-bit range, in source
+    /// order. They saturate and are not errors; CLIPS prints a notice for each.
+    pub(crate) integer_overflows: Vec<Span>,
+}
+
+/// Tokenize only the first expression, or up to an error in it.
+pub(crate) fn lex_first(source: &str, file_id: FileId) -> Lexed {
     Lexer::new(source, file_id).lex_until(true)
 }
 
 /// Tokenize text whose first character sits at `line`/`column` of a larger source.
 /// Offsets remain relative to `source`, so spans still slice it directly.
-pub(crate) fn lex_at(
-    source: &str,
-    file_id: FileId,
-    line: u32,
-    column: u32,
-) -> Result<Vec<SpannedToken>, Vec<LexError>> {
+pub(crate) fn lex_at(source: &str, file_id: FileId, line: u32, column: u32) -> Lexed {
     let mut lexer = Lexer::new(source, file_id);
     lexer.position.line = line.max(1);
     lexer.position.column = column.max(1);
-    lexer.lex_all()
+    lexer.lex_until(false)
 }
 
 struct Lexer<'a> {
@@ -102,6 +105,7 @@ struct Lexer<'a> {
     file_id: FileId,
     tokens: Vec<SpannedToken>,
     errors: Vec<LexError>,
+    integer_overflows: Vec<Span>,
 }
 
 impl<'a> Lexer<'a> {
@@ -114,15 +118,12 @@ impl<'a> Lexer<'a> {
             file_id,
             tokens: Vec::new(),
             errors: Vec::new(),
+            integer_overflows: Vec::new(),
         }
     }
 
-    fn lex_all(self) -> Result<Vec<SpannedToken>, Vec<LexError>> {
-        self.lex_until(false)
-    }
-
     #[allow(clippy::too_many_lines)]
-    fn lex_until(mut self, first_only: bool) -> Result<Vec<SpannedToken>, Vec<LexError>> {
+    fn lex_until(mut self, first_only: bool) -> Lexed {
         let mut depth = 0_usize;
         while let Some(&(_, ch)) = self.chars.peek() {
             let previous_tokens = self.tokens.len();
@@ -250,10 +251,13 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        if self.errors.is_empty() {
-            Ok(self.tokens)
-        } else {
-            Err(self.errors)
+        Lexed {
+            tokens: if self.errors.is_empty() {
+                Ok(self.tokens)
+            } else {
+                Err(self.errors)
+            },
+            integer_overflows: self.integer_overflows,
         }
     }
 
@@ -425,8 +429,10 @@ impl<'a> Lexer<'a> {
             NumberKind::Float(value) => Token::Float(value),
             NumberKind::Symbol => Token::Symbol(self.source[start.offset..end].to_owned()),
         };
-        // Source lexing has no warning channel; integer overflow saturates.
         let span = Span::new(start, self.position, self.file_id);
+        if scanned.integer_overflow {
+            self.integer_overflows.push(span);
+        }
         self.tokens.push(SpannedToken::new(token, span));
     }
 
