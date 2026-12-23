@@ -1,0 +1,1 @@
+(deffunction defrule () 1)

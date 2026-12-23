@@ -14627,6 +14627,85 @@
         "connected-constraint",
         "template-pattern"
       ]
+    },
+    {
+      "path": "procedural/476_function_named_after_builtin_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "compile-time-validation",
+        "reserved-name"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/476_function_named_after_construct_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "compile-time-validation",
+        "reserved-name"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/476_duplicate_parameter_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "compile-time-validation",
+        "parameters"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/476_generic_named_after_special_form_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defgeneric",
+        "compile-time-validation",
+        "reserved-name"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/476_method_named_after_assert_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "compile-time-validation",
+        "reserved-name"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/476_generic_named_after_construct_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defgeneric",
+        "compile-time-validation",
+        "reserved-name"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/476_user_function_replaces_extension.clp",
+      "level": "interaction",
+      "covers": [
+        "deffunction",
+        "defmethod",
+        "funcall",
+        "test-ce",
+        "sequence-expansion"
+      ]
+    },
+    {
+      "path": "generics/476_empty_generic_named_after_builtin.clp",
+      "level": "boundary",
+      "covers": [
+        "defgeneric",
+        "str-cat"
+      ]
     }
   ]
 }

@@ -727,14 +727,20 @@ fn execute_single_action(
         "printout" if !call.args.iter().any(is_expansion) => {
             execute_printout(token, rule_info, call, context, eval_env, collected_facts)
         }
-        "println" => execute_println(
-            token,
-            rule_info,
-            &call.args,
-            context,
-            eval_env,
-            collected_facts,
-        ),
+        "println"
+            if !context
+                .engine
+                .replaces_extension(context.current_module, "println") =>
+        {
+            execute_println(
+                token,
+                rule_info,
+                &call.args,
+                context,
+                eval_env,
+                collected_facts,
+            )
+        }
         "break" => {
             if call.args.is_empty() {
                 Err(ActionError::LoopBreak)

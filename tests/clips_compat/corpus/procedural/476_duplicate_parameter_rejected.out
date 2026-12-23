@@ -1,0 +1,5 @@
+[PRCCODE7] Duplicate parameter names not allowed.
+
+ERROR:
+(deffunction MAIN::f
+   (?x $?x

@@ -40,6 +40,7 @@ mod tracing_support;
 
 pub mod actions;
 mod builtin_validation;
+mod callable_names;
 mod callable_validation;
 mod commands;
 pub mod config;

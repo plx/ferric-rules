@@ -838,7 +838,7 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
             let expanded = expand_call_arguments(ctx, args)?;
             let args = expanded.as_deref().unwrap_or(args);
             if expanded.is_some() {
-                validate_expanded_arity(name, args.len(), span.as_ref())?;
+                validate_expanded_arity(ctx, name, args.len(), span.as_ref())?;
             }
             // Per-call events preserve call structure without per-frame spans.
             // Cap deep-call emission to avoid amplifying stack pressure in
@@ -3514,6 +3514,15 @@ fn dispatch_builtin(
         "retract" | "halt" | "focus" | "reset" | "clear" | "load-facts" | "save-facts" => {
             crate::effects::eval_call(ctx, name, args, span_ref)
         }
+        // The caller goes on to the user's definition.
+        "atan2" | "ceiling" | "floor"
+            if ctx.engine.replaces_extension(ctx.current_module, name) =>
+        {
+            Err(EvalError::UnknownFunction {
+                name: name.to_owned(),
+                span,
+            })
+        }
         // Arithmetic
         "+" => builtin_add(ctx, args, span_ref),
         "-" => builtin_sub(ctx, args, span_ref),
@@ -3948,10 +3957,14 @@ fn expand_call_arguments(
 }
 
 pub(crate) fn validate_expanded_arity(
+    ctx: &EvalContext<'_>,
     name: &str,
     count: usize,
     span: Option<&SourceSpan>,
 ) -> Result<(), EvalError> {
+    if ctx.engine.replaces_extension(ctx.current_module, name) {
+        return Ok(());
+    }
     crate::builtin_validation::validate_runtime_arity(name, count).map_err(|message| {
         EvalError::ArityMismatch {
             name: name.into(),
@@ -6868,7 +6881,7 @@ fn builtin_funcall(
         .collect::<Vec<_>>();
     // random's own count check draws and returns that value with a notice.
     if fn_name != "random" {
-        validate_expanded_arity(&fn_name, arguments.len(), span)?;
+        validate_expanded_arity(ctx, &fn_name, arguments.len(), span)?;
     }
     // Eager operands may build a replacement before the target starts executing.
     resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), &fn_name, span)?.call(
@@ -6910,7 +6923,7 @@ fn resolve_named_callable(
     name: &str,
     span: Option<&SourceSpan>,
 ) -> Result<NamedCallable, EvalError> {
-    if is_builtin_callable(name) {
+    if is_builtin_callable(name) && !ctx.engine.replaces_extension(lookup_module, name) {
         return Ok(NamedCallable::Builtin);
     }
 

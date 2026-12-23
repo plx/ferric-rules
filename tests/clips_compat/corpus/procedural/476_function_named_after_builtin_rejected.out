@@ -1,0 +1,5 @@
+[DFFNXPSR2] Deffunctions are not allowed to replace external functions.
+
+ERROR:
+(deffunction MAIN::time
+   (

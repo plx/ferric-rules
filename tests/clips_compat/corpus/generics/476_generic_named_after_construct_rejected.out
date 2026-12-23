@@ -1,0 +1,4 @@
+[GENRCPSR3] Defgenerics are not allowed to replace constructs.
+
+ERROR:
+(defgeneric MAIN::deftemplate)

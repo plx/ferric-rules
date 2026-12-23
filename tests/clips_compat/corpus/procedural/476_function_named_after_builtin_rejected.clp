@@ -1,0 +1,1 @@
+(deffunction time () 42)

@@ -1,0 +1,5 @@
+[DFFNXPSR1] Deffunctions are not allowed to replace constructs.
+
+ERROR:
+(deffunction MAIN::defrule
+   (

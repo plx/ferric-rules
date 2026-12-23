@@ -173,8 +173,16 @@ These used to load and fail, or silently never match, when they ran:
 - A predicate, return-value or connected field constraint that reads a variable
   nothing before it binds (`[ANALYSIS4]`), such as `(a ?x&~?y)` or `(a 5&?y)`
   without an earlier `?y`.
+- A deffunction, defgeneric or defmethod named after a construct type or a
+  system function (`[DFFNXPSR1]`, `[DFFNXPSR2]`, `[GENRCPSR3]`, `[GENRCPSR16]`).
+  Its calls used to run the built-in. A defmethod for a function that CLIPS lets
+  methods overload, such as `+`, is rejected as unsupported; rename the generic.
+- A deffunction with two parameters of the same name (`[PRCCODE7]`).
 
-A rule may now read a local above its `bind`, which was rejected before.
+A rule may now read a local above its `bind`, which was rejected before. A
+deffunction or defgeneric named `atan2`, `ceiling`, `floor` or `println` now
+replaces the Ferric built-in of that name, which CLIPS 6.30 does not have; calls
+used to run the built-in.
 
 ## Expression effects and source lifecycle
 

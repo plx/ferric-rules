@@ -1187,6 +1187,8 @@ impl Engine {
         load: &mut SourceLoad<'_>,
     ) -> Result<(), LoadError> {
         let module = self.module_registry.current_module();
+        let name = Self::construct_local_name(&function.name);
+        crate::callable_names::validate_deffunction_name(&name, &function.span)?;
         self.prepare_callable_expressions(
             &function.body.iter().collect::<Vec<_>>(),
             &function.span,
@@ -1202,7 +1204,7 @@ impl Engine {
             module,
         )?;
         load.result.functions.push(function.clone());
-        function.name = Self::construct_local_name(&function.name);
+        function.name = name;
         let callable = CallableDefinition::Function(Box::new(function));
         self.define_or_defer(CallingConstruct::Callable(callable), module, load)
     }
@@ -1214,6 +1216,7 @@ impl Engine {
     ) -> Result<(), LoadError> {
         let module = self.module_registry.current_module();
         let name = Self::construct_local_name(&generic.name);
+        crate::callable_names::validate_defgeneric_name(&name, &generic.span)?;
         if self.functions.contains(module, &name) {
             return Err(Self::construct_conflict_error(
                 "defgeneric",
@@ -1240,6 +1243,8 @@ impl Engine {
         load: &mut SourceLoad<'_>,
     ) -> Result<(), LoadError> {
         let module = self.module_registry.current_module();
+        let name = Self::construct_local_name(&method.name);
+        crate::callable_names::validate_defmethod_name(&name, &method.span)?;
         let expressions: Vec<_> = method_queries(&method).chain(&method.body).collect();
         self.prepare_callable_expressions(&expressions, &method.span, module)?;
         self.validate_callable_locals(
@@ -1253,7 +1258,7 @@ impl Engine {
             module,
         )?;
         load.result.methods.push(method.clone());
-        method.name = Self::construct_local_name(&method.name);
+        method.name = name;
         let callable = CallableDefinition::Method(Box::new(method));
         self.define_or_defer(CallingConstruct::Callable(callable), module, load)
     }
@@ -2208,8 +2213,7 @@ impl Engine {
                     self.validate_expression_callable_name(
                         &call.name, &call.span, module, context,
                     )?;
-                    crate::builtin_validation::validate_call(call)
-                        .map_err(|message| Self::compile_error_at(&call.span, &message))?;
+                    self.validate_builtin_call(call, module)?;
                     pending.extend(crate::effects::evaluated_arguments(self, module, call));
                 } else {
                     expression.push_children(&mut pending);
@@ -2243,8 +2247,7 @@ impl Engine {
                 Self::is_rule_action_wrapper(&call.name),
             )?;
         }
-        crate::builtin_validation::validate_call(call)
-            .map_err(|message| Self::compile_error_at(&call.span, &message))?;
+        self.validate_builtin_call(call, current_module)?;
         Self::validate_query_member_rebinding(call, query_members)?;
         match call.name.as_str() {
             "refresh-agenda" => Err(Self::compile_error_at(
@@ -2412,8 +2415,7 @@ impl Engine {
                     current_module,
                     context,
                 )?;
-                crate::builtin_validation::validate_call(call)
-                    .map_err(|message| Self::compile_error_at(&call.span, &message))?;
+                self.validate_builtin_call(call, current_module)?;
                 for arg in &call.args {
                     self.validate_action_expr_as_expression(
                         arg,
@@ -3002,8 +3004,11 @@ impl Engine {
                 self.validate_query_predicate_bindings(query, current_module)?;
             }
             if let ActionExpr::FunctionCall(call) = expr {
-                crate::builtin_validation::validate_call(call)
-                    .map_err(|message| Self::compile_error_at(&call.span, &message))?;
+                // A callable is checked here before it is declared, and it may
+                // be a recursive replacement of the extension it calls.
+                if !crate::callable_names::is_extension(&call.name) {
+                    self.validate_builtin_call(call, current_module)?;
+                }
                 pending.extend(crate::effects::evaluated_arguments(
                     self,
                     current_module,
@@ -3167,7 +3172,7 @@ impl Engine {
         ))
     }
 
-    fn is_rule_action_builtin(name: &str) -> bool {
+    pub(crate) fn is_rule_action_builtin(name: &str) -> bool {
         matches!(
             name,
             "assert"

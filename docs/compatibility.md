@@ -1253,6 +1253,7 @@ parameter nor bound anywhere in it is rejected at load (`[PRCCODE3]`).
 - **Regular parameters**: `?x`, `?y`
 - **Wildcard parameter**: `$?rest` (collects remaining arguments as a
   multifield; must be the last parameter)
+- Each name may appear once (`[PRCCODE7]`), also in a method
 
 A wildcard flattens multifield arguments into its collected sequence. A fixed
 parameter preserves a supplied multifield as one argument. For example,
@@ -1338,6 +1339,17 @@ Known differences from CLIPS 6.30:
 - CLIPS also removes an existing defrule, deffacts or deftemplate before parsing
   its redefinition, so a replacement that is rejected leaves nothing of that
   name. Ferric keeps the previous definition: the old rule still fires.
+
+### Reserved Names
+
+As in CLIPS, a deffunction cannot take the name of a construct type such as
+`defrule` or `defclass` (`[DFFNXPSR1]`), or of a system function such as `time`
+or `if` (`[DFFNXPSR2]`). A deffunction named after a CLIPS function that Ferric
+does not implement loads, so it can supply the missing one.
+
+`atan2`, `ceiling`, `floor` and `println` are not CLIPS 6.30 functions but Ferric
+additions. A deffunction or defgeneric with one of these names replaces the
+built-in wherever it is visible.
 
 ### Conflict with defgeneric
 
@@ -1489,6 +1501,14 @@ visibility rules as deffunctions.
 
 A `defgeneric` and `deffunction` with the same name in the same module
 is a compile error with a diagnostic message.
+
+### Names of system functions
+
+A defgeneric or defmethod cannot take the name of a construct type
+(`[GENRCPSR3]`) or of a function that CLIPS does not let methods overload, such
+as `progn`, `if` or `assert` (`[GENRCPSR16]`). CLIPS lets methods extend the other
+system functions, such as `+` or `str-cat`. Ferric does not: it accepts the
+`defgeneric`, which changes no call, and rejects the `defmethod`.
 
 ### Method Bodies
 
@@ -2220,6 +2240,7 @@ The following features are explicitly out of scope.
 | Random draws consumed by activation creation | Not supported | CLIPS 6.30 draws once per new activation; Ferric's seeded stream matches only when no activation is created between `seed` and a draw |
 | Load-time result-type checks of nested built-in calls | Not supported | CLIPS rejects e.g. `(abs (str-cat a))` at load; Ferric checks the value when evaluated, so the run stops there |
 | Reentrant `build` during construct initialization | Explicitly rejected | Invoke it after loading; the pinned reference crashes on these initializer cases |
+| Methods for system functions, such as `(defmethod + ...)` | Explicitly rejected | Give the generic function a name of its own; see [Names of system functions](#names-of-system-functions) |
 | Generic and method redefinition through `build` or source loading | Partial support | Repeated `defgeneric` declarations and an occupied explicit method index are rejected. An implicit method with equivalent restrictions is added with a new index instead of replacing the prior method, unlike CLIPS. New methods with distinct restrictions are supported. |
 | Other absent non-COOL built-ins | Not supported | A name omitted from the supported surface is not implicitly provided; unknown calls report `EXPRNPSR3` |
 

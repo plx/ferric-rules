@@ -1159,8 +1159,14 @@ fn interpret_function(elements: &[SExpr], span: Span) -> Result<FunctionConstruc
 
     let mut parameters = Vec::new();
     let mut wildcard_parameter = None;
+    let mut parameter_names = HashSet::new();
 
     for param_expr in param_list {
+        if let Some(Atom::SingleVar(name) | Atom::MultiVar(name)) = param_expr.as_atom() {
+            if !parameter_names.insert(name) {
+                return Err(duplicate_parameter(name, param_expr.span()));
+            }
+        }
         match param_expr.as_atom() {
             Some(Atom::SingleVar(var_name)) => {
                 if wildcard_parameter.is_some() {
@@ -1587,10 +1593,7 @@ fn interpret_method(elements: &[SExpr], span: Span) -> Result<MethodConstruct, I
             return Err(InterpretError::missing("method parameter name", span));
         }
         if !parameter_names.insert(name.to_owned()) {
-            return Err(InterpretError::invalid(
-                &format!("duplicate method parameter name: {name}"),
-                span,
-            ));
+            return Err(duplicate_parameter(name, span));
         }
         Ok(())
     };
@@ -1629,6 +1632,15 @@ fn interpret_method(elements: &[SExpr], span: Span) -> Result<MethodConstruct, I
         wildcard_query,
         body,
     })
+}
+
+fn duplicate_parameter(name: &str, span: Span) -> InterpretError {
+    InterpretError {
+        message: format!("[PRCCODE7] Duplicate parameter names not allowed: {name}"),
+        span,
+        kind: InterpretErrorKind::InvalidStructure,
+        suggestions: vec![],
+    }
 }
 
 /// Unrestricted method parameters are bare variables; parentheses introduce
@@ -5068,6 +5080,22 @@ mod tests {
     }
 
     #[test]
+    fn interpret_deffunction_rejects_duplicate_parameters() {
+        for source in [
+            "(deffunction f (?x ?x) ?x)",
+            "(deffunction f (?x ?y $?x) ?x)",
+        ] {
+            let result = interpret_source_inner(source);
+            assert!(result.constructs.is_empty(), "{source}");
+            assert!(
+                result.errors[0].message.contains("[PRCCODE7]"),
+                "{source}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    #[test]
     fn interpret_deffunction_multiple_body_expressions() {
         let result = interpret_source_inner(
             "(deffunction two-steps (?x) (assert (step1)) (assert (step2)))",
@@ -5573,7 +5601,7 @@ mod tests {
             assert_eq!(result.errors.len(), 1, "{signature}");
             assert!(result.errors[0]
                 .message
-                .contains("duplicate method parameter name"));
+                .contains("Duplicate parameter names not allowed"));
             assert!(result.constructs.is_empty());
         }
     }
