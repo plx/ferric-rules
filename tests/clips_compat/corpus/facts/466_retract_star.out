@@ -1,0 +1,18 @@
+result:[]
+left 0 initial FALSE address -1
+none left
+next index 4
+wiped
+left 0
+visit 5
+left 0
+none left
+result:[]
+left 0 initial FALSE address -1
+none left
+next index 4
+wiped
+left 0
+visit 5
+left 0
+none left

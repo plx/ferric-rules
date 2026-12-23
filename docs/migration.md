@@ -377,6 +377,15 @@ silent before and still return the same values:
   stopped the rule, except that a qualified name could sort and a predicate with
   the wrong parameter count returned `()` when there was nothing to compare.
 
+## Pre-1.0 retract targets
+
+- `(retract *)` retracts every fact, including `initial-fact`, and the rule
+  continues; it previously stopped the rule. The initial fact returns at the
+  next reset.
+- A `retract` target whose evaluation fails no longer keeps the later targets.
+  They are retracted first and the rule then stops, as for a target of the wrong
+  type.
+
 ## Pre-1.0 shell and inspection changes
 
 The fixes for issue #413 change these command-line and inspection behaviors:

@@ -3,7 +3,7 @@
 use ferric_rules_core::{Fact, FactId, OrderedFact, TemplateFact, Value};
 use ferric_rules_parser::{ActionExpr, FunctionCall, SlotType};
 
-use crate::engine::{Engine, FactAssertionResult, FactIdentity};
+use crate::engine::{Engine, EngineError, FactAssertionResult, FactIdentity};
 use crate::evaluator::{self, EvalContext, EvalError, RuntimeExpr, SourceSpan};
 use crate::fact_address::{live_fact_id, make_fact_address};
 use crate::loader::TemplateLookupError;
@@ -232,19 +232,35 @@ fn eval_call_inner(
             arity(name, args.len(), 1, false, span)?;
             // CLIPS 6.30's `retract` reports and skips a missing index, skips
             // a stale address, and reports a negative index and ignores the
-            // later targets; execution continues in each case. A wrong-type
-            // target stops execution after the remaining targets.
-            let mut wrong_type = None;
+            // later targets; execution continues in each case. The symbol `*`
+            // retracts every fact and also ignores the later targets. A
+            // wrong-type target, or one whose evaluation fails, stops
+            // execution after the remaining targets.
+            let mut failed = None;
             for (position, expression) in args.iter().enumerate() {
-                // Once a wrong-type target has set CLIPS's halt flag, a later
+                // Once a failed target has set CLIPS's halt flag, a later
                 // deffunction or generic target returns FALSE without running.
                 // Builtins, variables and literals still evaluate. Only a
                 // top-level call is checked: a user callable nested inside a
                 // builtin target or called through `funcall` still runs.
-                if wrong_type.is_some() && calls_user_callable(ctx, expression) {
+                if failed.is_some() && calls_user_callable(ctx, expression) {
                     continue;
                 }
-                let value = evaluator::eval_inner(ctx, expression)?;
+                let value = match evaluator::eval_inner(ctx, expression) {
+                    Ok(value) => value,
+                    Err(error) if unwinds(&error) => return Err(error),
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                        continue;
+                    }
+                };
+                if matches!(value, Value::Symbol(symbol)
+                    if ctx.engine.symbol_table.resolve_symbol_str(symbol) == Some("*"))
+                {
+                    retract_all(ctx.engine)
+                        .map_err(|error| failure(name, error.to_string(), span))?;
+                    break;
+                }
                 match resolve_target(ctx, name, &value, span)? {
                     FactTarget::Live(id) => retract(ctx.engine, id),
                     FactTarget::MissingIndex(index) => missing_fact_notice(ctx, index),
@@ -259,11 +275,11 @@ fn eval_call_inner(
                         break;
                     }
                     FactTarget::WrongType => {
-                        wrong_type.get_or_insert_with(|| wrong_target_type(name, &value, span));
+                        failed.get_or_insert_with(|| wrong_target_type(name, &value, span));
                     }
                 }
             }
-            wrong_type.map_or(Ok(Value::Void), Err)
+            failed.map_or(Ok(Value::Void), Err)
         }
         "focus" => {
             arity(name, args.len(), 1, false, span)?;
@@ -651,8 +667,56 @@ fn calls_user_callable(ctx: &EvalContext<'_>, expression: &RuntimeExpr) -> bool 
         if evaluator::call_names_user_callable(ctx, name))
 }
 
+/// Whether an evaluation error leaves the enclosing call at once instead of
+/// failing one operand: a control signal, or an exhausted evaluation limit
+/// that the remaining operands would only exhaust again.
+fn unwinds(error: &EvalError) -> bool {
+    matches!(
+        error,
+        EvalError::ReturnControl { .. }
+            | EvalError::BreakControl { .. }
+            | EvalError::RecursionLimit { .. }
+            | EvalError::ExpressionNestingLimit { .. }
+            | EvalError::ActionIterationLimit { .. }
+    )
+}
+
 fn retract(engine: &mut Engine, id: FactId) {
     engine.trace_fact(id, false);
+    remove_fact(engine, id);
+}
+
+/// `(retract *)`: retract every fact in assertion order, including the
+/// otherwise protected `initial-fact`, which stays absent until the next reset.
+/// Fact indices keep counting.
+fn retract_all(engine: &mut Engine) -> Result<(), EngineError> {
+    // No address survives this, so a new epoch lets a snapshot keep addresses
+    // whose indices were assigned relative to the removed initial fact.
+    let epoch = engine
+        .fact_epoch
+        .checked_add(1)
+        .ok_or(EngineError::FactEpochExhausted)?;
+    let mut facts: Vec<_> = engine
+        .fact_base
+        .iter()
+        .map(|(id, entry)| (entry.timestamp, id))
+        .collect();
+    facts.sort_unstable_by_key(|(timestamp, _)| *timestamp);
+    for (_, id) in facts {
+        engine.trace_fact(id, false);
+        if engine.initial_fact_id == Some(id) {
+            // Every remaining fact was asserted after f-0. Without it, their
+            // indices and those of new facts still equal the timestamps.
+            engine.initial_fact_id = None;
+            engine.fact_index_starts_at_zero = true;
+        }
+        remove_fact(engine, id);
+    }
+    engine.fact_epoch = epoch;
+    Ok(())
+}
+
+fn remove_fact(engine: &mut Engine, id: FactId) {
     if let Some(entry) = engine.fact_base.get(id) {
         engine.rete.retract_fact(id, &entry.fact, &engine.fact_base);
         engine.fact_base.retract(id);

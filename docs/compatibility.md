@@ -246,11 +246,12 @@ On `(reset)`, Ferric asserts the protected `(initial-fact)` first and then the
 registered `deffacts`, the same order as CLIPS. The fact supports explicit
 `(initial-fact)` patterns; rules with no patterns or a leading negation match
 without it. Host fact queries do not return it, and it cannot be retracted,
-modified, or duplicated. Its fact index is 0 and, as for CLIPS's slotless
-`initial-fact` deftemplate, `fact-slot-names` and `deftemplate-slot-names` of
-it are `()`. An `initial-fact`
-the host asserts through the engine API is an ordinary user fact with an
-ordinary index; CLIPS gives it index 0.
+modified, or duplicated, except that `(retract *)` removes it with every other
+fact until the next reset, as in CLIPS. Its fact index is 0 and, as for CLIPS's
+slotless `initial-fact` deftemplate, `fact-slot-names` and
+`deftemplate-slot-names` of it are `()`. An `initial-fact` the host asserts
+through the engine API is an ordinary user fact with an ordinary index; CLIPS
+gives it index 0.
 
 ### Behavioral Notes
 
@@ -648,7 +649,7 @@ activation order and the blocker history used for future activations.
 | Action | Notes |
 |--------|-------|
 | `assert` | Assert ordered or template facts; return the last address, or `FALSE` if that assertion is a duplicate |
-| `retract` | Retract by address or public index; return no value |
+| `retract` | Retract by address or public index, or every fact with `*`; return no value |
 | `modify` | Retract the original template fact and assert its replacement; return the new address or `FALSE` for a duplicate |
 | `duplicate` | Assert a template copy with slot overrides; return its address or `FALSE` for a duplicate |
 | `printout` | Write to a named channel (`t` for stdout) |
@@ -1854,8 +1855,14 @@ INSTANCE-NAME slot name.
 
 `retract` skips a missing index or a stale address and goes on to its next
 target. A negative index ends that `retract` call: later targets are neither
-evaluated nor retracted, and the rule continues. A target of any other type
-stops the rule, after the remaining targets have been retracted. As in CLIPS,
+evaluated nor retracted, and the rule continues. The symbol `*`, literal or
+computed, retracts every fact in assertion order, including `initial-fact`;
+later targets are ignored, the rule continues, and fact indices keep counting.
+A target of any other type, or one whose evaluation fails, stops the rule after
+the remaining targets have been retracted; an exhausted recursion, nesting or
+loop limit stops it at once. After some failures of a numeric function, such as
+`(div 1 0)` or `(+ 1 ?symbol)`, CLIPS 6.30 instead retracts the fact whose index
+equals the partial result; Ferric retracts nothing for that target. As in CLIPS,
 a later target that calls a deffunction or generic function is not called and
 retracts nothing, while variables, literals, and builtin calls are still
 evaluated and retracted. CLIPS 6.30 also fails some builtin targets in that

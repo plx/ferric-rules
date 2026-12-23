@@ -234,6 +234,143 @@ fn wrong_type_retract_skips_later_user_callable_targets() {
 }
 
 #[test]
+fn a_failing_retract_target_stops_the_rule_after_the_remaining_targets() {
+    // CLIPS 6.30 after `(reset) (run)`: `(facts)` lists initial-fact, (a), (c)
+    // and (sym zz). The failed target acts like a wrong-type one, so the
+    // deffunction target is not called.
+    let mut engine = Engine::new(EngineConfig::default());
+    engine
+        .load_str(
+            "(deffacts d (a) (b) (c) (sym zz))
+             (deffunction bad (?x) (+ 5 ?x) 77)
+             (deffunction pick (?f) (printout t pick) ?f)
+             (defrule r ?f <- (b) ?g <- (c) (sym ?x) =>
+               (printout t start)
+               (retract (bad ?x) ?f (pick ?g))
+               (printout t unreached))",
+        )
+        .unwrap();
+    engine.reset().unwrap();
+    assert_eq!(
+        engine.run(RunLimit::Count(10)).unwrap().halt_reason,
+        HaltReason::ActionError
+    );
+    assert_eq!(engine.get_output("t"), Some("start"));
+    assert_eq!(engine.action_diagnostics().len(), 1);
+    assert!(engine.action_diagnostics()[0].to_string().contains("`+`"));
+    for (relation, count) in [("a", 1), ("b", 0), ("c", 1), ("sym", 1)] {
+        assert_eq!(
+            engine.find_facts(relation).unwrap().len(),
+            count,
+            "{relation}"
+        );
+    }
+}
+
+#[test]
+fn an_exhausted_limit_in_a_retract_target_stops_at_once() {
+    let mut config = EngineConfig::default();
+    config.max_action_loop_iterations = 10;
+    let mut engine = Engine::new(config);
+    engine
+        .load_str(
+            "(deffacts d (b))
+             (defrule r ?f <- (b) => (retract (while TRUE do 1) ?f))",
+        )
+        .unwrap();
+    engine.reset().unwrap();
+    assert_eq!(
+        engine.run(RunLimit::Count(10)).unwrap().halt_reason,
+        HaltReason::ActionError
+    );
+    assert_eq!(engine.fact_count(), 1);
+}
+
+#[test]
+fn retract_star_removes_every_fact_and_ignores_later_targets() {
+    // CLIPS 6.30: a failed earlier target still stops the rule afterwards.
+    for (targets, halt_reason, output) in [
+        ("*", HaltReason::AgendaEmpty, "none|after|0"),
+        (
+            "(sym-cat \"*\") (progn (printout t never) 1)",
+            HaltReason::AgendaEmpty,
+            "none|after|0",
+        ),
+        ("not-a-fact *", HaltReason::ActionError, "none|"),
+        ("(fact-slot-value 1 x) *", HaltReason::ActionError, "none|"),
+    ] {
+        let mut engine = Engine::new(EngineConfig::default());
+        engine
+            .load_str(&format!(
+                "(deffacts d (a) (b) (initial-list (create$ x y)))
+                 (deffunction left () (length$ (find-all-facts ((?f a b initial-list)) TRUE)))
+                 (defrule r => (printout t \"none|\") (retract {targets})
+                   (printout t \"after|\" (left)))
+                 (defrule no-initial (declare (salience -1)) (initial-fact) =>
+                   (printout t unexpected))"
+            ))
+            .unwrap();
+        engine.reset().unwrap();
+        assert_eq!(
+            engine.run(RunLimit::Count(10)).unwrap().halt_reason,
+            halt_reason,
+            "{targets}"
+        );
+        assert_eq!(engine.get_output("t"), Some(output), "{targets}");
+        assert_eq!(engine.fact_count(), 0, "{targets}");
+        engine.debug_assert_consistency();
+        // The next reset restores the initial fact and the seeds.
+        engine.reset().unwrap();
+        assert_eq!(engine.fact_count(), 3, "{targets}");
+        assert_eq!(engine.agenda_len(), 2, "{targets}");
+    }
+}
+
+/// Indices keep counting after `(retract *)`, and a snapshot keeps the
+/// addresses of facts it removed, including one that a host asserted before
+/// the initial fact.
+#[cfg(feature = "serde")]
+#[test]
+fn snapshots_after_retract_star_keep_indices_and_stale_addresses() {
+    use ferric_rules_runtime::SerializationFormat;
+
+    let mut engine = Engine::new(EngineConfig::default());
+    engine.assert_ordered("early", 1_i64).unwrap();
+    engine
+        .load_str(
+            "(defglobal ?*early* = FALSE ?*late* = FALSE)
+             (defrule wipe ?e <- (early ?) ?l <- (late) =>
+               (bind ?*early* ?e) (bind ?*late* ?l)
+               (printout t (fact-index ?e) \" \" (fact-index ?l) crlf)
+               (retract *))
+             (defrule next (next) => (printout t
+               ?*early* (fact-existp ?*early*) \" \" ?*late* (fact-existp ?*late*) \" \"
+               (fact-index (assert (last))) crlf))
+             (defrule initial (declare (salience -1)) (initial-fact) =>
+               (printout t unexpected))
+             (assert (late))",
+        )
+        .unwrap();
+    engine.run(RunLimit::Count(1)).unwrap();
+    assert_eq!(engine.get_output("t"), Some("1 2\n"));
+    assert_eq!(engine.fact_count(), 0);
+    for &format in SerializationFormat::ALL {
+        let bytes = engine.serialize(format).unwrap();
+        let mut restored = Engine::deserialize(&bytes, format).unwrap();
+        restored.debug_assert_consistency();
+        restored.load_str("(assert (next))").unwrap();
+        assert_eq!(restored.run(RunLimit::Count(10)).unwrap().rules_fired, 1);
+        assert_eq!(
+            restored.get_output("t"),
+            Some("1 2\n<Fact-1>FALSE <Fact-2>FALSE 4\n")
+        );
+        assert!(restored.action_diagnostics().is_empty());
+        restored.reset().unwrap();
+        assert_eq!(restored.agenda_len(), 1);
+    }
+}
+
+#[test]
 fn save_facts_writes_address_spellings_as_strings() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("addresses.fct");

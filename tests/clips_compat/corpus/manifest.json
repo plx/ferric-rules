@@ -13315,6 +13315,37 @@
         "recoverable-notice"
       ],
       "recoverable_introspection_notices": true
+    },
+    {
+      "path": "facts/466_retract_star.clp",
+      "level": "boundary",
+      "covers": [
+        "facts",
+        "retract",
+        "initial-fact",
+        "fact-index",
+        "fact-query",
+        "not",
+        "reset",
+        "salience"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "facts/466_retract_failing_target.clp",
+      "level": "boundary",
+      "covers": [
+        "facts",
+        "retract",
+        "deffunction",
+        "not",
+        "join",
+        "runtime-error",
+        "reset",
+        "salience"
+      ],
+      "resets": 2,
+      "error": "run"
     }
   ]
 }
