@@ -223,21 +223,33 @@ impl Engine {
             .flatten()
             .partition(|deferred| deferred.callable().is_some());
         for deferred in callables {
-            if let Err(error) = self.define_deferred(deferred, load) {
-                load.errors.push(error);
-            }
+            self.resume_one(deferred, None, load);
         }
         // A callable was withdrawn before the callers that lacked it, so they
         // find it set aside again.
         for (deferred, error) in withdrawn {
-            if self.set_aside(deferred, &mut load.forward).is_none() {
-                load.errors.push(error);
-            }
+            self.resume_one(deferred, Some(error), load);
         }
         for deferred in rules {
-            if let Err(error) = self.define_deferred(deferred, load) {
-                load.errors.push(error);
-            }
+            self.resume_one(deferred, None, load);
+        }
+    }
+
+    /// Define a released construct unless it is already known to be rejected.
+    /// A rejected one is set aside again or reported.
+    fn resume_one(
+        &mut self,
+        deferred: Deferred,
+        rejection: Option<LoadError>,
+        load: &mut SourceLoad<'_>,
+    ) {
+        let (form, module) = (deferred.form, deferred.module);
+        let outcome = match rejection {
+            None => self.define_deferred(deferred, load),
+            Some(error) => self.set_aside(deferred, &mut load.forward).ok_or(error),
+        };
+        if let Err(error) = outcome {
+            self.reject_construct(&load.forms[form], module, error, load);
         }
     }
 

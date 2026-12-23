@@ -13540,6 +13540,27 @@
         "compile-time-validation"
       ],
       "error": "load"
+    },
+    {
+      "path": "procedural/457_rejected_function_frees_template.clp",
+      "level": "interaction",
+      "covers": [
+        "deffunction",
+        "deftemplate",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/457_rejected_redefinition_removes_function.clp",
+      "level": "interaction",
+      "covers": [
+        "deffunction",
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
     }
   ]
 }

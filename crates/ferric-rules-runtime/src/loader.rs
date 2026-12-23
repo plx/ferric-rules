@@ -287,6 +287,7 @@ pub(crate) enum DeclaredCallable {
 /// State shared by the forms of one [`Engine::load_str`] call.
 pub(crate) struct SourceLoad<'a> {
     source: &'a str,
+    pub(crate) forms: &'a [SExpr],
     pub(crate) expansion_budget: crate::source_limits::LoadBudget,
     pub(crate) forward: ForwardReferences<'a>,
     result: LoadResult,
@@ -308,6 +309,24 @@ fn construct_keyword(form: &SExpr) -> Option<&str> {
             | "defmethod"
     )
     .then_some(keyword)
+}
+
+/// A deffunction form's name and parameters, if both are valid. The body is
+/// left out and may be malformed.
+fn deffunction_header(form: &SExpr) -> Option<FunctionConstruct> {
+    let items = form.as_list()?;
+    if items.first()?.as_symbol()? != "deffunction" {
+        return None;
+    }
+    let parameters = items.iter().position(|item| item.as_list().is_some())?;
+    let header = SExpr::List(items[..=parameters].to_vec(), form.span());
+    match interpret_constructs(&[header], &InterpreterConfig::default())
+        .constructs
+        .pop()?
+    {
+        Construct::Function(function) => Some(function),
+        _ => None,
+    }
 }
 
 /// A method's parameter queries and its wildcard query, in source order.
@@ -690,8 +709,7 @@ impl Engine {
                 replaced: Some(previous),
             } => self.functions.register(module, previous),
             DeclaredCallable::Function { replaced: None } => {
-                remove_module_entry(&mut self.functions.functions, module, callable.name());
-                remove_module_entry(&mut self.function_modules, module, callable.name());
+                self.remove_function(module, callable.name());
             }
             DeclaredCallable::Generic { created: true } => {
                 remove_module_entry(&mut self.generics.generics, module, callable.name());
@@ -893,6 +911,7 @@ impl Engine {
         let forms = parse_result.exprs;
         let mut load = SourceLoad {
             source,
+            forms: &forms,
             expansion_budget: crate::source_limits::LoadBudget::default(),
             forward: ForwardReferences::new(&forms),
             result: LoadResult::default(),
@@ -952,7 +971,8 @@ impl Engine {
             // `build` another one; those of a top-level assertion can.
             self.source_load_depth += 1;
             if let Err(error) = self.load_construct(form, load) {
-                load.errors.push(error);
+                let module = self.module_registry.current_module();
+                self.reject_construct(form, module, error, load);
             }
             self.resume_deferred(form, load);
             self.source_load_depth -= 1;
@@ -971,6 +991,47 @@ impl Engine {
                 column: span.start.column,
             });
         }
+    }
+
+    /// Record that `form`, written in `module`, was rejected.
+    ///
+    /// CLIPS replaces a deffunction as soon as it has read the new name and
+    /// parameters. A body it then rejects takes the previous definition with
+    /// it: an empty function with the new parameters remains if anything calls
+    /// it, and otherwise nothing. Other constructs keep their previous
+    /// definition, which for a defmethod is what CLIPS does.
+    pub(crate) fn reject_construct(
+        &mut self,
+        form: &SExpr,
+        module: crate::modules::ModuleId,
+        error: LoadError,
+        load: &mut SourceLoad<'_>,
+    ) {
+        load.errors.push(error);
+        let Some(function) = deffunction_header(form) else {
+            return;
+        };
+        if !self.functions.contains(module, &function.name) {
+            return;
+        }
+        if self.function_is_referenced(module, &function.name) {
+            self.functions.register(
+                module,
+                UserFunction {
+                    name: function.name,
+                    parameters: function.parameters,
+                    wildcard_parameter: function.wildcard_parameter,
+                    body: Vec::new(),
+                },
+            );
+        } else {
+            self.remove_function(module, &function.name);
+        }
+    }
+
+    fn remove_function(&mut self, module: crate::modules::ModuleId, name: &str) {
+        remove_module_entry(&mut self.functions.functions, module, name);
+        remove_module_entry(&mut self.function_modules, module, name);
     }
 
     fn load_assertion(
@@ -8191,7 +8252,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_expression_query_does_not_replace_callable_or_create_generic() {
+    fn invalid_expression_query_removes_function_and_does_not_create_generic() {
         let mut engine = new_utf8_engine();
         load_ok(&mut engine, "(deffunction keep () 7)");
         let main = engine.module_registry.main_module_id();
@@ -8204,17 +8265,17 @@ mod tests {
                 .iter()
                 .any(|error| error.to_string().contains("unknown template")));
         }
-        assert!(engine.functions.contains(main, "keep"));
+        assert!(!engine.functions.contains(main, "keep"));
+        assert!(!engine
+            .function_modules
+            .get(&main)
+            .is_some_and(|names| names.contains_key("keep")));
         assert!(!engine.generics.contains(main, "absent"));
         assert!(!engine
             .generic_modules
             .get(&main)
             .is_some_and(|names| names.contains_key("absent")));
-        load_ok(&mut engine, "(defrule invoke => (printout t (keep) crlf))");
-        engine.reset().unwrap();
-        engine.run(crate::RunLimit::Unlimited).unwrap();
-        assert!(engine.action_diagnostics().is_empty());
-        assert_eq!(engine.get_output("t"), Some("7\n"));
+        engine.debug_assert_consistency();
     }
 
     #[test]

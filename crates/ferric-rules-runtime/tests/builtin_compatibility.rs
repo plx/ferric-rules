@@ -542,8 +542,9 @@ fn unknown_expression_types_are_checked_when_evaluated() {
 }
 
 #[test]
-fn invalid_callable_replacement_retains_previous_body_and_later_definitions() {
-    let mut engine = Engine::with_rules("(deffunction keep () 7)").unwrap();
+fn invalid_callable_replacement_empties_the_function_and_keeps_later_definitions() {
+    let mut engine =
+        Engine::with_rules("(deffunction keep () 7) (deffunction caller () (keep))").unwrap();
     let errors = engine
         .load_str(
             r#"(deffunction keep () (abs 1 2))
@@ -555,7 +556,8 @@ fn invalid_callable_replacement_retains_previous_body_and_later_definitions() {
         .iter()
         .any(|error| error.to_string().contains("ARGACCES4")));
     assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 1);
-    assert_eq!(engine.get_output("t"), Some("7|8\n"));
+    // CLIPS 6.30 prints the same: `caller` keeps the emptied function in use.
+    assert_eq!(engine.get_output("t"), Some("FALSE|8\n"));
     assert!(engine.action_diagnostics().is_empty());
 }
 

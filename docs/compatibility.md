@@ -1217,9 +1217,7 @@ Recursive calls are supported with a requested maximum call depth, capped at
 32 effective callable frames in every build profile. Active expression evaluation
 is bounded at 64 frames across nested bodies and calls; expression translation
 and cloning accept trees up to 16 levels. Limit violations report an execution
-or load diagnostic before continuing recursive evaluation. Callable bodies
-are checked before registration; a failed function redefinition or implicit
-generic registration preserves the previous registry state.
+or load diagnostic before continuing recursive evaluation.
 
 Known difference: match conditions and deffacts or defglobal initializers
 evaluated by an engine effect (`assert`, `retract`, `modify`, `duplicate`,
@@ -1229,20 +1227,26 @@ a condition or initializer past these limits. Ferric reports that as a
 diagnostic, and an affected match condition does not match; CLIPS 6.30 has no
 such limit and evaluates them normally.
 
-Known difference: when a deffunction redefinition fails, CLIPS 6.30 removes
-the deffunction, so later callers are rejected at load; Ferric keeps the
-previous body and its callers still load. Likewise, CLIPS 6.30 removes an
-existing defrule before parsing its redefinition, so a replacement that fails
-any load check leaves no rule of that name; Ferric keeps the previous rule
-installed and it still fires. Both keep the previous method when
-a `defmethod` redefinition fails.
-
 Embedding note: release recursion regressions run on 512 KiB native stacks;
 unoptimized development regressions use 2 MiB. These are supported test
 baselines, not a promise for arbitrarily small host stacks. Larger requested
 call limits remain readable and persistable but cannot raise the enforced
 ceiling. This pre-1.0 change replaces unsafe high-depth behavior with explicit
 execution errors.
+
+### Rejected Redefinitions
+
+As in CLIPS, a deffunction whose new body is rejected does not keep its
+previous body. If a rule, callable, deffacts, dynamic default or running
+expression calls it, an empty function with the new parameters remains, which
+returns `FALSE`; otherwise the function is gone and later callers are rejected.
+An invalid name or parameter list leaves the previous function untouched, and a
+rejected `defmethod` leaves the generic and its methods as they were.
+
+Known difference: CLIPS 6.30 also removes an existing defrule, deffacts or
+deftemplate before parsing its redefinition, so a replacement that is rejected
+leaves nothing of that name. Ferric keeps the previous definition: the old rule
+still fires.
 
 ### Conflict with defgeneric
 
@@ -1471,10 +1475,9 @@ this is not a claim that every built-in or argument combination is identical.
 
 Known arity and literal argument types are checked while loading constructs.
 For example, `(abs 1 2)`, `(eq a)`, and `(min 1 a)` reject the containing rule
-with an `ARGACCES4` or `ARGACCES5` diagnostic. An invalid replacement leaves
-Ferric's previous rule or callable installed; CLIPS 6.30 removes the old
-defrule or deffunction before parsing its redefinition, so its rule no longer
-fires (see the known difference in Recursive Calls). Independent later
+with an `ARGACCES4` or `ARGACCES5` diagnostic. What becomes of the previous
+definition is described under
+[Rejected Redefinitions](#rejected-redefinitions). Independent later
 definitions can still load. Computed values and dynamically selected `funcall`
 targets retain runtime checks. Ferric does not check the declared result type
 of a nested built-in call at load: CLIPS rejects `(abs (str-cat a))`,

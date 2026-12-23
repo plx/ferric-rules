@@ -1,0 +1,7 @@
+
+[EXPRNPSR3] Missing function declaration for missing.
+
+ERROR:
+(deffunction MAIN::f
+   ()
+   (missing

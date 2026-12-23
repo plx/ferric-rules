@@ -1,0 +1,21 @@
+
+[EXPRNPSR3] Missing function declaration for missing.
+
+ERROR:
+(deffunction MAIN::f
+   (?x)
+   (missing
+
+[EXPRNPSR3] Missing function declaration for f.
+
+ERROR:
+(deffunction MAIN::caller
+   ()
+   (f
+
+[EXPRNPSR3] Missing function declaration for missing.
+
+ERROR:
+(defmethod MAIN::m 1
+   ((?x INTEGER))
+   (missing

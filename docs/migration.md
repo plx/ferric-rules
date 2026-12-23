@@ -132,6 +132,13 @@ need changes:
   with `[EXPRNPSR3]`.
 - `Err` lists the load errors in source order.
 
+A deffunction whose redefinition has an invalid body no longer keeps its
+previous body, as in CLIPS: it becomes an empty function returning `FALSE` if
+something calls it, and is removed otherwise (see
+[Rejected Redefinitions](compatibility.md#rejected-redefinitions)). A host that
+reloads deffunctions should not rely on the old one surviving an `Err`. Rules,
+deffacts, deftemplates and methods still keep their previous definition.
+
 ## Expression effects and source lifecycle
 
 Fact mutation, `halt`, `focus`, `reset`, `clear`, and action queries now work

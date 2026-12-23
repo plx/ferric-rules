@@ -14,9 +14,11 @@ const INVALID: &[(&str, &str)] = &[
     ("(foreach ?x (create$ 1 2) (bind $?x 3))", "MULTIFUN2"),
 ];
 
+/// The rule calls `keep`, so CLIPS 6.30 leaves an empty deffunction behind and
+/// prints `FALSE`. A rejected defmethod changes nothing: `7`.
 #[test]
-fn iterator_bind_rejection_preserves_existing_callable_definitions() {
-    for definition in ["deffunction keep", "defmethod keep 1"] {
+fn iterator_bind_rejection_follows_the_callable_replacement_rules() {
+    for (definition, expected) in [("deffunction keep", "FALSE\n"), ("defmethod keep 1", "7\n")] {
         for (body, diagnostic) in INVALID {
             let mut engine = Engine::with_rules(&format!(
                 "({definition} () 7) (defrule probe => (printout t (keep) crlf))"
@@ -37,7 +39,7 @@ fn iterator_bind_rejection_preserves_existing_callable_definitions() {
                 "{:?}",
                 engine.action_diagnostics()
             );
-            assert_eq!(engine.get_output("t"), Some("7\n"));
+            assert_eq!(engine.get_output("t"), Some(expected));
         }
     }
 }

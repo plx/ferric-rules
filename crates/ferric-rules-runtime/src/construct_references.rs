@@ -2,6 +2,7 @@
 
 use ferric_rules_parser::{interpret_action_expr, ActionExpr, FunctionCall, Span};
 
+use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
 use crate::engine::Engine;
 use crate::evaluator::RuntimeExpr;
 use crate::fact_initializer::RuntimeExpressions;
@@ -82,6 +83,110 @@ impl Engine {
             }
         }
         names
+    }
+
+    /// Whether a construct or running expression calls the deffunction `name`
+    /// of `owner`. As in CLIPS, its calls to itself do not count.
+    pub(crate) fn function_is_referenced(&self, owner: ModuleId, name: &str) -> bool {
+        let source = |expressions: Vec<&ActionExpr>, module| {
+            self.called_names(expressions, module)
+                .iter()
+                .any(|call| self.call_reaches(call, module, owner, name))
+        };
+        let compiled = |expression: &RuntimeExpr, module| match expression {
+            RuntimeExpr::Call { name: call, .. } => self.call_reaches(call, module, owner, name),
+            RuntimeExpr::EffectCall { call } => self
+                .names_called_by(call, module)
+                .iter()
+                .any(|call| self.call_reaches(call, module, owner, name)),
+            _ => false,
+        };
+        let rule = |info: &CompiledRuleInfo, module| {
+            info.actions.iter().any(|action| {
+                self.names_called_by(&action.call, module)
+                    .iter()
+                    .any(|call| self.call_reaches(call, module, owner, name))
+            }) || info.test_conditions.iter().any(|condition| {
+                let CompiledTestCondition::Expr(expression) = condition;
+                RuntimeExpressions::new(expression).any(|expression| compiled(expression, module))
+            })
+        };
+        self.rule_info
+            .iter()
+            .zip(&self.rule_modules)
+            .any(|(info, module)| match (info, module) {
+                (Some(info), Some(module)) => rule(info, *module),
+                _ => false,
+            })
+            // A rule that removed itself keeps running its actions.
+            || self
+                .active_rules
+                .iter()
+                .any(|(module, info)| rule(info, *module))
+            || self
+                .functions
+                .functions
+                .iter()
+                .any(|(&module, functions)| {
+                    functions.iter().any(|(caller, function)| {
+                        (module != owner || caller.as_ref() != name)
+                            && source(function.body.iter().collect(), module)
+                    })
+                })
+            || self.generics.iter().any(|(module, generic)| {
+                generic.methods.iter().any(|method| {
+                    source(
+                        method
+                            .body
+                            .iter()
+                            .chain(method.parameter_queries.iter().flatten())
+                            .chain(&method.wildcard_query)
+                            .collect(),
+                        module,
+                    )
+                })
+            })
+            || self.registered_deffacts.iter().any(|definition| {
+                definition.facts.iter().any(|fact| {
+                    fact.all_expressions()
+                        .any(|expression| compiled(expression, definition.module))
+                })
+            })
+            || self.template_defs.values().any(|template| {
+                template.dynamic_defaults.iter().flatten().any(|default| {
+                    default.expressions.iter().any(|expression| {
+                        RuntimeExpressions::new(expression)
+                            .any(|expression| compiled(expression, default.module))
+                    })
+                })
+            })
+            || self.active_expressions.iter().any(|(module, expression)| {
+                RuntimeExpressions::new(expression).any(|expression| compiled(expression, *module))
+            })
+    }
+
+    /// Whether `call`, written in `module`, names the deffunction `name` of
+    /// `owner`. A local callable hides an imported one.
+    fn call_reaches(&self, call: &str, module: ModuleId, owner: ModuleId, name: &str) -> bool {
+        match crate::parse_qualified_name(call) {
+            Ok(crate::QualifiedName::Qualified {
+                module: target,
+                name: local,
+            }) => local == name && self.module_registry.get_by_name(&target) == Some(owner),
+            Ok(crate::QualifiedName::Unqualified(local)) => {
+                local == name
+                    && (module == owner
+                        || !self.functions.contains(module, name)
+                            && !self.generics.contains(module, name)
+                            && self.module_registry.is_construct_visible(
+                                module,
+                                owner,
+                                "deffunction",
+                                name,
+                            ))
+            }
+            Err(_) => false,
+        }
     }
 
     /// The callables `construct` calls that are not declared where `module`

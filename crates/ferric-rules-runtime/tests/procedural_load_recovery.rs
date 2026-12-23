@@ -17,6 +17,15 @@ fn call(engine: &mut Engine, expression: &str) -> String {
     engine.get_output("t").unwrap_or_default().to_owned()
 }
 
+/// What evaluating and printing `expression` writes, without a reset.
+fn print(engine: &mut Engine, expression: &str) -> String {
+    engine.clear_output_channel("t");
+    engine
+        .eval_str(&format!("(printout t {expression})"))
+        .unwrap_or_else(|error| panic!("{expression}: {error}"));
+    engine.get_output("t").unwrap_or_default().to_owned()
+}
+
 #[test]
 fn invalid_callable_does_not_block_a_later_valid_kind() {
     for (source, expected) in [
@@ -78,27 +87,219 @@ fn the_first_valid_callable_kind_wins_in_source_order() {
     }
 }
 
+/// CLIPS 6.30 prints `207` for both: a rejected body removes the previous
+/// deffunction, so the name is free for a method, while a rejected method
+/// leaves the generic, which keeps the name.
 #[test]
-fn existing_definitions_keep_their_namespace_after_rejected_replacements() {
-    for (original, replacements, expected) in [
+fn rejected_replacements_free_a_function_name_but_not_a_generic_name() {
+    for (original, replacements) in [
         (
             "(deffunction f (?x) (+ ?x 100))",
             "(deffunction f (?x) (missing ?x))
              (defmethod f ((?x INTEGER)) (+ ?x 200))",
-            "107\n",
         ),
         (
             "(defmethod f ((?x INTEGER)) (+ ?x 200))",
             "(defmethod f ((?x SYMBOL)) (missing ?x))
              (deffunction f (?x) (+ ?x 100))",
-            "207\n",
         ),
     ] {
         let mut engine = Engine::new(EngineConfig::default());
         engine.load_str(original).unwrap();
         assert!(engine.load_str(replacements).is_err());
-        assert_eq!(call(&mut engine, "(f 7)"), expected);
+        assert_eq!(call(&mut engine, "(f 7)"), "207\n");
     }
+}
+
+/// The names a load reports as undeclared callables, in order.
+fn undeclared(engine: &mut Engine, source: &str) -> Vec<String> {
+    let errors = engine.load_str(source).err().unwrap_or_default();
+    errors
+        .iter()
+        .map(|error| {
+            let error = error.to_string();
+            let (_, rest) = error
+                .split_once("[EXPRNPSR3] Missing function declaration for ")
+                .unwrap_or_else(|| panic!("{error}"));
+            rest.split(' ').next().unwrap_or_default().to_owned()
+        })
+        .collect()
+}
+
+/// Issue #457: with nothing calling it, a deffunction whose new body is
+/// rejected is gone, as in CLIPS 6.30, which reports `[EXPRNPSR3]` for the
+/// later callers.
+#[test]
+fn a_rejected_body_removes_an_unused_function() {
+    for (previous, body) in [
+        ("old", "(missing)"),
+        ("old", "(if)"),
+        ("old", "?undefined ?*undefined*"),
+        // Calls to itself do not keep a function.
+        ("(if (= ?x 0) then old else (f 0))", "(missing)"),
+    ] {
+        for separately in [false, true] {
+            let mut engine = Engine::new(EngineConfig::default());
+            let mut forms = vec![
+                format!("(deffunction f (?x) {previous})"),
+                format!("(deffunction f (?x) {body})"),
+            ];
+            if !separately {
+                forms = vec![forms.join("\n")];
+            }
+            let last = forms.len() - 1;
+            for (index, form) in forms.iter().enumerate() {
+                assert_eq!(engine.load_str(form).is_err(), index == last, "{form}");
+            }
+            assert_eq!(
+                undeclared(&mut engine, "(deffunction caller () (f 1))"),
+                ["f"],
+                "{previous} / {body}"
+            );
+        }
+    }
+}
+
+/// Issue #457: CLIPS 6.30 has replaced the header by the time it rejects the
+/// body, so a deffunction that something calls stays, empty and with the new
+/// parameters. For each caller below, `(get-deffunction-list)` still has `f`.
+#[test]
+fn a_rejected_body_empties_a_function_in_use() {
+    for caller in [
+        "(deffunction user (?x) (f ?x))",
+        "(defmethod user (?x) (f ?x))",
+        "(defmethod user ((?x INTEGER (f ?x))) 1)",
+        "(defrule user (go ?x) => (printout t (create$ (f ?x))))",
+        "(defrule user (go ?x) => (assert (went (f ?x))))",
+        "(defrule user (go ?x) (test (f ?x)) =>)",
+        "(defrule user (go ?x&:(f ?x)) =>)",
+        "(deffacts user (seed (f 1)))",
+        "(deftemplate user (slot x (default-dynamic (f 1))))",
+        "(defmodule OTHER (import MAIN deffunction f)) (deffunction user (?x) (f ?x)) (defmodule MAIN (export ?ALL))",
+        "(defmodule OTHER (import MAIN deffunction f)) (deffunction user (?x) (MAIN::f ?x)) (defmodule MAIN (export ?ALL))",
+    ] {
+        let mut engine = Engine::new(EngineConfig::default());
+        engine
+            .load_str(&format!(
+                "(defmodule MAIN (export ?ALL)) (deffunction f (?x) old) {caller}"
+            ))
+            .unwrap_or_else(|errors| panic!("{caller}: {errors:?}"));
+        assert_eq!(
+            undeclared(&mut engine, "(deffunction f (?x ?y) (missing))"),
+            ["missing"]
+        );
+        assert_eq!(print(&mut engine, "(f 1 2)"), "FALSE", "{caller}");
+        let error = engine.eval_str("(f 1)").unwrap_err().to_string();
+        assert!(error.contains("expected 2"), "{caller}: {error}");
+        // A valid definition replaces the empty one.
+        engine.load_str("(deffunction f (?x) new)").unwrap();
+        assert_eq!(print(&mut engine, "(f 1)"), "new", "{caller}");
+    }
+
+    // A callable with the same name in another module is not a caller.
+    let mut engine = Engine::new(EngineConfig::default());
+    engine
+        .load_str(
+            "(defmodule MAIN (export ?ALL)) (deffunction f () old)
+             (defmodule OTHER) (deffunction f () other) (deffunction user () (f))
+             (defmodule MAIN)",
+        )
+        .unwrap();
+    assert!(engine.load_str("(deffunction f () (missing))").is_err());
+    assert_eq!(undeclared(&mut engine, "(assert (one (f)))"), ["f"]);
+}
+
+/// CLIPS 6.30 keeps the previous definition when it rejects the name or the
+/// parameter list, which it reads before it touches anything.
+#[test]
+fn a_rejected_header_keeps_the_previous_function() {
+    for header in ["f", "f 1", "f (1)", "f ($?x ?y)", "f \"comment\""] {
+        let mut engine = Engine::new(EngineConfig::default());
+        engine.load_str("(deffunction f () old)").unwrap();
+        assert!(engine.load_str(&format!("(deffunction {header})")).is_err());
+        assert_eq!(call(&mut engine, "(f)"), "old\n", "{header}");
+    }
+}
+
+/// The expression that runs a `build` counts as a caller. CLIPS 6.30 prints
+/// `FALSE FALSE` and then still lists `f`; it does not list `g`.
+#[test]
+fn a_rejected_build_follows_the_same_rules() {
+    let mut engine = Engine::new(EngineConfig::default());
+    engine
+        .load_str("(deffunction f () old) (deffunction g () old)")
+        .unwrap();
+    assert_eq!(
+        print(
+            &mut engine,
+            "(build \"(deffunction f () (missing))\") \" \" (f)"
+        ),
+        "FALSE FALSE"
+    );
+    assert_eq!(print(&mut engine, "(f)"), "FALSE");
+    assert_eq!(
+        print(&mut engine, "(build \"(deffunction g () (missing))\")"),
+        "FALSE"
+    );
+    assert!(engine.eval_str("(g)").is_err());
+}
+
+/// Issue #457: a rejected callable neither blocks the replacement of a
+/// template it names nor leaves its previous body behind to use the old slots.
+/// CLIPS 6.30 reports only the missing function and prints `new=2`.
+#[test]
+fn a_rejected_function_does_not_hold_a_template() {
+    let replacement = "(deffunction f () (missing) (assert (item (old 1))))
+         (deftemplate item (slot new))
+         (defrule r (item (new ?n)) => (printout t \"new=\" ?n crlf))
+         (assert (item (new 2)))";
+    for previous in ["", "(deffunction f () (assert (item (old 1))))"] {
+        let mut engine = Engine::new(EngineConfig::default());
+        engine
+            .load_str(&format!("(deftemplate item (slot old)) {previous}"))
+            .unwrap();
+        assert_eq!(undeclared(&mut engine, replacement), ["missing"]);
+        assert_eq!(engine.run(RunLimit::Count(10)).unwrap().rules_fired, 1);
+        assert_eq!(engine.get_output("t"), Some("new=2\n"));
+        assert_eq!(undeclared(&mut engine, "(defrule s => (f))"), ["f"]);
+    }
+
+    // One that survives still blocks the replacement.
+    let mut engine = Engine::new(EngineConfig::default());
+    let errors = engine
+        .load_str(
+            "(deftemplate item (slot old))
+             (deffunction f () (assert (item (old 1))))
+             (deftemplate item (slot new))",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&errors[..], [error] if error.to_string().contains("[CSTRCPSR4]")),
+        "{errors:?}"
+    );
+}
+
+/// Issue #457: an initializer cannot run a rejected callable, whose fault may
+/// be in a branch that would not have run. CLIPS 6.30 rejects all three.
+#[test]
+fn a_rejected_function_cannot_define_a_global() {
+    let mut engine = Engine::new(EngineConfig::default());
+    let errors: Vec<_> = engine
+        .load_str(
+            "(deffunction f (?x) (if (> ?x 0) then ok else (missing)))
+             (defglobal ?*x* = (f 1))
+             (defrule r => (printout t \"x=\" ?*x* crlf))",
+        )
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    for (error, expected) in errors.iter().zip(["missing", "`f`", "?*x*"]) {
+        assert!(error.contains(expected), "{errors:?}");
+    }
+    assert!(engine.get_global("x").is_none());
+    assert!(engine.rules().is_empty());
 }
 
 #[test]
