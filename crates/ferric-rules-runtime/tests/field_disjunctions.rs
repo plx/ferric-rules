@@ -201,18 +201,6 @@ fn negated_exists_over_a_disjunction_compiles_to_one_rule() {
     assert_eq!(keys, ["1", "1", "2"]);
 }
 
-fn assert_load_error(source: &str, message: &str) {
-    let mut engine = Engine::new(EngineConfig::default());
-    let errors = engine.load_str(source).expect_err(source);
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.to_string().contains(message)),
-        "{source}: {errors:?}"
-    );
-    assert!(engine.rules().is_empty(), "{source}");
-}
-
 #[test]
 fn a_general_alternative_works_in_either_order_in_a_negated_position() {
     for field in ["?x&?k|:(> (* ?x ?x) ?k)", "?x&:(> (* ?x ?x) ?k)|?k"] {
@@ -241,11 +229,30 @@ fn a_general_alternative_works_in_either_order_in_a_negated_position() {
         fire(&mut engine, 1);
         assert_eq!(engine.get_output("t"), Some("1\n"), "{field}");
     }
-    // A negated predicate is rejected in an alternative as it is on its own.
-    for field in ["?x&?k|~:(> ?x 1)", "?x&~:(> ?x 1)|?k"] {
-        assert_load_error(
-            &format!("(defrule unsupported (key ?k) (item {field}) =>)"),
-            "only negated literals",
+}
+
+#[test]
+fn a_negated_predicate_or_return_value_works_alone_and_in_an_alternative() {
+    for (condition, expected) in [
+        ("(item ?x&~:(> ?x 1))", "1\n0\n"),
+        ("(item ?x&~=(+ ?k 2))", "5\n1\n0\n"),
+        ("(item ?x&?k|~:(> ?x 0))", "5\n0\n"),
+        ("(item ?x&~:(> ?x 0)|?k)", "5\n0\n"),
+        ("(item ?x) (not (item ~:(< ?x 8)))", "7\n5\n1\n0\n"),
+        ("(item ?x) (not (item ~=(+ ?x 0)))", ""),
+        ("(item ?x) (exists (item ~=(+ ?x 0)&:(= ?x 7)))", "7\n"),
+    ] {
+        let mut engine = Engine::with_rules(&format!(
+            "(defrule select (key ?k) {condition} => (printout t ?x crlf))
+             (deffacts seed (key 5) (item 0) (item 1) (item 5) (item 7))"
+        ))
+        .unwrap();
+        engine.reset().unwrap();
+        fire(&mut engine, expected.lines().count());
+        assert_eq!(
+            engine.get_output("t").unwrap_or(""),
+            expected,
+            "{condition}"
         );
     }
 }

@@ -343,7 +343,7 @@ including all commonly used conditional elements and RHS actions.
 
 | Connective | Meaning | Example |
 |------------|---------|---------|
-| `~` | Negation | `(color ~red)` |
+| `~` | Negation of one literal, variable, `:` or `=` constraint | `(color ~red)` |
 | `\|` | Disjunction | `(color red\|blue)` |
 | `&` | Conjunction | `(value ?x&~0)` |
 
@@ -356,8 +356,8 @@ alternatives must already be bound.
 A field may be tested by any function call: a predicate constraint
 `:(call)` holds when the call is not FALSE, and a return-value constraint
 `=(call)` when the field is `eq` to its result. Both work in every fact
-pattern, including one inside `not`, `exists` or `forall`, and as an
-alternative of a `|` field:
+pattern, including one inside `not`, `exists` or `forall`, as an alternative
+of a `|` field, and after `~`, which holds when the constraint does not:
 
 ```clp
 (anchor ?min)

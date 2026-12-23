@@ -15099,6 +15099,19 @@
         "retract",
         "salience"
       ]
+    },
+    {
+      "path": "patterns/446_negated_field_expressions.clp",
+      "level": "interaction",
+      "covers": [
+        "field-constraints",
+        "predicate-constraint",
+        "return-value-constraint",
+        "not",
+        "exists",
+        "deftemplate",
+        "multifield"
+      ]
     }
   ]
 }

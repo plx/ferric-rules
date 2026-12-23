@@ -1,0 +1,17 @@
+pred 1
+ret b
+ret 7
+ret 1
+join b
+join 5
+join 1
+slot 2
+neg2 5
+alt 7
+alt 5
+alt 1
+multi (1 2)
+exists
+only
+only
+only

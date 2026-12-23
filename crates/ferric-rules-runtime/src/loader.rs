@@ -5060,11 +5060,30 @@ impl Engine {
                     // ~? or ~$? — negated wildcard, effectively a no-op
                     // (matches nothing? or everything?) — treat as accept-all
                 }
-                _ => {
+                Constraint::Predicate(expr, _) => {
+                    let test =
+                        self.compile_match_expression(expr, "predicate constraint translation")?;
+                    generated_tests.push(crate::evaluator::RuntimeExpr::Call {
+                        name: "not".to_owned(),
+                        args: vec![test],
+                        span: None,
+                    });
+                }
+                Constraint::ReturnValue(..) => {
+                    let slot_var = self.ensure_slot_runtime_variable(
+                        slot,
+                        variable_slots,
+                        seen_variable_slots,
+                        slot_runtime_vars,
+                        internal_slot_var_seed,
+                    )?;
+                    generated_tests.push(self.constraint_runtime_expr(constraint, &slot_var)?);
+                }
+                Constraint::Not(..) | Constraint::And(..) | Constraint::Or(..) => {
                     return Err(Self::unsupported_constraint(
                         "not",
                         span,
-                        "only negated literals (~<literal>) and negated variables (~?var) are supported",
+                        "`~` applies to one literal, variable, `:` or `=` constraint",
                     ));
                 }
             },
