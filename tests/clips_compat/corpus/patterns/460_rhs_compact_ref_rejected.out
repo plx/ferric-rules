@@ -1,0 +1,8 @@
+
+[PRCCODE3] Undefined variable x:n referenced in RHS of defrule.
+
+ERROR:
+(defrule MAIN::r
+   ?x <- (p)
+   =>
+   (printout t ?x:n crlf))

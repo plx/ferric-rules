@@ -12,6 +12,7 @@ use crate::engine::{Engine, FactIdentity};
 use crate::evaluator::{self, EvalContext, RuntimeExpr};
 use crate::loader::{LoadError, TemplateLookupError};
 use crate::modules::ModuleId;
+use crate::variable_validation::CheckedReads;
 
 /// Fact identity is fixed when a definition is registered. Values are evaluated
 /// against the current globals and callable definitions whenever it is asserted.
@@ -426,14 +427,14 @@ impl Engine {
         )
         .map_err(|(span, message)| invalid_at(span, &message))?;
         self.validate_expression_query_declarations(expression, module, None)?;
-        crate::query_validation::validate_query_scopes(
-            std::iter::once(expression),
-            HashSet::new(),
-            &HashSet::new(),
+        crate::variable_validation::check_body(
             self,
             module,
+            std::iter::once(expression),
+            &HashSet::new(),
+            CheckedReads::ResultQueries,
         )
-        .map_err(|(span, message)| invalid_at(span, &message))?;
+        .map_err(|undefined| undefined.into_error("root expression"))?;
         self.validate_action_expr_as_expression(
             expression,
             module,
@@ -501,7 +502,13 @@ impl Engine {
         allow_local_reads: bool,
     ) -> Result<RuntimeExpr, LoadError> {
         if !allow_local_reads {
-            self.validate_fact_initializer_bindings(expression, module)?;
+            crate::variable_validation::check_closed_expression(
+                self,
+                module,
+                expression,
+                &HashSet::new(),
+            )
+            .map_err(|undefined| undefined.into_error("fact initializer"))?;
         }
         // Reading an undefined global waits until the field is evaluated, but
         // CLIPS resolves a `bind` target when it parses the call.

@@ -343,6 +343,10 @@ pub(crate) type CompactFactBindings = std::collections::HashMap<String, CompactF
 pub(crate) struct CompactFactBinding {
     address: FactAddress,
     retained: Option<Arc<Fact>>,
+    /// Whether this is the address of a rule pattern rather than a query
+    /// member. Only a rule from an older snapshot reads slots of one: CLIPS
+    /// 6.30 takes `?f:slot` outside a query as a variable of that whole name.
+    pattern: bool,
 }
 
 impl CompactFactBinding {
@@ -350,6 +354,14 @@ impl CompactFactBinding {
         Self {
             address,
             retained: None,
+            pattern: false,
+        }
+    }
+
+    pub(crate) fn pattern(address: FactAddress) -> Self {
+        Self {
+            pattern: true,
+            ..Self::live(address)
         }
     }
 
@@ -357,6 +369,7 @@ impl CompactFactBinding {
         Self {
             address,
             retained: Some(fact),
+            pattern: false,
         }
     }
 
@@ -7619,6 +7632,22 @@ fn builtin_fact_relation(
     Ok(Value::Symbol(sym))
 }
 
+fn compact_slot_name<'a>(
+    ctx: &'a EvalContext<'_>,
+    slot: ferric_rules_core::Symbol,
+    span: Option<&SourceSpan>,
+) -> Result<&'a str, EvalError> {
+    ctx.engine
+        .symbol_table
+        .resolve_symbol_str(slot)
+        .ok_or_else(|| EvalError::TypeError {
+            function: COMPACT_FACT_SLOT_REF.into(),
+            expected: "registered slot symbol".into(),
+            actual: "unknown symbol".into(),
+            span: span.cloned(),
+        })
+}
+
 /// Resolve the parser's compact fact-slot form without evaluating the member
 /// name as an ordinary variable. Query membership survives loop shadowing.
 fn builtin_compact_fact_slot_ref(
@@ -7651,31 +7680,22 @@ fn builtin_compact_fact_slot_ref(
             span: span.cloned(),
         });
     };
-    let slot_name = ctx
-        .engine
-        .symbol_table
-        .resolve_symbol_str(*slot)
-        .ok_or_else(|| EvalError::TypeError {
-            function: COMPACT_FACT_SLOT_REF.into(),
-            expected: "registered slot symbol".into(),
-            actual: "unknown symbol".into(),
-            span: span.cloned(),
-        })?;
     let member = ctx
         .compact_fact_bindings
         .and_then(|bindings| bindings.get(name));
-    let Some(member) = member else {
+    if member.map_or(true, |member| member.pattern) {
         // A colon is also legal in an ordinary local name. Only an active
         // lexical fact member takes precedence over that exact full name.
-        let full_name = format!("{name}:{slot_name}");
+        let full_name = format!("{name}:{}", compact_slot_name(ctx, *slot, span)?);
         if let Some(value) = ordinary_binding(ctx, &full_name) {
             return Ok(value);
         }
-        return Err(EvalError::UnboundVariable {
-            name: name.clone(),
-            span: span.cloned(),
-        });
-    };
+    }
+    let member = member.ok_or_else(|| EvalError::UnboundVariable {
+        name: name.clone(),
+        span: span.cloned(),
+    })?;
+    let slot_name = compact_slot_name(ctx, *slot, span)?;
     let fact = member
         .record(&ctx.engine.fact_base, ctx.engine.fact_epoch)
         .ok_or_else(|| EvalError::TypeError {
@@ -8638,7 +8658,7 @@ mod tests {
             .load_str(
                 "(deffunction isolated (?f) (bind ?temporary 7) (bind ?f 8) (return ?temporary))
                          (deffunction failed () (bind ?temporary 9) (/ 1 0))
-                         (deffunction absent () ?temporary)",
+                         (deffunction absent () (if FALSE then (bind ?temporary 9)) ?temporary)",
             )
             .unwrap();
         let mut locals = CallableLocals::default();
@@ -8662,6 +8682,36 @@ mod tests {
                     .structural_eq(&Value::Integer(100)));
             }
         });
+    }
+
+    /// Loading rejects `?f:slot` for a pattern address `?f`, but a rule from an
+    /// older snapshot can still hold one.
+    #[test]
+    fn compact_reference_to_a_pattern_address_yields_to_a_local_of_that_name() {
+        let (mut engine, fact) = compact_test_engine();
+        let address = crate::fact_address::make_fact_address(
+            &engine.fact_base,
+            engine.initial_fact_id,
+            engine.fact_epoch,
+            engine.fact_index_starts_at_zero,
+            fact,
+        )
+        .unwrap();
+        let slot = compact_ref(&mut engine, "f", "value");
+        for (binding, with_local) in [
+            (CompactFactBinding::pattern(address.clone()), 99),
+            (CompactFactBinding::live(address), 10),
+        ] {
+            let scope = CompactFactBindings::from([("f".into(), binding)]);
+            let mut locals = CallableLocals::default();
+            with_compact_local_context(&mut engine, Some(&scope), Some(&mut locals), |ctx| {
+                assert!(eval(ctx, &slot).unwrap().structural_eq(&Value::Integer(10)));
+                eval(ctx, &local_bind("f:value", vec![int(99)])).unwrap();
+                assert!(eval(ctx, &slot)
+                    .unwrap()
+                    .structural_eq(&Value::Integer(with_local)));
+            });
+        }
     }
 
     fn expression_query(

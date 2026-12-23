@@ -328,9 +328,17 @@ including all commonly used conditional elements and RHS actions.
 ### Variable Binding
 
 - Variables bind on first occurrence and must be consistent across all
-  patterns in the rule.
+  patterns in the rule. Only a variable that starts its field binds: in
+  `?x&~?y`, `5&?y` or `?y|5`, `?y` has to be bound already.
+- `?x:n` in a pattern is a variable of that whole name.
 - Fact-address variables (`?f <- (pattern)`) capture the fact identity for
   use in `retract`/`modify`/`duplicate`.
+- The RHS may read the variables of positive patterns and every local that it
+  binds anywhere, even above the `bind`; a read that runs before the `bind` is a
+  run-time error. A loop variable is visible only in its loop body. Any other
+  read is rejected at load (`[PRCCODE3]`). See
+  [Pattern Nesting Restrictions](#pattern-nesting-restrictions) for reads in
+  conditions.
 
 ### Constraint Connectives
 
@@ -566,7 +574,8 @@ query sees facts its bodies assert and skips facts they retract;
 `delayed-do-for-all-facts` selects every tuple before it runs a body, and its
 members keep their slot values after a body retracts them. Predicates and
 bodies can read `?f:slot`, and bodies can `retract`, `modify` or `duplicate`
-query members. `any-factp`, `find-fact` and `find-all-facts` work in RHS
+query members. As in CLIPS 6.30, `?f:slot` outside a query of `?f` is an ordinary
+variable of that whole name, not a slot of the fact that `?f` holds. `any-factp`, `find-fact` and `find-all-facts` work in RHS
 expressions, deffunctions and methods; the find forms return a multifield of
 [fact addresses](#fact-addresses).
 
@@ -1090,10 +1099,13 @@ an `or` or `and` beneath them, is local to that conditional element. A `test`,
 at rule level or nested inside `not`, `exists`, or `forall`, may read only
 variables bound before it in its own scope: by an earlier positive pattern at
 its level or in an enclosing group, by its `forall` antecedent, or by every
-branch of an earlier `or`. Like CLIPS (`[ANALYSIS4]`), Ferric rejects at load a
-`test` that reads a variable local to an earlier negation or quantifier, a
-variable bound nowhere before it, or one bound in only some `or` branches. It
-also rejects a RHS reference unless a positive pattern binds it (`[PRCCODE3]`).
+branch of an earlier `or`. A field constraint may also read the variables that
+its own pattern binds earlier, and its pattern's fact address. Like CLIPS
+(`[ANALYSIS4]`), Ferric rejects at load a `test`, predicate, return-value or
+connected constraint that reads a variable local to an earlier negation or
+quantifier, a variable bound nowhere before it, or one bound in only some `or`
+branches. It also rejects a RHS reference unless a positive pattern or the RHS
+itself binds it (`[PRCCODE3]`).
 
 ### Logical support
 
@@ -1226,7 +1238,9 @@ Ferric supports user-defined functions via `deffunction`.
 Within a deffunction or method, `(bind ?name <value>)` creates or updates a
 local that lasts for the rest of the call, and can rebind a parameter; each
 call has its own locals. `(bind ?name)` removes the local, so a parameter reads
-its argument again. Loop iterators cannot be rebound.
+its argument again. Loop iterators cannot be rebound. As in a
+[rule's RHS](#variable-binding), a body that reads a name which is neither a
+parameter nor bound anywhere in it is rejected at load (`[PRCCODE3]`).
 
 ```clp
 (deffunction double (?x) (* ?x 2))

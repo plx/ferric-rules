@@ -1,0 +1,8 @@
+
+[PRCCODE3] Undefined variable y referenced in method.
+
+ERROR:
+(defmethod MAIN::g
+   ((?x INTEGER))
+   (+ ?x ?y)
+   )

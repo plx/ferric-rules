@@ -503,7 +503,7 @@ fn syntax_slots_do_not_declare_phantom_callable_query_variables() {
             assert!(
                 errors
                     .iter()
-                    .any(|error| error.to_string().contains("undefined variable ?ghost")),
+                    .any(|error| error.to_string().contains("Undefined variable ghost")),
                 "{definition}: {errors:?}"
             );
         }

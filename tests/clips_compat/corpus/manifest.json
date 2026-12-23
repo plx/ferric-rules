@@ -14501,6 +14501,132 @@
         "focus",
         "reset"
       ]
+    },
+    {
+      "path": "patterns/460_rhs_compact_ref_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "compile-time-validation",
+        "unbound-variable",
+        "compact-slot-reference"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/460_deffunction_undefined_variable_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "compile-time-validation",
+        "unbound-variable"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/460_method_body_undefined_variable_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "compile-time-validation",
+        "unbound-variable"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/460_method_query_compact_ref_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "method-query",
+        "compile-time-validation",
+        "compact-slot-reference"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/460_test_compact_ref_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "test-ce",
+        "compile-time-validation",
+        "compact-slot-reference"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/460_loop_variable_after_loop_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "progn$",
+        "compile-time-validation",
+        "unbound-variable"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/460_predicate_unbound_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "compile-time-validation",
+        "unbound-variable"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/460_return_value_unbound_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "return-value-constraint",
+        "not",
+        "compile-time-validation",
+        "unbound-variable"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/460_connected_variable_unbound_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "connected-constraint",
+        "compile-time-validation",
+        "unbound-variable"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/460_local_scopes.clp",
+      "level": "interaction",
+      "covers": [
+        "bind",
+        "loop-for-count",
+        "while",
+        "deffunction",
+        "defmethod",
+        "compact-slot-reference",
+        "fact-query"
+      ]
+    },
+    {
+      "path": "patterns/460_condition_variable_scopes.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "connected-constraint",
+        "or",
+        "not",
+        "forall",
+        "test-ce"
+      ]
+    },
+    {
+      "path": "patterns/460_colon_in_variable_name.clp",
+      "level": "boundary",
+      "covers": [
+        "variable-names",
+        "connected-constraint",
+        "template-pattern"
+      ]
     }
   ]
 }

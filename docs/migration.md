@@ -160,6 +160,22 @@ something calls it, and is removed otherwise (see
 reloads deffunctions should not rely on the old one surviving an `Err`. Rules,
 deffacts, deftemplates and methods still keep their previous definition.
 
+## Pre-1.0 load-time validation
+
+Ferric now rejects more constructs when it loads them, as CLIPS 6.30 does.
+These used to load and fail, or silently never match, when they ran:
+
+- A deffunction or method body that reads a variable it does not define
+  (`[PRCCODE3]`).
+- `?f:slot` outside a fact query of `?f`, including for the address of a rule
+  pattern. Bind the slot in the pattern, `(item (n ?n))`, or call
+  `(fact-slot-value ?f n)`.
+- A predicate, return-value or connected field constraint that reads a variable
+  nothing before it binds (`[ANALYSIS4]`), such as `(a ?x&~?y)` or `(a 5&?y)`
+  without an earlier `?y`.
+
+A rule may now read a local above its `bind`, which was rejected before.
+
 ## Expression effects and source lifecycle
 
 Fact mutation, `halt`, `focus`, `reset`, `clear`, and action queries now work

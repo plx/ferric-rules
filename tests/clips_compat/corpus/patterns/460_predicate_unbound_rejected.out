@@ -1,0 +1,9 @@
+
+[ANALYSIS4] Variable ?y found in the expression (neq ?x ?y)
+was referenced in CE #1 slot a before being defined.
+
+ERROR:
+(defrule MAIN::r
+   (pair (a ?x&:(neq ?x ?y)) (b ?y))
+   =>
+   (printout t loaded crlf))

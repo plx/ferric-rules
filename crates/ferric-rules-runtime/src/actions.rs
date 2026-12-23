@@ -614,8 +614,8 @@ pub(crate) fn bind_fact_addresses(
     }
 }
 
-/// Compact `?f:slot` references read the pattern fact even when a loop or
-/// query later reuses the ordinary variable name.
+/// Bind pattern addresses for the compact `?f:slot` references of a rule from
+/// an older snapshot; see [`CompactFactBinding::pattern`].
 fn seed_compact_fact_addresses(
     collected_facts: &[FactId],
     addresses: &HashMap<String, usize>,
@@ -637,7 +637,7 @@ fn seed_compact_fact_addresses(
         }) {
             compact_facts.insert(
                 name.strip_prefix("$?").unwrap_or(name).to_string(),
-                CompactFactBinding::live(address),
+                CompactFactBinding::pattern(address),
             );
         }
     }
@@ -2024,7 +2024,6 @@ mod tests {
                  (deftemplate count (slot n))
                  (defrule plain ?c <- (count (n ?n)) (a ?a) (b ?b) (test (neq ?a ?b)) =>)
                  (defrule query ?f <- (p (x ?)) (test (any-factp ((?x p)) (eq ?x ?f))) =>)
-                 (defrule slot ?f <- (p (x ?)) (test (eq ?f:x 1)) =>)
                  (defrule pair ?f <- (p (x ?)) ?g <- (count (n ?)) (test (eq ?f ?g)) =>)
                  (defrule branch ?f <- (p (x ?))
                    (test (if (eq 1 1) then (progn$ (?v (create$ 1)) (eq ?v ?f)) else FALSE))
@@ -2034,7 +2033,6 @@ mod tests {
         let expectations = [
             ("plain", false),
             ("query", true),
-            ("slot", true),
             ("pair", true),
             ("branch", true),
         ];
@@ -2084,6 +2082,18 @@ mod tests {
         };
         assert!(runtime_expr_reads_fact_addresses(&effect("f"), &addresses));
         assert!(!runtime_expr_reads_fact_addresses(&effect("g"), &addresses));
+        // Only a rule from an older snapshot has a slot reference to a pattern
+        // address in a condition.
+        let slot = |name: &str| RuntimeExpr::Call {
+            name: crate::evaluator::COMPACT_FACT_SLOT_REF.to_owned(),
+            args: vec![RuntimeExpr::BoundVar {
+                name: name.to_owned(),
+                span: None,
+            }],
+            span: None,
+        };
+        assert!(runtime_expr_reads_fact_addresses(&slot("f"), &addresses));
+        assert!(!runtime_expr_reads_fact_addresses(&slot("g"), &addresses));
         assert!(!runtime_expr_reads_fact_addresses(
             &raw_if("f"),
             &HashMap::new()

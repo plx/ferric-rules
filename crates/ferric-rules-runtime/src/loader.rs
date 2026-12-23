@@ -33,6 +33,7 @@ use crate::forward_references::ForwardReferences;
 use crate::functions::{insert_module_entry, remove_module_entry, UserFunction};
 use crate::templates::RegisteredTemplate;
 use crate::tracing_support::{ferric_event, ferric_span};
+use crate::variable_validation::{variable_name, CheckedReads};
 // GenericRegistry accessed via self.generics (field on Engine)
 
 /// Derived name index, rebuilt from definitions when restoring a snapshot.
@@ -245,17 +246,6 @@ struct AlphaDisjunction {
     constraint: Constraint,
     /// Where its predicate goes among the generated tests, in field order.
     generated_at: usize,
-}
-
-struct RuleRhsScope<'a> {
-    engine: &'a Engine,
-    module: crate::modules::ModuleId,
-    exported: &'a HashSet<String>,
-    existential: &'a HashSet<String>,
-    allow_local_reads: bool,
-    /// Set when validating an LHS `test` CE, whose unbound reads are reported
-    /// at the test expression instead of as RHS variables.
-    lhs_test: Option<ferric_rules_parser::Span>,
 }
 
 /// A construct that CLIPS rejects unless every function it calls is declared.
@@ -763,14 +753,6 @@ impl Engine {
         module: crate::modules::ModuleId,
         name: &str,
     ) -> Result<(), LoadError> {
-        let scope = RuleRhsScope {
-            engine: self,
-            module,
-            exported: parameters,
-            existential: &HashSet::new(),
-            allow_local_reads: true,
-            lhs_test: None,
-        };
         let context = format!("defmethod `{name}`");
         for query in queries {
             crate::evaluator::validate_action_depth(query)
@@ -811,7 +793,8 @@ impl Engine {
                     expression.push_children(&mut pending);
                 }
             }
-            Self::validate_rule_rhs_expr(&context, query, &scope, &mut HashSet::new())?;
+            crate::variable_validation::check_closed_expression(self, module, query, parameters)
+                .map_err(|undefined| undefined.into_error(&format!("method of `{name}`")))?;
             self.validate_expression_query_declarations(query, module, Some(name))?;
             self.validate_action_expr_as_expression(query, module, &context, &HashSet::new())?;
         }
@@ -1210,6 +1193,7 @@ impl Engine {
             module,
         )?;
         self.validate_callable_locals(
+            &format!("deffunction `{}`", function.name),
             &function.body,
             function
                 .parameters
@@ -1259,6 +1243,7 @@ impl Engine {
         let expressions: Vec<_> = method_queries(&method).chain(&method.body).collect();
         self.prepare_callable_expressions(&expressions, &method.span, module)?;
         self.validate_callable_locals(
+            &format!("method of `{}`", method.name),
             &method.body,
             method
                 .parameters
@@ -1314,27 +1299,24 @@ impl Engine {
         }
     }
 
-    /// Check a callable body's uses of its parameters and iteration variables.
+    /// Check a callable body's uses of its parameters and local variables.
     fn validate_callable_locals<'a>(
         &self,
+        construct: &str,
         body: &[ActionExpr],
         parameters: impl Iterator<Item = &'a String>,
         module: crate::modules::ModuleId,
     ) -> Result<(), LoadError> {
-        let ordinary = parameters
-            .map(|name| Self::existential_scope_variable_name(name).to_owned())
-            .collect();
-        crate::query_validation::validate_query_scopes(
-            body,
-            ordinary,
-            &HashSet::new(),
+        crate::variable_validation::check_body(
             self,
             module,
+            body.iter(),
+            &parameters.cloned().collect(),
+            CheckedReads::Named,
         )
-        .and_then(|()| {
-            crate::callable_validation::validate_iterator_binds_with_templates(body, &|name| {
-                self.resolve_template_id(name, module).is_ok()
-            })
+        .map_err(|undefined| undefined.into_error(construct))?;
+        crate::callable_validation::validate_iterator_binds_with_templates(body, &|name| {
+            self.resolve_template_id(name, module).is_ok()
         })
         .map_err(|(span, message)| Self::compile_error_at(&span, &message))
     }
@@ -2070,7 +2052,11 @@ impl Engine {
         if !validation_errors.is_empty() {
             return Err(LoadError::Validation(validation_errors));
         }
-        self.validate_rule_test_scopes(rule)?;
+        crate::variable_validation::validate_conditions(
+            self,
+            self.module_registry.current_module(),
+            rule,
+        )?;
 
         // Pre-process: distribute or CEs inside NCC/exists contexts.
         // This transforms patterns like (not (and A (or B C))) into
@@ -3100,7 +3086,7 @@ impl Engine {
     ) -> Result<(), LoadError> {
         if call.name == "bind" {
             if let Some(ActionExpr::Variable(name, span)) = call.args.first() {
-                if query_members.contains(Self::existential_scope_variable_name(name)) {
+                if query_members.contains(variable_name(name)) {
                     return Err(Self::compile_error_at(
                         span,
                         &format!("[FACTQPSR3] cannot rebind query member ?{name}"),
@@ -3462,177 +3448,6 @@ impl Engine {
         }
     }
 
-    /// Query predicates use the bindings available at their source CE, with
-    /// each quantified subnetwork retaining its own local binding scope.
-    fn validate_lhs_pattern_queries(
-        &self,
-        pattern: &Pattern,
-        ordinary: &mut HashSet<String>,
-        compact: &mut HashSet<String>,
-    ) -> Result<(), LoadError> {
-        let mut constraints = Vec::new();
-        match pattern {
-            Pattern::Ordered(fact) => {
-                constraints.extend(&fact.constraints);
-            }
-            Pattern::Template(fact) => {
-                constraints.extend(
-                    fact.slot_constraints
-                        .iter()
-                        .flat_map(|slot| &slot.constraints),
-                );
-            }
-            Pattern::Assigned {
-                variable, pattern, ..
-            } => {
-                ordinary.insert(variable.clone());
-                self.validate_lhs_pattern_queries(pattern, ordinary, compact)?;
-            }
-            Pattern::And(children, _) | Pattern::Logical(children, _) => {
-                for child in children {
-                    self.validate_lhs_pattern_queries(child, ordinary, compact)?;
-                }
-            }
-            Pattern::Not(inner, _) => {
-                self.validate_lhs_pattern_queries(
-                    inner,
-                    &mut ordinary.clone(),
-                    &mut compact.clone(),
-                )?;
-            }
-            Pattern::Exists(children, _) | Pattern::Forall(children, _) => {
-                let mut ordinary = ordinary.clone();
-                let mut compact = compact.clone();
-                for child in children {
-                    self.validate_lhs_pattern_queries(child, &mut ordinary, &mut compact)?;
-                }
-            }
-            Pattern::Or(children, _) => {
-                for child in children {
-                    self.validate_lhs_pattern_queries(
-                        child,
-                        &mut ordinary.clone(),
-                        &mut compact.clone(),
-                    )?;
-                }
-            }
-            Pattern::Test(expression, _) => {
-                self.validate_lhs_query_expression(expression, ordinary, compact)?;
-            }
-        }
-        for constraint in constraints {
-            self.validate_lhs_constraint_queries(constraint, ordinary, compact, true)?;
-        }
-        Ok(())
-    }
-
-    fn validate_lhs_constraint_queries(
-        &self,
-        constraint: &Constraint,
-        ordinary: &mut HashSet<String>,
-        compact: &HashSet<String>,
-        binding_allowed: bool,
-    ) -> Result<(), LoadError> {
-        match constraint {
-            Constraint::Variable(name, _) | Constraint::MultiVariable(name, _)
-                if binding_allowed =>
-            {
-                ordinary.insert(name.clone());
-            }
-            Constraint::Predicate(expression, _) | Constraint::ReturnValue(expression, _) => {
-                self.validate_lhs_query_expression(expression, ordinary, compact)?;
-            }
-            Constraint::Not(inner, _) => {
-                self.validate_lhs_constraint_queries(inner, ordinary, compact, false)?;
-            }
-            Constraint::And(children, _) => {
-                for child in children {
-                    self.validate_lhs_constraint_queries(
-                        child,
-                        ordinary,
-                        compact,
-                        binding_allowed,
-                    )?;
-                }
-            }
-            Constraint::Or(children, _) => {
-                for child in children {
-                    self.validate_lhs_constraint_queries(child, ordinary, compact, false)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn validate_lhs_query_expression(
-        &self,
-        expression: &SExpr,
-        ordinary: &HashSet<String>,
-        compact: &HashSet<String>,
-    ) -> Result<(), LoadError> {
-        let expression =
-            ferric_rules_parser::interpret_action_expr(expression).map_err(LoadError::Interpret)?;
-        crate::query_validation::validate_lhs_query_scopes(
-            &expression,
-            ordinary.clone(),
-            compact,
-            self,
-            self.module_registry.current_module(),
-        )
-        .map_err(|(span, message)| Self::compile_error_at(&span, &message))
-    }
-
-    /// Alternatives test existing variables; they cannot introduce bindings.
-    fn validate_disjunction_bindings(
-        pattern: &Pattern,
-        bound: &mut HashSet<String>,
-    ) -> Result<(), LoadError> {
-        match pattern {
-            Pattern::Ordered(ordered) => {
-                for constraint in &ordered.constraints {
-                    Self::validate_constraint_disjunction_bindings(constraint, bound, false)?;
-                }
-            }
-            Pattern::Template(template) => {
-                for constraint in template
-                    .slot_constraints
-                    .iter()
-                    .flat_map(|slot| &slot.constraints)
-                {
-                    Self::validate_constraint_disjunction_bindings(constraint, bound, false)?;
-                }
-            }
-            Pattern::Assigned {
-                variable, pattern, ..
-            } => {
-                bound.insert(variable.clone());
-                Self::validate_disjunction_bindings(pattern, bound)?;
-            }
-            Pattern::And(children, _) | Pattern::Logical(children, _) => {
-                for child in children {
-                    Self::validate_disjunction_bindings(child, bound)?;
-                }
-            }
-            Pattern::Not(inner, _) => {
-                Self::validate_disjunction_bindings(inner, &mut bound.clone())?;
-            }
-            Pattern::Exists(children, _) | Pattern::Forall(children, _) => {
-                let mut local = bound.clone();
-                for child in children {
-                    Self::validate_disjunction_bindings(child, &mut local)?;
-                }
-            }
-            Pattern::Or(children, _) => {
-                for child in children {
-                    Self::validate_disjunction_bindings(child, &mut bound.clone())?;
-                }
-            }
-            Pattern::Test(..) => {}
-        }
-        Ok(())
-    }
-
     /// In test CEs and in `:`/`=` constraints CLIPS rejects a `break` outside
     /// every loop of the expression (PRCDRPSR2), and a `bind` of a loop
     /// variable (PRCDRPSR1, MULTIFUN2).
@@ -3692,41 +3507,6 @@ impl Engine {
             .map_err(|(span, message)| Self::compile_error_at(&span, &message))
     }
 
-    fn validate_constraint_disjunction_bindings(
-        constraint: &Constraint,
-        bound: &mut HashSet<String>,
-        alternative: bool,
-    ) -> Result<(), LoadError> {
-        match constraint {
-            Constraint::Variable(name, span) | Constraint::MultiVariable(name, span) => {
-                if alternative && !bound.contains(name) {
-                    let message = format!(
-                        "variable ?{name} in a field disjunction is referenced before being bound"
-                    );
-                    return Err(Self::compile_error_at(span, &message));
-                }
-                if !alternative {
-                    bound.insert(name.clone());
-                }
-            }
-            Constraint::And(parts, _) => {
-                for part in parts {
-                    Self::validate_constraint_disjunction_bindings(part, bound, alternative)?;
-                }
-            }
-            Constraint::Or(parts, _) => {
-                for part in parts {
-                    Self::validate_constraint_disjunction_bindings(part, bound, true)?;
-                }
-            }
-            Constraint::Not(inner, _) if alternative => {
-                Self::validate_constraint_disjunction_bindings(inner, bound, true)?;
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
     fn collect_existential_local_variables(pattern: &Pattern, variables: &mut HashSet<String>) {
         match pattern {
             Pattern::Exists(children, _) | Pattern::Forall(children, _) => {
@@ -3752,340 +3532,6 @@ impl Engine {
                 }
             }
             Pattern::Ordered(_) | Pattern::Template(_) | Pattern::Test(_, _) => {}
-        }
-    }
-
-    /// CLIPS rejects a `test` CE that reads a variable no earlier CE in its
-    /// scope binds ([ANALYSIS4]), wherever the test is nested. Walk the source
-    /// conditions in order, before normalization rewrites their scopes, so a
-    /// dormant unbound read never becomes a silent match failure.
-    fn validate_rule_test_scopes(&self, rule: &RuleConstruct) -> Result<(), LoadError> {
-        let mut available = HashSet::new();
-        let mut local = HashSet::new();
-        for pattern in &rule.patterns {
-            self.validate_test_scope_in(&rule.name, pattern, &mut available, &mut local)?;
-        }
-        Ok(())
-    }
-
-    /// `available` holds the names bound so far in this scope; `local`
-    /// accumulates names bound beneath any negation or quantifier, which never
-    /// escape it, so their reads get the not-exported diagnostic.
-    fn validate_test_scope_in(
-        &self,
-        rule_name: &str,
-        pattern: &Pattern,
-        available: &mut HashSet<String>,
-        local: &mut HashSet<String>,
-    ) -> Result<(), LoadError> {
-        match pattern {
-            Pattern::Ordered(_) | Pattern::Template(_) => {
-                Self::collect_pattern_binding_variables(pattern, available);
-            }
-            Pattern::Assigned {
-                variable, pattern, ..
-            } => {
-                self.validate_test_scope_in(rule_name, pattern, available, local)?;
-                available.insert(variable.clone());
-            }
-            Pattern::And(children, _) | Pattern::Logical(children, _) => {
-                for child in children {
-                    self.validate_test_scope_in(rule_name, child, available, local)?;
-                }
-            }
-            // A later CE sees only the names every alternative binds.
-            Pattern::Or(children, _) => {
-                let mut common: Option<HashSet<String>> = None;
-                for child in children {
-                    let mut branch = available.clone();
-                    self.validate_test_scope_in(rule_name, child, &mut branch, local)?;
-                    common = Some(match common {
-                        Some(common) => common.intersection(&branch).cloned().collect(),
-                        None => branch,
-                    });
-                }
-                if let Some(common) = common {
-                    *available = common;
-                }
-            }
-            Pattern::Not(inner, _) => {
-                let mut scope = available.clone();
-                self.validate_test_scope_in(rule_name, inner, &mut scope, local)?;
-                local.extend(scope.difference(available).cloned());
-            }
-            // A forall consequent sees the antecedent, so its children share
-            // one scope, as `exists` children do.
-            Pattern::Exists(children, _) | Pattern::Forall(children, _) => {
-                let mut scope = available.clone();
-                for child in children {
-                    self.validate_test_scope_in(rule_name, child, &mut scope, local)?;
-                }
-                local.extend(scope.difference(available).cloned());
-            }
-            Pattern::Test(expression, _) => {
-                // Expressions the action interpreter cannot read keep their
-                // existing translation diagnostics.
-                let Ok(action) = ferric_rules_parser::interpret_action_expr(expression) else {
-                    return Ok(());
-                };
-                let scope = RuleRhsScope {
-                    engine: self,
-                    module: self.module_registry.current_module(),
-                    exported: available,
-                    existential: local,
-                    allow_local_reads: false,
-                    lhs_test: Some(expression.span()),
-                };
-                Self::validate_rule_rhs_expr(
-                    &format!("rule `{rule_name}`"),
-                    &action,
-                    &scope,
-                    &mut HashSet::new(),
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_rule_rhs_scope(
-        &self,
-        rule: &RuleConstruct,
-        existential_locals: &HashSet<String>,
-        exported_variables: &HashSet<String>,
-    ) -> Result<(), LoadError> {
-        let scope = RuleRhsScope {
-            engine: self,
-            module: self.module_registry.current_module(),
-            exported: exported_variables,
-            existential: existential_locals,
-            allow_local_reads: true,
-            lhs_test: None,
-        };
-
-        let context = format!("rule `{}`", rule.name);
-        let mut rhs_locals = HashSet::new();
-        for action in &rule.actions {
-            Self::validate_rule_rhs_call(&context, &action.call, &scope, &mut rhs_locals)?;
-        }
-        Ok(())
-    }
-
-    /// Dormant fact initializers may bind locals but never read them; only
-    /// iteration variables are visible inside their loop bodies.
-    pub(crate) fn validate_fact_initializer_bindings(
-        &self,
-        expression: &ActionExpr,
-        module: crate::modules::ModuleId,
-    ) -> Result<(), LoadError> {
-        let empty = HashSet::new();
-        let scope = RuleRhsScope {
-            engine: self,
-            module,
-            exported: &empty,
-            existential: &empty,
-            allow_local_reads: false,
-            lhs_test: None,
-        };
-        Self::validate_rule_rhs_expr("fact initializer", expression, &scope, &mut HashSet::new())
-    }
-
-    fn existential_scope_variable_name(name: &str) -> &str {
-        name.strip_prefix("$?").unwrap_or(name)
-    }
-
-    fn validate_rule_rhs_call(
-        context: &str,
-        call: &FunctionCall,
-        scope: &RuleRhsScope<'_>,
-        rhs_locals: &mut HashSet<String>,
-    ) -> Result<(), LoadError> {
-        if call.name == "__fact_slot_ref" {
-            if let [ActionExpr::Variable(member, _), ActionExpr::Literal(slot)] =
-                call.args.as_slice()
-            {
-                if let LiteralKind::Symbol(slot) = &slot.value {
-                    let ordinary_name = format!("{member}:{slot}");
-                    if rhs_locals.contains(&ordinary_name)
-                        || scope.exported.contains(&ordinary_name)
-                    {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-        if call.name == "bind" {
-            if let Some(ActionExpr::Variable(name, _)) = call.args.first() {
-                for value in call.args.iter().skip(1) {
-                    Self::validate_rule_rhs_expr(context, value, scope, rhs_locals)?;
-                }
-                if scope.allow_local_reads {
-                    rhs_locals.insert(Self::existential_scope_variable_name(name).to_string());
-                }
-                return Ok(());
-            }
-        }
-
-        for arg in crate::effects::evaluated_arguments(scope.engine, scope.module, call) {
-            Self::validate_rule_rhs_expr(context, arg, scope, rhs_locals)?;
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_lines)] // Mirrors every structured RHS scope in ActionExpr.
-    fn validate_rule_rhs_expr(
-        context: &str,
-        expr: &ActionExpr,
-        scope: &RuleRhsScope<'_>,
-        rhs_locals: &mut HashSet<String>,
-    ) -> Result<(), LoadError> {
-        match expr {
-            ActionExpr::Variable(name, span) => {
-                let scope_name = Self::existential_scope_variable_name(name);
-                if !scope.exported.contains(scope_name) && !rhs_locals.contains(scope_name) {
-                    let display_name = if name.starts_with("$?") {
-                        name.clone()
-                    } else {
-                        format!("?{name}")
-                    };
-                    let reason = if scope.existential.contains(scope_name) {
-                        "is not exported by existential or negated conditional element"
-                    } else if scope.lhs_test.is_some() {
-                        "is unbound in test"
-                    } else {
-                        "is an unbound RHS variable"
-                    };
-                    if let Some(test_span) = &scope.lhs_test {
-                        return Err(Self::compile_error_at(
-                            test_span,
-                            &format!("{context} variable {display_name} {reason}"),
-                        ));
-                    }
-                    return Err(LoadError::Compile(format!(
-                        "[PRCCODE3] {context} variable {display_name} at line {} {reason}",
-                        span.start.line
-                    )));
-                }
-                Ok(())
-            }
-            ActionExpr::FunctionCall(call) => {
-                Self::validate_rule_rhs_call(context, call, scope, rhs_locals)
-            }
-            ActionExpr::If {
-                condition,
-                then_actions,
-                else_actions,
-                ..
-            } => {
-                Self::validate_rule_rhs_expr(context, condition, scope, rhs_locals)?;
-                let mut then_locals = rhs_locals.clone();
-                for action in then_actions {
-                    Self::validate_rule_rhs_expr(context, action, scope, &mut then_locals)?;
-                }
-                let mut else_locals = rhs_locals.clone();
-                for action in else_actions {
-                    Self::validate_rule_rhs_expr(context, action, scope, &mut else_locals)?;
-                }
-                rhs_locals.extend(then_locals);
-                rhs_locals.extend(else_locals);
-                Ok(())
-            }
-            ActionExpr::While {
-                condition, body, ..
-            } => {
-                Self::validate_rule_rhs_expr(context, condition, scope, rhs_locals)?;
-                let mut body_locals = rhs_locals.clone();
-                for action in body {
-                    Self::validate_rule_rhs_expr(context, action, scope, &mut body_locals)?;
-                }
-                rhs_locals.extend(body_locals);
-                Ok(())
-            }
-            ActionExpr::LoopForCount {
-                var_name,
-                start,
-                end,
-                body,
-                ..
-            } => {
-                Self::validate_rule_rhs_expr(context, start, scope, rhs_locals)?;
-                Self::validate_rule_rhs_expr(context, end, scope, rhs_locals)?;
-                let mut body_locals = rhs_locals.clone();
-                if let Some(name) = var_name {
-                    body_locals.insert(name.clone());
-                }
-                for action in body {
-                    Self::validate_rule_rhs_expr(context, action, scope, &mut body_locals)?;
-                }
-                if let Some(name) = var_name {
-                    body_locals.remove(name);
-                }
-                rhs_locals.extend(body_locals);
-                Ok(())
-            }
-            ActionExpr::Progn {
-                var_name,
-                list_expr,
-                body,
-                ..
-            } => {
-                Self::validate_rule_rhs_expr(context, list_expr, scope, rhs_locals)?;
-                let mut body_locals = rhs_locals.clone();
-                body_locals.insert(var_name.clone());
-                body_locals.insert(format!("{var_name}-index"));
-                for action in body {
-                    Self::validate_rule_rhs_expr(context, action, scope, &mut body_locals)?;
-                }
-                body_locals.remove(var_name);
-                body_locals.remove(&format!("{var_name}-index"));
-                rhs_locals.extend(body_locals);
-                Ok(())
-            }
-            ActionExpr::QueryAction {
-                bindings,
-                query,
-                body,
-                ..
-            } => {
-                for restriction in bindings.iter().flat_map(|binding| &binding.restrictions) {
-                    Self::validate_rule_rhs_expr(context, restriction, scope, rhs_locals)?;
-                }
-                let mut query_locals = rhs_locals.clone();
-                query_locals.extend(bindings.iter().map(|binding| binding.variable.clone()));
-                Self::validate_rule_rhs_expr(context, query, scope, &mut query_locals)?;
-                for action in body {
-                    Self::validate_rule_rhs_expr(context, action, scope, &mut query_locals)?;
-                }
-                for binding in bindings {
-                    query_locals.remove(&binding.variable);
-                }
-                rhs_locals.extend(query_locals);
-                Ok(())
-            }
-            ActionExpr::Switch {
-                expr,
-                cases,
-                default,
-                ..
-            } => {
-                Self::validate_rule_rhs_expr(context, expr, scope, rhs_locals)?;
-                for (case_expr, actions) in cases {
-                    Self::validate_rule_rhs_expr(context, case_expr, scope, rhs_locals)?;
-                    let mut case_locals = rhs_locals.clone();
-                    for action in actions {
-                        Self::validate_rule_rhs_expr(context, action, scope, &mut case_locals)?;
-                    }
-                    rhs_locals.extend(case_locals);
-                }
-                if let Some(actions) = default {
-                    let mut default_locals = rhs_locals.clone();
-                    for action in actions {
-                        Self::validate_rule_rhs_expr(context, action, scope, &mut default_locals)?;
-                    }
-                    rhs_locals.extend(default_locals);
-                }
-                Ok(())
-            }
-            ActionExpr::Literal(_) | ActionExpr::GlobalVariable(_, _) => Ok(()),
         }
     }
 
@@ -4547,15 +3993,8 @@ impl Engine {
         &mut self,
         rule: &RuleConstruct,
     ) -> Result<TranslatedRule, LoadError> {
-        let mut bound = HashSet::new();
         for pattern in &rule.patterns {
-            Self::validate_disjunction_bindings(pattern, &mut bound)?;
             Self::validate_lhs_control(pattern)?;
-        }
-        let mut query_ordinary = HashSet::new();
-        let mut query_compact = HashSet::new();
-        for pattern in &rule.patterns {
-            self.validate_lhs_pattern_queries(pattern, &mut query_ordinary, &mut query_compact)?;
         }
         let mut conditions = Vec::new();
         let mut fact_address_vars = HashMap::new();
@@ -4661,29 +4100,20 @@ impl Engine {
         // Empty conjunctions attach directly to the existing non-fact root.
         // The visible initial-fact is separate state, not support for this match.
 
-        self.validate_rule_rhs_scope(rule, &existential_locals, &exported_variables)?;
-        let mut query_ordinary = exported_variables.clone();
-        for action in &rule.actions {
-            if action.call.name == "bind" {
-                if let Some(ActionExpr::Variable(name, _)) = action.call.args.first() {
-                    query_ordinary.insert(Self::existential_scope_variable_name(name).to_owned());
-                }
-            }
-        }
-        crate::query_validation::validate_query_scopes(
-            rule.actions.iter().flat_map(|action| {
-                crate::effects::evaluated_arguments(
-                    self,
-                    self.module_registry.current_module(),
-                    &action.call,
-                )
-            }),
-            query_ordinary,
-            &fact_address_vars.keys().cloned().collect(),
+        crate::variable_validation::check_actions(
             self,
             self.module_registry.current_module(),
+            &rule.actions,
+            &exported_variables,
         )
-        .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
+        .map_err(|mut undefined| {
+            if existential_locals.contains(&undefined.name) {
+                undefined
+                    .name
+                    .push_str(" (not exported by existential or negated conditional element)");
+            }
+            undefined.into_error(&format!("RHS of defrule `{}`", rule.name))
+        })?;
 
         Ok(TranslatedRule {
             salience: Salience::new(rule.salience),
@@ -7404,7 +6834,7 @@ mod tests {
     #[test]
     fn load_rule_with_connected_slot_variables_compiles() {
         let mut engine = new_utf8_engine();
-        let result = engine.load_str("(defrule t ?f <- (x ?y&?x) => (retract ?f))");
+        let result = engine.load_str("(defrule t (o ?x) ?f <- (x ?y&?x) => (retract ?f))");
 
         assert!(
             result.is_ok(),
@@ -7862,7 +7292,7 @@ mod tests {
     fn negated_predicate_constraint_still_reports_unsupported_when_slot_variable_not_involved() {
         let mut engine = new_utf8_engine();
         let errors = engine
-            .load_str("(defrule t (not (data b&:(> ?x ?y))) => (assert (ok)))")
+            .load_str("(defrule t (seed ?x ?y) (not (data b&:(> ?x ?y))) => (assert (ok)))")
             .unwrap_err();
 
         assert!(
@@ -7878,7 +7308,7 @@ mod tests {
     fn negated_return_value_constraint_still_reports_unsupported_when_slot_variable_not_involved() {
         let mut engine = new_utf8_engine();
         let errors = engine
-            .load_str("(defrule t (not (pair =(* ?x 2))) => (assert (ok)))")
+            .load_str("(defrule t (seed ?x) (not (pair =(* ?x 2))) => (assert (ok)))")
             .unwrap_err();
 
         assert!(

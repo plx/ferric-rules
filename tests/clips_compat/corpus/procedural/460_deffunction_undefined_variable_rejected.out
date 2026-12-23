@@ -1,0 +1,8 @@
+
+[PRCCODE3] Undefined variable y referenced in deffunction.
+
+ERROR:
+(deffunction MAIN::h
+   (?x)
+   (> ?y 0)
+   )

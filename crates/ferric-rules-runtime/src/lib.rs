@@ -81,6 +81,7 @@ mod template_identity;
 mod template_reload;
 pub(crate) mod templates;
 mod value_print;
+mod variable_validation;
 
 #[cfg(test)]
 mod integration_tests;

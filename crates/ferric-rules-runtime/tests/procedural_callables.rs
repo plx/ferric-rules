@@ -396,7 +396,7 @@ fn callable_body_diagnostics_name_their_construct() {
         ),
         (
             "(defmethod picks ((?x INTEGER (> ?unbound 0))) ?x)",
-            "defmethod `picks` variable ?unbound",
+            "Undefined variable unbound referenced in method of `picks`",
         ),
     ] {
         let mut engine = Engine::new(EngineConfig::default());

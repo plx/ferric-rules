@@ -1,0 +1,7 @@
+
+[PRCCODE3] Undefined variable x:n referenced in method.
+
+ERROR:
+(defmethod MAIN::g
+   ((?x STRING (eq ?x:n 1)))
+   

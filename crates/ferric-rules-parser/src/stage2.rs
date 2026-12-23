@@ -1913,31 +1913,64 @@ fn interpret_constraint_sequence(exprs: &[SExpr]) -> Result<(Constraint, usize),
             Span::point(crate::span::Position::new(), crate::span::FileId(0)),
         ));
     }
-    if matches!(
-        exprs[0].as_atom(),
-        Some(Atom::SingleVar(name) | Atom::MultiVar(name)) if !name.is_empty()
-    ) && exprs
-        .get(1)
-        .is_some_and(|expr| is_connective(expr, Connective::And))
-    {
-        if exprs.len() < 3 {
-            return Err(InterpretError::invalid(
-                "expected constraint after `&`",
-                exprs[1].span(),
-            ));
+    if let Some((binding, length)) = interpret_variable_constraint(exprs) {
+        let connective = exprs
+            .get(length)
+            .filter(|expr| is_connective(expr, Connective::And));
+        if let Some(connective) = connective {
+            let rest = &exprs[length + 1..];
+            if rest.is_empty() {
+                return Err(InterpretError::invalid(
+                    "expected constraint after `&`",
+                    connective.span(),
+                ));
+            }
+            let (constraint, consumed) = parse_or_expr(rest)?;
+            let span = binding.span().merge(constraint.span());
+            let mut terms = vec![binding];
+            match constraint {
+                Constraint::And(constraints, _) => terms.extend(constraints),
+                other => terms.push(other),
+            }
+            return Ok((Constraint::And(terms, span), length + 1 + consumed));
         }
-        let binding = interpret_constraint(&exprs[0])?;
-        let (constraint, consumed) = parse_or_expr(&exprs[2..])?;
-        let span = binding.span().merge(constraint.span());
-        let mut terms = vec![binding];
-        match constraint {
-            Constraint::And(constraints, _) => terms.extend(constraints),
-            other => terms.push(other),
-        }
-        return Ok((Constraint::And(terms, span), consumed + 2));
     }
 
     parse_or_expr(exprs)
+}
+
+/// Interpret a named variable field, whose name may contain a colon: CLIPS
+/// reads `?x:n` in a pattern as one variable. The lexer leaves it as three
+/// atoms, so only adjacent ones form a name.
+fn interpret_variable_constraint(exprs: &[SExpr]) -> Option<(Constraint, usize)> {
+    let (name, multiple) = match exprs.first()?.as_atom()? {
+        Atom::SingleVar(name) if !name.is_empty() => (name, false),
+        Atom::MultiVar(name) if !name.is_empty() => (name, true),
+        _ => return None,
+    };
+    let mut name = name.clone();
+    let mut span = exprs[0].span();
+    let mut length = 1;
+    if let [variable, colon, suffix, ..] = exprs {
+        let adjacent =
+            |left: &SExpr, right: &SExpr| left.span().end.offset == right.span().start.offset;
+        if let Some(Atom::Symbol(symbol)) = suffix.as_atom() {
+            if is_connective(colon, Connective::Colon)
+                && adjacent(variable, colon)
+                && adjacent(colon, suffix)
+            {
+                name = format!("{name}:{symbol}");
+                span = span.merge(suffix.span());
+                length = 3;
+            }
+        }
+    }
+    let constraint = if multiple {
+        Constraint::MultiVariable(name, span)
+    } else {
+        Constraint::Variable(name, span)
+    };
+    Some((constraint, length))
 }
 
 /// Parse an or-expression: `and_expr ("|" and_expr)*`.
@@ -2067,7 +2100,11 @@ fn parse_unary_expr(exprs: &[SExpr]) -> Result<(Constraint, usize), InterpretErr
         return Ok((Constraint::ReturnValue(exprs[1].clone(), combined_span), 2));
     }
 
-    // Atom constraint — exactly one S-expression.
+    if let Some(variable) = interpret_variable_constraint(exprs) {
+        return Ok(variable);
+    }
+
+    // Any other atom constraint is exactly one S-expression.
     let c = interpret_constraint(&exprs[0])?;
     Ok((c, 1))
 }
@@ -5773,6 +5810,31 @@ mod tests {
         assert!(matches!(&terms[0], Constraint::Variable(name, _) if name == "x"));
         assert!(matches!(&terms[1], Constraint::Literal(_)));
         assert!(matches!(&terms[2], Constraint::Not(_, _)));
+    }
+
+    #[test]
+    fn interpret_colon_joins_only_adjacent_atoms_of_a_variable_name() {
+        for (field, name) in [("?x:n", "x:n"), ("$?x:n", "x:n"), ("?x", "x")] {
+            let (constraint, consumed) =
+                interpret_constraint_sequence(&parse_sexprs(field, file()).exprs).unwrap();
+            assert_eq!(consumed, if name == "x" { 1 } else { 3 }, "{field}");
+            assert!(
+                matches!(&constraint, Constraint::Variable(found, _) | Constraint::MultiVariable(found, _) if found == name),
+                "{field}: {constraint:?}"
+            );
+        }
+        let connected = parse_sexprs("?x:n&~?y:n|:(eq ?x:n 1)", file()).exprs;
+        let (constraint, consumed) = interpret_constraint_sequence(&connected).unwrap();
+        assert_eq!(consumed, connected.len());
+        let Constraint::And(terms, _) = constraint else {
+            panic!("expected a binding constraint");
+        };
+        assert!(matches!(&terms[0], Constraint::Variable(name, _) if name == "x:n"));
+        // Separate atoms are not one name.
+        let (constraint, consumed) =
+            interpret_constraint_sequence(&parse_sexprs("?x : n", file()).exprs).unwrap();
+        assert!(matches!(constraint, Constraint::Variable(name, _) if name == "x"));
+        assert_eq!(consumed, 1);
     }
 
     #[test]
