@@ -121,8 +121,9 @@ COOL, certainty factors, distributed evaluation, and truth maintenance via
 `logical` are outside the declared target. Simplicity, Complexity, and Random
 strategies remain deferred. More than four nested quantifiers, nested forall,
 forall beneath `not`/`exists`, and unsupported forall operands remain excluded. Identical negative/NCC join sharing, selected multi-pattern
-`exists` ties, and CLIPS's transient nested NCC refire remain characterized
-topology gaps.
+`exists` ties, the reset order after a shared leading condition is redefined
+(#479), and CLIPS's transient nested NCC refire remain characterized topology
+gaps.
 Late-installed auto-focus NCC rules also retain characterized differences in
 fresh-subnetwork activation history and in a blocked `exists (and ...)`
 conjunction that contains a `not` (#480).

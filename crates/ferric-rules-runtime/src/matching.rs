@@ -19,6 +19,7 @@ use crate::actions::{self, ActionError, CompiledTestCondition};
 use crate::engine::{rule_index_get, Engine};
 use crate::evaluator::{is_builtin_callable, RuntimeExpr};
 use crate::modules::ModuleId;
+use crate::qualified_name::parse_qualified_name;
 use crate::tracing_support::ferric_event;
 
 pub(crate) struct EngineHost<'e>(&'e mut Engine);
@@ -40,13 +41,25 @@ impl MatchHost for EngineHost<'_> {
         self.0.evaluate_match_condition(&candidate)
     }
 
-    fn test_identity(&self, rule: RuleId, condition_index: u32) -> Option<u64> {
+    fn test_identity(&self, rule: RuleId, condition_indices: &[u32]) -> Option<u64> {
         let info = rule_index_get(&self.0.rule_info, rule)?;
         let module = *rule_index_get(&self.0.rule_modules, rule)?;
-        let CompiledTestCondition::Expr(test) =
-            info.test_conditions.get(condition_index as usize)?;
         let mut state = DefaultHasher::new();
-        hash_test(test, module, &mut state).then(|| state.finish())
+        // CLIPS joins consecutive tests with one `and`, which takes over the
+        // arguments of the tests that are `and` calls themselves.
+        let mut conjuncts = Vec::with_capacity(condition_indices.len());
+        for &index in condition_indices {
+            let CompiledTestCondition::Expr(test) = info.test_conditions.get(index as usize)?;
+            match test {
+                RuntimeExpr::Call { name, args, .. } if name == "and" => conjuncts.extend(args),
+                _ => conjuncts.push(test),
+            }
+        }
+        conjuncts.len().hash(&mut state);
+        conjuncts
+            .into_iter()
+            .all(|test| hash_test(self.0, test, module, &mut state))
+            .then(|| state.finish())
     }
 
     fn auto_focus(&mut self, rule: RuleId) {
@@ -62,9 +75,14 @@ impl MatchHost for EngineHost<'_> {
 
 /// Hash the parts of a test expression that CLIPS compares to share a join:
 /// calls, globals and constants, wherever they stand in the source. Names other
-/// than builtins depend on the module. Returns false for a form that is not
-/// compared here, such as a query or a procedural body.
-fn hash_test(expression: &RuntimeExpr, module: ModuleId, state: &mut DefaultHasher) -> bool {
+/// than builtins are looked up from the rule's module. Returns false for a form
+/// that is not compared here, such as a query or a procedural body.
+fn hash_test(
+    engine: &Engine,
+    expression: &RuntimeExpr,
+    module: ModuleId,
+    state: &mut DefaultHasher,
+) -> bool {
     std::mem::discriminant(expression).hash(state);
     match expression {
         RuntimeExpr::Literal(value) => {
@@ -73,16 +91,60 @@ fn hash_test(expression: &RuntimeExpr, module: ModuleId, state: &mut DefaultHash
             key.is_some()
         }
         RuntimeExpr::GlobalVar { name, .. } => {
-            (module, name).hash(state);
-            true
+            let global = definition(engine, module, "defglobal", name);
+            global.hash(state);
+            global.is_some()
         }
         RuntimeExpr::Call { name, args, .. } => {
-            let scope = (!is_builtin_callable(name)).then_some(module);
-            (scope, name, args.len()).hash(state);
+            args.len().hash(state);
+            if is_builtin_callable(name) {
+                name.hash(state);
+            } else {
+                let callable = ["deffunction", "defgeneric"]
+                    .into_iter()
+                    .find_map(|kind| definition(engine, module, kind, name));
+                if callable.is_none() {
+                    return false;
+                }
+                callable.hash(state);
+            }
             args.iter()
-                .all(|argument| hash_test(argument, module, state))
+                .all(|argument| hash_test(engine, argument, module, state))
         }
         _ => false,
+    }
+}
+
+/// The module that defines what `module` calls `name`, and the name there.
+/// Returns `None` if that is not exactly one construct.
+fn definition(
+    engine: &Engine,
+    module: ModuleId,
+    construct_type: &str,
+    name: &str,
+) -> Option<(ModuleId, String)> {
+    let name = parse_qualified_name(name).ok()?;
+    let local_name = name.local_name();
+    let mut owners = match construct_type {
+        "defglobal" => engine.globals.modules_for_name(local_name),
+        "deffunction" => engine.functions.modules_for_name(local_name),
+        _ => engine.generics.modules_for_name(local_name),
+    };
+    let named_module = match name.module_name() {
+        Some(qualifier) => Some(engine.module_registry.get_by_name(qualifier)?),
+        None => owners.contains(&module).then_some(module),
+    };
+    owners.retain(|&owner| match named_module {
+        Some(named_module) => owner == named_module,
+        None => {
+            engine
+                .module_registry
+                .is_construct_visible(module, owner, construct_type, local_name)
+        }
+    });
+    match owners[..] {
+        [owner] => Some((owner, local_name.to_owned())),
+        _ => None,
     }
 }
 

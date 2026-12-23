@@ -6,9 +6,9 @@ boundary cases and controlled interactions. Each program has a nonempty,
 CLIPS-verified output oracle. There are 1281 clean conformance cases, 248 of which
 reproduce a CLIPS error, and 24 active characterizations of documented
 differences: CLIPS output that is not UTF-8, malformed `format` directives,
-equal-salience ties involving identical negative/NCC joins or multi-pattern
-`exists`, a transient nested NCC refire, two late-installed auto-focus NCC
-rules, nine explicit
+equal-salience ties involving identical negative/NCC joins, multi-pattern
+`exists` or a redefined leading condition, a transient nested NCC refire, two
+late-installed auto-focus NCC rules, nine explicit
 conditional-element nesting/operand limits, and two directly negated nonlinear
 constraint load boundaries (#300).
 

@@ -4397,7 +4397,14 @@ impl Engine {
                 vec![Self::test_only_pattern_expression(inner)?],
                 *span,
             ),
-            Pattern::And(children, span) | Pattern::Exists(children, span) => (
+            // CLIPS 6.30 reads `exists` as `(not (not (and ...)))` and keeps
+            // both negations in the test, which tells it from a plain one.
+            Pattern::Exists(children, span) => {
+                let conjunction = Pattern::And(children.clone(), *span);
+                let negated = Pattern::Not(Box::new(conjunction), *span);
+                return Self::test_only_pattern_expression(&Pattern::Not(Box::new(negated), *span));
+            }
+            Pattern::And(children, span) => (
                 "and",
                 children
                     .iter()

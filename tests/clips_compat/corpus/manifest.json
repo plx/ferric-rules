@@ -13844,6 +13844,101 @@
         "activation-order",
         "reset"
       ]
+    },
+    {
+      "path": "agenda/485_leading_not_multislot_patterns_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "deftemplate",
+        "multislot",
+        "multifield",
+        "activation-order",
+        "breadth",
+        "reset"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "agenda/485_leading_not_any_fields_depth.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "ncc",
+        "multifield",
+        "activation-order",
+        "depth",
+        "reset"
+      ]
+    },
+    {
+      "path": "agenda/485_leading_consecutive_tests_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "test",
+        "and",
+        "exists",
+        "not",
+        "activation-order",
+        "breadth",
+        "reset"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "agenda/485_leading_forall_shared_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "forall",
+        "not",
+        "ncc",
+        "nested-ncc",
+        "exists",
+        "activation-order",
+        "breadth",
+        "reset"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "agenda/485_gap_redefined_first_join_depth.clp",
+      "level": "boundary",
+      "covers": [
+        "empty-lhs",
+        "not",
+        "redefinition",
+        "activation-order",
+        "depth",
+        "reset"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/479"
+        ],
+        "summary": "Join-sharing boundary: rules that share a first join are visited in its place on reset, which CLIPS 6.30 keeps for as long as any rule uses the join. Ferric takes the place of the oldest remaining rule, so redefining the oldest one moves the others behind joins defined after it.",
+        "observed": {
+          "phase": "complete",
+          "output": "n2\nn3\nn1\ne2\ne3\ne1\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "modules/485_leading_tests_across_modules_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "import",
+        "export",
+        "test",
+        "defglobal",
+        "deffunction",
+        "empty-lhs",
+        "activation-order",
+        "breadth",
+        "reset"
+      ],
+      "strategy": "breadth"
     }
   ]
 }

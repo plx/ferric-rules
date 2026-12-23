@@ -49,9 +49,10 @@ exact current output, so the test fails if the behavior changes in either
 direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
-and seven track network topology and installation-history differences: five
+and eight track network topology and installation-history differences: five
 equal-salience ties described with
-[#400](https://github.com/plx/ferric-rules/issues/400) and two
+[#400](https://github.com/plx/ferric-rules/issues/400), one tracked in
+[#479](https://github.com/plx/ferric-rules/issues/479), and two
 auto-focus histories from late installation tracked in
 [#480](https://github.com/plx/ferric-rules/issues/480):
 
@@ -60,6 +61,7 @@ auto-focus histories from late installation tracked in
 | Output that is not UTF-8 | CLIPS emits raw bytes for `%c` of a byte of 128 or more, for `%.Ns` that cuts a multibyte character, and for a scanned string that ends in an escaped end of input. Ferric strings are always UTF-8 and hold U+FFFD instead. | `stdlib/121_format_character_nul_and_bytes`, `stdlib/116_format_unicode_width_and_precision`, `io/read-unterminated-terminal-backslash` |
 | Malformed `format` directives | CLIPS adds its `ll` length modifier and passes a directive such as `%5-3d` to `printf`, which on glibc prints it back as `%5-3lld`; Ferric reports a format error. | `stdlib/120_format_repeated_and_misordered_modifiers` |
 | Identical negative/NCC joins | CLIPS shares these joins across rules; Ferric compiles them separately, changing selected equal-salience ties (under LEX/MEA, only when recency and specificity are also equal). | `patterns/400o_gap_shared_negative_assert_depth`, `patterns/400o_gap_shared_negative_retract_depth`, `patterns/400o_gap_identical_ncc_depth` |
+| Redefined leading conditions | On reset, CLIPS visits rules with the same leading condition where the first of them was defined, even after that rule is gone; Ferric goes by the oldest rule that is left. | `agenda/485_gap_redefined_first_join_depth` |
 | Multi-pattern `exists` | Lowering a conjunction through nested NCC nodes can visit independent supports in a different order. | `patterns/400o_gap_independent_multi_exists_depth` |
 | Nested NCC on a shared subnetwork entry | CLIPS can decide a nested NCC before its shared entry join has seen the token, transiently retracting and refiring the enclosing rule; Ferric waits for the entry and does not refire it. | `patterns/400o_gap_nested_ncc_shared_entry_refire_depth` |
 | Late-installed blocked NCC with auto-focus | Building an auto-focus rule whose NCC is blocked when it is installed can miss the transient focus push CLIPS performs during installation, because a fresh subnetwork does not replay historical fact order. | `modules/398_gap_late_ncc_fresh_parent_first` |
@@ -646,9 +648,18 @@ with an empty LHS, with the same leading test CEs, or with the same leading
 negation (including the test CEs that follow it) count as one condition, as old
 as the oldest of those rules, and are visited newest first among themselves. Two
 test CEs are the same when they make the same calls on the same globals and
-constants. Queries, procedural forms such as `if`, and negated conjunctions that
-hold a test CE or another negation always count as different here. A leading
-`exists` over negations or test CEs matches with its first condition.
+constants, and consecutive test CEs are the same as one `and` of them. Two
+negations are the same when their patterns differ only in variable names. As in
+CLIPS, that is never so for an ordered pattern whose only field is `$?` or `$?x`.
+A leading `exists` over negations or test CEs matches with its first condition.
+
+Some of these conditions count as different here although CLIPS shares them:
+queries and procedural forms such as `if` in a test CE, a negated conjunction
+that holds a test CE, and patterns that restrict a fact alike but are written
+differently, such as `(a ? $?)` and `(a $? ?)`. Removing or redefining the oldest
+rule of a condition makes the condition as old as the oldest rule that is left,
+while CLIPS keeps its age until no rule uses it
+([#479](https://github.com/plx/ferric-rules/issues/479)).
 
 CLIPS also shares identical negative and NCC joins between rules; Ferric
 currently shares positive joins only. Equal-salience ties involving those

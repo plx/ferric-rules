@@ -24,7 +24,7 @@ use crate::beta::{
 };
 use crate::binding::{BindingSet, ValueRef, VarId};
 use crate::fact::{Fact, FactBase, FactId, Timestamp};
-use crate::sequence::{SequencePattern, SplitEvent, SplitView};
+use crate::sequence::{SequenceField, SequencePattern, SplitEvent, SplitView};
 use crate::strategy::ConflictResolutionStrategy;
 use crate::token::{NodeId, Token, TokenId, TokenStore};
 use crate::value::{AtomKey, Value};
@@ -64,9 +64,10 @@ pub trait MatchHost {
     /// CLIPS does. The host must not change the network or the facts here.
     fn test(&mut self, candidate: PredicateMatch<'_>) -> bool;
 
-    /// Identify a test CE's expression, for tests that CLIPS would compile to
-    /// one expression in different rules. `None` equals no other test.
-    fn test_identity(&self, rule: RuleId, condition_index: u32) -> Option<u64>;
+    /// Identify the one expression that CLIPS compiles a rule's consecutive
+    /// test CEs into, so rules that have the same one can be recognized.
+    /// `None` equals no other expression.
+    fn test_identity(&self, rule: RuleId, condition_indices: &[u32]) -> Option<u64>;
 
     /// A rule registered with [`ReteNetwork::set_rule_auto_focus`] created an
     /// activation. The notice stands even if the activation is later removed.
@@ -90,8 +91,8 @@ impl<H: MatchHost + ?Sized> MatchHost for &mut H {
         (**self).test(candidate)
     }
 
-    fn test_identity(&self, rule: RuleId, condition_index: u32) -> Option<u64> {
-        (**self).test_identity(rule, condition_index)
+    fn test_identity(&self, rule: RuleId, condition_indices: &[u32]) -> Option<u64> {
+        (**self).test_identity(rule, condition_indices)
     }
 
     fn auto_focus(&mut self, rule: RuleId) {
@@ -149,7 +150,7 @@ impl MatchHost for Hostless<'_> {
         false
     }
 
-    fn test_identity(&self, _rule: RuleId, _condition_index: u32) -> Option<u64> {
+    fn test_identity(&self, _rule: RuleId, _condition_indices: &[u32]) -> Option<u64> {
         None
     }
 
@@ -216,16 +217,28 @@ enum PrimeList {
 }
 
 /// What rules have in common when CLIPS lets them share a primed first join.
-/// Test CEs that follow a condition belong to its join.
 #[derive(PartialEq, Eq, Hash)]
-enum FirstJoin {
-    EmptyLhs,
-    Tests(SmallVec<[u64; 2]>),
-    Negative(AlphaMemoryId, SmallVec<[u64; 2]>),
-    /// Identified by the last node of its subnetwork, so rules share it here
-    /// only if they share that node.
-    Ncc(NodeId, SmallVec<[u64; 2]>),
-    Unshared(NodeId),
+struct FirstJoin<'a> {
+    /// The leading negation, empty for a join with nothing on its right.
+    negation: SmallVec<[NegatedCondition<'a>; 1]>,
+    /// The test CEs that start the LHS or follow the negation, if there are any.
+    tests: Option<u64>,
+}
+
+/// A part of a leading negation. Parts are compared by structure because each
+/// rule has negative and NCC nodes of its own.
+#[derive(PartialEq, Eq, Hash)]
+enum NegatedCondition<'a> {
+    Pattern {
+        node_kind: std::mem::Discriminant<BetaNode>,
+        alpha_memory: AlphaMemoryId,
+        tests: &'a [JoinTest],
+        bindings: &'a [(SlotIndex, VarId)],
+        sequence: Option<&'a SequencePattern>,
+    },
+    /// The conditions up to the matching start form a negated conjunction.
+    NccEnd,
+    NccStart,
 }
 
 /// The child of a node that has exactly one.
@@ -234,6 +247,15 @@ fn only_child(children: &[NodeId]) -> Option<NodeId> {
         [child] => Some(*child),
         _ => None,
     }
+}
+
+/// Whether an ordered pattern is only `$?` after its relation name. CLIPS 6.30
+/// reduces it to a pattern node for the relation that later patterns never
+/// find, so no two rules share a join over it.
+fn is_lone_ordered_multifield(sequence: &SequencePattern) -> bool {
+    sequence.is_ordered()
+        && sequence.tests.is_empty()
+        && sequence.segments[0].fields == [SequenceField::Multi]
 }
 
 /// Structural and runtime cardinalities used to verify atomic Rete changes.
@@ -1113,7 +1135,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 continue;
             };
             let next_group = group_ages.len();
-            let group = *groups.entry(join).or_insert(next_group);
+            let group = join.map_or(next_group, |join| *groups.entry(join).or_insert(next_group));
             if group == next_group {
                 group_ages.push(age);
             } else {
@@ -1121,6 +1143,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             }
             leading.push((list, group, age, child));
         }
+        drop(groups); // They borrow the network.
         leading.sort_unstable_by_key(|&(list, group, age, _)| {
             (
                 list,
@@ -1147,46 +1170,97 @@ impl<H: MatchHost> NetworkDrive<H> {
 
     /// The first join behind a root child that can match without a fact: which
     /// of CLIPS's lists holds it, its age, and what identifies it across rules.
-    fn first_join(&self, child: NodeId) -> Option<(PrimeList, u32, FirstJoin)> {
-        let unshared = FirstJoin::Unshared(child);
-        Some(match self.beta.get_node(child)? {
-            BetaNode::Terminal { .. } => (PrimeList::Right, child.0, FirstJoin::EmptyLhs),
-            BetaNode::Predicate { .. } => (
-                PrimeList::Right,
-                child.0,
-                self.test_run(Some(child))
-                    .map_or(unshared, FirstJoin::Tests),
-            ),
-            BetaNode::Negative {
-                alpha_memory,
-                children,
-                ..
-            } => (
-                PrimeList::Left,
-                child.0,
-                self.test_run(only_child(children))
-                    .map_or(unshared, |tests| FirstJoin::Negative(*alpha_memory, tests)),
-            ),
-            BetaNode::Ncc {
-                partner, children, ..
-            } => {
-                let subnetwork = self.beta.get_node(*partner)?.parent_node()?;
-                (
-                    PrimeList::Left,
-                    // CLIPS links the subnetwork's joins before the NCC's own.
-                    partner.0,
-                    self.test_run(only_child(children))
-                        .map_or(unshared, |tests| FirstJoin::Ncc(subnetwork, tests)),
-                )
-            }
+    fn first_join(&self, child: NodeId) -> Option<(PrimeList, u32, Option<FirstJoin<'_>>)> {
+        let (list, age) = match self.beta.get_node(child)? {
+            BetaNode::Terminal { .. } | BetaNode::Predicate { .. } => (PrimeList::Right, child.0),
+            BetaNode::Negative { .. } => (PrimeList::Left, child.0),
+            // CLIPS links the subnetwork's joins before the NCC's own.
+            BetaNode::Ncc { partner, .. } => (PrimeList::Left, partner.0),
             _ => return None,
-        })
+        };
+        Some((list, age, self.shareable_first_join(child)))
     }
 
-    /// The identities of the consecutive test CEs from `node` on, or `None` if
-    /// one of them has no identity.
-    fn test_run(&self, mut node: Option<NodeId>) -> Option<SmallVec<[u64; 2]>> {
-        let mut tests = SmallVec::new();
+    /// Identify the first join behind `child`, or return `None` if CLIPS would
+    /// not share it or if it holds an expression that cannot be compared.
+    fn shareable_first_join(&self, child: NodeId) -> Option<FirstJoin<'_>> {
+        let mut negation = SmallVec::new();
+        let first_test = match self.beta.get_node(child)? {
+            BetaNode::Negative { children, .. } | BetaNode::Ncc { children, .. } => {
+                self.collect_negation(child, self.beta.root_id(), &mut negation)?;
+                only_child(children)
+            }
+            _ => Some(child),
+        };
+        let tests = match self.consecutive_tests(first_test) {
+            Some((rule, indices)) => Some(self.host.test_identity(rule, &indices)?),
+            None => None,
+        };
+        Some(FirstJoin { negation, tests })
+    }
+
+    /// Collect the conditions from `last` up to, but not including, `above`.
+    /// Returns `None` if no other rule can share them.
+    fn collect_negation<'a>(
+        &'a self,
+        last: NodeId,
+        above: NodeId,
+        conditions: &mut SmallVec<[NegatedCondition<'a>; 1]>,
+    ) -> Option<()> {
+        let mut current = last;
+        while current != above {
+            let node = self.beta.get_node(current)?;
+            let (alpha_memory, tests, sequence, bindings) = match node {
+                BetaNode::Join {
+                    alpha_memory,
+                    tests,
+                    sequence,
+                    bindings,
+                    ..
+                } => (alpha_memory, tests, sequence, &**bindings),
+                BetaNode::Negative {
+                    alpha_memory,
+                    tests,
+                    sequence,
+                    ..
+                }
+                | BetaNode::Exists {
+                    alpha_memory,
+                    tests,
+                    sequence,
+                    ..
+                } => (alpha_memory, tests, sequence, &[][..]),
+                BetaNode::Ncc {
+                    parent, partner, ..
+                } => {
+                    conditions.push(NegatedCondition::NccEnd);
+                    let nested_last = self.beta.get_node(*partner)?.parent_node()?;
+                    self.collect_negation(nested_last, *parent, conditions)?;
+                    conditions.push(NegatedCondition::NccStart);
+                    current = *parent;
+                    continue;
+                }
+                _ => return None,
+            };
+            let sequence = sequence.as_deref();
+            if sequence.is_some_and(is_lone_ordered_multifield) {
+                return None;
+            }
+            conditions.push(NegatedCondition::Pattern {
+                node_kind: std::mem::discriminant(node),
+                alpha_memory: *alpha_memory,
+                tests,
+                bindings,
+                sequence,
+            });
+            current = node.parent_node()?;
+        }
+        Some(())
+    }
+
+    /// The consecutive test CEs from `node` on and the rule they belong to.
+    fn consecutive_tests(&self, mut node: Option<NodeId>) -> Option<(RuleId, SmallVec<[u32; 4]>)> {
+        let mut tests: Option<(RuleId, SmallVec<[u32; 4]>)> = None;
         while let Some(BetaNode::Predicate {
             rule,
             condition_index,
@@ -1194,10 +1268,13 @@ impl<H: MatchHost> NetworkDrive<H> {
             ..
         }) = node.and_then(|node| self.beta.get_node(node))
         {
-            tests.push(self.host.test_identity(*rule, *condition_index)?);
+            tests
+                .get_or_insert_with(|| (*rule, SmallVec::new()))
+                .1
+                .push(*condition_index);
             node = only_child(children);
         }
-        Some(tests)
+        tests
     }
 
     /// Match a rule that [`ReteCompiler`](crate::ReteCompiler) has just added

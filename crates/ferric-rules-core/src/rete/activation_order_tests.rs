@@ -3,7 +3,8 @@ use super::test_host::TestHost;
 use crate::{
     AlphaEntryType, AtomKey, CompilableCondition, CompilablePattern, ConflictResolutionStrategy,
     ConstantTest, ConstantTestType, Fact, FactId, ReteCompiler, ReteNetwork, RuleId, Salience,
-    SlotIndex, StringEncoding, SymbolTable, Value,
+    SequenceField, SequencePattern, SequenceSegment, SequenceSource, SlotIndex, StringEncoding,
+    SymbolTable, Value,
 };
 
 struct Network {
@@ -306,6 +307,66 @@ fn reset_visits_factless_rules_before_negations_and_newest_join_first() {
         assert_eq!(network.rules(), expected);
         network.host.rete.debug_assert_consistency();
     }
+}
+
+#[test]
+fn reset_groups_leading_negations_by_their_structure() {
+    let mut network = Network::new(ConflictResolutionStrategy::Breadth);
+    let [a, b, c] = ["a", "b", "c"].map(|relation| network.pattern(relation, false));
+    // Every pattern over `a` selects its facts through the same alpha memory.
+    let fields = |fields: &[SequenceField]| CompilablePattern {
+        sequence: Some(SequencePattern {
+            segments: vec![SequenceSegment {
+                source: SequenceSource::Ordered,
+                fields: fields.to_vec(),
+            }],
+            tests: vec![],
+        }),
+        ..a.clone()
+    };
+    let some = fields(&[SequenceField::Single, SequenceField::Multi]);
+    let pair = fields(&[SequenceField::Single, SequenceField::Single]);
+    let any = fields(&[SequenceField::Multi]);
+    let positive = |pattern: &CompilablePattern| CompilableCondition::Pattern(pattern.clone());
+    let negated = |pattern: &CompilablePattern| {
+        CompilableCondition::Pattern(CompilablePattern {
+            negated: true,
+            ..pattern.clone()
+        })
+    };
+    let ncc = CompilableCondition::Ncc;
+    let rules = [
+        negated(&some),
+        negated(&b),
+        negated(&pair),
+        // As rule 1.
+        negated(&some),
+        // CLIPS never shares a pattern that any fact of the relation matches.
+        negated(&any),
+        negated(&c),
+        negated(&any),
+        ncc(vec![positive(&b), negated(&c)]),
+        ncc(vec![positive(&b), positive(&c)]),
+        // As rule 8.
+        ncc(vec![positive(&b), negated(&c)]),
+        ncc(vec![positive(&b), positive(&any)]),
+        ncc(vec![positive(&c), positive(&b)]),
+        ncc(vec![positive(&b), positive(&any)]),
+        ncc(vec![positive(&b), ncc(vec![positive(&c), negated(&pair)])]),
+        ncc(vec![positive(&b), ncc(vec![positive(&c), negated(&some)])]),
+        ncc(vec![positive(&b), ncc(vec![positive(&c)]), negated(&pair)]),
+        // As rule 14.
+        ncc(vec![positive(&b), ncc(vec![positive(&c), negated(&pair)])]),
+    ];
+    for (id, condition) in (1..).zip(rules) {
+        network.install_conditions(id, &[condition]);
+    }
+    network.host.reset();
+    assert_eq!(
+        network.rules(),
+        [16, 15, 17, 14, 13, 12, 11, 9, 10, 8, 7, 6, 5, 3, 2, 4, 1]
+    );
+    network.host.rete.debug_assert_consistency();
 }
 
 #[test]
