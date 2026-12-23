@@ -2343,8 +2343,8 @@ fn kernels_reject_non_numeric_operands() {
 // Truth, and SYMBOL operands
 // ---------------------------------------------------------------------------
 
-/// `is_truthy` (doc comment: "`FALSE` symbol and `Void` are falsy;
-/// everything else is truthy (including 0, empty string, etc.)"): checked
+/// `is_truthy` (doc comment: "Only the `FALSE` symbol is falsy; everything else
+/// is truthy (including 0, empty string, `Void`, etc.)"): checked
 /// for the interned FALSE symbol, the INSTANCE-NAME of the same spelling,
 /// VOID, every INTEGER and FLOAT, a STRING "FALSE", and an empty multifield.
 #[kani::proof]
@@ -2358,7 +2358,7 @@ fn is_truthy_matches_doc() {
             Value::InstanceName(InstanceName::from_symbol(false_symbol)),
             true,
         ),
-        (Value::Void, false),
+        (Value::Void, true),
         (Value::Integer(kani::any()), true),
         (Value::Float(kani::any()), true),
         (

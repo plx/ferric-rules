@@ -14034,6 +14034,24 @@
         "runtime-error"
       ],
       "error": "run"
+    },
+    {
+      "path": "procedural/467_void_is_true.clp",
+      "level": "boundary",
+      "covers": [
+        "void",
+        "if",
+        "while",
+        "not",
+        "and",
+        "or",
+        "test",
+        "predicate-constraint",
+        "ncc",
+        "defmethod",
+        "queries",
+        "undefrule"
+      ]
     }
   ]
 }

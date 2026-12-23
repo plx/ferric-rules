@@ -710,7 +710,7 @@ activation order and the blocker history used for future activations.
 | `list-focus-stack`, `agenda`, `rules`, `facts`, `run`, `load`, `undefrule`, `undeffacts`, `ppdefrule` | See [Prompt commands](#prompt-commands) |
 | `reset` | Reset working memory and globals immediately, preserving current execution and printed output; return no value |
 | `clear` | During execution, retract all facts and refuse construct removal; continue execution and return no value |
-| `if`/`then`/`else` | Conditional execution; an unmatched condition without `else` returns `FALSE` |
+| `if`/`then`/`else` | Conditional execution; an unmatched condition without `else` returns `FALSE`. As in every condition, only the symbol `FALSE` is false: a void result is true |
 | `while` | Conditional loop with `do`; returns `FALSE` and shares the configured per-activation action-loop budget |
 | `loop-for-count` | Inclusive count loop with a bare literal, variable, or expression bound, or `(?i end)` / `(?i start end)`; returns `FALSE` and shares the configured per-activation action-loop budget |
 | `progn$` / `foreach` | Multifield iteration with element and index binding; returns the last body value, `FALSE` for an empty collection, or no value after `break` |

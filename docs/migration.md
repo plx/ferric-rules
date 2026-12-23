@@ -459,6 +459,13 @@ A void result supplied for a single-field slot, such as `(n (printout t ""))`,
 is stored as the symbol `nil` in `assert`, `deffacts`, `modify` and `duplicate`,
 as in CLIPS. It was previously an error that stopped the reset or the rule.
 
+## Pre-1.0 void conditions
+
+A void result is a true condition, as in CLIPS, where only the symbol `FALSE` is
+false: `(if (printout t "x") then a else b)` returns `a`. `if`, `while`, `not`,
+`and`, `or`, test CEs, predicate constraints, method queries and fact queries
+previously treated it as false.
+
 ## Pre-1.0 output channel names
 
 - `printout` and `format` to `T` write to the channel `t`, as in CLIPS. The text

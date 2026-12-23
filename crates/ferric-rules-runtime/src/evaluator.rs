@@ -3157,11 +3157,10 @@ fn literal_to_value(
 
 /// Check if a value is "truthy" by CLIPS convention.
 ///
-/// `FALSE` symbol and `Void` are falsy; everything else is truthy (including
-/// 0, empty string, etc.).
+/// Only the `FALSE` symbol is falsy; everything else is truthy (including 0,
+/// empty string, `Void`, etc.).
 pub fn is_truthy(value: &Value, symbol_table: &SymbolTable) -> bool {
     match value {
-        Value::Void => false,
         Value::Symbol(sym) => {
             // Check if this symbol resolves to "FALSE"
             symbol_table.resolve_symbol_str(*sym) != Some("FALSE")
@@ -11433,9 +11432,9 @@ mod tests {
     }
 
     #[test]
-    fn truthy_void_is_falsy() {
+    fn truthy_void_is_truthy() {
         let st = SymbolTable::new();
-        assert!(!is_truthy(&Value::Void, &st));
+        assert!(is_truthy(&Value::Void, &st));
     }
 
     #[test]
@@ -13907,10 +13906,10 @@ mod tests {
                 "float {} should be truthy",
                 f
             );
-            // Void is always falsy
+            // Only FALSE is falsy, so void is truthy too
             prop_assert!(
-                !is_truthy(&Value::Void, &engine.symbol_table),
-                "Void should be falsy"
+                is_truthy(&Value::Void, &engine.symbol_table),
+                "Void should be truthy"
             );
         }
     }
