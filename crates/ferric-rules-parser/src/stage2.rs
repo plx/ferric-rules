@@ -188,10 +188,12 @@ pub enum ActionExpr {
         span: Span,
     },
     /// CLIPS `(progn$ (?var <multifield-expr>) <action>*)` /
+    /// `(progn$ <multifield-expr> <action>*)` /
     /// `(foreach ?var <multifield-expr> do <action>*)` form.
     ///
     /// Iterates over each element of a multifield value, binding `var_name`
     /// to each element and `<var_name>-index` to the 1-based iteration index.
+    /// The form without a variable has [`UNNAMED_FIELD`] as its `var_name`.
     Progn {
         var_name: String,
         list_expr: Box<ActionExpr>,
@@ -229,6 +231,11 @@ pub enum ActionExpr {
         span: Span,
     },
 }
+
+/// The `var_name` of a `progn$` without a loop variable: a name that no source
+/// text can refer to or bind. It is not an `Option`, which would change what
+/// snapshots of such loops contain.
+pub const UNNAMED_FIELD: &str = " ";
 
 impl ActionExpr {
     /// Push this expression's direct subexpressions onto `pending`, for an
@@ -2666,53 +2673,54 @@ fn interpret_loop_for_count_expr(rest: &[SExpr], span: Span) -> Result<ActionExp
     })
 }
 
-/// Interpret a CLIPS `(progn$ (?var <expr>) <action>*)` form.
+/// Interpret a CLIPS `(progn$ (?var <expr>) <action>*)` or
+/// `(progn$ <expr> <action>*)` form.
 ///
 /// `rest` is the elements after the `progn$` keyword.
 fn interpret_progn_dollar_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, InterpretError> {
-    if rest.is_empty() {
-        return Err(InterpretError::missing(
-            "binding spec in (progn$ ...)",
-            span,
-        ));
-    }
-
-    // First element is the binding spec: `(?var <expr>)`.
-    let spec_list = rest[0].as_list().ok_or_else(|| {
-        InterpretError::expected("binding spec list (?var <expr>) in progn$", rest[0].span())
-    })?;
-
-    if spec_list.len() < 2 {
-        return Err(InterpretError::missing(
-            "?variable and list expression in progn$ spec",
-            rest[0].span(),
-        ));
-    }
-
-    let var_name = match spec_list[0].as_atom() {
-        Some(Atom::SingleVar(name)) => name.clone(),
-        _ => {
-            return Err(InterpretError::expected(
-                "?variable in progn$ spec",
-                spec_list[0].span(),
-            ))
+    let Some(first) = rest.first() else {
+        return Err(InterpretError::missing("list in (progn$ ...)", span));
+    };
+    // A list that starts with a variable is a binding spec; any other list is
+    // a call, and a literal never holds fields.
+    let spec = first.as_list().and_then(|spec| {
+        let (variable, list) = spec.split_first()?;
+        match variable.as_atom()? {
+            Atom::SingleVar(name) => Some((name, list)),
+            _ => None,
         }
+    });
+    let (var_name, list_expr, list_len) = if let Some((name, list)) = spec {
+        if list.is_empty() {
+            return Err(InterpretError::missing(
+                "list expression in progn$ spec",
+                first.span(),
+            ));
+        }
+        let (list_expr, list_len) = interpret_action_expr_prefix(list, first.span())?;
+        if list_len != list.len() {
+            return Err(InterpretError::invalid(
+                "progn$ spec must contain exactly one list expression after ?variable",
+                list[list_len].span(),
+            ));
+        }
+        (name.as_str(), list_expr, 1)
+    } else {
+        let (list_expr, list_len) = interpret_action_expr_prefix(rest, span)?;
+        if matches!(list_expr, ActionExpr::Literal(_)) {
+            return Err(InterpretError::expected(
+                "(?variable <expr>) or a multifield expression in progn$",
+                first.span(),
+            ));
+        }
+        (UNNAMED_FIELD, list_expr, list_len)
     };
 
-    let (list_expr, list_len) = interpret_action_expr_prefix(&spec_list[1..], rest[0].span())?;
-    if 1 + list_len != spec_list.len() {
-        return Err(InterpretError::invalid(
-            "progn$ spec must contain exactly one list expression after ?variable",
-            spec_list[1 + list_len].span(),
-        ));
-    }
-
-    // Remaining elements after the spec are body actions (no `do` delimiter for progn$).
-    let body_exprs = &rest[1..];
-    let body = interpret_action_expr_sequence(body_exprs)?;
+    // The remaining elements are body actions: progn$ has no `do` delimiter.
+    let body = interpret_action_expr_sequence(&rest[list_len..])?;
 
     Ok(ActionExpr::Progn {
-        var_name,
+        var_name: var_name.to_owned(),
         list_expr: Box::new(list_expr),
         body,
         span,
@@ -6290,6 +6298,43 @@ mod tests {
             panic!("expected Progn");
         };
         assert_eq!(var_name, "item");
+    }
+
+    #[test]
+    fn progn_dollar_without_a_variable_takes_any_expression_but_a_literal() {
+        let interpret = |form: &str| {
+            let source = format!("(deffunction f ($?l) {form})");
+            interpret_source_inner(&source)
+        };
+        for (form, body_len) in [
+            ("(progn$ ?l (printout t x))", 1),
+            ("(progn$ $?l)", 0),
+            ("(progn$ ?*g* a b)", 2),
+            ("(progn$ (create$ 1 2) (printout t x))", 1),
+        ] {
+            let result = interpret(form);
+            assert!(result.errors.is_empty(), "{form}: {:?}", result.errors);
+            let Construct::Function(function) = &result.constructs[0] else {
+                panic!("expected Function construct");
+            };
+            let ActionExpr::Progn { var_name, body, .. } = &function.body[0] else {
+                panic!("expected Progn: {form}");
+            };
+            assert_eq!(var_name, UNNAMED_FIELD);
+            assert_eq!(body.len(), body_len, "{form}");
+        }
+        for form in [
+            "(progn$)",
+            "(progn$ abc x)",
+            "(progn$ 5 x)",
+            "(progn$ (5 6) x)",
+            "(progn$ ($?x ?l) x)",
+            "(progn$ (?x) x)",
+            "(progn$ (?x ?l ?l) x)",
+            "(progn$ () x)",
+        ] {
+            assert!(!interpret(form).errors.is_empty(), "{form}");
+        }
     }
 
     #[test]

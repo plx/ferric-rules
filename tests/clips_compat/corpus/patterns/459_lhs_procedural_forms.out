@@ -1,0 +1,15 @@
+test progn
+test while break
+test loop-for-count 3
+test progn$
+test progn$ value
+test foreach
+predicate progn 3
+predicate while 3
+predicate loop-for-count 3
+predicate progn$ (a b c)
+return-value progn
+return-value loop-for-count
+return-value progn$
+negated group while
+forall loop-for-count

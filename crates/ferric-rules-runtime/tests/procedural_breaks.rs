@@ -372,3 +372,48 @@ fn break_in_lhs_expressions_is_rejected_at_load() {
         assert_eq!(rules, ["kept"], "{source}");
     }
 }
+
+/// CLIPS reports PRCDRPSR1 for `loop-for-count` and MULTIFUN2 for `progn$` and
+/// `foreach`, in a rule's actions and conditions as in a deffunction.
+#[test]
+fn a_rule_cannot_bind_the_variable_of_a_surrounding_loop() {
+    for (code, expression) in [
+        ("PRCDRPSR1", "(loop-for-count (?i 1 2) do (bind ?i 3))"),
+        (
+            "PRCDRPSR1",
+            "(loop-for-count (?i 1 2) (progn$ (?f (create$ a)) (if TRUE then (bind ?i 3))))",
+        ),
+        ("MULTIFUN2", "(progn$ (?f (create$ a)) (bind ?f 3))"),
+        ("MULTIFUN2", "(foreach ?f (create$ a) (bind ?f 3))"),
+        (
+            "MULTIFUN2",
+            "(loop-for-count 2 (progn$ (?f (create$ a)) (printout t (+ 1 (bind ?f 3)))))",
+        ),
+    ] {
+        for rule in [
+            format!("(defrule r => (printout t early) {expression})"),
+            format!("(defrule r => (if TRUE then (bind ?v {expression})))"),
+            format!("(defrule r (n ?n) (test (progn {expression} TRUE)) =>)"),
+            format!("(defrule r (n ?n&:(progn {expression} TRUE)) =>)"),
+            format!("(defrule r (not (and (n ?) (n =(progn {expression} 1)))) =>)"),
+        ] {
+            let mut engine = Engine::new(EngineConfig::default());
+            let errors = engine.load_str(&format!("\n{rule}")).unwrap_err();
+            let message = errors[0].to_string();
+            assert!(
+                message.contains(code) && message.contains("line 2"),
+                "{rule}: {message}"
+            );
+            assert!(engine.rules().is_empty(), "{rule}");
+        }
+    }
+    // The index is an ordinary variable, and a finished loop protects nothing.
+    let engine = run(
+        "(defrule exercise =>
+           (progn$ (?f (create$ a b)) (bind ?f-index 7))
+           (loop-for-count (?i 1 2) do (loop-for-count (?f 1 1) do 1))
+           (bind ?i 5) (bind ?f 6) (printout t ?i ?f crlf))",
+        HaltReason::AgendaEmpty,
+    );
+    assert_eq!(engine.get_output("t"), Some("56\n"));
+}

@@ -570,8 +570,11 @@ query members. `any-factp`, `find-fact` and `find-all-facts` work in RHS
 expressions, deffunctions and methods; the find forms return a multifield of
 [fact addresses](#fact-addresses).
 
-Queries, `if`, and `switch` also work in LHS test CEs and supported
-predicate/return-value constraints. This expression grammar does not remove the
+Queries, `if`, `switch`, `progn` and the loops `while`, `loop-for-count`,
+`progn$` and `foreach` also work in LHS test CEs and supported
+predicate/return-value constraints. As in CLIPS, a `bind` there returns its value
+but no later read in the condition sees it, since the variables of a condition
+are the matched ones. This expression grammar does not remove the
 [direct-negation restriction](#predicate-and-return-value-constraints) or the
 restrictions on general field expressions in
 [single-pattern `exists`](#single-pattern-exists-expressions). As in
@@ -713,7 +716,7 @@ activation order and the blocker history used for future activations.
 | `if`/`then`/`else` | Conditional execution; an unmatched condition without `else` returns `FALSE`. As in every condition, only the symbol `FALSE` is false: a void result is true |
 | `while` | Conditional loop with `do`; returns `FALSE` and shares the configured per-activation action-loop budget |
 | `loop-for-count` | Inclusive count loop with a bare literal, variable, or expression bound, or `(?i end)` / `(?i start end)`; returns `FALSE` and shares the configured per-activation action-loop budget |
-| `progn$` / `foreach` | Multifield iteration with element and index binding; returns the last body value, `FALSE` for an empty collection, or no value after `break` |
+| `progn$` / `foreach` | Multifield iteration with element and index binding, or without either as `(progn$ <expression> <action>*)`; returns the last body value, `FALSE` for an empty collection, or no value after `break` |
 | `switch`/`case`/`default` | Multi-branch dispatch; an unmatched value without `default` returns `FALSE` |
 | `break` | Exit the nearest enclosing loop or action fact query and continue after it |
 | `do-for-fact` | Iterate first matching fact |
@@ -768,7 +771,9 @@ the same expression through `assert-string` does not keep its relation in use.
 multifield collection expressions, and query predicates cannot contain
 `break`, even when the construct is nested inside another loop. Invalid
 placement is rejected at load, including a `break` outside a loop in a rule's
-`test` CE or `:`/`=` pattern constraint (`[PRCDRPSR2]`). `while` and `loop-for-count` return `FALSE`
+`test` CE or `:`/`=` pattern constraint (`[PRCDRPSR2]`). So is a `bind` of the
+variable of a surrounding `loop-for-count` (`[PRCDRPSR1]`), `progn$` or `foreach`
+(`[MULTIFUN2]`). `while` and `loop-for-count` return `FALSE`
 after `break` as well as after normal completion.
 
 ### Prompt commands

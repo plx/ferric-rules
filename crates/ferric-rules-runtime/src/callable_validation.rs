@@ -181,6 +181,18 @@ pub(crate) fn validate_iterator_binds_with_templates(
     validate_body(body, &mut Vec::new(), is_template)
 }
 
+/// Rule actions wrap structured forms in synthetic function calls.
+pub(crate) fn validate_action_iterator_binds_with_templates(
+    actions: &[Action],
+    is_template: &dyn Fn(&str) -> bool,
+) -> ValidationResult {
+    let mut protected = Vec::new();
+    for action in actions {
+        validate_binding_call(&action.call, &mut protected, is_template)?;
+    }
+    Ok(())
+}
+
 fn binding_name(name: &str) -> &str {
     name.strip_prefix("$?").unwrap_or(name)
 }

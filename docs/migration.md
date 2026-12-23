@@ -100,6 +100,14 @@ any module. Module-qualified calls such as `(OTHER::f)` to a nonexistent
 module or callable also fail during loading instead of at run time. Add the missing
 `export`/`import` declarations to programs that relied on the old lookup.
 
+A rule that binds the variable of a surrounding `loop-for-count`, `progn$` or
+`foreach` is now a load error, in its actions and conditions, as in CLIPS and as
+it already was in callables. The `bind` previously replaced the value for the rest
+of the iteration. A `bind` in a condition no longer changes what the rest of the
+condition reads: `(test (progn (bind ?x 9) (= ?x 9)))` compares the matched `?x`.
+`progn$` accepts a multifield expression without a loop variable; its parsed
+`ActionExpr::Progn` then has `UNNAMED_FIELD` as its `var_name`.
+
 Parser `MethodParameter` struct literals need a `query` field. `MethodConstruct`
 and runtime `RegisteredMethod` also store wildcard type/query restrictions;
 `RegisteredMethod` stores one optional query per fixed parameter. Use `None`

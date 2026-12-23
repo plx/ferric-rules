@@ -1,0 +1,9 @@
+matched value 3
+bind value 3
+unbind 3
+multifield (a b)
+predicate 3
+return value 3
+negated
+callable 3
+asserted by a callable 1

@@ -1,6 +1,6 @@
 //! Temporary action frames retain scope, alias, and introspection behavior.
 
-use ferric_rules_runtime::{Engine, HaltReason, RunLimit};
+use ferric_rules_runtime::{Engine, EngineConfig, HaltReason, RunLimit};
 
 fn output(source: &str) -> String {
     let mut engine = Engine::with_rules(source).unwrap();
@@ -27,17 +27,33 @@ fn nested_counters_shadow_without_overwriting_the_outer_counter() {
 }
 
 #[test]
-fn runtime_bindings_keep_precedence_over_counter_updates() {
+fn runtime_bindings_survive_counter_updates() {
     assert_eq!(
         output(
             r#"
         (defrule rebound =>
+            (bind ?last 0)
+            (loop-for-count (?i 1 3)
+                (printout t ?i ":" ?last "|")
+                (bind ?last ?i)))"#
+        ),
+        "1:0|2:1|3:2|"
+    );
+}
+
+/// As in CLIPS 6.30, the counter itself cannot be bound in its loop.
+#[test]
+fn a_counter_cannot_be_rebound_in_its_loop() {
+    let errors = Engine::new(EngineConfig::default())
+        .load_str(
+            r#"
+        (defrule rebound =>
             (loop-for-count (?i 1 3)
                 (printout t ?i "|")
-                (bind ?i 99)))"#
-        ),
-        "1|99|99|"
-    );
+                (bind ?i 99)))"#,
+        )
+        .unwrap_err();
+    assert!(errors[0].to_string().contains("PRCDRPSR1"), "{errors:?}");
 }
 
 #[test]

@@ -389,12 +389,23 @@ pub(crate) struct CallableLocals {
     /// local values; writes to generated indexes remain ordinary assignments.
     lexical_names: HashSet<String>,
     protected_names: HashSet<String>,
+    /// CLIPS compiles the variables of a rule condition into reads of the
+    /// match, so a `bind` there has a value but no later read sees it.
+    discards_binds: bool,
 }
 
 impl CallableLocals {
     pub(crate) fn from_values(values: HashMap<String, Value>) -> Self {
         Self {
             values,
+            ..Self::default()
+        }
+    }
+
+    /// The locals of an expression in a rule condition.
+    pub(crate) fn for_condition() -> Self {
+        Self {
+            discards_binds: true,
             ..Self::default()
         }
     }
@@ -3810,7 +3821,9 @@ fn dispatch_local_bind(
         .as_deref_mut()
         .expect("checked callable frame");
     if let Some(value) = value {
-        locals.values.insert(name.to_string(), value.clone());
+        if !locals.discards_binds {
+            locals.values.insert(name.to_string(), value.clone());
+        }
         Ok(value)
     } else {
         locals.values.remove(name);

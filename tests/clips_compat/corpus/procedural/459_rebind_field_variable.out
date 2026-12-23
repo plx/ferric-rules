@@ -1,0 +1,8 @@
+[MULTIFUN2] Cannot rebind field variable in function progn$.
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (progn$ (?x (create$ 1 2)) 
+      (bind ?x 3)
+      (printout t "unexpected " ?x crlf))

@@ -165,9 +165,13 @@ impl ActionEvalEnv {
         }
         // Expressions may bind RHS locals too. Restore the shared map on both
         // success and error so completed nested effects retain their bindings.
-        let mut locals = crate::evaluator::CallableLocals::from_values(std::mem::take(
-            &mut self.runtime_bindings,
-        ));
+        let mut locals = if self.allow_engine_effects {
+            crate::evaluator::CallableLocals::from_values(std::mem::take(
+                &mut self.runtime_bindings,
+            ))
+        } else {
+            crate::evaluator::CallableLocals::for_condition()
+        };
         let result = if has_locals {
             let (bindings, var_map) = &self.merged_frame;
             Self::eval_runtime_expr_with_bindings(

@@ -2180,8 +2180,16 @@ impl Engine {
         rule: &RuleConstruct,
         current_module: crate::modules::ModuleId,
     ) -> Result<(), LoadError> {
-        crate::callable_validation::validate_action_breaks_with_templates(&rule.actions, &|name| {
-            self.resolve_template_id(name, current_module).is_ok()
+        let is_template = |name: &str| self.resolve_template_id(name, current_module).is_ok();
+        crate::callable_validation::validate_action_breaks_with_templates(
+            &rule.actions,
+            &is_template,
+        )
+        .and_then(|()| {
+            crate::callable_validation::validate_action_iterator_binds_with_templates(
+                &rule.actions,
+                &is_template,
+            )
         })
         .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
         let context = format!("rule `{}`", rule.name);
@@ -3625,9 +3633,10 @@ impl Engine {
         Ok(())
     }
 
-    /// CLIPS rejects `break` in test CEs and in `:`/`=` constraints with
-    /// PRCDRPSR2; no loop surrounds an LHS expression.
-    fn validate_lhs_breaks(pattern: &Pattern) -> Result<(), LoadError> {
+    /// In test CEs and in `:`/`=` constraints CLIPS rejects a `break` outside
+    /// every loop of the expression (PRCDRPSR2), and a `bind` of a loop
+    /// variable (PRCDRPSR1, MULTIFUN2).
+    fn validate_lhs_control(pattern: &Pattern) -> Result<(), LoadError> {
         let constraints: Vec<&Constraint> = match pattern {
             Pattern::Ordered(ordered) => ordered.constraints.iter().collect(),
             Pattern::Template(template) => template
@@ -3635,50 +3644,52 @@ impl Engine {
                 .iter()
                 .flat_map(|slot| &slot.constraints)
                 .collect(),
-            Pattern::Assigned { pattern, .. } => return Self::validate_lhs_breaks(pattern),
-            Pattern::Not(inner, _) => return Self::validate_lhs_breaks(inner),
+            Pattern::Assigned { pattern, .. } => return Self::validate_lhs_control(pattern),
+            Pattern::Not(inner, _) => return Self::validate_lhs_control(inner),
             Pattern::And(children, _)
             | Pattern::Logical(children, _)
             | Pattern::Exists(children, _)
             | Pattern::Forall(children, _)
             | Pattern::Or(children, _) => {
-                return children.iter().try_for_each(Self::validate_lhs_breaks);
+                return children.iter().try_for_each(Self::validate_lhs_control);
             }
             Pattern::Test(expression, _) => {
-                return Self::validate_lhs_expression_breaks(expression)
+                return Self::validate_lhs_expression_control(expression)
             }
         };
         constraints
             .into_iter()
-            .try_for_each(Self::validate_constraint_breaks)
+            .try_for_each(Self::validate_constraint_control)
     }
 
-    fn validate_constraint_breaks(constraint: &Constraint) -> Result<(), LoadError> {
+    fn validate_constraint_control(constraint: &Constraint) -> Result<(), LoadError> {
         match constraint {
             Constraint::Predicate(expression, _) | Constraint::ReturnValue(expression, _) => {
-                Self::validate_lhs_expression_breaks(expression)
+                Self::validate_lhs_expression_control(expression)
             }
-            Constraint::Not(inner, _) => Self::validate_constraint_breaks(inner),
+            Constraint::Not(inner, _) => Self::validate_constraint_control(inner),
             Constraint::And(parts, _) | Constraint::Or(parts, _) => {
-                parts.iter().try_for_each(Self::validate_constraint_breaks)
+                parts.iter().try_for_each(Self::validate_constraint_control)
             }
             _ => Ok(()),
         }
     }
 
-    fn validate_lhs_expression_breaks(expression: &SExpr) -> Result<(), LoadError> {
+    fn validate_lhs_expression_control(expression: &SExpr) -> Result<(), LoadError> {
         // Expressions the action interpreter cannot read keep their existing
         // translation diagnostics.
         let Ok(expression) = ferric_rules_parser::interpret_action_expr(expression) else {
             return Ok(());
         };
-        // No loop body is in scope here, so every `break` is invalid whether a
-        // fact head is read as a template or as an ordered relation.
-        crate::callable_validation::validate_breaks_with_templates(
-            std::slice::from_ref(&expression),
-            &|_| false,
-        )
-        .map_err(|(span, message)| Self::compile_error_at(&span, &message))
+        let body = std::slice::from_ref(&expression);
+        // Neither a `break` outside every loop nor a rebound loop variable is
+        // valid whether a fact head is read as a template or as an ordered
+        // relation.
+        crate::callable_validation::validate_breaks_with_templates(body, &|_| false)
+            .and_then(|()| {
+                crate::callable_validation::validate_iterator_binds_with_templates(body, &|_| false)
+            })
+            .map_err(|(span, message)| Self::compile_error_at(&span, &message))
     }
 
     fn validate_constraint_disjunction_bindings(
@@ -4539,7 +4550,7 @@ impl Engine {
         let mut bound = HashSet::new();
         for pattern in &rule.patterns {
             Self::validate_disjunction_bindings(pattern, &mut bound)?;
-            Self::validate_lhs_breaks(pattern)?;
+            Self::validate_lhs_control(pattern)?;
         }
         let mut query_ordinary = HashSet::new();
         let mut query_compact = HashSet::new();

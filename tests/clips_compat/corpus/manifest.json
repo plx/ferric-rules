@@ -14052,6 +14052,93 @@
         "queries",
         "undefrule"
       ]
+    },
+    {
+      "path": "patterns/459_lhs_procedural_forms.clp",
+      "level": "interaction",
+      "covers": [
+        "test",
+        "predicate-constraint",
+        "return-value-constraint",
+        "progn",
+        "while",
+        "loop-for-count",
+        "progn$",
+        "foreach",
+        "break",
+        "bind",
+        "defglobal",
+        "ncc",
+        "forall"
+      ]
+    },
+    {
+      "path": "patterns/459_lhs_bind_is_not_read.clp",
+      "level": "boundary",
+      "covers": [
+        "test",
+        "predicate-constraint",
+        "return-value-constraint",
+        "bind",
+        "ncc",
+        "deffunction"
+      ]
+    },
+    {
+      "path": "patterns/459_lhs_rebind_loop_variable.clp",
+      "level": "boundary",
+      "covers": [
+        "test",
+        "loop-for-count",
+        "bind",
+        "load-error"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/459_lhs_rebind_field_variable.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "progn$",
+        "bind",
+        "load-error"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/459_rebind_loop_variable.clp",
+      "level": "boundary",
+      "covers": [
+        "loop-for-count",
+        "bind",
+        "if",
+        "load-error"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/459_rebind_field_variable.clp",
+      "level": "boundary",
+      "covers": [
+        "progn$",
+        "bind",
+        "load-error"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/459_progn_without_variable.clp",
+      "level": "interaction",
+      "covers": [
+        "progn$",
+        "deffunction",
+        "return",
+        "break",
+        "bind",
+        "defglobal",
+        "test"
+      ]
     }
   ]
 }

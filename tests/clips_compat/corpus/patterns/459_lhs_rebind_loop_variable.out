@@ -1,0 +1,9 @@
+
+[PRCDRPSR1] Cannot rebind loop variable in function loop-for-count.
+
+ERROR:
+(defrule MAIN::r
+   (n ?x)
+   (test (progn
+      (loop-for-count (?i 1 2)  do
+         (bind ?i 3)(
