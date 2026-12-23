@@ -45,7 +45,12 @@ impl ReplSession {
     pub fn dispatch(&mut self, command: ReplCommand, echo: bool) -> Result<bool, ()> {
         match command {
             ReplCommand::Exit => return Ok(true),
-            ReplCommand::Run { limit } => self.cmd_run(limit)?,
+            ReplCommand::Run { limit, clamped } => {
+                if let Some(argument) = clamped {
+                    self.cmd_eval(&argument, false)?;
+                }
+                self.cmd_run(limit)?;
+            }
             ReplCommand::Facts => display::print_facts(&self.engine),
             ReplCommand::Agenda { module } => self.cmd_agenda(module.as_deref())?,
             ReplCommand::Rules => self.cmd_rules(),

@@ -1,19 +1,32 @@
 //! Parse shell commands using the same syntax as ordinary CLIPS expressions.
 
-use ferric_rules_parser::{parse_sexprs, Atom, FileId, SExpr};
+use ferric_rules_parser::{parse_sexprs, Atom, FileId, SExpr, Span};
 use ferric_rules_runtime::MAX_SOURCE_BYTES;
 
 #[derive(Debug)]
 pub(crate) enum ReplCommand {
     Exit,
-    Run { limit: Option<usize> },
+    Run {
+        limit: Option<usize>,
+        /// An argument outside the 64-bit range, for which the engine has to
+        /// write the scanner's notice.
+        clamped: Option<SourceForm>,
+    },
     Facts,
-    Agenda { module: Option<String> },
+    Agenda {
+        module: Option<String>,
+    },
     Rules,
-    Load { path: String },
+    Load {
+        path: String,
+    },
     Help,
-    Construct { source: SourceForm },
-    Eval { source: SourceForm },
+    Construct {
+        source: SourceForm,
+    },
+    Eval {
+        source: SourceForm,
+    },
 }
 
 pub(crate) fn is_construct(expr: &SExpr) -> bool {
@@ -57,22 +70,28 @@ pub(crate) fn parse_commands(source: &str) -> Result<Vec<ReplCommand>, String> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(format!("source exceeds the {MAX_SOURCE_BYTES}-byte limit"));
     }
-    let expressions = parse_sexprs(source, FileId(0))
-        .into_result()
-        .map_err(|errors| {
-            errors
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("\n")
-        })?;
+    let mut parsed = parse_sexprs(source, FileId(0));
+    let integer_overflows = std::mem::take(&mut parsed.integer_overflows);
+    let expressions = parsed.into_result().map_err(|errors| {
+        errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
     expressions
         .iter()
-        .map(|expr| parse_command(source, expr))
+        .map(|expr| parse_command(source, expr, &integer_overflows))
         .collect()
 }
 
-fn parse_command(source: &str, expr: &SExpr) -> Result<ReplCommand, String> {
+/// `integer_overflows` are the spans, in source order, of the integers of
+/// `source` outside the 64-bit range.
+fn parse_command(
+    source: &str,
+    expr: &SExpr,
+    integer_overflows: &[Span],
+) -> Result<ReplCommand, String> {
     if is_construct(expr) {
         return Ok(ReplCommand::Construct {
             source: located_source(source, expr),
@@ -91,12 +110,18 @@ fn parse_command(source: &str, expr: &SExpr) -> Result<ReplCommand, String> {
     let args = &items[1..];
     let command = match (name, args) {
         ("exit" | "quit", []) => ReplCommand::Exit,
-        ("run", []) => ReplCommand::Run { limit: None },
-        ("run", [SExpr::Atom(Atom::Integer(value), _)]) if *value >= 0 => ReplCommand::Run {
-            limit: Some(usize::try_from(*value).map_err(|_| "run limit is too large")?),
+        ("run", [] | [SExpr::Atom(Atom::Integer(-1), _)]) => ReplCommand::Run {
+            limit: None,
+            clamped: None,
         },
-        ("run", [SExpr::Atom(Atom::Integer(value), _)]) if *value == -1 => {
-            ReplCommand::Run { limit: None }
+        ("run", [argument @ SExpr::Atom(Atom::Integer(value), span)]) if *value >= 0 => {
+            ReplCommand::Run {
+                limit: Some(usize::try_from(*value).map_err(|_| "run limit is too large")?),
+                clamped: integer_overflows
+                    .binary_search_by_key(&span.start.offset, |span| span.start.offset)
+                    .is_ok()
+                    .then(|| located_source(source, argument)),
+            }
         }
         ("facts", []) => ReplCommand::Facts,
         ("agenda", []) => ReplCommand::Agenda { module: None },
@@ -130,7 +155,13 @@ mod tests {
         let commands =
             parse_commands("; comment\n( run\n 3 ) (load \"a\\\"b\\\\c.clp\") (exit ; done\n)")
                 .unwrap();
-        assert!(matches!(commands[0], ReplCommand::Run { limit: Some(3) }));
+        assert!(matches!(
+            commands[0],
+            ReplCommand::Run {
+                limit: Some(3),
+                clamped: None
+            }
+        ));
         assert!(matches!(&commands[1], ReplCommand::Load { path } if path == "a\"b\\c.clp"));
         assert!(matches!(commands[2], ReplCommand::Exit));
     }
