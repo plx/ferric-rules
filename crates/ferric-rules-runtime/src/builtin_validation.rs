@@ -2,10 +2,12 @@
 //!
 //! Restrictions mirror CLIPS 6.30's `get-function-restrictions`: the first
 //! characters give minimum/maximum arity (`*` means unbounded), followed by a
-//! default argument type and optional positional overrides. Unknown expression
-//! results remain runtime checks; this does not execute or infer user functions.
+//! default argument type and optional positional overrides. An argument that is
+//! itself a built-in call has the types that CLIPS declares for its result. The
+//! results of variables, user callables and structured forms are unknown, and
+//! remain runtime checks.
 
-use ferric_rules_parser::{ActionExpr, FunctionCall, LiteralKind};
+use ferric_rules_parser::{ActionExpr, FunctionCall, LiteralKind, Span};
 
 fn restrictions(name: &str) -> Option<&'static [u8]> {
     Some(match name {
@@ -106,21 +108,166 @@ fn restrictions(name: &str) -> Option<&'static [u8]> {
     })
 }
 
-fn literal_matches(value: &LiteralKind, restriction: u8) -> bool {
-    match restriction {
-        b'n' => matches!(value, LiteralKind::Integer(_) | LiteralKind::Float(_)),
-        b'i' => matches!(value, LiteralKind::Integer(_)),
+/// A set of value types. CLIPS derives one from the type code of an argument
+/// or of a function's result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ValueTypes(u8);
+
+impl ValueTypes {
+    pub(crate) const INTEGER: Self = Self(1);
+    pub(crate) const FLOAT: Self = Self(1 << 1);
+    pub(crate) const SYMBOL: Self = Self(1 << 2);
+    pub(crate) const STRING: Self = Self(1 << 3);
+    pub(crate) const INSTANCE_NAME: Self = Self(1 << 4);
+    pub(crate) const FACT_ADDRESS: Self = Self(1 << 5);
+    pub(crate) const MULTIFIELD: Self = Self(1 << 6);
+    pub(crate) const VOID: Self = Self(1 << 7);
+
+    const NUMBER: Self = Self::INTEGER.or(Self::FLOAT);
+    const LEXEME: Self = Self::SYMBOL.or(Self::STRING);
+
+    const fn or(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(crate) const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+}
+
+/// The types an argument restriction accepts, or `None` if it accepts any.
+fn accepted_types(restriction: u8) -> Option<ValueTypes> {
+    type T = ValueTypes;
+    Some(match restriction {
+        b'n' => T::NUMBER,
+        b'i' => T::INTEGER,
         // A symbol may name `*` or be checked once the designator is evaluated.
-        b'z' => matches!(value, LiteralKind::Integer(_) | LiteralKind::Symbol(_)),
-        b'w' => matches!(value, LiteralKind::Symbol(_)),
-        b's' => matches!(value, LiteralKind::String(_)),
-        b'p' => matches!(value, LiteralKind::InstanceName(_) | LiteralKind::Symbol(_)),
-        b'j' => matches!(
-            value,
-            LiteralKind::Symbol(_) | LiteralKind::String(_) | LiteralKind::InstanceName(_)
-        ),
-        b'k' | b'q' => matches!(value, LiteralKind::Symbol(_) | LiteralKind::String(_)),
-        b'm' | b'y' => false,
+        b'z' => T::FACT_ADDRESS.or(T::INTEGER).or(T::SYMBOL),
+        b'w' => T::SYMBOL,
+        b's' => T::STRING,
+        b'p' => T::INSTANCE_NAME.or(T::SYMBOL),
+        b'j' => T::LEXEME.or(T::INSTANCE_NAME),
+        b'k' => T::LEXEME,
+        b'q' => T::LEXEME.or(T::MULTIFIELD),
+        b'm' => T::MULTIFIELD,
+        b'y' => T::FACT_ADDRESS,
+        _ => return None,
+    })
+}
+
+/// The types that CLIPS 6.30 declares for the result of a system function, or
+/// `None` if it declares none or the function is not one of CLIPS. `break` is
+/// missing because it has a diagnostic of its own wherever it is an argument.
+fn result_types(name: &str) -> Option<ValueTypes> {
+    type T = ValueTypes;
+    Some(match name {
+        "!="
+        | "<"
+        | "<="
+        | "<>"
+        | "="
+        | ">"
+        | ">="
+        | "eq"
+        | "neq"
+        | "and"
+        | "or"
+        | "not"
+        | "evenp"
+        | "oddp"
+        | "integerp"
+        | "floatp"
+        | "numberp"
+        | "symbolp"
+        | "stringp"
+        | "lexemep"
+        | "instance-namep"
+        | "multifieldp"
+        | "subsetp"
+        | "any-factp"
+        | "fact-existp"
+        | "fact-relation"
+        | "next-methodp"
+        | "build"
+        | "load"
+        | "load-facts"
+        | "save-facts"
+        | "close"
+        | "focus"
+        | "get-focus"
+        | "gensym"
+        | "gensym*"
+        | "get-strategy"
+        | "set-strategy"
+        | "get-fact-duplication"
+        | "set-fact-duplication"
+        | "instance-name-to-symbol"
+        | "deftemplate-slot-defaultp"
+        | "deftemplate-slot-existp"
+        | "deftemplate-slot-multip"
+        | "deftemplate-slot-singlep" => T::SYMBOL,
+        "**" | "sqrt" | "exp" | "log" | "log10" | "pi" | "float" | "sin" | "cos" | "tan"
+        | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh"
+        | "deg-rad" | "rad-deg" | "deg-grad" | "grad-deg" | "time" => T::FLOAT,
+        "div" | "integer" | "round" | "random" | "setgen" | "fact-index" | "length" | "length$"
+        | "str-compare" | "str-length" => T::INTEGER,
+        "+" | "-" | "*" | "/" | "abs" | "min" | "max" | "mod" => T::NUMBER,
+        "upcase" | "lowcase" => T::LEXEME.or(T::INSTANCE_NAME),
+        "str-cat" | "sym-cat" | "readline" => T::LEXEME,
+        "format" | "implode$" | "sub-string" => T::STRING,
+        "create$"
+        | "delete$"
+        | "delete-member$"
+        | "explode$"
+        | "str-explode"
+        | "first$"
+        | "rest$"
+        | "insert$"
+        | "replace$"
+        | "replace-member$"
+        | "subseq$"
+        | "find-fact"
+        | "find-all-facts"
+        | "get-focus-stack"
+        | "get-deftemplate-list"
+        | "get-defglobal-list"
+        | "get-defrule-list" => T::MULTIFIELD,
+        "printout" | "retract" | "halt" | "reset" | "clear" | "run" | "facts" | "agenda"
+        | "rules" | "list-defrules" | "list-focus-stack" | "refresh-agenda" | "ppdefrule"
+        | "undefrule" | "undeffacts" | "watch" | "unwatch" | "seed" => T::VOID,
+        _ => return None,
+    })
+}
+
+/// An explicit sequence expansion settles the number and types of a call's
+/// arguments when it runs. CLIPS then knows nothing of the call's result.
+fn expands_sequence(call: &FunctionCall) -> bool {
+    call.args
+        .iter()
+        .any(|arg| matches!(arg, ActionExpr::FunctionCall(inner) if inner.name == "expand$"))
+}
+
+/// The types that the value of `expression` can have, or `None` if CLIPS does
+/// not know them at load.
+pub(crate) fn expression_types(expression: &ActionExpr) -> Option<ValueTypes> {
+    match expression {
+        ActionExpr::Literal(literal) => Some(match &literal.value {
+            LiteralKind::Integer(_) => ValueTypes::INTEGER,
+            LiteralKind::Float(_) => ValueTypes::FLOAT,
+            LiteralKind::Symbol(_) => ValueTypes::SYMBOL,
+            LiteralKind::String(_) => ValueTypes::STRING,
+            LiteralKind::InstanceName(_) => ValueTypes::INSTANCE_NAME,
+        }),
+        ActionExpr::FunctionCall(call) if !expands_sequence(call) => result_types(&call.name),
+        ActionExpr::QueryAction { name, .. } => result_types(name),
+        _ => None,
+    }
+}
+
+/// Whether the value of `expression` can satisfy an argument restriction.
+fn can_satisfy(expression: &ActionExpr, restriction: u8) -> bool {
+    match (expression_types(expression), accepted_types(restriction)) {
+        (Some(types), Some(accepted)) => types.intersects(accepted),
         _ => true,
     }
 }
@@ -159,23 +306,15 @@ pub(crate) fn validate_call(call: &FunctionCall) -> Result<(), String> {
     let Some(restrictions) = restrictions(&call.name) else {
         return Ok(());
     };
-    // An expansion determines the resulting count and positional argument types
-    // at execution. Its own operand is still checked by the recursive caller.
-    if call
-        .args
-        .iter()
-        .any(|arg| matches!(arg, ActionExpr::FunctionCall(inner) if inner.name == "expand$"))
-    {
+    // The operand of an expansion is still checked by the recursive caller.
+    if expands_sequence(call) {
         return Ok(());
     }
     validate_arity(&call.name, call.args.len(), restrictions)?;
     let default = restrictions.get(2).copied().unwrap_or(b'*');
     for (index, argument) in call.args.iter().enumerate() {
-        let ActionExpr::Literal(literal) = argument else {
-            continue;
-        };
         let restriction = restrictions.get(index + 3).copied().unwrap_or(default);
-        if !literal_matches(&literal.value, restriction) {
+        if !can_satisfy(argument, restriction) {
             return Err(format!(
                 "[ARGACCES5] Function {} expected argument #{} to be of type {}",
                 call.name,
@@ -185,6 +324,33 @@ pub(crate) fn validate_call(call: &FunctionCall) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Check the operands of an iteration form: the bounds of a `loop-for-count`
+/// and the list of a `progn$` or `foreach`.
+pub(crate) fn validate_iteration(expression: &ActionExpr) -> Result<(), (Span, String)> {
+    let (span, form, operands, restriction) = match expression {
+        ActionExpr::LoopForCount {
+            start, end, span, ..
+        } => (span, "loop-for-count", vec![start, end], b'i'),
+        ActionExpr::Progn {
+            list_expr, span, ..
+        } => (span, "progn$ or foreach", vec![list_expr], b'm'),
+        _ => return Ok(()),
+    };
+    if operands
+        .into_iter()
+        .all(|operand| can_satisfy(operand, restriction))
+    {
+        return Ok(());
+    }
+    Err((
+        *span,
+        format!(
+            "[PRNTUTIL2] Syntax Error: Check appropriate syntax for {form}, which expects {}",
+            type_description(restriction)
+        ),
+    ))
 }
 
 /// Recheck arity after explicit sequence expansion or dynamic funcall dispatch.
@@ -220,4 +386,35 @@ fn validate_arity(name: &str, count: usize, restrictions: &[u8]) -> Result<(), S
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferric_rules_parser::{interpret_action_expr, parse_sexprs, FileId};
+
+    fn expression(source: &str) -> ActionExpr {
+        interpret_action_expr(&parse_sexprs(source, FileId(0)).exprs[0]).unwrap()
+    }
+
+    #[test]
+    fn a_nested_result_is_checked_only_when_clips_declares_its_type() {
+        for (source, types) in [
+            ("(+ 1 2)", Some(ValueTypes::NUMBER)),
+            ("(> 1 2)", Some(ValueTypes::SYMBOL)),
+            ("(any-factp ((?f p)) TRUE)", Some(ValueTypes::SYMBOL)),
+            ("(find-fact ((?f p)) TRUE)", Some(ValueTypes::MULTIFIELD)),
+            ("(printout t a)", Some(ValueTypes::VOID)),
+            ("[i]", Some(ValueTypes::INSTANCE_NAME)),
+            ("(str-cat (expand$ ?x))", None),
+            ("(nth$ 1 ?x)", None),
+            ("(user-function)", None),
+            ("(floor 1.5)", None),
+            ("(if TRUE then 1)", None),
+            ("?x", None),
+            ("?*x*", None),
+        ] {
+            assert_eq!(expression_types(&expression(source)), types, "{source}");
+        }
+    }
 }

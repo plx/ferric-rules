@@ -1618,13 +1618,18 @@ For example, `(abs 1 2)`, `(eq a)`, and `(min 1 a)` reject the containing rule
 with an `ARGACCES4` or `ARGACCES5` diagnostic. What becomes of the previous
 definition is described under
 [Rejected Redefinitions](#rejected-redefinitions). Independent later
-definitions can still load. Computed values and dynamically selected `funcall`
-targets retain runtime checks. Ferric does not check the declared result type
-of a nested built-in call at load: CLIPS rejects `(abs (str-cat a))`,
-`(str-length (+ 1 2))` or `(+ 1 (sym-cat a))` with the containing rule, and
-later rules still run, whereas Ferric loads the rule and stops the run when the
-call is evaluated. An explicit `expand$` defers the surrounding call's arity check until
-its fields have been expanded.
+definitions can still load. A nested built-in call is checked by the result type
+that CLIPS declares for it, so `(abs (str-cat a))`, `(length$ (+ 1 2))` and
+`(+ 1 (printout t x))` are rejected as well. So are bounds of a `loop-for-count`
+that cannot be an INTEGER and a `progn$` or `foreach` list that cannot be a
+multifield (`[PRNTUTIL2]`). The values of variables, globals, user callables,
+`if`, `progn`, `nth$` and other calls without a declared type, and dynamically
+selected `funcall` targets, retain runtime checks. An explicit `expand$` defers
+the surrounding call's checks until its fields have been expanded.
+
+Unlike CLIPS, Ferric does not infer the types of variables. CLIPS rejects
+`(defrule r (t (n ?x)) => (+ ?x 1))` with `[RULECSTR3]` if slot `n` holds only
+strings, and Ferric reports the error when the call runs.
 
 ### Math Functions
 
@@ -2238,7 +2243,7 @@ The following features are explicitly out of scope.
 | Legacy aliases `mv-append`, `str-implode`, `wordp`, `subset` | Not supported | Use `create$`, `implode$`, `symbolp`, and `subsetp` |
 | `set-salience-evaluation` | Not supported | Only definition-time salience evaluation is supported; when-activated/every-cycle modes are unavailable |
 | Random draws consumed by activation creation | Not supported | CLIPS 6.30 draws once per new activation; Ferric's seeded stream matches only when no activation is created between `seed` and a draw |
-| Load-time result-type checks of nested built-in calls | Not supported | CLIPS rejects e.g. `(abs (str-cat a))` at load; Ferric checks the value when evaluated, so the run stops there |
+| Load-time checks of the inferred types of variables | Not supported | CLIPS rejects a rule that passes a variable to a function that its slot types or other uses rule out (`RULECSTR1`-`RULECSTR3`); Ferric checks the value when evaluated, so the run stops there |
 | Reentrant `build` during construct initialization | Explicitly rejected | Invoke it after loading; the pinned reference crashes on these initializer cases |
 | Methods for system functions, such as `(defmethod + ...)` | Explicitly rejected | Give the generic function a name of its own; see [Names of system functions](#names-of-system-functions) |
 | Generic and method redefinition through `build` or source loading | Partial support | Repeated `defgeneric` declarations and an occupied explicit method index are rejected. An implicit method with equivalent restrictions is added with a new index instead of replacing the prior method, unlike CLIPS. New methods with distinct restrictions are supported. |

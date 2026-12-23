@@ -203,17 +203,18 @@ fn division_applies_divisors_left_to_right() {
 /// `GetNumericArgument` in turn, `+ - * / div` evaluate an operand only
 /// after the earlier ones were accepted: a non-numeric operand, or a zero
 /// divisor of `/` or `div`, ends the call (and the rule's actions) before
-/// any later operand is evaluated.
+/// any later operand is evaluated. `nth$` hides the operand's type from the
+/// load-time check.
 #[test]
 fn arithmetic_stops_evaluating_operands_at_the_first_error() {
     for (call, error) in [
-        ("(+ (create$ x) LATER)", "type error"),
-        ("(- (create$ x) LATER)", "type error"),
-        ("(* (create$ x) LATER)", "type error"),
-        ("(/ (create$ x) LATER)", "type error"),
-        ("(div (create$ x) LATER)", "type error"),
-        ("(/ 2 (create$ x) LATER)", "type error"),
-        ("(div 2 (create$ x) LATER)", "type error"),
+        ("(+ (nth$ 1 (create$ x)) LATER)", "type error"),
+        ("(- (nth$ 1 (create$ x)) LATER)", "type error"),
+        ("(* (nth$ 1 (create$ x)) LATER)", "type error"),
+        ("(/ (nth$ 1 (create$ x)) LATER)", "type error"),
+        ("(div (nth$ 1 (create$ x)) LATER)", "type error"),
+        ("(/ 2 (nth$ 1 (create$ x)) LATER)", "type error"),
+        ("(div 2 (nth$ 1 (create$ x)) LATER)", "type error"),
         ("(/ 2 0 LATER)", "division by zero"),
         ("(/ 2 1 -0.0 LATER)", "division by zero"),
         ("(div 2 0.5 LATER)", "division by zero"),

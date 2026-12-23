@@ -1,0 +1,8 @@
+[ARGACCES5] Function evenp expected argument #1 to be of type integer
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (if FALSE
+      then
+      (printout t (evenp (sqrt 4))

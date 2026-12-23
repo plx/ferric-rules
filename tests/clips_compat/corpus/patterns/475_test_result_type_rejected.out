@@ -1,0 +1,6 @@
+[ARGACCES5] Function > expected argument #2 to be of type integer or float
+
+ERROR:
+(defrule MAIN::r
+   (a ?x)
+   (test (> ?x (str-cat 1 2))

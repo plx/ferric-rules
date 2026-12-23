@@ -14706,6 +14706,89 @@
         "defgeneric",
         "str-cat"
       ]
+    },
+    {
+      "path": "stdlib/475_nested_result_type_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "builtin-validation",
+        "result-types",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "stdlib/475_number_for_multifield_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "builtin-validation",
+        "result-types",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "stdlib/475_float_for_integer_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "builtin-validation",
+        "result-types",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/475_void_operand_in_deffunction_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "builtin-validation",
+        "result-types",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/475_test_result_type_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "test-ce",
+        "builtin-validation",
+        "result-types",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/475_loop_bound_type_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "loop-for-count",
+        "builtin-validation",
+        "result-types",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/475_iteration_list_type_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "progn$",
+        "builtin-validation",
+        "result-types",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "stdlib/475_undeclared_result_types_load.clp",
+      "level": "interaction",
+      "covers": [
+        "builtin-validation",
+        "result-types",
+        "compile-time-validation"
+      ]
     }
   ]
 }

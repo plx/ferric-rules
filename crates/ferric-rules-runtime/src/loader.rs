@@ -3015,6 +3015,8 @@ impl Engine {
                     call,
                 ));
             } else {
+                crate::builtin_validation::validate_iteration(expr)
+                    .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
                 expr.push_children(&mut pending);
             }
         }

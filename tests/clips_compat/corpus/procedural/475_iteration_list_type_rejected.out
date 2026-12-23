@@ -1,0 +1,7 @@
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for progn$.
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (progn$ (?i (+ 1 2)) 

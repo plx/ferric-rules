@@ -178,6 +178,10 @@ These used to load and fail, or silently never match, when they ran:
   Its calls used to run the built-in. A defmethod for a function that CLIPS lets
   methods overload, such as `+`, is rejected as unsupported; rename the generic.
 - A deffunction with two parameters of the same name (`[PRCCODE7]`).
+- A built-in call whose argument is another built-in call with an unsuitable
+  result type, such as `(+ 1 (str-cat a))` (`[ARGACCES5]`), and a
+  `loop-for-count` bound or `progn$`/`foreach` list of the wrong type
+  (`[PRNTUTIL2]`). Only the construct that contains the call is rejected.
 
 A rule may now read a local above its `bind`, which was rejected before. A
 deffunction or defgeneric named `atan2`, `ceiling`, `floor` or `println` now
