@@ -13386,6 +13386,20 @@
         "bind",
         "salience"
       ]
+    },
+    {
+      "path": "facts/456_mutation_slot_order.clp",
+      "level": "interaction",
+      "covers": [
+        "facts",
+        "deftemplate",
+        "assert",
+        "modify",
+        "duplicate",
+        "evaluation-order",
+        "defglobal",
+        "deffunction"
+      ]
     }
   ]
 }

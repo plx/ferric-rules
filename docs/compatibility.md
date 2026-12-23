@@ -202,7 +202,8 @@ field constraint and cannot bind a named multifield capture.
 
 RHS assertions resolve declared templates in the rule's module, evaluate supplied
 values and missing dynamic defaults in template slot declaration order, and
-propagate template matches. Multislots splice supplied
+propagate template matches. `modify` and `duplicate` evaluate their overrides in
+written order instead, as CLIPS does. Multislots splice supplied
 multifield values; both `?items` and `$?items` read the same bound value. Invalid
 slot names, repeated slots and statically invalid cardinality reject the rule
 before installation. A dynamic single-slot cardinality error stops that RHS
