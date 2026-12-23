@@ -1,0 +1,6 @@
+(defmodule MAIN (export ?ALL))
+(deftemplate a) (deftemplate b) (deftemplate c)
+(defrule MAIN::m (declare (salience -5)) => (printout t "stack:" (get-focus-stack) crlf))
+(defmodule WATCH (import MAIN ?ALL))
+(defrule WATCH::af (declare (auto-focus TRUE)) (not (and (not (and (a) (b))) (not (c)))) => (printout t "af" crlf))
+(defrule WATCH::plain => (printout t "plain" crlf))

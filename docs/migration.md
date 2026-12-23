@@ -385,6 +385,9 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
   rule installation. Rules with a test CE can therefore fire in a different
   order from rules of equal salience, and output from such a condition
   can appear earlier.
+- On reset, rules with an empty LHS or a leading test CE activate before rules
+  that start with a negation, whichever is defined first. Under depth, a rule
+  that starts with a negation now fires first.
 - The new built-ins (`random`, `seed`, `time`, `eval`, `build`,
   `assert-string`, `str-assert`, `progn`, `expand$`, `delete-member$`,
   `replace-member$`, the `deftemplate-slot-*` functions,

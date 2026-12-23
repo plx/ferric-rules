@@ -13743,6 +13743,107 @@
         "field-disjunction",
         "activation-order"
       ]
+    },
+    {
+      "path": "agenda/485_empty_then_not_depth.clp",
+      "level": "boundary",
+      "covers": [
+        "empty-lhs",
+        "not",
+        "activation-order",
+        "depth",
+        "reset"
+      ]
+    },
+    {
+      "path": "agenda/485_empty_then_not_breadth.clp",
+      "level": "boundary",
+      "covers": [
+        "empty-lhs",
+        "not",
+        "activation-order",
+        "breadth",
+        "reset"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "agenda/485_not_then_empty_depth.clp",
+      "level": "boundary",
+      "covers": [
+        "empty-lhs",
+        "not",
+        "activation-order",
+        "depth",
+        "reset"
+      ]
+    },
+    {
+      "path": "agenda/485_not_then_empty_breadth.clp",
+      "level": "boundary",
+      "covers": [
+        "empty-lhs",
+        "not",
+        "activation-order",
+        "breadth",
+        "reset"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "agenda/485_leading_tests_shared_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "empty-lhs",
+        "test",
+        "activation-order",
+        "breadth",
+        "reset"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "agenda/485_leading_negations_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "empty-lhs",
+        "not",
+        "ncc",
+        "forall",
+        "exists",
+        "test",
+        "activation-order",
+        "breadth",
+        "reset"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "agenda/485_leading_exists_of_negation_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "empty-lhs",
+        "not",
+        "exists",
+        "test",
+        "activation-order",
+        "breadth",
+        "reset"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "modules/485_leading_nested_ncc_transient_focus.clp",
+      "level": "interaction",
+      "covers": [
+        "auto-focus",
+        "defmodule",
+        "focus",
+        "ncc",
+        "nested-ncc",
+        "activation-order",
+        "reset"
+      ]
     }
   ]
 }

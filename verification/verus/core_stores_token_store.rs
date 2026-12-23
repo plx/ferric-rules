@@ -27,7 +27,7 @@
 //!   - returns each removed token exactly once, paired with its pre-state
 //!     value; leaves all other tokens untouched; and preserves `wf`.
 //! * Fact retraction as performed by `NetworkDrive::retract_fact`
-//!   (crates/ferric-rules-core/src/rete.rs:906-915: `tokens_containing`,
+//!   (crates/ferric-rules-core/src/rete.rs:948-957: `tokens_containing`,
 //!   then `retraction_roots`, then one `remove_cascade` per root, in any
 //!   order): every root is still live when its cascade starts (so the
 //!   `debug_assert!` in `remove_cascade` holds), `wf` is preserved, every
@@ -980,7 +980,7 @@ impl<T, F> StoreModel<T, F> {
     }
 
     /// The `for root_id in roots { remove_cascade(root_id) }` loop of
-    /// crates/ferric-rules-core/src/rete.rs:913 (`NetworkDrive::retract_fact`).
+    /// crates/ferric-rules-core/src/rete.rs:955 (`NetworkDrive::retract_fact`).
     pub open spec fn cascade_all(self, roots: Seq<T>, order: spec_fn(T, Set<T>) -> Seq<T>) -> (
         Self,
         Seq<(T, TokenModel<T, F>)>,
@@ -2047,7 +2047,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// `NetworkDrive::retract_fact` (crates/ferric-rules-core/src/rete.rs:906-915)
+    /// `NetworkDrive::retract_fact` (crates/ferric-rules-core/src/rete.rs:948-957)
     /// end to end: `tokens_containing` collected into a set, `retraction_roots`
     /// over any hash-set order of it, then one `remove_cascade` per root.
     pub proof fn lemma_retract_fact_end_to_end(

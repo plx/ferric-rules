@@ -64,6 +64,10 @@ pub trait MatchHost {
     /// CLIPS does. The host must not change the network or the facts here.
     fn test(&mut self, candidate: PredicateMatch<'_>) -> bool;
 
+    /// Identify a test CE's expression, for tests that CLIPS would compile to
+    /// one expression in different rules. `None` equals no other test.
+    fn test_identity(&self, rule: RuleId, condition_index: u32) -> Option<u64>;
+
     /// A rule registered with [`ReteNetwork::set_rule_auto_focus`] created an
     /// activation. The notice stands even if the activation is later removed.
     fn auto_focus(&mut self, rule: RuleId);
@@ -84,6 +88,10 @@ impl<H: MatchHost + ?Sized> MatchHost for &mut H {
 
     fn test(&mut self, candidate: PredicateMatch<'_>) -> bool {
         (**self).test(candidate)
+    }
+
+    fn test_identity(&self, rule: RuleId, condition_index: u32) -> Option<u64> {
+        (**self).test_identity(rule, condition_index)
     }
 
     fn auto_focus(&mut self, rule: RuleId) {
@@ -141,6 +149,10 @@ impl MatchHost for Hostless<'_> {
         false
     }
 
+    fn test_identity(&self, _rule: RuleId, _condition_index: u32) -> Option<u64> {
+        None
+    }
+
     fn auto_focus(&mut self, _rule: RuleId) {}
 }
 
@@ -191,6 +203,36 @@ impl RightActivation {
         match self {
             Self::Join(node, _) | Self::Negative(node) | Self::Exists(node) => *node,
         }
+    }
+}
+
+/// The two lists of first joins that CLIPS primes on reset, in that order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PrimeList {
+    /// Joins with nothing on their right: an empty LHS or leading test CEs.
+    Right,
+    /// Leading negations.
+    Left,
+}
+
+/// What rules have in common when CLIPS lets them share a primed first join.
+/// Test CEs that follow a condition belong to its join.
+#[derive(PartialEq, Eq, Hash)]
+enum FirstJoin {
+    EmptyLhs,
+    Tests(SmallVec<[u64; 2]>),
+    Negative(AlphaMemoryId, SmallVec<[u64; 2]>),
+    /// Identified by the last node of its subnetwork, so rules share it here
+    /// only if they share that node.
+    Ncc(NodeId, SmallVec<[u64; 2]>),
+    Unshared(NodeId),
+}
+
+/// The child of a node that has exactly one.
+fn only_child(children: &[NodeId]) -> Option<NodeId> {
+    match children {
+        [child] => Some(*child),
+        _ => None,
     }
 }
 
@@ -1026,8 +1068,136 @@ impl<H: MatchHost> NetworkDrive<H> {
             Some(BetaNode::Root { children, .. }) => SmallVec::from_slice(children),
             _ => return,
         };
-        // propagate_token visits newer branches first, including this root.
-        self.propagate_token(root_token, &root_children);
+        self.prime_root_children(root_token, &root_children);
+    }
+
+    /// Send the root token to its children in the order CLIPS primes on reset.
+    ///
+    /// CLIPS keeps the first joins that need no fact in two lists and walks one
+    /// after the other, each newest join first. Rules that share such a join
+    /// take its place in the list and are visited newest first there, so their
+    /// place is that of the oldest among them.
+    fn prime_root_children(&mut self, root_token: TokenId, children: &[NodeId]) {
+        // `(exists (and ...))` lowers to a pure double negation. CLIPS has one
+        // join for it, on neither list, which matches as soon as its
+        // conjunction does. Both NCCs therefore decide right after the first
+        // condition of that conjunction, the nested one first.
+        let mut decides_after = rustc_hash::FxHashMap::default();
+        let mut existential = rustc_hash::FxHashSet::default();
+        for &outer in children {
+            if !self.beta.ncc_is_pure_double_negation(outer) {
+                continue;
+            }
+            let Some(nested) = self.beta.ncc_subnetwork_entry(outer) else {
+                continue;
+            };
+            decides_after.insert(nested, outer);
+            existential.extend([outer, nested]);
+            if let Some(first_condition) = self.beta.ncc_subnetwork_entry(nested) {
+                decides_after.insert(first_condition, nested);
+            }
+        }
+
+        let mut groups = rustc_hash::FxHashMap::default();
+        let mut group_ages: Vec<u32> = Vec::new();
+        let mut leading = Vec::new();
+        let mut others: SmallVec<[NodeId; 8]> = SmallVec::new();
+        for &child in children {
+            let first_join = if existential.contains(&child) {
+                None
+            } else {
+                self.first_join(child)
+            };
+            let Some((list, age, join)) = first_join else {
+                others.push(child);
+                continue;
+            };
+            let next_group = group_ages.len();
+            let group = *groups.entry(join).or_insert(next_group);
+            if group == next_group {
+                group_ages.push(age);
+            } else {
+                group_ages[group] = age.min(group_ages[group]);
+            }
+            leading.push((list, group, age, child));
+        }
+        leading.sort_unstable_by_key(|&(list, group, age, _)| {
+            (
+                list,
+                std::cmp::Reverse(group_ages[group]),
+                std::cmp::Reverse(age),
+            )
+        });
+
+        let mut decided = rustc_hash::FxHashSet::default();
+        for (_, _, _, child) in leading {
+            self.propagate_to_child(root_token, child);
+            let mut last = child;
+            while let Some(&ncc) = decides_after.get(&last) {
+                self.propagate_to_child(root_token, ncc);
+                decided.insert(ncc);
+                last = ncc;
+            }
+        }
+        // Patterns match nothing until facts arrive, and neither does an
+        // `exists` that starts with one.
+        others.retain(|child| !decided.contains(child));
+        self.propagate_token(root_token, &others);
+    }
+
+    /// The first join behind a root child that can match without a fact: which
+    /// of CLIPS's lists holds it, its age, and what identifies it across rules.
+    fn first_join(&self, child: NodeId) -> Option<(PrimeList, u32, FirstJoin)> {
+        let unshared = FirstJoin::Unshared(child);
+        Some(match self.beta.get_node(child)? {
+            BetaNode::Terminal { .. } => (PrimeList::Right, child.0, FirstJoin::EmptyLhs),
+            BetaNode::Predicate { .. } => (
+                PrimeList::Right,
+                child.0,
+                self.test_run(Some(child))
+                    .map_or(unshared, FirstJoin::Tests),
+            ),
+            BetaNode::Negative {
+                alpha_memory,
+                children,
+                ..
+            } => (
+                PrimeList::Left,
+                child.0,
+                self.test_run(only_child(children))
+                    .map_or(unshared, |tests| FirstJoin::Negative(*alpha_memory, tests)),
+            ),
+            BetaNode::Ncc {
+                partner, children, ..
+            } => {
+                let subnetwork = self.beta.get_node(*partner)?.parent_node()?;
+                (
+                    PrimeList::Left,
+                    // CLIPS links the subnetwork's joins before the NCC's own.
+                    partner.0,
+                    self.test_run(only_child(children))
+                        .map_or(unshared, |tests| FirstJoin::Ncc(subnetwork, tests)),
+                )
+            }
+            _ => return None,
+        })
+    }
+
+    /// The identities of the consecutive test CEs from `node` on, or `None` if
+    /// one of them has no identity.
+    fn test_run(&self, mut node: Option<NodeId>) -> Option<SmallVec<[u64; 2]>> {
+        let mut tests = SmallVec::new();
+        while let Some(BetaNode::Predicate {
+            rule,
+            condition_index,
+            children,
+            ..
+        }) = node.and_then(|node| self.beta.get_node(node))
+        {
+            tests.push(self.host.test_identity(*rule, *condition_index)?);
+            node = only_child(children);
+        }
+        Some(tests)
     }
 
     /// Match a rule that [`ReteCompiler`](crate::ReteCompiler) has just added

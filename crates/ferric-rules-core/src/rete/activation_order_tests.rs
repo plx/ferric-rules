@@ -264,6 +264,94 @@ fn reset_root_visitation_is_reversed_exactly_once() {
 }
 
 #[test]
+fn reset_visits_factless_rules_before_negations_and_newest_join_first() {
+    for strategy in [
+        ConflictResolutionStrategy::Depth,
+        ConflictResolutionStrategy::Breadth,
+    ] {
+        let mut network = Network::new(strategy);
+        let [a, b, c] = ["a", "b", "c"].map(|relation| network.pattern(relation, false));
+        let negated = |pattern: &CompilablePattern| {
+            CompilableCondition::Pattern(CompilablePattern {
+                negated: true,
+                ..pattern.clone()
+            })
+        };
+        let positive = |pattern: &CompilablePattern| CompilableCondition::Pattern(pattern.clone());
+        let test = |condition_index| CompilableCondition::Predicate { condition_index };
+        let rules = [
+            vec![negated(&a)],
+            vec![],
+            vec![test(0)],
+            vec![CompilableCondition::Ncc(vec![positive(&a), positive(&b)])],
+            vec![test(1)],
+            vec![positive(&c)],
+            vec![test(0), test(1)],
+            vec![negated(&a), test(0)],
+            // Rules below share the first join of an earlier one in CLIPS.
+            vec![negated(&a)],
+            vec![test(0)],
+            vec![],
+            vec![CompilableCondition::Ncc(vec![positive(&a), positive(&b)])],
+        ];
+        for (id, conditions) in (1..).zip(&rules) {
+            network.install_conditions(id, conditions);
+        }
+        network.host.reset();
+        // Empty LHS and tests, newest join first, then negations likewise.
+        let mut expected = vec![7, 5, 10, 3, 11, 2, 8, 12, 4, 9, 1];
+        if strategy == ConflictResolutionStrategy::Depth {
+            expected.reverse();
+        }
+        assert_eq!(network.rules(), expected);
+        network.host.rete.debug_assert_consistency();
+    }
+}
+
+#[test]
+fn reset_admits_an_enclosing_ncc_before_its_nested_negation() {
+    for strategy in [
+        ConflictResolutionStrategy::Depth,
+        ConflictResolutionStrategy::Breadth,
+    ] {
+        let mut network = Network::new(strategy);
+        let [a, b, c] = ["a", "b", "c"].map(|relation| network.pattern(relation, false));
+        let mut not_c = c;
+        not_c.negated = true;
+        let conjunction = CompilableCondition::Ncc(vec![
+            CompilableCondition::Pattern(a),
+            CompilableCondition::Pattern(b),
+        ]);
+        let not_c = CompilableCondition::Pattern(not_c);
+        // blocked: (not (and (not (and (a) (b))) (not (c))))
+        // exists: (exists (not (c)) (not (and (a) (b))))
+        for id in [1, 2] {
+            network.host.rete.set_rule_auto_focus(RuleId(id), true);
+        }
+        network.install_conditions(
+            1,
+            &[CompilableCondition::Ncc(vec![
+                conjunction.clone(),
+                not_c.clone(),
+            ])],
+        );
+        network.install_conditions(
+            2,
+            &[CompilableCondition::Ncc(vec![CompilableCondition::Ncc(
+                vec![not_c, conjunction],
+            )])],
+        );
+        network.auto_focus_notices();
+        network.host.reset();
+        // As in CLIPS 6.30, the newer `exists` matches once its conjunction
+        // does, and the older rule gets through before its conjunction holds.
+        assert_eq!(network.auto_focus_notices(), vec![2, 1]);
+        assert_eq!(network.rules(), vec![2]);
+        network.host.rete.debug_assert_consistency();
+    }
+}
+
+#[test]
 fn reloaded_rule_uses_new_node_chronology_even_when_rule_id_is_reused() {
     let mut network = Network::new(ConflictResolutionStrategy::Depth);
     let item = network.pattern("item", true);

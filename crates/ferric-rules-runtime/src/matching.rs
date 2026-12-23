@@ -7,11 +7,18 @@
 //! can read the engine but not change facts, rules or focus
 //! (`allow_engine_effects` is off).
 
-use ferric_rules_core::{FactBase, FactId, MatchHost, NetworkDrive, PredicateMatch, ReteNetwork};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+use ferric_rules_core::{
+    AtomKey, FactBase, FactId, MatchHost, NetworkDrive, PredicateMatch, ReteNetwork,
+};
 use ferric_rules_core::{RuleId, Token};
 
-use crate::actions::{self, ActionError};
+use crate::actions::{self, ActionError, CompiledTestCondition};
 use crate::engine::{rule_index_get, Engine};
+use crate::evaluator::{is_builtin_callable, RuntimeExpr};
+use crate::modules::ModuleId;
 use crate::tracing_support::ferric_event;
 
 pub(crate) struct EngineHost<'e>(&'e mut Engine);
@@ -33,6 +40,15 @@ impl MatchHost for EngineHost<'_> {
         self.0.evaluate_match_condition(&candidate)
     }
 
+    fn test_identity(&self, rule: RuleId, condition_index: u32) -> Option<u64> {
+        let info = rule_index_get(&self.0.rule_info, rule)?;
+        let module = *rule_index_get(&self.0.rule_modules, rule)?;
+        let CompiledTestCondition::Expr(test) =
+            info.test_conditions.get(condition_index as usize)?;
+        let mut state = DefaultHasher::new();
+        hash_test(test, module, &mut state).then(|| state.finish())
+    }
+
     fn auto_focus(&mut self, rule: RuleId) {
         if let Some(&module) = rule_index_get(&self.0.rule_modules, rule) {
             self.0.module_registry.push_focus(module);
@@ -41,6 +57,32 @@ impl MatchHost for EngineHost<'_> {
                 "auto-focus for rule {rule:?} has no module metadata"
             ));
         }
+    }
+}
+
+/// Hash the parts of a test expression that CLIPS compares to share a join:
+/// calls, globals and constants, wherever they stand in the source. Names other
+/// than builtins depend on the module. Returns false for a form that is not
+/// compared here, such as a query or a procedural body.
+fn hash_test(expression: &RuntimeExpr, module: ModuleId, state: &mut DefaultHasher) -> bool {
+    std::mem::discriminant(expression).hash(state);
+    match expression {
+        RuntimeExpr::Literal(value) => {
+            let key = AtomKey::from_value(value);
+            key.hash(state);
+            key.is_some()
+        }
+        RuntimeExpr::GlobalVar { name, .. } => {
+            (module, name).hash(state);
+            true
+        }
+        RuntimeExpr::Call { name, args, .. } => {
+            let scope = (!is_builtin_callable(name)).then_some(module);
+            (scope, name, args.len()).hash(state);
+            args.iter()
+                .all(|argument| hash_test(argument, module, state))
+        }
+        _ => false,
     }
 }
 

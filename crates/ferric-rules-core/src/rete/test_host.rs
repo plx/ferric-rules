@@ -80,6 +80,11 @@ impl MatchHost for TestHost {
         !self.failing.contains(&condition)
     }
 
+    /// Tests with the same condition index are the same expression.
+    fn test_identity(&self, _rule: RuleId, condition_index: u32) -> Option<u64> {
+        Some(u64::from(condition_index))
+    }
+
     fn auto_focus(&mut self, rule: RuleId) {
         self.notices.push(rule);
     }

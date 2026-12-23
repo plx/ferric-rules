@@ -638,6 +638,18 @@ memory the positive cascade (NCC unblocks) before that memory's block list,
 newest attachment first. Matches with another support attach to the oldest
 survivor. This history survives snapshots and is cleared on reset.
 
+Reset matches the rules that need no fact before it asserts the deffacts, in two
+passes as CLIPS does: first the rules with an empty LHS or leading test CEs,
+then the rules that start with a negation (`not`, `(not (and ...))` or
+`forall`). Each pass goes from the newest leading condition to the oldest. Rules
+with an empty LHS, with the same leading test CEs, or with the same leading
+negation (including the test CEs that follow it) count as one condition, as old
+as the oldest of those rules, and are visited newest first among themselves. Two
+test CEs are the same when they make the same calls on the same globals and
+constants. Queries, procedural forms such as `if`, and negated conjunctions that
+hold a test CE or another negation always count as different here. A leading
+`exists` over negations or test CEs matches with its first condition.
+
 CLIPS also shares identical negative and NCC joins between rules; Ferric
 currently shares positive joins only. Equal-salience ties involving those
 separately compiled negative joins can therefore differ. This is the explicit

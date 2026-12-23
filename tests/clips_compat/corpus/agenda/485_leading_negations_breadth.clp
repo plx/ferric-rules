@@ -1,0 +1,8 @@
+(defrule n1 (not (zz)) => (printout t "n1" crlf))
+(defrule c1 (not (and (zz) (yy))) => (printout t "c1" crlf))
+(defrule e1 => (printout t "e1" crlf))
+(defrule f1 (forall (zz) (yy)) => (printout t "f1" crlf))
+(defrule n2 (not (yy)) => (printout t "n2" crlf))
+(defrule x1 (exists (yes)) => (printout t "x1" crlf))
+(defrule nt (not (zz)) (test (> 5 1)) => (printout t "nt" crlf))
+(deffacts d (yes))
