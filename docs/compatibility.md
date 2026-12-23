@@ -920,10 +920,19 @@ All of the following are supported:
 
 ### Source and compiled network limits
 
-Source loading rejects input above 16 MiB before parsing. Rule normalization
-and disjunction expansion use checked, conservative work estimates: at most
-256 CE alternatives, 16,384 expanded pattern/constraint nodes, and 8 MiB of
-expanded source per rule. Both normalization passes also share a per-load
+Source loading rejects input above 16 MiB before parsing. A source, a
+`load-facts` file, or the form that `eval`, `build` or `assert-string` reads can
+have at most 2,097,152 tokens, because a token takes far more memory than its
+text. A parenthesis, a constraint connective, and each symbol, number, string or
+variable is one token, so generated fact data can reach the limit at 4 to 6 MiB
+and commented rules at about 12 MiB. A source past it is rejected before any of
+its constructs load or facts are asserted. For invalid characters, unbalanced parentheses and the like, at
+most 1,000 errors are reported for one source, followed by a final
+`too many syntax errors` diagnostic.
+
+Rule normalization and disjunction expansion use checked, conservative work
+estimates: at most 256 CE alternatives, 16,384 expanded pattern/constraint
+nodes, and 8 MiB of expanded source per rule. Both normalization passes also share a per-load
 budget of 1,048,576 estimated nodes and 32 MiB of expanded source. The estimate
 does not count field-level `|` constraints, which compile to one test on
 their field rather than to rule alternatives. The estimate may reject an

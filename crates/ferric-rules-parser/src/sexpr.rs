@@ -1,6 +1,6 @@
 //! S-expression tree types and parser.
 
-use crate::error::{LexError, ParseError, ParseErrorKind};
+use crate::error::{error_limit_message, LexError, ParseError, ParseErrorKind, MAX_SYNTAX_ERRORS};
 use crate::lexer::{lex_at, lex_first, Lexed, SpannedToken, Token};
 use crate::span::{FileId, Span};
 
@@ -183,7 +183,10 @@ impl ParseResult {
 /// Parses CLIPS source code into S-expressions.
 ///
 /// This function performs both lexing and parsing. It attempts to recover
-/// from errors to provide multiple diagnostics in a single pass.
+/// from errors to provide multiple diagnostics in a single pass, up to
+/// [`MAX_SYNTAX_ERRORS`]. A source with more than
+/// [`MAX_SOURCE_TOKENS`](crate::MAX_SOURCE_TOKENS) tokens is rejected without
+/// building any expression.
 ///
 /// # Examples
 ///
@@ -251,6 +254,7 @@ struct Parser {
     tokens: Vec<SpannedToken>,
     position: usize,
     errors: Vec<ParseError>,
+    max_errors: usize,
 }
 
 struct ListFrame {
@@ -264,24 +268,46 @@ impl Parser {
             tokens,
             position: 0,
             errors: Vec::new(),
+            max_errors: MAX_SYNTAX_ERRORS,
         }
+    }
+
+    /// Whether the error limit was exceeded, so that nothing more is reported.
+    fn stopped(&self) -> bool {
+        self.errors.len() > self.max_errors
+    }
+
+    /// Record an error. The first one past the limit becomes the final error.
+    fn push_error(&mut self, message: impl Into<String>, span: Span, kind: ParseErrorKind) {
+        if self.stopped() {
+            return;
+        }
+        self.errors.push(if self.errors.len() == self.max_errors {
+            ParseError::new(
+                error_limit_message(self.max_errors),
+                span,
+                ParseErrorKind::ErrorLimitExceeded,
+            )
+        } else {
+            ParseError::new(message, span, kind)
+        });
     }
 
     fn parse_all(mut self) -> ParseResult {
         let mut exprs = Vec::new();
         let mut frames: Vec<ListFrame> = Vec::new();
 
-        while self.position < self.tokens.len() {
+        while self.position < self.tokens.len() && !self.stopped() {
             let token = self.current().expect("position is in bounds");
             match token.token {
                 Token::LeftParen => {
                     if frames.len() == MAX_SEXPR_NESTING_DEPTH {
-                        let depth = frames.len() + 1;
-                        self.errors.push(ParseError::new(
+                        let (depth, span) = (frames.len() + 1, token.span);
+                        self.push_error(
                             nesting_depth_message(depth),
-                            token.span,
+                            span,
                             ParseErrorKind::NestingDepthExceeded,
-                        ));
+                        );
                         self.skip_current_list();
                     } else {
                         let start_span = token.span;
@@ -299,11 +325,11 @@ impl Parser {
                         let expr = build_list_expr(frame.items, frame.start_span, end_span);
                         append_expr(expr, &mut frames, &mut exprs);
                     } else {
-                        self.errors.push(ParseError::new(
+                        self.push_error(
                             "unexpected closing parenthesis",
                             end_span,
                             ParseErrorKind::UnexpectedCloseParen,
-                        ));
+                        );
                     }
                 }
                 _ => {
@@ -319,11 +345,11 @@ impl Parser {
         // error points at the `(`, and the list's span runs from the `(` to
         // the end of its last item (an enclosed unclosed list included).
         while let Some(frame) = frames.pop() {
-            self.errors.push(ParseError::new(
+            self.push_error(
                 "unclosed parenthesis",
                 frame.start_span,
                 ParseErrorKind::UnclosedParen,
-            ));
+            );
             let span = frame
                 .items
                 .last()
@@ -635,6 +661,77 @@ mod tests {
         let excerpt = parse_sexprs_at(&source, file(), 7, 3);
         let start = excerpt.integer_overflows[0].start;
         assert_eq!((start.line, start.column, start.offset), (7, 6, 3));
+    }
+
+    #[test]
+    fn error_limit_ends_parsing_with_one_final_error() {
+        let parse = |source: &str| {
+            let mut parser = Parser::new(lex_at(source, file(), 1, 1).tokens.unwrap());
+            parser.max_errors = 3;
+            parser.parse_all()
+        };
+        let errors = |result: &ParseResult| -> Vec<_> {
+            let errors = result.errors.iter();
+            errors
+                .map(|error| (error.kind, error.span.start.offset))
+                .collect()
+        };
+        let stray = ParseErrorKind::UnexpectedCloseParen;
+        let last = ParseErrorKind::ErrorLimitExceeded;
+        let kept = [(stray, 0), (stray, 1), (stray, 2)];
+
+        assert_eq!(errors(&parse(")))")), kept);
+        assert_eq!(errors(&parse(")))(a)")), kept);
+        // The final error takes the place of the next one, and parsing stops.
+        let result = parse(&format!(")))({}", ")".repeat(500)));
+        assert_eq!(errors(&result), [&kept[..], &[(last, 5)]].concat());
+        assert_eq!(
+            result.errors[3].message,
+            "too many syntax errors; stopped after 3"
+        );
+        assert_eq!(result.exprs.len(), 1);
+        // Lists left open at the end of input count too.
+        assert_eq!(errors(&parse(")))(((")), [&kept[..], &[(last, 5)]].concat());
+
+        // So do lists past the depth limit. The 64 around them are not
+        // reported as unclosed once parsing has stopped.
+        let source = format!("{}{}", "(".repeat(64), "(a)".repeat(500));
+        let result = parse(&source);
+        assert_eq!(result.errors.len(), 4);
+        assert!(result.errors[..3]
+            .iter()
+            .all(|error| error.kind == ParseErrorKind::NestingDepthExceeded));
+        assert_eq!(errors(&result)[3], (last, 64 + 9));
+    }
+
+    #[test]
+    fn public_limits_apply_to_every_entry_point() {
+        let valid = "()".repeat(crate::MAX_SOURCE_TOKENS / 2);
+        for result in [
+            parse_sexprs(&format!("{valid}("), file()),
+            parse_sexprs_at(&format!("{valid}("), file(), 4, 2),
+            parse_first_sexpr(&format!("({valid})"), file()),
+        ] {
+            assert!(result.exprs.is_empty());
+            assert_eq!(result.errors.len(), 1);
+            assert_eq!(result.errors[0].kind, ParseErrorKind::TokenLimitExceeded);
+            assert_eq!(
+                result.errors[0].message,
+                "source exceeds the 2097152-token limit"
+            );
+        }
+        assert!(crate::lex(&valid, file()).is_ok());
+
+        for invalid in ["\u{1}", ")"] {
+            let result = parse_sexprs(&invalid.repeat(MAX_SYNTAX_ERRORS), file());
+            assert_eq!(result.errors.len(), MAX_SYNTAX_ERRORS);
+            let result = parse_sexprs(&invalid.repeat(3 * MAX_SYNTAX_ERRORS), file());
+            assert_eq!(result.errors.len(), MAX_SYNTAX_ERRORS + 1);
+            let last = result.errors.last().unwrap();
+            assert_eq!(last.kind, ParseErrorKind::ErrorLimitExceeded);
+            assert_eq!(last.span.start.offset, MAX_SYNTAX_ERRORS);
+            assert_eq!(last.message, "too many syntax errors; stopped after 1000");
+        }
     }
 
     #[test]

@@ -159,7 +159,7 @@ updating it, is a finding.
   `docs/compatibility.md` ("Source and compiled network limits", "Recursive
   Calls", "Slots" and "I/O Functions"), `docs/host-api.md` and the TypeScript
   binding docs. It also keeps `serialization/acceptance_tests.rs` passing:
-  - source bytes, expression depth and the call cap;
+  - source bytes and tokens, syntax errors, expression depth and the call cap;
   - `HOST_VALUE_MAX_*`;
   - snapshot byte, step and depth limits;
   - format width and precision limits;

@@ -1171,7 +1171,7 @@ impl Engine {
             let errors = parse_result
                 .errors
                 .into_iter()
-                .map(LoadError::Parse)
+                .map(crate::source_limits::source_error)
                 .collect();
             ferric_event!(warn, "engine_load_str_failed_parse");
             return Err(errors);
@@ -1832,6 +1832,14 @@ impl Engine {
     pub(crate) fn load_facts_str(&mut self, contents: &str) -> Result<usize, LoadError> {
         crate::source_limits::check_source_size(contents.len())?;
         let parsed = parse_sexprs(contents, FileId(0));
+        // Like an oversized file, one with too many tokens loads no facts.
+        if let Some(error) = parsed
+            .errors
+            .iter()
+            .find(|error| error.kind == ParseErrorKind::TokenLimitExceeded)
+        {
+            return Err(crate::source_limits::source_error(error.clone()));
+        }
         // CLIPS writes its notices as it reads each fact, before asserting it,
         // and reads nothing after the token or fact that ends the file.
         let mut unread = parsed.integer_overflows.as_slice();

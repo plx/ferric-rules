@@ -53,7 +53,11 @@ impl Engine {
         self.flush_expression_output();
         if !parsed.errors.is_empty() {
             return Err(EvalStrError::Source(
-                parsed.errors.into_iter().map(LoadError::Parse).collect(),
+                parsed
+                    .errors
+                    .into_iter()
+                    .map(crate::source_limits::source_error)
+                    .collect(),
             ));
         }
         if parsed.exprs.len() != 1 {

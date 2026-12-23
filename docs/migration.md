@@ -344,6 +344,15 @@ these used to reject the whole source as an unexpected character.
 `integer_overflows`, with the spans of the saturated integers. Struct literals
 must add it; `..ParseResult::default()` leaves it empty.
 
+A source with more than 2,097,152 tokens is now rejected with
+`LoadError::ResourceLimit` (resource `source tokens`), even when it is within
+the 16 MiB limit. Only text with fewer than about eight bytes per token can
+reach the new limit first, such as a generated fact file of several MiB; split
+it into several loads. A source with more than 1,000 syntax errors reports the
+first 1,000 and one final error. `ParseErrorKind` has two new variants for
+these, `TokenLimitExceeded` and `ErrorLimitExceeded`, which exhaustive matches
+must handle.
+
 ## Pre-1.0 shell and inspection changes
 
 The fixes for issue #413 change these command-line and inspection behaviors:

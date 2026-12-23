@@ -1,4 +1,7 @@
-use ferric_rules_runtime::{Engine, EngineConfig, LoadError, RunLimit, Value};
+use ferric_rules_parser::{ParseErrorKind, MAX_SOURCE_TOKENS, MAX_SYNTAX_ERRORS};
+use ferric_rules_runtime::{
+    Engine, EngineConfig, EvalStrError, HaltReason, LoadError, RunLimit, Value,
+};
 use std::fmt::Write;
 
 fn binary_groups(count: usize) -> String {
@@ -398,5 +401,81 @@ fn compiled_condition_limit_names_the_rule_and_its_location() {
             "{errors:?}"
         );
         assert_eq!(engine.rules().len(), 1);
+    }
+}
+
+/// The resource-limit error of a source whose first token past the limit is
+/// at `column` of line 1.
+fn assert_token_limit(errors: &[LoadError], first_column: usize) {
+    assert!(
+        matches!(errors, [LoadError::ResourceLimit {
+            rule, resource: "source tokens", required, limit: MAX_SOURCE_TOKENS, line: 1, column,
+        }] if rule == "<source>"
+            && *required == MAX_SOURCE_TOKENS + 1
+            && *column as usize == first_column),
+        "{errors:?}"
+    );
+}
+
+/// A source far below the byte limit can hold too many tokens. Every entry
+/// point refuses it before it installs or asserts anything.
+#[test]
+fn excessive_tokens_are_rejected_before_any_construct_or_fact() {
+    let filler = "&".repeat(MAX_SOURCE_TOKENS);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("dense.clp");
+    let mut engine = Engine::new(EngineConfig::default());
+
+    // `(defrule r =>)` has five tokens, `(+ 1` three, and the filler one per
+    // byte, so the limit falls inside the filler.
+    let rules = format!("(defrule r =>) {filler}");
+    let past_limit = "(defrule r =>) ".len() + MAX_SOURCE_TOKENS - 5 + 1;
+    assert_token_limit(&engine.load_str(&rules).unwrap_err(), past_limit);
+    std::fs::write(&path, &rules).unwrap();
+    assert_token_limit(&engine.load_file(&path).unwrap_err(), past_limit);
+    match engine.eval_str(&format!("(+ 1 {filler})")) {
+        Err(EvalStrError::Source(errors)) => {
+            assert_token_limit(&errors, "(+ 1 ".len() + MAX_SOURCE_TOKENS - 3 + 1);
+        }
+        other => panic!("expected a source error: {other:?}"),
+    }
+    assert!(engine.rules().is_empty());
+
+    std::fs::write(&path, format!("(a 1) {filler}")).unwrap();
+    let escaped = path.to_str().unwrap().replace('\\', "\\\\");
+    for (call, reason) in [
+        (
+            format!("(load-facts \"{escaped}\")"),
+            "source tokens requires at least 2097153",
+        ),
+        (
+            format!("(eval \"(assert (a 1 {filler}))\")"),
+            "source exceeds the 2097152-token limit",
+        ),
+    ] {
+        let mut engine = Engine::with_rules(&format!("(defrule r => {call})")).unwrap();
+        let result = engine.run(RunLimit::Unlimited).unwrap();
+        assert_eq!(result.halt_reason, HaltReason::ActionError);
+        let diagnostic = engine.action_diagnostics()[0].to_string();
+        assert!(diagnostic.contains(reason), "{diagnostic}");
+        assert!(engine.find_facts("a").unwrap().is_empty());
+    }
+}
+
+/// The errors reported for one source are bounded, and nothing in it loads.
+#[test]
+fn excessive_syntax_errors_end_with_one_final_error() {
+    let mut engine = Engine::new(EngineConfig::default());
+    for invalid in ["\u{1}", ")"] {
+        let source = format!("(defrule r =>) {}", invalid.repeat(5 * MAX_SYNTAX_ERRORS));
+        let errors = engine.load_str(&source).unwrap_err();
+        assert_eq!(errors.len(), MAX_SYNTAX_ERRORS + 1);
+        assert!(
+            matches!(errors.last(), Some(LoadError::Parse(error))
+                if error.kind == ParseErrorKind::ErrorLimitExceeded),
+            "{:?}",
+            errors.last()
+        );
+        assert!(engine.rules().is_empty());
     }
 }

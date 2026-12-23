@@ -379,9 +379,11 @@ depth 65 is rejected with a source-located
 
 Parsing is linear in the source byte/token count. Tokens and accepted syntax
 trees use linear memory, while the open-list parser stack is capped at 64
-frames. This makes extreme balanced or unbalanced nesting reject without
-native-stack growth; applications do not need process isolation merely to
-protect against deeply parenthesized rule source.
+frames. A source may have at most 2,097,152 tokens
+([source limits](compatibility.md#source-and-compiled-network-limits)), and
+parsing stops after 1,000 syntax errors. This makes extreme balanced or
+unbalanced nesting reject without native-stack growth; applications do not need
+process isolation merely to protect against deeply parenthesized rule source.
 
 ---
 

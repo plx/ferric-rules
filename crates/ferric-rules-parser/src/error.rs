@@ -3,6 +3,14 @@
 use crate::span::Span;
 use std::fmt;
 
+/// Maximum number of syntax errors reported for one source. The first one past
+/// it is replaced by a final [`ParseErrorKind::ErrorLimitExceeded`] error.
+pub const MAX_SYNTAX_ERRORS: usize = 1_000;
+
+pub(crate) fn error_limit_message(limit: usize) -> String {
+    format!("too many syntax errors; stopped after {limit}")
+}
+
 fn error_fields(
     message: impl Into<String>,
     span: Span,
@@ -80,6 +88,14 @@ pub enum ParseErrorKind {
     UnexpectedCloseParen,
     /// S-expression list nesting exceeded the supported safety limit.
     NestingDepthExceeded,
+    /// The source has more tokens than [`MAX_SOURCE_TOKENS`]. The rest of it
+    /// was not read, and this is the last error.
+    ///
+    /// [`MAX_SOURCE_TOKENS`]: crate::MAX_SOURCE_TOKENS
+    TokenLimitExceeded,
+    /// The source has more syntax errors than [`MAX_SYNTAX_ERRORS`]. The rest
+    /// of it was not checked, and this is the last error.
+    ErrorLimitExceeded,
 }
 
 define_diagnostic_error!(
