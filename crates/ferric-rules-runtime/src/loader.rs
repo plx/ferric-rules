@@ -1449,6 +1449,11 @@ impl Engine {
     }
 
     pub(crate) fn template_ref_parts(raw: &str) -> (Option<&str>, &str) {
+        // Each assertion asks this. Most names have no colon, which a byte scan
+        // finds without setting up a substring search.
+        if !raw.contains(':') {
+            return (None, raw);
+        }
         match raw.split_once("::") {
             Some((module, name))
                 if !module.is_empty() && !name.is_empty() && !name.contains("::") =>

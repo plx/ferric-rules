@@ -305,6 +305,8 @@ pub enum RuntimeExpr {
     /// Fact mutation syntax preserves relation and slot wrappers as data.
     EffectCall {
         call: Box<ferric_rules_parser::FunctionCall>,
+        #[cfg_attr(feature = "serde", serde(skip))]
+        operands: crate::effects::EffectOperands,
     },
 }
 
@@ -781,7 +783,9 @@ pub(crate) fn eval_inner(
 #[allow(clippy::too_many_lines)] // The visibility checks add necessary verbosity
 fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value, EvalError> {
     match expr {
-        RuntimeExpr::EffectCall { call } => crate::effects::eval_syntax(ctx, call),
+        RuntimeExpr::EffectCall { call, operands } => {
+            crate::effects::eval_syntax(ctx, call, operands)
+        }
         RuntimeExpr::Literal(v) => Ok(v.clone()),
         RuntimeExpr::BoundVar { name, span } => {
             ordinary_binding(ctx, name).ok_or_else(|| EvalError::UnboundVariable {
@@ -1231,7 +1235,7 @@ pub(crate) fn validate_query_predicate(
     }
     let next = depth + 1;
     match expr {
-        RuntimeExpr::EffectCall { call } => {
+        RuntimeExpr::EffectCall { call, .. } => {
             for argument in
                 crate::effects::evaluated_arguments(ctx.engine, ctx.current_module, call)
             {
@@ -2826,20 +2830,16 @@ fn from_action_expr_inner(
             }),
         }),
         ferric_rules_parser::ActionExpr::FunctionCall(call) => {
+            let args = call
+                .args
+                .iter()
+                .map(|arg| from_action_expr_inner(arg, symbol_table, config))
+                .collect::<Result<Vec<_>, _>>()?;
             if matches!(call.name.as_str(), "assert" | "modify" | "duplicate") {
-                // Fact and slot heads translate as plain calls, so this only
-                // surfaces literal encoding errors at load time. The effect
-                // itself evaluates the raw syntax.
-                for arg in &call.args {
-                    from_action_expr_inner(arg, symbol_table, config)?;
-                }
                 return Ok(RuntimeExpr::EffectCall {
                     call: Box::new(call.clone()),
+                    operands: args.into(),
                 });
-            }
-            let mut args = Vec::with_capacity(call.args.len());
-            for arg in &call.args {
-                args.push(from_action_expr_inner(arg, symbol_table, config)?);
             }
             Ok(RuntimeExpr::Call {
                 name: call.name.clone(),

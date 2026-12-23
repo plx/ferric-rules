@@ -634,7 +634,7 @@ impl Engine {
                 RuntimeExpr::Call { name, .. } if name == "return" => {
                     return Err("return is not valid in a template default".into())
                 }
-                RuntimeExpr::EffectCall { call } => {
+                RuntimeExpr::EffectCall { call, .. } => {
                     actions.extend(crate::effects::evaluated_arguments(self, module, call));
                 }
                 RuntimeExpr::If {
@@ -707,7 +707,7 @@ impl Engine {
             check_expression_depth(depth)?;
             let mut branches = Vec::new();
             match expr {
-                RuntimeExpr::EffectCall { call } => {
+                RuntimeExpr::EffectCall { call, .. } => {
                     ensure(
                         matches!(call.name.as_str(), "assert" | "modify" | "duplicate"),
                         "invalid syntax effect",

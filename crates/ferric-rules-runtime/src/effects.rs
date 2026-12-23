@@ -1,5 +1,7 @@
 //! Engine effects shared by RHS actions and ordinary expression evaluation.
 
+use std::sync::OnceLock;
+
 use ferric_rules_core::{Fact, FactAddress, FactId, OrderedFact, TemplateFact, Value};
 use ferric_rules_parser::{ActionExpr, FunctionCall, SlotType};
 
@@ -324,19 +326,55 @@ fn eval_retract(
     failed.map_or(Ok(Value::Void), Err)
 }
 
-fn eval_source(ctx: &mut EvalContext<'_>, expression: &ActionExpr) -> Result<Value, EvalError> {
-    let expression =
-        evaluator::from_action_expr(expression, &mut ctx.engine.symbol_table, &ctx.engine.config)?;
-    evaluator::eval_inner(ctx, &expression)
+/// The arguments of an `assert`, `modify` or `duplicate` call, translated for
+/// evaluation. Fact and slot heads are translated like calls; the source call
+/// tells which arguments are heads. A snapshot stores only the source call, so
+/// a restored effect translates its arguments when it first runs.
+#[derive(Clone, Debug, Default)]
+pub struct EffectOperands(OnceLock<Vec<RuntimeExpr>>);
+
+impl From<Vec<RuntimeExpr>> for EffectOperands {
+    fn from(operands: Vec<RuntimeExpr>) -> Self {
+        Self(OnceLock::from(operands))
+    }
+}
+
+impl EffectOperands {
+    fn of(&self, call: &FunctionCall, engine: &mut Engine) -> Result<&[RuntimeExpr], EvalError> {
+        if let Some(operands) = self.0.get() {
+            return Ok(operands);
+        }
+        let operands = call
+            .args
+            .iter()
+            .map(|operand| {
+                evaluator::from_action_expr(operand, &mut engine.symbol_table, &engine.config)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(self.0.get_or_init(|| operands))
+    }
+}
+
+/// The arguments of a translated fact or slot head. A head with an effect's
+/// name was translated as one, together with its arguments.
+fn head_arguments(head: &RuntimeExpr) -> &[RuntimeExpr] {
+    match head {
+        RuntimeExpr::Call { args, .. } => args,
+        RuntimeExpr::EffectCall { operands, .. } => operands
+            .0
+            .get()
+            .expect("translating an effect translates the effects in its arguments"),
+        _ => unreachable!("a head has call syntax"),
+    }
 }
 
 fn eval_fields(
     ctx: &mut EvalContext<'_>,
-    expressions: &[ActionExpr],
+    expressions: &[RuntimeExpr],
 ) -> Result<Vec<Value>, EvalError> {
     let mut values = Vec::new();
     for expression in expressions {
-        match eval_source(ctx, expression)? {
+        match evaluator::eval_inner(ctx, expression)? {
             Value::Multifield(fields) => values.extend(fields.iter().cloned()),
             Value::Void => {}
             value => values.push(value),
@@ -351,6 +389,7 @@ fn apply_slots(
     template: &RegisteredTemplate,
     slots: &mut [Value],
     overrides: &[ActionExpr],
+    operands: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<(), EvalError> {
     // The target's template is held in use while its slots are evaluated,
@@ -365,9 +404,10 @@ fn apply_slots(
     let overrides = template
         .slot_overrides(overrides)
         .map_err(|error| failure(name, error, span))?;
-    for (index, call) in overrides {
+    for ((index, call), operand) in overrides.into_iter().zip(operands) {
+        let values = head_arguments(operand);
         slots[index] = match template.slot_types[index] {
-            SlotType::Single => match eval_source(ctx, &call.args[0])? {
+            SlotType::Single => match evaluator::eval_inner(ctx, &values[0])? {
                 Value::Multifield(_) => {
                     return Err(failure(
                         name,
@@ -382,9 +422,9 @@ fn apply_slots(
                     .map_err(|error| failure(name, error, span))?,
                 value => value,
             },
-            SlotType::Multi => Value::Multifield(Box::new(
-                eval_fields(ctx, &call.args)?.into_iter().collect(),
-            )),
+            SlotType::Multi => {
+                Value::Multifield(Box::new(eval_fields(ctx, values)?.into_iter().collect()))
+            }
         };
     }
     template
@@ -438,16 +478,21 @@ fn assert_result(
 pub(crate) fn eval_syntax(
     ctx: &mut EvalContext<'_>,
     call: &FunctionCall,
+    operands: &EffectOperands,
 ) -> Result<Value, EvalError> {
     with_depth_floor(ctx, |ctx| {
         ctx.engine.active_fact_initializers += 1;
-        let result = eval_syntax_inner(ctx, call);
+        let result = eval_syntax_inner(ctx, call, operands);
         ctx.engine.active_fact_initializers -= 1;
         result
     })
 }
 
-fn eval_syntax_inner(ctx: &mut EvalContext<'_>, call: &FunctionCall) -> Result<Value, EvalError> {
+fn eval_syntax_inner(
+    ctx: &mut EvalContext<'_>,
+    call: &FunctionCall,
+    operands: &EffectOperands,
+) -> Result<Value, EvalError> {
     let span = SourceSpan {
         line: call.span.start.line,
         column: call.span.start.column,
@@ -456,10 +501,11 @@ fn eval_syntax_inner(ctx: &mut EvalContext<'_>, call: &FunctionCall) -> Result<V
     let name = call.name.as_str();
     require_effects(ctx, name, span)?;
     arity(name, call.args.len(), 1, false, span)?;
+    let operands = operands.of(call, ctx.engine)?;
     match name {
-        "assert" => eval_assert(ctx, call, span),
+        "assert" => eval_assert(ctx, call, operands, span),
         "modify" | "duplicate" => {
-            let target = eval_source(ctx, &call.args[0])?;
+            let target = evaluator::eval_inner(ctx, &operands[0])?;
             // CLIPS 6.30 reports a missing index and continues without
             // evaluating or applying the slot overrides; other unresolved
             // targets stop execution.
@@ -503,19 +549,27 @@ fn eval_syntax_inner(ctx: &mut EvalContext<'_>, call: &FunctionCall) -> Result<V
             // A slot expression may retract the original first, so the live
             // fact alone does not keep its template in use until publication.
             with_active_fact(ctx, FactIdentity::Template(fact.template_id), |ctx| {
-                replace_fact(ctx, name, call, fact, original.as_ref(), span)
+                replace_fact(
+                    ctx,
+                    name,
+                    (&call.args[1..], &operands[1..]),
+                    fact,
+                    original.as_ref(),
+                    span,
+                )
             })
         }
         _ => Err(failure(name, "unknown syntax effect", span)),
     }
 }
 
-/// Apply `modify`/`duplicate` slot overrides to a copy of the target and
-/// publish it, retracting a live `original` for `modify`.
+/// Apply `modify`/`duplicate` slot overrides, given as source and translated,
+/// to a copy of the target and publish it, retracting a live `original` for
+/// `modify`.
 fn replace_fact(
     ctx: &mut EvalContext<'_>,
     name: &str,
-    call: &FunctionCall,
+    (overrides, operands): (&[ActionExpr], &[RuntimeExpr]),
     mut fact: TemplateFact,
     original: Option<&FactAddress>,
     span: Option<&SourceSpan>,
@@ -526,7 +580,15 @@ fn replace_fact(
         .get(fact.template_id)
         .cloned()
         .ok_or_else(|| failure(name, "target has unknown template", span))?;
-    apply_slots(ctx, name, &template, &mut fact.slots, &call.args[1..], span)?;
+    apply_slots(
+        ctx,
+        name,
+        &template,
+        &mut fact.slots,
+        overrides,
+        operands,
+        span,
+    )?;
     if name == "modify" {
         ctx.engine
             .fact_base
@@ -547,14 +609,17 @@ fn replace_fact(
 fn eval_assert(
     ctx: &mut EvalContext<'_>,
     call: &FunctionCall,
+    operands: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     let name = "assert";
-    let mut result = boolean(ctx, false)?;
-    for argument in &call.args {
+    // The caller has checked that there is at least one fact.
+    let mut result = Value::Void;
+    for (argument, operand) in call.args.iter().zip(operands) {
         let ActionExpr::FunctionCall(pattern) = argument else {
             return Err(failure(name, "expected a fact pattern", span));
         };
+        let fields = head_arguments(operand);
         result = match ctx
             .engine
             .resolve_template_id(&pattern.name, ctx.current_module)
@@ -565,8 +630,8 @@ fn eval_assert(
                     .slot_overrides(&pattern.args)
                     .map_err(|error| failure(name, error, span))?;
                 let mut sources = template_defaults::default_sources(&definition);
-                for (index, slot) in validated {
-                    sources[index] = template_defaults::SlotSource::Actions(&slot.args);
+                for ((index, _), slot) in validated.into_iter().zip(fields) {
+                    sources[index] = template_defaults::SlotSource::Exprs(head_arguments(slot));
                 }
                 let slots = template_defaults::evaluate_slots(ctx, &definition, sources).map_err(
                     |error| match error.failure {
@@ -591,7 +656,7 @@ fn eval_assert(
                 with_active_fact(ctx, FactIdentity::Ordered(relation), |ctx| {
                     let fact = Fact::Ordered(OrderedFact {
                         relation,
-                        fields: eval_fields(ctx, &pattern.args)?.into(),
+                        fields: eval_fields(ctx, fields)?.into(),
                     });
                     assert_result(ctx, name, fact, span)
                 })?

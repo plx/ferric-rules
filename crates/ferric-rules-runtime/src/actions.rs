@@ -393,7 +393,7 @@ fn runtime_expr_reads_fact_addresses(
     };
     crate::fact_initializer::RuntimeExpressions::new(root).any(|expr| match expr {
         RuntimeExpr::BoundVar { name, .. } => is_fact_address_name(name, addresses),
-        RuntimeExpr::EffectCall { call } => call
+        RuntimeExpr::EffectCall { call, .. } => call
             .args
             .iter()
             .any(|arg| action_expr_reads_fact_addresses(arg, addresses)),
@@ -2128,6 +2128,7 @@ mod tests {
                 args: vec![ActionExpr::Variable(name.to_owned(), span)],
                 span,
             }),
+            operands: crate::effects::EffectOperands::default(),
         };
         assert!(runtime_expr_reads_fact_addresses(&effect("f"), &addresses));
         assert!(!runtime_expr_reads_fact_addresses(&effect("g"), &addresses));

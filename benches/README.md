@@ -98,6 +98,10 @@ their sum against a model: a small deffunction called directly and through
 methods, and a chain of five methods. The cost of a call should not depend on the
 size of the definition.
 
+`eval_effects/*` runs 1,000 `modify` calls, or `retract` and `assert` pairs, whose
+slot values are expressions. They run in a rule's actions and, for `modify`, in a
+deffunction. The last fact's slots are checked against the loop bounds.
+
 ### Shared-value and query workloads
 
 `join_strings_{100,1000}` and `join_nested_multifields_{100,1000}` load three

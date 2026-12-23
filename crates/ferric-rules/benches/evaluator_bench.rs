@@ -449,7 +449,7 @@ fn bench_control_frames(c: &mut Criterion) {
     group.finish();
 }
 
-/// How often each callable workload runs its call.
+/// How often each callable and effect workload runs its expression.
 const CALLS: i64 = 1000;
 
 struct CallableCase {
@@ -561,6 +561,53 @@ fn bench_callables(c: &mut Criterion) {
     group.finish();
 }
 
+/// `modify`, and `retract` with `assert`, whose slot values are expressions, in a
+/// rule's actions and in a deffunction.
+fn bench_effects(c: &mut Criterion) {
+    let template = "(deftemplate item (slot id) (slot next) (slot half))
+        (deffacts items (item (id 0)))";
+    let value =
+        "(next (+ ?i 1)) (half (if (= (mod ?i 2) 0) then (div ?i 2) else (div (- ?i 1) 2)))";
+    let mut group = c.benchmark_group("eval_effects");
+    for (name, action, functions) in [
+        (
+            "rule_modify",
+            format!("(bind ?f (modify ?f (id ?i) {value}))"),
+            String::new(),
+        ),
+        (
+            "rule_assert_retract",
+            format!("(retract ?f) (bind ?f (assert (item (id ?i) {value})))"),
+            String::new(),
+        ),
+        (
+            "deffunction_modify",
+            "(bind ?f (update ?f ?i))".to_owned(),
+            format!("(deffunction update (?f ?i) (modify ?f (id ?i) {value}))"),
+        ),
+    ] {
+        let source = format!(
+            "{template} {functions}
+            (defrule update ?f <- (item (id 0)) =>
+              (loop-for-count (?i 1 {CALLS}) {action}))"
+        );
+        group.bench_function(name, |b| {
+            let mut engine = support::verify_source(&source, 1);
+            let ids = support::template_ids(&engine, "item");
+            assert_eq!(ids.len(), 1);
+            for (slot, expected) in [("id", CALLS), ("next", CALLS + 1), ("half", CALLS / 2)] {
+                let value = engine.get_fact_slot_by_name(ids[0], slot).unwrap();
+                assert_eq!(support::integer(value), expected, "{slot}");
+            }
+            b.iter(|| {
+                engine.reset().unwrap();
+                engine.run(RunLimit::Unlimited).unwrap()
+            });
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_evaluator_arithmetic,
@@ -570,5 +617,6 @@ criterion_group!(
     bench_test_ce_matching,
     bench_control_frames,
     bench_callables,
+    bench_effects,
 );
 criterion_main!(benches);

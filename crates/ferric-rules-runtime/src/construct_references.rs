@@ -35,7 +35,7 @@ impl Engine {
         self.active_expressions.iter().any(|(module, expression)| {
             RuntimeExpressions::new(expression).any(|expression| match expression {
                 RuntimeExpr::Call { name, .. } => self.names_user_callable(name, *module),
-                RuntimeExpr::EffectCall { call } => self
+                RuntimeExpr::EffectCall { call, .. } => self
                     .names_called_by(call, *module)
                     .iter()
                     .any(|name| self.names_user_callable(name, *module)),
@@ -111,7 +111,7 @@ impl Engine {
         };
         let compiled = |expression: &RuntimeExpr, module| match expression {
             RuntimeExpr::Call { name: call, .. } => self.call_reaches(call, module, owner, name),
-            RuntimeExpr::EffectCall { call } => self
+            RuntimeExpr::EffectCall { call, .. } => self
                 .names_called_by(call, module)
                 .iter()
                 .any(|call| self.call_reaches(call, module, owner, name)),

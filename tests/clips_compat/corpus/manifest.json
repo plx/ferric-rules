@@ -16239,6 +16239,16 @@
         "method-redefinition",
         "specificity"
       ]
+    },
+    {
+      "path": "facts/468_slots_named_like_effects.clp",
+      "level": "boundary",
+      "covers": [
+        "assert",
+        "modify",
+        "duplicate",
+        "expression-operands"
+      ]
     }
   ]
 }

@@ -33,7 +33,7 @@ impl Engine {
                             RuntimeExpr::Literal(ferric_rules_core::Value::Symbol(_))
                         )
                     }),
-                RuntimeExpr::EffectCall { call } => self.call_names_facts(call, *module),
+                RuntimeExpr::EffectCall { call, .. } => self.call_names_facts(call, *module),
                 _ => false,
             })
         })
@@ -214,7 +214,7 @@ impl Engine {
                 .any(|restriction| matches!(restriction,
                     RuntimeExpr::Literal(ferric_rules_core::Value::Symbol(symbol))
                     if self.resolve_core_symbol(*symbol).is_some_and(|raw| self.ordered_name_is(raw, module, name)))),
-            RuntimeExpr::EffectCall { call } => self.call_uses_ordered_name(call, module, name),
+            RuntimeExpr::EffectCall { call, .. } => self.call_uses_ordered_name(call, module, name),
             _ => false,
         }
     }

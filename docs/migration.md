@@ -246,6 +246,10 @@ fact that the same rule, top-level command or reset has retracted. Later its
 contents are gone; retain field values explicitly when constructing a
 replacement then.
 
+The Rust variant `RuntimeExpr::EffectCall` has a second field, `operands`, with
+the translated operands of its call. Patterns need `..`. Build the variant with
+`evaluator::from_action_expr`.
+
 ## Typed fact addresses
 
 `Value` and `AtomKey` have a new `FactAddress` variant, and so does the
