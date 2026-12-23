@@ -382,9 +382,9 @@ silent before and still return the same values:
 - `(retract *)` retracts every fact, including `initial-fact`, and the rule
   continues; it previously stopped the rule. The initial fact returns at the
   next reset.
-- A `retract` target whose evaluation fails no longer keeps the later targets.
-  They are retracted first and the rule then stops, as for a target of the wrong
-  type.
+- A `retract` target whose evaluation fails, or that names the protected
+  initial fact, no longer keeps the later targets. They are retracted first and
+  the rule then stops, as for a target of the wrong type.
 
 ## Pre-1.0 void slot values
 

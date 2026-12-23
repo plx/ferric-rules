@@ -13400,6 +13400,23 @@
         "defglobal",
         "deffunction"
       ]
+    },
+    {
+      "path": "facts/466_retract_initial_fact_target.clp",
+      "level": "boundary",
+      "covers": [
+        "facts",
+        "retract",
+        "initial-fact",
+        "deffunction",
+        "not",
+        "join",
+        "runtime-error",
+        "reset",
+        "salience"
+      ],
+      "resets": 2,
+      "error": "run"
     }
   ]
 }

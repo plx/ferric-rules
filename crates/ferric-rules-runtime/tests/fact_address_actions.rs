@@ -268,6 +268,47 @@ fn a_failing_retract_target_stops_the_rule_after_the_remaining_targets() {
 }
 
 #[test]
+fn a_protected_retract_target_stops_the_rule_after_the_remaining_targets() {
+    // CLIPS 6.30 retracts the initial fact here and goes on; Ferric keeps it
+    // and stops the rule, but the other targets fare as in CLIPS. The initial
+    // fact does not set CLIPS's halt flag, so a later deffunction target runs
+    // unless a wrong-type target precedes it.
+    for (targets, output, remaining, error) in [
+        ("0 ?f", "start|", 1, "protected"),
+        ("?i ?f", "start|", 1, "protected"),
+        ("0 *", "start|", 0, "protected"),
+        ("?i *", "start|", 0, "protected"),
+        ("0 -1 ?f", "start|", 2, "protected"),
+        ("0 (pick ?f)", "start|pick|", 1, "protected"),
+        ("0 foo (pick ?f)", "start|", 2, "protected"),
+        ("foo 0 ?f", "start|", 1, "INTEGER fact index"),
+        ("(fact-slot-value 1 x) 0 ?f", "start|", 1, "slot"),
+    ] {
+        let mut engine = Engine::new(EngineConfig::default());
+        engine
+            .load_str(&format!(
+                "(deffacts d (a) (b))
+                 (deffunction pick (?f) (printout t \"pick|\") ?f)
+                 (defrule r ?i <- (initial-fact) ?f <- (b) =>
+                   (printout t \"start|\") (retract {targets}) (printout t unreached))"
+            ))
+            .unwrap();
+        engine.reset().unwrap();
+        assert_eq!(
+            engine.run(RunLimit::Count(10)).unwrap().halt_reason,
+            HaltReason::ActionError,
+            "{targets}"
+        );
+        assert_eq!(engine.get_output("t"), Some(output), "{targets}");
+        assert_eq!(engine.fact_count(), remaining, "{targets}");
+        assert_eq!(engine.action_diagnostics().len(), 1, "{targets}");
+        let diagnostic = engine.action_diagnostics()[0].to_string();
+        assert!(diagnostic.contains(error), "{targets}: {diagnostic}");
+        engine.debug_assert_consistency();
+    }
+}
+
+#[test]
 fn an_exhausted_limit_in_a_retract_target_stops_at_once() {
     let mut config = EngineConfig::default();
     config.max_action_loop_iterations = 10;

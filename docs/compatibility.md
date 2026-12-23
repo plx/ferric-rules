@@ -1866,21 +1866,24 @@ computed, retracts every fact in assertion order, including `initial-fact`;
 later targets are ignored, the rule continues, and fact indices keep counting.
 A target of any other type, or one whose evaluation fails, stops the rule after
 the remaining targets have been retracted; an exhausted recursion, nesting or
-loop limit stops it at once. After some failures of a numeric function, such as
-`(div 1 0)` or `(+ 1 ?symbol)`, CLIPS 6.30 instead retracts the fact whose index
-equals the partial result; Ferric retracts nothing for that target. As in CLIPS,
-a later target that calls a deffunction or generic function is not called and
-retracts nothing, while variables, literals, and builtin calls are still
-evaluated and retracted. CLIPS 6.30 also fails some builtin targets in that
-state, such as `progn$`, `switch`, `funcall`, or `(nth$ 1 (create$ ?f))`, and
-keeps their facts, whereas Ferric still evaluates and retracts them. A
-deffunction or generic function reached through such a builtin, whether nested
-in it or called through `funcall`, still runs in Ferric; CLIPS 6.30 does not
-call it. `modify` and `duplicate` given a missing index do nothing, without
-evaluating their slot overrides, and the rule continues; a negative index or a
-target of another type stops the rule, as in CLIPS. Given a stale address,
-`modify` and `duplicate` also stop the rule, whereas CLIPS 6.30 asserts a new
-fact from the retracted fact's data.
+loop limit stops it at once. A target that names the protected initial fact, as
+in `(retract 0 ?f)`, also stops the rule after the remaining targets, including
+a later `*`; CLIPS retracts the fact and continues. After some failures of a
+numeric function, such as `(div 1 0)` or `(+ 1 ?symbol)`, CLIPS 6.30 instead
+retracts the fact whose index equals the partial result; Ferric retracts nothing
+for that target. As in CLIPS, after a failed or wrong-type target, a later
+target that calls a deffunction or generic function is not called and retracts
+nothing, while variables, literals, and builtin calls are still evaluated and
+retracted. CLIPS 6.30 also fails some builtin targets in that state, such as
+`progn$`, `switch`, `funcall`, or `(nth$ 1 (create$ ?f))`, and keeps their
+facts, whereas Ferric still evaluates and retracts them. A deffunction or
+generic function reached through such a builtin, whether nested in it or called
+through `funcall`, still runs in Ferric; CLIPS 6.30 does not call it. `modify`
+and `duplicate` given a missing index do nothing, without evaluating their slot
+overrides, and the rule continues; a negative index or a target of another type
+stops the rule, as in CLIPS. Given a stale address, `modify` and `duplicate`
+also stop the rule, whereas CLIPS 6.30 asserts a new fact from the retracted
+fact's data.
 
 As in CLIPS, each recoverable case prints a notice on `werror`. A missing
 index prints `[PRNTUTIL1] Unable to find fact f-N.` from `retract`, `modify`,
