@@ -2874,6 +2874,36 @@ mod tests {
     }
 
     #[test]
+    fn bound_capture_comparisons_stay_within_the_validation_budget() {
+        // `$?p` is as long as 26 slices of the list, and the constant after it
+        // rejects them all. Charging every byte of these slices would exceed
+        // the budget: matching stops at the first difference, whether that is
+        // in the first of 25 long strings or in the last.
+        let line = |number: usize| format!("\"{number:0>2000}\"");
+        let different: Vec<_> = (0..50).map(line).collect();
+        let same = vec![line(0); 50];
+        for (list, difference) in [(different, 0), (same, 24)] {
+            let seqs = (100..108).map(|token| {
+                let mut seq = list[..25].to_vec();
+                seq[difference] = line(token);
+                format!("(seq {})", seq.join(" "))
+            });
+            let (seqs, list) = (seqs.collect::<Vec<_>>().join(" "), list.join(" "));
+            let engine = Engine::with_rules(&format!(
+                "(deffacts seed {seqs} (lst END {list}))
+                 (defrule absent (seq $?p) (not (lst $? $?p $? END $?)) =>)"
+            ))
+            .unwrap();
+            assert_eq!(engine.agenda_len(), 8);
+            for format in [SerializationFormat::Cbor, SerializationFormat::Json] {
+                let bytes = engine.serialize(format).unwrap();
+                let mut restored = Engine::deserialize(&bytes, format).unwrap();
+                assert_eq!(restored.run(RunLimit::Unlimited).unwrap().rules_fired, 8);
+            }
+        }
+    }
+
+    #[test]
     fn malformed_sequence_match_metadata_is_rejected() {
         let engine = split_fixture_engine();
         for corruption in 0..3 {

@@ -78,10 +78,10 @@
 //!   copy. The `OnceCell` copy cache is omitted (it only memoizes `get`).
 //! * The `prefix` filter of `search_with_prefix` is fixed to "always true",
 //!   i.e. this models `search` (and `admits`). Join-level prefix filters
-//!   (rete.rs `sequence_join_prefix_matches`, which snapshot.rs
-//!   `any_sequence_match` passes too) are not modelled. By inspection, not by
-//!   proof, the work bound carries over: a filter that rejects ends that call
-//!   of `place` where a failing constant test would.
+//!   (rete.rs `sequence_join_prefix_matches`, and the same tests in snapshot.rs
+//!   `any_sequence_match`) are not modelled. By inspection, not by proof, the
+//!   work bound carries over: a filter that rejects ends that call of `place`
+//!   where a failing constant test would.
 //! * The `visit` callback is a concrete `Visitor` that records matches and
 //!   step positions, breaking on a match when `stop_on_match` and on a step
 //!   once `step_budget` steps were taken; `ControlFlow<B>` is a `bool`.

@@ -173,8 +173,10 @@ matching, a bound field that rejects a value prunes every split sharing it:
 `(key ?a) (key ?b) (not (lst $? ?a $? ?b $?))` costs at most about two passes
 over the list for each pair of keys, provided the list does not repeat them.
 Each capture length the split search tries is charged, plus the size of the fact
-whenever a test or binding copies a capture, and the size of a capture whenever
-a join compares it with a bound multifield of the same length. That search still
+whenever a test or binding copies a capture. A join that compares a capture with
+a bound multifield of the same length is charged for each value it reads, up to
+the first difference, plus one operation per 64 bytes of equally long strings.
+That search still
 makes some engines too large to save: a negated member test such as `(key ?k) (not (lst $? ?k $?))`
 searches about N²/2 splits for a list of N keys, which exceeds the allowance
 at about 1,500 keys (the positive form stays within it). In general the
