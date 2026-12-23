@@ -1244,16 +1244,24 @@ execution errors.
 ### Rejected Redefinitions
 
 As in CLIPS, a deffunction whose new body is rejected does not keep its
-previous body. If a rule, callable, deffacts, dynamic default or running
-expression calls it, an empty function with the new parameters remains, which
-returns `FALSE`; otherwise the function is gone and later callers are rejected.
-An invalid name or parameter list leaves the previous function untouched, and a
-rejected `defmethod` leaves the generic and its methods as they were.
+previous body. If a rule (its salience expression included), callable, deffacts,
+dynamic default or running expression calls it, an empty function with the new
+parameters remains, which returns `FALSE`; otherwise the function is gone and
+later callers are rejected. An invalid name or parameter list leaves the previous
+function untouched, and a rejected `defmethod` leaves the generic and its methods
+as they were.
 
-Known difference: CLIPS 6.30 also removes an existing defrule, deffacts or
-deftemplate before parsing its redefinition, so a replacement that is rejected
-leaves nothing of that name. Ferric keeps the previous definition: the old rule
-still fires.
+Known differences from CLIPS 6.30:
+
+- CLIPS also counts a call in a defglobal initializer, which Ferric does not keep
+  once it has the value. A function that nothing else calls is removed, so its
+  later callers are rejected where CLIPS gives them `FALSE`.
+- A caller that passes the old number of arguments gets `FALSE` in CLIPS. Ferric
+  checks the argument count of a deffunction call when it runs, so with a
+  different new parameter list the call is an error and stops the run.
+- CLIPS also removes an existing defrule, deffacts or deftemplate before parsing
+  its redefinition, so a replacement that is rejected leaves nothing of that
+  name. Ferric keeps the previous definition: the old rule still fires.
 
 ### Conflict with defgeneric
 

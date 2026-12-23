@@ -173,6 +173,7 @@ fn a_rejected_body_empties_a_function_in_use() {
         "(defrule user (go ?x) => (assert (went (f ?x))))",
         "(defrule user (go ?x) (test (f ?x)) =>)",
         "(defrule user (go ?x&:(f ?x)) =>)",
+        "(defrule user (declare (salience (length$ (create$ (f 1))))) =>)",
         "(deffacts user (seed (f 1)))",
         "(deftemplate user (slot x (default-dynamic (f 1))))",
         "(defmodule OTHER (import MAIN deffunction f)) (deffunction user (?x) (f ?x)) (defmodule MAIN (export ?ALL))",

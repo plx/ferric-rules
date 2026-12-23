@@ -1,6 +1,9 @@
 //! Which callables and defglobals an expression names.
 
-use ferric_rules_parser::{interpret_action_expr, ActionExpr, FunctionCall, Span};
+use ferric_rules_parser::{
+    interpret_action_expr, interpret_constructs, parse_sexprs, ActionExpr, Construct, FileId,
+    FunctionCall, InterpreterConfig, Span,
+};
 
 use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
 use crate::engine::Engine;
@@ -9,6 +12,19 @@ use crate::fact_initializer::RuntimeExpressions;
 use crate::loader::{method_queries, CallableDefinition, CallingConstruct};
 use crate::modules::ModuleId;
 use crate::template_identity::rule_lhs_expressions;
+
+/// The salience expression in a rule's source. It is evaluated when the rule is
+/// defined and not kept anywhere else.
+fn salience_expression(definition: &str) -> Option<ActionExpr> {
+    let forms = parse_sexprs(definition, FileId(0)).exprs;
+    match interpret_constructs(&forms, &InterpreterConfig::default())
+        .constructs
+        .pop()?
+    {
+        Construct::Rule(rule) => rule.salience_expression,
+        _ => None,
+    }
+}
 
 impl Engine {
     /// Whether compiled source running outside any construct calls a user
@@ -86,7 +102,8 @@ impl Engine {
     }
 
     /// Whether a construct or running expression calls the deffunction `name`
-    /// of `owner`. As in CLIPS, its calls to itself do not count.
+    /// of `owner`. As in CLIPS, its calls to itself do not count. Callers in a
+    /// defglobal initializer are missed, because only its value is kept.
     pub(crate) fn function_is_referenced(&self, owner: ModuleId, name: &str) -> bool {
         let source = |expressions: Vec<&ActionExpr>, module| {
             self.called_names(expressions, module)
@@ -109,7 +126,12 @@ impl Engine {
             }) || info.test_conditions.iter().any(|condition| {
                 let CompiledTestCondition::Expr(expression) = condition;
                 RuntimeExpressions::new(expression).any(|expression| compiled(expression, module))
-            })
+            }) || info
+                .source_definition
+                .as_deref()
+                .filter(|definition| definition.contains(name))
+                .and_then(salience_expression)
+                .is_some_and(|salience| source(vec![&salience], module))
         };
         self.rule_info
             .iter()

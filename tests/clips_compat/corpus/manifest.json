@@ -13647,6 +13647,16 @@
         "missing-module"
       ],
       "error": "load"
+    },
+    {
+      "path": "procedural/457_salience_call_keeps_rejected_function.clp",
+      "level": "interaction",
+      "covers": [
+        "deffunction",
+        "salience-expression",
+        "compile-time-validation"
+      ],
+      "error": "load"
     }
   ]
 }
