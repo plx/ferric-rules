@@ -13361,6 +13361,31 @@
         "duplicate",
         "void"
       ]
+    },
+    {
+      "path": "io/452_uppercase_t_channel.clp",
+      "level": "basic",
+      "covers": [
+        "io",
+        "printout",
+        "format",
+        "logical-name",
+        "defglobal",
+        "deffunction"
+      ]
+    },
+    {
+      "path": "io/452_computed_printout_channel.clp",
+      "level": "basic",
+      "covers": [
+        "io",
+        "printout",
+        "logical-name",
+        "defglobal",
+        "deffunction",
+        "bind",
+        "salience"
+      ]
     }
   ]
 }

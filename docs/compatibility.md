@@ -653,7 +653,7 @@ activation order and the blocker history used for future activations.
 | `retract` | Retract by address or public index, or every fact with `*`; return no value |
 | `modify` | Retract the original template fact and assert its replacement; return the new address or `FALSE` for a duplicate |
 | `duplicate` | Assert a template copy with slot overrides; return its address or `FALSE` for a duplicate |
-| `printout` | Write to a named channel (`t` for stdout) |
+| `printout` | Write to a channel named by any expression (`t` for stdout) |
 | `halt` | Stop the run once the current RHS finishes (loops and queries in it run to completion) |
 | `focus` | Push one or more modules onto the focus stack, skipping a module already on top; return `TRUE`, or `FALSE` with a `[PRNTUTIL1]` notice for a missing module |
 | `bind` | Bind a variable or update a global |
@@ -1949,6 +1949,20 @@ writes each argument before evaluating the next, including inside callable
 bodies. Output from nested calls appears in evaluation order, and an error
 in a later argument preserves the output already written. `printout` to `nil`
 writes nothing and evaluates none of its arguments.
+
+The channel of `printout` and `format` may be any expression that yields a
+SYMBOL, STRING, INSTANCE-NAME or number; another value stops the rule. As in
+CLIPS, `T` names the same channel as `t`.
+
+Unknown channel names are an intentional difference. For a name other than `t`,
+`stdout`, `stdin`, `nil`, `wclips`, `wdialog`, `wdisplay`, `werror`, `wtrace`,
+`wwarning`, an open file or a router the host added, CLIPS 6.30 prints
+`[ROUTER1] Logical name NAME was not recognized by any routers`, evaluates no
+further argument, and continues; `format` then returns `""`. Ferric hosts do not
+register channels: every name is a channel, which the host reads with
+`get_output(name)` or `drain_output_events()`, and `format` returns its text. A
+misspelled name is therefore not reported, and `ferric run` and the REPL print
+only the [standard channels](#command-line-evaluation-and-inspection).
 
 `format` follows CLIPS 6.30 and C `printf`: `%d %o %x %u` (FLOATs truncate),
 `%f %e %g` (INTEGERs convert), `%s` (STRING, SYMBOL or INSTANCE-NAME; a number

@@ -392,6 +392,13 @@ A void result supplied for a single-field slot, such as `(n (printout t ""))`,
 is stored as the symbol `nil` in `assert`, `deffacts`, `modify` and `duplicate`,
 as in CLIPS. It was previously an error that stopped the reset or the rule.
 
+## Pre-1.0 output channel names
+
+- `printout` and `format` to `T` write to the channel `t`, as in CLIPS. The text
+  previously went to a separate channel; read `t` instead of `T`.
+- The channel of `printout` in a rule may be a variable, global or call, as it
+  already could in a deffunction. A computed channel previously stopped the rule.
+
 ## Pre-1.0 shell and inspection changes
 
 The fixes for issue #413 change these command-line and inspection behaviors:

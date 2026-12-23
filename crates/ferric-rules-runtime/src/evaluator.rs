@@ -7063,31 +7063,46 @@ fn builtin_rules(
     ))
 }
 
-fn output_channel_name(
+/// The channel that a logical name written as an output destination means. In
+/// CLIPS `T` and `t` both name the default router.
+pub(crate) fn output_channel(logical_name: &str) -> &str {
+    if logical_name == "T" {
+        "t"
+    } else {
+        logical_name
+    }
+}
+
+/// The output channel an evaluated logical name argument selects. CLIPS uses
+/// the printed form of a number.
+pub(crate) fn output_channel_name(
     value: &Value,
     symbol_table: &SymbolTable,
     function: &str,
     span: Option<&SourceSpan>,
 ) -> Result<String, EvalError> {
-    match value {
-        Value::Symbol(sym) => Ok(symbol_table
-            .resolve_symbol_str(*sym)
-            .unwrap_or("???")
-            .to_string()),
-        Value::String(s) => Ok(s.as_str().to_string()),
-        Value::InstanceName(name) => Ok(symbol_table
+    let name = match value {
+        Value::Symbol(sym) => symbol_table.resolve_symbol_str(*sym).unwrap_or("???"),
+        Value::String(s) => s.as_str(),
+        Value::InstanceName(name) => symbol_table
             .resolve_symbol_str(name.as_symbol())
-            .unwrap_or("???")
-            .to_string()),
-        Value::Integer(n) => Ok(n.to_string()),
-        Value::Float(f) => Ok(f.to_string()),
-        other => Err(EvalError::TypeError {
-            function: function.to_string(),
-            expected: "SYMBOL, STRING, INSTANCE-NAME, INTEGER, or FLOAT channel".to_string(),
-            actual: generic_value_type_name(other).to_string(),
-            span: span.cloned(),
-        }),
-    }
+            .unwrap_or("???"),
+        Value::Integer(n) => return Ok(n.to_string()),
+        Value::Float(f) => {
+            let mut name = String::new();
+            crate::formatting::append_clips_float(*f, &mut name);
+            return Ok(name);
+        }
+        other => {
+            return Err(EvalError::TypeError {
+                function: function.to_string(),
+                expected: "SYMBOL, STRING, INSTANCE-NAME, INTEGER, or FLOAT channel".to_string(),
+                actual: generic_value_type_name(other).to_string(),
+                span: span.cloned(),
+            })
+        }
+    };
+    Ok(output_channel(name).to_owned())
 }
 
 /// `printout` — evaluator-level output command for deffunction/method bodies.
@@ -13141,7 +13156,13 @@ mod tests {
 
     #[test]
     fn format_routes_and_returns_the_same_completed_string() {
-        for name in ["t", "stdout", "wtrace", "application"] {
+        for (name, routed) in [
+            ("t", "t"),
+            ("T", "t"),
+            ("stdout", "stdout"),
+            ("wtrace", "wtrace"),
+            ("application", "application"),
+        ] {
             for channel in logical_name_forms(name) {
                 let (result, events) = eval_expr_with_output(&call(
                     "format",
@@ -13151,10 +13172,10 @@ mod tests {
                     panic!("format must return a string");
                 };
                 assert_eq!(value.as_str(), "value=42\n");
-                assert_eq!(events, [(name.to_owned(), "value=42\n".to_owned())]);
+                assert_eq!(events, [(routed.to_owned(), "value=42\n".to_owned())]);
             }
         }
-        for (channel, expected) in [(int(23), "23"), (float(2.5), "2.5")] {
+        for (channel, expected) in [(int(23), "23"), (float(2.5), "2.5"), (float(3.0), "3.0")] {
             let (result, events) =
                 eval_expr_with_output(&call("format", vec![channel, str_lit("number")]));
             assert!(result.is_ok());
