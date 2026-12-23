@@ -49,6 +49,12 @@ func (a FactAddress) String() string {
 	return fmt.Sprintf("<Fact-%d>", a.index)
 }
 
+// MarshalText returns the CLIPS spelling, so that an address in encoded facts
+// keeps its content. There is no UnmarshalText: an address is output only.
+func (a FactAddress) MarshalText() ([]byte, error) {
+	return []byte(a.String()), nil
+}
+
 // goToFFIValue converts a Go value to a Ferric-owned C FerricValue for passing
 // to the FFI layer. Recursive multifields are constructed through Ferric's
 // copy API; no Go- or C-allocated value array is transferred to Rust cleanup.

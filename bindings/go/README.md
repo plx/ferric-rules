@@ -49,4 +49,5 @@ for parallel work, create one `Engine` per goroutine. See the package examples
   default) is returned as an opaque `FactAddress`. `Index` reports the printed
   `<Fact-N>` number, or false for `<Dummy Fact>`. It is output only: asserting
   one returns `ErrInvalidArgument`, and the index is not a fact ID and repeats
-  after `Reset`. Use fact IDs and application keys to look up facts.
+  after `Reset`. Use fact IDs and application keys to look up facts. In JSON and
+  other text encodings it is the CLIPS spelling, such as `<Fact-1>`.

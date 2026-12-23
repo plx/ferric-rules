@@ -2,8 +2,10 @@ package ferric
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/plx/ferric-rules/bindings/go/internal/ffi"
@@ -321,6 +323,15 @@ func TestFactAddressesAreOpaqueOutputValues(t *testing.T) {
 	}
 	if slots["at"] != dummy {
 		t.Fatalf("expected the dummy address, got %#v", slots["at"])
+	}
+
+	// An address in encoded facts must keep its content.
+	encoded, err := json.Marshal([]any{address, slots["at"]})
+	mustNoError(t, err)
+	var decoded []string
+	mustNoError(t, json.Unmarshal(encoded, &decoded))
+	if !slices.Equal(decoded, []string{address.String(), dummy.String()}) {
+		t.Fatalf("expected the CLIPS spellings, got %s", encoded)
 	}
 }
 
