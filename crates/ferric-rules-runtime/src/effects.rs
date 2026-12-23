@@ -356,9 +356,8 @@ fn apply_slots(
         .map_err(|error| failure(name, error, span))?;
     for (index, call) in overrides {
         slots[index] = match template.slot_types[index] {
-            SlotType::Single => {
-                let value = eval_source(ctx, &call.args[0])?;
-                if matches!(value, Value::Multifield(_) | Value::Void) {
+            SlotType::Single => match eval_source(ctx, &call.args[0])? {
+                Value::Multifield(_) => {
                     return Err(failure(
                         name,
                         format!(
@@ -366,10 +365,12 @@ fn apply_slots(
                             call.name
                         ),
                         span,
-                    ));
+                    ))
                 }
-                value
-            }
+                Value::Void => template_defaults::nil(ctx.engine)
+                    .map_err(|error| failure(name, error, span))?,
+                value => value,
+            },
             SlotType::Multi => Value::Multifield(Box::new(
                 eval_fields(ctx, &call.args)?.into_iter().collect(),
             )),

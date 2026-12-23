@@ -168,7 +168,8 @@ and a template fact keeps its other slots while the failing slot holds an
 unspecified value. Ferric inserts none of it. Each top-level assertion is evaluated in the module current
 at its position in the source, and the last `defmodule` stays current
 afterwards. Void results, such as those of `printout`, are omitted from
-ordered fields and multislots. Template slot expressions are evaluated in the
+ordered fields and multislots, and a void result for a single-field slot is
+stored as `nil`. Template slot expressions are evaluated in the
 template's slot declaration order, not the order the source writes them.
 
 Ordered patterns consume every field: `?` and `?name` match one field, while
@@ -799,7 +800,11 @@ in defaults are rejected; a called function may return normally. A static void
 default is invalid, including a void element of a static multislot default
 (CLIPS 6.30 reports `[CSTRNCHK1]` after evaluating every element). A dynamic
 scalar void result fills the slot with `nil`, and dynamic multislot defaults
-omit void elements.
+omit void elements. A supplied value, in an assertion, `deffacts`, `modify` or
+`duplicate`, follows the same rule: a void single-field value is stored as
+`nil`, even when the slot has another default or `(default ?NONE)`. CLIPS 6.30
+does not check that `nil` against the slot; Ferric does, so a slot whose
+constraints exclude the symbol `nil` rejects the void value.
 CLIPS 6.30 removes a template's old definition before it parses a redefinition's
 body, so a default there that asserts the replaced template with slot syntax
 (`[EXPRNPSR3]`) or queries it (`[PRNTUTIL1]`) is rejected at load in both

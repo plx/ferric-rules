@@ -1,0 +1,5 @@
+modified nil 3 () TRUE
+copy nil nil () TRUE
+variable nil 7 () TRUE
+callable nil 7 () TRUE
+deffacts nil nil (x) TRUE

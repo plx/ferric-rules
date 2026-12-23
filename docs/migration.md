@@ -386,6 +386,12 @@ silent before and still return the same values:
   They are retracted first and the rule then stops, as for a target of the wrong
   type.
 
+## Pre-1.0 void slot values
+
+A void result supplied for a single-field slot, such as `(n (printout t ""))`,
+is stored as the symbol `nil` in `assert`, `deffacts`, `modify` and `duplicate`,
+as in CLIPS. It was previously an error that stopped the reset or the rule.
+
 ## Pre-1.0 shell and inspection changes
 
 The fixes for issue #413 change these command-line and inspection behaviors:

@@ -13346,6 +13346,21 @@
       ],
       "resets": 2,
       "error": "run"
+    },
+    {
+      "path": "facts/454_void_single_slot.clp",
+      "level": "boundary",
+      "covers": [
+        "facts",
+        "deftemplate",
+        "slot",
+        "default",
+        "deffacts",
+        "assert",
+        "modify",
+        "duplicate",
+        "void"
+      ]
     }
   ]
 }
