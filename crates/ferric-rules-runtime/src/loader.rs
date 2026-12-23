@@ -1756,7 +1756,7 @@ impl Engine {
             // later defaults must not produce effects after that error.
             if let Some(ferric_rules_parser::DefaultValue::Dynamic(expressions)) = &slot.default {
                 registered
-                    .validate_literal_expressions(index, expressions, &self.symbol_table)
+                    .validate_supplied_slot(index, expressions, &self.symbol_table)
                     .map_err(|error| Self::compile_error_at(&slot.span, &error))?;
             } else if !matches!(registered.defaults[index], Value::Void) {
                 registered
@@ -2264,11 +2264,11 @@ impl Engine {
                             self.resolve_template_id(&fact_pattern.name, current_module)
                         {
                             let registered = &self.template_defs[template_id];
-                            let slots = registered
-                                .slot_overrides(&fact_pattern.args, &self.symbol_table)
-                                .map_err(|message| {
-                                    Self::compile_error_at(&fact_pattern.span, &message)
-                                })?;
+                            let slots = self.validate_supplied_slots(
+                                registered,
+                                &fact_pattern.args,
+                                &fact_pattern.span,
+                            )?;
                             for index in 0..registered.defaults.len() {
                                 if registered.requires_value(index)
                                     && !slots.iter().any(|(slot, _)| *slot == index)
@@ -2385,6 +2385,25 @@ impl Engine {
                 Ok(())
             }
         }
+    }
+
+    /// Check the slots that source supplies to a fact, as CLIPS does when it
+    /// parses them: their names, and what is known of their values.
+    pub(crate) fn validate_supplied_slots<'a>(
+        &self,
+        template: &RegisteredTemplate,
+        overrides: &'a [ActionExpr],
+        span: &Span,
+    ) -> Result<Vec<(usize, &'a FunctionCall)>, LoadError> {
+        let slots = template
+            .slot_overrides(overrides)
+            .map_err(|message| Self::compile_error_at(span, &message))?;
+        for (index, slot) in &slots {
+            template
+                .validate_supplied_slot(*index, &slot.args, &self.symbol_table)
+                .map_err(|message| Self::compile_error_at(&slot.span, &message))?;
+        }
+        Ok(slots)
     }
 
     #[allow(clippy::too_many_lines)] // Mirrors every structured expression and its query scope.

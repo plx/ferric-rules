@@ -218,7 +218,13 @@ impl Engine {
                     if !fact.values.is_empty() {
                         return Err(invalid_at(fact.span, "template facts require named slots"));
                     }
-                    return self.prepare_template_initializer(template_id, &[], module, false);
+                    return self.prepare_template_initializer(
+                        template_id,
+                        &[],
+                        fact.span,
+                        module,
+                        false,
+                    );
                 }
                 let fields = fact
                     .values
@@ -244,7 +250,7 @@ impl Engine {
                             })
                         })
                         .collect::<Result<Vec<_>, LoadError>>()?;
-                    self.prepare_template_initializer(template_id, &slots, module, false)
+                    self.prepare_template_initializer(template_id, &slots, fact.span, module, false)
                 } else if literal_only {
                     // `load-facts` has no ordered-expression reading of slot lists.
                     Err(invalid_at(
@@ -316,7 +322,7 @@ impl Engine {
             let refused = (single && values.is_empty())
                 || interpret_action_exprs(values).is_ok_and(|values| {
                     template
-                        .validate_literal_expressions(index, &values, &self.symbol_table)
+                        .validate_supplied_slot(index, &values, &self.symbol_table)
                         .is_err()
                 });
             if refused {
@@ -358,7 +364,7 @@ impl Engine {
                     })
                 })
                 .collect::<Result<Vec<_>, LoadError>>()?;
-            self.prepare_template_initializer(template_id, &slots, module, true)
+            self.prepare_template_initializer(template_id, &slots, expression.span(), module, true)
         } else {
             let values = interpret_action_exprs(&fields[1..]).map_err(LoadError::Interpret)?;
             self.prepare_ordered_initializer(name, &values, module, true)
@@ -561,6 +567,7 @@ impl Engine {
         &mut self,
         template_id: TemplateId,
         slots: &[FunctionCall],
+        span: Span,
         module: ModuleId,
         allow_local_reads: bool,
     ) -> Result<PreparedFact, LoadError> {
@@ -570,9 +577,7 @@ impl Engine {
             .cloned()
             .map(ActionExpr::FunctionCall)
             .collect();
-        let validated = template
-            .slot_overrides(&overrides, &self.symbol_table)
-            .map_err(LoadError::Compile)?;
+        let validated = self.validate_supplied_slots(&template, &overrides, &span)?;
         self.declare_expression_query_order(
             validated.iter().flat_map(|(_, slot)| &slot.args),
             module,
@@ -582,18 +587,12 @@ impl Engine {
             if !assigned.contains(&index) && template.dynamic_defaults[index].is_none() {
                 template
                     .validate_slot(index, default)
-                    .map_err(LoadError::Compile)?;
+                    .map_err(|message| invalid_at(span, &message))?;
             }
         }
         let slots = validated
             .into_iter()
             .map(|(index, slot)| {
-                if template.slot_types[index] == SlotType::Single
-                    && matches!(&slot.args[0], ActionExpr::FunctionCall(call) if call.name == "create$") {
-                    return Err(invalid_at(slot.span, &format!(
-                        "single-field slot `{}` in template `{}` requires one scalar value",
-                        slot.name, template.name)));
-                }
                 let fields = slot
                     .args
                     .iter()

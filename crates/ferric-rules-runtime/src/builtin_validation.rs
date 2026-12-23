@@ -7,7 +7,7 @@
 //! results of variables, user callables and structured forms are unknown, and
 //! remain runtime checks.
 
-use ferric_rules_parser::{ActionExpr, FunctionCall, LiteralKind, Span};
+use ferric_rules_parser::{ActionExpr, FunctionCall, LiteralKind, SlotValueType, Span};
 
 fn restrictions(name: &str) -> Option<&'static [u8]> {
     Some(match name {
@@ -125,6 +125,19 @@ impl ValueTypes {
 
     const NUMBER: Self = Self::INTEGER.or(Self::FLOAT);
     const LEXEME: Self = Self::SYMBOL.or(Self::STRING);
+
+    pub(crate) fn of_slot(kind: SlotValueType) -> Self {
+        match kind {
+            SlotValueType::Symbol => Self::SYMBOL,
+            SlotValueType::String => Self::STRING,
+            SlotValueType::Integer => Self::INTEGER,
+            SlotValueType::Float => Self::FLOAT,
+            SlotValueType::InstanceName => Self::INSTANCE_NAME,
+            SlotValueType::FactAddress => Self::FACT_ADDRESS,
+            // No system function returns one.
+            SlotValueType::ExternalAddress => Self(0),
+        }
+    }
 
     const fn or(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -261,6 +274,33 @@ pub(crate) fn expression_types(expression: &ActionExpr) -> Option<ValueTypes> {
         ActionExpr::FunctionCall(call) if !expands_sequence(call) => result_types(&call.name),
         ActionExpr::QueryAction { name, .. } => result_types(name),
         _ => None,
+    }
+}
+
+/// What CLIPS knows at load about the fields that one expression supplies to a
+/// slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SuppliedFields {
+    /// One field, of these types if CLIPS checks them.
+    One(Option<ValueTypes>),
+    /// The fields of a multifield, which CLIPS does not look into.
+    Multifield,
+    Unknown,
+}
+
+pub(crate) fn supplied_fields(expression: &ActionExpr) -> SuppliedFields {
+    match (expression_types(expression), expression) {
+        (Some(ValueTypes::MULTIFIELD), _) => SuppliedFields::Multifield,
+        // CLIPS counts the result of a void function as a field, and its slot
+        // check overlooks functions declared as returning an INTEGER.
+        (Some(ValueTypes::VOID | ValueTypes::INTEGER), ActionExpr::FunctionCall(_)) => {
+            SuppliedFields::One(None)
+        }
+        (Some(types), _) => SuppliedFields::One(Some(types)),
+        (None, ActionExpr::Variable(name, _)) if name.starts_with("$?") => {
+            SuppliedFields::Multifield
+        }
+        (None, _) => SuppliedFields::Unknown,
     }
 }
 

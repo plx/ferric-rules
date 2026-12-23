@@ -1,0 +1,7 @@
+
+[CSTRNCHK1] The function return value found in the assert command
+does not match the allowed types for slot n.
+
+ERROR:
+(deffacts MAIN::d
+   (item (n 1 (sqrt 4))

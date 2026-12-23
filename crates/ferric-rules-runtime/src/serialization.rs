@@ -838,6 +838,29 @@ mod tests {
         );
     }
 
+    /// Loading leaves the fields that a call supplies to the run-time check, so
+    /// a snapshot of the definition must restore as well.
+    #[test]
+    fn snapshots_keep_initializers_whose_calls_supply_invalid_fields() {
+        let engine = Engine::with_rules(
+            "(deftemplate item (multislot tags (allowed-symbols a) (cardinality 0 1)
+                (default-dynamic (create$ z z))))
+             (defrule show (item (tags $?t)) => (printout t ?t crlf))
+             (deffacts seed (item (tags a)))",
+        )
+        .unwrap();
+        for &format in SerializationFormat::ALL {
+            let bytes = engine.serialize(format).unwrap();
+            let mut restored = Engine::deserialize(&bytes, format).unwrap();
+            restored
+                .load_str("(deffacts bad (item (tags (create$ z z))))")
+                .unwrap();
+            let bytes = restored.serialize(format).unwrap();
+            let mut restored = Engine::deserialize(&bytes, format).unwrap();
+            assert!(restored.reset().is_err());
+        }
+    }
+
     #[test]
     fn serialization_rejects_external_values_in_template_defaults_and_constraints() {
         use crate::evaluator::RuntimeExpr;

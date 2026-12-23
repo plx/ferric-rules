@@ -362,7 +362,7 @@ fn apply_slots(
         ));
     }
     let overrides = template
-        .slot_overrides(overrides, &ctx.engine.symbol_table)
+        .slot_overrides(overrides)
         .map_err(|error| failure(name, error, span))?;
     for (index, call) in overrides {
         slots[index] = match template.slot_types[index] {
@@ -570,7 +570,7 @@ fn eval_assert(
             Ok(id) => with_active_fact(ctx, FactIdentity::Template(id), |ctx| {
                 let definition = ctx.engine.template_defs[id].clone();
                 let validated = definition
-                    .slot_overrides(&pattern.args, &ctx.engine.symbol_table)
+                    .slot_overrides(&pattern.args)
                     .map_err(|error| failure(name, error, span))?;
                 let mut sources = template_defaults::default_sources(&definition);
                 for (index, slot) in validated {

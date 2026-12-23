@@ -887,6 +887,21 @@ Overlapping attributes, incompatible types, reversed bounds, and invalid
 literal values are rejected. `?VARIABLE` removes the corresponding value or
 bound restriction, while duplicate and overlapping attributes remain invalid.
 
+As in CLIPS, loading checks what an `assert`, a `deffacts` or a
+`default-dynamic` attribute shows of a slot's value (`[CSTRNCHK1]`): its
+constants, the declared result types of its built-in calls, and the number of
+its fields. A call that returns a multifield, such as `create$`, may supply any
+number of fields of any value, so `(tags (create$ z))` loads even if the slot
+excludes `z`; in a single-field slot it is rejected (`[TMPLTDEF2]`). With a
+variable, or a call of unknown result, only the known fields count, so
+`(tags a b ?x)` cannot fit `(cardinality 0 1)`.
+
+Ferric checks every complete value again when a fact is asserted, modified or
+duplicated. CLIPS 6.30 does so only after `(set-dynamic-constraint-checking
+TRUE)`, so it stores the `z` above, where Ferric stops the rule. A `deffacts`
+with such a value loads, and then fails each `(reset)` as an
+[evaluation error](#semantics) does.
+
 `(default <expression> ...)` evaluates once when the template is registered.
 `(default-dynamic <expression> ...)` evaluates whenever an assertion omits that
 slot. Supplying a slot suppresses its dynamic default; `modify` and `duplicate`

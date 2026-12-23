@@ -1,0 +1,8 @@
+
+[TMPLTDEF2] The single field slot n can only contain a single field value.
+
+ERROR:
+(defrule MAIN::r
+   (list $?x)
+   =>
+   (assert (item (n (first$ ?x)

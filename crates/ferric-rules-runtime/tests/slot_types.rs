@@ -47,13 +47,11 @@ fn invalid_literal_rule_replacement_preserves_the_previous_consumer() {
 
 #[test]
 fn every_literal_multislot_field_is_checked_before_rule_installation() {
-    for value in [
-        "1 wrong",
-        "(create$ 1 wrong)",
-        "(create$ 1 (create$ wrong))",
-    ] {
-        let mut engine =
-            Engine::with_rules("(deftemplate item (multislot n (type NUMBER)))").unwrap();
+    for value in ["1 wrong", "(create$ 1) wrong", "wrong ?*later*"] {
+        let mut engine = Engine::with_rules(
+            "(defglobal ?*later* = 1) (deftemplate item (multislot n (type NUMBER)))",
+        )
+        .unwrap();
         let errors = engine
             .load_str(&format!("(defrule invalid => (assert (item (n {value}))))"))
             .unwrap_err();
@@ -62,6 +60,31 @@ fn every_literal_multislot_field_is_checked_before_rule_installation() {
             .any(|error| error.to_string().contains("allowed types")));
         assert!(engine.rules().is_empty());
     }
+}
+
+#[test]
+fn fields_that_create_supplies_are_checked_when_it_runs() {
+    // CLIPS 6.30 loads both constructs. It then stores the value, which
+    // Ferric's run-time check refuses.
+    let mut engine = Engine::with_rules(
+        "(deftemplate item (multislot n (type NUMBER) (cardinality 0 2)))
+         (defrule wrong-type (declare (salience 1)) => (assert (item (n (create$ 1 wrong)))))
+         (defrule too-many => (assert (item (n (create$ 1 2 3)))))",
+    )
+    .unwrap();
+    for reason in ["allowed types", "cardinality"] {
+        assert_eq!(engine.run(RunLimit::Count(1)).unwrap().rules_fired, 1);
+        let [error] = engine.action_diagnostics() else {
+            panic!("{reason}")
+        };
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(engine.fact_count(), 0);
+    }
+    engine
+        .load_str("(deffacts seed (item (n (create$ wrong))))")
+        .unwrap();
+    let error = engine.reset().unwrap_err();
+    assert!(error.to_string().contains("allowed types"), "{error}");
 }
 
 #[test]

@@ -145,8 +145,17 @@ fn cardinality_checks_the_entire_flattened_multislot() {
     );
     assert_eq!(engine.fact_count(), 2);
     assert!(engine
-        .load_str("(defrule too-many => (assert (item (values (create$ 1 2) 3 4 5))))")
+        .load_str("(defrule too-many => (assert (item (values (create$ 1 2) 3 4 5 6 7))))")
         .is_err());
+    // CLIPS 6.30 does not count what `create$` supplies when it loads a rule.
+    engine
+        .load_str("(defrule too-many => (assert (item (values (create$ 1 2) 3 4 5))))")
+        .unwrap();
+    assert_eq!(
+        engine.run(RunLimit::Unlimited).unwrap().halt_reason,
+        HaltReason::ActionError
+    );
+    assert_eq!(engine.fact_count(), 2);
 }
 
 #[test]

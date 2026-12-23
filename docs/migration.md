@@ -182,11 +182,17 @@ These used to load and fail, or silently never match, when they ran:
   result type, such as `(+ 1 (str-cat a))` (`[ARGACCES5]`), and a
   `loop-for-count` bound or `progn$`/`foreach` list of the wrong type
   (`[PRNTUTIL2]`). Only the construct that contains the call is rejected.
+- A slot value in an `assert`, `deffacts` or `default-dynamic` whose built-in
+  call has an unsuitable result type, or whose known fields already exceed the
+  slot's cardinality (`[CSTRNCHK1]`), and a call that returns a multifield, or a
+  `$?` variable, in a single-field slot (`[TMPLTDEF2]`).
 
 A rule may now read a local above its `bind`, which was rejected before. A
 deffunction or defgeneric named `atan2`, `ceiling`, `floor` or `println` now
 replaces the Ferric built-in of that name, which CLIPS 6.30 does not have; calls
-used to run the built-in.
+used to run the built-in. Loading no longer looks into `(create$ ...)` in a slot:
+a fragment that violates the slot's constraints is reported when the fact is
+built, so an unused `default-dynamic` or a rule that never fires may hold one.
 
 ## Expression effects and source lifecycle
 

@@ -14789,6 +14789,87 @@
         "result-types",
         "compile-time-validation"
       ]
+    },
+    {
+      "path": "facts/470_default_dynamic_create_not_checked.clp",
+      "level": "boundary",
+      "covers": [
+        "template-constraints",
+        "default-dynamic",
+        "create$"
+      ]
+    },
+    {
+      "path": "facts/470_rhs_create_not_checked.clp",
+      "level": "boundary",
+      "covers": [
+        "template-constraints",
+        "assert",
+        "create$"
+      ]
+    },
+    {
+      "path": "facts/470_literal_count_with_variable_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "template-constraints",
+        "cardinality",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/470_call_result_type_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "template-constraints",
+        "result-types",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/470_dynamic_default_result_type_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "template-constraints",
+        "default-dynamic",
+        "result-types",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/470_multifield_result_in_single_slot_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "template-slots",
+        "result-types",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/470_deffacts_result_type_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "template-constraints",
+        "result-types",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/470_unknown_fields_load.clp",
+      "level": "interaction",
+      "covers": [
+        "template-constraints",
+        "cardinality",
+        "deffacts",
+        "assert",
+        "default"
+      ]
     }
   ]
 }

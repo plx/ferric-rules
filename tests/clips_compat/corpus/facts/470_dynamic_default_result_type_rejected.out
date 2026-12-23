@@ -1,0 +1,7 @@
+
+[CSTRNCHK1] The function return value found in the default-dynamic attribute
+does not match the allowed types for slot n.
+
+ERROR:
+(deftemplate MAIN::item
+   (slot n (type INTEGER) (default-dynamic (gensym*)))
