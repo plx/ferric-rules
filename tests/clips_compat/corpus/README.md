@@ -48,8 +48,8 @@ FERRIC_CORPUS_REPORT=/tmp/ferric-corpus.json just compat-corpus -- --nocapture
 `cargo test --workspace` automatically runs
 [`crates/ferric-rules/tests/compat_corpus/`](../../../crates/ferric-rules/tests/compat_corpus/main.rs).
 Its [`host.rs`](../../../crates/ferric-rules/tests/compat_corpus/host.rs) holds
-the few host-driven lifecycles this protocol cannot express: top-level
-assertions and host fact operations between runs.
+a few host-driven lifecycles: top-level assertions and host fact operations
+between runs.
 The existing [semantic differential lane](../../examples/ferric-semantic/README.md)
 and [Ferric regression suite](../../../crates/ferric-rules/tests/ferric_semantic_regressions.rs)
 provide complementary coverage and retain their own execution protocols.
@@ -90,6 +90,14 @@ and retain failure artifacts as well as successful results.
   `EngineConfig::with_strategy`. Source `set-strategy` and `get-strategy` are
   also supported; [agenda/413_set_strategy_reorders_pending.clp](agenda/413_set_strategy_reorders_pending.clp)
   covers them, while `strategy` still selects the initial strategy.
+- Optional `commands` are top-level commands that follow the runs, each one
+  parenthesized line: `"commands": ["(facts)", "(defrule late =>)"]`. CLIPS reads
+  each as a command of its own when it reaches it; Ferric evaluates an expression
+  with `Engine::eval_str` and loads a construct. A command prints only what it
+  writes, as neither engine echoes a value here. A failed command does not stop
+  the ones after it. With commands, `resets` may be 0, so that they start from
+  the loaded program. They run after a snapshot restore as well, but a case with
+  commands has no replay with late rules.
 - Prefer a single observable distinction per program. Use salience or phase
   facts where side-effect ordering matters, except when the case explicitly
   tests conflict-resolution ordering. Keep each problematic function or

@@ -140,6 +140,75 @@ def test_batch_checks_load_and_bounds_each_reset_run():
     assert source.endswith("(exit)\n")
 
 
+def test_commands_run_one_by_one_after_the_runs_or_the_load():
+    commands = ["(defrule r =>)", "(printout t (/ 1 0) crlf)"]
+    path = "tests/clips_compat/corpus/a.clp"
+    source = batch_source(path, "BEGIN", "END", 1, commands=commands)
+    assert source.splitlines()[-8:] == [
+        '(printout t "BEGIN_COMMAND_0" crlf)',
+        commands[0],
+        '(printout t "END_COMMAND_0" crlf)',
+        '(printout t "BEGIN_COMMAND_1" crlf)',
+        commands[1],
+        '(printout t "END_COMMAND_1" crlf)',
+        '(printout t "END" crlf)',
+        "(exit)",
+    ]
+    assert source.index('"END_RUN_0"') < source.index('"BEGIN_COMMAND_0"')
+    assert all(line.count("(") - line.count(")") == 0 for line in source.splitlines())
+    only_commands = batch_source(path, "BEGIN", "END", 0, commands=commands)
+    assert "(reset)" not in only_commands and "(run" not in only_commands
+
+
+@pytest.mark.parametrize(
+    "resets,error,commands,message",
+    [
+        (0, None, [], "resets"),
+        (4, None, ["(facts)"], "resets"),
+        (1, "load", ["(facts)"], "no commands"),
+        (1, None, ["(facts)\n(exit)"], "one parenthesized line"),
+        (1, None, ["facts"], "one parenthesized line"),
+        (1, None, [""], "one parenthesized line"),
+        (1, None, [7], "one parenthesized line"),
+    ],
+)
+def test_rejects_commands_outside_the_contract(resets, error, commands, message):
+    with pytest.raises(ReferenceFailure, match=message):
+        batch_source("a.clp", "BEGIN", "END", resets, error, commands)
+
+
+@pytest.mark.parametrize("commands", [[], "(facts)", {"a": 1}])
+def test_rejects_malformed_command_lists_without_starting_reference(tmp_path, commands):
+    with pytest.raises(ReferenceFailure, match="nonempty list"):
+        run_reference(tmp_path, {"path": "a.clp", "commands": commands}, "unused", 1)
+
+
+def framed_command(output, index=0):
+    return f"BEGIN_COMMAND_{index}\n{output}END_COMMAND_{index}\n"
+
+
+def test_command_output_follows_the_runs_unchanged():
+    output = framed_run("run\n") + framed_command("no newline") + framed_command("\n x\n", 1)
+    assert extract_runs(output, "BEGIN", "END", 1, 2) == "run\nno newline\n x\n"
+    assert extract_runs(framed_command(""), "BEGIN", "END", 0, 1) == ""
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "",
+        "BEGIN_COMMAND_0\nexpected\n",
+        "unexpected\n" + framed_command("expected\n"),
+        framed_command("expected\n") + "unexpected\n",
+        framed_command("expected\n") + framed_command("duplicate\n"),
+        framed_command("expected\n", 1),
+    ],
+)
+def test_rejects_missing_or_malformed_command_frames(output):
+    with pytest.raises(ReferenceFailure):
+        extract_runs(output, "BEGIN", "END", 0, 1)
+
+
 @pytest.mark.parametrize("path", ['bad"path.clp', "../outside.clp", "x/(exit).clp"])
 def test_rejects_path_injection(path):
     with pytest.raises(ReferenceFailure):

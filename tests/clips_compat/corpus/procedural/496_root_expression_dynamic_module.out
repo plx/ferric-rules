@@ -1,0 +1,9 @@
+loaded 1
+eval 4
+bind 3
+loop-for-count 5
+progn$ 6
+foreach 7
+bind after reset 9
+built (built)()
+later (B::built B::later)

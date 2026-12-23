@@ -71,6 +71,7 @@ status and coverage in other suites do not establish a CLIPS oracle here.
 | `field` slot alias | No dedicated corpus case yet; parser tests exist separately. |
 | Fact query macros | All six CLIPS query forms have focused cases plus empty/filter/order/mutation combinations and rejected declarations. The cross-product of conditions and mutation behavior remains incomplete. |
 | `if`, loops, foreach/progn$, switch | Basic, empty-range/iteration, truthiness, bare/expression count bounds, nested count, missing branches, exact normal/break return values, and function/method bodies. Break exits the nearest loop or action query; illegal placement in initializers, conditions, and predicates is rejected. |
+| Top-level expressions | [procedural/496_root_expression_dynamic_module.clp](procedural/496_root_expression_dynamic_module.clp), [procedural/496_root_reset_hides_module_global.clp](procedural/496_root_reset_hides_module_global.clp) and [modules/496_build_keeps_the_callers_module.clp](modules/496_build_keeps_the_callers_module.clp) cover the current module across nested `clear`, `reset` and `build`; [modules/492_command_arguments.clp](modules/492_command_arguments.clp) covers `run` and the listings with evaluated arguments. |
 | Math, string, multifield, introspection, funcall | Broad ordinary-input coverage with selected boundary controls; function-by-function error matrices and generic funcall still need work. |
 | `load-facts` / `save-facts` | Not represented in this portable program corpus; runtime file-roundtrip tests exist separately. |
 | Complex constraints / compile-time function validation | Unknown calls in deffunction and method bodies, rule actions and rule conditions reject at load; an explicit empty forward declaration can be replaced before execution. Calls to a function defined later are a Ferric extension that CLIPS rejects, covered by Rust tests in [`forward_references.rs`](../../../crates/ferric-rules-runtime/tests/forward_references.rs). The `procedural/457_*` cases show what a rejected deffunction or method leaves behind. More diagnostic and expression-depth boundaries remain to characterize. |
@@ -87,11 +88,12 @@ extension contract is needed to characterize them.
 
 Portable fixtures currently describe constructs with load/reset/run execution,
 optional deterministic input, selected repeated reset/run cycles, host-selected
-depth/breadth/LEX/MEA strategies, and programs CLIPS rejects at load or halts at run time. Ferric also
+depth/breadth/LEX/MEA strategies, top-level commands after the runs, and programs
+CLIPS rejects at load or halts at run time. Ferric also
 replays each conforming program from restored snapshots and with rules loaded
 after reset, against the same CLIPS golden (the late-rule replay in any line
-order). The fixtures do not describe other
-host-driven sequences such as clear/reload, run limits followed by resume, or
+order). The fixtures do not describe
+host-driven sequences such as continuing a limited run, or
 inspecting host API return values; a few such lifecycles are Rust tests in
 [`host.rs`](../../../crates/ferric-rules/tests/compat_corpus/host.rs). File paths
 and file-router lifetimes are also outside the present corpus protocol. These

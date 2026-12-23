@@ -38,6 +38,9 @@ struct Case {
     covers: Vec<String>,
     #[serde(default = "one")]
     resets: usize,
+    /// Top-level commands that follow the runs.
+    #[serde(default)]
+    commands: Vec<String>,
     #[serde(default)]
     strategy: Option<Strategy>,
     #[serde(default)]
@@ -256,6 +259,7 @@ fn diagnostic_offset(line: &[u8]) -> Option<usize> {
         b"[TMPLTDEF1] ",
         b"[GENRCEXE1] ",
         b"[GENRCEXE4] ",
+        b"[GLOBLDEF1] ",
         b"[INSFUN3] ",
     ];
     line.iter().enumerate().find_map(|(offset, &byte)| {
@@ -376,7 +380,8 @@ fn record(observation: &mut Observation, channel: &str, text: &str) {
 /// Run a program, or return `None` when `mode` does not apply to it.
 fn observe(case: &Case, source: &str, input: Option<&str>, mode: Mode) -> Option<Observation> {
     let (early, late) = if mode.late_rules {
-        split_rules(source)?
+        // Commands may depend on what a normal load leaves behind.
+        split_rules(source).filter(|_| case.commands.is_empty())?
     } else {
         (source, "")
     };
@@ -474,10 +479,58 @@ fn observe(case: &Case, source: &str, input: Option<&str>, mode: Mode) -> Option
         }
         drain(&mut engine, &mut observation);
         if observation.phase != "complete" {
-            break;
+            return Some(observation);
         }
     }
+    observe_commands(engine, &case.commands, mode, observation)
+}
+
+/// Execute the top-level commands that follow the runs of a program.
+fn observe_commands(
+    mut engine: Engine,
+    commands: &[String],
+    mode: Mode,
+    mut observation: Observation,
+) -> Option<Observation> {
+    if let (Some(format), false) = (mode.restore, commands.is_empty()) {
+        engine = match restored(&engine, format)? {
+            Ok(engine) => engine,
+            Err(error) => return Some(observation.failed("restore", error)),
+        };
+    }
+    for command in commands {
+        let result = execute_command(&mut engine, command);
+        drain(&mut engine, &mut observation);
+        // Like CLIPS, go on with the next command after a failed one.
+        observation.diagnostics.extend(result.err());
+    }
     Some(observation)
+}
+
+/// Execute a construct or expression as a command at the CLIPS prompt.
+fn execute_command(engine: &mut Engine, command: &str) -> Result<(), String> {
+    const CONSTRUCTS: &[&str] = &[
+        "defrule",
+        "deftemplate",
+        "deffacts",
+        "deffunction",
+        "defglobal",
+        "defgeneric",
+        "defmethod",
+        "defmodule",
+    ];
+    let head = command.trim_start_matches('(').split_whitespace().next();
+    if head.is_some_and(|head| CONSTRUCTS.contains(&head)) {
+        engine.load_str(command).map(|_| ()).map_err(|errors| {
+            let errors: Vec<_> = errors.iter().map(ToString::to_string).collect();
+            errors.join("\n")
+        })
+    } else {
+        engine
+            .eval_str(command)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// Whether Ferric's observation agrees with the CLIPS golden. `ordered`
@@ -606,7 +659,22 @@ fn manifest_covers_every_program() {
             "missing coverage tags: {}",
             case.path
         );
-        assert!((1..=3).contains(&case.resets));
+        let fewest = usize::from(case.commands.is_empty());
+        assert!((fewest..=3).contains(&case.resets), "{}", case.path);
+        for command in &case.commands {
+            assert!(
+                command.starts_with('(')
+                    && command.ends_with(')')
+                    && !command.contains(['\r', '\n']),
+                "{}: each command must be one parenthesized line",
+                case.path
+            );
+        }
+        assert!(
+            case.commands.is_empty() || case.error != Some(ErrorPhase::Load),
+            "a load error case has no commands: {}",
+            case.path
+        );
         let oracle = root.join(&case.path).with_extension("out");
         assert!(oracle.is_file(), "missing oracle for {}", case.path);
         let expected = std::fs::read(&oracle).unwrap();

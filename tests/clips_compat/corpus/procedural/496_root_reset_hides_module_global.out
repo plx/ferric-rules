@@ -1,0 +1,4 @@
+before 1
+reset
+[GLOBLDEF1] Global variable ?*g* is unbound.
+globals ()(g)

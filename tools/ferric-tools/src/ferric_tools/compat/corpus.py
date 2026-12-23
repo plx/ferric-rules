@@ -17,6 +17,7 @@ import re
 import subprocess
 import tempfile
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 
 from ferric_tools._paths import repo_root
@@ -189,12 +190,13 @@ def extract_load_error(stdout: str, stderr: str, begin: str, end: str) -> str:
     return output
 
 
-def extract_runs(output: str, begin: str, end: str, resets: int) -> str:
+def extract_runs(output: str, begin: str, end: str, resets: int, commands: int = 0) -> str:
     """Remove framed statistics, rejecting any run that exhausted its bound.
 
     Corpus programs must finish their output with a newline and must not change
     the statistics watch setting. This separates program output from CLIPS's
-    trailing statistics without changing or normalizing the golden text.
+    trailing statistics without changing or normalizing the golden text. The
+    frames of the case's commands follow those of its runs.
     """
     captured = []
     remaining = output
@@ -211,19 +213,39 @@ def extract_runs(output: str, begin: str, end: str, resets: int) -> str:
         if count >= RUN_LIMIT:
             raise ReferenceFailure(f"reference reached the {RUN_LIMIT}-firing limit")
         captured.append(run_output[: statistics.start()])
+    for index in range(commands):
+        command_begin = f"{begin}_COMMAND_{index}\n"
+        command_end = f"{end}_COMMAND_{index}\n"
+        if not remaining.startswith(command_begin) or remaining.count(command_end) != 1:
+            raise ReferenceFailure("missing/duplicate CLIPS command frame")
+        command_output, remaining = remaining[len(command_begin) :].split(command_end, 1)
+        captured.append(command_output)
     if remaining:
         raise ReferenceFailure(f"unexpected output after CLIPS run frames: {remaining!r}")
     return "".join(captured)
 
 
-def batch_source(path: str, begin: str, end: str, resets: int, error: str | None = None) -> str:
+def batch_source(
+    path: str,
+    begin: str,
+    end: str,
+    resets: int,
+    error: str | None = None,
+    commands: Sequence[str] = (),
+) -> str:
     """Use load's boolean result so partial loads cannot produce an oracle."""
     # Paths are relative, corpus-controlled POSIX names, never CLIPS expressions.
     if not re.fullmatch(r"[a-zA-Z0-9_./-]+", path) or ".." in Path(path).parts:
         raise ReferenceFailure(f"invalid fixture path: {path!r}")
-    if not 1 <= resets <= 3:
-        raise ReferenceFailure("resets must be between 1 and 3")
+    if not (0 if commands else 1) <= resets <= 3:
+        raise ReferenceFailure("resets must be between 1 and 3, or 0 before commands")
+    if not all(
+        isinstance(command, str) and re.fullmatch(r"\([^\r\n]*\)", command) for command in commands
+    ):
+        raise ReferenceFailure("each command must be one parenthesized line")
     if error == "load":
+        if commands:
+            raise ReferenceFailure("a load error case has no commands")
         # load* prints no progress characters, so the frame holds only the
         # diagnostic; a successful load marks the frame as a failure.
         return (
@@ -237,14 +259,20 @@ def batch_source(path: str, begin: str, end: str, resets: int, error: str | None
         f'(printout t "{end}_RUN_{index}" crlf)'
         for index in range(resets)
     )
-    if error == "run":
+    if error == "run" or commands:
         # A run-time error abandons the rest of an enclosing call, so each
         # step is a top-level command on its own line (CLIPS drops the rest
-        # of a command line). A failed load still omits BEGIN.
+        # of a command line). CLIPS must also parse each command of the case
+        # only when it reaches it. A failed load still omits BEGIN.
         steps = "".join(
             f'(reset)\n(printout t "{begin}_RUN_{index}" crlf)\n(watch statistics)\n'
             f'(run {RUN_LIMIT})\n(unwatch statistics)\n(printout t "{end}_RUN_{index}" crlf)\n'
             for index in range(resets)
+        )
+        steps += "".join(
+            f'(printout t "{begin}_COMMAND_{index}" crlf)\n{command}\n'
+            f'(printout t "{end}_COMMAND_{index}" crlf)\n'
+            for index, command in enumerate(commands)
         )
         return (
             f'(if (load "{path}") then (printout t "{begin}" crlf))\n'
@@ -300,7 +328,12 @@ def run_reference(root: Path, case: dict, image: str, timeout: float) -> str:
         recoverable_introspection_notices and error is not None
     ):
         raise ReferenceFailure("recoverable_introspection_notices requires a successful run")
-    source = batch_source(f"tests/clips_compat/corpus/{case['path']}", begin, end, resets, error)
+    commands = case.get("commands", [])
+    if not isinstance(commands, list) or ("commands" in case and not commands):
+        raise ReferenceFailure("commands must be a nonempty list")
+    source = batch_source(
+        f"tests/clips_compat/corpus/{case['path']}", begin, end, resets, error, commands
+    )
     strategy = case.get("strategy")
     if strategy not in (None, "breadth", "lex", "mea"):
         raise ReferenceFailure(f"unknown strategy: {strategy!r}")
@@ -363,7 +396,7 @@ def run_reference(root: Path, case: dict, image: str, timeout: float) -> str:
         recoverable_build_notices,
         recoverable_introspection_notices,
     )
-    return extract_runs(output, begin, end, resets)
+    return extract_runs(output, begin, end, resets, len(commands))
 
 
 def main() -> None:

@@ -1,0 +1,3 @@
+built
+(MAIN::after-rule A::r)
+(MAIN::after-rule A::r B::after-callable)
