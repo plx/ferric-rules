@@ -1,8 +1,17 @@
 //! Lexical analyzer for CLIPS-compatible syntax.
 
-use crate::error::{LexError, ParseErrorKind};
+use crate::error::{error_limit_message, LexError, ParseErrorKind, MAX_SYNTAX_ERRORS};
 use crate::numeric_scanner::{scan_number, NumberKind};
 use crate::span::{FileId, Position, Span};
+
+/// Maximum number of tokens in one source.
+///
+/// A token, and what is later built from it, takes far more memory than the
+/// one or two bytes it can be written in, so a limit on source bytes does not
+/// bound memory on its own. This one is checked before each token is stored.
+/// CLIPS text has from two (dense fact data) to six (commented rules) bytes
+/// per token.
+pub const MAX_SOURCE_TOKENS: usize = 2_097_152;
 
 /// A token in the CLIPS lexical grammar.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,31 +73,56 @@ impl SpannedToken {
 /// they are collected and returned, but lexing continues to find as many
 /// errors as possible in a single pass.
 ///
+/// As in CLIPS 6.30 `GetToken`, a NUL or ETX (U+0003) between tokens ends the
+/// source: the text after it is not read.
+///
 /// # Errors
 ///
 /// Returns a vector of `LexError` if any lexical errors are encountered
-/// (unterminated strings, invalid characters, etc.).
+/// (unterminated strings, invalid characters, etc.). Lexing stops early at
+/// more than [`MAX_SOURCE_TOKENS`] tokens or [`MAX_SYNTAX_ERRORS`] errors; the
+/// last error then has the kind [`ParseErrorKind::TokenLimitExceeded`] or
+/// [`ParseErrorKind::ErrorLimitExceeded`].
 pub fn lex(source: &str, file_id: FileId) -> Result<Vec<SpannedToken>, Vec<LexError>> {
-    let lexer = Lexer::new(source, file_id);
-    lexer.lex_all()
+    lex_at(source, file_id, 1, 1).tokens
 }
 
-pub(crate) fn lex_first(source: &str, file_id: FileId) -> Result<Vec<SpannedToken>, Vec<LexError>> {
+/// The result of one pass over a source.
+pub(crate) struct Lexed {
+    pub(crate) tokens: Result<Vec<SpannedToken>, Vec<LexError>>,
+    /// Spans of the integers outside the signed 64-bit range, in source
+    /// order. They saturate and are not errors; CLIPS prints a notice for each.
+    /// Empty when the source has too many tokens.
+    pub(crate) integer_overflows: Vec<Span>,
+}
+
+/// How much one pass may collect.
+struct Limits {
+    tokens: usize,
+    errors: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            tokens: MAX_SOURCE_TOKENS,
+            errors: MAX_SYNTAX_ERRORS,
+        }
+    }
+}
+
+/// Tokenize only the first expression, or up to an error in it.
+pub(crate) fn lex_first(source: &str, file_id: FileId) -> Lexed {
     Lexer::new(source, file_id).lex_until(true)
 }
 
 /// Tokenize text whose first character sits at `line`/`column` of a larger source.
 /// Offsets remain relative to `source`, so spans still slice it directly.
-pub(crate) fn lex_at(
-    source: &str,
-    file_id: FileId,
-    line: u32,
-    column: u32,
-) -> Result<Vec<SpannedToken>, Vec<LexError>> {
+pub(crate) fn lex_at(source: &str, file_id: FileId, line: u32, column: u32) -> Lexed {
     let mut lexer = Lexer::new(source, file_id);
     lexer.position.line = line.max(1);
     lexer.position.column = column.max(1);
-    lexer.lex_all()
+    lexer.lex_until(false)
 }
 
 struct Lexer<'a> {
@@ -97,8 +131,14 @@ struct Lexer<'a> {
     position: Position,
     previous_was_cr: bool,
     file_id: FileId,
+    limits: Limits,
+    /// Every token read; `tokens` holds none after an error.
+    token_count: usize,
     tokens: Vec<SpannedToken>,
     errors: Vec<LexError>,
+    integer_overflows: Vec<Span>,
+    /// A limit was exceeded, and the last error says so.
+    stopped: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -109,43 +149,35 @@ impl<'a> Lexer<'a> {
             position: Position::new(),
             previous_was_cr: false,
             file_id,
+            limits: Limits::default(),
+            token_count: 0,
             tokens: Vec::new(),
             errors: Vec::new(),
+            integer_overflows: Vec::new(),
+            stopped: false,
         }
     }
 
-    fn lex_all(self) -> Result<Vec<SpannedToken>, Vec<LexError>> {
-        self.lex_until(false)
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn lex_until(mut self, first_only: bool) -> Result<Vec<SpannedToken>, Vec<LexError>> {
+    fn lex_until(mut self, first_only: bool) -> Lexed {
         let mut depth = 0_usize;
         while let Some(&(_, ch)) = self.chars.peek() {
             let previous_tokens = self.tokens.len();
             match ch {
-                // Whitespace
-                ' ' | '\t' | '\n' | '\r' => {
+                // Whitespace, as in CLIPS 6.30 `GetToken`: a form feed is a
+                // blank and not a line ending; a vertical tab is an error.
+                ' ' | '\t' | '\n' | '\x0c' | '\r' => {
                     self.advance();
                 }
+                // `GetToken` reads these two as its end-of-file token.
+                '\0' | '\x03' => break,
                 // Comments
                 ';' => {
                     self.advance();
                     self.skip_comment();
                 }
                 // Delimiters
-                '(' => {
-                    let start = self.position;
-                    self.advance();
-                    let span = Span::new(start, self.position, self.file_id);
-                    self.tokens.push(SpannedToken::new(Token::LeftParen, span));
-                }
-                ')' => {
-                    let start = self.position;
-                    self.advance();
-                    let span = Span::new(start, self.position, self.file_id);
-                    self.tokens.push(SpannedToken::new(Token::RightParen, span));
-                }
+                '(' => self.lex_delimiter(Token::LeftParen),
+                ')' => self.lex_delimiter(Token::RightParen),
                 // Strings
                 '"' => {
                     self.lex_string();
@@ -162,39 +194,16 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 // Single-character operators
-                '&' => {
-                    let start = self.position;
-                    self.advance();
-                    let span = Span::new(start, self.position, self.file_id);
-                    self.tokens.push(SpannedToken::new(Token::Ampersand, span));
-                }
-                '|' => {
-                    let start = self.position;
-                    self.advance();
-                    let span = Span::new(start, self.position, self.file_id);
-                    self.tokens.push(SpannedToken::new(Token::Pipe, span));
-                }
-                '~' => {
-                    let start = self.position;
-                    self.advance();
-                    let span = Span::new(start, self.position, self.file_id);
-                    self.tokens.push(SpannedToken::new(Token::Tilde, span));
-                }
-                ':' => {
-                    let start = self.position;
-                    self.advance();
-                    let span = Span::new(start, self.position, self.file_id);
-                    self.tokens.push(SpannedToken::new(Token::Colon, span));
-                }
+                '&' => self.lex_delimiter(Token::Ampersand),
+                '|' => self.lex_delimiter(Token::Pipe),
+                '~' => self.lex_delimiter(Token::Tilde),
+                ':' => self.lex_delimiter(Token::Colon),
                 '=' => {
                     // Check if this is part of a symbol like `=>`
                     if self.peek_ahead(1).is_some_and(is_symbol_char) {
                         self.lex_symbol();
                     } else {
-                        let start = self.position;
-                        self.advance();
-                        let span = Span::new(start, self.position, self.file_id);
-                        self.tokens.push(SpannedToken::new(Token::Equals, span));
+                        self.lex_delimiter(Token::Equals);
                     }
                 }
                 '<' => {
@@ -202,8 +211,7 @@ impl<'a> Lexer<'a> {
                         let start = self.position;
                         self.advance();
                         self.advance();
-                        let span = Span::new(start, self.position, self.file_id);
-                        self.tokens.push(SpannedToken::new(Token::LeftArrow, span));
+                        self.push_token(Token::LeftArrow, start);
                     } else {
                         self.lex_symbol();
                     }
@@ -219,13 +227,15 @@ impl<'a> Lexer<'a> {
                 _ => {
                     let start = self.position;
                     self.advance();
-                    let span = Span::new(start, self.position, self.file_id);
-                    self.errors.push(LexError::new(
+                    self.push_error(
                         format!("unexpected character: {ch:?}"),
-                        span,
+                        start,
                         ParseErrorKind::UnexpectedCharacter,
-                    ));
+                    );
                 }
+            }
+            if self.stopped {
+                break;
             }
             if first_only {
                 if !self.errors.is_empty() {
@@ -244,11 +254,55 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        if self.errors.is_empty() {
-            Ok(self.tokens)
-        } else {
-            Err(self.errors)
+        Lexed {
+            tokens: if self.errors.is_empty() {
+                Ok(self.tokens)
+            } else {
+                Err(self.errors)
+            },
+            integer_overflows: self.integer_overflows,
         }
+    }
+
+    /// Record the token that runs from `start` to the current position.
+    fn push_token(&mut self, token: Token, start: Position) {
+        self.token_count += 1;
+        let span = Span::new(start, self.position, self.file_id);
+        if self.token_count > self.limits.tokens {
+            self.errors.push(LexError::new(
+                format!("source exceeds the {}-token limit", self.limits.tokens),
+                span,
+                ParseErrorKind::TokenLimitExceeded,
+            ));
+            self.integer_overflows.clear();
+            self.stopped = true;
+        } else if self.errors.is_empty() {
+            self.tokens.push(SpannedToken::new(token, span));
+        }
+    }
+
+    /// Record an error in the text from `start` to the current position. The
+    /// first one past the limit becomes the final error.
+    fn push_error(&mut self, message: impl Into<String>, start: Position, kind: ParseErrorKind) {
+        // An error discards every token, so do not keep them any longer.
+        self.tokens = Vec::new();
+        let span = Span::new(start, self.position, self.file_id);
+        self.stopped = self.errors.len() == self.limits.errors;
+        self.errors.push(if self.stopped {
+            LexError::new(
+                error_limit_message(self.limits.errors),
+                span,
+                ParseErrorKind::ErrorLimitExceeded,
+            )
+        } else {
+            LexError::new(message, span, kind)
+        });
+    }
+
+    fn lex_delimiter(&mut self, token: Token) {
+        let start = self.position;
+        self.advance();
+        self.push_token(token, start);
     }
 
     fn advance(&mut self) -> Option<char> {
@@ -312,17 +366,14 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        let span = Span::new(start, self.position, self.file_id);
-
         if terminated {
-            self.tokens
-                .push(SpannedToken::new(Token::String(string), span));
+            self.push_token(Token::String(string), start);
         } else {
-            self.errors.push(LexError::new(
+            self.push_error(
                 "unterminated string literal",
-                span,
+                start,
                 ParseErrorKind::UnterminatedString,
-            ));
+            );
         }
     }
 
@@ -357,9 +408,7 @@ impl<'a> Lexer<'a> {
                     break;
                 }
             }
-            let span = Span::new(start, self.position, self.file_id);
-            self.tokens
-                .push(SpannedToken::new(Token::GlobalVar(name), span));
+            self.push_token(Token::GlobalVar(name), start);
         } else {
             // Regular single-field variable
             let mut name = String::new();
@@ -376,9 +425,7 @@ impl<'a> Lexer<'a> {
                     break;
                 }
             }
-            let span = Span::new(start, self.position, self.file_id);
-            self.tokens
-                .push(SpannedToken::new(Token::SingleVar(name), span));
+            self.push_token(Token::SingleVar(name), start);
         }
     }
 
@@ -402,9 +449,7 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        let span = Span::new(start, self.position, self.file_id);
-        self.tokens
-            .push(SpannedToken::new(Token::MultiVar(name), span));
+        self.push_token(Token::MultiVar(name), start);
     }
 
     fn lex_number(&mut self) {
@@ -419,9 +464,11 @@ impl<'a> Lexer<'a> {
             NumberKind::Float(value) => Token::Float(value),
             NumberKind::Symbol => Token::Symbol(self.source[start.offset..end].to_owned()),
         };
-        // Source lexing has no warning channel; integer overflow saturates.
-        let span = Span::new(start, self.position, self.file_id);
-        self.tokens.push(SpannedToken::new(token, span));
+        if scanned.integer_overflow {
+            let span = Span::new(start, self.position, self.file_id);
+            self.integer_overflows.push(span);
+        }
+        self.push_token(token, start);
     }
 
     fn lex_symbol(&mut self) {
@@ -459,13 +506,12 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        let span = Span::new(start, self.position, self.file_id);
         let token = if symbol.len() > 2 && symbol.starts_with('[') && symbol.ends_with(']') {
             Token::InstanceName(symbol[1..symbol.len() - 1].to_owned())
         } else {
             Token::Symbol(symbol)
         };
-        self.tokens.push(SpannedToken::new(token, span));
+        self.push_token(token, start);
     }
 }
 
@@ -526,6 +572,153 @@ mod tests {
     fn lex_whitespace() {
         let tokens = lex("  \t\n  ", file()).unwrap();
         assert!(tokens.is_empty());
+    }
+
+    /// As in CLIPS 6.30 `GetToken`, a form feed is a blank that does not end
+    /// a line, in or outside a comment, and is content inside a string.
+    #[test]
+    fn lex_form_feed_is_whitespace_within_a_line() {
+        let source = "\x0c(a\x0c1\x0c?x\x0c\"q\x0cr\"\x0c.5\x0c)\x0c; c\x0c b\n\x0cz";
+        let tokens = lex(source, file()).unwrap();
+        let actual: Vec<_> = tokens
+            .iter()
+            .map(|token| {
+                let start = token.span.start;
+                (token.token.clone(), start.line, start.column)
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (Token::LeftParen, 1, 2),
+                (Token::Symbol("a".into()), 1, 3),
+                (Token::Integer(1), 1, 5),
+                (Token::SingleVar("x".into()), 1, 7),
+                (Token::String("q\x0cr".into()), 1, 10),
+                (Token::Float(0.5), 1, 16),
+                (Token::RightParen, 1, 19),
+                (Token::Symbol("z".into()), 2, 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn lex_vertical_tab_and_other_controls_stay_errors() {
+        for ch in ['\x01', '\x08', '\x0b', '\x1a', '\x7f'] {
+            let errors = lex(&format!("a{ch}b"), file()).unwrap_err();
+            assert_eq!(errors.len(), 1, "{ch:?}");
+            assert_eq!(errors[0].kind, ParseErrorKind::UnexpectedCharacter);
+            assert_eq!(errors[0].span.start.column, 2);
+        }
+    }
+
+    /// CLIPS 6.30 `GetToken` returns its end-of-file token for NUL and ETX,
+    /// but only between tokens: a comment or a string runs past them.
+    #[test]
+    fn lex_nul_and_etx_between_tokens_end_the_source() {
+        for end in ['\0', '\x03'] {
+            for (source, count) in [
+                (format!("(a){end} (b \"open"), 3),
+                (format!("(a{end})"), 2),
+                (format!("12{end}3"), 1),
+                (format!("{end}(a)"), 0),
+                (format!("; c{end} d\n(a)"), 3),
+                (format!("\"x{end}y\" z"), 2),
+            ] {
+                let tokens = lex(&source, file()).unwrap();
+                assert_eq!(tokens.len(), count, "{source:?}");
+            }
+        }
+    }
+
+    fn limited(source: &str, tokens: usize, errors: usize, first_only: bool) -> Lexed {
+        let mut lexer = Lexer::new(source, file());
+        lexer.limits = Limits { tokens, errors };
+        lexer.lex_until(first_only)
+    }
+
+    /// The kind and starting offset of each error.
+    fn error_starts(lexed: Lexed) -> Vec<(ParseErrorKind, usize)> {
+        let errors = lexed.tokens.unwrap_err();
+        let starts = errors
+            .iter()
+            .map(|error| (error.kind, error.span.start.offset));
+        starts.collect()
+    }
+
+    #[test]
+    fn token_limit_accepts_its_last_token_and_rejects_the_next() {
+        // One token of each kind that the lexer builds in its own way.
+        for token in [
+            "(", ")", "&", "|", "~", ":", "=", "<-", "?x", "?*g*", "$?x", "1", ".5", "1st", "a",
+            "[a]", "\"s\"",
+        ] {
+            let source = format!("{token} {token} {token} ");
+            let tokens = limited(&source, 3, 9, false).tokens.unwrap();
+            assert_eq!(tokens.len(), 3, "{token}");
+            // Nothing after the token past the limit is read.
+            let source = format!("{source}{token} \u{1} \"open");
+            let errors = limited(&source, 3, 9, false).tokens.unwrap_err();
+            assert_eq!(errors.len(), 1, "{token}: {errors:?}");
+            assert_eq!(errors[0].kind, ParseErrorKind::TokenLimitExceeded);
+            assert_eq!(errors[0].message, "source exceeds the 3-token limit");
+            let start = errors[0].span.start.offset;
+            assert_eq!(start, 3 * (token.len() + 1), "{token}");
+        }
+        // Whitespace, comments and the text after the first form are free.
+        let source = format!("(a b) {}", "c ".repeat(50));
+        assert_eq!(limited(&source, 4, 9, true).tokens.unwrap().len(), 4);
+        let source = format!("(a b) ; {}\n{}", "( ".repeat(50), " ".repeat(50));
+        assert_eq!(limited(&source, 4, 9, false).tokens.unwrap().len(), 4);
+        // A rejected source reports no integers.
+        let lexed = limited("99999999999999999999 1 1 1", 3, 9, false);
+        assert!(lexed.integer_overflows.is_empty());
+        assert_eq!(
+            error_starts(lexed),
+            [(ParseErrorKind::TokenLimitExceeded, 25)]
+        );
+    }
+
+    #[test]
+    fn error_limit_ends_a_stream_of_invalid_characters() {
+        use ParseErrorKind::{ErrorLimitExceeded, UnexpectedCharacter};
+        let kept = [0, 1, 2].map(|offset| (UnexpectedCharacter, offset));
+        assert_eq!(error_starts(limited(&"\u{1}".repeat(3), 9, 3, false)), kept);
+        let errors = limited(&"\u{1}".repeat(500), 9, 3, false)
+            .tokens
+            .unwrap_err();
+        assert_eq!(errors.len(), 4);
+        assert_eq!(errors[2].message, "unexpected character: '\\u{1}'");
+        assert_eq!(errors[3].kind, ErrorLimitExceeded);
+        assert_eq!(errors[3].message, "too many syntax errors; stopped after 3");
+        assert_eq!(errors[3].span.start.offset, 3);
+
+        // An unterminated string can be the error past the limit.
+        let lexed = limited("\u{1}\u{1}\u{1}\"open", 9, 3, false);
+        assert_eq!(error_starts(lexed)[3], (ErrorLimitExceeded, 3));
+    }
+
+    /// Tokens count toward their limit after an error, when none are kept.
+    #[test]
+    fn both_limits_apply_to_alternating_valid_and_invalid_input() {
+        use ParseErrorKind::{ErrorLimitExceeded, TokenLimitExceeded, UnexpectedCharacter};
+        let source = "(\u{1}".repeat(500);
+        assert_eq!(
+            error_starts(limited(&source, 9, 2, false)),
+            [
+                (UnexpectedCharacter, 1),
+                (UnexpectedCharacter, 3),
+                (ErrorLimitExceeded, 5),
+            ]
+        );
+        assert_eq!(
+            error_starts(limited(&source, 2, 9, false)),
+            [
+                (UnexpectedCharacter, 1),
+                (UnexpectedCharacter, 3),
+                (TokenLimitExceeded, 4),
+            ]
+        );
     }
 
     #[test]

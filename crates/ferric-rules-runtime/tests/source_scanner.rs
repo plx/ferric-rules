@@ -2,7 +2,12 @@
 //! and string escapes.
 
 use ferric_rules_core::Fact;
-use ferric_rules_runtime::{Engine, EngineConfig, HaltReason, LoadError, RunLimit, Value};
+use ferric_rules_runtime::{
+    Engine, EngineConfig, HaltReason, LoadError, RunLimit, RunResult, Value,
+};
+
+/// What CLIPS 6.30 writes for each source integer outside the 64-bit range.
+const RANGE_NOTICE: &str = "[SCANNER1] WARNING: Over or underflow of long long integer.\n";
 
 fn single_field(engine: &Engine, relation: &str) -> Value {
     let facts = engine.find_facts(relation).unwrap();
@@ -75,7 +80,7 @@ fn number_like_symbols_remain_single_fields_in_source_and_explode() {
 }
 
 #[test]
-fn source_integer_overflow_is_saturated_without_scanner_notices() {
+fn loading_source_writes_a_notice_for_each_saturated_integer() {
     let mut engine = Engine::new(EngineConfig::default());
     let loaded = engine
         .load_str(
@@ -85,47 +90,261 @@ fn source_integer_overflow_is_saturated_without_scanner_notices() {
         )
         .unwrap();
     assert!(loaded.warnings.is_empty());
-    for channel in ["t", "wwarning", "werror"] {
+    assert_eq!(
+        engine.get_output("wwarning"),
+        Some(RANGE_NOTICE.repeat(2).as_str())
+    );
+    for channel in ["t", "werror"] {
         assert!(engine.get_output(channel).unwrap_or_default().is_empty());
     }
     engine.reset().unwrap();
     assert!(single_field(&engine, "positive").structural_eq(&Value::Integer(i64::MAX)));
     assert!(single_field(&engine, "negative").structural_eq(&Value::Integer(i64::MIN)));
+
+    // A rejected source is read to its end too, before its error is reported.
+    engine.clear_output_channel("wwarning");
+    engine
+        .load_str("(defglobal ?*g* = 99999999999999999999) (deffacts f (x 88888888888888888888)")
+        .unwrap_err();
+    assert_eq!(
+        engine.get_output("wwarning"),
+        Some(RANGE_NOTICE.repeat(2).as_str())
+    );
 }
 
+/// Each case's notices, success and asserted ordered relations are those of
+/// CLIPS 6.30. CLIPS stops reading at the token or fact that ends the file.
 #[test]
-fn load_facts_uses_the_same_scanner_for_ordered_and_template_fields() {
+fn load_facts_writes_a_notice_for_each_saturated_integer_it_reads() {
+    let big = "99999999999999999999";
+    let max = i64::MAX;
+    for (contents, notices, loaded, relations) in [
+        (format!("(positive {big})"), 1, true, "positive"),
+        (
+            format!("(a 1)(b {big} -{big} {max} 9223372036854775808 1e400 {big}.0)(c 2) {big} (d {big})"),
+            4,
+            true,
+            "a b c",
+        ),
+        (format!("(a {big})(b {big} \"open {big}"), 2, false, "a"),
+        (format!("(a {big})(b {big}"), 2, false, "a"),
+        (
+            format!("(a \"{big}\" s{big} {big}x) ; {big}\n(b 1)"),
+            0,
+            true,
+            "a b",
+        ),
+        (
+            format!("(p (x {big}))(p (x 1) (y {big}) (z 1))(p (x {big}))"),
+            2,
+            false,
+            "",
+        ),
+        (format!("(a {big}) ) {big} (b {big})"), 1, true, "a"),
+        (format!("(a {big}) ) {big} (b {big}) \"open"), 1, true, "a"),
+        (format!("(a {big}) stop {big} (b {big}) \"open"), 1, true, "a"),
+        (format!("(a {big}) (b {big} \u{1} {big})"), 2, false, "a"),
+    ] {
+        let (engine, _) = run_load_facts(&contents, "(deftemplate p (slot x) (slot y))");
+        assert_eq!(
+            engine.get_output("wwarning").unwrap_or_default(),
+            RANGE_NOTICE.repeat(notices),
+            "{contents:?}"
+        );
+        assert_eq!(engine.action_diagnostics().is_empty(), loaded, "{contents:?}");
+        if loaded {
+            assert_eq!(engine.get_output("t"), Some("TRUE\n"), "{contents:?}");
+        }
+        for relation in ["positive", "a", "b", "c", "d"] {
+            assert_eq!(
+                engine.find_facts(relation).map_or(0, |facts| facts.len()),
+                usize::from(relations.split(' ').any(|name| name == relation)),
+                "{relation} in {contents:?}"
+            );
+        }
+    }
+}
+
+/// CLIPS checks a fact as it reads it and reads nothing after the token it
+/// refuses, or after the slot whose value it refuses. All counts are those of
+/// CLIPS 6.30, which keeps `(a 1)` and fails for every file.
+#[test]
+fn load_facts_writes_no_notice_past_the_error_in_a_rejected_fact() {
+    let big = "99999999999999999999";
+    for (rejected, notices) in [
+        (format!("(b 2\n{}", format!("(c {big})\n").repeat(50)), 0),
+        (format!("(b {big}\n(c {big}) \"open"), 1),
+        (format!("(b {big} ?x {big}) (c {big})"), 1),
+        (format!("(b {big} (+ {big}) {big})"), 1),
+        (format!("(b {big} & {big})"), 1),
+        (format!("(b {big} {}{big}", "(".repeat(70)), 1),
+        (format!("({big} {big})"), 1),
+        (format!("(undefined (x {big}))"), 0),
+        (format!("(p {big} {big})"), 1),
+        (format!("(p ({big} {big}))"), 1),
+        (format!("(p () {big})"), 0),
+        (format!("(p (x 1) (z 1) {big}) (b {big})"), 0),
+        (format!("(p (x 1) (x {big}))"), 0),
+        (format!("(p (x) (y {big}))"), 0),
+        (format!("(p (x {big} 2 {big}) (y {big}))"), 1),
+        (format!("(p (x 1 {big} {big}) (y {big}))"), 1),
+        (format!("(p (x ?v {big}))"), 0),
+        (format!("(p (m {big} 2 ?v {big}) (y {big}))"), 1),
+        (format!("(p (i a) (y {big}))"), 0),
+        (format!("(p (i a) (y {big}"), 0),
+        (format!("(p (m) (x {big} ) (i {big}.0) (y {big}))"), 1),
+        (format!("(p (x 1) (y {big}\n(p (x {big}))"), 1),
+        (format!("(p (m {big} {big}) (y {big}"), 3),
+        (format!("(q (m {big}))"), 1),
+    ] {
+        let (engine, _) = run_load_facts(
+            &format!("(a 1) {rejected}"),
+            "(deftemplate p (slot x) (slot y) (slot i (type INTEGER)) (multislot m))
+             (deftemplate q (slot n (default ?NONE)) (multislot m))",
+        );
+        assert_eq!(
+            engine.get_output("wwarning").unwrap_or_default(),
+            RANGE_NOTICE.repeat(notices),
+            "{rejected:?}"
+        );
+        assert!(!engine.action_diagnostics().is_empty(), "{rejected:?}");
+        assert_eq!(engine.find_facts("a").unwrap().len(), 1, "{rejected:?}");
+        for relation in ["b", "c", "p", "q"] {
+            assert_eq!(
+                engine.find_facts(relation).map_or(0, |facts| facts.len()),
+                0,
+                "{relation} in {rejected:?}"
+            );
+        }
+    }
+}
+
+/// The notice precedes everything else the form writes, and text that the
+/// function does not read has none. All counts are those of CLIPS 6.30.
+#[test]
+fn dynamic_source_writes_a_notice_for_each_saturated_integer_it_reads() {
+    let big = "99999999999999999999";
+    for (call, notices) in [
+        (format!("(eval \"(+ 0 {big} -{big})\")"), 2),
+        (format!("(eval \"{big} {big}\")"), 1),
+        (format!("(eval \"(+ 1 1) {big}\")"), 0),
+        (format!("(eval \"(printout wwarning {big} crlf)\")"), 1),
+        (format!("(eval \"(+ 1 {big}\")"), 1),
+        (format!("(assert-string \"(x {big} -{big}) {big}\")"), 2),
+        (
+            format!("(build \"(deffacts f (x {big}) (y {big})) {big}\")"),
+            2,
+        ),
+        (
+            format!("(build \"(defrule bad (x {big}) => (nofn 1))\")"),
+            1,
+        ),
+        (format!("(build \"(defrule bad (x {big})\")"), 1),
+        (format!("(build \"(foo {big})\")"), 0),
+        (format!("(build \"(foo {big}\")"), 0),
+        (format!(r#"(build "(foo {big} \"open {big}")"#), 0),
+        (format!(r#"(build "({big} \"open {big}")"#), 1),
+        (
+            format!(r#"(build "(defrule bad (x {big} \"open {big}")"#),
+            1,
+        ),
+        (format!("(build \"({big} foo {big})\")"), 1),
+        (format!("(build \"{big}\")"), 1),
+    ] {
+        let mut engine =
+            Engine::with_rules(&format!("(defrule r => (bind ?result {call}))")).unwrap();
+        engine.run(RunLimit::Unlimited).unwrap();
+        let written = engine.get_output("wwarning").unwrap_or_default();
+        let rest = written.replacen(RANGE_NOTICE, "", notices);
+        assert_eq!(
+            written.len() - rest.len(),
+            notices * RANGE_NOTICE.len(),
+            "{call}"
+        );
+        assert!(!rest.contains("SCANNER1"), "{call}: {written:?}");
+        assert!(written.starts_with(&RANGE_NOTICE.repeat(notices)), "{call}");
+    }
+
+    let mut engine = Engine::new(EngineConfig::utf8());
+    let value = engine.eval_str(&format!("(+ 0 {big})")).unwrap();
+    assert!(value.structural_eq(&Value::Integer(i64::MAX)));
+    assert_eq!(engine.get_output("wwarning"), Some(RANGE_NOTICE));
+    engine.eval_str(&format!("(nofn {big})")).unwrap_err();
+    assert_eq!(
+        engine.get_output("wwarning"),
+        Some(RANGE_NOTICE.repeat(2).as_str())
+    );
+}
+
+/// Runs `rules` and a rule that prints the result of `load-facts` on a file
+/// holding `contents`.
+fn run_load_facts(contents: &str, rules: &str) -> (Engine, RunResult) {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("numeric.fct");
-    std::fs::write(
-        &path,
-        "; CR-only facts\r(ordered 1st .5 5e 99999999999999999999 12é)\r\
-         ; template follows\r(item (n 1.e3) (tags 0x10 -.5e1 1e+))\r",
-    )
-    .unwrap();
+    let path = directory.path().join("facts.fct");
+    std::fs::write(&path, contents).unwrap();
     let escaped = path
         .to_str()
         .unwrap()
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
     let mut engine = Engine::with_rules_config(
-        &format!(
-            "(deftemplate item (slot n) (multislot tags))
-             (defrule read => (load-facts \"{escaped}\"))
-             (defrule check (ordered $?fields) (item (n ?n) (tags $?tags))
-               => (printout t ?fields crlf ?n \" \" ?tags crlf))"
-        ),
+        &format!("{rules} (defrule read => (printout t (load-facts \"{escaped}\") crlf))"),
         EngineConfig::utf8(),
     )
     .unwrap();
     let result = engine.run(RunLimit::Unlimited).unwrap();
+    (engine, result)
+}
+
+#[test]
+fn load_facts_uses_the_same_scanner_for_ordered_and_template_fields() {
+    let (engine, result) = run_load_facts(
+        "; CR-only facts\r(ordered 1st .5 5e 99999999999999999999 12é)\r\
+         ; template follows\r(item (n 1.e3) (tags 0x10 -.5e1 1e+))\r",
+        "(deftemplate item (slot n) (multislot tags))
+         (defrule check (ordered $?fields) (item (n ?n) (tags $?tags))
+           => (printout t ?fields crlf ?n \" \" ?tags crlf))",
+    );
     assert_eq!(result.rules_fired, 2);
     assert_eq!(result.halt_reason, HaltReason::AgendaEmpty);
     assert!(engine.action_diagnostics().is_empty());
     assert_eq!(
         engine.get_output("t"),
-        Some("(1st 0.5 5e 9223372036854775807 12é)\n1000.0 (0x10 -5.0 1e+)\n")
+        Some("TRUE\n(1st 0.5 5e 9223372036854775807 12é)\n1000.0 (0x10 -5.0 1e+)\n")
     );
+}
+
+/// As in CLIPS 6.30, form feed separates tokens in every kind of source text,
+/// and NUL or ETX between tokens ends it.
+#[test]
+fn every_source_entry_reads_form_feed_and_end_of_source_characters() {
+    for end in ['\0', '\x03'] {
+        let facts = format!("\x0c(a\x0c1\x0c2)\x0c(b 3){end} (c 4) (");
+        let (engine, _) = run_load_facts(&facts, "");
+        assert_eq!(engine.get_output("t"), Some("TRUE\n"), "{end:?}");
+        assert!(engine.action_diagnostics().is_empty(), "{end:?}");
+        for (relation, count) in [("a", 1), ("b", 1), ("c", 0)] {
+            assert_eq!(engine.find_facts(relation).unwrap().len(), count);
+        }
+
+        let mut engine = Engine::new(EngineConfig::utf8());
+        engine
+            .load_str(&format!(
+                "(defrule\x0cr => (printout t (eval \"(+\x0c1\x0c2)\")\x0c\" \"
+                   (build \"(defrule\x0cb\x0c=>)\") \" \" (assert-string \"(x\x0c1)\") crlf))
+                 {end} (defrule unread => (printout t unread crlf)) ("
+            ))
+            .unwrap();
+        engine.reset().unwrap();
+        engine.run(RunLimit::Unlimited).unwrap();
+        assert_eq!(engine.get_output("t"), Some("3 TRUE <Fact-1>\n"));
+        assert!(matches!(
+            engine
+                .eval_str(&format!("\x0c(+ 1\x0c2)\x0c{end} ("))
+                .unwrap(),
+            Value::Integer(3)
+        ));
+    }
 }
 
 #[test]

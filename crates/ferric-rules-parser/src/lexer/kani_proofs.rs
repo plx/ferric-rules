@@ -7,11 +7,11 @@
 //! `lex_first` and `lex_at` on concrete sources (with a symbolic start line
 //! and column for `lex_at`). The independent specifications are: a
 //! line/column count from the documented line-ending rule (CR, LF and CRLF
-//! each end one line, lexer.rs:257 and docs/compatibility.md; a column
+//! each end one line, lexer.rs:311 and docs/compatibility.md; a column
 //! counts characters); CLIPS 6.30's symbol characters (printable ASCII
 //! except `<"()&|~;`, as documented for
 //! `numeric_scanner::is_symbol_continuation`); CLIPS 6.30 `ScanString`'s
-//! escape rule (a backslash makes the next character literal, as lexer.rs:301
+//! escape rule (a backslash makes the next character literal, as lexer.rs:355
 //! and docs/compatibility.md document); and declarative maximal-munch
 //! descriptions of each token.
 //!
@@ -135,8 +135,11 @@
 //! either; see numeric_scanner/kani_proofs.rs). So the dispatcher `lex_until`
 //! itself (its whitespace, delimiter and operator arms, the `=`/`<`/`$`
 //! look-ahead, the `first_only` depth logic) is checked only on the
-//! concrete sources above. `Float` tokens and `UnexpectedCharacter` errors
-//! are not checked at all: even the concrete source `a` LF `,` (one
+//! concrete sources above, which hold no form feed, NUL or ETX (whitespace
+//! and end of source; unit tests in lexer.rs cover them) and stay far below
+//! `MAX_SOURCE_TOKENS` and `MAX_SYNTAX_ERRORS` (unit tests in lexer.rs lower
+//! those limits to reach them). `Float` tokens and `UnexpectedCharacter`
+//! errors are not checked at all: even the concrete source `a` LF `,` (one
 //! unexpected character) ran out of memory after 14 minutes in the
 //! formatting machinery behind `format!("{ch:?}")`. String literals are
 //! checked symbolically only for `"c` (one symbolic ASCII byte: outcome and
@@ -193,7 +196,7 @@ fn as_source(bytes: &[u8]) -> &str {
 }
 
 /// Independent line/column count at byte `offset` of `bytes`, from the
-/// lexer's line-ending rule (CR, LF and CRLF each end one line: lexer.rs:257
+/// lexer's line-ending rule (CR, LF and CRLF each end one line: lexer.rs:311
 /// "CRLF is one line ending", docs/compatibility.md "Comments end at CR or
 /// LF, including files that use CR-only line endings"): the line is 1 plus
 /// the number of line endings before `offset`; the column is 1 plus the
@@ -372,7 +375,7 @@ fn comment_byte(b: u8) -> bool {
     matches!(b, b'a' | b' ' | b';' | b'"' | b'\n' | b'\r') || E_ACUTE.contains(&b)
 }
 
-/// After the dispatcher consumes `;` (lexer.rs:133), `skip_comment` stops at
+/// After the dispatcher consumes `;` (lexer.rs:175), `skip_comment` stops at
 /// the first CR or LF (which it leaves for the dispatcher) or at the end of
 /// input, emits nothing, and keeps the position consistent [every valid
 /// 5-byte source starting with `;` over the alphabet].
@@ -484,7 +487,7 @@ fn any_ascii_byte() -> u8 {
 }
 
 /// Runs `lex_string` on `source` (which starts with `"`, the dispatcher's
-/// precondition at lexer.rs:150) and checks the outcome against the oracle:
+/// precondition at lexer.rs:182) and checks the outcome against the oracle:
 /// a terminated literal yields one `String` token with the decoded content,
 /// spanning the opening through the closing quote; an unterminated one
 /// yields one `UnterminatedString` error spanning to the end of input;
@@ -673,7 +676,7 @@ fn lex_one<'a>(source: &'a str, method: fn(&mut Lexer<'a>)) -> (Lexer<'a>, usize
 }
 
 /// `lex_variable` on `source` (which starts with `?`, the dispatcher's
-/// precondition at lexer.rs:154): one token from the start to the lexer's
+/// precondition at lexer.rs:186): one token from the start to the lexer's
 /// next character. `?*` starts a `GlobalVar` whose name is the span's text
 /// after `?*`, minus the closing `*` when there is one; that name has no
 /// `*` and at most one `::`, which follows a non-empty name and precedes a
@@ -770,7 +773,7 @@ fn lex_variable_reads_global_names() {
 }
 
 /// `lex_multivar` on `source` (which starts with `$?`, the dispatcher's
-/// precondition at lexer.rs:158): one `MultiVar` token whose name is the
+/// precondition at lexer.rs:190): one `MultiVar` token whose name is the
 /// maximal run of symbol characters that stops before `<-`.
 fn check_multivar(source: &str) -> usize {
     let bytes = source.as_bytes();
@@ -796,7 +799,7 @@ fn lex_multivar_reads_names() {
 }
 
 /// `lex_symbol` on `source`, whose first character is one the dispatcher
-/// hands it (a symbol character or `[`: lexer.rs:161, 192, 208, 216): one
+/// hands it (a symbol character or `[`: lexer.rs:193, 204, 216, 224): one
 /// token from the start to the lexer's next character. A `[`-prefixed
 /// token is the maximal run of bracket-symbol characters and is the
 /// `InstanceName` of the text between the brackets exactly when it is
@@ -884,7 +887,9 @@ fn lex_variable_and_symbol_boundaries() {
 // ---------------------------------------------------------------------------
 
 /// Independent check that `bytes[from..to]` is only whitespace (space, tab,
-/// CR, LF) and `;` comments, each running to a CR or LF or to `to`.
+/// form feed, CR, LF, as in CLIPS 6.30 `GetToken`) and `;` comments, each
+/// running to a CR or LF or to `to`. The sources checked here hold no form
+/// feed, and no NUL or ETX (which would end them).
 fn assert_only_whitespace_and_comments(bytes: &[u8], from: usize, to: usize) {
     let mut i = from;
     let mut in_comment = false;
@@ -895,7 +900,7 @@ fn assert_only_whitespace_and_comments(bytes: &[u8], from: usize, to: usize) {
         } else if b == b';' {
             in_comment = true;
         } else {
-            assert!(in_comment || b == b' ' || b == b'\t');
+            assert!(in_comment || b == b' ' || b == b'\t' || b == 0x0c);
         }
         i += 1;
     }
@@ -942,7 +947,8 @@ fn check_tokens(source: &str, file: FileId, tokens: &[SpannedToken]) {
     }
     assert_only_whitespace_and_comments(bytes, previous_end, bytes.len());
 
-    let first = lex_first(source, file).expect("the first expression lexes");
+    let first = lex_first(source, file).tokens;
+    let first = first.expect("the first expression lexes");
     assert_eq!(first.len(), spec_first_expression_len(tokens));
     assert_eq!(first[..], tokens[..first.len()]);
 }
@@ -1071,9 +1077,11 @@ fn lex_reports_unterminated_strings_in_bounds() {
     assert_eq!(errors[0].kind, ParseErrorKind::UnterminatedString);
     assert_eq!(errors[0].span, expected);
     // `lex_first` stops after `(a)` and never reaches the string.
-    let first = lex_first(source, FileId(0)).expect("first expression");
+    let first = lex_first(source, FileId(0)).tokens;
+    let first = first.expect("first expression");
     assert_eq!(first.len(), 3);
-    let errors = lex_first(" \"x", FileId(0)).expect_err("unterminated string");
+    let first = lex_first(" \"x", FileId(0)).tokens;
+    let errors = first.expect_err("unterminated string");
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].span.start.offset, 1);
     assert_eq!(errors[0].span.end.offset, 3);
@@ -1108,8 +1116,8 @@ fn spec_capped_u32_sum(a: u32, b: u32) -> u32 {
     }
 }
 
-/// `lex_at(source, file, line, column)` returns exactly `lex(source, file)`
-/// with every position moved to start at `line.max(1)`/`column.max(1)`:
+/// The tokens or errors of `lex_at(source, file, line, column)` are exactly
+/// those of `lex(source, file)` with every position moved to start at `line.max(1)`/`column.max(1)`:
 /// offsets unchanged, lines shifted by `line - 1`, and columns on the first
 /// line shifted by `column - 1` (the `parse_sexprs_at` contract), each
 /// shifted value capped at `u32::MAX` (the documented saturation of
@@ -1144,7 +1152,8 @@ fn lex_at_shifts_positions_by_the_start() {
     };
 
     let base = lex(source, FileId(0)).expect("the source lexes");
-    let moved = lex_at(source, FileId(0), line, column).expect("the source lexes");
+    let moved = lex_at(source, FileId(0), line, column).tokens;
+    let moved = moved.expect("the source lexes");
     assert_eq!(base.len(), moved.len());
     for (a, b) in base.iter().zip(moved.iter()) {
         assert_eq!(a.token, b.token);
@@ -1153,7 +1162,8 @@ fn lex_at_shifts_positions_by_the_start() {
     }
 
     let base = lex(open, FileId(0)).expect_err("unterminated");
-    let moved = lex_at(open, FileId(0), line, column).expect_err("unterminated");
+    let moved = lex_at(open, FileId(0), line, column).tokens;
+    let moved = moved.expect_err("unterminated");
     assert_eq!(base.len(), moved.len());
     assert_eq!(base[0].kind, moved[0].kind);
     assert_eq!(shift(base[0].span.start), moved[0].span.start);
@@ -1180,5 +1190,5 @@ fn lex_at_shifts_positions_by_the_start() {
 fn lex_at_never_panics() {
     let line: u32 = kani::any();
     let column: u32 = kani::any();
-    let _ = lex_at("a\nb", FileId(0), line, column);
+    let _ = lex_at("a\nb", FileId(0), line, column).tokens;
 }

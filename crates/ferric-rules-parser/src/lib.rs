@@ -13,7 +13,7 @@
 //!
 //! ## Parser API
 //!
-//! Stage 1 exposes `parse_sexprs(...) -> ParseResult { exprs, errors }`.
+//! Stage 1 exposes `parse_sexprs(...) -> ParseResult { exprs, errors, .. }`.
 //! Lex errors short-circuit into parse errors (no partial token-stream parse
 //! attempt). Stage 2 construct interpretation consumes `ParseResult` directly.
 //!
@@ -43,8 +43,8 @@ pub mod span;
 pub mod stage2;
 
 // Re-export commonly used types for convenience
-pub use error::{LexError, ParseError, ParseErrorKind};
-pub use lexer::{lex, SpannedToken, Token};
+pub use error::{LexError, ParseError, ParseErrorKind, MAX_SYNTAX_ERRORS};
+pub use lexer::{lex, SpannedToken, Token, MAX_SOURCE_TOKENS};
 pub use qualified_name::{parse_qualified_name, QualifiedName};
 pub use sexpr::{
     parse_first_sexpr, parse_sexprs, parse_sexprs_at, Atom, Connective, ParseResult, SExpr,

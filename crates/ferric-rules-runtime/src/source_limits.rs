@@ -192,5 +192,22 @@ fn check(
     Ok(())
 }
 
+/// A source with too many tokens is a resource limit, like one with too many
+/// bytes. Every other parse error, too many syntax errors included, stays one.
+pub(crate) fn source_error(error: ferric_rules_parser::ParseError) -> LoadError {
+    use ferric_rules_parser::{ParseErrorKind, MAX_SOURCE_TOKENS};
+    if error.kind == ParseErrorKind::TokenLimitExceeded {
+        return LoadError::ResourceLimit {
+            rule: "<source>".to_string(),
+            resource: "source tokens",
+            required: MAX_SOURCE_TOKENS + 1,
+            limit: MAX_SOURCE_TOKENS,
+            line: error.span.start.line,
+            column: error.span.start.column,
+        };
+    }
+    LoadError::Parse(error)
+}
+
 #[cfg(kani)]
 mod kani_proofs;

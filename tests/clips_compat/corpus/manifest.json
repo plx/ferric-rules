@@ -13219,6 +13219,50 @@
         "retract",
         "salience"
       ]
+    },
+    {
+      "path": "patterns/450_source_form_feed.clp",
+      "level": "boundary",
+      "covers": [
+        "source-scanner",
+        "form-feed",
+        "deftemplate",
+        "deffacts",
+        "defrule",
+        "create$",
+        "eval"
+      ]
+    },
+    {
+      "path": "patterns/450_source_ends_at_nul.clp",
+      "level": "boundary",
+      "covers": [
+        "source-scanner",
+        "end-of-source",
+        "defrule",
+        "comments"
+      ]
+    },
+    {
+      "path": "patterns/450_source_ends_at_etx.clp",
+      "level": "boundary",
+      "covers": [
+        "source-scanner",
+        "end-of-source",
+        "defrule",
+        "comments"
+      ]
+    },
+    {
+      "path": "stdlib/449_dynamic_source_integer_overflow.clp",
+      "level": "boundary",
+      "covers": [
+        "source-scanner",
+        "integer-overflow",
+        "eval",
+        "assert-string",
+        "build"
+      ]
     }
   ]
 }

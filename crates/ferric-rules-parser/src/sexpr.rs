@@ -1,7 +1,7 @@
 //! S-expression tree types and parser.
 
-use crate::error::{LexError, ParseError, ParseErrorKind};
-use crate::lexer::{lex, SpannedToken, Token};
+use crate::error::{error_limit_message, LexError, ParseError, ParseErrorKind, MAX_SYNTAX_ERRORS};
+use crate::lexer::{lex_at, lex_first, Lexed, SpannedToken, Token};
 use crate::span::{FileId, Span};
 
 /// Maximum supported nesting depth for S-expression lists.
@@ -160,6 +160,13 @@ pub struct ParseResult {
     pub exprs: Vec<SExpr>,
     /// Parse errors encountered.
     pub errors: Vec<ParseError>,
+    /// Spans of the integers outside the signed 64-bit range, in source order.
+    ///
+    /// These saturate, as in CLIPS 6.30, which also prints a `[SCANNER1]`
+    /// notice for each one it reads. They are listed whether or not the source
+    /// has errors.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub integer_overflows: Vec<Span>,
 }
 
 impl ParseResult {
@@ -176,7 +183,10 @@ impl ParseResult {
 /// Parses CLIPS source code into S-expressions.
 ///
 /// This function performs both lexing and parsing. It attempts to recover
-/// from errors to provide multiple diagnostics in a single pass.
+/// from errors to provide multiple diagnostics in a single pass, up to
+/// [`MAX_SYNTAX_ERRORS`]. A source with more than
+/// [`MAX_SOURCE_TOKENS`](crate::MAX_SOURCE_TOKENS) tokens is rejected without
+/// building any expression.
 ///
 /// # Examples
 ///
@@ -189,7 +199,7 @@ impl ParseResult {
 /// assert_eq!(result.exprs.len(), 1);
 /// ```
 pub fn parse_sexprs(source: &str, file_id: FileId) -> ParseResult {
-    parse_tokens(lex(source, file_id))
+    parse_sexprs_at(source, file_id, 1, 1)
 }
 
 /// Parse an excerpt whose first character is at `line`/`column` of its file.
@@ -214,7 +224,13 @@ pub fn parse_sexprs(source: &str, file_id: FileId) -> ParseResult {
 /// assert_eq!((span.end.line, span.end.column), (4, 4));
 /// ```
 pub fn parse_sexprs_at(source: &str, file_id: FileId, line: u32, column: u32) -> ParseResult {
-    parse_tokens(crate::lexer::lex_at(source, file_id, line, column))
+    parse_lexed(lex_at(source, file_id, line, column))
+}
+
+fn parse_lexed(lexed: Lexed) -> ParseResult {
+    let mut result = parse_tokens(lexed.tokens);
+    result.integer_overflows = lexed.integer_overflows;
+    result
 }
 
 fn parse_tokens(tokens: Result<Vec<SpannedToken>, Vec<LexError>>) -> ParseResult {
@@ -222,8 +238,8 @@ fn parse_tokens(tokens: Result<Vec<SpannedToken>, Vec<LexError>>) -> ParseResult
         Ok(tokens) => Parser::new(tokens).parse_all(),
         // Lex errors are reported as parse errors.
         Err(lex_errors) => ParseResult {
-            exprs: Vec::new(),
             errors: lex_errors.into_iter().map(ParseError::from).collect(),
+            ..ParseResult::default()
         },
     }
 }
@@ -231,13 +247,14 @@ fn parse_tokens(tokens: Result<Vec<SpannedToken>, Vec<LexError>>) -> ParseResult
 /// Parse one expression, ignoring subsequent input, as CLIPS `eval` and `build` do.
 /// Trailing input is not lexed; errors within the first expression remain errors.
 pub fn parse_first_sexpr(source: &str, file_id: FileId) -> ParseResult {
-    parse_tokens(crate::lexer::lex_first(source, file_id))
+    parse_lexed(lex_first(source, file_id))
 }
 
 struct Parser {
     tokens: Vec<SpannedToken>,
     position: usize,
     errors: Vec<ParseError>,
+    max_errors: usize,
 }
 
 struct ListFrame {
@@ -251,24 +268,46 @@ impl Parser {
             tokens,
             position: 0,
             errors: Vec::new(),
+            max_errors: MAX_SYNTAX_ERRORS,
         }
+    }
+
+    /// Whether the error limit was exceeded, so that nothing more is reported.
+    fn stopped(&self) -> bool {
+        self.errors.len() > self.max_errors
+    }
+
+    /// Record an error. The first one past the limit becomes the final error.
+    fn push_error(&mut self, message: impl Into<String>, span: Span, kind: ParseErrorKind) {
+        if self.stopped() {
+            return;
+        }
+        self.errors.push(if self.errors.len() == self.max_errors {
+            ParseError::new(
+                error_limit_message(self.max_errors),
+                span,
+                ParseErrorKind::ErrorLimitExceeded,
+            )
+        } else {
+            ParseError::new(message, span, kind)
+        });
     }
 
     fn parse_all(mut self) -> ParseResult {
         let mut exprs = Vec::new();
         let mut frames: Vec<ListFrame> = Vec::new();
 
-        while self.position < self.tokens.len() {
+        while self.position < self.tokens.len() && !self.stopped() {
             let token = self.current().expect("position is in bounds");
             match token.token {
                 Token::LeftParen => {
                     if frames.len() == MAX_SEXPR_NESTING_DEPTH {
-                        let depth = frames.len() + 1;
-                        self.errors.push(ParseError::new(
+                        let (depth, span) = (frames.len() + 1, token.span);
+                        self.push_error(
                             nesting_depth_message(depth),
-                            token.span,
+                            span,
                             ParseErrorKind::NestingDepthExceeded,
-                        ));
+                        );
                         self.skip_current_list();
                     } else {
                         let start_span = token.span;
@@ -286,11 +325,11 @@ impl Parser {
                         let expr = build_list_expr(frame.items, frame.start_span, end_span);
                         append_expr(expr, &mut frames, &mut exprs);
                     } else {
-                        self.errors.push(ParseError::new(
+                        self.push_error(
                             "unexpected closing parenthesis",
                             end_span,
                             ParseErrorKind::UnexpectedCloseParen,
-                        ));
+                        );
                     }
                 }
                 _ => {
@@ -306,11 +345,11 @@ impl Parser {
         // error points at the `(`, and the list's span runs from the `(` to
         // the end of its last item (an enclosed unclosed list included).
         while let Some(frame) = frames.pop() {
-            self.errors.push(ParseError::new(
+            self.push_error(
                 "unclosed parenthesis",
                 frame.start_span,
                 ParseErrorKind::UnclosedParen,
-            ));
+            );
             let span = frame
                 .items
                 .last()
@@ -322,6 +361,7 @@ impl Parser {
         ParseResult {
             exprs,
             errors: self.errors,
+            ..ParseResult::default()
         }
     }
 
@@ -574,6 +614,123 @@ mod tests {
             assert_eq!(items[1].as_symbol(), Some("example"));
         } else {
             panic!("expected list");
+        }
+    }
+
+    /// Only INTEGER tokens outside the 64-bit range are listed, whatever
+    /// errors the source has; `parse_first_sexpr` lists those it read.
+    #[test]
+    fn integer_overflows_are_listed_in_source_order() {
+        let big = "99999999999999999999";
+        let texts = |source: &str, result: &ParseResult| -> Vec<String> {
+            result
+                .integer_overflows
+                .iter()
+                .map(|span| source[span.start.offset..span.end.offset].to_owned())
+                .collect()
+        };
+        let quiet = format!(
+            "(a 9223372036854775807 -9223372036854775808 1e400 {big}.0 {big}x x{big} \"{big}\" ?{big}) ; {big}"
+        );
+        let result = parse_sexprs(&quiet, file());
+        assert!(result.errors.is_empty());
+        assert!(result.integer_overflows.is_empty());
+
+        for (tail, valid) in [("", true), (" (", false), (" )", false), (" \"open", false)] {
+            let source = format!("(a {big}) -{big} (b +{big} 9223372036854775808){tail}");
+            let result = parse_sexprs(&source, file());
+            assert_eq!(result.errors.is_empty(), valid, "{source}");
+            assert_eq!(
+                texts(&source, &result),
+                [
+                    big,
+                    &format!("-{big}"),
+                    &format!("+{big}"),
+                    "9223372036854775808"
+                ],
+                "{source}"
+            );
+            let first = parse_first_sexpr(&source, file());
+            assert!(first.errors.is_empty());
+            assert_eq!(texts(&source, &first), [big]);
+        }
+
+        let source = format!("(a {big} \u{1} {big})");
+        assert_eq!(texts(&source, &parse_first_sexpr(&source, file())), [big]);
+        assert_eq!(texts(&source, &parse_sexprs(&source, file())), [big, big]);
+        let excerpt = parse_sexprs_at(&source, file(), 7, 3);
+        let start = excerpt.integer_overflows[0].start;
+        assert_eq!((start.line, start.column, start.offset), (7, 6, 3));
+    }
+
+    #[test]
+    fn error_limit_ends_parsing_with_one_final_error() {
+        let parse = |source: &str| {
+            let mut parser = Parser::new(lex_at(source, file(), 1, 1).tokens.unwrap());
+            parser.max_errors = 3;
+            parser.parse_all()
+        };
+        let errors = |result: &ParseResult| -> Vec<_> {
+            let errors = result.errors.iter();
+            errors
+                .map(|error| (error.kind, error.span.start.offset))
+                .collect()
+        };
+        let stray = ParseErrorKind::UnexpectedCloseParen;
+        let last = ParseErrorKind::ErrorLimitExceeded;
+        let kept = [(stray, 0), (stray, 1), (stray, 2)];
+
+        assert_eq!(errors(&parse(")))")), kept);
+        assert_eq!(errors(&parse(")))(a)")), kept);
+        // The final error takes the place of the next one, and parsing stops.
+        let result = parse(&format!(")))({}", ")".repeat(500)));
+        assert_eq!(errors(&result), [&kept[..], &[(last, 5)]].concat());
+        assert_eq!(
+            result.errors[3].message,
+            "too many syntax errors; stopped after 3"
+        );
+        assert_eq!(result.exprs.len(), 1);
+        // Lists left open at the end of input count too.
+        assert_eq!(errors(&parse(")))(((")), [&kept[..], &[(last, 5)]].concat());
+
+        // So do lists past the depth limit. The 64 around them are not
+        // reported as unclosed once parsing has stopped.
+        let source = format!("{}{}", "(".repeat(64), "(a)".repeat(500));
+        let result = parse(&source);
+        assert_eq!(result.errors.len(), 4);
+        assert!(result.errors[..3]
+            .iter()
+            .all(|error| error.kind == ParseErrorKind::NestingDepthExceeded));
+        assert_eq!(errors(&result)[3], (last, 64 + 9));
+    }
+
+    #[test]
+    fn public_limits_apply_to_every_entry_point() {
+        let valid = "()".repeat(crate::MAX_SOURCE_TOKENS / 2);
+        for result in [
+            parse_sexprs(&format!("{valid}("), file()),
+            parse_sexprs_at(&format!("{valid}("), file(), 4, 2),
+            parse_first_sexpr(&format!("({valid})"), file()),
+        ] {
+            assert!(result.exprs.is_empty());
+            assert_eq!(result.errors.len(), 1);
+            assert_eq!(result.errors[0].kind, ParseErrorKind::TokenLimitExceeded);
+            assert_eq!(
+                result.errors[0].message,
+                "source exceeds the 2097152-token limit"
+            );
+        }
+        assert!(crate::lex(&valid, file()).is_ok());
+
+        for invalid in ["\u{1}", ")"] {
+            let result = parse_sexprs(&invalid.repeat(MAX_SYNTAX_ERRORS), file());
+            assert_eq!(result.errors.len(), MAX_SYNTAX_ERRORS);
+            let result = parse_sexprs(&invalid.repeat(3 * MAX_SYNTAX_ERRORS), file());
+            assert_eq!(result.errors.len(), MAX_SYNTAX_ERRORS + 1);
+            let last = result.errors.last().unwrap();
+            assert_eq!(last.kind, ParseErrorKind::ErrorLimitExceeded);
+            assert_eq!(last.span.start.offset, MAX_SYNTAX_ERRORS);
+            assert_eq!(last.message, "too many syntax errors; stopped after 1000");
         }
     }
 
@@ -1023,11 +1180,21 @@ mod first_expression_tests {
         let parsed = parse_first_sexpr("; comment\r\n(a \"()\\\"\" (b)) garbage", FileId(0));
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         assert_eq!(parsed.exprs[0].as_list().unwrap().len(), 3);
-        for source in [") (valid)", "(a", "\"unterminated", "\0 7"] {
+        for source in [") (valid)", "(a", "(a\0)", "\"unterminated", "\x0b 7"] {
             assert!(
                 !parse_first_sexpr(source, FileId(0)).errors.is_empty(),
                 "{source:?}"
             );
+        }
+    }
+
+    /// NUL and ETX end the source, so nothing after them is the first form.
+    #[test]
+    fn finds_no_expression_before_an_end_of_source_character() {
+        for source in ["", "; comment", "\0 7", " \x03 7"] {
+            let parsed = parse_first_sexpr(source, FileId(0));
+            assert!(parsed.errors.is_empty(), "{source:?}: {:?}", parsed.errors);
+            assert!(parsed.exprs.is_empty(), "{source:?}");
         }
     }
 }

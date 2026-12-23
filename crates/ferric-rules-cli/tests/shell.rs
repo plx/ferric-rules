@@ -309,6 +309,24 @@ fn output_survives_reset_load_failure_and_evaluation_failure() {
     assert_eq!(stdout(&output), "loaded");
 }
 
+/// As in CLIPS 6.30, whether the shell or the engine handles the command.
+#[test]
+fn top_level_commands_write_one_notice_for_each_saturated_integer() {
+    let notice = "[SCANNER1] WARNING: Over or underflow of long long integer.\n";
+    let output = run(
+        "(defrule r => (printout t fired crlf))
+         (reset) (run 99999999999999999999) (run 9223372036854775807)
+         (printout t 99999999999999999999 crlf)",
+        "",
+        false,
+    );
+    successful(&output);
+    assert_eq!(
+        stdout(&output),
+        format!("{notice}fired\n{notice}9223372036854775807\n")
+    );
+}
+
 #[test]
 fn script_syntax_is_checked_before_effects_and_runtime_locations_are_preserved() {
     let output = run("(printout t prefix)\n(", "", false);

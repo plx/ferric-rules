@@ -46,7 +46,7 @@
 //!   or starts with an ASCII byte, `consumed` is exactly the first CLIPS
 //!   delimiter or the end (`is_token_end`). That is the callers' domain: the
 //!   source lexer scans a `&str` from a char boundary at `0-9 . + -`
-//!   (lexer.rs:212-213, 412) and the field scanner scans a suffix, starting
+//!   (lexer.rs:220-221, 457) and the field scanner scans a suffix, starting
 //!   at `0-9 - + .`, of `str::as_bytes` truncated at NUL
 //!   (field_scanner.rs:91-92, 108, 243; evaluator.rs:5636, 5663, 7058);
 //! * for all other inputs the boundary is characterized exactly too: it is

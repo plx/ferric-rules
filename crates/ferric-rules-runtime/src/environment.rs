@@ -1,6 +1,9 @@
 //! Environment-owned builtin state and dynamic source evaluation.
 
 use ferric_rules_core::Value;
+use ferric_rules_parser::{
+    interpret_action_expr, parse_first_sexpr, Atom, FileId, ParseResult, SExpr,
+};
 
 use crate::evaluator::{self, EvalContext, EvalError, RuntimeExpr, SourceSpan};
 use crate::modules::ModuleId;
@@ -203,7 +206,6 @@ fn dynamic_source(
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
-    use ferric_rules_parser::{interpret_action_expr, parse_first_sexpr, Atom, FileId, SExpr};
     let [argument] = args else {
         return Err(arity(name, args, "1", span));
     };
@@ -235,6 +237,13 @@ fn dynamic_source(
         .split_once('\0')
         .map_or(source.as_str(), |(first, _)| first);
     let mut parsed = parse_first_sexpr(source, FileId(0));
+    // CLIPS writes these while it reads the form, before any other effect.
+    let notices = if name == "build" {
+        build_notice_count(source, &parsed)
+    } else {
+        parsed.integer_overflows.len()
+    };
+    ctx.engine.queue_integer_range_notices(notices);
     if !parsed.errors.is_empty() || parsed.exprs.is_empty() {
         let reason = parsed
             .errors
@@ -316,23 +325,11 @@ fn eval_detached(
     )
 }
 
-fn build(
-    ctx: &mut EvalContext<'_>,
-    source: &str,
-    first: &ferric_rules_parser::SExpr,
-    span: Option<&SourceSpan>,
-) -> Result<Value, EvalError> {
-    if !ctx.allow_engine_effects {
-        return Err(failure(
-            "build",
-            &"engine mutation is unavailable while evaluating a match condition",
-            span,
-        ));
-    }
-    let recognized = first
-        .as_list()
-        .and_then(|items| items.first())
-        .and_then(ferric_rules_parser::SExpr::as_symbol)
+/// Whether a form starts with a construct keyword, which `build` requires.
+fn is_construct(form: &SExpr) -> bool {
+    form.as_list()
+        .and_then(<[_]>::first)
+        .and_then(SExpr::as_symbol)
         .is_some_and(|name| {
             matches!(
                 name,
@@ -345,8 +342,49 @@ fn build(
                     | "defmethod"
                     | "defmodule"
             )
-        });
-    if !recognized {
+        })
+}
+
+/// The integer-range notices that `build` writes before it loads its form.
+///
+/// `load_str` writes those of a construct that parses. Of other text CLIPS
+/// reads one token, or two when the first is `(`.
+fn build_notice_count(source: &str, parsed: &ParseResult) -> usize {
+    let Some(first) = parsed.integer_overflows.first() else {
+        return 0;
+    };
+    // A lexical error discards the form, so recover what precedes the error.
+    let prefix = match parsed.errors.first() {
+        Some(error) if parsed.exprs.is_empty() => {
+            let before = source.get(..error.span.start.offset).unwrap_or("");
+            Some(parse_first_sexpr(before, FileId(0)))
+        }
+        _ => None,
+    };
+    match prefix.as_ref().unwrap_or(parsed).exprs.first() {
+        Some(form) if !is_construct(form) => {
+            let token = form.as_list().map_or(Some(form), <[_]>::first);
+            usize::from(token.is_some_and(|token| token.span() == *first))
+        }
+        Some(_) if parsed.errors.is_empty() => 0,
+        _ => parsed.integer_overflows.len(),
+    }
+}
+
+fn build(
+    ctx: &mut EvalContext<'_>,
+    source: &str,
+    first: &SExpr,
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
+    if !ctx.allow_engine_effects {
+        return Err(failure(
+            "build",
+            &"engine mutation is unavailable while evaluating a match condition",
+            span,
+        ));
+    }
+    if !is_construct(first) {
         return Ok(evaluator::clips_false(
             &mut ctx.engine.symbol_table,
             ctx.engine.config.string_encoding,
@@ -398,10 +436,7 @@ fn build(
     }
 }
 
-fn active_definition_error(
-    ctx: &EvalContext<'_>,
-    first: &ferric_rules_parser::SExpr,
-) -> Option<String> {
+fn active_definition_error(ctx: &EvalContext<'_>, first: &SExpr) -> Option<String> {
     let items = first.as_list()?;
     let kind = items.first()?.as_symbol()?;
     if !matches!(kind, "deffunction" | "defgeneric" | "defmethod" | "defrule") {

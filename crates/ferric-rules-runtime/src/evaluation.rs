@@ -49,9 +49,15 @@ impl Engine {
     ) -> Result<Value, EvalStrError> {
         crate::source_limits::check_source_size(source.len())?;
         let mut parsed = parse_sexprs_at(source, FileId(0), line, column);
+        self.queue_integer_range_notices(parsed.integer_overflows.len());
+        self.flush_expression_output();
         if !parsed.errors.is_empty() {
             return Err(EvalStrError::Source(
-                parsed.errors.into_iter().map(LoadError::Parse).collect(),
+                parsed
+                    .errors
+                    .into_iter()
+                    .map(crate::source_limits::source_error)
+                    .collect(),
             ));
         }
         if parsed.exprs.len() != 1 {

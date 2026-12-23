@@ -295,7 +295,8 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
   delimiter. `(place 1st)` now has one field, not `1 st`; `1-2`, `0x10`,
   `12abc` and `5e` are single SYMBOLs; `1.`, `.5` and `1.e3` are FLOATs (`.5`
   was a SYMBOL). Integers outside the signed 64-bit range saturate instead of
-  rejecting the file. A `;` comment ends at CR as well as LF. The parser no
+  rejecting the file, and each writes a `[SCANNER1]` notice to `wwarning`,
+  which `ferric run` prints. A `;` comment ends at CR as well as LF. The parser no
   longer reports `ParseErrorKind::InvalidNumber`.
 - Top-level `assert` evaluates field expressions and globals in the module
   current at its source position, and deffacts evaluate theirs at each reset
@@ -334,6 +335,23 @@ scanner. `"\n"`, `"\t"` and `"\r"` are `n`, `t` and `r`, not a line break,
 tab or carriage return, and `"\q"` is `q` instead of keeping its backslash.
 Use `crlf` and `tab` in `printout`, or a line break inside the string.
 `"\""` and `"\\"` are unchanged.
+
+Source text, `load-facts` files and dynamic source now read a form feed as
+whitespace and a NUL or ETX between tokens as the end of the source. Each of
+these used to reject the whole source as an unexpected character.
+
+`ferric_rules_parser::ParseResult` has a new public field,
+`integer_overflows`, with the spans of the saturated integers. Struct literals
+must add it; `..ParseResult::default()` leaves it empty.
+
+A source with more than 2,097,152 tokens is now rejected with
+`LoadError::ResourceLimit` (resource `source tokens`), even when it is within
+the 16 MiB limit. Only text with fewer than about eight bytes per token can
+reach the new limit first, such as a generated fact file of several MiB; split
+it into several loads. A source with more than 1,000 syntax errors reports the
+first 1,000 and one final error. `ParseErrorKind` has two new variants for
+these, `TokenLimitExceeded` and `ErrorLimitExceeded`, which exhaustive matches
+must handle.
 
 ## Pre-1.0 shell and inspection changes
 

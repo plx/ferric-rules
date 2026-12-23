@@ -1,9 +1,9 @@
 # Granular CLIPS compatibility corpus
 
 This is a systematic discovery and characterization suite for Ferric's targeted
-CLIPS subset. Its 1269 small programs progress from individual features to
+CLIPS subset. Its 1273 small programs progress from individual features to
 boundary cases and controlled interactions. Each program has a nonempty,
-CLIPS-verified output oracle. There are 1245 clean conformance cases, 232 of which
+CLIPS-verified output oracle. There are 1249 clean conformance cases, 232 of which
 reproduce a CLIPS error, and 24 active characterizations of documented
 differences: CLIPS output that is not UTF-8, malformed `format` directives,
 equal-salience ties involving identical negative/NCC joins or multi-pattern
@@ -147,7 +147,9 @@ and retain failure artifacts as well as successful results.
 - A separate exception is the two recoverable `[SCANNER1]` scanner notices (integer
   overflow, unterminated string). CLIPS prints them on its warning and error
   routers, interleaved with `t` in the oracle; the runner removes them from the
-  oracle and compares them with Ferric's `wwarning` and `werror` output.
+  oracle and compares them with Ferric's `wwarning` and `werror` output. Those
+  written while the program loads precede the oracle's frame, so neither runner
+  compares them.
 
 ## Conformance versus characterization
 

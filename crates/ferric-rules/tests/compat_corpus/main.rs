@@ -551,6 +551,19 @@ fn restored(engine: &Engine, format: SerializationFormat) -> Option<Result<Engin
     }
 }
 
+/// Load source, dropping the notices the load itself writes: CLIPS prints
+/// those before the output that a golden holds.
+fn load(engine: &mut Engine, source: &str) -> Result<(), Vec<String>> {
+    let result = engine.load_str(source);
+    for (router, _) in NOTICES {
+        engine.clear_output_channel(router);
+    }
+    match result {
+        Ok(_) => Ok(()),
+        Err(errors) => Err(errors.iter().map(ToString::to_string).collect()),
+    }
+}
+
 /// Move printed output and diagnostics from the engine into `observation`.
 fn drain(engine: &mut Engine, observation: &mut Observation) {
     observation
@@ -589,9 +602,9 @@ fn observe(case: &Case, source: &str, input: Option<&str>, mode: Mode) -> Option
         notices: String::new(),
         diagnostics: Vec::new(),
     };
-    if let Err(errors) = engine.load_str(early) {
+    if let Err(errors) = load(&mut engine, early) {
         observation.phase = "load".into();
-        observation.diagnostics = errors.iter().map(ToString::to_string).collect();
+        observation.diagnostics = errors;
         return Some(observation);
     }
     for index in 0..case.resets {
@@ -606,9 +619,9 @@ fn observe(case: &Case, source: &str, input: Option<&str>, mode: Mode) -> Option
                     Err(error) => return Some(observation.failed("restore", error)),
                 };
             }
-            if let Err(errors) = engine.load_str(late) {
+            if let Err(errors) = load(&mut engine, late) {
                 observation.phase = "load".into();
-                observation.diagnostics = errors.iter().map(ToString::to_string).collect();
+                observation.diagnostics = errors;
                 return Some(observation);
             }
         }

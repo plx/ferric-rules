@@ -1,0 +1,11 @@
+[SCANNER1] WARNING: Over or underflow of long long integer.
+[SCANNER1] WARNING: Over or underflow of long long integer.
+eval (9223372036854775807 -9223372036854775808 9223372036854775807)
+trailing 2
+[SCANNER1] WARNING: Over or underflow of long long integer.
+asserted
+item (9223372036854775807 -9223372036854775808 1st inf.0)
+[SCANNER1] WARNING: Over or underflow of long long integer.
+[SCANNER1] WARNING: Over or underflow of long long integer.
+build TRUE
+built 9223372036854775807 9223372036854775807

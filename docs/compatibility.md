@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1269
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1273
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -920,10 +920,19 @@ All of the following are supported:
 
 ### Source and compiled network limits
 
-Source loading rejects input above 16 MiB before parsing. Rule normalization
-and disjunction expansion use checked, conservative work estimates: at most
-256 CE alternatives, 16,384 expanded pattern/constraint nodes, and 8 MiB of
-expanded source per rule. Both normalization passes also share a per-load
+Source loading rejects input above 16 MiB before parsing. A source, a
+`load-facts` file, or the form that `eval`, `build` or `assert-string` reads can
+have at most 2,097,152 tokens, because a token takes far more memory than its
+text. A parenthesis, a constraint connective, and each symbol, number, string or
+variable is one token, so generated fact data can reach the limit at 4 to 6 MiB
+and commented rules at about 12 MiB. A source past it is rejected before any of
+its constructs load or facts are asserted. For invalid characters, unbalanced parentheses and the like, at
+most 1,000 errors are reported for one source, followed by a final
+`too many syntax errors` diagnostic.
+
+Rule normalization and disjunction expansion use checked, conservative work
+estimates: at most 256 CE alternatives, 16,384 expanded pattern/constraint
+nodes, and 8 MiB of expanded source per rule. Both normalization passes also share a per-load
 budget of 1,048,576 estimated nodes and 32 MiB of expanded source. The estimate
 does not count field-level `|` constraints, which compile to one test on
 their field rather than to rule alternatives. The estimate may reject an
@@ -1613,18 +1622,24 @@ spelling. `string-to-field` ignores the text after the first field and returns
 `EOF` for empty input. Integers outside the 64-bit range saturate, and an
 unterminated string keeps its text; for these CLIPS writes a `[SCANNER1]`
 notice to the `wwarning` or `werror` router, and so does Ferric (`ferric run`
-prints only `t`, so it does not show them). A string that ends in a backslash
+prints both routers on stdout, like `t`). A string that ends in a backslash
 at the end of input gives CLIPS a byte that is not UTF-8, which Ferric holds as
 U+FFFD (an [accepted permanent difference](#accepted-utf-8-and-format-divergences)).
 
 Source text and `load-facts` share the field scanner's numeric grammar. Forms
 such as `1.`, `.5`, and `1.e3` are floats; `1st`, `0x10`, and incomplete
 exponents such as `5e` are single symbols. Source integers outside the signed
-64-bit range saturate too, but the source lexer has no warning channel and
-does not emit the `[SCANNER1]` notice. This includes `load-facts` at run
-time, where CLIPS prints that warning within the program's output for each
-overflowing integer and Ferric prints nothing. Comments end at CR or LF,
-including files that use CR-only line endings.
+64-bit range saturate too, and each writes the same `[SCANNER1]` notice to
+`wwarning`, whether it is read by a load, a top-level command, `load-facts`,
+`eval`, `build` or `assert-string`. Ferric reads all the source of a load, or a
+whole dynamic form, before acting on it, so those notices come before any other
+output of the load, and a form that is rejected there can also have notices for
+integers after its error, where CLIPS stops reading. A fact that `load-facts`
+rejects has none past its error.
+
+Comments end at CR or LF, including files that use CR-only line endings. A form
+feed is whitespace within a line. A NUL or ETX (U+0003) between tokens ends the
+source, so the text after it is not read.
 
 In source strings, as in CLIPS, a backslash makes the next character literal:
 `"a\"b"` contains a quote and `"a\\b"` one backslash, but `"a\nb"` is `anb`

@@ -64,7 +64,7 @@
 //!   the heap-allocated token vector (checked: a branch on the kind of a
 //!   concretely built `(` token is symbolically executed on both sides), so
 //!   after the first loop iteration `frames.len()` is symbolic and the
-//!   `format!` of `nesting_depth_message` (sexpr.rs:267) is symbolically
+//!   `format!` of `nesting_depth_message` (sexpr.rs:307) is symbolically
 //!   executed in every later iteration; executing `format!` explores every
 //!   formatting function reachable through the formatter's function
 //!   pointers, including the recursive `PadAdapter` of the `Debug` builders
@@ -111,7 +111,8 @@
 //!   classification harness ran out of memory after 454 s. Harnesses
 //!   therefore `mem::forget` parsed values (Kani does not check for leaks),
 //!   and the iterative `Drop for SExpr` is not checked.
-//! - `nesting_depth_message` itself (`format!`).
+//! - `nesting_depth_message` itself (`format!`), and the `MAX_SYNTAX_ERRORS`
+//!   limit (unit tests in sexpr.rs lower it to reach it).
 //!
 //! Observed by running the production code directly (not proved): a list
 //! left unclosed at the end of input spans from its `(` to the end of its
@@ -130,6 +131,7 @@
 //! "S-expression nesting depth 65 exceeds maximum of 64".
 
 use super::*;
+use crate::lexer::lex;
 use crate::span::Position;
 
 // ---------------------------------------------------------------------------
@@ -319,8 +321,8 @@ fn reference_skip_list(kinds: &[u8], i: usize) -> usize {
 /// adds no diagnostics and its depth counter never underflows. Checked on
 /// every stream `t (` followed by `AFTER` tokens (each of `t` and the
 /// `AFTER` tokens any of `(`, `)`, atom), starting at that `(` (the
-/// documented precondition, `debug_assert!`ed at sexpr.rs:361 and
-/// guaranteed by the only caller, sexpr.rs:264-272). This covers every
+/// documented precondition, `debug_assert!`ed at sexpr.rs:401 and
+/// guaranteed by the only caller, sexpr.rs:303-311). This covers every
 /// list of up to `AFTER + 1` tokens that is closed within the stream and
 /// every list left unclosed at its end. The stream length is concrete: with
 /// a symbolic length and start (up to 9 tokens) the SAT solver ran out of
@@ -481,9 +483,10 @@ fn stub_sexpr_drop_unreachable(_this: &mut SExpr) {
 
 /// Stub for `std::fmt::format` that fails if it is ever reached. On the
 /// stream checked here (the empty one) no list is deeper than
-/// `MAX_SEXPR_NESTING_DEPTH`, so `nesting_depth_message` (sexpr.rs:267, the
-/// parser's only `format!`) is never called on a feasible path, and this
-/// stub is not trusted.
+/// `MAX_SEXPR_NESTING_DEPTH` and no error is reported, so the parser's only
+/// `format!`s, in `nesting_depth_message` (sexpr.rs:307) and
+/// `error_limit_message`, are never called on a feasible path, and this stub
+/// is not trusted.
 #[allow(dead_code)] // named only in `#[kani::stub]` attributes
 fn stub_format_unreachable(_args: std::fmt::Arguments<'_>) -> String {
     unreachable!("no message is formatted below the depth limit")

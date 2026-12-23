@@ -112,9 +112,10 @@ def extract_output(
     # A fresh CLIPS environment already contains MAIN; declaring its imports
     # legitimately emits this one specific warning even when load succeeds.
     preamble = prefix.replace("[CSTRCPSR1] WARNING: Redefining defmodule: MAIN\n", "")
-    # Source integers outside the signed 64-bit range are clamped by CLIPS.
-    # Ferric's source lexer clamps silently; only allow this exact load notice.
-    # Notices within the execution frame remain part of the returned oracle.
+    # CLIPS clamps source integers outside the signed 64-bit range and writes
+    # this notice for each during the load. The load precedes the oracle's
+    # frame, and the Rust runner drops the same notices from Ferric's load.
+    # Notices within the frame remain part of the returned oracle.
     preamble = preamble.replace(SCANNER_NOTICES[0], "")
     # Redefinition fixtures deliberately replace construct definitions
     # before reset. Only their complete load-warning lines are expected.
