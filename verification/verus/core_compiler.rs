@@ -7,7 +7,7 @@
 //! # What is proved (unbounded: condition trees of any shape and depth,
 //! any number of patterns, tests and compiled rules)
 //!
-//! * `validate_conditions` (compiler.rs:536) — iterative limit scan and
+//! * `validate_conditions` (compiler.rs:554) — iterative limit scan and
 //!   structural diagnostics, `theorem_validate_conditions_exact` and the
 //!   postconditions of `validate_conditions` / `validate_conditions_accepts_exactly`:
 //!   - the first worklist pass counts every condition node exactly once,
@@ -27,8 +27,8 @@
 //!   - the error list is exactly the in-order list of per-node diagnostics
 //!     (`top_errors`), all of kind E0005, and acceptance implies every NCC at
 //!     every depth is non-empty (the `debug_assert!` that
-//!     `compile_ncc_condition` relies on, compiler.rs:958-961).
-//! * `validate_pattern_structure` (compiler.rs:738): the variable-reuse loop
+//!     `compile_ncc_condition` relies on, compiler.rs:976-979).
+//! * `validate_pattern_structure` (compiler.rs:756): the variable-reuse loop
 //!   over a hash map reports a diagnostic exactly when the most recent earlier
 //!   binding of the same variable used a different slot, and reports none at
 //!   all exactly when no variable is bound at two different slots
@@ -36,13 +36,13 @@
 //! * `maximum_new_beta_nodes` (compiler.rs:122) equals
 //!   `1 + nodes + nccs` (terminal, one node per condition, one partner per
 //!   NCC) and is at most 129 for validated rules; the modeled installation
-//!   (`compile_conditions_unchecked` / `compile_pattern` /
+//!   (`build_conditions` / `compile_pattern` /
 //!   `compile_ncc_condition` node allocations) allocates at most that many
 //!   node IDs whatever the join-cache hits, so after `validate_conditions`
 //!   and `ensure_node_capacity(maximum_new_beta_nodes(..))` succeed the
 //!   `allocate_node_id` `expect` (beta.rs:1429-1435) can never fire:
 //!   installation cannot partially fail (`compile_conditions`).
-//! * Alpha-path sharing (`ensure_alpha_path`, compiler.rs:781, over
+//! * Alpha-path sharing (`ensure_alpha_path`, compiler.rs:799, over
 //!   `create_entry_node` / `create_constant_test_node` / `create_memory`,
 //!   alpha.rs:483/508/533): from `ReteCompiler::new()` /
 //!   `AlphaNetwork::new()` every call preserves `state_wf`, which states that
@@ -61,7 +61,7 @@
 //!   cache size, `parents`/`owners` reconstruction, duplicate cached memory,
 //!   owner lookup, test-by-test walk, entry match) returns `Ok` on every state
 //!   produced by any sequence of `ensure_alpha_path` calls.
-//! * Join-node sharing (`ensure_join_node`, compiler.rs:826, over
+//! * Join-node sharing (`ensure_join_node`, compiler.rs:844, over
 //!   `create_join_node` / `set_sequence` / `allocate_node_id`, beta.rs:770/
 //!   811/1429, interleaved with any other node creation): `join_wf` states
 //!   that node ids are distinct and allocated, cached keys and cached nodes
@@ -82,12 +82,12 @@
 //!
 //! * A pattern (`CompilablePattern`, compiler.rs:41) keeps `negated`,
 //!   `exists` and its variable bindings (symbol and slot as `u64` codes);
-//!   `validate_pattern_tests` (compiler.rs:582) is abstracted to its outcome
+//!   `validate_pattern_tests` (compiler.rs:600) is abstracted to its outcome
 //!   `tests_ok`, and its error to `CompileErrorM::PatternTests` (Kani checks
 //!   that function on production code). Predicates keep their index.
 //! * Diagnostic strings are abstracted to `ViolationM` tags; every one of
 //!   them is built by `push_unsupported_structure_error` as an E0005
-//!   `UnsupportedNestingCombination` (compiler.rs:768). `ResourceLimit`
+//!   `UnsupportedNestingCombination` (compiler.rs:786). `ResourceLimit`
 //!   keeps `required`/`limit` (its resource name is "rule conditions").
 //! * `HashMap::insert`'s returned previous value is read with `get` just
 //!   before the insert (this vstd's `insert` returns `()`), which the
@@ -97,7 +97,7 @@
 //!   derive `PartialEq`/`Hash`); `alpha_path_cache` is an association list
 //!   with map semantics (lookup by key equality, insert only when absent);
 //!   `tests` passed to `ensure_alpha_path` already includes the appended
-//!   sequence test (compiler.rs:787-799). The fact base is empty, so
+//!   sequence test (compiler.rs:805-817). The fact base is empty, so
 //!   `backfill_memory` (which only fills memories) is omitted.
 //! * Node-allocation modeling keeps only the node-ID counter; join-cache
 //!   hits are a free input (`hits`), so the bound holds for every cache
@@ -159,7 +159,7 @@ pub const MAX_RULE_CONDITIONS: usize = 64;
 
 /// Models `CompilablePattern` (compiler.rs:41): the flags and variable
 /// bindings `(symbol, slot)` as `u64` codes; `tests_ok` is the outcome of
-/// `validate_pattern_tests` (compiler.rs:582) for this pattern.
+/// `validate_pattern_tests` (compiler.rs:600) for this pattern.
 pub struct PatternM {
     pub negated: bool,
     pub exists: bool,
@@ -175,7 +175,7 @@ pub enum CondM {
 }
 
 /// The E0005 diagnostics built by `push_unsupported_structure_error`
-/// (compiler.rs:768), one tag per message: "cannot be negated" (compiler.rs:746),
+/// (compiler.rs:786), one tag per message: "cannot be negated" (compiler.rs:764),
 /// "cannot be exists" (749), variable reuse (759), empty NCC (565), empty
 /// nested NCC (697).
 pub enum ViolationM {
@@ -467,7 +467,7 @@ proof fn lemma_size_member(s: Seq<CondM>, i: int)
     }
 }
 
-/// Models `ReteCompiler::validate_pattern_structure` (compiler.rs:738).
+/// Models `ReteCompiler::validate_pattern_structure` (compiler.rs:756).
 fn validate_pattern_structure(
     pattern: &PatternM,
     allow_negated: bool,
@@ -525,7 +525,7 @@ fn validate_pattern_structure(
     }
 }
 
-/// Models `ReteCompiler::validate_ncc_conditions` (compiler.rs:677).
+/// Models `ReteCompiler::validate_ncc_conditions` (compiler.rs:695).
 fn validate_ncc_conditions(subconditions: &Vec<CondM>, errors: &mut Vec<ViolationM>)
     ensures
         final(errors)@ == old(errors)@ + ncc_errors(subconditions@),
@@ -578,7 +578,7 @@ fn validate_ncc_conditions(subconditions: &Vec<CondM>, errors: &mut Vec<Violatio
     }
 }
 
-/// Models `ReteCompiler::finish_validation` (compiler.rs:729).
+/// Models `ReteCompiler::finish_validation` (compiler.rs:747).
 fn finish_validation(errors: Vec<ViolationM>) -> (r: Result<(), CompileErrorM>)
     ensures
         r matches Ok(()) <==> errors@.len() == 0,
@@ -593,7 +593,7 @@ fn finish_validation(errors: Vec<ViolationM>) -> (r: Result<(), CompileErrorM>)
     }
 }
 
-/// Models `ReteCompiler::validate_conditions` (compiler.rs:536).
+/// Models `ReteCompiler::validate_conditions` (compiler.rs:554).
 ///
 /// The precondition only says the node count fits in `usize`: every node is
 /// a distinct heap object, so it always holds for in-memory rules.
@@ -825,7 +825,7 @@ pub open spec fn top_member_ok(c: CondM) -> bool {
 }
 
 /// Every NCC at every depth has at least one subcondition (the
-/// `debug_assert!` at compiler.rs:958 that `compile_ncc_condition` relies on).
+/// `debug_assert!` at compiler.rs:976 that `compile_ncc_condition` relies on).
 pub open spec fn nccs_nonempty(c: CondM) -> bool
     decreases c, 1nat,
 {
@@ -1068,8 +1068,8 @@ proof fn lemma_take_step(s: Seq<CondM>, i: int)
 }
 
 /// Models `maximum_new_beta_nodes` (compiler.rs:122). Every call site runs
-/// after validation (compiler.rs:296-304, 323-325, and plans built by
-/// `plan_conditions` at compiler.rs:341), which bounds the rule at 64
+/// after validation (compiler.rs:298-306, 328-330, and plans built by
+/// `plan_conditions` at compiler.rs:342), which bounds the rule at 64
 /// condition nodes; the `requires` records that.
 fn maximum_new_beta_nodes(conditions: &Vec<CondM>) -> (r: usize)
     requires
@@ -1143,10 +1143,10 @@ fn ensure_node_capacity(beta: &BetaM, required: usize) -> (ok: bool)
     !(required > available)
 }
 
-/// Models the node allocations of `compile_pattern` (compiler.rs:854):
+/// Models the node allocations of `compile_pattern` (compiler.rs:872):
 /// `create_negative_node` / `create_exists_node` allocate one node; a
 /// positive pattern allocates one only when `ensure_join_node`
-/// (compiler.rs:826) misses its cache, which `join_cache_hit` stands for.
+/// (compiler.rs:844) misses its cache, which `join_cache_hit` stands for.
 fn compile_pattern_nodes(beta: &mut BetaM, pattern: &PatternM, join_cache_hit: bool)
     requires
         old(beta).next_node_id < u32::MAX,
@@ -1162,7 +1162,7 @@ fn compile_pattern_nodes(beta: &mut BetaM, pattern: &PatternM, join_cache_hit: b
     }
 }
 
-/// Models the node allocations of `compile_ncc_condition` (compiler.rs:946):
+/// Models the node allocations of `compile_ncc_condition` (compiler.rs:964):
 /// the NCC node, each subcondition in order, then the partner.
 fn compile_ncc_condition_nodes(beta: &mut BetaM, subconditions: &Vec<CondM>, hits: &Vec<bool>)
     requires
@@ -1215,8 +1215,8 @@ fn compile_ncc_condition_nodes(beta: &mut BetaM, subconditions: &Vec<CondM>, hit
     let _partner = allocate_node_id(beta);
 }
 
-/// Models the node allocations of `compile_conditions_unchecked`
-/// (compiler.rs:434): each condition in order, then the terminal.
+/// Models the node allocations of `build_conditions`
+/// (compiler.rs:452): each condition in order, then the terminal.
 fn compile_conditions_nodes(beta: &mut BetaM, conditions: &Vec<CondM>, hits: &Vec<bool>)
     requires
         old(beta).next_node_id as int + 1 + sizes(conditions@) + nccs_s(conditions@) <= u32::MAX,
@@ -1266,7 +1266,7 @@ fn compile_conditions_nodes(beta: &mut BetaM, conditions: &Vec<CondM>, hits: &Ve
 
 /// Theorem (installation cannot partially fail): after `validate_conditions`
 /// accepts a rule and `ensure_node_capacity(maximum_new_beta_nodes(..))`
-/// succeeds — the sequence in `compile_conditions` (compiler.rs:317-337) —
+/// succeeds — the sequence in `compile_conditions` (compiler.rs:322-338) —
 /// the modeled installation never reaches the node-ID `expect` panic,
 /// whatever the join cache hits are, and allocates at most the demand.
 fn compile_conditions(beta: &mut BetaM, conditions: &Vec<CondM>, hits: &Vec<bool>) -> (installed: bool)
@@ -1776,7 +1776,7 @@ fn key_eq(a: &AlphaKeyM, b: &AlphaKeyM) -> (r: bool)
     true
 }
 
-/// `alpha_path_cache.get(&key)` (compiler.rs:805) under map semantics.
+/// `alpha_path_cache.get(&key)` (compiler.rs:823) under map semantics.
 fn cache_get(cache: &Vec<(AlphaKeyM, u32)>, key: &AlphaKeyM) -> (r: Option<u32>)
     ensures
         r matches Some(m) ==> exists|j: int| 0 <= j < cache@.len() && kv((#[trigger] cache@[j]).0) == kv(*key) && cache@[j].1 == m,
@@ -1797,7 +1797,7 @@ fn cache_get(cache: &Vec<(AlphaKeyM, u32)>, key: &AlphaKeyM) -> (r: Option<u32>)
     None
 }
 
-/// `pattern.constant_tests.clone()` (compiler.rs:787).
+/// `pattern.constant_tests.clone()` (compiler.rs:805).
 fn clone_tests(tests: &Vec<u64>) -> (r: Vec<u64>)
     ensures
         r@ == tests@,
@@ -1824,10 +1824,10 @@ pub open spec fn state_wf(c: CompilerM, a: AlphaM, par: Seq<Option<u32>>) -> boo
     alpha_wf(a, par) && cache_wf(c.alpha_path_cache@, a, par)
 }
 
-/// Models `ReteCompiler::ensure_alpha_path` (compiler.rs:781) on an empty
+/// Models `ReteCompiler::ensure_alpha_path` (compiler.rs:799) on an empty
 /// fact base (backfill does not change the network's structure). `tests`
 /// is the pattern's constant tests with the sequence test already appended
-/// (compiler.rs:791-799).
+/// (compiler.rs:809-817).
 fn ensure_alpha_path(
     compiler: &mut CompilerM,
     alpha: &mut AlphaM,
@@ -2689,7 +2689,7 @@ fn join_key_eq(a: &JoinKeyM, b: &JoinKeyM) -> (r: bool)
     ) && a.sequence == b.sequence
 }
 
-/// `join_node_cache.get(&key)` (compiler.rs:844) under map semantics.
+/// `join_node_cache.get(&key)` (compiler.rs:862) under map semantics.
 fn join_cache_get(cache: &Vec<(JoinKeyM, u32)>, key: &JoinKeyM) -> (r: Option<u32>)
     ensures
         r matches Some(id) ==> exists|j: int| 0 <= j < cache@.len() && jk((#[trigger] cache@[j]).0) == jk(*key) && cache@[j].1 == id,
@@ -2849,7 +2849,7 @@ fn set_sequence(b: &mut BetaNetM, node: u32, pattern: Option<u64>) -> (at: Ghost
     Ghost(k as int)
 }
 
-/// Models `ReteCompiler::ensure_join_node` (compiler.rs:826).
+/// Models `ReteCompiler::ensure_join_node` (compiler.rs:844).
 fn ensure_join_node(
     compiler: &mut JoinCacheM,
     beta: &mut BetaNetM,
@@ -3192,7 +3192,7 @@ fn validate_join_cache_snapshot(compiler: &JoinCacheM, beta: &BetaNetM) -> (ok: 
 }
 
 /// One compilation step: either a positive pattern's `ensure_join_node`
-/// (`compile_pattern`, compiler.rs:925-934) or any other node creation.
+/// (`compile_pattern`, compiler.rs:943-952) or any other node creation.
 pub enum BetaStepM {
     Join { parent: u32, alpha_memory: u32, tests: Vec<u64>, bindings: Vec<u64>, sequence: Option<u64> },
     Other,

@@ -695,7 +695,7 @@ fn unwinds(error: &EvalError) -> bool {
 
 fn retract(engine: &mut Engine, id: FactId) {
     engine.trace_fact(id, false);
-    remove_fact(engine, id);
+    engine.retract_fact_internal(id);
 }
 
 /// `(retract *)`: retract every fact in assertion order, including the
@@ -722,17 +722,8 @@ fn retract_all(engine: &mut Engine) -> Result<(), EngineError> {
             engine.initial_fact_id = None;
             engine.fact_index_starts_at_zero = true;
         }
-        remove_fact(engine, id);
+        engine.retract_fact_internal(id);
     }
     engine.fact_epoch = epoch;
     Ok(())
-}
-
-fn remove_fact(engine: &mut Engine, id: FactId) {
-    if let Some(entry) = engine.fact_base.get(id) {
-        engine.rete.retract_fact(id, &entry.fact, &engine.fact_base);
-        engine.fact_base.retract(id);
-        engine.host.remove(id);
-        engine.drain_network_events();
-    }
 }

@@ -1,0 +1,4 @@
+retract [1 sees 1] done
+free 1
+modify [2 sees 0] done
+free 2

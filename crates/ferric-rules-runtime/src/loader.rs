@@ -3363,13 +3363,13 @@ impl Engine {
         crate::engine::rule_index_insert(&mut self.rule_info, rule_id, prepared.info);
         crate::engine::rule_index_insert(&mut self.rule_modules, rule_id, prepared.module);
 
-        let compile_result = self.compiler.install_condition_plan(
+        let (compile_result, priming) = self.compiler.build_condition_plan(
             &mut self.rete,
             &self.fact_base,
             rule_id,
             prepared.plan,
         );
-        self.drain_network_events();
+        self.drive().prime_rule(&priming);
 
         compile_result
     }

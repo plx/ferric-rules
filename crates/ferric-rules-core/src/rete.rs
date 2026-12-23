@@ -7,11 +7,13 @@
 mod activation_order_tests;
 #[cfg(test)]
 mod sequence_prefix_tests;
+#[cfg(test)]
+mod test_host;
 
 use smallvec::SmallVec;
 use std::cmp::Ordering;
-use std::collections::VecDeque;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Deref, DerefMut};
+use std::sync::Arc;
 
 use crate::tracing_support::ferric_span;
 
@@ -27,37 +29,119 @@ use crate::strategy::ConflictResolutionStrategy;
 use crate::token::{NodeId, Token, TokenId, TokenStore};
 use crate::value::{AtomKey, Value};
 
-/// A partial match waiting for a runtime-owned predicate evaluation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PendingPredicateMatch {
-    pub node: NodeId,
-    pub parent_token: TokenId,
+/// A partial match that has reached a test CE.
+#[derive(Clone, Copy, Debug)]
+pub struct PredicateMatch<'t> {
+    /// The rule that owns the test CE.
     pub rule: RuleId,
+    /// The test's index among that rule's match-time conditions.
     pub condition_index: u32,
-}
-
-/// An NCC left admission waiting for earlier runtime work to establish blockers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PendingNccLeftActivation {
-    pub node: NodeId,
+    /// The partial match in the network's token store.
     pub parent_token: TokenId,
+    /// A copy of that token, so the host can stay mutably borrowed.
+    pub token: &'t Token,
 }
 
-/// Runtime work emitted in network traversal order.
+/// The owner of a network, its facts and its match-time conditions.
 ///
-/// A predicate occupies the position where its eventual descendant notices
-/// belong. Every host must drain this unified queue in order with
-/// [`ReteNetwork::pop_pending_event`], whether or not any rule uses
-/// auto-focus: NCC admissions wait here behind earlier predicate evaluations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PendingReteEvent {
-    Predicate(PendingPredicateMatch),
-    /// Resolve with [`ReteNetwork::resolve_ncc_left_activation`] before popping
-    /// the next event, just as for a predicate evaluation.
-    NccLeft(PendingNccLeftActivation),
-    /// A flagged rule created an activation. The notice remains valid even if
-    /// that activation is later canceled; drain before reusing its rule ID.
-    AutoFocus(RuleId),
+/// A [`NetworkDrive`] works through the host rather than on a borrowed network
+/// because a test CE can read anything the host owns, the network and the facts
+/// included, while the drive is still in progress.
+pub trait MatchHost {
+    /// The network being driven.
+    fn network(&self) -> &ReteNetwork;
+
+    /// Working memory as of this operation: it holds a fact being asserted and
+    /// no longer holds one being retracted.
+    fn facts(&self) -> &FactBase;
+
+    /// The network for mutation, alongside the facts it reads.
+    fn split(&mut self) -> (&mut ReteNetwork, &FactBase);
+
+    /// Evaluate a test CE for one partial match.
+    ///
+    /// The drive waits for the answer and continues depth first from it, as
+    /// CLIPS does. The host must not change the network or the facts here.
+    fn test(&mut self, candidate: PredicateMatch<'_>) -> bool;
+
+    /// A rule registered with [`ReteNetwork::set_rule_auto_focus`] created an
+    /// activation. The notice stands even if the activation is later removed.
+    fn auto_focus(&mut self, rule: RuleId);
+}
+
+impl<H: MatchHost + ?Sized> MatchHost for &mut H {
+    fn network(&self) -> &ReteNetwork {
+        (**self).network()
+    }
+
+    fn facts(&self) -> &FactBase {
+        (**self).facts()
+    }
+
+    fn split(&mut self) -> (&mut ReteNetwork, &FactBase) {
+        (**self).split()
+    }
+
+    fn test(&mut self, candidate: PredicateMatch<'_>) -> bool {
+        (**self).test(candidate)
+    }
+
+    fn auto_focus(&mut self, rule: RuleId) {
+        (**self).auto_focus(rule);
+    }
+}
+
+/// The matching a newly built rule still needs.
+///
+/// Building a rule's nodes and matching them against existing facts are
+/// separate steps: matching can evaluate test CEs, so it runs through
+/// [`NetworkDrive::prime_rule`] once the compiler has let go of the network.
+#[must_use = "a rule matches nothing until it is primed"]
+#[derive(Debug)]
+pub struct RulePriming(Priming);
+
+#[derive(Debug)]
+enum Priming {
+    /// New children of the beta root, in a network that holds no facts.
+    RootChildren(Vec<NodeId>),
+    /// Every node from this ID on, in a network that already holds matches.
+    Frontier(NodeId),
+}
+
+impl RulePriming {
+    pub(crate) fn root_children(children: Vec<NodeId>) -> Self {
+        Self(Priming::RootChildren(children))
+    }
+
+    pub(crate) fn frontier(first_new_node: NodeId) -> Self {
+        Self(Priming::Frontier(first_new_node))
+    }
+}
+
+/// The host of a network that has no match-time conditions.
+struct Hostless<'a> {
+    rete: &'a mut ReteNetwork,
+    facts: &'a FactBase,
+}
+
+impl MatchHost for Hostless<'_> {
+    fn network(&self) -> &ReteNetwork {
+        self.rete
+    }
+
+    fn facts(&self) -> &FactBase {
+        self.facts
+    }
+
+    fn split(&mut self) -> (&mut ReteNetwork, &FactBase) {
+        (self.rete, self.facts)
+    }
+
+    fn test(&mut self, _candidate: PredicateMatch<'_>) -> bool {
+        false
+    }
+
+    fn auto_focus(&mut self, _rule: RuleId) {}
 }
 
 /// A removed primary NCC result awaiting chronological migration or unblocking.
@@ -123,7 +207,6 @@ pub struct ReteCardinality {
     pub exists_memories: usize,
     pub tokens: usize,
     pub activations: usize,
-    pub pending_predicate_matches: usize,
     pub disabled_rules: usize,
 }
 
@@ -139,12 +222,6 @@ pub struct ReteNetwork {
     pub agenda: Agenda,
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::std_hash_set"))]
     pub(crate) disabled_rules: std::collections::HashSet<crate::beta::RuleId>,
-    #[cfg_attr(feature = "serde", serde(skip, default))]
-    pub(crate) pending_events: VecDeque<PendingReteEvent>,
-    #[cfg_attr(feature = "serde", serde(skip, default))]
-    pending_auto_focus_count: usize,
-    #[cfg_attr(feature = "serde", serde(skip, default))]
-    pending_ncc_left_count: usize,
     #[cfg_attr(feature = "serde", serde(skip, default))]
     pub(crate) auto_focus_rules: rustc_hash::FxHashSet<RuleId>,
     #[cfg_attr(feature = "serde", serde(skip, default))]
@@ -178,9 +255,6 @@ impl ReteNetwork {
             token_store,
             agenda,
             disabled_rules: std::collections::HashSet::new(),
-            pending_events: VecDeque::new(),
-            pending_auto_focus_count: 0,
-            pending_ncc_left_count: 0,
             auto_focus_rules: rustc_hash::FxHashSet::default(),
             pending_ncc_results: None,
             next_block_order: 0,
@@ -265,334 +339,7 @@ impl ReteNetwork {
             exists_memories,
             tokens: self.token_store.len(),
             activations: self.agenda.len(),
-            pending_predicate_matches: self.pending_events.len()
-                - self.pending_auto_focus_count
-                - self.pending_ncc_left_count,
             disabled_rules: self.disabled_rules.len(),
-        }
-    }
-
-    /// Assert a fact into the Rete network.
-    ///
-    /// Propagates the fact through the alpha network, performs right activations
-    /// on all subscribed join nodes, and produces activations at terminal nodes.
-    ///
-    /// Returns the list of activation IDs created.
-    pub fn assert_fact(
-        &mut self,
-        fact_id: FactId,
-        fact: &Fact,
-        fact_base: &FactBase,
-    ) -> Vec<ActivationId> {
-        ferric_span!(trace_span, "rete_assert", fact_id = ?fact_id);
-        let mut new_activations = Vec::with_capacity(4);
-
-        // 1. Propagate through alpha network
-        let affected_memories = self.alpha.assert_fact(fact_id, fact);
-
-        // Capture positive parents before any propagation. A new left token can
-        // already join this fact downstream and must not receive it twice.
-        let mut right_activations: SmallVec<[RightActivation; 4]> = SmallVec::new();
-        for &alpha_mem_id in &affected_memories {
-            for &node in self.beta.join_nodes_for_alpha(alpha_mem_id) {
-                right_activations.push(RightActivation::Join(
-                    node,
-                    self.right_parent_candidates(node, fact),
-                ));
-            }
-            right_activations.extend(
-                self.beta
-                    .negative_nodes_for_alpha(alpha_mem_id)
-                    .iter()
-                    .copied()
-                    .map(RightActivation::Negative),
-            );
-            right_activations.extend(
-                self.beta
-                    .exists_nodes_for_alpha(alpha_mem_id)
-                    .iter()
-                    .copied()
-                    .map(RightActivation::Exists),
-            );
-        }
-        // Node IDs increase across installation and are not recycled when rules
-        // are removed. Ferric visits every subscriber newest node first, in one
-        // order across alpha memories and positive/negative/exists kinds. CLIPS
-        // instead walks each pattern's subscribers in turn, so ties between
-        // subscribers of different patterns can differ.
-        right_activations.sort_unstable_by_key(|activation| std::cmp::Reverse(activation.node().0));
-        for activation in right_activations {
-            match activation {
-                RightActivation::Join(node, parents) => self.right_activate(
-                    node,
-                    parents,
-                    fact_id,
-                    fact,
-                    fact_base,
-                    &mut new_activations,
-                ),
-                RightActivation::Negative(node) => self.negative_right_activate(
-                    node,
-                    fact_id,
-                    fact,
-                    fact_base,
-                    &mut new_activations,
-                ),
-                RightActivation::Exists(node) => {
-                    self.exists_right_activate(
-                        node,
-                        fact_id,
-                        fact,
-                        fact_base,
-                        &mut new_activations,
-                    );
-                }
-            }
-        }
-        new_activations
-    }
-
-    /// Retract a fact from the Rete network.
-    ///
-    /// Removes all tokens containing this fact (cascading), cleans up beta memories
-    /// and the agenda, and removes the fact from alpha memories.
-    ///
-    /// Returns the list of activations that were removed.
-    pub fn retract_fact(
-        &mut self,
-        fact_id: FactId,
-        fact: &Fact,
-        fact_base: &FactBase,
-    ) -> Vec<Activation> {
-        use rustc_hash::FxHashSet as HashSet;
-        enum Transition {
-            Negative(NodeId, TokenId),
-            Ncc(NccResultRetraction),
-        }
-        ferric_span!(trace_span, "rete_retract", fact_id = ?fact_id);
-
-        let mut removed_activations = Vec::with_capacity(4);
-
-        // 1. Find all tokens containing this fact
-        let affected: HashSet<TokenId> = self.token_store.tokens_containing(fact_id).collect();
-
-        // 2. Compute retraction roots
-        let roots = self.token_store.retraction_roots(&affected);
-
-        // 3. For each root, cascade remove and collect removed tokens
-        let mut all_removed_tokens = Vec::with_capacity(affected.len());
-        for root_id in roots {
-            let removed = self.token_store.remove_cascade(root_id);
-            all_removed_tokens.extend(removed);
-        }
-
-        // New activations that arise during unblocking operations.
-        let mut new_activations = Vec::new();
-
-        // A replacement match must never see the fact being withdrawn.
-        let affected_alpha_mems = self.alpha.memories_containing_fact(fact_id);
-        self.alpha.retract_fact(fact_id, fact);
-
-        // CLIPS retracts the fact's pattern matches one at a time, oldest
-        // memory first. Each match's positive cascade unblocks NCC parents
-        // before the match's own LIFO block list releases negative parents.
-        let ncc_events = self.collect_ncc_result_retractions(&all_removed_tokens);
-        let removed_by_id: rustc_hash::FxHashMap<_, _> = if ncc_events.is_empty() {
-            rustc_hash::FxHashMap::default()
-        } else {
-            all_removed_tokens
-                .iter()
-                .map(|(id, token)| (*id, token))
-                .collect()
-        };
-        let mut transitions: Vec<_> = ncc_events
-            .into_iter()
-            .map(|event| {
-                let memory = self
-                    .retracted_fact_memory(&removed_by_id, event.result, fact_id)
-                    .unwrap_or(u32::MAX);
-                (
-                    (memory, 0, std::cmp::Reverse(event.order)),
-                    Transition::Ncc(event),
-                )
-            })
-            .collect();
-        transitions.extend(
-            self.collect_negative_retractions(fact_id, &affected_alpha_mems)
-                .into_iter()
-                .map(|(memory, order, node, parent)| {
-                    (
-                        (memory.0, 1, std::cmp::Reverse(order)),
-                        Transition::Negative(node, parent),
-                    )
-                }),
-        );
-
-        // Remove stale memory references before newly unblocked paths propagate.
-        for (token_id, token) in &all_removed_tokens {
-            removed_activations.extend(self.agenda.remove_activations_for_token(*token_id));
-            if let Some(memory) = self
-                .find_memory_for_node(token.owner_node)
-                .and_then(|id| self.beta.get_memory_mut(id))
-            {
-                memory.remove_indexed(*token_id, &token.bindings);
-            }
-            self.cleanup_negative_memories_for_token(*token_id, token.owner_node);
-        }
-        transitions.sort_unstable_by_key(|(key, _)| *key);
-        for (_, transition) in transitions {
-            match transition {
-                Transition::Negative(node, parent) => self.apply_negative_retraction(
-                    node,
-                    parent,
-                    fact_id,
-                    fact_base,
-                    &mut new_activations,
-                ),
-                Transition::Ncc(event) => {
-                    self.apply_ncc_result_retraction(event, fact_base, &mut new_activations);
-                }
-            }
-        }
-        self.exists_handle_retraction(
-            fact_id,
-            &affected_alpha_mems,
-            fact_base,
-            &mut new_activations,
-        );
-
-        removed_activations
-    }
-
-    /// The oldest alpha memory through which a removed NCC result holds the
-    /// retracted fact; that pattern match's positive cascade removes it first.
-    fn retracted_fact_memory(
-        &self,
-        removed: &rustc_hash::FxHashMap<TokenId, &Token>,
-        result: TokenId,
-        fact_id: FactId,
-    ) -> Option<u32> {
-        let mut oldest: Option<u32> = None;
-        let mut current = removed.get(&result).copied();
-        // Only removed tokens contain the fact, so the walk stops at the
-        // first surviving ancestor.
-        while let Some(token) = current {
-            if token.fact == Some(fact_id) {
-                if let Some(BetaNode::Join { alpha_memory, .. }) =
-                    self.beta.get_node(token.owner_node)
-                {
-                    oldest =
-                        Some(oldest.map_or(alpha_memory.0, |memory| memory.min(alpha_memory.0)));
-                }
-            }
-            current = token
-                .parent
-                .and_then(|parent| removed.get(&parent).copied());
-        }
-        oldest
-    }
-
-    /// Clear all runtime state (facts, tokens, activations) while preserving the compiled network structure.
-    ///
-    /// This is used during `reset` to return to a clean state before re-asserting deffacts.
-    pub fn clear_working_memory(&mut self) {
-        self.alpha.clear_all_memories();
-        self.token_store.clear();
-        self.beta.clear_all_runtime();
-        self.next_block_order = 0;
-        self.pending_events.clear();
-        self.pending_auto_focus_count = 0;
-        self.pending_ncc_left_count = 0;
-        let strategy = self.agenda.strategy();
-        self.agenda = Agenda::with_strategy(strategy);
-
-        let root_token = self.seed_root_token();
-        let root_children: SmallVec<[NodeId; 8]> = match self.beta.get_node(self.beta.root_id()) {
-            Some(BetaNode::Root { children, .. }) => SmallVec::from_slice(children),
-            _ => return,
-        };
-        // propagate_token visits newer branches first, including this root.
-        let mut new_activations = Vec::new();
-        self.propagate_token(
-            root_token,
-            &root_children,
-            &FactBase::new(),
-            &mut new_activations,
-        );
-    }
-
-    /// Activate newly compiled children of the beta root from the empty LHS
-    /// prefix token.
-    pub(crate) fn activate_root_children(&mut self, children: &[NodeId], fact_base: &FactBase) {
-        if children.is_empty() {
-            return;
-        }
-
-        let root_token = self.seed_root_token();
-        let mut new_activations = Vec::new();
-        self.propagate_token(root_token, children, fact_base, &mut new_activations);
-    }
-
-    /// Populate the beta frontier added by an online rule installation.
-    ///
-    /// Each frontier edge has a parent that existed before compilation and a
-    /// child created by this installation. Left-activating those children from
-    /// the parent's current tokens recursively fills every new descendant
-    /// without replaying into old siblings or terminals.
-    pub(crate) fn initialize_beta_frontier(
-        &mut self,
-        first_new_node: NodeId,
-        fact_base: &FactBase,
-    ) {
-        let root_id = self.beta.root_id();
-        let mut new_activations = Vec::new();
-        // Existing shared results must reach a new NCC partner before its left
-        // frontier is admitted. Otherwise a blocked match transiently activates
-        // and emits an incorrect historical auto-focus notice. Fresh subnetworks
-        // retain their original order: CLIPS emits that transient notice when
-        // the right results are first computed during installation.
-        let mut frontier = self.ncc_shared_results_first(first_new_node);
-        frontier.sort_by_key(|(_, child)| {
-            !matches!(
-                self.beta.get_node(*child),
-                Some(BetaNode::NccPartner { .. })
-            )
-        });
-
-        for (parent_id, new_child) in frontier {
-            if parent_id == root_id {
-                self.activate_root_children(&[new_child], fact_base);
-                continue;
-            }
-
-            let Some(parent_memory_id) = self.beta.memory_id_for_node(parent_id) else {
-                continue;
-            };
-            let mut parent_tokens: SmallVec<[TokenId; 8]> = self
-                .beta
-                .get_memory(parent_memory_id)
-                .map(|memory| memory.iter().collect())
-                .unwrap_or_default();
-
-            let partner_backfill = matches!(
-                self.beta.get_node(new_child),
-                Some(BetaNode::NccPartner { .. })
-            );
-            if partner_backfill {
-                // Existing right-subnetwork supports keep their original
-                // oldest-first chronology when a new partner subscribes.
-                parent_tokens.reverse();
-            }
-            let owns_batch = partner_backfill && self.pending_ncc_results.is_none();
-            if owns_batch {
-                self.pending_ncc_results = Some(NccResultBatch::default());
-            }
-            for parent_token in parent_tokens {
-                self.propagate_token(parent_token, &[new_child], fact_base, &mut new_activations);
-            }
-            if owns_batch {
-                self.flush_ncc_result_batch(fact_base, &mut new_activations);
-            }
         }
     }
 
@@ -745,15 +492,11 @@ impl ReteNetwork {
 
     /// Disable a compiled rule at runtime.
     ///
-    /// Disabling a rule removes any queued activations for that rule and prevents
-    /// new activations from being created for future token propagations.
+    /// Disabling a rule removes its activations and prevents new activations
+    /// from being created for future token propagations.
     pub fn disable_rule(&mut self, rule_id: crate::beta::RuleId) {
         self.disabled_rules.insert(rule_id);
         let _ = self.agenda.remove_activations_for_rule(rule_id);
-        self.pending_events.retain(|event| {
-            !matches!(event,
-            PendingReteEvent::Predicate(pending) if pending.rule == rule_id)
-        });
     }
 
     /// Reclaim rule-exclusive state without replaying facts into live siblings.
@@ -783,16 +526,6 @@ impl ReteNetwork {
             self.disabled_rules.remove(rule);
             self.auto_focus_rules.remove(rule);
         }
-        self.pending_events.retain(|event| match event {
-            PendingReteEvent::Predicate(pending) => retained.contains(&pending.node),
-            PendingReteEvent::NccLeft(pending) => retained.contains(&pending.node),
-            PendingReteEvent::AutoFocus(_) => true,
-        });
-        self.pending_ncc_left_count = self
-            .pending_events
-            .iter()
-            .filter(|event| matches!(event, PendingReteEvent::NccLeft(_)))
-            .count();
         let alpha_memories = self.beta.retain_nodes(&retained);
         let mapping = self.alpha.retain_memories(&alpha_memories);
         self.beta.remap_alpha_memories(&mapping);
@@ -809,14 +542,10 @@ impl ReteNetwork {
     /// Register whether future activations of a rule request auto-focus.
     ///
     /// Register before installing the rule. Changing this flag never creates
-    /// notices for existing activations or erases previously queued notices.
+    /// notices for existing activations. Each new activation of a registered
+    /// rule calls [`MatchHost::auto_focus`] as soon as it is created.
     /// Registrations are transient: hosts must re-register flagged rules after
     /// deserializing a core network, before performing further network work.
-    ///
-    /// Notices arrive as [`PendingReteEvent::AutoFocus`] in the unified queue
-    /// drained by [`Self::pop_pending_event`]. NCC admissions are queued there
-    /// as [`PendingReteEvent::NccLeft`] events, which must be resolved with
-    /// [`Self::resolve_ncc_left_activation`] or NCC rules will not activate.
     pub fn set_rule_auto_focus(&mut self, rule: RuleId, enabled: bool) {
         if enabled {
             self.auto_focus_rules.insert(rule);
@@ -831,162 +560,48 @@ impl ReteNetwork {
         self.auto_focus_rules.contains(&rule)
     }
 
-    /// Pop runtime work in traversal order, including historical auto-focus
-    /// notices. Resolve each predicate or NCC admission before popping the next
-    /// event, allowing newly generated work to precede later siblings.
-    ///
-    /// This is the drain contract for every host: resolve predicates with
-    /// [`Self::resolve_predicate_match`] and NCC admissions with
-    /// [`Self::resolve_ncc_left_activation`] until the queue is empty.
-    pub fn pop_pending_event(&mut self) -> Option<PendingReteEvent> {
-        let event = self.pending_events.pop_front()?;
-        match event {
-            PendingReteEvent::AutoFocus(_) => self.pending_auto_focus_count -= 1,
-            PendingReteEvent::NccLeft(_) => self.pending_ncc_left_count -= 1,
-            PendingReteEvent::Predicate(_) => {}
-        }
-        Some(event)
-    }
-
-    /// Pop the next runtime predicate evaluation requested by token propagation.
-    ///
-    /// This compatibility API leaves auto-focus notices queued and cannot
-    /// resolve NCC admissions. NCC admissions are queued as
-    /// [`PendingReteEvent::NccLeft`] events behind pending predicates, with or
-    /// without auto-focus, and must be resolved through
-    /// [`Self::pop_pending_event`] and [`Self::resolve_ncc_left_activation`] or
-    /// NCC rules will not activate. Rather than skip one, this returns `None`
-    /// while an NCC admission precedes the next predicate. Use
-    /// [`Self::pop_pending_event`] instead.
-    pub fn pop_pending_predicate_match(&mut self) -> Option<PendingPredicateMatch> {
-        let index = self.pending_events.iter().position(|event| {
-            matches!(
-                event,
-                PendingReteEvent::Predicate(_) | PendingReteEvent::NccLeft(_)
-            )
-        })?;
-        if matches!(self.pending_events[index], PendingReteEvent::NccLeft(_)) {
-            return None;
-        }
-        match self.pending_events.remove(index)? {
-            PendingReteEvent::Predicate(pending) => Some(pending),
-            PendingReteEvent::AutoFocus(_) | PendingReteEvent::NccLeft(_) => {
-                unreachable!("selected predicate event")
-            }
-        }
-    }
-
-    /// Admit an NCC left match after earlier predicates have established their
-    /// right-side supports. Removed nodes and stale parent tokens are ignored.
-    pub fn resolve_ncc_left_activation(
+    /// Add a token to the store and to its owner's (indexed) beta memory.
+    fn store_token(
         &mut self,
-        pending: PendingNccLeftActivation,
-        fact_base: &FactBase,
-    ) -> Vec<ActivationId> {
-        let Some(BetaNode::Ncc { parent, .. }) = self.beta.get_node(pending.node) else {
-            return Vec::new();
+        memory: BetaMemoryId,
+        token: Token,
+        lengths: Option<SmallVec<[usize; 2]>>,
+    ) -> TokenId {
+        let token_id = if let Some(lengths) = lengths {
+            self.token_store.insert_sequence_match(token, lengths)
+        } else {
+            self.token_store.insert(token)
         };
-        if !self
-            .token_store
-            .get(pending.parent_token)
-            .is_some_and(|token| token.owner_node == *parent)
-        {
-            return Vec::new();
+        if let Some(memory) = self.beta.get_memory_mut(memory) {
+            let bindings = &self
+                .token_store
+                .get(token_id)
+                .expect("stored token must exist")
+                .bindings;
+            memory.insert_indexed(token_id, bindings);
         }
-        let waiting_events = self.pending_events.len();
-        let mut new_activations = Vec::new();
-        self.ncc_left_activate_now(
-            pending.node,
-            pending.parent_token,
-            fact_base,
-            &mut new_activations,
-        );
-        // Continuations always retain traversal order even if their original
-        // auto-focus registration was removed before the host drained them.
-        self.pending_events
-            .rotate_right(self.pending_events.len() - waiting_events);
-        new_activations
+        token_id
     }
 
-    /// Resolve one pending predicate evaluation.
-    ///
-    /// A passing predicate creates a factless pass-through token owned by the
-    /// predicate node and continues normal propagation. A failing predicate
-    /// creates no token, so no terminal token or agenda activation can exist for
-    /// that partial match.
-    pub fn resolve_predicate_match(
+    /// Store the factless token with which a filtering node (test, negative,
+    /// NCC or exists) passes a parent match on.
+    fn store_passthrough(
         &mut self,
-        pending: PendingPredicateMatch,
-        passed: bool,
-        fact_base: &FactBase,
-    ) -> Vec<ActivationId> {
-        let Some(parent_token) = self.token_store.get(pending.parent_token).cloned() else {
-            return Vec::new();
-        };
-        self.resolve_predicate_match_with_parent(pending, passed, parent_token, fact_base)
-    }
-
-    /// Resolve a predicate using a caller-owned snapshot of its parent token.
-    ///
-    /// This avoids cloning the same bindings twice when the runtime already
-    /// needed a token snapshot to evaluate the predicate. The live parent is
-    /// still checked before a passing token is admitted.
-    pub fn resolve_predicate_match_with_parent(
-        &mut self,
-        pending: PendingPredicateMatch,
-        passed: bool,
-        parent_token: Token,
-        fact_base: &FactBase,
-    ) -> Vec<ActivationId> {
-        if self.token_store.get(pending.parent_token).is_none() {
-            return Vec::new();
-        }
-        let Some(BetaNode::Predicate {
-            rule,
-            condition_index,
+        node: NodeId,
+        memory: BetaMemoryId,
+        parent: TokenId,
+        bindings: BindingSet,
+    ) -> TokenId {
+        self.store_token(
             memory,
-            children,
-            ..
-        }) = self.beta.get_node(pending.node)
-        else {
-            return Vec::new();
-        };
-        if *rule != pending.rule || *condition_index != pending.condition_index {
-            return Vec::new();
-        }
-
-        let memory = *memory;
-        let children = children.clone();
-        if !passed {
-            return Vec::new();
-        }
-
-        let token = Token {
-            fact: None,
-            bindings: parent_token.bindings,
-            parent: Some(pending.parent_token),
-            owner_node: pending.node,
-        };
-        let token_id = self.token_store.insert(token);
-        let bindings = &self
-            .token_store
-            .get(token_id)
-            .expect("new predicate token must exist")
-            .bindings;
-        self.beta
-            .get_memory_mut(memory)
-            .expect("predicate beta memory must exist")
-            .insert_indexed(token_id, bindings);
-
-        let mut new_activations = Vec::new();
-        let waiting_events = self.pending_events.len();
-        self.propagate_token(token_id, &children, fact_base, &mut new_activations);
-        // Expand the consumed predicate at its original traversal position,
-        // before later siblings, as CLIPS evaluates test CEs inline and depth
-        // first. Nested predicates keep their own positions.
-        let generated_events = self.pending_events.len() - waiting_events;
-        self.pending_events.rotate_right(generated_events);
-        new_activations
+            Token {
+                fact: None,
+                bindings,
+                parent: Some(parent),
+                owner_node: node,
+            },
+            None,
+        )
     }
 
     /// Capture existing right-join parents without allowing propagation to grow
@@ -1014,6 +629,485 @@ impl ReteNetwork {
             .unwrap_or_default()
     }
 
+    /// Find the beta memory associated with a node.
+    ///
+    /// Returns the node's own beta memory, including the root memory.
+    fn find_memory_for_node(&self, node_id: NodeId) -> Option<BetaMemoryId> {
+        self.beta.memory_id_for_node(node_id)
+    }
+
+    /// Preserve the outer CE basis without changing positive-only fact binding indices.
+    pub(crate) fn activation_recency(
+        &self,
+        mut token_id: TokenId,
+        facts: &FactBase,
+    ) -> Option<SmallVec<[RecencyTag; 4]>> {
+        let mut recency = SmallVec::new();
+        loop {
+            let token = self.token_store.get(token_id)?;
+            match self.beta.get_node(token.owner_node)? {
+                BetaNode::Join { .. } => {
+                    let timestamp = facts.get(token.fact?)?.timestamp;
+                    recency.push(RecencyTag::from_timestamp(timestamp)?);
+                }
+                BetaNode::Negative { .. } | BetaNode::Ncc { .. } | BetaNode::Exists { .. } => {
+                    recency.push(RecencyTag::ABSENT);
+                }
+                BetaNode::Predicate { parent, .. } => {
+                    // A leading test uses CLIPS' dummy initial basis. Later tests
+                    // filter an existing basis without adding another position.
+                    if *parent == self.beta.root_id() {
+                        recency.push(RecencyTag::ABSENT);
+                    }
+                }
+                BetaNode::Root { .. } => {
+                    if recency.is_empty() {
+                        recency.push(RecencyTag::ABSENT);
+                    }
+                }
+                BetaNode::Terminal { .. } | BetaNode::NccPartner { .. } => return None,
+            }
+            let Some(parent) = token.parent else { break };
+            token_id = parent;
+        }
+        recency.reverse();
+        Some(recency)
+    }
+
+    /// Verify cross-structure consistency for the full rete network.
+    /// Available in all profiles so dependent crates can run release tests.
+    pub fn debug_assert_consistency(&self) {
+        self.validate_consistency()
+            .expect("RETE consistency violation");
+    }
+
+    /// Assert a fact into a network that has no host.
+    ///
+    /// Without a [`MatchHost`] no test CE passes and auto-focus is not
+    /// reported. Networks that need either use [`NetworkDrive::assert_fact`].
+    /// `fact` is the fact that `fact_base` holds under `fact_id`.
+    ///
+    /// Returns the list of activation IDs created.
+    pub fn assert_fact(
+        &mut self,
+        fact_id: FactId,
+        fact: &Fact,
+        fact_base: &FactBase,
+    ) -> Vec<ActivationId> {
+        debug_assert!(
+            fact_base
+                .get(fact_id)
+                .is_some_and(|entry| entry.fact.structural_eq(fact)),
+            "an asserted fact must be in the fact base"
+        );
+        self.hostless(fact_base).assert_fact(fact_id)
+    }
+
+    /// Retract a fact from a network that has no host (see
+    /// [`Self::assert_fact`]).
+    ///
+    /// Returns the list of activations that were removed.
+    pub fn retract_fact(
+        &mut self,
+        fact_id: FactId,
+        fact: &Fact,
+        fact_base: &FactBase,
+    ) -> Vec<Activation> {
+        self.hostless(fact_base).retract_fact(fact_id, fact)
+    }
+
+    /// Clear the working memory of a network that has no host (see
+    /// [`Self::assert_fact`]).
+    pub fn clear_working_memory(&mut self) {
+        self.hostless(&FactBase::new()).clear_working_memory();
+    }
+
+    pub(crate) fn hostless<'a>(
+        &'a mut self,
+        facts: &'a FactBase,
+    ) -> NetworkDrive<impl MatchHost + 'a> {
+        NetworkDrive::new(Hostless { rete: self, facts })
+    }
+
+    /// Fallible consistency checks, also available to release-built consumers.
+    #[doc(hidden)]
+    pub fn validate_consistency(&self) -> Result<(), String> {
+        // --- Substructure checks ---
+        self.token_store.validate_consistency()?;
+        self.alpha.validate_consistency()?;
+        self.beta.validate_consistency()?;
+        self.agenda.validate_consistency()?;
+
+        // Cross-check: every token referenced by beta memories exists in TokenStore.
+        for memory_id in self.beta.memory_ids() {
+            if let Some(memory) = self.beta.get_memory(memory_id) {
+                for token_id in memory.iter() {
+                    crate::snapshot::require!(
+                        self.token_store.get(token_id).is_some(),
+                        "beta memory {memory_id:?} references non-existent token {token_id:?}"
+                    );
+                }
+            }
+        }
+
+        // The root memory is the canonical empty LHS prefix and must contain
+        // exactly one factless, parentless token.
+        let root_id = self.beta.root_id();
+        let root_memory = self
+            .beta
+            .memory_id_for_node(root_id)
+            .and_then(|memory_id| self.beta.get_memory(memory_id))
+            .ok_or("beta root memory must exist")?;
+        crate::snapshot::require_eq!(
+            root_memory.len(),
+            1,
+            "beta root memory must contain exactly one token"
+        );
+        let root_token = self
+            .token_store
+            .get(
+                root_memory
+                    .iter()
+                    .next()
+                    .ok_or("beta root token must exist")?,
+            )
+            .ok_or("beta root token must be present in the token store")?;
+        crate::snapshot::require_eq!(root_token.owner_node, root_id);
+        crate::snapshot::require!(root_token.fact.is_none());
+        crate::snapshot::require!(root_token.parent.is_none());
+        crate::snapshot::require_eq!(root_token.bindings.bound_count(), 0);
+
+        // Cross-check: every token referenced by an agenda activation exists.
+        for activation in self.agenda.iter_activations() {
+            crate::snapshot::require!(
+                self.token_store.get(activation.token).is_some(),
+                "activation for rule {:?} references non-existent token {:?}",
+                activation.rule,
+                activation.token
+            );
+        }
+
+        Ok(())
+    }
+}
+
+/// One operation on a host's network, propagated depth first.
+///
+/// Dereferences to the host's network, so propagation reads like the network's
+/// own methods. Nothing borrowed from the network or the facts can be held
+/// across a propagation step, because that step may call [`MatchHost::test`].
+pub struct NetworkDrive<H: MatchHost> {
+    host: H,
+    new_activations: Vec<ActivationId>,
+}
+
+impl<H: MatchHost> Deref for NetworkDrive<H> {
+    type Target = ReteNetwork;
+
+    fn deref(&self) -> &ReteNetwork {
+        self.host.network()
+    }
+}
+
+impl<H: MatchHost> DerefMut for NetworkDrive<H> {
+    fn deref_mut(&mut self) -> &mut ReteNetwork {
+        self.host.split().0
+    }
+}
+
+impl<H: MatchHost> NetworkDrive<H> {
+    #[must_use]
+    pub fn new(host: H) -> Self {
+        Self {
+            host,
+            new_activations: Vec::new(),
+        }
+    }
+
+    /// Propagate a fact that the host has just added to its facts.
+    ///
+    /// Passes the fact through the alpha network, performs right activations
+    /// on all subscribed join nodes, and produces activations at terminal nodes.
+    ///
+    /// Returns the list of activation IDs created.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the host's facts do not hold `fact_id`.
+    pub fn assert_fact(mut self, fact_id: FactId) -> Vec<ActivationId> {
+        ferric_span!(trace_span, "rete_assert", fact_id = ?fact_id);
+        let (rete, facts) = self.host.split();
+        let fact = &facts
+            .get(fact_id)
+            .expect("an asserted fact must be in the host's facts")
+            .fact;
+
+        // 1. Propagate through alpha network
+        let affected_memories = rete.alpha.assert_fact(fact_id, fact);
+
+        // Capture positive parents before any propagation. A new left token can
+        // already join this fact downstream and must not receive it twice.
+        let mut right_activations: SmallVec<[RightActivation; 4]> = SmallVec::new();
+        for &alpha_mem_id in &affected_memories {
+            for &node in rete.beta.join_nodes_for_alpha(alpha_mem_id) {
+                right_activations.push(RightActivation::Join(
+                    node,
+                    rete.right_parent_candidates(node, fact),
+                ));
+            }
+            right_activations.extend(
+                rete.beta
+                    .negative_nodes_for_alpha(alpha_mem_id)
+                    .iter()
+                    .copied()
+                    .map(RightActivation::Negative),
+            );
+            right_activations.extend(
+                rete.beta
+                    .exists_nodes_for_alpha(alpha_mem_id)
+                    .iter()
+                    .copied()
+                    .map(RightActivation::Exists),
+            );
+        }
+        // Node IDs increase across installation and are not recycled when rules
+        // are removed. Ferric visits every subscriber newest node first, in one
+        // order across alpha memories and positive/negative/exists kinds. CLIPS
+        // instead walks each pattern's subscribers in turn, so ties between
+        // subscribers of different patterns can differ.
+        right_activations.sort_unstable_by_key(|activation| std::cmp::Reverse(activation.node().0));
+        for activation in right_activations {
+            match activation {
+                RightActivation::Join(node, parents) => self.right_activate(node, parents, fact_id),
+                RightActivation::Negative(node) => self.negative_right_activate(node, fact_id),
+                RightActivation::Exists(node) => self.exists_right_activate(node, fact_id),
+            }
+        }
+        self.new_activations
+    }
+
+    /// Retract a fact that the host has just removed from its facts.
+    ///
+    /// Removes all tokens containing this fact (cascading), cleans up beta memories
+    /// and the agenda, and removes the fact from alpha memories.
+    ///
+    /// Returns the list of activations that were removed.
+    pub fn retract_fact(mut self, fact_id: FactId, fact: &Fact) -> Vec<Activation> {
+        use rustc_hash::FxHashSet as HashSet;
+        enum Transition {
+            Negative(NodeId, TokenId),
+            Ncc(NccResultRetraction),
+        }
+        ferric_span!(trace_span, "rete_retract", fact_id = ?fact_id);
+
+        let mut removed_activations = Vec::with_capacity(4);
+
+        // 1. Find all tokens containing this fact
+        let affected: HashSet<TokenId> = self.token_store.tokens_containing(fact_id).collect();
+
+        // 2. Compute retraction roots
+        let roots = self.token_store.retraction_roots(&affected);
+
+        // 3. For each root, cascade remove and collect removed tokens
+        let mut all_removed_tokens = Vec::with_capacity(affected.len());
+        for root_id in roots {
+            let removed = self.token_store.remove_cascade(root_id);
+            all_removed_tokens.extend(removed);
+        }
+
+        // A replacement match must never see the fact being withdrawn.
+        let affected_alpha_mems = self.alpha.memories_containing_fact(fact_id);
+        self.alpha.retract_fact(fact_id, fact);
+
+        // CLIPS retracts the fact's pattern matches one at a time, oldest
+        // memory first. Each match's positive cascade unblocks NCC parents
+        // before the match's own LIFO block list releases negative parents.
+        let ncc_events = self.collect_ncc_result_retractions(&all_removed_tokens);
+        let removed_by_id: rustc_hash::FxHashMap<_, _> = if ncc_events.is_empty() {
+            rustc_hash::FxHashMap::default()
+        } else {
+            all_removed_tokens
+                .iter()
+                .map(|(id, token)| (*id, token))
+                .collect()
+        };
+        let mut transitions: Vec<_> = ncc_events
+            .into_iter()
+            .map(|event| {
+                let memory = self
+                    .retracted_fact_memory(&removed_by_id, event.result, fact_id)
+                    .unwrap_or(u32::MAX);
+                (
+                    (memory, 0, std::cmp::Reverse(event.order)),
+                    Transition::Ncc(event),
+                )
+            })
+            .collect();
+        transitions.extend(
+            self.collect_negative_retractions(fact_id, &affected_alpha_mems)
+                .into_iter()
+                .map(|(memory, order, node, parent)| {
+                    (
+                        (memory.0, 1, std::cmp::Reverse(order)),
+                        Transition::Negative(node, parent),
+                    )
+                }),
+        );
+
+        // Remove stale memory references before newly unblocked paths propagate.
+        for (token_id, token) in &all_removed_tokens {
+            removed_activations.extend(self.agenda.remove_activations_for_token(*token_id));
+            if let Some(memory) = self.find_memory_for_node(token.owner_node) {
+                if let Some(memory) = self.beta.get_memory_mut(memory) {
+                    memory.remove_indexed(*token_id, &token.bindings);
+                }
+            }
+            self.cleanup_negative_memories_for_token(*token_id, token.owner_node);
+        }
+        transitions.sort_unstable_by_key(|(key, _)| *key);
+        for (_, transition) in transitions {
+            match transition {
+                Transition::Negative(node, parent) => {
+                    self.apply_negative_retraction(node, parent, fact_id);
+                }
+                Transition::Ncc(event) => self.apply_ncc_result_retraction(event),
+            }
+        }
+        self.exists_handle_retraction(fact_id, &affected_alpha_mems);
+
+        removed_activations
+    }
+
+    /// The oldest alpha memory through which a removed NCC result holds the
+    /// retracted fact; that pattern match's positive cascade removes it first.
+    fn retracted_fact_memory(
+        &self,
+        removed: &rustc_hash::FxHashMap<TokenId, &Token>,
+        result: TokenId,
+        fact_id: FactId,
+    ) -> Option<u32> {
+        let mut oldest: Option<u32> = None;
+        let mut current = removed.get(&result).copied();
+        // Only removed tokens contain the fact, so the walk stops at the
+        // first surviving ancestor.
+        while let Some(token) = current {
+            if token.fact == Some(fact_id) {
+                if let Some(BetaNode::Join { alpha_memory, .. }) =
+                    self.beta.get_node(token.owner_node)
+                {
+                    oldest =
+                        Some(oldest.map_or(alpha_memory.0, |memory| memory.min(alpha_memory.0)));
+                }
+            }
+            current = token
+                .parent
+                .and_then(|parent| removed.get(&parent).copied());
+        }
+        oldest
+    }
+
+    /// Clear all runtime state (tokens, activations) while preserving the
+    /// compiled network structure, then match every rule whose LHS can start
+    /// without a fact. The host clears its facts first.
+    ///
+    /// This is used during `reset` to return to a clean state before re-asserting deffacts.
+    pub fn clear_working_memory(mut self) {
+        self.alpha.clear_all_memories();
+        self.token_store.clear();
+        self.beta.clear_all_runtime();
+        self.next_block_order = 0;
+        // Only a host that panicked during a drive leaves a batch behind.
+        self.pending_ncc_results = None;
+        let strategy = self.agenda.strategy();
+        self.agenda = Agenda::with_strategy(strategy);
+
+        let root_token = self.seed_root_token();
+        let root_children: SmallVec<[NodeId; 8]> = match self.beta.get_node(self.beta.root_id()) {
+            Some(BetaNode::Root { children, .. }) => SmallVec::from_slice(children),
+            _ => return,
+        };
+        // propagate_token visits newer branches first, including this root.
+        self.propagate_token(root_token, &root_children);
+    }
+
+    /// Match a rule that [`ReteCompiler`](crate::ReteCompiler) has just added
+    /// to the network against the facts already present.
+    pub fn prime_rule(mut self, priming: &RulePriming) {
+        match &priming.0 {
+            Priming::RootChildren(children) => self.activate_root_children(children),
+            Priming::Frontier(first_new_node) => self.initialize_beta_frontier(*first_new_node),
+        }
+    }
+
+    /// Activate newly compiled children of the beta root from the empty LHS
+    /// prefix token.
+    fn activate_root_children(&mut self, children: &[NodeId]) {
+        if children.is_empty() {
+            return;
+        }
+
+        let root_token = self.seed_root_token();
+        self.propagate_token(root_token, children);
+    }
+
+    /// Populate the beta frontier added by an online rule installation.
+    ///
+    /// Each frontier edge has a parent that existed before compilation and a
+    /// child created by this installation. Left-activating those children from
+    /// the parent's current tokens recursively fills every new descendant
+    /// without replaying into old siblings or terminals.
+    fn initialize_beta_frontier(&mut self, first_new_node: NodeId) {
+        let root_id = self.beta.root_id();
+        // Existing shared results must reach a new NCC partner before its left
+        // frontier is admitted. Otherwise a blocked match transiently activates
+        // and emits an incorrect historical auto-focus notice. Fresh subnetworks
+        // retain their original order: CLIPS emits that transient notice when
+        // the right results are first computed during installation.
+        let mut frontier = self.ncc_shared_results_first(first_new_node);
+        frontier.sort_by_key(|(_, child)| {
+            !matches!(
+                self.beta.get_node(*child),
+                Some(BetaNode::NccPartner { .. })
+            )
+        });
+
+        for (parent_id, new_child) in frontier {
+            if parent_id == root_id {
+                self.activate_root_children(&[new_child]);
+                continue;
+            }
+
+            let Some(parent_memory_id) = self.beta.memory_id_for_node(parent_id) else {
+                continue;
+            };
+            let mut parent_tokens: SmallVec<[TokenId; 8]> = self
+                .beta
+                .get_memory(parent_memory_id)
+                .map(|memory| memory.iter().collect())
+                .unwrap_or_default();
+
+            let partner_backfill = matches!(
+                self.beta.get_node(new_child),
+                Some(BetaNode::NccPartner { .. })
+            );
+            if partner_backfill {
+                // Existing right-subnetwork supports keep their original
+                // oldest-first chronology when a new partner subscribes.
+                parent_tokens.reverse();
+            }
+            let owns_batch = partner_backfill && self.pending_ncc_results.is_none();
+            if owns_batch {
+                self.pending_ncc_results = Some(NccResultBatch::default());
+            }
+            for parent_token in parent_tokens {
+                self.propagate_token(parent_token, &[new_child]);
+            }
+            if owns_batch {
+                self.flush_ncc_result_batch();
+            }
+        }
+    }
+
     /// Perform a right activation on a join node.
     ///
     /// When a new fact enters an alpha memory, this function:
@@ -1025,9 +1119,6 @@ impl ReteNetwork {
         join_node_id: NodeId,
         parent_tokens: SmallVec<[TokenId; 8]>,
         fact_id: FactId,
-        fact: &Fact,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
     ) {
         ferric_span!(trace_span, "rete_right_activate", node = ?join_node_id);
         // A CLIPS NCC subnetwork completes independently of its outer matches.
@@ -1038,31 +1129,15 @@ impl ReteNetwork {
             self.pending_ncc_results = Some(NccResultBatch::default());
         }
         for parent_token_id in parent_tokens {
-            self.propagate_join_fact(
-                join_node_id,
-                parent_token_id,
-                fact_id,
-                fact,
-                fact_base,
-                new_activations,
-            );
+            self.propagate_join_fact(join_node_id, parent_token_id, fact_id);
         }
         if owns_batch {
-            self.flush_ncc_result_batch(fact_base, new_activations);
+            self.flush_ncc_result_batch();
         }
     }
 
     /// Emit one positive token for each positional match of the same fact.
-    #[allow(clippy::too_many_arguments)]
-    fn propagate_join_fact(
-        &mut self,
-        node: NodeId,
-        parent: TokenId,
-        fact_id: FactId,
-        fact: &Fact,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
+    fn propagate_join_fact(&mut self, node: NodeId, parent: TokenId, fact_id: FactId) {
         let Some(BetaNode::Join {
             tests,
             bindings,
@@ -1075,6 +1150,10 @@ impl ReteNetwork {
         let Some(parent_token) = self.token_store.get(parent) else {
             return;
         };
+        let Some(entry) = self.host.facts().get(fact_id) else {
+            return;
+        };
+        let fact = &entry.fact;
         let Some(sequence) = sequence.as_deref() else {
             // Ordinary joins reject before copying bindings and copy exactly
             // once for a successful match, as in the scalar-only network.
@@ -1087,15 +1166,7 @@ impl ReteNetwork {
                     extracted.set(variable, ValueRef::new(value.clone()));
                 }
             }
-            self.emit_join_match(
-                node,
-                parent,
-                fact_id,
-                extracted,
-                None,
-                fact_base,
-                new_activations,
-            );
+            self.emit_join_match(node, parent, fact_id, extracted, None);
             return;
         };
         // Matching reads only the fact and parent bindings, so collect every
@@ -1105,19 +1176,10 @@ impl ReteNetwork {
             if self.token_store.get(parent).is_none() {
                 break;
             }
-            self.emit_join_match(
-                node,
-                parent,
-                fact_id,
-                bindings,
-                Some(lengths),
-                fact_base,
-                new_activations,
-            );
+            self.emit_join_match(node, parent, fact_id, bindings, Some(lengths));
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn emit_join_match(
         &mut self,
         node: NodeId,
@@ -1125,8 +1187,6 @@ impl ReteNetwork {
         fact_id: FactId,
         bindings: BindingSet,
         lengths: Option<SmallVec<[usize; 2]>>,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
     ) {
         let Some(BetaNode::Join {
             memory, children, ..
@@ -1141,16 +1201,8 @@ impl ReteNetwork {
             parent: Some(parent),
             owner_node: node,
         };
-        let token_id = if let Some(lengths) = lengths {
-            self.token_store.insert_sequence_match(token, lengths)
-        } else {
-            self.token_store.insert(token)
-        };
-        if let Some(memory) = self.beta.get_memory_mut(memory) {
-            let bindings = &self.token_store.get(token_id).unwrap().bindings;
-            memory.insert_indexed(token_id, bindings);
-        }
-        self.propagate_token(token_id, &children, fact_base, new_activations);
+        let token_id = self.store_token(memory, token, lengths);
+        self.propagate_token(token_id, &children);
     }
 
     /// Perform a left activation on a join node.
@@ -1159,13 +1211,7 @@ impl ReteNetwork {
     /// 1. Gets all facts from the join's alpha memory
     /// 2. For each fact, evaluates join tests against the parent token
     /// 3. If tests pass, creates a new child token and propagates it
-    fn left_activate(
-        &mut self,
-        join_node_id: NodeId,
-        parent_token_id: TokenId,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
+    fn left_activate(&mut self, join_node_id: NodeId, parent_token_id: TokenId) {
         ferric_span!(trace_span, "rete_left_activate", node = ?join_node_id);
         let Some(BetaNode::Join {
             alpha_memory,
@@ -1188,17 +1234,7 @@ impl ReteNetwork {
             &parent_token.bindings,
         );
         for fact_id in fact_ids {
-            let Some(entry) = fact_base.get(fact_id) else {
-                continue;
-            };
-            self.propagate_join_fact(
-                join_node_id,
-                parent_token_id,
-                fact_id,
-                &entry.fact,
-                fact_base,
-                new_activations,
-            );
+            self.propagate_join_fact(join_node_id, parent_token_id, fact_id);
         }
     }
 
@@ -1208,13 +1244,7 @@ impl ReteNetwork {
     /// 1. Check all facts in the alpha memory using join tests
     /// 2. If ANY fact matches, the token is blocked (stored in negative memory)
     /// 3. If NO facts match, create a pass-through token and propagate downstream
-    fn negative_left_activate(
-        &mut self,
-        neg_node_id: NodeId,
-        parent_token_id: TokenId,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
+    fn negative_left_activate(&mut self, neg_node_id: NodeId, parent_token_id: TokenId) {
         let Some(neg_node) = self.beta.get_node(neg_node_id) else {
             return;
         };
@@ -1260,7 +1290,7 @@ impl ReteNetwork {
 
         let mut blocking_facts = Vec::new();
         for fact_id in fact_ids {
-            let Some(fact_entry) = fact_base.get(fact_id) else {
+            let Some(fact_entry) = self.host.facts().get(fact_id) else {
                 continue;
             };
             let fact = &fact_entry.fact;
@@ -1277,20 +1307,12 @@ impl ReteNetwork {
 
         if blocking_facts.is_empty() {
             // No matching facts → unblocked. Create pass-through token and propagate.
-            let passthrough_token = Token {
-                fact: None,
-                bindings: parent_bindings,
-                parent: Some(parent_token_id),
-                owner_node: neg_node_id,
-            };
-
-            let pt_id = self.token_store.insert(passthrough_token);
-
-            // Add to negative node's beta memory (with index maintenance)
-            if let Some(memory) = self.beta.get_memory_mut(beta_memory_id) {
-                let bindings = &self.token_store.get(pt_id).unwrap().bindings;
-                memory.insert_indexed(pt_id, bindings);
-            }
+            let pt_id = self.store_passthrough(
+                neg_node_id,
+                beta_memory_id,
+                parent_token_id,
+                parent_bindings,
+            );
 
             // Track as unblocked
             if let Some(neg_mem) = self.beta.get_neg_memory_mut(neg_memory_id) {
@@ -1298,7 +1320,7 @@ impl ReteNetwork {
             }
 
             // Propagate to children
-            self.propagate_token(pt_id, &children, fact_base, new_activations);
+            self.propagate_token(pt_id, &children);
         } else {
             // Candidate facts are oldest first. Only the chosen first support
             // owns a block-list position; later supports remain for migration.
@@ -1318,14 +1340,7 @@ impl ReteNetwork {
     /// 2. For a newly blocked parent:
     ///    - Cascade-retract the pass-through token (removes downstream tokens/activations)
     ///    - Move from unblocked to blocked in negative memory
-    fn negative_right_activate(
-        &mut self,
-        neg_node_id: NodeId,
-        fact_id: FactId,
-        fact: &Fact,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
+    fn negative_right_activate(&mut self, neg_node_id: NodeId, fact_id: FactId) {
         let Some(neg_node) = self.beta.get_node(neg_node_id) else {
             return;
         };
@@ -1361,15 +1376,21 @@ impl ReteNetwork {
             .collect();
         let blocked_parents: Vec<TokenId> = neg_mem.blocked_parents().collect();
 
+        let (rete, facts) = self.host.split();
+        let Some(entry) = facts.get(fact_id) else {
+            return;
+        };
+        let fact = &entry.fact;
+
         // A blocked parent has no pass-through token, but still needs every
         // later matching fact recorded. Otherwise retracting its first blocker
         // would allow it through while another blocker remains in working memory.
         for parent_token_id in blocked_parents {
-            let Some(parent_token) = self.token_store.get(parent_token_id) else {
+            let Some(parent_token) = rete.token_store.get(parent_token_id) else {
                 continue;
             };
             if evaluate_pattern(fact, parent_token, &tests, sequence.as_deref()) {
-                if let Some(neg_mem) = self.beta.get_neg_memory_mut(neg_memory_id) {
+                if let Some(neg_mem) = rete.beta.get_neg_memory_mut(neg_memory_id) {
                     neg_mem.add_blocker(parent_token_id, fact_id, 0);
                 }
             }
@@ -1379,7 +1400,7 @@ impl ReteNetwork {
         let mut to_block = Vec::new();
         for (parent_token_id, passthrough_id) in unblocked_entries {
             // Evaluate join tests using the pass-through token's bindings
-            let Some(pt_token) = self.token_store.get(passthrough_id) else {
+            let Some(pt_token) = rete.token_store.get(passthrough_id) else {
                 continue;
             };
 
@@ -1400,7 +1421,7 @@ impl ReteNetwork {
             // Cascade-retract the pass-through token (removes from beta memory, cleans downstream).
             // If the pass-through was an NCC subnetwork result, retract_token_cascade also
             // decrements the NCC result count and potentially unblocks the NCC parent.
-            self.retract_token_cascade(passthrough_id, beta_memory_id, fact_base, new_activations);
+            self.retract_token_cascade(passthrough_id, beta_memory_id);
         }
     }
 
@@ -1447,14 +1468,7 @@ impl ReteNetwork {
         events
     }
 
-    fn apply_negative_retraction(
-        &mut self,
-        node: NodeId,
-        parent: TokenId,
-        fact_id: FactId,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
+    fn apply_negative_retraction(&mut self, node: NodeId, parent: TokenId, fact_id: FactId) {
         if self.token_store.get(parent).is_none() {
             return;
         }
@@ -1489,23 +1503,12 @@ impl ReteNetwork {
             .expect("live parent")
             .bindings
             .clone();
-        let pt = self.token_store.insert(Token {
-            fact: None,
-            bindings: parent_bindings,
-            parent: Some(parent),
-            owner_node: node,
-        });
-        if let Some(memory) = self.beta.get_memory_mut(memory) {
-            memory.insert_indexed(
-                pt,
-                &self.token_store.get(pt).expect("new pass-through").bindings,
-            );
-        }
+        let pt = self.store_passthrough(node, memory, parent, parent_bindings);
         self.beta
             .get_neg_memory_mut(neg_memory)
             .expect("existing negative memory")
             .set_unblocked(parent, pt);
-        self.propagate_token(pt, &children, fact_base, new_activations);
+        self.propagate_token(pt, &children);
     }
 
     /// Cascade-retract a single token and all its descendants.
@@ -1516,13 +1519,7 @@ impl ReteNetwork {
     /// parent token if the count reaches zero.
     ///
     /// Used by negative node blocking and NCC partner blocking to retract pass-through tokens.
-    fn retract_token_cascade(
-        &mut self,
-        token_id: TokenId,
-        _owner_memory: BetaMemoryId,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
+    fn retract_token_cascade(&mut self, token_id: TokenId, _owner_memory: BetaMemoryId) {
         let removed = self.token_store.remove_cascade(token_id);
 
         let mut transitions = self.collect_ncc_result_retractions(&removed);
@@ -1542,7 +1539,7 @@ impl ReteNetwork {
             self.cleanup_negative_memories_for_token(tid, token.owner_node);
         }
         for transition in transitions {
-            self.apply_ncc_result_retraction(transition, fact_base, new_activations);
+            self.apply_ncc_result_retraction(transition);
         }
     }
 
@@ -1594,35 +1591,7 @@ impl ReteNetwork {
     /// When a parent token enters an NCC node, check the subnetwork result count.
     /// If the count is 0 (no conjunction matches), create a pass-through token and propagate.
     /// If the count > 0, the token is blocked (do nothing).
-    fn ncc_left_activate(
-        &mut self,
-        ncc_node_id: NodeId,
-        parent_token_id: TokenId,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
-        // Wait behind earlier predicate evaluations and NCC admissions, which
-        // may still establish this token's blockers. Auto-focus notices alone
-        // cannot, so they never delay an admission.
-        if self.pending_events.len() > self.pending_auto_focus_count {
-            self.pending_events
-                .push_back(PendingReteEvent::NccLeft(PendingNccLeftActivation {
-                    node: ncc_node_id,
-                    parent_token: parent_token_id,
-                }));
-            self.pending_ncc_left_count += 1;
-            return;
-        }
-        self.ncc_left_activate_now(ncc_node_id, parent_token_id, fact_base, new_activations);
-    }
-
-    fn ncc_left_activate_now(
-        &mut self,
-        ncc_node_id: NodeId,
-        parent_token_id: TokenId,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
+    fn ncc_left_activate(&mut self, ncc_node_id: NodeId, parent_token_id: TokenId) {
         let Some(ncc_node) = self.beta.get_node(ncc_node_id) else {
             return;
         };
@@ -1661,20 +1630,12 @@ impl ReteNetwork {
             };
             let parent_bindings = parent_token.bindings.clone();
 
-            let passthrough_token = Token {
-                fact: None,
-                bindings: parent_bindings,
-                parent: Some(parent_token_id),
-                owner_node: ncc_node_id,
-            };
-
-            let pt_id = self.token_store.insert(passthrough_token);
-
-            // Add to NCC node's beta memory (with index maintenance)
-            if let Some(memory) = self.beta.get_memory_mut(beta_memory_id) {
-                let bindings = &self.token_store.get(pt_id).unwrap().bindings;
-                memory.insert_indexed(pt_id, bindings);
-            }
+            let pt_id = self.store_passthrough(
+                ncc_node_id,
+                beta_memory_id,
+                parent_token_id,
+                parent_bindings,
+            );
 
             // Track as unblocked
             if let Some(ncc_mem) = self.beta.get_ncc_memory_mut(ncc_memory_id) {
@@ -1682,7 +1643,7 @@ impl ReteNetwork {
             }
 
             // Propagate to children
-            self.propagate_token(pt_id, &children, fact_base, new_activations);
+            self.propagate_token(pt_id, &children);
         }
         // If result_count > 0, the token is blocked (no action needed)
     }
@@ -1691,13 +1652,7 @@ impl ReteNetwork {
     ///
     /// Increment the result count for the corresponding owner token.
     /// If count went from 0→1, retract the NCC node's pass-through.
-    fn ncc_partner_receive_result(
-        &mut self,
-        partner_node_id: NodeId,
-        result_token_id: TokenId,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
+    fn ncc_partner_receive_result(&mut self, partner_node_id: NodeId, result_token_id: TokenId) {
         if self.pending_ncc_results.is_some() {
             let Some(BetaNode::NccPartner { ncc_node, .. }) = self.beta.get_node(partner_node_id)
             else {
@@ -1718,21 +1673,11 @@ impl ReteNetwork {
             }
             return;
         }
-        self.ncc_partner_apply_result(
-            partner_node_id,
-            result_token_id,
-            None,
-            fact_base,
-            new_activations,
-        );
+        self.ncc_partner_apply_result(partner_node_id, result_token_id, None);
     }
 
-    fn flush_ncc_result_batch(
-        &mut self,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
-        self.drain_ncc_results(fact_base, new_activations);
+    fn flush_ncc_result_batch(&mut self) {
+        self.drain_ncc_results();
         debug_assert!(self
             .pending_ncc_results
             .as_ref()
@@ -1742,7 +1687,7 @@ impl ReteNetwork {
         self.pending_ncc_results = None;
     }
 
-    fn drain_ncc_results(&mut self, fact_base: &FactBase, new_activations: &mut Vec<ActivationId>) {
+    fn drain_ncc_results(&mut self) {
         loop {
             let pending = std::mem::take(
                 &mut self
@@ -1809,13 +1754,7 @@ impl ReteNetwork {
                         .unwrap()
                         .reserved_orders
                         .remove(&(event.ncc, event.parent));
-                    self.ncc_partner_apply_result(
-                        event.partner,
-                        event.result,
-                        order,
-                        fact_base,
-                        new_activations,
-                    );
+                    self.ncc_partner_apply_result(event.partner, event.result, order);
                 }
                 let key = (event.ncc, event.parent);
                 let parents = &mut self
@@ -1828,7 +1767,7 @@ impl ReteNetwork {
                 if parent.results == 0 {
                     let deferred = parents.remove(&key).unwrap().deferred_left;
                     if deferred {
-                        self.ncc_left_activate(event.ncc, event.parent, fact_base, new_activations);
+                        self.ncc_left_activate(event.ncc, event.parent);
                     }
                 }
                 // Blocking a nested NCC may complete another subnetwork. Like
@@ -1839,7 +1778,7 @@ impl ReteNetwork {
                 if !batch.results.is_empty() {
                     let reserved = std::mem::take(&mut batch.reserved_orders);
                     batch.suspended_reserved.push(reserved);
-                    self.drain_ncc_results(fact_base, new_activations);
+                    self.drain_ncc_results();
                     let batch = self.pending_ncc_results.as_mut().expect("active NCC batch");
                     batch.reserved_orders = batch
                         .suspended_reserved
@@ -1860,8 +1799,6 @@ impl ReteNetwork {
         partner_node_id: NodeId,
         result_token_id: TokenId,
         reserved_order: Option<u64>,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
     ) {
         let Some(partner_node) = self.beta.get_node(partner_node_id) else {
             return;
@@ -1912,7 +1849,7 @@ impl ReteNetwork {
             if let Some(pt_id) = passthrough_id {
                 // The NCC's own pass-through is not tracked as an NCC subnetwork result,
                 // so cascade cleanup finds no corresponding result support here.
-                self.retract_token_cascade(pt_id, beta_memory_id, fact_base, new_activations);
+                self.retract_token_cascade(pt_id, beta_memory_id);
             }
         }
     }
@@ -1991,12 +1928,7 @@ impl ReteNetwork {
     }
 
     /// Migrate a removed primary onto its oldest surviving result, or unblock.
-    pub(crate) fn apply_ncc_result_retraction(
-        &mut self,
-        transition: NccResultRetraction,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
+    pub(crate) fn apply_ncc_result_retraction(&mut self, transition: NccResultRetraction) {
         let NccResultRetraction {
             memory: ncc_memory_id,
             node: ncc_node_id,
@@ -2033,20 +1965,14 @@ impl ReteNetwork {
         }
         // Pending replacement results suppress pass-through creation here too,
         // including when a nested NCC removes the current primary mid-batch.
-        self.ncc_left_activate(ncc_node_id, parent_token_id, fact_base, new_activations);
+        self.ncc_left_activate(ncc_node_id, parent_token_id);
     }
 
     /// Perform an exists left activation.
     ///
     /// When a parent token enters an exists node, check all facts in the alpha memory
     /// for support. If any match (count > 0), create a pass-through token and propagate.
-    fn exists_left_activate(
-        &mut self,
-        exists_node_id: NodeId,
-        parent_token_id: TokenId,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
+    fn exists_left_activate(&mut self, exists_node_id: NodeId, parent_token_id: TokenId) {
         let Some(exists_node) = self.beta.get_node(exists_node_id) else {
             return;
         };
@@ -2093,7 +2019,7 @@ impl ReteNetwork {
 
         let mut supporting_facts = Vec::new();
         for fact_id in fact_ids {
-            let Some(fact_entry) = fact_base.get(fact_id) else {
+            let Some(fact_entry) = self.host.facts().get(fact_id) else {
                 continue;
             };
             let fact = &fact_entry.fact;
@@ -2117,20 +2043,12 @@ impl ReteNetwork {
 
         if !supporting_facts.is_empty() {
             // Has support → satisfied. Create pass-through token and propagate.
-            let passthrough_token = Token {
-                fact: None,
-                bindings: parent_bindings,
-                parent: Some(parent_token_id),
-                owner_node: exists_node_id,
-            };
-
-            let pt_id = self.token_store.insert(passthrough_token);
-
-            // Add to exists node's beta memory (with index maintenance)
-            if let Some(memory) = self.beta.get_memory_mut(beta_memory_id) {
-                let bindings = &self.token_store.get(pt_id).unwrap().bindings;
-                memory.insert_indexed(pt_id, bindings);
-            }
+            let pt_id = self.store_passthrough(
+                exists_node_id,
+                beta_memory_id,
+                parent_token_id,
+                parent_bindings,
+            );
 
             // Track as satisfied
             if let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) {
@@ -2138,7 +2056,7 @@ impl ReteNetwork {
             }
 
             // Propagate to children
-            self.propagate_token(pt_id, &children, fact_base, new_activations);
+            self.propagate_token(pt_id, &children);
         }
         // If no supporting facts, the token is not propagated
     }
@@ -2149,14 +2067,7 @@ impl ReteNetwork {
     /// 1. For each parent token in the exists node's parent memory, evaluate join tests
     /// 2. If match: add support in exists memory
     /// 3. If support count went 0→1: create pass-through and propagate
-    fn exists_right_activate(
-        &mut self,
-        exists_node_id: NodeId,
-        fact_id: FactId,
-        fact: &Fact,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
+    fn exists_right_activate(&mut self, exists_node_id: NodeId, fact_id: FactId) {
         let Some(exists_node) = self.beta.get_node(exists_node_id) else {
             return;
         };
@@ -2184,6 +2095,9 @@ impl ReteNetwork {
             _ => return,
         };
 
+        let Some(entry) = self.host.facts().get(fact_id) else {
+            return;
+        };
         // The compiler already indexes equality-bound parent variables for
         // exists nodes. Reuse positive joins' candidate lookup, preserving
         // newest-first traversal and the fallback for non-indexable values.
@@ -2194,7 +2108,7 @@ impl ReteNetwork {
                 collect_candidate_parent_tokens(
                     mem,
                     indexable_tests(&tests, sequence.as_deref()),
-                    fact,
+                    &entry.fact,
                 )
             })
             .unwrap_or_default();
@@ -2203,7 +2117,11 @@ impl ReteNetwork {
             let Some(parent_token) = self.token_store.get(parent_token_id) else {
                 continue;
             };
-            let is_supported = evaluate_pattern(fact, parent_token, &tests, sequence.as_deref());
+            let Some(entry) = self.host.facts().get(fact_id) else {
+                return;
+            };
+            let is_supported =
+                evaluate_pattern(&entry.fact, parent_token, &tests, sequence.as_deref());
 
             if is_supported {
                 // This fact supports this parent token
@@ -2220,20 +2138,13 @@ impl ReteNetwork {
                         continue;
                     };
 
-                    let passthrough_token = Token {
-                        fact: None,
-                        bindings: parent_token.bindings.clone(),
-                        parent: Some(parent_token_id),
-                        owner_node: exists_node_id,
-                    };
-
-                    let pt_id = self.token_store.insert(passthrough_token);
-
-                    // Add to beta memory (with index maintenance)
-                    if let Some(memory) = self.beta.get_memory_mut(beta_memory_id) {
-                        let bindings = &self.token_store.get(pt_id).unwrap().bindings;
-                        memory.insert_indexed(pt_id, bindings);
-                    }
+                    let parent_bindings = parent_token.bindings.clone();
+                    let pt_id = self.store_passthrough(
+                        exists_node_id,
+                        beta_memory_id,
+                        parent_token_id,
+                        parent_bindings,
+                    );
 
                     // Track as satisfied
                     if let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) {
@@ -2241,7 +2152,7 @@ impl ReteNetwork {
                     }
 
                     // Propagate to children
-                    self.propagate_token(pt_id, &children, fact_base, new_activations);
+                    self.propagate_token(pt_id, &children);
                 }
             }
         }
@@ -2252,13 +2163,7 @@ impl ReteNetwork {
     /// For each exists node subscribed to the affected alpha memories:
     /// 1. Find parent tokens supported by the retracted fact
     /// 2. Remove support; if count went to 0, retract pass-through
-    fn exists_handle_retraction(
-        &mut self,
-        fact_id: FactId,
-        affected_alpha_mems: &[AlphaMemoryId],
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
+    fn exists_handle_retraction(&mut self, fact_id: FactId, affected_alpha_mems: &[AlphaMemoryId]) {
         for &alpha_mem_id in affected_alpha_mems {
             let exists_nodes: SmallVec<[NodeId; 4]> =
                 SmallVec::from_slice(self.beta.exists_nodes_for_alpha(alpha_mem_id));
@@ -2294,12 +2199,7 @@ impl ReteNetwork {
                     if was_removed && new_count == 0 {
                         // Support count went N→0: retract pass-through
                         if let Some(passthrough_id) = exists_mem.remove_satisfied(parent_token_id) {
-                            self.retract_token_cascade(
-                                passthrough_id,
-                                beta_memory_id,
-                                fact_base,
-                                new_activations,
-                            );
+                            self.retract_token_cascade(passthrough_id, beta_memory_id);
                         }
                     }
                 }
@@ -2307,62 +2207,12 @@ impl ReteNetwork {
         }
     }
 
-    /// Find the beta memory associated with a node.
-    ///
-    /// Returns the node's own beta memory, including the root memory.
-    fn find_memory_for_node(&self, node_id: NodeId) -> Option<BetaMemoryId> {
-        self.beta.memory_id_for_node(node_id)
-    }
-
-    /// Preserve the outer CE basis without changing positive-only fact binding indices.
-    pub(crate) fn activation_recency(
-        &self,
-        mut token_id: TokenId,
-        facts: &FactBase,
-    ) -> Option<SmallVec<[RecencyTag; 4]>> {
-        let mut recency = SmallVec::new();
-        loop {
-            let token = self.token_store.get(token_id)?;
-            match self.beta.get_node(token.owner_node)? {
-                BetaNode::Join { .. } => {
-                    let timestamp = facts.get(token.fact?)?.timestamp;
-                    recency.push(RecencyTag::from_timestamp(timestamp)?);
-                }
-                BetaNode::Negative { .. } | BetaNode::Ncc { .. } | BetaNode::Exists { .. } => {
-                    recency.push(RecencyTag::ABSENT);
-                }
-                BetaNode::Predicate { parent, .. } => {
-                    // A leading test uses CLIPS' dummy initial basis. Later tests
-                    // filter an existing basis without adding another position.
-                    if *parent == self.beta.root_id() {
-                        recency.push(RecencyTag::ABSENT);
-                    }
-                }
-                BetaNode::Root { .. } => {
-                    if recency.is_empty() {
-                        recency.push(RecencyTag::ABSENT);
-                    }
-                }
-                BetaNode::Terminal { .. } | BetaNode::NccPartner { .. } => return None,
-            }
-            let Some(parent) = token.parent else { break };
-            token_id = parent;
-        }
-        recency.reverse();
-        Some(recency)
-    }
-
-    /// Propagate a token to child nodes.
+    /// Propagate a token to child nodes, depth first.
     ///
     /// For terminal nodes, creates activations.
     /// For join nodes, stores the token in the join's memory (already done in `right_activate`).
-    fn propagate_token(
-        &mut self,
-        token_id: TokenId,
-        children: &[NodeId],
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
+    /// For test CEs, asks the host and continues with a passing match at once.
+    fn propagate_token(&mut self, token_id: TokenId, children: &[NodeId]) {
         ferric_span!(trace_span, "rete_propagate", token = ?token_id);
         self.beta.ensure_ncc_entry_wait_index();
         // Child arrays retain attachment order; CLIPS links new successors at
@@ -2412,7 +2262,7 @@ impl ReteNetwork {
                     continue;
                 }
             }
-            self.propagate_to_child(token_id, child_id, fact_base, new_activations);
+            self.propagate_to_child(token_id, child_id);
             // A released NCC can itself be the entry another NCC waits for
             // (`(exists (exists ...))`, `(exists (and ...))`), so release
             // transitively, depth first, keeping each waiting list's order.
@@ -2424,7 +2274,7 @@ impl ReteNetwork {
                     if let Some(waiting) = waiting.as_mut() {
                         waiting.remove(&ncc);
                     }
-                    self.propagate_to_child(token_id, ncc, fact_base, new_activations);
+                    self.propagate_to_child(token_id, ncc);
                     if let Some(next) = postponed.as_mut().and_then(|p| p.remove(&ncc)) {
                         ready.extend(next.into_iter().rev());
                     }
@@ -2437,13 +2287,44 @@ impl ReteNetwork {
         );
     }
 
-    fn propagate_to_child(
+    /// Evaluate a test CE for one partial match.
+    ///
+    /// A passing match gets a factless pass-through token owned by the
+    /// predicate node, returned with the node's children. A failing one leaves
+    /// nothing behind. Kept out of line so that the evaluation's locals do not
+    /// take native stack below every propagation step.
+    #[inline(never)]
+    fn evaluate_predicate(
         &mut self,
-        token_id: TokenId,
-        child_id: NodeId,
-        fact_base: &FactBase,
-        new_activations: &mut Vec<ActivationId>,
-    ) {
+        node: NodeId,
+        parent_token: TokenId,
+    ) -> Option<(TokenId, Arc<[NodeId]>)> {
+        let BetaNode::Predicate {
+            rule,
+            condition_index,
+            memory,
+            children,
+            ..
+        } = self.beta.get_node(node)?
+        else {
+            return None;
+        };
+        let (rule, condition_index, memory) = (*rule, *condition_index, *memory);
+        let children = children.clone();
+        let token = self.token_store.get(parent_token)?.clone();
+        let passed = self.host.test(PredicateMatch {
+            rule,
+            condition_index,
+            parent_token,
+            token: &token,
+        });
+        passed.then(|| {
+            let token = self.store_passthrough(node, memory, parent_token, token.bindings);
+            (token, children)
+        })
+    }
+
+    fn propagate_to_child(&mut self, token_id: TokenId, child_id: NodeId) {
         let Some(child_node) = self.beta.get_node(child_id) else {
             return;
         };
@@ -2455,7 +2336,8 @@ impl ReteNetwork {
                 complexity,
                 ..
             } => {
-                if self.disabled_rules.contains(rule) {
+                let (rule, salience, complexity) = (*rule, *salience, *complexity);
+                if self.disabled_rules.contains(&rule) {
                     return;
                 }
                 // Create activation (guard: skip if the token was concurrently removed)
@@ -2464,7 +2346,7 @@ impl ReteNetwork {
                 }
 
                 let recency = self
-                    .activation_recency(token_id, fact_base)
+                    .activation_recency(token_id, self.host.facts())
                     .expect("live terminal token has a valid outer CE basis");
                 let timestamp = recency
                     .iter()
@@ -2474,148 +2356,56 @@ impl ReteNetwork {
 
                 let activation = Activation {
                     id: ActivationId::default(), // Will be set by agenda.add()
-                    rule: *rule,
+                    rule,
                     token: token_id,
-                    salience: *salience,
-                    complexity: *complexity,
+                    salience,
+                    complexity,
                     timestamp,
                     activation_seq: ActivationSeq::ZERO, // Will be set by agenda.add()
                     recency,
                 };
 
                 let act_id = self.agenda.add(activation);
-                new_activations.push(act_id);
-                if !self.auto_focus_rules.is_empty() && self.auto_focus_rules.contains(rule) {
-                    self.pending_events
-                        .push_back(PendingReteEvent::AutoFocus(*rule));
-                    self.pending_auto_focus_count += 1;
+                self.new_activations.push(act_id);
+                if !self.auto_focus_rules.is_empty() && self.auto_focus_rules.contains(&rule) {
+                    self.host.auto_focus(rule);
                 }
             }
             BetaNode::Join { .. } => {
                 // Perform left activation: token enters as parent for this join
-                self.left_activate(child_id, token_id, fact_base, new_activations);
+                self.left_activate(child_id, token_id);
             }
-            BetaNode::Predicate {
-                rule,
-                condition_index,
-                ..
-            } => {
-                self.pending_events
-                    .push_back(PendingReteEvent::Predicate(PendingPredicateMatch {
-                        node: child_id,
-                        parent_token: token_id,
-                        rule: *rule,
-                        condition_index: *condition_index,
-                    }));
+            BetaNode::Predicate { .. } => {
+                // Evaluate the test CE now: a passing match continues before
+                // any later sibling sees this token.
+                if let Some((passed, children)) = self.evaluate_predicate(child_id, token_id) {
+                    self.propagate_token(passed, &children);
+                }
             }
             BetaNode::Negative { .. } => {
                 // Perform negative left activation: token enters as parent for
                 // this negative node. It will be blocked or allowed through.
-                self.negative_left_activate(child_id, token_id, fact_base, new_activations);
+                self.negative_left_activate(child_id, token_id);
             }
             BetaNode::Ncc { .. } => {
                 // Perform NCC left activation: token enters as parent for
                 // this NCC node. If the subnetwork has no results, it propagates.
-                self.ncc_left_activate(child_id, token_id, fact_base, new_activations);
+                self.ncc_left_activate(child_id, token_id);
             }
             BetaNode::NccPartner { .. } => {
                 // NCC partner nodes receive tokens from subnetwork joins.
                 // Signal the NCC node about this result.
-                self.ncc_partner_receive_result(child_id, token_id, fact_base, new_activations);
+                self.ncc_partner_receive_result(child_id, token_id);
             }
             BetaNode::Exists { .. } => {
                 // Perform exists left activation: token enters as parent for
                 // this exists node. If alpha memory has supporting facts, it propagates.
-                self.exists_left_activate(child_id, token_id, fact_base, new_activations);
+                self.exists_left_activate(child_id, token_id);
             }
             BetaNode::Root { .. } => {
                 // Root nodes shouldn't be children.
             }
         }
-    }
-
-    /// Verify cross-structure consistency for the full rete network.
-    /// Available in all profiles so dependent crates can run release tests.
-    pub fn debug_assert_consistency(&self) {
-        self.validate_consistency()
-            .expect("RETE consistency violation");
-    }
-
-    /// Fallible consistency checks, also available to release-built consumers.
-    #[doc(hidden)]
-    pub fn validate_consistency(&self) -> Result<(), String> {
-        crate::snapshot::require_eq!(
-            self.pending_auto_focus_count,
-            self.pending_events
-                .iter()
-                .filter(|event| matches!(event, PendingReteEvent::AutoFocus(_)))
-                .count(),
-            "inconsistent pending auto-focus notice count"
-        );
-        crate::snapshot::require_eq!(
-            self.pending_ncc_left_count,
-            self.pending_events
-                .iter()
-                .filter(|event| matches!(event, PendingReteEvent::NccLeft(_)))
-                .count(),
-            "inconsistent pending NCC admission count"
-        );
-        // --- Substructure checks ---
-        self.token_store.validate_consistency()?;
-        self.alpha.validate_consistency()?;
-        self.beta.validate_consistency()?;
-        self.agenda.validate_consistency()?;
-
-        // Cross-check: every token referenced by beta memories exists in TokenStore.
-        for memory_id in self.beta.memory_ids() {
-            if let Some(memory) = self.beta.get_memory(memory_id) {
-                for token_id in memory.iter() {
-                    crate::snapshot::require!(
-                        self.token_store.get(token_id).is_some(),
-                        "beta memory {memory_id:?} references non-existent token {token_id:?}"
-                    );
-                }
-            }
-        }
-
-        // The root memory is the canonical empty LHS prefix and must contain
-        // exactly one factless, parentless token.
-        let root_id = self.beta.root_id();
-        let root_memory = self
-            .beta
-            .memory_id_for_node(root_id)
-            .and_then(|memory_id| self.beta.get_memory(memory_id))
-            .ok_or("beta root memory must exist")?;
-        crate::snapshot::require_eq!(
-            root_memory.len(),
-            1,
-            "beta root memory must contain exactly one token"
-        );
-        let root_token = self
-            .token_store
-            .get(
-                root_memory
-                    .iter()
-                    .next()
-                    .ok_or("beta root token must exist")?,
-            )
-            .ok_or("beta root token must be present in the token store")?;
-        crate::snapshot::require_eq!(root_token.owner_node, root_id);
-        crate::snapshot::require!(root_token.fact.is_none());
-        crate::snapshot::require!(root_token.parent.is_none());
-        crate::snapshot::require_eq!(root_token.bindings.bound_count(), 0);
-
-        // Cross-check: every token referenced by an agenda activation exists.
-        for activation in self.agenda.iter_activations() {
-            crate::snapshot::require!(
-                self.token_store.get(activation.token).is_some(),
-                "activation for rule {:?} references non-existent token {:?}",
-                activation.rule,
-                activation.token
-            );
-        }
-
-        Ok(())
     }
 }
 
@@ -3134,11 +2924,11 @@ mod tests {
 
     #[test]
     fn predicate_node_filters_before_terminal_and_tracks_parent_lifecycle() {
-        let mut rete = ReteNetwork::new();
-        let mut fact_base = FactBase::new();
+        let mut host = test_host::TestHost::default();
         let mut symbol_table = SymbolTable::new();
         let candidate = make_symbol(&mut symbol_table, "candidate");
 
+        let rete = &mut host.rete;
         let entry = rete
             .alpha
             .create_entry_node(AlphaEntryType::OrderedRelation(candidate));
@@ -3151,63 +2941,44 @@ mod tests {
         let (predicate, predicate_memory) = rete.beta.create_predicate_node(join, rule, 0);
         rete.beta
             .create_terminal_node(predicate, rule, Salience::DEFAULT);
-
-        let rejected_id = fact_base.assert_ordered(candidate, SmallVec::new());
-        let rejected_fact = fact_base
-            .get(rejected_id)
-            .expect("rejected fact should exist")
-            .fact
-            .clone();
-        let immediate = rete.assert_fact(rejected_id, &rejected_fact, &fact_base);
-        assert!(immediate.is_empty());
-        assert!(rete.agenda.is_empty());
-
-        let Some(PendingReteEvent::Predicate(rejected)) = rete.pop_pending_event() else {
-            panic!("partial match should request predicate evaluation");
-        };
-        let failed = rete.resolve_predicate_match(rejected, false, &fact_base);
-        assert!(failed.is_empty());
-        assert!(rete.agenda.is_empty());
-        assert!(
-            rete.beta
+        let matches = |host: &test_host::TestHost| {
+            host.rete
+                .beta
                 .get_memory(predicate_memory)
                 .expect("predicate memory should exist")
-                .is_empty(),
-            "a failing predicate must not retain a token"
-        );
-
-        rete.retract_fact(rejected_id, &rejected_fact, &fact_base);
-        fact_base
-            .retract(rejected_id)
-            .expect("rejected fact should retract");
-        assert_only_root_token(&rete);
-
-        let accepted_id = fact_base.assert_ordered(candidate, SmallVec::new());
-        let accepted_fact = fact_base
-            .get(accepted_id)
-            .expect("accepted fact should exist")
-            .fact
-            .clone();
-        let immediate = rete.assert_fact(accepted_id, &accepted_fact, &fact_base);
-        assert!(immediate.is_empty());
-        let Some(PendingReteEvent::Predicate(accepted)) = rete.pop_pending_event() else {
-            panic!("new partial match should reevaluate the predicate");
+                .len()
         };
-        let activations = rete.resolve_predicate_match(accepted, true, &fact_base);
+
+        host.failing = vec![(rule, 0)];
+        let rejected = host.facts.assert_ordered(candidate, SmallVec::new());
+        host.assert(rejected);
+        assert_eq!(host.take_tested(), vec![(rule, 0)]);
+        assert!(host.rete.agenda.is_empty());
+        assert_eq!(matches(&host), 0, "a failing predicate retains no token");
+        host.retract(rejected);
+        assert_only_root_token(&host.rete);
+
+        host.failing.clear();
+        let accepted = host.facts.assert_ordered(candidate, SmallVec::new());
+        let activations = host.drive().assert_fact(accepted);
+        assert_eq!(host.take_tested(), vec![(rule, 0)], "evaluated again");
         assert_eq!(activations.len(), 1);
-        assert_eq!(rete.agenda.len(), 1);
-        assert_eq!(
-            rete.beta
-                .get_memory(predicate_memory)
-                .expect("predicate memory should exist")
-                .len(),
-            1
-        );
+        assert_eq!(host.rete.agenda.len(), 1);
+        assert_eq!(matches(&host), 1);
 
-        rete.retract_fact(accepted_id, &accepted_fact, &fact_base);
-        fact_base
-            .retract(accepted_id)
-            .expect("accepted fact should retract");
+        host.retract(accepted);
+        assert!(host.rete.agenda.is_empty());
+        assert_only_root_token(&host.rete);
+    }
+
+    #[test]
+    fn predicate_never_passes_without_a_host() {
+        let mut rete = ReteNetwork::new();
+        let root = rete.beta.root_id();
+        let (predicate, _) = rete.beta.create_predicate_node(root, RuleId(1), 0);
+        rete.beta
+            .create_terminal_node(predicate, RuleId(1), Salience::DEFAULT);
+        rete.clear_working_memory();
         assert!(rete.agenda.is_empty());
         assert_only_root_token(&rete);
     }
@@ -5130,9 +4901,10 @@ mod tests {
             rete.agenda.is_empty(),
             "queued support prevents a transient pass-through"
         );
-        let mut created = Vec::new();
-        rete.flush_ncc_result_batch(&facts, &mut created);
-        assert!(created.is_empty());
+        let mut drive = rete.hostless(&facts);
+        drive.flush_ncc_result_batch();
+        assert!(drive.new_activations.is_empty());
+        drop(drive);
         assert!(rete.agenda.is_empty());
         rete.validate_snapshot(&facts, &symbols).unwrap();
     }
@@ -6721,7 +6493,8 @@ mod tests {
 }
 
 #[cfg(test)]
-mod auto_focus_tests {
+mod predicate_and_auto_focus_tests {
+    use super::test_host::TestHost;
     use super::*;
     use crate::compiler::{CompilableCondition, CompilablePattern, ReteCompiler};
     use crate::{AlphaEntryType, Salience, StringEncoding, Symbol, SymbolTable};
@@ -6738,32 +6511,30 @@ mod auto_focus_tests {
         })
     }
 
-    fn assert_relation(rete: &mut ReteNetwork, facts: &mut FactBase, relation: Symbol) -> FactId {
-        let id = facts.assert_ordered(relation, SmallVec::new());
-        rete.assert_fact(id, &facts.get(id).unwrap().fact, facts);
+    fn assert_relation(host: &mut TestHost, relation: Symbol) -> FactId {
+        let id = host.facts.assert_ordered(relation, SmallVec::new());
+        host.assert(id);
         id
     }
 
-    fn drain_events(rete: &mut ReteNetwork, facts: &FactBase, passed: bool) -> Vec<RuleId> {
-        let mut notices = Vec::new();
-        while let Some(event) = rete.pop_pending_event() {
-            match event {
-                PendingReteEvent::Predicate(pending) => {
-                    rete.resolve_predicate_match(pending, passed, facts);
-                }
-                PendingReteEvent::NccLeft(pending) => {
-                    rete.resolve_ncc_left_activation(pending, facts);
-                }
-                PendingReteEvent::AutoFocus(rule) => notices.push(rule),
-            }
-        }
-        rete.debug_assert_consistency();
-        notices
+    /// Build and prime a rule in a hosted network, as the runtime does.
+    fn install(
+        host: &mut TestHost,
+        compiler: &mut ReteCompiler,
+        rule: u32,
+        conditions: &[CompilableCondition],
+    ) {
+        let plan = compiler
+            .plan_conditions(Salience::DEFAULT, conditions.to_vec())
+            .unwrap();
+        let (_, priming) =
+            compiler.build_condition_plan(&mut host.rete, &host.facts, RuleId(rule), plan);
+        host.drive().prime_rule(&priming);
+        host.rete.debug_assert_consistency();
     }
 
     struct Fixture {
-        rete: ReteNetwork,
-        facts: FactBase,
+        host: TestHost,
         symbols: SymbolTable,
         relation: Symbol,
         join: NodeId,
@@ -6775,17 +6546,20 @@ mod auto_focus_tests {
             let relation = symbols
                 .intern_symbol("item", StringEncoding::Ascii)
                 .unwrap();
-            let mut rete = ReteNetwork::new();
-            let entry = rete
+            // Breadth lists activations in creation order.
+            let mut host = TestHost {
+                rete: ReteNetwork::with_strategy(ConflictResolutionStrategy::Breadth),
+                ..TestHost::default()
+            };
+            let entry = host
+                .rete
                 .alpha
                 .create_entry_node(AlphaEntryType::OrderedRelation(relation));
-            let alpha = rete.alpha.create_memory(entry);
-            let (join, _) = rete
-                .beta
-                .create_join_node(rete.beta.root_id(), alpha, vec![], vec![]);
+            let alpha = host.rete.alpha.create_memory(entry);
+            let root = host.rete.beta.root_id();
+            let (join, _) = host.rete.beta.create_join_node(root, alpha, vec![], vec![]);
             Self {
-                rete,
-                facts: FactBase::new(),
+                host,
                 symbols,
                 relation,
                 join,
@@ -6794,101 +6568,65 @@ mod auto_focus_tests {
 
         fn rule(&mut self, rule: u32, predicates: u32, auto_focus: bool) {
             let rule = RuleId(rule);
-            self.rete.set_rule_auto_focus(rule, auto_focus);
+            let rete = &mut self.host.rete;
+            rete.set_rule_auto_focus(rule, auto_focus);
             let mut parent = self.join;
             for condition in 0..predicates {
-                parent = self
-                    .rete
-                    .beta
-                    .create_predicate_node(parent, rule, condition)
-                    .0;
+                parent = rete.beta.create_predicate_node(parent, rule, condition).0;
             }
-            self.rete
-                .beta
+            rete.beta
                 .create_terminal_node(parent, rule, Salience::DEFAULT);
         }
 
-        fn ncc_rule(&mut self, predicates: u32) -> Symbol {
-            let blocker = self
+        fn relation_memory(&mut self, name: &str) -> (Symbol, AlphaMemoryId) {
+            let relation = self
                 .symbols
-                .intern_symbol("blocker", StringEncoding::Ascii)
+                .intern_symbol(name, StringEncoding::Ascii)
                 .unwrap();
             let entry = self
+                .host
                 .rete
                 .alpha
-                .create_entry_node(AlphaEntryType::OrderedRelation(blocker));
-            let alpha = self.rete.alpha.create_memory(entry);
-            let memory = self.rete.beta.allocate_ncc_memory();
-            let (ncc, _) =
-                self.rete
-                    .beta
-                    .create_ncc_node(self.join, self.rete.beta.root_id(), memory);
-            let (mut parent, _) = self
-                .rete
+                .create_entry_node(AlphaEntryType::OrderedRelation(relation));
+            (relation, self.host.rete.alpha.create_memory(entry))
+        }
+
+        fn ncc_rule(&mut self, predicates: u32) -> Symbol {
+            let (blocker, alpha) = self.relation_memory("blocker");
+            let rete = &mut self.host.rete;
+            let memory = rete.beta.allocate_ncc_memory();
+            let (ncc, _) = rete
                 .beta
-                .create_join_node(self.join, alpha, vec![], vec![]);
+                .create_ncc_node(self.join, rete.beta.root_id(), memory);
+            let (mut parent, _) = rete.beta.create_join_node(self.join, alpha, vec![], vec![]);
             for condition in 0..predicates {
-                parent = self
-                    .rete
+                parent = rete
                     .beta
                     .create_predicate_node(parent, RuleId(1), condition)
                     .0;
             }
-            let partner = self.rete.beta.create_ncc_partner(parent, ncc, memory);
-            self.rete.beta.set_ncc_partner(ncc, partner);
-            self.rete
-                .beta
+            let partner = rete.beta.create_ncc_partner(parent, ncc, memory);
+            rete.beta.set_ncc_partner(ncc, partner);
+            rete.beta
                 .create_terminal_node(ncc, RuleId(1), Salience::DEFAULT);
-            self.rete.set_rule_auto_focus(RuleId(1), true);
+            rete.set_rule_auto_focus(RuleId(1), true);
             blocker
         }
 
         fn assert(&mut self) -> FactId {
-            let id = self.facts.assert_ordered(self.relation, SmallVec::new());
-            self.rete
-                .assert_fact(id, &self.facts.get(id).unwrap().fact, &self.facts);
-            id
-        }
-
-        fn retract(&mut self, id: FactId) {
-            let fact = self.facts.retract(id).unwrap().fact;
-            self.rete.retract_fact(id, &fact, &self.facts);
-        }
-
-        fn drain_passing(&mut self) -> Vec<RuleId> {
-            self.drain_with_predicate_result(true)
-        }
-
-        fn drain_with_predicate_result(&mut self, passed: bool) -> Vec<RuleId> {
-            drain_events(&mut self.rete, &self.facts, passed)
+            assert_relation(&mut self.host, self.relation)
         }
     }
 
     #[test]
-    fn auto_focus_direct_and_deferred_notices_follow_traversal_order() {
-        let mut fixture = Fixture::new();
-        fixture.rule(1, 0, true);
-        fixture.rule(2, 1, true);
-        fixture.assert();
-        assert_eq!(
-            fixture.rete.agenda.len(),
-            1,
-            "direct rule already activated"
-        );
-        assert_eq!(fixture.rete.cardinality().pending_predicate_matches, 1);
-        assert_eq!(fixture.drain_passing(), vec![RuleId(2), RuleId(1)]);
-        assert_eq!(fixture.rete.agenda.len(), 2);
-    }
-
-    #[test]
-    fn auto_focus_nested_predicates_expand_before_later_predicate_siblings() {
+    fn auto_focus_notices_follow_traversal_order_through_predicates() {
         let mut fixture = Fixture::new();
         fixture.rule(1, 0, true);
         fixture.rule(2, 1, true);
         fixture.rule(3, 2, true);
         fixture.assert();
         assert_eq!(
-            fixture.drain_passing(),
+            fixture.host.take_notices(),
             vec![RuleId(3), RuleId(2), RuleId(1)]
         );
     }
@@ -6898,41 +6636,24 @@ mod auto_focus_tests {
         let mut fixture = Fixture::new();
         fixture.rule(1, 0, true);
         fixture.rule(2, 1, true);
+        fixture.host.failing = vec![(RuleId(2), 0)];
         fixture.assert();
-        let Some(PendingReteEvent::Predicate(pending)) = fixture.rete.pop_pending_event() else {
-            panic!("predicate must precede direct notice");
-        };
-        fixture
-            .rete
-            .resolve_predicate_match(pending, false, &fixture.facts);
-        assert_eq!(fixture.drain_passing(), vec![RuleId(1)]);
-        assert_eq!(fixture.rete.agenda.len(), 1);
+        assert_eq!(fixture.host.take_notices(), vec![RuleId(1)]);
+        assert_eq!(fixture.host.agenda_rules(), vec![RuleId(1)]);
     }
 
     #[test]
-    fn auto_focus_cancellation_retains_history_but_canceled_predicates_emit_nothing() {
-        let mut fixture = Fixture::new();
-        fixture.rule(1, 0, true);
-        fixture.rule(2, 1, true);
-        let fact = fixture.assert();
-        fixture.retract(fact);
-        assert!(fixture.rete.agenda.is_empty());
-        assert_eq!(fixture.drain_passing(), vec![RuleId(1)]);
-    }
-
-    #[test]
-    fn auto_focus_disable_keeps_emitted_notices_and_discards_unevaluated_predicates() {
+    fn auto_focus_disable_silences_later_activations_only() {
         let mut fixture = Fixture::new();
         fixture.rule(1, 0, true);
         fixture.rule(2, 1, true);
         fixture.assert();
-        fixture.rete.disable_rule(RuleId(1));
-        fixture.rete.disable_rule(RuleId(2));
-        assert!(fixture.rete.agenda.is_empty());
-        assert_eq!(fixture.rete.cardinality().pending_predicate_matches, 0);
-        assert_eq!(fixture.drain_passing(), vec![RuleId(1)]);
+        fixture.host.rete.disable_rule(RuleId(1));
+        fixture.host.rete.disable_rule(RuleId(2));
+        assert!(fixture.host.rete.agenda.is_empty());
+        assert_eq!(fixture.host.take_notices(), vec![RuleId(2), RuleId(1)]);
         fixture.assert();
-        assert!(fixture.drain_passing().is_empty());
+        assert!(fixture.host.take_notices().is_empty());
     }
 
     #[test]
@@ -6940,371 +6661,162 @@ mod auto_focus_tests {
         let mut fixture = Fixture::new();
         fixture.rule(1, 0, true);
         fixture.assert();
-        fixture.rete.remove_rules(&[RuleId(1)]);
-        assert!(!fixture.rete.rule_auto_focus(RuleId(1)));
-        assert_eq!(fixture.drain_passing(), vec![RuleId(1)]);
+        assert_eq!(fixture.host.take_notices(), vec![RuleId(1)]);
+        fixture.host.rete.remove_rules(&[RuleId(1)]);
+        assert!(!fixture.host.rete.rule_auto_focus(RuleId(1)));
 
-        let terminal = fixture.rete.beta.create_terminal_node(
-            fixture.rete.beta.root_id(),
-            RuleId(1),
-            Salience::DEFAULT,
-        );
-        fixture
-            .rete
-            .activate_root_children(&[terminal], &fixture.facts);
-        assert!(fixture.drain_passing().is_empty());
-        fixture.rete.set_rule_auto_focus(RuleId(1), true);
+        let root = fixture.host.rete.beta.root_id();
+        let terminal =
+            fixture
+                .host
+                .rete
+                .beta
+                .create_terminal_node(root, RuleId(1), Salience::DEFAULT);
+        fixture.host.drive().activate_root_children(&[terminal]);
+        assert!(fixture.host.take_notices().is_empty());
+        fixture.host.rete.set_rule_auto_focus(RuleId(1), true);
         assert!(
-            fixture.drain_passing().is_empty(),
+            fixture.host.take_notices().is_empty(),
             "registration does not replay the agenda"
         );
-        fixture.rete.clear_working_memory();
-        assert_eq!(fixture.drain_passing(), vec![RuleId(1)]);
+        fixture.host.reset();
+        assert_eq!(fixture.host.take_notices(), vec![RuleId(1)]);
     }
 
     #[test]
-    fn auto_focus_reset_discards_old_notices_then_emits_flagged_root_activations() {
+    fn auto_focus_reset_emits_flagged_root_activations() {
         let mut fixture = Fixture::new();
         fixture.rule(1, 0, true);
         fixture.rule(2, 1, true);
         let root_rule = RuleId(3);
-        fixture.rete.set_rule_auto_focus(root_rule, true);
-        let root_terminal = fixture.rete.beta.create_terminal_node(
-            fixture.rete.beta.root_id(),
-            root_rule,
-            Salience::DEFAULT,
-        );
+        fixture.host.rete.set_rule_auto_focus(root_rule, true);
+        let root = fixture.host.rete.beta.root_id();
         fixture
+            .host
             .rete
-            .activate_root_children(&[root_terminal], &fixture.facts);
+            .beta
+            .create_terminal_node(root, root_rule, Salience::DEFAULT);
         fixture.assert();
-        fixture.rete.clear_working_memory();
-        assert_eq!(fixture.rete.cardinality().pending_predicate_matches, 0);
-        assert_eq!(fixture.drain_passing(), vec![root_rule]);
+        assert_eq!(fixture.host.take_notices(), vec![RuleId(2), RuleId(1)]);
+        fixture.host.reset();
+        assert_eq!(fixture.host.take_notices(), vec![root_rule]);
+        assert_eq!(fixture.host.agenda_rules(), vec![root_rule]);
     }
 
     #[test]
-    fn auto_focus_retraction_unblocking_emits_a_notice() {
+    fn auto_focus_retraction_unblocking_emits_a_notice_and_removal_keeps_it() {
         let mut fixture = Fixture::new();
-        let blocker = fixture
-            .symbols
-            .intern_symbol("blocker", StringEncoding::Ascii)
-            .unwrap();
-        let entry = fixture
-            .rete
-            .alpha
-            .create_entry_node(AlphaEntryType::OrderedRelation(blocker));
-        let alpha = fixture.rete.alpha.create_memory(entry);
-        let (negative, _, _) = fixture
-            .rete
-            .beta
-            .create_negative_node(fixture.join, alpha, vec![]);
-        fixture
-            .rete
-            .beta
+        let (blocker, alpha) = fixture.relation_memory("blocker");
+        let rete = &mut fixture.host.rete;
+        let (negative, _, _) = rete.beta.create_negative_node(fixture.join, alpha, vec![]);
+        rete.beta
             .create_terminal_node(negative, RuleId(1), Salience::DEFAULT);
-        fixture.rete.set_rule_auto_focus(RuleId(1), true);
-        let block = fixture.facts.assert_ordered(blocker, SmallVec::new());
-        fixture.rete.assert_fact(
-            block,
-            &fixture.facts.get(block).unwrap().fact,
-            &fixture.facts,
-        );
-        fixture.assert();
-        assert!(fixture.drain_passing().is_empty());
-        fixture.retract(block);
-        assert_eq!(fixture.drain_passing(), vec![RuleId(1)]);
+        rete.set_rule_auto_focus(RuleId(1), true);
+        let block = assert_relation(&mut fixture.host, blocker);
+        let item = fixture.assert();
+        assert!(fixture.host.take_notices().is_empty());
+        fixture.host.retract(block);
+        fixture.host.retract(item);
+        assert!(fixture.host.rete.agenda.is_empty());
+        assert_eq!(fixture.host.take_notices(), vec![RuleId(1)]);
     }
 
     #[test]
     fn auto_focus_late_ncc_distinguishes_fresh_and_existing_shared_results() {
         for shared_results in [false, true] {
-            let mut symbols = SymbolTable::new();
-            let item = symbols
-                .intern_symbol("item", StringEncoding::Ascii)
-                .unwrap();
-            let blocker = symbols
-                .intern_symbol("blocker", StringEncoding::Ascii)
-                .unwrap();
-            let other = symbols
-                .intern_symbol("other", StringEncoding::Ascii)
-                .unwrap();
-            let conditions = vec![
-                pattern(item),
-                CompilableCondition::Ncc(vec![pattern(blocker), pattern(other)]),
-            ];
-            let mut rete = ReteNetwork::new();
-            let mut facts = FactBase::new();
-            let mut compiler = ReteCompiler::new();
-            // Exercise both an already populated shared result memory and a
-            // fresh right subnetwork below a populated shared left prefix.
-            let early_conditions = if shared_results {
-                &conditions[..]
-            } else {
-                &conditions[..1]
-            };
-            compiler
-                .compile_conditions(
-                    &mut rete,
-                    &facts,
-                    RuleId(1),
-                    Salience::DEFAULT,
-                    early_conditions,
-                )
-                .unwrap();
-            assert_relation(&mut rete, &mut facts, item);
-            let block = assert_relation(&mut rete, &mut facts, blocker);
-            assert_relation(&mut rete, &mut facts, other);
-            rete.set_rule_auto_focus(RuleId(2), true);
-            compiler
-                .compile_conditions(&mut rete, &facts, RuleId(2), Salience::DEFAULT, &conditions)
-                .unwrap();
-            assert_eq!(
-                drain_events(&mut rete, &facts, true),
-                if shared_results {
-                    vec![]
+            // A test CE after the NCC changes neither the match nor the push.
+            for trailing_test in [false, true] {
+                let mut symbols = SymbolTable::new();
+                let [item, blocker, other] = ["item", "blocker", "other"]
+                    .map(|name| symbols.intern_symbol(name, StringEncoding::Ascii).unwrap());
+                let mut conditions = vec![
+                    pattern(item),
+                    CompilableCondition::Ncc(vec![pattern(blocker), pattern(other)]),
+                ];
+                let mut host = TestHost::default();
+                let mut compiler = ReteCompiler::new();
+                // Exercise both an already populated shared result memory and a
+                // fresh right subnetwork below a populated shared left prefix.
+                let early_conditions = if shared_results {
+                    &conditions[..]
                 } else {
-                    vec![RuleId(2)]
-                },
-                "shared results: {shared_results}"
-            );
-            rete.validate_snapshot(&facts, &symbols).unwrap();
+                    &conditions[..1]
+                };
+                install(&mut host, &mut compiler, 1, early_conditions);
+                assert_relation(&mut host, item);
+                let block = assert_relation(&mut host, blocker);
+                assert_relation(&mut host, other);
+                if trailing_test {
+                    conditions.push(CompilableCondition::Predicate { condition_index: 0 });
+                }
+                host.rete.set_rule_auto_focus(RuleId(2), true);
+                install(&mut host, &mut compiler, 2, &conditions);
+                assert_eq!(
+                    host.take_notices(),
+                    if shared_results {
+                        vec![]
+                    } else {
+                        vec![RuleId(2)]
+                    },
+                    "shared results: {shared_results}, trailing test: {trailing_test}"
+                );
+                host.rete.validate_snapshot(&host.facts, &symbols).unwrap();
 
-            // A later real unblock still emits its historical focus event.
-            let removed = facts.retract(block).unwrap().fact;
-            rete.retract_fact(block, &removed, &facts);
-            assert_eq!(drain_events(&mut rete, &facts, true), vec![RuleId(2)]);
-            rete.validate_snapshot(&facts, &symbols).unwrap();
+                // A later real unblock still emits its historical focus event.
+                host.retract(block);
+                assert_eq!(host.take_notices(), vec![RuleId(2)]);
+                host.rete.validate_snapshot(&host.facts, &symbols).unwrap();
+            }
         }
     }
 
     #[test]
-    fn auto_focus_ncc_waits_for_deferred_and_nested_right_predicates() {
+    fn ncc_decides_after_the_predicates_of_its_subnetwork() {
         for predicates in [1, 2] {
             for passed in [false, true] {
                 let mut fixture = Fixture::new();
+                fixture.rule(2, 0, true);
                 let blocker = fixture.ncc_rule(predicates);
-                assert_relation(&mut fixture.rete, &mut fixture.facts, blocker);
+                if !passed {
+                    fixture.host.failing = vec![(RuleId(1), predicates - 1)];
+                }
+                assert_relation(&mut fixture.host, blocker);
                 fixture.assert();
-                assert!(
-                    fixture.rete.agenda.is_empty(),
-                    "left admission waits for predicates"
-                );
-                assert_eq!(fixture.rete.cardinality().pending_predicate_matches, 1);
-                assert_eq!(
-                    fixture.drain_with_predicate_result(passed),
-                    if passed { vec![] } else { vec![RuleId(1)] }
-                );
-                assert_eq!(fixture.rete.agenda.len(), usize::from(!passed));
+                let expected = if passed {
+                    vec![RuleId(2)]
+                } else {
+                    vec![RuleId(1), RuleId(2)]
+                };
+                assert_eq!(fixture.host.agenda_rules(), expected);
+                assert_eq!(fixture.host.take_notices(), expected, "no transient match");
                 fixture
+                    .host
                     .rete
-                    .validate_snapshot(&fixture.facts, &fixture.symbols)
+                    .validate_snapshot(&fixture.host.facts, &fixture.symbols)
                     .unwrap();
             }
         }
     }
 
     #[test]
-    fn auto_focus_ncc_continuation_expands_before_later_sibling_notices() {
-        let mut fixture = Fixture::new();
-        fixture.rule(2, 0, true);
-        let blocker = fixture.ncc_rule(2);
-        assert_relation(&mut fixture.rete, &mut fixture.facts, blocker);
-        fixture.assert();
-        assert_eq!(
-            fixture.drain_with_predicate_result(false),
-            vec![RuleId(1), RuleId(2)]
-        );
-    }
-
-    #[test]
-    fn auto_focus_ncc_continuation_ignores_canceled_or_removed_parent_matches() {
-        for remove_rule in [false, true] {
-            let mut fixture = Fixture::new();
-            let blocker = fixture.ncc_rule(1);
-            assert_relation(&mut fixture.rete, &mut fixture.facts, blocker);
-            let item = fixture.assert();
-            let Some(PendingReteEvent::Predicate(predicate)) = fixture.rete.pop_pending_event()
-            else {
-                panic!()
-            };
-            fixture
-                .rete
-                .resolve_predicate_match(predicate, false, &fixture.facts);
-            let Some(PendingReteEvent::NccLeft(pending)) = fixture.rete.pop_pending_event() else {
-                panic!()
-            };
-            if remove_rule {
-                fixture.rete.remove_rules(&[RuleId(1)]);
-            } else {
-                fixture.retract(item);
-            }
-            assert!(fixture
-                .rete
-                .resolve_ncc_left_activation(pending, &fixture.facts)
-                .is_empty());
-            assert!(fixture.drain_passing().is_empty());
-            fixture
-                .rete
-                .validate_snapshot(&fixture.facts, &fixture.symbols)
-                .unwrap();
-        }
-    }
-
-    #[test]
-    fn auto_focus_ncc_continuations_are_cleared_by_reset_and_rule_removal() {
-        for reset in [false, true] {
-            let mut fixture = Fixture::new();
-            let blocker = fixture.ncc_rule(1);
-            assert_relation(&mut fixture.rete, &mut fixture.facts, blocker);
-            fixture.assert();
-            assert_eq!(fixture.rete.pending_ncc_left_count, 1);
-            if reset {
-                fixture.facts = FactBase::new();
-                fixture.rete.clear_working_memory();
-            } else {
-                fixture.rete.remove_rules(&[RuleId(1)]);
-            }
-            assert_eq!(fixture.rete.pending_ncc_left_count, 0);
-            assert!(fixture.drain_passing().is_empty());
-            fixture
-                .rete
-                .validate_snapshot(&fixture.facts, &fixture.symbols)
-                .unwrap();
-        }
-    }
-
-    #[test]
-    fn auto_focus_disabling_rule_cannot_activate_queued_ncc_admission() {
-        let mut fixture = Fixture::new();
-        let blocker = fixture.ncc_rule(1);
-        assert_relation(&mut fixture.rete, &mut fixture.facts, blocker);
-        fixture.assert();
-        fixture.rete.disable_rule(RuleId(1));
-        assert_eq!(fixture.rete.cardinality().pending_predicate_matches, 0);
-        assert!(fixture.drain_passing().is_empty());
-        assert!(fixture.rete.agenda.is_empty());
-        fixture
-            .rete
-            .validate_snapshot(&fixture.facts, &fixture.symbols)
-            .unwrap();
-    }
-
-    #[test]
-    fn auto_focus_snapshot_requires_drained_notices() {
-        let mut fixture = Fixture::new();
-        fixture.rule(1, 0, true);
-        fixture.assert();
-        assert!(fixture
-            .rete
-            .validate_snapshot(&fixture.facts, &fixture.symbols)
-            .unwrap_err()
-            .contains("unfinished runtime events"));
-        assert_eq!(fixture.drain_passing(), vec![RuleId(1)]);
-        fixture
-            .rete
-            .validate_snapshot(&fixture.facts, &fixture.symbols)
-            .unwrap();
-    }
-
-    #[test]
-    fn auto_focus_predicate_compatibility_api_keeps_notices_queued() {
-        let mut fixture = Fixture::new();
-        fixture.rule(1, 1, true);
-        fixture.rule(2, 0, true);
-        fixture.assert();
-        let pending = fixture.rete.pop_pending_predicate_match().unwrap();
-        assert_eq!(pending.rule, RuleId(1));
-        fixture
-            .rete
-            .resolve_predicate_match(pending, false, &fixture.facts);
-        assert_eq!(fixture.drain_passing(), vec![RuleId(2)]);
-    }
-
-    #[test]
-    fn auto_focus_history_keeps_event_order_after_last_flag_is_unregistered() {
-        let mut fixture = Fixture::new();
-        fixture.rule(1, 0, true);
-        fixture.rule(2, 1, false);
-        fixture.rule(3, 2, false);
-        fixture.assert();
-        fixture.rete.set_rule_auto_focus(RuleId(1), false);
-        let Some(PendingReteEvent::Predicate(first)) = fixture.rete.pop_pending_event() else {
-            panic!()
-        };
-        assert_eq!((first.rule, first.condition_index), (RuleId(3), 0));
-        fixture
-            .rete
-            .resolve_predicate_match(first, true, &fixture.facts);
-        let Some(PendingReteEvent::Predicate(nested)) = fixture.rete.pop_pending_event() else {
-            panic!()
-        };
-        assert_eq!((nested.rule, nested.condition_index), (RuleId(3), 1));
-        fixture
-            .rete
-            .resolve_predicate_match(nested, true, &fixture.facts);
-        assert_eq!(fixture.drain_passing(), vec![RuleId(1)]);
-    }
-
-    #[test]
-    fn auto_focus_default_core_hosts_expand_predicates_depth_first_without_notices() {
+    fn predicates_expand_in_place_between_their_siblings() {
         let mut fixture = Fixture::new();
         fixture.rule(1, 0, false);
         fixture.rule(2, 1, false);
         fixture.rule(3, 2, false);
+        fixture.rule(4, 0, false);
         fixture.assert();
-        let Some(PendingReteEvent::Predicate(first)) = fixture.rete.pop_pending_event() else {
-            panic!("newest predicate is visited first")
-        };
-        assert_eq!((first.rule, first.condition_index), (RuleId(3), 0));
-        fixture
-            .rete
-            .resolve_predicate_match(first, true, &fixture.facts);
-        let Some(PendingReteEvent::Predicate(next)) = fixture.rete.pop_pending_event() else {
-            panic!("nested predicate expands in place")
-        };
         assert_eq!(
-            (next.rule, next.condition_index),
-            (RuleId(3), 1),
-            "predicates expand depth first, as CLIPS evaluates test CEs inline"
+            fixture.host.take_tested(),
+            vec![(RuleId(3), 0), (RuleId(3), 1), (RuleId(2), 0)],
+            "depth first, newest sibling first"
         );
-        fixture
-            .rete
-            .resolve_predicate_match(next, true, &fixture.facts);
-        assert!(fixture.drain_passing().is_empty());
-        assert_eq!(fixture.rete.agenda.len(), 3);
-    }
-
-    #[test]
-    fn auto_focus_predicate_compatibility_api_does_not_skip_ncc_admissions() {
-        let mut fixture = Fixture::new();
-        fixture.rule(2, 1, false);
-        fixture.ncc_rule(0);
-        fixture.rete.set_rule_auto_focus(RuleId(1), false);
-        fixture.rule(3, 1, false);
-        fixture.assert();
-        let first = fixture.rete.pop_pending_predicate_match().unwrap();
-        assert_eq!(first.rule, RuleId(3));
-        fixture
-            .rete
-            .resolve_predicate_match(first, true, &fixture.facts);
-        assert!(
-            fixture.rete.pop_pending_predicate_match().is_none(),
-            "a queued NCC admission blocks the predicate-only drain"
+        assert_eq!(
+            fixture.host.agenda_rules(),
+            vec![RuleId(4), RuleId(3), RuleId(2), RuleId(1)],
+            "a test CE does not move its rule behind the others"
         );
-        let Some(PendingReteEvent::NccLeft(pending)) = fixture.rete.pop_pending_event() else {
-            panic!("the NCC admission stays queued")
-        };
-        fixture
-            .rete
-            .resolve_ncc_left_activation(pending, &fixture.facts);
-        let later = fixture.rete.pop_pending_predicate_match().unwrap();
-        assert_eq!(later.rule, RuleId(2));
-        fixture
-            .rete
-            .resolve_predicate_match(later, true, &fixture.facts);
-        assert!(fixture.drain_passing().is_empty());
-        assert_eq!(fixture.rete.agenda.len(), 3);
+        assert!(fixture.host.take_notices().is_empty());
     }
 
     #[test]
@@ -7312,19 +6824,11 @@ mod auto_focus_tests {
         let mut orders = Vec::new();
         for flagged in [false, true] {
             let mut symbols = SymbolTable::new();
-            let item = symbols
-                .intern_symbol("item", StringEncoding::Ascii)
-                .unwrap();
-            let blocker = symbols
-                .intern_symbol("blocker", StringEncoding::Ascii)
-                .unwrap();
-            let other = symbols
-                .intern_symbol("other", StringEncoding::Ascii)
-                .unwrap();
-            let mut rete = ReteNetwork::new();
-            let mut facts = FactBase::new();
+            let [item, blocker, other] = ["item", "blocker", "other"]
+                .map(|name| symbols.intern_symbol(name, StringEncoding::Ascii).unwrap());
+            let mut host = TestHost::default();
             let mut compiler = ReteCompiler::new();
-            rete.set_rule_auto_focus(RuleId(3), flagged);
+            host.rete.set_rule_auto_focus(RuleId(3), flagged);
             let rules = [
                 vec![pattern(item)],
                 vec![
@@ -7334,24 +6838,11 @@ mod auto_focus_tests {
                 vec![pattern(item)],
             ];
             for (id, conditions) in (1..).zip(&rules) {
-                compiler
-                    .compile_conditions(
-                        &mut rete,
-                        &facts,
-                        RuleId(id),
-                        Salience::DEFAULT,
-                        conditions,
-                    )
-                    .unwrap();
+                install(&mut host, &mut compiler, id, conditions);
             }
-            assert_relation(&mut rete, &mut facts, item);
-            let notices = drain_events(&mut rete, &facts, true);
-            assert_eq!(notices.len(), usize::from(flagged));
-            orders.push(
-                std::iter::from_fn(|| rete.agenda.pop())
-                    .map(|activation| activation.rule)
-                    .collect::<Vec<_>>(),
-            );
+            assert_relation(&mut host, item);
+            assert_eq!(host.take_notices().len(), usize::from(flagged));
+            orders.push(host.agenda_rules());
         }
         assert_eq!(orders[0], vec![RuleId(1), RuleId(2), RuleId(3)]);
         assert_eq!(orders[0], orders[1], "an auto-focus flag elsewhere");
@@ -7360,19 +6851,10 @@ mod auto_focus_tests {
     #[test]
     fn auto_focus_exists_conjunction_creates_no_transient_activation() {
         let mut symbols = SymbolTable::new();
-        let item = symbols
-            .intern_symbol("item", StringEncoding::Ascii)
-            .unwrap();
-        let blocker = symbols
-            .intern_symbol("blocker", StringEncoding::Ascii)
-            .unwrap();
-        let other = symbols
-            .intern_symbol("other", StringEncoding::Ascii)
-            .unwrap();
-        let mut rete = ReteNetwork::new();
-        let mut facts = FactBase::new();
-        let mut compiler = ReteCompiler::new();
-        rete.set_rule_auto_focus(RuleId(1), true);
+        let [item, blocker, other] = ["item", "blocker", "other"]
+            .map(|name| symbols.intern_symbol(name, StringEncoding::Ascii).unwrap());
+        let mut host = TestHost::default();
+        host.rete.set_rule_auto_focus(RuleId(1), true);
         // `(exists (and (blocker) (other)))` lowers to an NCC whose
         // subnetwork begins with a nested NCC.
         let conditions = vec![
@@ -7382,13 +6864,11 @@ mod auto_focus_tests {
                 pattern(other),
             ])]),
         ];
-        compiler
-            .compile_conditions(&mut rete, &facts, RuleId(1), Salience::DEFAULT, &conditions)
-            .unwrap();
-        assert_relation(&mut rete, &mut facts, item);
-        assert!(drain_events(&mut rete, &facts, true).is_empty());
-        assert!(rete.agenda.is_empty());
-        rete.validate_snapshot(&facts, &symbols).unwrap();
+        install(&mut host, &mut ReteCompiler::new(), 1, &conditions);
+        assert_relation(&mut host, item);
+        assert!(host.take_notices().is_empty());
+        assert!(host.rete.agenda.is_empty());
+        host.rete.validate_snapshot(&host.facts, &symbols).unwrap();
     }
 }
 
@@ -7408,21 +6888,6 @@ mod activation_basis_tests {
             negated,
             exists,
         })
-    }
-
-    fn drain_predicates(rete: &mut ReteNetwork, facts: &FactBase) {
-        while let Some(event) = rete.pop_pending_event() {
-            match event {
-                PendingReteEvent::Predicate(pending) => {
-                    let passed = pending.condition_index != 99;
-                    rete.resolve_predicate_match(pending, passed, facts);
-                }
-                PendingReteEvent::NccLeft(pending) => {
-                    rete.resolve_ncc_left_activation(pending, facts);
-                }
-                PendingReteEvent::AutoFocus(_) => panic!("no auto-focus rules"),
-            }
-        }
     }
 
     #[test]
@@ -7481,18 +6946,22 @@ mod activation_basis_tests {
             ),
         ];
         for (conditions, expected) in cases {
-            let mut facts = FactBase::new();
-            let first = facts.assert_ordered(item, SmallVec::new());
-            assert_eq!(facts.get(first).unwrap().timestamp, Timestamp::ZERO);
-            let mut rete = ReteNetwork::new();
+            let mut host = super::test_host::TestHost {
+                failing: vec![(RuleId(1), 99)],
+                ..Default::default()
+            };
+            let first = host.facts.assert_ordered(item, SmallVec::new());
+            assert_eq!(host.facts.get(first).unwrap().timestamp, Timestamp::ZERO);
             let mut compiler = ReteCompiler::new();
             let plan = compiler
                 .plan_conditions(Salience::DEFAULT, conditions.clone())
                 .unwrap()
                 .with_complexity(2050);
-            compiler.install_condition_plan(&mut rete, &facts, RuleId(1), plan);
-            drain_predicates(&mut rete, &facts);
-            rete.validate_snapshot(&facts, &symbols).unwrap();
+            let (_, priming) =
+                compiler.build_condition_plan(&mut host.rete, &host.facts, RuleId(1), plan);
+            host.drive().prime_rule(&priming);
+            let rete = &mut host.rete;
+            rete.validate_snapshot(&host.facts, &symbols).unwrap();
             assert_eq!(rete.agenda.len(), 1, "{conditions:?}");
             let activation = rete.agenda.pop().unwrap();
             assert_eq!(activation.recency.as_slice(), expected, "{conditions:?}");

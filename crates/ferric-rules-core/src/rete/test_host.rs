@@ -1,0 +1,86 @@
+//! A [`MatchHost`] for core tests: scripted test CEs and a log of the calls.
+
+use super::{MatchHost, NetworkDrive, PredicateMatch, ReteNetwork};
+use crate::{FactBase, FactId, RuleId};
+
+/// Owns a network and its facts. A test CE passes unless its rule and
+/// condition index are listed in `failing`.
+#[derive(Default)]
+pub(crate) struct TestHost {
+    pub(crate) rete: ReteNetwork,
+    pub(crate) facts: FactBase,
+    pub(crate) failing: Vec<(RuleId, u32)>,
+    /// Test CEs in evaluation order.
+    pub(crate) tested: Vec<(RuleId, u32)>,
+    /// Auto-focus notices in emission order.
+    pub(crate) notices: Vec<RuleId>,
+}
+
+impl TestHost {
+    pub(crate) fn drive(&mut self) -> NetworkDrive<&mut Self> {
+        NetworkDrive::new(self)
+    }
+
+    /// Propagate a fact already added to `facts`.
+    pub(crate) fn assert(&mut self, fact: FactId) {
+        self.drive().assert_fact(fact);
+        self.rete.debug_assert_consistency();
+    }
+
+    pub(crate) fn retract(&mut self, fact: FactId) {
+        let entry = self.facts.retract(fact).unwrap();
+        self.drive().retract_fact(fact, &entry.fact);
+        self.rete.debug_assert_consistency();
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.facts = FactBase::new();
+        self.drive().clear_working_memory();
+        self.rete.debug_assert_consistency();
+    }
+
+    pub(crate) fn take_notices(&mut self) -> Vec<RuleId> {
+        std::mem::take(&mut self.notices)
+    }
+
+    pub(crate) fn take_tested(&mut self) -> Vec<(RuleId, u32)> {
+        std::mem::take(&mut self.tested)
+    }
+
+    /// The rules of all activations, in agenda order.
+    pub(crate) fn agenda_rules(&self) -> Vec<RuleId> {
+        self.rete
+            .agenda
+            .iter_ordered()
+            .map(|activation| activation.rule)
+            .collect()
+    }
+}
+
+impl MatchHost for TestHost {
+    fn network(&self) -> &ReteNetwork {
+        &self.rete
+    }
+
+    fn facts(&self) -> &FactBase {
+        &self.facts
+    }
+
+    fn split(&mut self) -> (&mut ReteNetwork, &FactBase) {
+        (&mut self.rete, &self.facts)
+    }
+
+    fn test(&mut self, candidate: PredicateMatch<'_>) -> bool {
+        assert!(
+            self.rete.token_store.get(candidate.parent_token).is_some(),
+            "a test CE sees a live partial match"
+        );
+        let condition = (candidate.rule, candidate.condition_index);
+        self.tested.push(condition);
+        !self.failing.contains(&condition)
+    }
+
+    fn auto_focus(&mut self, rule: RuleId) {
+        self.notices.push(rule);
+    }
+}

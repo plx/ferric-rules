@@ -1,23 +1,25 @@
 //! Activation creation order is separate from agenda depth/breadth ranking.
+use super::test_host::TestHost;
 use crate::{
     AlphaEntryType, AtomKey, CompilableCondition, CompilablePattern, ConflictResolutionStrategy,
-    ConstantTest, ConstantTestType, Fact, FactBase, FactId, PendingReteEvent, ReteCompiler,
-    ReteNetwork, RuleId, Salience, SlotIndex, StringEncoding, SymbolTable, Value,
+    ConstantTest, ConstantTestType, Fact, FactId, ReteCompiler, ReteNetwork, RuleId, Salience,
+    SlotIndex, StringEncoding, SymbolTable, Value,
 };
 
 struct Network {
-    rete: ReteNetwork,
+    host: TestHost,
     compiler: ReteCompiler,
-    facts: FactBase,
     symbols: SymbolTable,
 }
 
 impl Network {
     fn new(strategy: ConflictResolutionStrategy) -> Self {
         Self {
-            rete: ReteNetwork::with_strategy(strategy),
+            host: TestHost {
+                rete: ReteNetwork::with_strategy(strategy),
+                ..TestHost::default()
+            },
             compiler: ReteCompiler::new(),
-            facts: FactBase::new(),
             symbols: SymbolTable::new(),
         }
     }
@@ -53,27 +55,21 @@ impl Network {
             .into_iter()
             .map(CompilableCondition::Pattern)
             .collect();
-        self.compiler
-            .compile_conditions(
-                &mut self.rete,
-                &self.facts,
-                RuleId(id),
-                Salience::DEFAULT,
-                &conditions,
-            )
-            .unwrap();
+        self.install_conditions(id, &conditions);
     }
 
     fn install_conditions(&mut self, id: u32, conditions: &[CompilableCondition]) {
-        self.compiler
-            .compile_conditions(
-                &mut self.rete,
-                &self.facts,
-                RuleId(id),
-                Salience::DEFAULT,
-                conditions,
-            )
+        let plan = self
+            .compiler
+            .plan_conditions(Salience::DEFAULT, conditions.to_vec())
             .unwrap();
+        let (_, priming) = self.compiler.build_condition_plan(
+            &mut self.host.rete,
+            &self.host.facts,
+            RuleId(id),
+            plan,
+        );
+        self.host.drive().prime_rule(&priming);
     }
 
     fn assert_with_activations(&mut self, relation: &str, fields: &[i64]) -> usize {
@@ -81,15 +77,12 @@ impl Network {
             .symbols
             .intern_symbol(relation, StringEncoding::Ascii)
             .unwrap();
-        let id = self.facts.assert_ordered(
+        let id = self.host.facts.assert_ordered(
             relation,
             fields.iter().copied().map(Value::Integer).collect(),
         );
-        let created = self
-            .rete
-            .assert_fact(id, &self.facts.get(id).unwrap().fact, &self.facts)
-            .len();
-        self.rete.debug_assert_consistency();
+        let created = self.host.drive().assert_fact(id).len();
+        self.host.rete.debug_assert_consistency();
         created
     }
 
@@ -98,32 +91,29 @@ impl Network {
             .symbols
             .intern_symbol(relation, StringEncoding::Ascii)
             .unwrap();
-        let id = self.facts.assert_ordered(
+        let id = self.host.facts.assert_ordered(
             relation,
             fields.iter().copied().map(Value::Integer).collect(),
         );
-        self.rete
-            .assert_fact(id, &self.facts.get(id).unwrap().fact, &self.facts);
-        self.rete.debug_assert_consistency();
+        self.host.assert(id);
         id
     }
 
     fn retract(&mut self, id: FactId) {
-        let entry = self.facts.retract(id).unwrap();
-        self.rete.retract_fact(id, &entry.fact, &self.facts);
-        self.rete.debug_assert_consistency();
+        self.host.retract(id);
     }
 
     fn drain(&mut self) -> Vec<(u32, Vec<i64>)> {
         let mut results = Vec::new();
-        while let Some(activation) = self.rete.agenda.pop() {
+        while let Some(activation) = self.host.rete.agenda.pop() {
             let fields = self
+                .host
                 .rete
                 .token_store
                 .collect_all_facts(activation.token)
                 .iter()
                 .flat_map(|id| {
-                    let Fact::Ordered(fact) = &self.facts.get(*id).unwrap().fact else {
+                    let Fact::Ordered(fact) = &self.host.facts.get(*id).unwrap().fact else {
                         unreachable!()
                     };
                     fact.fields.iter().filter_map(|value| match value {
@@ -141,20 +131,10 @@ impl Network {
         self.drain().into_iter().map(|(rule, _)| rule).collect()
     }
 
-    /// Drain the event queue, returning the rules of auto-focus notices.
+    /// The rules of the auto-focus notices since the last call.
     fn auto_focus_notices(&mut self) -> Vec<u32> {
-        let mut notices = Vec::new();
-        while let Some(event) = self.rete.pop_pending_event() {
-            match event {
-                PendingReteEvent::Predicate(_) => unreachable!("no test CEs"),
-                PendingReteEvent::NccLeft(pending) => {
-                    self.rete.resolve_ncc_left_activation(pending, &self.facts);
-                }
-                PendingReteEvent::AutoFocus(rule) => notices.push(rule.0),
-            }
-        }
-        self.rete.debug_assert_consistency();
-        notices
+        let notices = self.host.take_notices();
+        notices.into_iter().map(|rule| rule.0).collect()
     }
 }
 
@@ -272,14 +252,14 @@ fn reset_root_visitation_is_reversed_exactly_once() {
         for id in 1..=3 {
             network.install(id, vec![]);
         }
-        network.rete.clear_working_memory();
+        network.host.reset();
         let expected = if strategy == ConflictResolutionStrategy::Depth {
             vec![1, 2, 3]
         } else {
             vec![3, 2, 1]
         };
         assert_eq!(network.rules(), expected);
-        network.rete.debug_assert_consistency();
+        network.host.rete.debug_assert_consistency();
     }
 }
 
@@ -293,7 +273,7 @@ fn reloaded_rule_uses_new_node_chronology_even_when_rule_id_is_reused() {
     assert_eq!(network.rules(), vec![1, 2]);
     network
         .compiler
-        .remove_rules(&mut network.rete, &[RuleId(1)]);
+        .remove_rules(&mut network.host.rete, &[RuleId(1)]);
     network.install(1, vec![item]);
     assert_eq!(
         network.rules(),
@@ -345,17 +325,17 @@ fn nested_ncc_waits_for_shared_subnetwork_entry() {
         // Only the inner NCC is nested, and the outer subnetwork begins with
         // a join. The compiler's registration must match the graph-derived
         // index that snapshot restore rebuilds.
-        let compiled = network.rete.beta.ncc_entry_waits.clone().unwrap();
+        let compiled = network.host.rete.beta.ncc_entry_waits.clone().unwrap();
         assert_eq!(compiled.len(), 1);
-        network.rete.beta.ncc_entry_waits = None;
-        network.rete.beta.ensure_ncc_entry_wait_index();
-        assert_eq!(network.rete.beta.ncc_entry_waits, Some(compiled));
+        network.host.rete.beta.ncc_entry_waits = None;
+        network.host.rete.beta.ensure_ncc_entry_wait_index();
+        assert_eq!(network.host.rete.beta.ncc_entry_waits, Some(compiled));
         if rebuild_index {
             // Exercise propagation's own rebuild of a dropped index.
-            network.rete.beta.ncc_entry_waits = None;
+            network.host.rete.beta.ncc_entry_waits = None;
         }
 
-        network.rete.clear_working_memory();
+        network.host.reset();
         network.assert("b", &[]);
         network.assert("c", &[]);
         assert_eq!(network.rules(), vec![2]);
@@ -385,7 +365,7 @@ fn exists_conjunction_waits_for_nested_ncc_over_shared_entry() {
         // (not (not (and (a) (b)))). The nested NCC's entry is older's
         // (p)(a) join, visited after both NCCs.
         network.install(1, vec![p.clone(), a.clone()]);
-        network.rete.set_rule_auto_focus(RuleId(2), true);
+        network.host.rete.set_rule_auto_focus(RuleId(2), true);
         network.install_conditions(
             2,
             &[
@@ -398,20 +378,20 @@ fn exists_conjunction_waits_for_nested_ncc_over_shared_entry() {
         );
         // Both NCCs wait: the nested one for the shared join, the outer one
         // for the nested NCC its subnetwork begins with.
-        let compiled = network.rete.beta.ncc_entry_waits.clone().unwrap();
+        let compiled = network.host.rete.beta.ncc_entry_waits.clone().unwrap();
         assert_eq!(compiled.len(), 2);
-        network.rete.beta.ncc_entry_waits = None;
-        network.rete.beta.ensure_ncc_entry_wait_index();
-        assert_eq!(network.rete.beta.ncc_entry_waits, Some(compiled));
+        network.host.rete.beta.ncc_entry_waits = None;
+        network.host.rete.beta.ensure_ncc_entry_wait_index();
+        assert_eq!(network.host.rete.beta.ncc_entry_waits, Some(compiled));
         if rebuild_index {
-            network.rete.beta.ncc_entry_waits = None;
+            network.host.rete.beta.ncc_entry_waits = None;
         }
 
         // The outer NCC must not admit (p) before the nested NCC has blocked
         // it: no transient activation and no focus notice.
         assert_eq!(network.assert_with_activations("p", &[]), 0);
         assert!(network.auto_focus_notices().is_empty());
-        assert!(network.rete.agenda.is_empty());
+        assert!(network.host.rete.agenda.is_empty());
 
         network.assert("a", &[]);
         assert!(network.auto_focus_notices().is_empty());
@@ -434,7 +414,7 @@ fn top_level_ncc_over_shared_entry_keeps_transient_admission() {
         // older: (p) (a); older2: (p) (c); watched: (p) (not (and (a) (b))).
         network.install(1, vec![p.clone(), a.clone()]);
         network.install(2, vec![p.clone(), c]);
-        network.rete.set_rule_auto_focus(RuleId(3), true);
+        network.host.rete.set_rule_auto_focus(RuleId(3), true);
         network.install_conditions(
             3,
             &[
@@ -447,6 +427,7 @@ fn top_level_ncc_over_shared_entry_keeps_transient_admission() {
         );
         assert!(
             network
+                .host
                 .rete
                 .beta
                 .ncc_entry_waits
@@ -470,6 +451,7 @@ fn top_level_ncc_over_shared_entry_keeps_transient_admission() {
 fn outer_ncc(network: &Network, id: u32) -> crate::NodeId {
     use crate::beta::BetaNode;
     let terminal = network
+        .host
         .rete
         .beta
         .iter_nodes()
@@ -479,6 +461,7 @@ fn outer_ncc(network: &Network, id: u32) -> crate::NodeId {
         })
         .unwrap();
     network
+        .host
         .rete
         .beta
         .get_node(terminal)
@@ -536,21 +519,21 @@ fn only_a_nested_ncc_feeding_the_partner_is_a_pure_double_negation() {
         );
         let outer = outer_ncc(&network, id);
         assert_eq!(
-            network.rete.beta.ncc_is_pure_double_negation(outer),
+            network.host.rete.beta.ncc_is_pure_double_negation(outer),
             pure,
             "shape {id}"
         );
         // Only a pure double negation waits for its nested NCC.
         assert_eq!(
-            network.rete.beta.ncc_entry_wait_for(outer).is_some(),
+            network.host.rete.beta.ncc_entry_wait_for(outer).is_some(),
             pure,
             "shape {id}"
         );
     }
-    let compiled = network.rete.beta.ncc_entry_waits.clone().unwrap();
-    network.rete.beta.ncc_entry_waits = None;
-    network.rete.beta.ensure_ncc_entry_wait_index();
-    assert_eq!(network.rete.beta.ncc_entry_waits, Some(compiled));
+    let compiled = network.host.rete.beta.ncc_entry_waits.clone().unwrap();
+    network.host.rete.beta.ncc_entry_waits = None;
+    network.host.rete.beta.ensure_ncc_entry_wait_index();
+    assert_eq!(network.host.rete.beta.ncc_entry_waits, Some(compiled));
 }
 
 #[test]
@@ -562,7 +545,7 @@ fn ncc_with_conditions_after_its_nested_ncc_keeps_transient_admission() {
         let mut network = Network::new(strategy);
         let [p, a, b, c] = ["p", "a", "b", "c"].map(|relation| network.pattern(relation, false));
         // watched: (p) (not (and (not (and (a) (b))) (c))).
-        network.rete.set_rule_auto_focus(RuleId(1), true);
+        network.host.rete.set_rule_auto_focus(RuleId(1), true);
         network.install_conditions(
             1,
             &[
@@ -581,7 +564,7 @@ fn ncc_with_conditions_after_its_nested_ncc_keeps_transient_admission() {
         // focus push survives the cancelled activation.
         network.assert("p", &[]);
         assert_eq!(network.auto_focus_notices(), vec![1]);
-        assert!(network.rete.agenda.is_empty());
+        assert!(network.host.rete.agenda.is_empty());
     }
 }
 
@@ -594,8 +577,8 @@ fn online_positive_double_negation_is_primed_after_its_subnetwork() {
     assert_eq!(network.rules(), vec![1]);
 
     // watched: (p) (exists (and (a) (b))), installed while (p) exists.
-    let first_new = network.rete.beta.next_node_id();
-    network.rete.set_rule_auto_focus(RuleId(2), true);
+    let first_new = network.host.rete.beta.next_node_id();
+    network.host.rete.set_rule_auto_focus(RuleId(2), true);
     network.install_conditions(
         2,
         &[
@@ -607,9 +590,9 @@ fn online_positive_double_negation_is_primed_after_its_subnetwork() {
         ],
     );
     let outer = outer_ncc(&network, 2);
-    let frontier = network.rete.beta.installation_frontier(first_new);
+    let frontier = network.host.rete.beta.installation_frontier(first_new);
     assert_eq!(frontier.first().map(|edge| edge.1), Some(outer));
-    let ordered = network.rete.ncc_shared_results_first(first_new);
+    let ordered = network.host.rete.ncc_shared_results_first(first_new);
     assert_eq!(ordered.len(), frontier.len());
     assert_eq!(
         ordered.last().map(|edge| edge.1),
@@ -617,12 +600,12 @@ fn online_positive_double_negation_is_primed_after_its_subnetwork() {
         "the outer NCC is primed after the nested NCC and its conjunction"
     );
     assert!(network.auto_focus_notices().is_empty());
-    assert!(network.rete.agenda.is_empty());
+    assert!(network.host.rete.agenda.is_empty());
 
     // A negation inside the conjunction keeps the original frontier order.
     let mut negated = b;
     negated.negated = true;
-    let first_new = network.rete.beta.next_node_id();
+    let first_new = network.host.rete.beta.next_node_id();
     network.install_conditions(
         3,
         &[
@@ -634,7 +617,7 @@ fn online_positive_double_negation_is_primed_after_its_subnetwork() {
         ],
     );
     assert_eq!(
-        network.rete.ncc_shared_results_first(first_new),
-        network.rete.beta.installation_frontier(first_new)
+        network.host.rete.ncc_shared_results_first(first_new),
+        network.host.rete.beta.installation_frontier(first_new)
     );
 }

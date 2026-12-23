@@ -29,8 +29,8 @@
 //! * Order: negative blocker lists and NCC result lists are ordered by first
 //!   insertion; the primary blocker / primary result is the oldest survivor.
 //! * Return values are exact transitions: `remove_blocker`'s `now_unblocked`,
-//!   the caller tests on `add_support` (rete.rs:2217), `remove_support`
-//!   (rete.rs:2294) and `add_result` (rete.rs:1901), and `remove_result`'s
+//!   the caller tests on `add_support` (rete.rs:2135), `remove_support`
+//!   (rete.rs:2199) and `add_result` (rete.rs:1838), and `remove_result`'s
 //!   new count being 0 (only test callers), hold exactly when the parent's
 //!   ground-truth set goes non-empty <-> empty.
 //! * Counts: NCC `*count += 1` stays <= `usize::MAX` given the bound on
@@ -44,9 +44,9 @@
 //!   reports as unblocked are exactly the surviving parents whose result set
 //!   became empty, each once.
 //! * Per-memory block-list positions stay unique given fresh orders; the
-//!   dummy `0` orders passed by callers (rete.rs:1373, 1442, 1892, 2024) are
-//!   provably unused.  The `expect` at rete.rs:1436 and the index at
-//!   rete.rs:1980 cannot fail (chronology domain = blocked / primary domain).
+//!   dummy `0` orders passed by callers (rete.rs:1394, 1463, 1829, 1956) are
+//!   provably unused.  The `expect` at rete.rs:1457 and the index at
+//!   rete.rs:1917 cannot fail (chronology domain = blocked / primary domain).
 //! * The model of `validate_consistency` holds: for NegativeMemory at memory
 //!   level (given the caller obligations in `neg_pre`); for ExistsMemory and
 //!   NccMemory the cross-checks (satisfied => supported; unblocked => no
@@ -96,7 +96,7 @@
 //!   used, which this preserves.  Pass-through ids are inputs.
 //! * NCC `admitted` (parents whose admission ran) also grows when a cascade
 //!   unblocks a parent, because production then calls `ncc_left_activate`
-//!   (rete.rs:2036) even if that parent's own left activation has not run
+//!   (rete.rs:1968) even if that parent's own left activation has not run
 //!   yet; for such a parent "unblocked" is defined by that production call.
 //! * Signals stand for `propagate_token` / `retract_token_cascade` calls; their
 //!   downstream effects are assumed not to touch the same node's memory within
@@ -108,8 +108,8 @@
 //!
 //! # Known gaps
 //! * Not modelled: the NCC batch path (`pending_ncc_results`,
-//!   `drain_ncc_results` with reserved orders, `deferred_left`) and the
-//!   `pending_events` deferral of `ncc_left_activate`; only the immediate path.
+//!   `drain_ncc_results` with reserved orders, `deferred_left`); only the
+//!   immediate path.
 //! * Network-wide uniqueness of block orders across memories
 //!   (`validate_block_orders`) and the renumbering in `allocate_block_order`.
 //! * Node-level ordering (blockers in fact-assertion order, snapshot.rs:1582-1601);
@@ -545,7 +545,7 @@ pub proof fn lemma_scratch_rev<A, B>(m: Map<B, Set<A>>, pairs: Set<(A, B)>)
 }
 
 /// A block-list chronology value not used by any parent of this memory
-/// (what rete.rs:193 `allocate_block_order` hands out).
+/// (what rete.rs:267 `allocate_block_order` hands out).
 pub open spec fn fresh_order(m: Map<TokenId, u64>, o: u64) -> bool {
     forall|q: TokenId| #[trigger] m.contains_key(q) ==> m[q] != o
 }
@@ -986,8 +986,8 @@ pub proof fn lemma_neg_clear(s: NegMem)
     lemma_neg_new();
 }
 
-/// Callers pass a dummy order (0) where it cannot be used: rete.rs:1373 adds a
-/// blocker to an already blocked parent; rete.rs:1442 removes a nonprimary
+/// Callers pass a dummy order (0) where it cannot be used: rete.rs:1394 adds a
+/// blocker to an already blocked parent; rete.rs:1463 removes a nonprimary
 /// blocker.  Both are order-independent.
 pub proof fn lemma_neg_order_irrelevant(s: NegMem, p: TokenId, f: FactId, o1: u64, o2: u64)
     requires
@@ -1286,10 +1286,10 @@ pub open spec fn neg_abs_step(a: NegAbs, op: NegOp) -> NegAbs {
 
 /// Caller obligations, discharged by the rete.rs call sites (see Section 4):
 /// a parent gains blockers only after its pass-through entry is removed
-/// (rete.rs:1396-1397) or when it has none (rete.rs:1306-1310, 1372-1374);
-/// it is marked unblocked only when it has no blockers (rete.rs:1278-1297,
+/// (rete.rs:1417-1418) or when it has none (rete.rs:1328-1332, 1393-1395);
+/// it is marked unblocked only when it has no blockers (rete.rs:1308-1319,
 /// 1483-1507); every block-list position that is actually stored comes from
-/// `allocate_block_order` (rete.rs:1305, 1394, 1477).
+/// `allocate_block_order` (rete.rs:1327, 1415, 1491).
 pub open spec fn neg_pre(s: NegMem, op: NegOp) -> bool {
     match op {
         NegOp::AddBlocker(p, f, o) => !s.unblocked.contains_key(p) && (!s.blocked.contains_key(p)
@@ -1802,8 +1802,8 @@ pub open spec fn ex_abs_run(ops: Seq<ExOp>) -> Set<(TokenId, FactId)>
 
 /// One step preserves wf and refinement.  The values returned by
 /// `add_support` / `remove_support` are the from-scratch counts, and the
-/// caller's transition tests (rete.rs:2217 `old == 0 && new > 0`,
-/// rete.rs:2294 `was_removed && new == 0`) hold exactly on the
+/// caller's transition tests (rete.rs:2135 `old == 0 && new > 0`,
+/// rete.rs:2199 `was_removed && new == 0`) hold exactly on the
 /// empty <-> non-empty transitions of the ground-truth support set.
 pub proof fn lemma_ex_step(s: ExMem, pairs: Set<(TokenId, FactId)>, op: ExOp)
     requires
@@ -2161,7 +2161,7 @@ pub open spec fn ncc_owns(s: NccMem, p: TokenId, r: TokenId) -> bool {
 }
 
 /// Holds in every state, including in the middle of the two-phase cascade
-/// (rete.rs:1947-2037) when a removed primary is still recorded.
+/// (rete.rs:1884-1969) when a removed primary is still recorded.
 pub open spec fn ncc_core(s: NccMem) -> bool {
     &&& s.result_count.dom() == s.parent_results.dom()
     &&& s.block_order.dom() == s.primary_result.dom()
@@ -2911,8 +2911,8 @@ pub proof fn lemma_ncc_refines_remove_parent(s: NccMem, a: NccAbs, p: TokenId)
     }
 }
 
-// ------ two-phase result retraction (rete.rs:1526-1546, 399-456) -------
-/// rete.rs:1947 `collect_ncc_result_retractions`, restricted to this memory,
+// ------ two-phase result retraction (rete.rs:1523-1543, 925-975) -------
+/// rete.rs:1884 `collect_ncc_result_retractions`, restricted to this memory,
 /// over the removed tokens `rs[k..]` in order: a removed primary records a
 /// `(parent, result)` transition (1978-1986), then its support is dropped
 /// (1987).  The memory is left with dangling primaries.
@@ -2940,7 +2940,7 @@ pub open spec fn ncc_collect(s: NccMem, rs: Seq<TokenId>, k: int) -> (NccMem, Se
     }
 }
 
-/// rete.rs:1530-1543 / 432-441: `cleanup_negative_memories_for_token` calls
+/// rete.rs:1527-1540 / 958-966: `cleanup_negative_memories_for_token` calls
 /// `remove_parent_token` for every removed token (the dead parents).
 pub open spec fn ncc_drop_parents(s: NccMem, dead: Seq<TokenId>, k: int) -> NccMem
     decreases dead.len() - k,
@@ -2952,7 +2952,7 @@ pub open spec fn ncc_drop_parents(s: NccMem, dead: Seq<TokenId>, k: int) -> NccM
     }
 }
 
-/// rete.rs:1994 `apply_ncc_result_retraction`, memory effects; the boolean
+/// rete.rs:1931 `apply_ncc_result_retraction`, memory effects; the boolean
 /// is true exactly when production goes on to `ncc_left_activate` (2036).
 pub open spec fn ncc_apply(s: NccMem, p: TokenId, r: TokenId, alive: bool, order: u64) -> (
     NccMem,
@@ -2976,7 +2976,7 @@ pub open spec fn ncc_apply(s: NccMem, p: TokenId, r: TokenId, alive: bool, order
 }
 
 /// The transitions `apply[k..]` applied in order (production sorts them,
-/// rete.rs:1529 / 442; any order is allowed here).  `allocate_block_order`
+/// rete.rs:1526 / 967; any order is allowed here).  `allocate_block_order`
 /// is modelled as handing out `next + i` for the i-th transition.  Returns
 /// the parents that unblock, in order.
 pub open spec fn ncc_apply_all(
@@ -3485,7 +3485,7 @@ pub open spec fn ncc_counts_fit(s: NccMem) -> bool {
 
 /// One step preserves the invariant and refinement; `add_result` cannot
 /// overflow its `usize` counter, and its `(old, new)` result satisfies the
-/// caller's blocking test (rete.rs:1901 `old == 0 && new == 1`) exactly when
+/// caller's blocking test (rete.rs:1838 `old == 0 && new == 1`) exactly when
 /// the parent's ground-truth result set goes from empty to non-empty.
 pub proof fn lemma_ncc_step(s: NccMem, a: NccAbs, op: NccOp)
     requires
@@ -3701,7 +3701,7 @@ pub open spec fn one_per_parent(sig: Seq<Signal>) -> bool {
 }
 
 /// The join tests of a node, as a fixed relation between (immutable) parent
-/// tokens and facts.  Abstracts `evaluate_pattern` (rete.rs:1273, 1371,
+/// tokens and facts.  Abstracts `evaluate_pattern` (rete.rs:1303, 1392,
 /// 1386, 2106, 2206).
 pub type JoinRel = spec_fn(TokenId, FactId) -> bool;
 
@@ -3717,7 +3717,7 @@ pub struct NegNode {
     pub parents: Set<TokenId>,
     /// facts in the node's alpha memory
     pub facts: Set<FactId>,
-    /// `ReteNetwork::next_block_order` (rete.rs:152)
+    /// `ReteNetwork::next_block_order` (rete.rs:229)
     pub next_order: nat,
 }
 
@@ -3860,7 +3860,7 @@ pub proof fn lemma_neg_signals_from_concrete(n: NegNode, n2: NegNode, m: JoinRel
 }
 
 // ----------------------------- left activation -------------------------
-/// rete.rs:1307-1309 `for fact_id in blocking_facts { add_blocker(p, fact_id, order) }`
+/// rete.rs:1329-1331 `for fact_id in blocking_facts { add_blocker(p, fact_id, order) }`
 pub open spec fn neg_add_blockers(s: NegMem, p: TokenId, fs: Seq<FactId>, order: u64) -> NegMem
     decreases fs.len(),
 {
@@ -3871,7 +3871,7 @@ pub open spec fn neg_add_blockers(s: NegMem, p: TokenId, fs: Seq<FactId>, order:
     }
 }
 
-/// rete.rs:1211 `negative_left_activate`: `bfs` are the blocking facts found
+/// rete.rs:1247 `negative_left_activate`: `bfs` are the blocking facts found
 /// by `collect_candidate_facts` + `evaluate_pattern`; `pt` is the
 /// pass-through token inserted into the token store (1287).
 pub open spec fn neg_left_activate(n: NegNode, p: TokenId, bfs: Seq<FactId>, pt: TokenId) -> (
@@ -4007,7 +4007,7 @@ pub proof fn lemma_neg_node_left(n: NegNode, m: JoinRel, p: TokenId, bfs: Seq<Fa
 }
 
 // ----------------------------- right activation ------------------------
-/// rete.rs:1367-1376: already blocked parents record the new fact too.
+/// rete.rs:1388-1397: already blocked parents record the new fact too.
 pub open spec fn neg_ra_blocked(s: NegMem, f: FactId, ps: Seq<TokenId>) -> NegMem
     decreases ps.len(),
 {
@@ -4018,7 +4018,7 @@ pub open spec fn neg_ra_blocked(s: NegMem, f: FactId, ps: Seq<TokenId>) -> NegMe
     }
 }
 
-/// rete.rs:1392-1404: newly blocked parents leave `unblocked`, attach to the
+/// rete.rs:1413-1425: newly blocked parents leave `unblocked`, attach to the
 /// fact's block list at a fresh order, and their pass-through is retracted.
 pub open spec fn neg_ra_unblocked(s: NegMem, f: FactId, ps: Seq<TokenId>, next: nat) -> (
     NegMem,
@@ -4039,7 +4039,7 @@ pub open spec fn neg_ra_unblocked(s: NegMem, f: FactId, ps: Seq<TokenId>, next: 
     }
 }
 
-/// rete.rs:1321 `negative_right_activate` for a newly asserted fact `f`:
+/// rete.rs:1343 `negative_right_activate` for a newly asserted fact `f`:
 /// `bps` are the blocked parents it matches, `ups` the unblocked ones.
 pub open spec fn neg_right_activate(
     n: NegNode,
@@ -4276,7 +4276,7 @@ pub proof fn lemma_neg_node_right(
 }
 
 // ----------------------------- fact retraction -------------------------
-/// rete.rs:1426-1444: for each parent the fact blocks, a nonprimary blocker
+/// rete.rs:1447-1465: for each parent the fact blocks, a nonprimary blocker
 /// is dropped at once; a primary one becomes an event.
 pub open spec fn neg_rf_collect(s: NegMem, f: FactId, ps: Seq<TokenId>) -> (NegMem, Seq<TokenId>)
     decreases ps.len(),
@@ -4296,7 +4296,7 @@ pub open spec fn neg_rf_collect(s: NegMem, f: FactId, ps: Seq<TokenId>) -> (NegM
     }
 }
 
-/// rete.rs:432-441: `remove_parent_token` for the parent tokens removed by
+/// rete.rs:958-966: `remove_parent_token` for the parent tokens removed by
 /// the same retraction cascade.
 pub open spec fn neg_drop_parents(s: NegMem, dead: Seq<TokenId>) -> NegMem
     decreases dead.len(),
@@ -4308,7 +4308,7 @@ pub open spec fn neg_drop_parents(s: NegMem, dead: Seq<TokenId>) -> NegMem
     }
 }
 
-/// rete.rs:1450 `apply_negative_retraction` for each event, in the order
+/// rete.rs:1471 `apply_negative_retraction` for each event, in the order
 /// production sorts them (any permutation is allowed here); `pts(p)` is the
 /// pass-through token inserted for `p` (1492).
 pub open spec fn neg_rf_apply(
@@ -4343,7 +4343,7 @@ pub open spec fn neg_rf_apply(
     }
 }
 
-/// rete.rs:361 `retract_fact`, restricted to one negative node: `ps`
+/// rete.rs:895 `retract_fact`, restricted to one negative node: `ps`
 /// enumerates `tokens_blocked_by(f)`, `dead` the parent tokens removed by the
 /// fact's positive cascade, `apply` the sorted events.
 pub open spec fn neg_retract_fact(
@@ -4832,7 +4832,7 @@ pub proof fn lemma_neg_node_retract_fact(
     lemma_neg_signals_from_concrete(n, n2, m, sig);
 }
 
-/// rete.rs:1552-1590 `cleanup_negative_memories_for_token` when a parent token
+/// rete.rs:1549-1587 `cleanup_negative_memories_for_token` when a parent token
 /// is removed; its pass-through token, a descendant, goes in the same
 /// `remove_cascade`, so the node itself emits no signal.
 pub open spec fn neg_retract_parent(n: NegNode, p: TokenId) -> NegNode {
@@ -5132,7 +5132,7 @@ pub proof fn lemma_ex_signals_from_concrete(n: ExNode, n2: ExNode, m: JoinRel, s
 }
 
 // ----------------------------- left activation -------------------------
-/// rete.rs:2112-2116 `for &fact_id in &supporting_facts { add_support(p, fact_id) }`
+/// rete.rs:2038-2042 `for &fact_id in &supporting_facts { add_support(p, fact_id) }`
 pub open spec fn ex_add_supports(s: ExMem, p: TokenId, fs: Seq<FactId>) -> ExMem
     decreases fs.len(),
 {
@@ -5143,7 +5143,7 @@ pub open spec fn ex_add_supports(s: ExMem, p: TokenId, fs: Seq<FactId>) -> ExMem
     }
 }
 
-/// rete.rs:2043 `exists_left_activate`
+/// rete.rs:1975 `exists_left_activate`
 pub open spec fn ex_left_activate(n: ExNode, p: TokenId, sfs: Seq<FactId>, pt: TokenId) -> (
     ExNode,
     Seq<Signal>,
@@ -5262,7 +5262,7 @@ pub proof fn lemma_ex_node_left(n: ExNode, m: JoinRel, p: TokenId, sfs: Seq<Fact
 }
 
 // ----------------------------- right activation ------------------------
-/// rete.rs:2202-2247: each matching parent gains `f`; a 0 -> 1 support
+/// rete.rs:2116-2158: each matching parent gains `f`; a 0 -> 1 support
 /// transition creates and propagates a pass-through `pts(p)`.
 pub open spec fn ex_ra(s: ExMem, f: FactId, ps: Seq<TokenId>, pts: spec_fn(TokenId) -> TokenId) -> (
     ExMem,
@@ -5286,7 +5286,7 @@ pub open spec fn ex_ra(s: ExMem, f: FactId, ps: Seq<TokenId>, pts: spec_fn(Token
     }
 }
 
-/// rete.rs:2152 `exists_right_activate`: `ps` are the parent tokens the new
+/// rete.rs:2070 `exists_right_activate`: `ps` are the parent tokens the new
 /// fact matches (`collect_candidate_parent_tokens` + `evaluate_pattern`).
 pub open spec fn ex_right_activate(
     n: ExNode,
@@ -5469,7 +5469,7 @@ pub proof fn lemma_ex_node_right(
 }
 
 // ----------------------------- fact retraction -------------------------
-/// rete.rs:432-441: `remove_parent_token` for parent tokens removed by the
+/// rete.rs:958-966: `remove_parent_token` for parent tokens removed by the
 /// same retraction, which runs before `exists_handle_retraction` (457).
 pub open spec fn ex_drop_parents(s: ExMem, dead: Seq<TokenId>) -> ExMem
     decreases dead.len(),
@@ -5481,7 +5481,7 @@ pub open spec fn ex_drop_parents(s: ExMem, dead: Seq<TokenId>) -> ExMem
     }
 }
 
-/// rete.rs:2286-2305: drop `f`'s support; an N -> 0 transition retracts the
+/// rete.rs:2191-2205: drop `f`'s support; an N -> 0 transition retracts the
 /// pass-through.
 pub open spec fn ex_rf(s: ExMem, f: FactId, ps: Seq<TokenId>) -> (ExMem, Seq<Signal>)
     decreases ps.len(),
@@ -5505,7 +5505,7 @@ pub open spec fn ex_rf(s: ExMem, f: FactId, ps: Seq<TokenId>) -> (ExMem, Seq<Sig
     }
 }
 
-/// rete.rs:361 `retract_fact` restricted to one exists node: dead parents
+/// rete.rs:895 `retract_fact` restricted to one exists node: dead parents
 /// are cleaned up first, then `ps` enumerates `parents_supported_by(f)`.
 pub open spec fn ex_retract_fact(n: ExNode, f: FactId, dead: Seq<TokenId>, ps: Seq<TokenId>) -> (
     ExNode,
@@ -5758,7 +5758,7 @@ pub proof fn lemma_ex_node_retract_fact(
     lemma_ex_signals_from_concrete(n, n2, m, sig);
 }
 
-/// rete.rs:1581-1586 cleanup for a removed parent token (its pass-through
+/// rete.rs:1578-1583 cleanup for a removed parent token (its pass-through
 /// is a descendant removed by the same cascade).
 pub open spec fn ex_retract_parent(n: ExNode, p: TokenId) -> ExNode {
     ExNode { mem: ex_remove_parent_token(n.mem, p), parents: n.parents.remove(p), ..n }
@@ -5983,7 +5983,7 @@ pub proof fn lemma_ncc_signals_from_concrete(n: NccNode, n2: NccNode, sig: Seq<S
 }
 
 // ----------------------------- left activation -------------------------
-/// rete.rs:1619 `ncc_left_activate_now` (the immediate, non-deferred path).
+/// rete.rs:1594 `ncc_left_activate` (the immediate path, without a batch).
 pub open spec fn ncc_left_activate(n: NccNode, p: TokenId, pt: TokenId) -> (NccNode, Seq<Signal>) {
     let admitted = n.admitted.insert(p);
     // 1657: result_count == 0 && get_passthrough(p).is_none()
@@ -6039,7 +6039,7 @@ pub proof fn lemma_ncc_node_left(n: NccNode, p: TokenId, pt: TokenId)
 }
 
 // ----------------------------- partner result --------------------------
-/// rete.rs:1858 `ncc_partner_apply_result` with no reserved order; `p` is the
+/// rete.rs:1797 `ncc_partner_apply_result` with no reserved order; `p` is the
 /// owner found by `find_ncc_owner_parent_token` (trusted).
 pub open spec fn ncc_partner_result(n: NccNode, p: TokenId, r: TokenId) -> (NccNode, Seq<Signal>) {
     let first = ncc_result_count(n.mem, p) == 0;
@@ -6188,7 +6188,7 @@ pub proof fn lemma_ncc_node_partner(n: NccNode, p: TokenId, r: TokenId)
 }
 
 // --------------------------- result retraction --------------------------
-/// rete.rs:2036 `ncc_left_activate` for each parent the cascade unblocked,
+/// rete.rs:1968 `ncc_left_activate` for each parent the cascade unblocked,
 /// each creating pass-through `pts(p)` (same logic as the left activation).
 pub open spec fn ncc_left_all(s: NccMem, us: Seq<TokenId>, pts: spec_fn(TokenId) -> TokenId) -> (
     NccMem,
@@ -6209,7 +6209,7 @@ pub open spec fn ncc_left_all(s: NccMem, us: Seq<TokenId>, pts: spec_fn(TokenId)
     }
 }
 
-/// rete.rs:1526-1546 `retract_token_cascade` (and the NCC part of
+/// rete.rs:1523-1543 `retract_token_cascade` (and the NCC part of
 /// `retract_fact`, 399-456): the two-phase memory cascade, then admission of
 /// every unblocked parent.
 pub open spec fn ncc_retract(
@@ -6640,8 +6640,8 @@ pub proof fn example_ncc_counts() {
 }
 
 /// The NCC call sites pass a dummy order 0 where it cannot be stored:
-/// rete.rs:1892 (`add_result` for a parent that already has results) and
-/// rete.rs:2024 (`reassign_primary` for a parent with no results left).
+/// rete.rs:1829 (`add_result` for a parent that already has results) and
+/// rete.rs:1956 (`reassign_primary` for a parent with no results left).
 pub proof fn lemma_ncc_order_irrelevant(s: NccMem, p: TokenId, r: TokenId, o1: u64, o2: u64)
     requires
         ncc_core(s),
@@ -6656,9 +6656,9 @@ pub proof fn lemma_ncc_order_irrelevant(s: NccMem, p: TokenId, r: TokenId, o1: u
 }
 
 /// The chronology lookups made by the retraction collectors cannot panic in
-/// any state satisfying the (cascade-tolerant) invariants: rete.rs:1436
+/// any state satisfying the (cascade-tolerant) invariants: rete.rs:1457
 /// `block_order(parent).expect(..)` after `primary_blocker(parent) ==
-/// Some(fact)`, and rete.rs:1980 `ncc.block_order[&parent]` after
+/// Some(fact)`, and rete.rs:1917 `ncc.block_order[&parent]` after
 /// `primary_result.get(&parent) == Some(result)`.
 pub proof fn lemma_chronology_lookups_total(sn: NegMem, sc: NccMem, p: TokenId, f: FactId, r: TokenId)
     requires
@@ -6793,7 +6793,7 @@ pub proof fn example_ncc_node_scenario() {
 /// migrates the block to the survivor (no signal, primary = survivor);
 /// retracting the survivor unblocks the parent (a fresh pass-through
 /// propagates).  Both cascades are admissible and exercise both outcomes of
-/// `apply_ncc_result_retraction` (rete.rs:2026-2036: migrate, unblock), so
+/// `apply_ncc_result_retraction` (rete.rs:1958-1968: migrate, unblock), so
 /// `theorem_ncc_node_sequences` applies to a sequence with non-trivial
 /// cascades.
 pub proof fn example_ncc_cascade_scenario() {
@@ -6898,7 +6898,7 @@ pub proof fn example_ncc_cascade_scenario() {
     assert(ncc_owns(s4, p, s4.parent_results[p][0]));
     assert(ncc_settled(s4, p));
     assert(s4.primary_result[p] == r2);
-    // ... at the fresh position handed out by allocate_block_order (rete.rs:2022)
+    // ... at the fresh position handed out by allocate_block_order (rete.rs:1954)
     let c4 = ncc_collect(s3, rs4, 0).0;
     assert(c4 == s3b);
     assert(ncc_drop_parents(c4, Seq::empty(), 0) == c4);

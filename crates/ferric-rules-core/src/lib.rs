@@ -76,7 +76,7 @@ pub use fact::{
 pub use ncc::{NccMemory, NccMemoryId};
 pub use negative::{NegativeMemory, NegativeMemoryId};
 pub use rete::{
-    PendingNccLeftActivation, PendingPredicateMatch, PendingReteEvent, ReteCardinality, ReteNetwork,
+    MatchHost, NetworkDrive, PredicateMatch, ReteCardinality, ReteNetwork, RulePriming,
 };
 pub use sequence::{SequenceField, SequencePattern, SequenceSegment, SequenceSource};
 pub use snapshot::SnapshotValidationError;
