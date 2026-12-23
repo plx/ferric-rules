@@ -13417,6 +13417,129 @@
       ],
       "resets": 2,
       "error": "run"
+    },
+    {
+      "path": "procedural/453_deffacts_late_function_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "assertion-expression",
+        "deffunction",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/453_deffacts_late_global.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "assertion-expression",
+        "defglobal",
+        "source-order"
+      ]
+    },
+    {
+      "path": "procedural/453_deffacts_late_global_bind_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "assertion-expression",
+        "defglobal",
+        "bind",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/453_rhs_late_global_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defrule",
+        "defglobal",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/453_condition_late_global_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defrule",
+        "defglobal",
+        "test",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/453_condition_unknown_function_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defrule",
+        "predicate-constraint",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/453_function_late_global_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "defglobal",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/453_method_late_global_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "method-query",
+        "defglobal",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "agenda/481_salience_sees_earlier_rules.clp",
+      "level": "interaction",
+      "covers": [
+        "salience",
+        "salience-expression",
+        "get-defrule-list",
+        "source-order"
+      ]
+    },
+    {
+      "path": "agenda/481_salience_sees_earlier_focus.clp",
+      "level": "interaction",
+      "covers": [
+        "salience",
+        "salience-expression",
+        "auto-focus",
+        "get-focus",
+        "source-order"
+      ]
+    },
+    {
+      "path": "procedural/457_global_initializer_rejected_function.clp",
+      "level": "interaction",
+      "covers": [
+        "deffunction",
+        "defglobal",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
     }
   ]
 }

@@ -506,18 +506,10 @@ fn qualified_global_reference_not_visible() {
 (defrule test-global (go) => (printout t ?*CONFIG::threshold* crlf))
 (deffacts startup (go))
 ";
-    load_ok(&mut engine, source);
-    engine.reset().unwrap();
-    let _result = engine.run(crate::execution::RunLimit::Unlimited).unwrap();
-    let diagnostics = engine.action_diagnostics();
+    let errors = load_err(&mut engine, source);
     assert!(
-        diagnostics.iter().any(|d| {
-            let msg = format!("{d}");
-            msg.contains("not visible")
-                || msg.contains("not accessible")
-                || msg.contains("NotVisible")
-        }),
-        "expected visibility error for qualified global, got: {diagnostics:?}"
+        matches!(&errors[..], [error] if error.to_string().contains("[GLOBLPSR1]")),
+        "{errors:?}"
     );
 }
 
@@ -611,15 +603,10 @@ fn bind_rejects_undeclared_global() {
 (defrule test-bind (go) => (bind ?*missing* 1))
 (deffacts startup (go))
 ";
-    load_ok(&mut engine, source);
-    engine.reset().unwrap();
-    let _result = engine.run(crate::execution::RunLimit::Unlimited).unwrap();
-    let diagnostics = engine.action_diagnostics();
+    let errors = load_err(&mut engine, source);
     assert!(
-        diagnostics.iter().any(|d| format!("{d}")
-            .to_ascii_lowercase()
-            .contains("unbound global")),
-        "expected unbound-global error for bind to undeclared global, got: {diagnostics:?}"
+        matches!(&errors[..], [error] if error.to_string().contains("[GLOBLPSR1]")),
+        "{errors:?}"
     );
 }
 
@@ -634,18 +621,10 @@ fn bind_respects_qualified_global_visibility() {
 (defrule test-bind (go) => (bind ?*CONFIG::counter* 10))
 (deffacts startup (go))
 ";
-    load_ok(&mut engine, source);
-    engine.reset().unwrap();
-    let _result = engine.run(crate::execution::RunLimit::Unlimited).unwrap();
-    let diagnostics = engine.action_diagnostics();
+    let errors = load_err(&mut engine, source);
     assert!(
-        diagnostics.iter().any(|d| {
-            let msg = format!("{d}");
-            msg.contains("not visible")
-                || msg.contains("not accessible")
-                || msg.contains("NotVisible")
-        }),
-        "expected visibility error for bind to qualified global, got: {diagnostics:?}"
+        matches!(&errors[..], [error] if error.to_string().contains("[GLOBLPSR1]")),
+        "{errors:?}"
     );
 }
 

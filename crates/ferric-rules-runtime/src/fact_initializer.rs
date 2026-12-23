@@ -503,6 +503,9 @@ impl Engine {
         if !allow_local_reads {
             self.validate_fact_initializer_bindings(expression, module)?;
         }
+        // Reading an undefined global waits until the field is evaluated, but
+        // CLIPS resolves a `bind` target when it parses the call.
+        self.validate_global_references(vec![expression], module, false)?;
         crate::callable_validation::validate_iterator_binds_with_templates(
             std::slice::from_ref(expression),
             &|name| self.resolve_template_id(name, module).is_ok(),

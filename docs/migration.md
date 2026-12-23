@@ -88,7 +88,8 @@ branches, and completed `while`/`loop-for-count` expressions return `FALSE`.
 Wildcard parameters flatten excess multifield arguments; fixed parameters
 preserve multifields as single arguments. Unknown calls in function and method
 bodies now fail during loading, including calls in branches that never execute.
-Forward references within a load remain supported.
+Forward references within a load remain supported (see
+[the source-order changes](#pre-10-source-order-loading)).
 
 Calls to a deffunction or generic from rule RHS actions, function and method
 bodies, and method queries now fail during loading unless the callable is
@@ -105,6 +106,31 @@ and runtime `RegisteredMethod` also store wildcard type/query restrictions;
 and empty restriction vectors when there are no queries or wildcard types.
 The existing `GenericRegistry::register_method` API retains its signature;
 `register_restricted_method` accepts the additional restrictions.
+
+## Pre-1.0 source-order loading
+
+One `load_str`, `load_file` or `with_rules` call now defines each top-level form
+before it reads the next, as CLIPS does and as separate calls always did (see
+[Source Order](compatibility.md#source-order)). It previously defined rules
+after every other construct and ran assertions last. Sources that relied on that
+need changes:
+
+- A top-level `assert` or a `deffacts` that calls a function defined later in the
+  source is a load error. Move the function up. Deffacts may still read a
+  defglobal that is defined later.
+- A deffunction, defmethod or defrule may still call a function that the same
+  load defines later, but it now takes effect with that function: defglobal
+  initializers, static defaults, salience expressions and assertions before that
+  point cannot call it, and such a rule is installed after rules that were
+  written after it, which can change the order of equal-salience activations.
+- A rule that follows a top-level `assert` in the source is installed after that
+  fact exists, so the order of its equal-salience activations can change.
+- A rule cannot precede a `deftemplate` that it uses.
+- A rule, deffunction or defmethod that names an undefined defglobal, or one its
+  module does not import, is rejected with `[GLOBLPSR1]` instead of failing when
+  it runs. A rule condition that calls an unknown function is likewise rejected
+  with `[EXPRNPSR3]`.
+- `Err` lists the load errors in source order.
 
 ## Expression effects and source lifecycle
 

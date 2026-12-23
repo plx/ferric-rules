@@ -1,0 +1,6 @@
+
+[EXPRNPSR3] Missing function declaration for missing.
+
+ERROR:
+(defrule MAIN::r
+   (a ?x&:(missing

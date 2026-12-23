@@ -1,0 +1,24 @@
+
+[EXPRNPSR3] Missing function declaration for missing.
+
+ERROR:
+(deffunction MAIN::f
+   (?x)
+   (if (> ?x 0)
+      then
+      ok
+      else
+      (missing
+
+[EXPRNPSR3] Missing function declaration for f.
+
+ERROR:
+(defglobal MAIN ?*x* = (f
+
+[GLOBLPSR1] 
+Global variable ?*x* was referenced, but is not defined.
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (printout t "x=" ?*x* crlf))

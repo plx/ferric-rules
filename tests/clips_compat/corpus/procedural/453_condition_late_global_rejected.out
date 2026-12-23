@@ -1,0 +1,10 @@
+
+[ANALYSIS4] Variable ?late found in the expression (> ?x ?late)
+was referenced in CE #2 before being defined.
+
+ERROR:
+(defrule MAIN::r
+   (a ?x)
+   (test (> ?x ?*late*))
+   =>
+   (printout t "over" crlf))

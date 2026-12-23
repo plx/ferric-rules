@@ -1,0 +1,8 @@
+
+[GLOBLPSR1] 
+Global variable ?*late* was referenced, but is not defined.
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (printout t ?*late* crlf))

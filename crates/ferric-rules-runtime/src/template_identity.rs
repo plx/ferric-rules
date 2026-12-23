@@ -39,66 +39,6 @@ impl Engine {
         })
     }
 
-    /// Whether compiled source running outside any construct calls a user
-    /// deffunction or defgeneric visible from its module. CLIPS binds such a
-    /// call when it parses the expression, so the callable stays in use and
-    /// `clear` refuses rather than leave the call without a target.
-    pub(crate) fn active_expressions_name_callables(&self) -> bool {
-        self.active_expressions.iter().any(|(module, expression)| {
-            RuntimeExpressions::new(expression).any(|expression| match expression {
-                RuntimeExpr::Call { name, .. } => self.names_user_callable(name, *module),
-                RuntimeExpr::EffectCall { call } => self.effect_names_callables(call, *module),
-                _ => false,
-            })
-        })
-    }
-
-    fn effect_names_callables(&self, call: &FunctionCall, module: ModuleId) -> bool {
-        self.names_user_callable(&call.name, module)
-            || crate::effects::evaluated_arguments(self, module, call)
-                .iter()
-                .any(|expr| self.expr_names_callables(expr, module))
-    }
-
-    fn expr_names_callables(&self, expr: &ActionExpr, module: ModuleId) -> bool {
-        if let ActionExpr::FunctionCall(call) = expr {
-            return self.effect_names_callables(call, module);
-        }
-        let mut children = Vec::new();
-        expr.push_children(&mut children);
-        children
-            .into_iter()
-            .any(|child| self.expr_names_callables(child, module))
-    }
-
-    /// Whether `name`, called from `module`, names a registered deffunction or
-    /// defgeneric there or one that module can see.
-    fn names_user_callable(&self, name: &str, module: ModuleId) -> bool {
-        if let Ok(crate::QualifiedName::Qualified { module, name }) =
-            crate::parse_qualified_name(name)
-        {
-            return self
-                .module_registry
-                .get_by_name(&module)
-                .is_some_and(|owner| {
-                    self.functions.contains(owner, &name) || self.generics.contains(owner, &name)
-                });
-        }
-        let visible = |owner: &ModuleId, construct_type| {
-            self.module_registry
-                .is_construct_visible(module, *owner, construct_type, name)
-        };
-        self.functions
-            .modules_for_name(name)
-            .iter()
-            .any(|owner| visible(owner, "deffunction"))
-            || self
-                .generics
-                .modules_for_name(name)
-                .iter()
-                .any(|owner| visible(owner, "defgeneric"))
-    }
-
     fn call_names_facts(&self, call: &FunctionCall, module: ModuleId) -> bool {
         (call.name == "assert"
             && call
@@ -252,67 +192,6 @@ impl Engine {
 
     pub(crate) fn ordered_name_is(&self, raw: &str, module: ModuleId, name: &str) -> bool {
         Self::ordered_relation_name_is(raw, name) && self.resolve_template_id(raw, module).is_err()
-    }
-
-    pub(crate) fn rule_uses_ordered_name(
-        &self,
-        rule: &RuleConstruct,
-        module: ModuleId,
-        name: &str,
-    ) -> bool {
-        let mut patterns: Vec<_> = rule.patterns.iter().collect();
-        while let Some(pattern) = patterns.pop() {
-            match pattern {
-                Pattern::Ordered(pattern)
-                    if self.ordered_name_is(&pattern.relation, module, name) =>
-                {
-                    return true
-                }
-                Pattern::Not(pattern, _) | Pattern::Assigned { pattern, .. } => {
-                    patterns.push(pattern);
-                }
-                Pattern::And(children, _)
-                | Pattern::Or(children, _)
-                | Pattern::Exists(children, _)
-                | Pattern::Forall(children, _)
-                | Pattern::Logical(children, _) => patterns.extend(children),
-                _ => {}
-            }
-        }
-        rule.actions
-            .iter()
-            .any(|action| self.call_uses_ordered_name(&action.call, module, name))
-            || rule_lhs_expressions(rule).into_iter().any(|expression| {
-                ferric_rules_parser::interpret_action_expr(expression)
-                    .is_ok_and(|expression| self.expr_uses_ordered_name(&expression, module, name))
-            })
-    }
-
-    /// A deffacts body still queued in the current load uses an ordered
-    /// relation through its head or through a fact query in an initializer.
-    pub(crate) fn fact_body_uses_ordered_name(
-        &self,
-        fact: &FactBody,
-        module: ModuleId,
-        name: &str,
-    ) -> bool {
-        let initializer_uses = |value: &FactValue| matches!(value, FactValue::Expression(expr) if self.expr_uses_ordered_name(expr, module, name));
-        match fact {
-            FactBody::Ordered(fact) => {
-                self.ordered_name_is(&fact.relation, module, name)
-                    || fact.values.iter().any(initializer_uses)
-            }
-            FactBody::Template(fact) => {
-                self.ordered_name_is(&fact.template, module, name)
-                    || fact.slot_values.iter().any(|slot| {
-                        slot.values.iter().any(initializer_uses)
-                            || slot
-                                .ordered_expression
-                                .as_deref()
-                                .is_some_and(|expr| self.expr_uses_ordered_name(expr, module, name))
-                    })
-            }
-        }
     }
 
     fn call_uses_ordered_name(&self, call: &FunctionCall, module: ModuleId, name: &str) -> bool {
