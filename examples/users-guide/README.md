@@ -81,9 +81,13 @@ The `users-guide-sync` tool (`tools/users-guide-sync/`) reads the guide,
 finds every marked block, and verifies (after light whitespace
 normalization: trimming lines and dropping blank lines) that the snippet
 appears in the named example file. If guide and example drift apart, CI
-fails with a pointer to the offending block. Untagged blocks are ignored.
+fails with a pointer to the offending block. Untagged blocks are ignored, but
+the tool records how many tagged blocks each document has: update that number
+when you add or remove one.
 
 The tool also reads the site's getting-started page and its landing page, where
-the marker is a `// example: ...` comment above the `String.raw` constant. A
-block that readers save as a complete file uses `example-file:` instead of
-`example:`, and must equal the named file.
+the marker is a comment line above the `String.raw` constant. Blocks that readers
+use as they stand have stricter markers than `example:`, which accepts any
+fragment. A block marked `example-file:` must equal the named file, and one marked
+`example-region:` must equal the lines of the file between `// begin example` and
+`// end example`.

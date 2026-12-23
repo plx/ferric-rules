@@ -30,7 +30,7 @@ const clipsExample = String.raw`(defrule flag-faulty-sensor
   =>
   (assert (alert ?id high-temperature)))`;
 
-// example: 00-landing/src/main.rs
+// example-region: 00-landing/src/main.rs
 const rustExample = String.raw`use ferric_rules::runtime::{Engine, RunLimit};
 
 let mut engine = Engine::with_rules(

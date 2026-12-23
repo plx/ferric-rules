@@ -18,25 +18,29 @@
 //! tag is a line comment above the constant:
 //!
 //! ````text
-//! // example: 00-landing/src/main.rs
+//! // example-region: 00-landing/src/main.rs
 //! const rustExample = String.raw`...`;
 //! ````
 //!
 //! The marker is interpreted as a path relative to `examples/users-guide/`.
 //! The block's content is normalized by trimming each line and dropping blank
 //! lines; the same normalized form must appear as a substring in the named file.
-//! A block tagged `example-file:` instead of `example:` is presented to readers
-//! as a complete file, so it must equal the named file (after normalization).
+//! A fragment can lose lines without failing that test, so blocks that readers
+//! use as they stand have stricter tags. A block tagged `example-file:` must
+//! equal the named file, and one tagged `example-region:` must equal the part of
+//! the file between the lines `// begin example` and `// end example`.
 //!
 //! Untagged blocks are ignored, so explanatory snippets without a backing
-//! example don't break the build. Each document must still contain its minimum
-//! number of tagged blocks, so losing a marker is an error.
+//! example don't break the build. The number of tagged blocks in each document
+//! is recorded below, so losing a marker is an error.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const EXAMPLES_ROOT: &str = "examples/users-guide";
+const REGION_BEGIN: &str = "// begin example";
+const REGION_END: &str = "// end example";
 
 /// How a document embeds its code blocks.
 enum Syntax {
@@ -50,25 +54,25 @@ struct Document {
     /// Path relative to the workspace root.
     path: &'static str,
     syntax: Syntax,
-    /// Fewest tagged blocks the document may contain.
-    min_blocks: usize,
+    /// Number of tagged blocks. Change it when adding or removing one.
+    blocks: usize,
 }
 
 const DOCUMENTS: &[Document] = &[
     Document {
         path: "docs/users-guide.md",
         syntax: Syntax::Markdown,
-        min_blocks: 1,
+        blocks: 22,
     },
     Document {
         path: "site/src/content/docs/docs/getting-started.md",
         syntax: Syntax::Markdown,
-        min_blocks: 2,
+        blocks: 2,
     },
     Document {
         path: "site/src/pages/index.astro",
         syntax: Syntax::Astro,
-        min_blocks: 2,
+        blocks: 2,
     },
 ];
 
@@ -81,27 +85,50 @@ fn workspace_root() -> PathBuf {
         .map_or_else(|| PathBuf::from(manifest_dir), Path::to_path_buf)
 }
 
+fn examples_root() -> PathBuf {
+    workspace_root().join(EXAMPLES_ROOT)
+}
+
+/// How much of the example file a block must reproduce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Extent {
+    /// Any run of lines.
+    Fragment,
+    /// Everything between the region comments.
+    Region,
+    /// Everything.
+    File,
+}
+
 /// The tag that ties a code block to an example file.
 #[derive(Debug, PartialEq, Eq)]
 struct Marker {
     /// Path of the example file, relative to the examples root.
     example: String,
-    /// Whether the block must equal the file instead of appearing in it.
-    whole_file: bool,
+    extent: Extent,
 }
 
 impl Marker {
-    /// Parse the text inside a comment.
-    fn parse(comment: &str) -> Option<Self> {
-        let comment = comment.trim();
-        let (path, whole_file) = match comment.strip_prefix("example-file:") {
-            Some(path) => (path, true),
-            None => (comment.strip_prefix("example:")?, false),
+    /// Parse the text inside a comment, which is an error when it names an
+    /// example file after an unknown tag.
+    fn parse(comment: &str) -> anyhow::Result<Option<Self>> {
+        let Some((tag, example)) = comment.split_once(':') else {
+            return Ok(None);
         };
-        Some(Self {
-            example: path.trim().to_string(),
-            whole_file,
-        })
+        let (tag, example) = (tag.trim(), example.trim());
+        let extent = match tag {
+            "example" => Extent::Fragment,
+            "example-region" => Extent::Region,
+            "example-file" => Extent::File,
+            _ if examples_root().join(example).is_file() => {
+                anyhow::bail!("`{tag}: {example}` is not an example marker")
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Self {
+            example: example.to_string(),
+            extent,
+        }))
     }
 }
 
@@ -121,6 +148,13 @@ struct PendingBlock {
     marker: Marker,
     body: String,
     open_line: usize,
+}
+
+/// Parse the marker in a comment, if the line held one.
+fn parse_marker(comment: Option<&str>, line_no: usize) -> anyhow::Result<Option<Marker>> {
+    comment
+        .map_or(Ok(None), Marker::parse)
+        .map_err(|e| anyhow::anyhow!("{e}, at line {line_no}"))
 }
 
 fn parse_markdown(source: &str) -> anyhow::Result<Vec<Block>> {
@@ -156,7 +190,7 @@ fn parse_markdown(source: &str) -> anyhow::Result<Vec<Block>> {
         let comment = trimmed
             .strip_prefix("<!--")
             .and_then(|rest| rest.strip_suffix("-->"));
-        if let Some(marker) = comment.and_then(Marker::parse) {
+        if let Some(marker) = parse_marker(comment, line_no)? {
             pending_marker = Some(marker);
             continue;
         }
@@ -196,7 +230,7 @@ fn parse_astro(source: &str) -> anyhow::Result<Vec<Block>> {
 
     while let Some((line, marker_line)) = lines.next() {
         let comment = line.trim().strip_prefix("//");
-        let Some(marker) = comment.and_then(Marker::parse) else {
+        let Some(marker) = parse_marker(comment, marker_line)? else {
             continue;
         };
         let opening = lines
@@ -257,6 +291,13 @@ fn normalize(input: &str) -> String {
     out
 }
 
+/// The part of an example between its region comments, if it has just one.
+fn region(source: &str) -> Option<&str> {
+    let (_, rest) = source.split_once(REGION_BEGIN)?;
+    let (region, after) = rest.split_once(REGION_END)?;
+    (!region.contains(REGION_BEGIN) && !after.contains(REGION_BEGIN)).then_some(region)
+}
+
 fn check_block(document: &str, block: &Block, examples_root: &Path) -> anyhow::Result<()> {
     let location = format!("{document}:{}", block.line);
     let example = &block.marker.example;
@@ -267,15 +308,29 @@ fn check_block(document: &str, block: &Block, examples_root: &Path) -> anyhow::R
     if !target.is_file() {
         anyhow::bail!("{location} — block points at {example} but the file does not exist");
     }
-    let normalized_body = normalize(&fs::read_to_string(&target)?);
+    let source = fs::read_to_string(&target)?;
 
-    let (matches, problem) = if block.marker.whole_file {
-        (normalized_body == block.content, "does not equal")
-    } else {
-        // Substring match on normalized text. Drop the very last newline of the
-        // block so the file's body doesn't need to end exactly with the snippet.
-        let needle = block.content.trim_end_matches('\n');
-        (normalized_body.contains(needle), "does not appear in")
+    let (matches, problem) = match block.marker.extent {
+        Extent::Fragment => {
+            // Substring match on normalized text. Drop the very last newline of
+            // the block so the file's body doesn't need to end exactly with the
+            // snippet.
+            let needle = block.content.trim_end_matches('\n');
+            (normalize(&source).contains(needle), "does not appear in")
+        }
+        Extent::Region => {
+            let Some(region) = region(&source) else {
+                anyhow::bail!(
+                    "{location} — {example} needs one region between \
+                     `{REGION_BEGIN}` and `{REGION_END}`"
+                );
+            };
+            (
+                normalize(region) == block.content,
+                "does not equal the region in",
+            )
+        }
+        Extent::File => (normalize(&source) == block.content, "does not equal"),
     };
     if !matches {
         let preview = block.content.lines().take(4).collect::<Vec<_>>().join("\n");
@@ -309,12 +364,13 @@ fn check_document(
             return 0;
         }
     };
-    if blocks.len() < document.min_blocks {
+    if blocks.len() != document.blocks {
         errors.push(format!(
-            "{path}: found {} annotated code block(s), expected at least {}. \
-             Did the markers go missing?",
+            "{path}: found {} annotated code block(s), expected {}. Did a marker \
+             go missing? If the change is intended, update the number in \
+             tools/users-guide-sync/src/main.rs.",
             blocks.len(),
-            document.min_blocks
+            document.blocks
         ));
     }
     for block in &blocks {
@@ -327,7 +383,7 @@ fn check_document(
 
 fn run_check() -> anyhow::Result<()> {
     let root = workspace_root();
-    let examples_root = root.join(EXAMPLES_ROOT);
+    let examples_root = examples_root();
     let mut errors = Vec::new();
     let mut checked = 0;
 
@@ -411,7 +467,7 @@ mod tests {
         let blocks = parse_markdown(src).unwrap();
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].info, "rust");
-        assert_eq!(blocks[0].marker, marker(false));
+        assert_eq!(blocks[0].marker, marker(Extent::Fragment));
         assert_eq!(blocks[0].content, "fn main() {}\n");
         assert_eq!(blocks[0].line, 3);
     }
@@ -443,7 +499,7 @@ mod tests {
              ---\n";
         let blocks = parse_astro(src).unwrap();
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].marker, marker(false));
+        assert_eq!(blocks[0].marker, marker(Extent::Fragment));
         assert_eq!(blocks[0].content, "fn main() {\nlet x = 1;\n}\n");
         assert_eq!(blocks[0].line, 5);
     }
@@ -460,34 +516,31 @@ mod tests {
         }
     }
 
-    fn marker(whole_file: bool) -> Marker {
+    fn marker(extent: Extent) -> Marker {
         Marker {
             example: "01-minimal-embedding/src/main.rs".to_string(),
-            whole_file,
+            extent,
         }
     }
 
     /// Check a Markdown document holding one block that is meant to come from
     /// the `01-minimal-embedding` example.
-    fn check(tag: &str, min_blocks: usize, code: &str) -> Vec<String> {
+    fn check(tag: &str, blocks: usize, code: &str) -> Vec<String> {
         let document = Document {
             path: "page.md",
             syntax: Syntax::Markdown,
-            min_blocks,
+            blocks,
         };
         let source =
             format!("<!-- {tag}: 01-minimal-embedding/src/main.rs -->\n```rust\n{code}```\n");
         let mut errors = Vec::new();
-        let examples_root = workspace_root().join(EXAMPLES_ROOT);
-        check_document(&document, &source, &examples_root, &mut errors);
+        check_document(&document, &source, &examples_root(), &mut errors);
         errors
     }
 
     #[test]
     fn fragments_and_whole_files_are_compared_differently() {
-        let path = workspace_root()
-            .join(EXAMPLES_ROOT)
-            .join("01-minimal-embedding/src/main.rs");
+        let path = examples_root().join("01-minimal-embedding/src/main.rs");
         let whole = fs::read_to_string(path).unwrap();
         let fragment = "use ferric_rules::runtime::{Engine, RunLimit};\n";
         assert!(whole.contains(fragment));
@@ -501,14 +554,66 @@ mod tests {
     }
 
     #[test]
-    fn drift_missing_markers_and_empty_blocks_are_errors() {
-        for (tag, min_blocks, code, message) in [
+    fn landing_snippet_cannot_lose_any_line() {
+        let document = Document {
+            path: "page.astro",
+            syntax: Syntax::Astro,
+            blocks: 1,
+        };
+        let whole = fs::read_to_string(examples_root().join("00-landing/src/main.rs")).unwrap();
+        let lines: Vec<_> = region(&whole).unwrap().trim().lines().collect();
+        assert!(lines[0].trim().starts_with("use "));
+        let check_lines = |lines: &[&str]| {
+            let source = format!(
+                "// example-region: 00-landing/src/main.rs\nconst x = String.raw`{}`;\n",
+                lines.join("\n")
+            );
+            let mut errors = Vec::new();
+            check_document(&document, &source, &examples_root(), &mut errors);
+            errors
+        };
+        assert_eq!(check_lines(&lines), Vec::<String>::new());
+        for shorter in [&lines[1..], &lines[..lines.len() - 1]] {
+            let errors = check_lines(shorter);
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0].contains("does not equal the region in 00-landing"));
+        }
+        let errors = check("example-region", 1, "fn main()\n");
+        assert!(errors[0].contains("needs one region"), "{errors:?}");
+    }
+
+    #[test]
+    fn a_region_has_one_begin_and_one_end() {
+        assert_eq!(
+            region("a\n// begin example\nb\n// end example\nc\n"),
+            Some("\nb\n")
+        );
+        for source in [
+            "b\n// end example\n",
+            "// begin example\nb\n",
+            "// end example\n// begin example\n",
+            "// begin example\n// begin example\n// end example\n",
+            "// begin example\n// end example\n// begin example\n// end example\n",
+        ] {
+            assert_eq!(region(source), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn drift_miscounted_markers_and_empty_blocks_are_errors() {
+        for (tag, blocks, code, message) in [
             ("example", 1, "fn drifted() {}\n", "does not appear in"),
-            ("example", 2, "fn main()\n", "expected at least 2"),
-            ("exmaple", 1, "fn main()\n", "expected at least 1"),
+            ("example", 2, "fn main()\n", "expected 2"),
+            ("example", 0, "fn main()\n", "expected 0"),
+            (
+                "exmaple",
+                0,
+                "fn main()\n",
+                "not an example marker, at line 1",
+            ),
             ("example", 1, "\n", "is empty"),
         ] {
-            let errors = check(tag, min_blocks, code);
+            let errors = check(tag, blocks, code);
             assert_eq!(errors.len(), 1, "{errors:?}");
             assert!(errors[0].contains(message), "{errors:?}");
         }

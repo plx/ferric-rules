@@ -9,6 +9,6 @@ Run from this directory:
 just check-example
 ```
 
-`src/rules.clp` must equal the page's `clipsExample`. `src/main.rs` wraps its
-`rustExample` in a `main` function and keeps the page's line breaks. Change the
-page and the files together.
+`src/rules.clp` must equal the page's `clipsExample`. The lines of `src/main.rs`
+between `// begin example` and `// end example` must equal its `rustExample`, and
+keep the page's line breaks. Change the page and the files together.
