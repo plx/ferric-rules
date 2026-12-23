@@ -22,8 +22,8 @@ use ferric_rules_core::{
 use ferric_rules_parser::{
     interpret_constructs, parse_sexprs, parse_sexprs_at, ActionExpr, Atom, Constraint, Construct,
     FileId, FunctionCall, FunctionConstruct, GenericConstruct, GlobalConstruct, InterpretError,
-    InterpreterConfig, LiteralKind, MethodConstruct, ModuleConstruct, OrderedPattern, ParseError,
-    ParseErrorKind, Pattern, RuleConstruct, SExpr, SlotType, Span, TemplateConstruct,
+    InterpreterConfig, LiteralKind, MethodConstruct, ModuleConstruct, ParseError, ParseErrorKind,
+    Pattern, RuleConstruct, SExpr, SlotType, Span, TemplateConstruct,
 };
 
 use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
@@ -3695,102 +3695,6 @@ impl Engine {
         }
     }
 
-    /// Whether a negated ordered pattern contains an expression that cannot
-    /// currently be represented by the negative network.
-    fn has_complex_negated_expression(pattern: &Pattern) -> bool {
-        match pattern {
-            Pattern::Assigned { pattern, .. } => Self::has_complex_negated_expression(pattern),
-            Pattern::Not(inner, _) => {
-                let Pattern::Ordered(ordered) = inner.as_ref() else {
-                    return false;
-                };
-
-                Self::ordered_pattern_has_complex_negated_expression(ordered)
-            }
-            _ => false,
-        }
-    }
-
-    fn ordered_pattern_has_complex_negated_expression(pattern: &OrderedPattern) -> bool {
-        pattern.constraints.iter().any(|constraint| {
-            let mut slot_variables = HashSet::new();
-            Self::collect_slot_constraint_variables(constraint, &mut slot_variables);
-            Self::constraint_has_complex_negated_expression(constraint, &slot_variables)
-        })
-    }
-
-    fn collect_slot_constraint_variables(
-        constraint: &Constraint,
-        slot_variables: &mut HashSet<String>,
-    ) {
-        match constraint {
-            Constraint::Variable(name, _) | Constraint::MultiVariable(name, _) => {
-                slot_variables.insert(name.clone());
-            }
-            Constraint::And(parts, _) | Constraint::Or(parts, _) => {
-                for part in parts {
-                    Self::collect_slot_constraint_variables(part, slot_variables);
-                }
-            }
-            // `~?x` does not bind a slot-local variable; keep this strict so we
-            // don't mask unsupported unbound-expression diagnostics.
-            Constraint::Not(_, _)
-            | Constraint::Literal(_)
-            | Constraint::Wildcard(_)
-            | Constraint::MultiWildcard(_)
-            | Constraint::Predicate(_, _)
-            | Constraint::ReturnValue(_, _) => {}
-        }
-    }
-
-    fn constraint_has_complex_negated_expression(
-        constraint: &Constraint,
-        slot_variables: &HashSet<String>,
-    ) -> bool {
-        match constraint {
-            Constraint::Predicate(expr, _) => {
-                !slot_variables.is_empty()
-                    && Self::sexpr_references_any_variable(expr, slot_variables)
-                    && !Self::is_potentially_lowerable_negated_predicate_expr(expr)
-            }
-            Constraint::ReturnValue(expr, _) => {
-                !slot_variables.is_empty()
-                    && Self::sexpr_references_any_variable(expr, slot_variables)
-                    && !Self::is_potentially_lowerable_negated_return_value_expr(expr)
-            }
-            Constraint::And(parts, _) | Constraint::Or(parts, _) => parts
-                .iter()
-                .any(|part| Self::constraint_has_complex_negated_expression(part, slot_variables)),
-            Constraint::Literal(_)
-            | Constraint::Variable(_, _)
-            | Constraint::MultiVariable(_, _)
-            | Constraint::Wildcard(_)
-            | Constraint::MultiWildcard(_)
-            | Constraint::Not(_, _) => false,
-        }
-    }
-
-    fn sexpr_references_any_variable(expr: &SExpr, slot_variables: &HashSet<String>) -> bool {
-        match expr {
-            SExpr::Atom(Atom::SingleVar(name) | Atom::MultiVar(name), _) => {
-                slot_variables.contains(name)
-            }
-            SExpr::Atom(_, _) => false,
-            SExpr::List(items, _) => items
-                .iter()
-                .any(|item| Self::sexpr_references_any_variable(item, slot_variables)),
-        }
-    }
-
-    fn is_potentially_lowerable_negated_predicate_expr(expr: &SExpr) -> bool {
-        Self::parse_simple_predicate_comparison(expr).is_some()
-            || Self::parse_str_compare_predicate_comparison(expr).is_some()
-    }
-
-    fn is_potentially_lowerable_negated_return_value_expr(expr: &SExpr) -> bool {
-        Self::parse_predicate_operand(expr).is_some()
-    }
-
     /// Normalize conditional elements so that `or` survives only at rule level.
     ///
     /// Works bottom-up: every child is normalized before its parent is rebuilt.
@@ -4188,19 +4092,6 @@ impl Engine {
 
             Self::collect_existential_local_variables(pattern, &mut existential_locals);
 
-            // Fallback path for complex negated ordered constraints that cannot
-            // be lowered to join/alpha tests cannot remain a firing-time check:
-            // it would expose an invalid terminal activation and could not react
-            // to right-side assertion/retraction. Reject it until it has a real
-            // negative-network representation.
-            if Self::has_complex_negated_expression(pattern) {
-                return Err(Self::unsupported_pattern(
-                    "not",
-                    pattern_source_span(pattern),
-                    "complex constraints inside negated patterns are not supported at match time",
-                ));
-            }
-
             // Check for Pattern::Assigned to track fact-address variables
             let (var_name, is_negated) = match pattern {
                 Pattern::Assigned {
@@ -4552,7 +4443,6 @@ impl Engine {
             _ => Ok(CompilableCondition::Pattern(self.translate_pattern(
                 pattern,
                 generated_tests,
-                &mut 0,
                 internal_slot_var_seed,
                 false,
             )?)),
@@ -4617,28 +4507,12 @@ impl Engine {
         embedded_generated_tests: &mut HashSet<usize>,
     ) -> Result<Vec<CompilableCondition>, LoadError> {
         let first_test = generated_tests.len();
-        let mut disjunction_tests = 0;
-        let mut compiled = self.translate_pattern(
-            pattern,
-            generated_tests,
-            &mut disjunction_tests,
-            internal_slot_var_seed,
-            negated,
-        )?;
+        let mut compiled =
+            self.translate_pattern(pattern, generated_tests, internal_slot_var_seed, negated)?;
         if first_test == generated_tests.len() {
             compiled.negated = negated;
             compiled.exists = exists;
             return Ok(vec![CompilableCondition::Pattern(compiled)]);
-        }
-        // Preserve the explicitly unsupported general existential-expression
-        // boundary; this lowering is for connected field disjunctions, so any
-        // other generated test keeps the pattern unsupported.
-        if exists && generated_tests.len() - first_test != disjunction_tests {
-            return Err(Self::unsupported_pattern(
-                "exists",
-                pattern_source_span(pattern),
-                "complex constraints inside existential patterns are not supported at match time",
-            ));
         }
         // The positive child carries the predicates; the wrappers below come
         // only from this call's quantifier, not from an inner `exists` that
@@ -4671,7 +4545,6 @@ impl Engine {
         &mut self,
         pattern: &Pattern,
         generated_tests: &mut Vec<crate::evaluator::RuntimeExpr>,
-        disjunction_tests: &mut usize,
         internal_slot_var_seed: &mut usize,
         in_negated_pattern: bool,
     ) -> Result<CompilablePattern, LoadError> {
@@ -4714,7 +4587,6 @@ impl Engine {
                         &mut negated_variable_slots,
                         &mut seen_variable_slots,
                         generated_tests,
-                        disjunction_tests,
                         &mut alpha_disjunctions,
                         &mut slot_runtime_vars,
                         internal_slot_var_seed,
@@ -4727,7 +4599,6 @@ impl Engine {
                     &mut variable_slots,
                     &mut seen_variable_slots,
                     generated_tests,
-                    disjunction_tests,
                     &mut slot_runtime_vars,
                     internal_slot_var_seed,
                 )?;
@@ -4784,7 +4655,6 @@ impl Engine {
                 self.translate_pattern(
                     pattern,
                     generated_tests,
-                    disjunction_tests,
                     internal_slot_var_seed,
                     in_negated_pattern,
                 )
@@ -4794,7 +4664,6 @@ impl Engine {
                 let mut compilable = self.translate_pattern(
                     inner,
                     generated_tests,
-                    disjunction_tests,
                     internal_slot_var_seed,
                     true,
                 )?;
@@ -4807,7 +4676,6 @@ impl Engine {
                     let mut compilable = self.translate_pattern(
                         &patterns[0],
                         generated_tests,
-                        disjunction_tests,
                         internal_slot_var_seed,
                         in_negated_pattern,
                     )?;
@@ -4983,7 +4851,6 @@ impl Engine {
                             &mut negated_variable_slots,
                             &mut seen_variable_slots,
                             generated_tests,
-                            disjunction_tests,
                             &mut alpha_disjunctions,
                             &mut slot_runtime_vars,
                             internal_slot_var_seed,
@@ -4998,7 +4865,6 @@ impl Engine {
                     &mut variable_slots,
                     &mut seen_variable_slots,
                     generated_tests,
-                    disjunction_tests,
                     &mut slot_runtime_vars,
                     internal_slot_var_seed,
                 )?;
@@ -5129,7 +4995,6 @@ impl Engine {
         negated_variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol, JoinTestType)>,
         seen_variable_slots: &mut HashMap<ferric_rules_core::Symbol, SlotIndex>,
         generated_tests: &mut Vec<crate::evaluator::RuntimeExpr>,
-        disjunction_tests: &mut usize,
         alpha_disjunctions: &mut Vec<AlphaDisjunction>,
         slot_runtime_vars: &mut HashMap<SlotIndex, String>,
         internal_slot_var_seed: &mut usize,
@@ -5214,7 +5079,6 @@ impl Engine {
                         negated_variable_slots,
                         seen_variable_slots,
                         generated_tests,
-                        disjunction_tests,
                         alpha_disjunctions,
                         slot_runtime_vars,
                         internal_slot_var_seed,
@@ -5271,7 +5135,6 @@ impl Engine {
                         &mut joins,
                         &mut seen,
                         &mut predicates,
-                        &mut 0,
                         &mut Vec::new(),
                         &mut runtime_vars,
                         internal_slot_var_seed,
@@ -5314,27 +5177,9 @@ impl Engine {
                         internal_slot_var_seed,
                     )?;
                     generated_tests.push(self.constraint_runtime_expr(constraint, &slot_var)?);
-                    *disjunction_tests += 1;
                 }
             }
-            Constraint::Predicate(expr, span) => {
-                if in_negated_pattern {
-                    if self.try_lower_simple_predicate_constraint(
-                        expr,
-                        slot,
-                        constant_tests,
-                        variable_slots,
-                        negated_variable_slots,
-                        seen_variable_slots,
-                    )? {
-                        return Ok(());
-                    }
-                    return Err(Self::unsupported_constraint(
-                        ":",
-                        span,
-                        "predicate constraints inside negated patterns currently require a simple binary comparison involving the current slot variable",
-                    ));
-                }
+            Constraint::Predicate(expr, _) => {
                 if self.try_lower_simple_predicate_constraint(
                     expr,
                     slot,
@@ -5349,23 +5194,18 @@ impl Engine {
                     self.compile_match_expression(expr, "predicate constraint translation")?;
                 generated_tests.push(runtime_expr);
             }
-            Constraint::ReturnValue(expr, span) => {
-                if in_negated_pattern {
-                    if self.try_lower_negated_return_value_constraint(
+            Constraint::ReturnValue(expr, _) => {
+                if in_negated_pattern
+                    && self.try_lower_negated_return_value_constraint(
                         expr,
                         slot,
                         constant_tests,
                         variable_slots,
                         negated_variable_slots,
                         seen_variable_slots,
-                    )? {
-                        return Ok(());
-                    }
-                    return Err(Self::unsupported_constraint(
-                        "=",
-                        span,
-                        "return-value constraints inside negated patterns currently require a simple literal/variable expression or a linear (+/- var integer) form",
-                    ));
+                    )?
+                {
+                    return Ok(());
                 }
                 let runtime_expr =
                     self.compile_match_expression(expr, "return-value constraint translation")?;
@@ -5419,7 +5259,6 @@ impl Engine {
         variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol)>,
         seen_variable_slots: &mut HashMap<ferric_rules_core::Symbol, SlotIndex>,
         generated_tests: &mut Vec<crate::evaluator::RuntimeExpr>,
-        disjunction_tests: &mut usize,
         slot_runtime_vars: &mut HashMap<SlotIndex, String>,
         internal_slot_var_seed: &mut usize,
     ) -> Result<(), LoadError> {
@@ -5461,7 +5300,6 @@ impl Engine {
             )?;
             let test = self.constraint_runtime_expr(&disjunction.constraint, &slot_var)?;
             generated_tests.insert(disjunction.generated_at, test);
-            *disjunction_tests += 1;
         }
         Ok(())
     }
@@ -7357,25 +7195,27 @@ mod tests {
     }
 
     #[test]
-    fn negated_predicate_constraint_rejects_non_linear_expression() {
+    fn negated_predicate_constraint_filters_with_non_linear_expression() {
         let mut engine = new_utf8_engine();
-        let errors = engine
-            .load_str(
-                r"
+        load_ok(
+            &mut engine,
+            r"
+            (deffacts startup
+              (anchor 2)
+              (anchor 4)
+              (data 3))
             (defrule no-square-greater
               (anchor ?min)
               (not (data ?x&:(> (* ?x ?x) (* ?min ?min))))
               =>
               (assert (safe-square ?min)))
             ",
-            )
-            .expect_err("non-linear negated predicate must be rejected");
+        );
+        engine.reset().unwrap();
 
-        assert!(errors.iter().any(|error| matches!(
-            error,
-            LoadError::Compile(message)
-                if message.contains("complex constraints inside negated patterns")
-        )));
+        let run = run_to_completion(&mut engine);
+        assert_eq!(run.rules_fired, 1);
+        assert_eq!(find_facts_by_relation(&engine, "safe-square").len(), 1);
     }
 
     #[test]
@@ -7431,56 +7271,47 @@ mod tests {
     }
 
     #[test]
-    fn negated_return_value_constraint_rejects_non_linear_expression() {
+    fn negated_return_value_constraint_filters_with_non_linear_expression() {
         let mut engine = new_utf8_engine();
-        let errors = engine
-            .load_str(
-                r"
-            (defrule no-self-square
-              (not (pair ?x&=(* ?x ?x)))
+        load_ok(
+            &mut engine,
+            r"
+            (deffacts startup
+              (target 2)
+              (target 3)
+              (pair 4))
+            (defrule missing-square
+              (target ?x)
+              (not (pair =(* ?x ?x)))
               =>
-              (assert (safe-return)))
+              (assert (missing-square ?x)))
             ",
-            )
-            .expect_err("non-linear negated return value must be rejected");
+        );
+        engine.reset().unwrap();
 
-        assert!(errors.iter().any(|error| matches!(
-            error,
-            LoadError::Compile(message)
-                if message.contains("complex constraints inside negated patterns")
-        )));
+        let run = run_to_completion(&mut engine);
+        assert_eq!(run.rules_fired, 1);
+        assert_eq!(find_facts_by_relation(&engine, "missing-square").len(), 1);
     }
 
     #[test]
-    fn negated_predicate_constraint_still_reports_unsupported_when_slot_variable_not_involved() {
+    fn negated_predicate_constraint_need_not_read_its_own_field() {
         let mut engine = new_utf8_engine();
-        let errors = engine
-            .load_str("(defrule t (seed ?x ?y) (not (data b&:(> ?x ?y))) => (assert (ok)))")
-            .unwrap_err();
-
-        assert!(
-            errors.iter().any(|e| matches!(
-                e,
-                LoadError::Compile(msg) if msg.contains("predicate constraints inside negated patterns currently require")
-            )),
-            "expected explicit unsupported diagnostic, got: {errors:?}"
+        load_ok(
+            &mut engine,
+            r"
+            (deffacts startup
+              (seed 1 2)
+              (seed 2 1)
+              (data b))
+            (defrule t (seed ?x ?y) (not (data b&:(> ?x ?y))) => (assert (ok ?x)))
+            ",
         );
-    }
+        engine.reset().unwrap();
 
-    #[test]
-    fn negated_return_value_constraint_still_reports_unsupported_when_slot_variable_not_involved() {
-        let mut engine = new_utf8_engine();
-        let errors = engine
-            .load_str("(defrule t (seed ?x) (not (pair =(* ?x 2))) => (assert (ok)))")
-            .unwrap_err();
-
-        assert!(
-            errors.iter().any(|e| matches!(
-                e,
-                LoadError::Compile(msg) if msg.contains("return-value constraints inside negated patterns currently require")
-            )),
-            "expected explicit unsupported diagnostic, got: {errors:?}"
-        );
+        let run = run_to_completion(&mut engine);
+        assert_eq!(run.rules_fired, 1);
+        assert_eq!(find_facts_by_relation(&engine, "ok").len(), 1);
     }
 
     #[test]
@@ -7505,7 +7336,6 @@ mod tests {
                 &mut negated_variable_slots,
                 &mut seen_variable_slots,
                 &mut generated_tests,
-                &mut 0,
                 &mut Vec::new(),
                 &mut slot_runtime_vars,
                 &mut internal_slot_var_seed,
@@ -7551,7 +7381,6 @@ mod tests {
                 &mut negated_variable_slots,
                 &mut seen_variable_slots,
                 &mut generated_tests,
-                &mut 0,
                 &mut Vec::new(),
                 &mut slot_runtime_vars,
                 &mut internal_slot_var_seed,
@@ -7590,7 +7419,6 @@ mod tests {
                 &mut negated_variable_slots,
                 &mut seen_variable_slots,
                 &mut generated_tests,
-                &mut 0,
                 &mut Vec::new(),
                 &mut slot_runtime_vars,
                 &mut internal_slot_var_seed,
@@ -7629,7 +7457,6 @@ mod tests {
                 &mut negated_variable_slots,
                 &mut seen_variable_slots,
                 &mut generated_tests,
-                &mut 0,
                 &mut Vec::new(),
                 &mut slot_runtime_vars,
                 &mut internal_slot_var_seed,
@@ -7645,7 +7472,6 @@ mod tests {
                 &mut negated_variable_slots,
                 &mut seen_variable_slots,
                 &mut generated_tests,
-                &mut 0,
                 &mut Vec::new(),
                 &mut slot_runtime_vars,
                 &mut internal_slot_var_seed,

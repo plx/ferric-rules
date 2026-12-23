@@ -13106,56 +13106,6 @@
       ]
     },
     {
-      "path": "patterns/300_gap_negated_nonlinear_predicate.clp",
-      "level": "boundary",
-      "covers": [
-        "patterns",
-        "not",
-        "predicate-constraint",
-        "join",
-        "retract",
-        "salience"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/300"
-        ],
-        "summary": "Ferric rejects a nonlinear predicate inside a directly negated pattern at load, per #300.",
-        "observed": {
-          "diagnostics": [
-            "compile error: compile error: unsupported pattern form `not` at line 7, column 3: complex constraints inside negated patterns are not supported at match time"
-          ],
-          "output": "",
-          "phase": "load"
-        }
-      }
-    },
-    {
-      "path": "patterns/300_gap_negated_nonlinear_return_value.clp",
-      "level": "boundary",
-      "covers": [
-        "patterns",
-        "not",
-        "return-value-constraint",
-        "join",
-        "retract",
-        "salience"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/300"
-        ],
-        "summary": "Ferric rejects a nonlinear return-value constraint inside a directly negated pattern at load, per #300.",
-        "observed": {
-          "diagnostics": [
-            "compile error: compile error: unsupported pattern form `not` at line 6, column 3: complex constraints inside negated patterns are not supported at match time"
-          ],
-          "output": "",
-          "phase": "load"
-        }
-      }
-    },
-    {
       "path": "patterns/300_ncc_test_alternative.clp",
       "level": "interaction",
       "covers": [
@@ -15076,6 +15026,78 @@
         "assert",
         "template-constraints",
         "deffunction"
+      ]
+    },
+    {
+      "path": "patterns/300_negated_nonlinear_predicate.clp",
+      "level": "boundary",
+      "covers": [
+        "patterns",
+        "not",
+        "predicate-constraint",
+        "join",
+        "retract",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/300_negated_nonlinear_return_value.clp",
+      "level": "boundary",
+      "covers": [
+        "patterns",
+        "not",
+        "return-value-constraint",
+        "join",
+        "retract",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/446_exists_complex_predicate.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "predicate-constraint",
+        "assert",
+        "retract",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/446_exists_complex_return_value.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "predicate-constraint",
+        "return-value-constraint",
+        "deftemplate",
+        "join"
+      ]
+    },
+    {
+      "path": "patterns/446_not_exists_complex_predicate.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "exists",
+        "predicate-constraint"
+      ]
+    },
+    {
+      "path": "patterns/446_negated_complex_fields.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "forall",
+        "deftemplate",
+        "predicate-constraint",
+        "return-value-constraint",
+        "field-constraints",
+        "assert",
+        "retract",
+        "salience"
       ]
     }
   ]

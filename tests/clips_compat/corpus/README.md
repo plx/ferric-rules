@@ -8,9 +8,8 @@ reproduce a CLIPS error, and 23 active characterizations of documented
 differences: CLIPS output that is not UTF-8, malformed `format` directives,
 equal-salience ties involving identical negative/NCC joins, multi-pattern
 `exists` or a redefined leading condition, a transient nested NCC refire, two
-late-installed auto-focus NCC rules, nine explicit
-conditional-element nesting/operand limits, and two directly negated nonlinear
-constraint load boundaries (#300).
+late-installed auto-focus NCC rules, and nine explicit
+conditional-element nesting/operand limits.
 
 This is broad coverage, not a proof of complete CLIPS equivalence. The explicit
 [coverage matrix](COVERAGE.md) records what is exercised, excluded, or still needs
