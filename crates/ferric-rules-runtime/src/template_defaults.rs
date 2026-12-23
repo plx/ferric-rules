@@ -190,9 +190,9 @@ fn with_dynamic_context<T>(
         compact_fact_bindings: None,
         allow_engine_effects: ctx.allow_engine_effects,
     };
-    // A default is not lexically inside the asserting callable or loop, so a
-    // `return` or `break` reached through `funcall` must not escape into it:
-    // callers contain control signals in the result.
+    // A default is not lexically inside the asserting callable or loop. Loading
+    // rejects a `return` or `break` written there and `funcall` refuses both;
+    // callers still contain a control signal in the result as a backstop.
     // The counter makes `clear` refuse while a fact initializer is running.
     child.engine.active_fact_initializers += 1;
     let result = evaluate(&mut child);

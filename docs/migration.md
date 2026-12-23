@@ -355,10 +355,10 @@ must handle.
 
 ## Pre-1.0 recoverable notices
 
-These cases now print the notices that CLIPS 6.30 prints on `werror`, where
-Ferric was silent. The calls still return the same values and the rule
-continues, but `ferric run` and the REPL show the new lines, and a host that
-treats any `werror` text as a failure sees them:
+These cases now print the notice that CLIPS 6.30 prints on `werror`, and the
+rule continues. `ferric run` and the REPL show the new lines, and a host that
+treats any `werror` text as a failure sees them. The fact and focus calls were
+silent before and still return the same values:
 
 - A missing fact index prints `[PRNTUTIL1]` from `retract`, `modify`,
   `duplicate`, `fact-slot-names` and `fact-slot-value`.
@@ -366,6 +366,11 @@ treats any `werror` text as a failure sees them:
   `fact-*` function, and an argument of `fact-index` that is not a fact address
   print `[ARGACCES5]`.
 - `focus` on a missing module prints `[PRNTUTIL1]`.
+- `funcall` of a function that CLIPS parses specially, such as `return`,
+  `break`, `bind`, `progn`, `if` or `assert`, prints `[ARGACCES5]` and returns
+  `FALSE` without evaluating its operands. `return` and `break` previously acted
+  on the enclosing function or loop, `progn` ran its operands, and `bind` and
+  `assert` stopped the rule. Write the call directly instead.
 
 ## Pre-1.0 shell and inspection changes
 

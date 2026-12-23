@@ -13287,6 +13287,21 @@
         "recoverable-notice"
       ],
       "recoverable_fact_notices": true
+    },
+    {
+      "path": "procedural/472_funcall_specialized_parsers.clp",
+      "level": "interaction",
+      "covers": [
+        "procedural",
+        "funcall",
+        "eval",
+        "return",
+        "break",
+        "bind",
+        "template-default",
+        "recoverable-notice"
+      ],
+      "recoverable_introspection_notices": true
     }
   ]
 }

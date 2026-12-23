@@ -3397,6 +3397,53 @@ pub(crate) fn is_builtin_callable(name: &str) -> bool {
     )
 }
 
+/// Whether CLIPS 6.30 parses calls of this system function specially, so that
+/// `funcall` refuses it. COOL functions are included although Ferric does not
+/// implement them.
+fn has_specialized_parser(name: &str) -> bool {
+    matches!(
+        name,
+        "assert"
+            | "modify"
+            | "duplicate"
+            | "bind"
+            | "progn"
+            | "progn$"
+            | "foreach"
+            | "if"
+            | "while"
+            | "loop-for-count"
+            | "switch"
+            | "return"
+            | "break"
+            | "any-factp"
+            | "find-fact"
+            | "find-all-facts"
+            | "do-for-fact"
+            | "do-for-all-facts"
+            | "delayed-do-for-all-facts"
+            | "make-instance"
+            | "initialize-instance"
+            | "active-make-instance"
+            | "active-initialize-instance"
+            | "modify-instance"
+            | "active-modify-instance"
+            | "message-modify-instance"
+            | "active-message-modify-instance"
+            | "duplicate-instance"
+            | "active-duplicate-instance"
+            | "message-duplicate-instance"
+            | "active-message-duplicate-instance"
+            | "any-instancep"
+            | "find-instance"
+            | "find-all-instances"
+            | "do-for-instance"
+            | "do-for-all-instances"
+            | "delayed-do-for-all-instances"
+            | "object-pattern-match-delay"
+    )
+}
+
 /// Dispatch a built-in function call.
 #[allow(clippy::too_many_lines)]
 fn dispatch_builtin(
@@ -6656,11 +6703,15 @@ fn merge_sort_fields(
 ///
 /// `(funcall <name> <args>...)` — evaluates the first argument to get a
 /// function name (symbol or string), then dispatches with remaining args.
+/// Functions that CLIPS parses specially, such as `return` and `bind`, cannot
+/// be called this way.
 fn builtin_funcall(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
+    const UNKNOWN: &str = "function, deffunction, or generic function name";
+    const SPECIAL: &str = "function without specialized parser";
     check_arity_min("funcall", args, 1, span)?;
     let name_val = eval_inner(ctx, &args[0])?;
     let fn_name = match &name_val {
@@ -6681,23 +6732,28 @@ fn builtin_funcall(
         }
     };
     // As in CLIPS 6.30, a module-qualified name never names a funcall target,
-    // and a name that reaches no visible function is a notice: either way the
-    // call returns FALSE without evaluating its operands.
-    let unresolved = is_module_qualified(&fn_name)
-        || match resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), &fn_name, span) {
-            Err(EvalError::UnknownFunction { .. } | EvalError::NotVisible { .. }) => true,
-            result => {
-                result?;
-                false
+    // and a name that reaches no visible function, or a function that CLIPS
+    // parses specially, is a notice: the call returns FALSE without evaluating
+    // its operands. Only calls written in source can therefore run control
+    // flow, bindings and fact patterns.
+    let refused = if is_module_qualified(&fn_name) {
+        Some(UNKNOWN)
+    } else {
+        match resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), &fn_name, span) {
+            Ok(NamedCallable::Function(..) | NamedCallable::Generic(..)) => None,
+            Ok(NamedCallable::Builtin) => has_specialized_parser(&fn_name).then_some(SPECIAL),
+            Err(EvalError::UnknownFunction { .. } | EvalError::NotVisible { .. }) => {
+                Some(if has_specialized_parser(&fn_name) {
+                    SPECIAL
+                } else {
+                    UNKNOWN
+                })
             }
-        };
-    if unresolved {
-        argument_type_notice(
-            ctx,
-            "funcall",
-            1,
-            "function, deffunction, or generic function name",
-        );
+            Err(error) => return Err(error),
+        }
+    };
+    if let Some(expected) = refused {
+        argument_type_notice(ctx, "funcall", 1, expected);
         return Ok(clips_false(
             &mut ctx.engine.symbol_table,
             ctx.engine.config.string_encoding,

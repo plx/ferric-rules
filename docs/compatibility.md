@@ -1715,7 +1715,14 @@ effects can install a new callable definition before that invocation begins.
 A module-qualified name, or a name that reaches no visible function, prints
 CLIPS's `[ARGACCES5]` notice and returns FALSE without evaluating the
 operands; as in CLIPS 6.30, `funcall` never resolves a qualified name, even one
-that names a visible function.
+that names a visible function. It likewise refuses every function that CLIPS
+parses specially: `assert`, `modify`, `duplicate`, `bind`, `progn`, `if`,
+`while`, `loop-for-count`, `progn$`, `foreach`, `switch`, `return`, `break`,
+the fact queries (`any-factp`, `find-fact`, `do-for-fact` and so on) and the
+COOL instance functions. The call prints `[ARGACCES5] Function funcall expected
+argument #1 to be of type function without specialized parser` and returns
+FALSE, so a computed call cannot return from a function, end a loop or bind a
+variable.
 
 ### Construct Introspection
 

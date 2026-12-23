@@ -131,8 +131,8 @@ and retain failure artifacts as well as successful results.
   - `recoverable_introspection_notices`: `[PRNTUTIL1]` for a missing
     deftemplate, the `[ARGACCES5]` notice for a first argument of a
     `deftemplate-slot-*` function or a construct list that is not a deftemplate
-    or defmodule name, and the `[ARGACCES5]` notice for a `funcall` name that
-    reaches no visible function.
+    or defmodule name, and the `[ARGACCES5]` notices for a `funcall` name that
+    reaches no visible function or names one that CLIPS parses specially.
   - `recoverable_build_notices`: CLIPS's rejection of a `build` that would
     redefine a deftemplate in use, `[CSTRCPSR4] Cannot redefine deftemplate NAME
     while it is in use.` with its leading newline and the `ERROR:` echo of the

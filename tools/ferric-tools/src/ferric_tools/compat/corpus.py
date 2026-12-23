@@ -73,7 +73,7 @@ BUILD_NOTICE = re.compile(
 )
 # A missing deftemplate, a first argument to template or construct
 # introspection that does not name a deftemplate or defmodule, or a funcall
-# name that reaches no visible function.
+# name that reaches no visible function or one that CLIPS parses specially.
 INTROSPECTION_NOTICE = re.compile(
     r"\[PRNTUTIL1\] Unable to find deftemplate [A-Za-z0-9_:-]+\.\n"
     r"|\[ARGACCES5\] Function deftemplate-slot-(?:names|allowed-values|types|default-value"
@@ -82,7 +82,8 @@ INTROSPECTION_NOTICE = re.compile(
     r"|\[ARGACCES5\] Function get-(?:defrule|deftemplate|defglobal)-list "
     r"expected argument #1 to be of type defmodule name\n"
     r"|\[ARGACCES5\] Function funcall expected argument #1 to be of type "
-    r"function, deffunction, or generic function name\n"
+    r"(?:function, deffunction, or generic function name"
+    r"|function without specialized parser)\n"
 )
 
 
