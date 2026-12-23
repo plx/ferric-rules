@@ -494,6 +494,23 @@ fn with_callable_local_scope<'a, T>(
     result
 }
 
+/// The fields that `progn$` or `foreach` visits. As in CLIPS, a value that is
+/// not a multifield stops the evaluation.
+pub(crate) fn loop_fields<'a>(
+    list: &'a Value,
+    span: Option<&SourceSpan>,
+) -> Result<&'a [Value], EvalError> {
+    match list {
+        Value::Multifield(fields) => Ok(fields.as_slice()),
+        other => Err(EvalError::TypeError {
+            function: "progn$".to_owned(),
+            expected: "MULTIFIELD".to_owned(),
+            actual: other.type_name().to_owned(),
+            span: span.cloned(),
+        }),
+    }
+}
+
 fn module_label(ctx: &EvalContext<'_>, module_id: crate::modules::ModuleId) -> String {
     ctx.engine
         .module_registry
@@ -1039,11 +1056,7 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
             span,
         } => {
             let list_val = eval_inner(ctx, list_expr)?;
-            let elements: Vec<Value> = match list_val {
-                Value::Multifield(mf) => mf.as_slice().to_vec(),
-                // A scalar value is treated as a single-element multifield.
-                other => vec![other],
-            };
+            let elements = loop_fields(&list_val, span.as_ref())?.to_vec();
 
             let false_val = clips_false(
                 &mut ctx.engine.symbol_table,

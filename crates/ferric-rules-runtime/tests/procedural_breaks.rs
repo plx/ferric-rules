@@ -373,6 +373,33 @@ fn break_in_lhs_expressions_is_rejected_at_load() {
     }
 }
 
+/// CLIPS reports ARGACCES5 and halts the rule before the body runs.
+#[test]
+fn a_loop_over_a_value_that_is_not_a_multifield_stops_the_rule() {
+    for list in ["1", "?x", "?*g*", "(sym-cat a)", "(printout t \"\")"] {
+        for body in [
+            format!("(progn$ (?v {list}) (printout t body))"),
+            format!("(progn$ {list} (printout t body))"),
+            format!("(foreach ?v {list} do (printout t body))"),
+            format!("(bind ?y (progn$ (?v {list}) (printout t body)))"),
+        ] {
+            let source = format!(
+                "(defglobal ?*g* = abc) (defrule r => (bind ?x 3) {body} (printout t after))"
+            );
+            if list == "1" {
+                let mut engine = Engine::new(EngineConfig::default());
+                assert!(engine.load_str(&source).is_err(), "{body}");
+                continue;
+            }
+            let engine = run(&source, HaltReason::ActionError);
+            let output = engine.get_output("t").unwrap_or("");
+            assert_eq!(output, "", "{body}");
+            let error = engine.action_diagnostics()[0].to_string();
+            assert!(error.contains("expected MULTIFIELD"), "{body}: {error}");
+        }
+    }
+}
+
 /// CLIPS reports PRCDRPSR1 for `loop-for-count` and MULTIFUN2 for `progn$` and
 /// `foreach`, in a rule's actions and conditions as in a deffunction.
 #[test]

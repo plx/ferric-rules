@@ -2681,8 +2681,8 @@ fn interpret_progn_dollar_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr,
     let Some(first) = rest.first() else {
         return Err(InterpretError::missing("list in (progn$ ...)", span));
     };
-    // A list that starts with a variable is a binding spec; any other list is
-    // a call, and a literal never holds fields.
+    // A list that starts with a variable is a binding spec, and any other list
+    // is a call.
     let spec = first.as_list().and_then(|spec| {
         let (variable, list) = spec.split_first()?;
         match variable.as_atom()? {
@@ -2707,14 +2707,9 @@ fn interpret_progn_dollar_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr,
         (name.as_str(), list_expr, 1)
     } else {
         let (list_expr, list_len) = interpret_action_expr_prefix(rest, span)?;
-        if matches!(list_expr, ActionExpr::Literal(_)) {
-            return Err(InterpretError::expected(
-                "(?variable <expr>) or a multifield expression in progn$",
-                first.span(),
-            ));
-        }
         (UNNAMED_FIELD, list_expr, list_len)
     };
+    reject_literal_list(&list_expr, "progn$", first.span())?;
 
     // The remaining elements are body actions: progn$ has no `do` delimiter.
     let body = interpret_action_expr_sequence(&rest[list_len..])?;
@@ -2725,6 +2720,21 @@ fn interpret_progn_dollar_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr,
         body,
         span,
     })
+}
+
+/// CLIPS rejects a literal where a loop needs a multifield.
+fn reject_literal_list(
+    list: &ActionExpr,
+    function: &str,
+    span: Span,
+) -> Result<(), InterpretError> {
+    if matches!(list, ActionExpr::Literal(_)) {
+        return Err(InterpretError::expected(
+            &format!("a multifield expression in {function}"),
+            span,
+        ));
+    }
+    Ok(())
 }
 
 /// Interpret a CLIPS `(foreach ?var <expr> do <action>*)` form.
@@ -2751,6 +2761,7 @@ fn interpret_foreach_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, Inte
     };
 
     let (list_expr, list_len) = interpret_action_expr_prefix(&rest[1..], span)?;
+    reject_literal_list(&list_expr, "foreach", rest[1].span())?;
 
     // Find optional `do` keyword (some CLIPS variants include it, some don't).
     let after_list = 1 + list_len;
@@ -6301,7 +6312,7 @@ mod tests {
     }
 
     #[test]
-    fn progn_dollar_without_a_variable_takes_any_expression_but_a_literal() {
+    fn field_loops_take_any_expression_but_a_literal() {
         let interpret = |form: &str| {
             let source = format!("(deffunction f ($?l) {form})");
             interpret_source_inner(&source)
@@ -6332,6 +6343,9 @@ mod tests {
             "(progn$ (?x) x)",
             "(progn$ (?x ?l ?l) x)",
             "(progn$ () x)",
+            "(progn$ (?x 5) x)",
+            "(foreach ?x 5 do x)",
+            "(foreach ?x \"a b\" x)",
         ] {
             assert!(!interpret(form).errors.is_empty(), "{form}");
         }

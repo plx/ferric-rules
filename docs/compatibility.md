@@ -716,7 +716,7 @@ activation order and the blocker history used for future activations.
 | `if`/`then`/`else` | Conditional execution; an unmatched condition without `else` returns `FALSE`. As in every condition, only the symbol `FALSE` is false: a void result is true |
 | `while` | Conditional loop with `do`; returns `FALSE` and shares the configured per-activation action-loop budget |
 | `loop-for-count` | Inclusive count loop with a bare literal, variable, or expression bound, or `(?i end)` / `(?i start end)`; returns `FALSE` and shares the configured per-activation action-loop budget |
-| `progn$` / `foreach` | Multifield iteration with element and index binding, or without either as `(progn$ <expression> <action>*)`; returns the last body value, `FALSE` for an empty collection, or no value after `break` |
+| `progn$` / `foreach` | Multifield iteration with element and index binding, or without either as `(progn$ <expression> <action>*)`; returns the last body value, `FALSE` for an empty collection, or no value after `break`; a value that is not a multifield is an error |
 | `switch`/`case`/`default` | Multi-branch dispatch; an unmatched value without `default` returns `FALSE` |
 | `break` | Exit the nearest enclosing loop or action fact query and continue after it |
 | `do-for-fact` | Iterate first matching fact |

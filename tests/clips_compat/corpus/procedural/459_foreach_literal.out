@@ -1,0 +1,7 @@
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for foreach.
+
+ERROR:
+(deffunction MAIN::f
+   ()
+   (foreach ?v abc

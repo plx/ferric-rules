@@ -129,10 +129,16 @@ impl Observation {
 /// Split run-time error text into the program's output and the diagnostics
 /// CLIPS adds to it. Bytes stay exact: a golden need not be valid UTF-8.
 fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
-    // These parser diagnostics start with their own newline even when eval
-    // or assert-string is called midway through a printout. Remove exactly
-    // that newline, preserving any preceding newline printed by the program.
-    const PARSER_PREFIXES: &[&[u8]] = &[b"[EXPRNPSR3] ", b"[PRCDRPSR2] ", b"[PRNTUTIL2] "];
+    // A condition's error and these parser diagnostics start with their own
+    // newline even when eval or assert-string is called midway through a
+    // printout. Remove exactly that newline, preserving any preceding newline
+    // printed by the program.
+    const PARSER_PREFIXES: &[&[u8]] = &[
+        b"[EXPRNPSR3] ",
+        b"[PRCDRPSR2] ",
+        b"[PRNTUTIL2] ",
+        b"[DRIVE1] ",
+    ];
     let bytes: Vec<u8> = bytes
         .iter()
         .enumerate()
@@ -145,10 +151,17 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
         })
         .collect();
     let (mut output, mut diagnostics) = (Vec::new(), Vec::new());
+    // The location of an error in a condition ends with an empty line.
+    let mut in_location = false;
     for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+        if in_location {
+            in_location = line != b"\n";
+            continue;
+        }
         let (printed, diagnostic) = line.split_at(diagnostic_offset(line).unwrap_or(line.len()));
         output.extend_from_slice(printed);
         if !diagnostic.is_empty() {
+            in_location = diagnostic.starts_with(b"[DRIVE1] ");
             diagnostics.push(diagnostic.to_vec());
         }
     }
@@ -261,6 +274,7 @@ fn diagnostic_offset(line: &[u8]) -> Option<usize> {
         b"[GENRCEXE4] ",
         b"[GLOBLDEF1] ",
         b"[INSFUN3] ",
+        b"[DRIVE1] ",
     ];
     line.iter().enumerate().find_map(|(offset, &byte)| {
         (byte == b'['
@@ -442,6 +456,8 @@ fn observe(case: &Case, source: &str, input: Option<&str>, mode: Mode) -> Option
         }
         let mut fired = 0;
         let outcome = loop {
+            // The next run forgets the diagnostics of the one before.
+            drain(&mut engine, &mut observation);
             let format = match mode.restore {
                 Some(format)
                     if fired == 0
@@ -453,7 +469,6 @@ fn observe(case: &Case, source: &str, input: Option<&str>, mode: Mode) -> Option
                 }
                 _ => break engine.run(RunLimit::Count(RUN_LIMIT - fired)),
             };
-            drain(&mut engine, &mut observation);
             engine = match restored(&engine, format)? {
                 Ok(engine) => engine,
                 Err(error) => return Some(observation.failed("restore", error)),
@@ -1077,6 +1092,17 @@ fn run_error_split_covers_query_target_errors() {
     let (output, diagnostics) = split_diagnostics(output);
     assert_eq!(output, b"before");
     assert_eq!(diagnostics.len(), 3);
+}
+
+#[test]
+fn run_error_split_covers_the_location_of_a_condition_error() {
+    let output =
+        b"feed\n[ARGACCES5] Function progn$ expected argument #1 to be of type multifield\n\n\
+        [DRIVE1] This error occurred in the join network\n   Problem resides in associated join\n\
+        \x20     Of pattern #1 in rule looped\n\n   indented\n";
+    let (output, diagnostics) = split_diagnostics(output);
+    assert_eq!(output, b"feed\n   indented\n");
+    assert_eq!(diagnostics.len(), 2);
 }
 
 #[test]

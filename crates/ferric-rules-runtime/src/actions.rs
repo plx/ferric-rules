@@ -1076,16 +1076,13 @@ fn execute_single_action(
                 var_name,
                 list_expr,
                 body,
-                ..
+                span,
             }) = progn_runtime
             {
                 // Keep the evaluated list owned locally while iterating borrowed fields.
                 let list_value =
                     eval_env.eval_runtime_expr(token, rule_info, list_expr, context)?;
-                let elements = match &list_value {
-                    Value::Multifield(values) => values.as_slice(),
-                    other => std::slice::from_ref(other),
-                };
+                let elements = crate::evaluator::loop_fields(&list_value, span.as_ref())?;
 
                 let index_var_name = format!("{var_name}-index");
                 eval_env.with_local_scope(

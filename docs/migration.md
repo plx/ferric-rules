@@ -517,6 +517,12 @@ expressions, as in CLIPS (see
 - A module that a rule's `build` or `load` defines or selects is no longer
   current after the rule.
 
+## Pre-1.0 loops over single values
+
+`progn$` and `foreach` over a value that is not a multifield stop the rule, as in
+CLIPS, and a literal there is a load error. The body previously ran once. Wrap
+the value in `create$`.
+
 ## Pre-1.0 shell and inspection changes
 
 The fixes for issue #413 change these command-line and inspection behaviors:

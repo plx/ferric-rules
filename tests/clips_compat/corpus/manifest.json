@@ -14258,6 +14258,59 @@
         "(progn (reset) (undefrule r2) (run) (focus M) (run) (printout t \"done\" crlf))",
         "(list-focus-stack)"
       ]
+    },
+    {
+      "path": "procedural/459_loop_over_a_single_value.clp",
+      "level": "boundary",
+      "covers": [
+        "progn$",
+        "foreach",
+        "deffunction",
+        "argument-error",
+        "runtime-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(run)",
+        "(named 1)",
+        "(unnamed ?*g*)",
+        "(each \"text\")",
+        "(progn$ (?v ?*g*) (printout t \"direct\" crlf))",
+        "(printout t \"end\" crlf)"
+      ]
+    },
+    {
+      "path": "patterns/459_condition_loop_over_a_single_value.clp",
+      "level": "boundary",
+      "covers": [
+        "test",
+        "progn$",
+        "argument-error",
+        "runtime-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(run)"
+      ]
+    },
+    {
+      "path": "procedural/459_loop_over_a_literal.clp",
+      "level": "boundary",
+      "covers": [
+        "progn$",
+        "load-error"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/459_foreach_literal.clp",
+      "level": "boundary",
+      "covers": [
+        "foreach",
+        "deffunction",
+        "load-error"
+      ],
+      "error": "load"
     }
   ]
 }

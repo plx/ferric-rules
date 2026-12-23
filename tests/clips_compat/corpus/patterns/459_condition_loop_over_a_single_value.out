@@ -1,0 +1,9 @@
+feed
+[ARGACCES5] Function progn$ expected argument #1 to be of type multifield
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #1 in rule looped
+
+[PRCCODE4] Execution halted during the actions of defrule feed.
+fields
