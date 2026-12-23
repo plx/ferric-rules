@@ -15,7 +15,7 @@
 //! `retract_fact` (`collect_negative_retractions`, parent cleanup,
 //! `apply_negative_retraction`), `exists_left_activate`,
 //! `exists_right_activate`, `exists_handle_retraction`,
-//! `ncc_left_activate_now`, `ncc_partner_apply_result`, and the two-phase NCC
+//! `ncc_left_activate`, `ncc_partner_apply_result`, and the two-phase NCC
 //! cascade (`collect_ncc_result_retractions`, parent cleanup,
 //! `apply_ncc_result_retraction`, then `ncc_left_activate`).
 //!
@@ -5885,7 +5885,7 @@ pub struct NccNode {
     pub mem: NccMem,
     /// ground truth: the live subnetwork results and their owners
     pub abs: NccAbs,
-    /// parent tokens whose NCC admission (`ncc_left_activate_now`) has run
+    /// parent tokens whose NCC admission (`ncc_left_activate`) has run
     pub admitted: Set<TokenId>,
     /// `ReteNetwork::next_block_order`
     pub next_order: nat,
