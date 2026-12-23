@@ -1517,8 +1517,15 @@ wildcard query and method body receive the flattened binding.
 
 ### Auto-indexing
 
-Method indices are auto-assigned when not explicitly provided. Explicit
-indices are also supported.
+A method's index may follow the generic's name, and a comment string may follow
+the index or, without one, the name. An index below 1 or above 2147483647 is
+rejected with `[GENRCPSR6]`. A method without an index gets one more than the
+highest index used so far, or the lowest unused one after index 2147483647.
+
+Known differences: CLIPS 6.30 keeps only the low 32 bits of an index before that
+check, so it accepts 4294967297 as 1, and stores the low 16 bits, so
+`(call-specific-method g 40000 1)` cannot find method 40000. Ferric rejects the
+first and keeps the second as written.
 
 ### Module Scoping
 

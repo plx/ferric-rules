@@ -416,14 +416,13 @@ impl Engine {
                         == Some(*module),
                     "generic missing from owner index",
                 )?;
-                ensure(
-                    generic.next_index > 0 && generic.next_index < i32::MAX,
-                    "invalid next method index",
-                )?;
+                ensure(generic.next_index > 0, "invalid next method index")?;
                 let mut previous = 0;
                 for method in &generic.methods {
                     ensure(
-                        method.index > previous && method.index < generic.next_index,
+                        method.index > previous
+                            && (method.index < generic.next_index
+                                || generic.next_index == i32::MAX),
                         "inconsistent method order/index",
                     )?;
                     previous = method.index;

@@ -619,6 +619,15 @@ false: `(if (printout t "x") then a else b)` returns `a`. `if`, `while`, `not`,
 `and`, `or`, test CEs, predicate constraints, method queries and fact queries
 previously treated it as false.
 
+## Pre-1.0 method definitions
+
+- An explicit `defmethod` index below 1 or above 2147483647 is a load error
+  (`[GENRCPSR6]`), as in CLIPS. Such an index was previously accepted or
+  truncated.
+- `ferric_rules_parser::MethodConstruct` has a new field, `comment`, for the
+  optional comment string that `defmethod` now accepts. Struct literals must add
+  it.
+
 ## Pre-1.0 output channel names
 
 - `printout` and `format` to `T` write to the channel `t`, as in CLIPS. The text

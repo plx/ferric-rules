@@ -632,8 +632,10 @@ pub struct MethodConstruct {
     pub name: String,
     /// Source span.
     pub span: Span,
-    /// Optional method index (explicit dispatch priority).
+    /// Optional method index, at least 1.
     pub index: Option<i32>,
+    /// Optional doc comment.
+    pub comment: Option<String>,
     /// Regular parameters with optional type restrictions.
     pub parameters: Vec<MethodParameter>,
     /// Optional wildcard parameter name (without `$?` prefix).
@@ -1542,7 +1544,7 @@ fn interpret_generic(elements: &[SExpr], span: Span) -> Result<GenericConstruct,
 /// (defmethod display ((?x INTEGER))        ; typed param
 ///   (printout t "Int:" ?x crlf))
 ///
-/// (defmethod display 1 ((?x INTEGER))      ; with explicit index
+/// (defmethod display 1 "a comment" ((?x INTEGER)) ; with explicit index
 ///   (printout t "Int:" ?x crlf))
 ///
 /// (defmethod display (?x $?rest) ?x)       ; untyped + wildcard
@@ -1559,18 +1561,23 @@ fn interpret_method(elements: &[SExpr], span: Span) -> Result<MethodConstruct, I
 
     let mut idx = 1;
 
-    // Optional method index (integer)
-    let index = if idx < elements.len() {
-        if let Some(Atom::Integer(n)) = elements[idx].as_atom() {
+    let index = match elements.get(idx).and_then(SExpr::as_atom) {
+        Some(Atom::Integer(number)) => {
+            let index = i32::try_from(*number)
+                .ok()
+                .filter(|index| *index >= 1)
+                .ok_or_else(|| {
+                    InterpretError::invalid(
+                        "[GENRCPSR6] Method index out of range.",
+                        elements[idx].span(),
+                    )
+                })?;
             idx += 1;
-            #[allow(clippy::cast_possible_truncation)]
-            Some(*n as i32)
-        } else {
-            None
+            Some(index)
         }
-    } else {
-        None
+        _ => None,
     };
+    let comment = parse_optional_comment(elements, &mut idx);
 
     // Required parameter list
     if idx >= elements.len() {
@@ -1626,6 +1633,7 @@ fn interpret_method(elements: &[SExpr], span: Span) -> Result<MethodConstruct, I
         name,
         span,
         index,
+        comment,
         parameters,
         wildcard_parameter,
         wildcard_type_restrictions,
@@ -5548,6 +5556,59 @@ mod tests {
         };
         assert_eq!(m.index, Some(1));
         assert_eq!(m.parameters.len(), 1);
+    }
+
+    #[test]
+    fn interpret_defmethod_index_range() {
+        for (source, expected) in [("1", 1), ("2147483647", i32::MAX)] {
+            let result = interpret_source_inner(&format!("(defmethod display {source} (?x) ?x)"));
+            assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+            let Construct::Method(m) = &result.constructs[0] else {
+                panic!("expected Method construct");
+            };
+            assert_eq!(m.index, Some(expected));
+        }
+        for source in [
+            "0",
+            "-1",
+            "-4294967295",
+            "2147483648",
+            "4294967297",
+            "9223372036854775807",
+            "99999999999999999999",
+        ] {
+            let result = interpret_source_inner(&format!("(defmethod display {source} (?x) ?x)"));
+            assert!(result.constructs.is_empty(), "{source}");
+            let [error] = &result.errors[..] else {
+                panic!("expected one error for {source}, got {:?}", result.errors);
+            };
+            assert!(
+                error
+                    .message
+                    .contains("[GENRCPSR6] Method index out of range."),
+                "{source}: {error:?}"
+            );
+            assert_eq!(error.span.start.column, 20, "{source}");
+        }
+    }
+
+    #[test]
+    fn interpret_defmethod_comment() {
+        for (source, index, comment) in [
+            ("(defmethod display \"c\" (?x) ?x)", None, Some("c")),
+            ("(defmethod display 5 \"c\" (?x) ?x)", Some(5), Some("c")),
+            ("(defmethod display 5 (?x) ?x)", Some(5), None),
+        ] {
+            let result = interpret_source_inner(source);
+            assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+            let Construct::Method(m) = &result.constructs[0] else {
+                panic!("expected Method construct");
+            };
+            assert_eq!((m.index, m.comment.as_deref()), (index, comment));
+        }
+        // CLIPS reads the comment after the index, not before it.
+        let result = interpret_source_inner("(defmethod display \"c\" 5 (?x) ?x)");
+        assert_eq!(result.errors.len(), 1);
     }
 
     #[test]

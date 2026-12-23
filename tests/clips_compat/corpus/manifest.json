@@ -16121,6 +16121,35 @@
         "agenda"
       ],
       "resets": 2
+    },
+    {
+      "path": "generics/458_method_index_zero_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "generics",
+        "defmethod",
+        "explicit-method-indices"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/458_method_index_int_max.clp",
+      "level": "boundary",
+      "covers": [
+        "generics",
+        "explicit-method-indices",
+        "call-specific-method"
+      ]
+    },
+    {
+      "path": "generics/458_method_comment.clp",
+      "level": "basic",
+      "covers": [
+        "generics",
+        "defmethod",
+        "comment",
+        "explicit-method-indices"
+      ]
     }
   ]
 }

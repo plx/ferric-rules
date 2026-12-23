@@ -299,7 +299,8 @@ pub struct GenericFunction {
     pub name: String,
     /// Methods sorted by index (ascending).
     pub methods: Vec<RegisteredMethod>,
-    /// Next auto-assigned index.
+    /// One more than the highest index used, or `i32::MAX` if that is too high
+    /// to assign the next index from.
     pub(crate) next_index: i32,
     /// Positions in `methods`, in dispatch precedence order. Derived from the
     /// methods, so snapshots omit it and rebuild it on restore.
@@ -345,7 +346,7 @@ impl GenericFunction {
     /// precedence order is updated as CLIPS 6.30 orders methods.
     pub fn add_method(&mut self, method: RegisteredMethod) {
         if method.index >= self.next_index {
-            self.next_index = method.index + 1;
+            self.next_index = method.index.saturating_add(1);
         }
         let pos = self.methods.partition_point(|m| m.index < method.index);
         self.methods.insert(pos, method);
@@ -395,8 +396,17 @@ impl GenericFunction {
         order.insert(slot, position);
     }
 
-    /// Allocate the next auto index.
+    /// Allocate the next auto index: one more than the highest used so far.
+    ///
+    /// When that runs out, auto indices start over from the lowest unused one.
+    /// CLIPS 6.30 also gives #1 and #2 to the methods after #2147483647.
     pub fn next_auto_index(&mut self) -> i32 {
+        if self.next_index == i32::MAX {
+            let used: std::collections::HashSet<_> = self.methods.iter().map(|m| m.index).collect();
+            return (1..i32::MAX)
+                .find(|index| !used.contains(index))
+                .unwrap_or(i32::MAX);
+        }
         let idx = self.next_index;
         self.next_index += 1;
         idx
@@ -1037,6 +1047,33 @@ mod tests {
         let methods = &reg.get(main_module(), "f").unwrap().methods;
         assert_eq!(methods[0].index, 10);
         assert_eq!(methods[1].index, 11);
+    }
+
+    #[test]
+    fn auto_indices_after_the_highest_index_start_over_from_the_lowest_unused() {
+        for highest in [i32::MAX - 1, i32::MAX] {
+            let mut reg = GenericRegistry::new();
+            let mut assign = |index, kind: &str| {
+                reg.register_restricted_method(
+                    main_module(),
+                    "f",
+                    index,
+                    vec!["x".into()],
+                    vec![vec![kind.into()]],
+                    vec![None],
+                    None,
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                )
+            };
+            assert_eq!(assign(Some(2), "INTEGER"), 2);
+            assert_eq!(assign(Some(highest), "FLOAT"), highest);
+            assert_eq!(assign(None, "SYMBOL"), 1);
+            assert_eq!(assign(None, "STRING"), 3);
+            assert_eq!(assign(None, "MULTIFIELD"), 4);
+            reg.debug_assert_consistency();
+        }
     }
 
     #[test]
