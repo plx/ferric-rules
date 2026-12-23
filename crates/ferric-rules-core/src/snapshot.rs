@@ -309,7 +309,7 @@ use crate::alpha::{AlphaEntryType, AlphaMemory, AlphaMemoryId, AlphaNode, Consta
 use crate::beta::{BetaNode, JoinTest, RuleId};
 use crate::binding::VarMap;
 use crate::rete::ReteNetwork;
-use crate::sequence::{SequencePattern, SplitEvent};
+use crate::sequence::{SequencePattern, SplitEvent, SplitView};
 use crate::token::NodeId;
 use std::ops::ControlFlow;
 
@@ -382,28 +382,38 @@ impl Work {
     }
 }
 
-/// Work to copy every value of `fact`, counting string bytes and nested
-/// multifields. It bounds copying or comparing any capture of the fact.
+/// Work to copy or compare each of `values`, counting string bytes and the
+/// items of nested multifields.
+fn value_costs(values: &[Value]) -> impl Iterator<Item = usize> + '_ {
+    let mut pending = smallvec::SmallVec::<[std::slice::Iter<'_, Value>; 2]>::new();
+    pending.push(values.iter());
+    std::iter::from_fn(move || loop {
+        let Some(value) = pending.last_mut()?.next() else {
+            pending.pop();
+            continue;
+        };
+        return Some(match value {
+            Value::String(text) => text.as_bytes().len().saturating_add(1),
+            Value::Multifield(fields) => {
+                pending.push(fields.iter());
+                1
+            }
+            _ => 1,
+        });
+    })
+}
+
+/// Work to copy every value of `fact`. It bounds copying or comparing any
+/// capture of the fact.
 fn fact_value_cost(fact: &Fact, work: &mut Work) -> Result<usize, SnapshotValidationError> {
     let values = match fact {
         Fact::Ordered(fact) => fact.fields.as_slice(),
         Fact::Template(fact) => fact.slots.as_ref(),
     };
     let mut value_cost = 0_usize;
-    let mut pending = vec![values];
-    while let Some(values) = pending.pop() {
-        for value in values {
-            let cost = match value {
-                Value::String(text) => text.as_bytes().len().saturating_add(1),
-                Value::Multifield(fields) => {
-                    pending.push(fields.as_slice());
-                    1
-                }
-                _ => 1,
-            };
-            work.spend(cost)?;
-            value_cost = value_cost.saturating_add(cost);
-        }
+    for cost in value_costs(values) {
+        work.spend(cost)?;
+        value_cost = value_cost.saturating_add(cost);
     }
     Ok(value_cost)
 }
@@ -438,11 +448,36 @@ fn split_cost(sequence: &SequencePattern, tests: &[JoinTest]) -> usize {
     )
 }
 
+/// Work that the join tests ready on this prefix spend comparing captures in
+/// place. Lengths are compared first, so only a bound multifield of the same
+/// length costs more than the test itself, which `split_cost` counts.
+fn capture_join_cost(
+    split: &SplitView<'_>,
+    checked: usize,
+    complete: bool,
+    bindings: &crate::binding::BindingSet,
+    tests: &[JoinTest],
+) -> usize {
+    crate::rete::ready_join_tests(split, checked, complete, tests)
+        .filter_map(|test| {
+            let values = split.capture(test.alpha_slot)?;
+            match &**bindings.get(test.beta_var)? {
+                Value::Multifield(bound) if values.len() == bound.len() => Some(values),
+                _ => None,
+            }
+        })
+        .flat_map(value_costs)
+        .fold(0, usize::saturating_add)
+}
+
 /// Whether some split of `fact` satisfies the plan and the join tests.
-/// The search is combinatorial, so every capture length it tries is
-/// charged before it runs, including those its tests reject; each step of a
-/// plan whose tests read a capture is also charged for copying and comparing
-/// one, as is a split whose join tests copy one.
+/// Bound join fields prune the search exactly as they do at runtime. What is
+/// left is still combinatorial, so every capture length it tries is charged
+/// before it runs, including those its tests reject. Each step of a plan whose
+/// tests read a capture is also charged for copying and comparing one, as is a
+/// split those tests copied one for. Comparing a capture with a bound multifield
+/// is charged at the next event of the search, so the search overruns its
+/// allowance by the comparisons of one step at most.
 fn any_sequence_match(
     fact: &Fact,
     bindings: Option<&crate::binding::BindingSet>,
@@ -459,26 +494,36 @@ fn any_sequence_match(
         split_cost
     };
     work.spend(split_cost)?;
-    let search = sequence.search(fact, &mut |event| {
-        let charged = match event {
-            SplitEvent::Step => work.spend(step_cost),
-            SplitEvent::Match(split) => {
-                let matched =
-                    crate::rete::evaluate_join_fields(|slot| split.get(slot), bindings, tests);
-                match work.spend(if split.copied_capture() { copy_cost } else { 0 }) {
-                    Ok(()) if matched => return ControlFlow::Break(Ok(true)),
-                    charged => charged,
-                }
+    // Comparison work since the last event. The filter can only reject a
+    // prefix, so the visitor and the end of the search report the limit.
+    let compared = std::cell::Cell::new(0_usize);
+    let search = sequence.search_with_prefix(
+        fact,
+        &mut |split, checked, complete| {
+            let Some(bindings) = bindings else {
+                return tests.is_empty();
+            };
+            let cost = capture_join_cost(split, checked, complete, bindings, tests);
+            compared.set(compared.get().saturating_add(cost));
+            crate::rete::sequence_join_prefix_matches(split, checked, complete, bindings, tests)
+        },
+        &mut |event| {
+            let (cost, next) = match event {
+                SplitEvent::Step => (step_cost, ControlFlow::Continue(())),
+                SplitEvent::Match(split) => (
+                    if split.copied_capture() { copy_cost } else { 0 },
+                    ControlFlow::Break(Ok(true)),
+                ),
+            };
+            match work.spend(compared.take().saturating_add(cost)) {
+                Ok(()) => next,
+                Err(error) => ControlFlow::Break(Err(error)),
             }
-        };
-        match charged {
-            Ok(()) => ControlFlow::Continue(()),
-            Err(error) => ControlFlow::Break(Err(error)),
-        }
-    });
+        },
+    );
     match search {
         ControlFlow::Break(result) => result,
-        ControlFlow::Continue(()) => Ok(false),
+        ControlFlow::Continue(()) => work.spend(compared.take()).map(|()| false),
     }
 }
 
@@ -2570,6 +2615,94 @@ mod tests {
             }],
         };
         assert!(sequence_tests_read_captures(&plan));
+    }
+
+    #[test]
+    fn bound_captures_prune_validation_and_charge_their_comparison() {
+        use crate::alpha::SlotIndex;
+        use crate::beta::{JoinTest, JoinTestType};
+        use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
+        let mut symbols = SymbolTable::new();
+        let relation = symbols
+            .intern_symbol("row", crate::StringEncoding::Ascii)
+            .unwrap();
+        let row = |fields: Vec<Value>| {
+            Fact::Ordered(crate::fact::OrderedFact {
+                relation,
+                fields: fields.into(),
+            })
+        };
+        let text = |byte: u8| {
+            Value::String(crate::string::FerricString::Ascii(
+                vec![byte; 1000].into_boxed_slice(),
+            ))
+        };
+        // (row $?whole) against a bound multifield, both long strings.
+        let whole = SequencePattern {
+            segments: vec![SequenceSegment {
+                source: SequenceSource::Ordered,
+                fields: vec![SequenceField::Multi],
+            }],
+            tests: Vec::new(),
+        };
+        let variable = crate::binding::VarId(0);
+        let tests = [JoinTest {
+            alpha_slot: SlotIndex::Ordered(0),
+            beta_var: variable,
+            test_type: JoinTestType::Equal,
+        }];
+        let bind = |fields: Vec<Value>| {
+            let mut bindings = crate::binding::BindingSet::new();
+            bindings.set(
+                variable,
+                crate::binding::ValueRef::new(Value::Multifield(Box::new(
+                    fields.into_iter().collect(),
+                ))),
+            );
+            bindings
+        };
+        let run = |fact: &Fact, bindings: &crate::binding::BindingSet, work: &mut Work| {
+            any_sequence_match(fact, Some(bindings), &tests, &whole, work)
+        };
+        let fact = row(vec![text(b'a')]);
+        // Sizing the fact fits, comparing its capture does not. A rejected
+        // comparison must report the limit too, never "no match".
+        for (value, matched) in [(b'a', true), (b'b', false)] {
+            let bindings = bind(vec![text(value)]);
+            assert_eq!(
+                run(&fact, &bindings, &mut Work(1900)).unwrap_err(),
+                SnapshotValidationError::LimitExceeded("validation work")
+            );
+            assert_eq!(run(&fact, &bindings, &mut Work(2100)), Ok(matched));
+        }
+        // Lengths are compared first, so a capture of another length is free.
+        let longer = bind(vec![text(b'a'), text(b'a')]);
+        assert_eq!(run(&fact, &longer, &mut Work(1100)), Ok(false));
+
+        // (row $? ?value $? $?): a rejected value prunes the later captures.
+        let member = SequencePattern {
+            segments: vec![SequenceSegment {
+                source: SequenceSource::Ordered,
+                fields: vec![
+                    SequenceField::Multi,
+                    SequenceField::Single,
+                    SequenceField::Multi,
+                    SequenceField::Multi,
+                ],
+            }],
+            tests: Vec::new(),
+        };
+        let tests = [JoinTest {
+            alpha_slot: SlotIndex::Ordered(1),
+            ..tests[0].clone()
+        }];
+        let mut bindings = crate::binding::BindingSet::new();
+        bindings.set(variable, crate::binding::ValueRef::new(Value::Integer(-1)));
+        let fact = row((0..200).map(Value::Integer).collect());
+        assert_eq!(
+            any_sequence_match(&fact, Some(&bindings), &tests, &member, &mut Work(3000)),
+            Ok(false)
+        );
     }
 
     #[test]

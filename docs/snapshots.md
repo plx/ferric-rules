@@ -166,15 +166,19 @@ facts supplied explicitly. Static values already stored in a snapshot remain
 subject to the ordinary snapshot byte and decode-step limits.
 A multifield join token is checked by rebuilding its recorded split; other splits
 are not re-enumerated. The facts recorded as supporting a negated or existential
-multifield pattern must be exactly those that match through some split. Each
-capture length the split search tries is charged, plus the size of the fact
-whenever a test or binding copies a capture. That search makes some engines too
-large to save: a negated member test such as `(key ?k) (not (lst $? ?k $?))`
+multifield pattern must be exactly those that match through some split. As in
+matching, a bound field that rejects a value prunes every split sharing it:
+`(key ?a) (key ?b) (not (lst $? ?a $? ?b $?))` costs at most about two passes
+over the list for each pair of keys, provided the list does not repeat them.
+Each capture length the split search tries is charged, plus the size of the fact
+whenever a test or binding copies a capture, and the size of a capture whenever
+a join compares it with a bound multifield of the same length. That search still
+makes some engines too large to save: a negated member test such as `(key ?k) (not (lst $? ?k $?))`
 searches about N²/2 splits for a list of N keys, which exceeds the allowance
 at about 1,500 keys (the positive form stays within it). In general the
 validation of a negated or existential multifield pattern searches every fact
-in its alpha memory for every parent token, about tokens × facts × splits per
-fact: `(tag ?t) (exists (item (tags $? ?t $?)))` with four-value lists fails
+in its alpha memory for every parent token, up to about tokens × facts × splits
+per fact: `(tag ?t) (exists (item (tags $? ?t $?)))` with four-value lists fails
 to save at about 530 tags and 530 items, matching or not.
 Graph validation has a 10,000,000-operation work allowance and a separate equal
 allowance for compiler-cache validation. It charges cross-products and test/index

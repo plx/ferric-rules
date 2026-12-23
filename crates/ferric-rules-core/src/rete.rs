@@ -2863,22 +2863,33 @@ pub(crate) fn evaluate_pattern(
 }
 
 /// Join predicates read one logical field and an immutable parent binding.
-/// Test only fields placed since the previous readiness boundary; the complete
-/// fallback still checks invalid selectors and missing parent bindings.
-fn sequence_join_prefix_matches(
+/// Select the tests of fields placed since the previous readiness boundary; the
+/// complete fallback includes invalid selectors, so that they still fail.
+#[inline]
+pub(crate) fn ready_join_tests<'t>(
+    split: &SplitView<'_>,
+    checked: usize,
+    complete: bool,
+    tests: &'t [JoinTest],
+) -> impl Iterator<Item = &'t JoinTest> {
+    let placed = split.placed_fields();
+    tests.iter().filter(move |test| {
+        let (SlotIndex::Ordered(index) | SlotIndex::Template(index)) = test.alpha_slot;
+        let need = index.saturating_add(1);
+        need > checked && (need <= placed || complete)
+    })
+}
+
+/// Whether the join tests that became ready accept this prefix of a split.
+/// Snapshot validation prunes with this same filter.
+pub(crate) fn sequence_join_prefix_matches(
     split: &SplitView<'_>,
     checked: usize,
     complete: bool,
     bindings: &BindingSet,
     tests: &[JoinTest],
 ) -> bool {
-    let placed = split.placed_fields();
-    tests.iter().all(|test| {
-        let (SlotIndex::Ordered(index) | SlotIndex::Template(index)) = test.alpha_slot;
-        let need = index.saturating_add(1);
-        if need <= checked || (need > placed && !complete) {
-            return true;
-        }
+    ready_join_tests(split, checked, complete, tests).all(|test| {
         // Compare a capture in place: copying every candidate capture would
         // make a search that later rejects the split quadratic in its length.
         if let Some(values) = split.capture(test.alpha_slot) {

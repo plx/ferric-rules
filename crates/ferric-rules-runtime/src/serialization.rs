@@ -2812,6 +2812,68 @@ mod tests {
     }
 
     #[test]
+    fn bound_join_fields_prune_negated_split_validation() {
+        // Each program has more splits per parent token than the budget allows
+        // without pruning on the bound fields.
+        let numbers = |range: std::ops::Range<i32>| {
+            range
+                .map(|value| value.to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let wide = numbers(0..2000);
+        // Of these nine pairs, only 500 before 1500 is in the list.
+        let pairs = "(key 500) (key 1500) (key 9999)";
+        // The bound capture is compared with every same-length slice.
+        let list = numbers(0..300);
+        for (program, fired) in [
+            (
+                format!(
+                    "(deffacts seed {pairs} (lst {wide}))
+                     (defrule absent (key ?a) (key ?b) (not (lst $? ?a $? ?b $?))
+                        => (printout t ?a \" \" ?b crlf))"
+                ),
+                8,
+            ),
+            (
+                format!(
+                    "(deffacts seed {pairs} (lst {wide}))
+                     (defrule present (key ?a) (key ?b) (exists (lst $? ?a $? ?b $?))
+                        => (printout t ?a \" \" ?b crlf))"
+                ),
+                1,
+            ),
+            (
+                format!(
+                    "(deffacts seed (seq 7 9) (seq 298 299) (seq) (lst {list}))
+                     (defrule absent (seq $?p) (not (lst $? ?first $?p $?))
+                        => (printout t $?p crlf))"
+                ),
+                1,
+            ),
+        ] {
+            let mut engine = Engine::with_rules(&program).unwrap();
+            assert_eq!(engine.agenda_len(), fired, "{program:.200}");
+            let mut restored: Vec<_> = [SerializationFormat::Cbor, SerializationFormat::Json]
+                .into_iter()
+                .map(|format| {
+                    let bytes = engine.serialize(format).unwrap();
+                    Engine::deserialize(&bytes, format).unwrap()
+                })
+                .collect();
+            assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, fired);
+            for restored in &mut restored {
+                assert_eq!(restored.agenda_len(), fired);
+                assert_eq!(
+                    restored.run(RunLimit::Unlimited).unwrap().rules_fired,
+                    fired
+                );
+                assert_eq!(restored.get_output("t"), engine.get_output("t"));
+            }
+        }
+    }
+
+    #[test]
     fn malformed_sequence_match_metadata_is_rejected() {
         let engine = split_fixture_engine();
         for corruption in 0..3 {
