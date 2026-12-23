@@ -142,12 +142,7 @@ impl SequencePattern {
         match &mut mapped.test_type {
             ConstantTestType::EqualSlot(other)
             | ConstantTestType::NotEqualSlot(other)
-            | ConstantTestType::EqualSlotOffset(other, _)
-            | ConstantTestType::NotEqualSlotOffset(other, _)
-            | ConstantTestType::GreaterThanSlotOffset(other, _)
-            | ConstantTestType::LessThanSlotOffset(other, _)
-            | ConstantTestType::GreaterOrEqualSlotOffset(other, _)
-            | ConstantTestType::LessOrEqualSlotOffset(other, _) => {
+            | ConstantTestType::CompareSlot(_, other) => {
                 *other = self.physical_selector(*other)?;
             }
             ConstantTestType::Any(branches) => {
@@ -211,12 +206,7 @@ impl SequencePattern {
                 }
                 ConstantTestType::EqualSlot(slot)
                 | ConstantTestType::NotEqualSlot(slot)
-                | ConstantTestType::EqualSlotOffset(slot, _)
-                | ConstantTestType::NotEqualSlotOffset(slot, _)
-                | ConstantTestType::GreaterThanSlotOffset(slot, _)
-                | ConstantTestType::LessThanSlotOffset(slot, _)
-                | ConstantTestType::GreaterOrEqualSlotOffset(slot, _)
-                | ConstantTestType::LessOrEqualSlotOffset(slot, _)
+                | ConstantTestType::CompareSlot(_, slot)
                     if !valid_slot(*slot) =>
                 {
                     return Err("sequence test references an invalid logical field".to_string());
@@ -384,12 +374,7 @@ fn test_extent(test: &ConstantTest) -> usize {
     let other = match &test.test_type {
         ConstantTestType::EqualSlot(slot)
         | ConstantTestType::NotEqualSlot(slot)
-        | ConstantTestType::EqualSlotOffset(slot, _)
-        | ConstantTestType::NotEqualSlotOffset(slot, _)
-        | ConstantTestType::GreaterThanSlotOffset(slot, _)
-        | ConstantTestType::LessThanSlotOffset(slot, _)
-        | ConstantTestType::GreaterOrEqualSlotOffset(slot, _)
-        | ConstantTestType::LessOrEqualSlotOffset(slot, _) => index(*slot).saturating_add(1),
+        | ConstantTestType::CompareSlot(_, slot) => index(*slot).saturating_add(1),
         ConstantTestType::Any(branches) => branches
             .iter()
             .flatten()
@@ -622,7 +607,7 @@ fn segment_values(source: SequenceSource, fact: &Fact) -> Option<&[Value]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AtomKey, StringEncoding, SymbolTable};
+    use crate::{AtomKey, Comparison, ComparisonOp, StringEncoding, SymbolTable};
     use std::collections::HashSet;
 
     fn fact(width: usize) -> Fact {
@@ -765,7 +750,10 @@ mod tests {
                 test_type: ConstantTestType::Any(vec![
                     vec![ConstantTest {
                         slot: SlotIndex::Ordered(0),
-                        test_type: ConstantTestType::EqualSlotOffset(SlotIndex::Ordered(2), -3),
+                        test_type: ConstantTestType::CompareSlot(
+                            Comparison::new(ComparisonOp::Equal, 0, -3),
+                            SlotIndex::Ordered(2),
+                        ),
                     }],
                     vec![ConstantTest {
                         slot: SlotIndex::Ordered(0),
@@ -802,7 +790,10 @@ mod tests {
             slot: SlotIndex::Template(0),
             test_type: ConstantTestType::Any(vec![vec![ConstantTest {
                 slot: SlotIndex::Template(1),
-                test_type: ConstantTestType::EqualSlotOffset(SlotIndex::Template(0), 2),
+                test_type: ConstantTestType::CompareSlot(
+                    Comparison::new(ComparisonOp::Equal, 0, 2),
+                    SlotIndex::Template(0),
+                ),
             }]]),
         };
         assert_eq!(
@@ -811,7 +802,10 @@ mod tests {
                 slot: SlotIndex::Template(3),
                 test_type: ConstantTestType::Any(vec![vec![ConstantTest {
                     slot: SlotIndex::Template(1),
-                    test_type: ConstantTestType::EqualSlotOffset(SlotIndex::Template(3), 2),
+                    test_type: ConstantTestType::CompareSlot(
+                        Comparison::new(ComparisonOp::Equal, 0, 2),
+                        SlotIndex::Template(3)
+                    ),
                 }]]),
             })
         );

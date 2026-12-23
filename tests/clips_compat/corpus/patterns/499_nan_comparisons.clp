@@ -1,0 +1,12 @@
+;; Every comparison with NaN but `=` and `eq` is TRUE, in a field constraint and in an expression.
+(deffacts seed (a 1) (n (- (** 10.0 400) (** 10.0 400))))
+(defrule p1 (declare (salience 20)) (a ?x) (n ?y&:(<> ?x ?y)) => (printout t "<>" crlf))
+(defrule p2 (declare (salience 19)) (a ?x) (n ?y&:(<= ?x ?y)) => (printout t "<=" crlf))
+(defrule p3 (declare (salience 18)) (a ?x) (n ?y&:(< (+ ?x 1) ?y)) => (printout t "<" crlf))
+(defrule p4 (declare (salience 17)) (n ?y&:(>= ?y 1)) => (printout t ">=" crlf))
+(defrule p5 (declare (salience 16)) (n ?y&:(> ?y 1)) => (printout t ">" crlf))
+(defrule p6 (declare (salience 15)) (n ?y&:(= ?y 1)) => (printout t "=" crlf))
+(defrule n1 (declare (salience 14)) (a ?x) (not (n ?y&:(> ?x ?y))) => (printout t "not >" crlf))
+(defrule t1 (declare (salience 13)) (a ?x) (n ?y) (test (< ?x ?y)) (test (> ?x ?y)) => (printout t "test" crlf))
+(defrule e1 (declare (salience 12)) (n ?y)
+  => (printout t (= ?y ?y) (<> ?y ?y) (< ?y 1) (> ?y 1) (<= 1 ?y) (>= 1.0 ?y) (< 1 ?y 0) (<= 3 ?y 2 1) crlf))

@@ -293,9 +293,18 @@ TypeScript `FerricFactAddress` (a new member of the `ClipsValue` union) and Swif
 of them reject an address as fact input. See
 [Host values and fact handles](host-api.md) for what the index means.
 
+## Pre-1.0 snapshot schema 15
+
+Snapshots are written with schema 15. Schema 14 snapshots are rejected with
+`UnsupportedVersion(14)` because the native tests that replace comparisons in
+field constraints now store the CLIPS function and one integer offset per
+operand. `ferric-rules-core` replaces the ordering, `Lex*` and offset variants of
+`JoinTestType` with `Compare(Comparison)`, and those of `ConstantTestType` with
+`Compare(Comparison, AtomKey)` and `CompareSlot(Comparison, SlotIndex)`.
+
 ## Pre-1.0 snapshot schema 14
 
-Snapshots are written with schema 14. Schema 13 snapshots are rejected with
+Schema 13 snapshots are rejected with
 `UnsupportedVersion(13)` because a snapshot now records the module in which a run
 that a host splits into parts continues. Older schemas remain rejected, as
 described below.
@@ -449,6 +458,12 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
 - `eq` and `neq` take two or more arguments and compare every later argument
   with the first.
 - `mod` with a FLOAT operand returns `a - trunc(a / b) * b`, as CLIPS does.
+- A comparison in a field constraint gives the result of the CLIPS call. `<>`
+  compares numbers, so `(b ?y&:(<> ?y 1))` no longer matches `(b 1.0)` or
+  `(b word)`; `neq` keeps the old meaning. `eq`, `neq` and `=(...)` with an
+  offset distinguish INTEGER from FLOAT, `str-compare` accepts SYMBOLs, and
+  sums wrap at the 64-bit limits.
+- `<`, `>`, `<=` and `>=` with a NaN operand are TRUE, as in CLIPS.
 - A test CE, or a constraint evaluated like one, runs as soon as a partial
   match reaches it instead of after the whole `assert`, `retract`, `reset` or
   rule installation. Rules with a test CE can therefore fire in a different
@@ -952,12 +967,13 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 14); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 15); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
-  schema-7, schema-8, schema-9, schema-10, schema-11, schema-12 and schema-13
-  snapshots are rejected explicitly. Export durable application data through the producing version
-  before upgrading; see [snapshots.md](snapshots.md).
+  schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13
+  and schema-14
+  snapshots are rejected explicitly. Export durable application data through the
+  producing version before upgrading; see [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.
   Python `None`, Node `null`, and Swift `.void` cannot be stored in facts.

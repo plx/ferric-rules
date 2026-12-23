@@ -4,7 +4,7 @@ use super::*;
 use crate::alpha::{ConstantTest, ConstantTestType};
 use crate::fact::{OrderedFact, TemplateFact};
 use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
-use crate::{FerricString, StringEncoding, SymbolTable};
+use crate::{Comparison, ComparisonOp, FerricString, StringEncoding, SymbolTable};
 
 fn ordered(values: impl IntoIterator<Item = Value>) -> Fact {
     let mut symbols = SymbolTable::new();
@@ -146,35 +146,29 @@ fn prefix_joins_match_exhaustive_splits_for_small_repeated_sequences() {
 }
 
 fn all_comparisons() -> Vec<JoinTestType> {
-    let mut kinds = vec![
-        JoinTestType::Equal,
-        JoinTestType::NotEqual,
-        JoinTestType::GreaterThan,
-        JoinTestType::LessThan,
-        JoinTestType::GreaterOrEqual,
-        JoinTestType::LessOrEqual,
-        JoinTestType::LexEqual,
-        JoinTestType::LexNotEqual,
-        JoinTestType::LexGreaterThan,
-        JoinTestType::LexLessThan,
-        JoinTestType::LexGreaterOrEqual,
-        JoinTestType::LexLessOrEqual,
-    ];
-    for offset in [-1, 1] {
-        kinds.extend([
-            JoinTestType::EqualOffset(offset),
-            JoinTestType::NotEqualOffset(offset),
-            JoinTestType::GreaterThanOffset(offset),
-            JoinTestType::LessThanOffset(offset),
-            JoinTestType::GreaterOrEqualOffset(offset),
-            JoinTestType::LessOrEqualOffset(offset),
-        ]);
+    let mut kinds = vec![JoinTestType::Equal, JoinTestType::NotEqual];
+    for op in [
+        ComparisonOp::Equal,
+        ComparisonOp::NotEqual,
+        ComparisonOp::NumericNotEqual,
+        ComparisonOp::GreaterThan,
+        ComparisonOp::LessThan,
+        ComparisonOp::GreaterOrEqual,
+        ComparisonOp::LessOrEqual,
+    ] {
+        for (field_offset, other_offset) in [(0, 0), (0, 1), (0, -1), (1, 0), (-1, 1)] {
+            kinds.push(JoinTestType::Compare(Comparison::new(
+                op,
+                field_offset,
+                other_offset,
+            )));
+        }
     }
     kinds
 }
 
 #[test]
-fn prefix_joins_share_typed_numeric_lexeme_and_offset_semantics() {
+fn prefix_joins_share_typed_numeric_and_offset_semantics() {
     let values = vec![
         Value::Integer(i64::MIN),
         Value::Integer(-1),
@@ -277,7 +271,10 @@ fn prefix_joins_preserve_independent_template_segments_and_deferred_any_tests() 
                 }],
                 vec![ConstantTest {
                     slot: SlotIndex::Template(1),
-                    test_type: ConstantTestType::EqualSlotOffset(SlotIndex::Template(5), -1),
+                    test_type: ConstantTestType::CompareSlot(
+                        Comparison::new(ComparisonOp::Equal, 0, -1),
+                        SlotIndex::Template(5),
+                    ),
                 }],
             ]),
         }],

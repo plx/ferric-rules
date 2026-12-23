@@ -36,6 +36,7 @@ pub mod agenda;
 pub mod alpha;
 pub mod beta;
 pub mod binding;
+pub mod comparison;
 pub mod compiler;
 pub mod encoding;
 pub mod exists;
@@ -63,6 +64,7 @@ pub use beta::{
     BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, JoinTest, JoinTestType, RuleId, Salience,
 };
 pub use binding::{BindingSet, VarId, VarMap};
+pub use comparison::{Comparison, ComparisonOp};
 pub use compiler::{
     CompilableCondition, CompilablePattern, CompilableRule, CompileError, CompileResult,
     ConditionCompilationPlan, ReteCompiler,

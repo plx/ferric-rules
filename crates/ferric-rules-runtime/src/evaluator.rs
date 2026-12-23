@@ -4734,11 +4734,13 @@ impl NumericComparison {
             (Numeric::Int(left), Numeric::Flt(right)) => (*left as f64).partial_cmp(right),
             (Numeric::Flt(left), Numeric::Int(right)) => left.partial_cmp(&(*right as f64)),
         };
+        // CLIPS returns FALSE when the opposite relation holds. No relation
+        // holds for NaN, so every comparison with it but `=` is TRUE.
         match self {
-            Self::Greater => order == Some(Ordering::Greater),
-            Self::Less => order == Some(Ordering::Less),
-            Self::GreaterOrEqual => matches!(order, Some(Ordering::Greater | Ordering::Equal)),
-            Self::LessOrEqual => matches!(order, Some(Ordering::Less | Ordering::Equal)),
+            Self::Greater => !matches!(order, Some(Ordering::Less | Ordering::Equal)),
+            Self::Less => !matches!(order, Some(Ordering::Greater | Ordering::Equal)),
+            Self::GreaterOrEqual => order != Some(Ordering::Less),
+            Self::LessOrEqual => order != Some(Ordering::Greater),
             Self::Equal => order == Some(Ordering::Equal),
             Self::NotEqual => order != Some(Ordering::Equal),
         }

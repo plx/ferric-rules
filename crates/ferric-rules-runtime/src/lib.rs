@@ -85,6 +85,8 @@ mod value_print;
 mod variable_validation;
 
 #[cfg(test)]
+mod field_comparison_tests;
+#[cfg(test)]
 mod integration_tests;
 #[cfg(test)]
 mod phase2_integration_tests;

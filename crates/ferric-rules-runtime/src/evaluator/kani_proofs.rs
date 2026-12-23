@@ -138,7 +138,7 @@
 //! - `NumericComparison::matches` for all six comparisons and every pair;
 //!   chains of three through `cmp_chain_link` for every type combination:
 //!   `=`/`<>` compare the first operand with each later one, orderings each
-//!   adjacent pair; NaN makes `=` and every ordering false and `<>` true.
+//!   adjacent pair; NaN makes `=` false and `<>` and every ordering true.
 //! - `eq`'s value test (`Value::structural_eq`) on numbers is
 //!   type-sensitive bit equality, `=` is numeric equality with promotion,
 //!   and `eq` implies `=` except on NaN.
@@ -234,11 +234,6 @@
 //! - INTEGER wrapping is likewise Ferric's documented choice: CLIPS's C
 //!   signed arithmetic is undefined on overflow (`LLONG_MIN / -1` traps on
 //!   common hardware).
-//! - NaN in the orderings: the reference follows docs/compatibility.md
-//!   ("satisfies the ordering"), so `(> nan 1)` is FALSE. CLIPS 6.30's
-//!   comparison functions, as recalled, reject a link by testing the negated
-//!   relation (`>` fails when `a <= b`), which would make every ordering
-//!   with a NaN operand TRUE; this was not checked against a CLIPS binary.
 
 use super::*;
 use std::mem::ManuallyDrop;
@@ -1823,14 +1818,14 @@ fn spec_num_eq(a: Num, b: Num) -> bool {
 }
 
 /// One link of a comparison (docs/compatibility.md, Comparison Functions):
-/// the orderings must be satisfied; `=` requires equality and `<>`/`!=`
-/// its absence.
+/// an ordering fails when the opposite one holds, so it holds for NaN; `=`
+/// requires equality and `<>`/`!=` its absence.
 fn spec_link(comparison: NumericComparison, a: Num, b: Num) -> bool {
     match comparison {
-        NumericComparison::Greater => spec_lt(b, a),
-        NumericComparison::Less => spec_lt(a, b),
-        NumericComparison::GreaterOrEqual => spec_le(b, a),
-        NumericComparison::LessOrEqual => spec_le(a, b),
+        NumericComparison::Greater => !spec_le(a, b),
+        NumericComparison::Less => !spec_le(b, a),
+        NumericComparison::GreaterOrEqual => !spec_lt(a, b),
+        NumericComparison::LessOrEqual => !spec_lt(b, a),
         NumericComparison::Equal => spec_num_eq(a, b),
         NumericComparison::NotEqual => !spec_num_eq(a, b),
     }

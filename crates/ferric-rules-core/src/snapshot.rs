@@ -564,12 +564,7 @@ fn sequence_tests_read_captures(sequence: &SequencePattern) -> bool {
                 test.test_type,
                 ConstantTestType::EqualSlot(slot)
                     | ConstantTestType::NotEqualSlot(slot)
-                    | ConstantTestType::EqualSlotOffset(slot, _)
-                    | ConstantTestType::NotEqualSlotOffset(slot, _)
-                    | ConstantTestType::GreaterThanSlotOffset(slot, _)
-                    | ConstantTestType::LessThanSlotOffset(slot, _)
-                    | ConstantTestType::GreaterOrEqualSlotOffset(slot, _)
-                    | ConstantTestType::LessOrEqualSlotOffset(slot, _)
+                    | ConstantTestType::CompareSlot(_, slot)
                     if capture(slot)
             )
         {
@@ -651,12 +646,7 @@ fn validate_constant(
     let mut pending = vec![(test, false)];
     while let Some((test, nested)) = pending.pop() {
         match &test.test_type {
-            Test::Equal(value)
-            | Test::NotEqual(value)
-            | Test::GreaterThan(value)
-            | Test::LessThan(value)
-            | Test::GreaterOrEqual(value)
-            | Test::LessOrEqual(value) => {
+            Test::Equal(value) | Test::NotEqual(value) | Test::Compare(_, value) => {
                 require!(
                     !matches!(value, crate::value::AtomKey::FactAddress(_)),
                     "fact address cannot be a source constant"
@@ -2635,6 +2625,7 @@ mod tests {
         use crate::alpha::SlotIndex;
         use crate::beta::{JoinTest, JoinTestType};
         use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
+        use crate::{Comparison, ComparisonOp};
         let mut symbols = SymbolTable::new();
         let relation = symbols
             .intern_symbol("row", crate::StringEncoding::Ascii)
@@ -2665,6 +2656,7 @@ mod tests {
             beta_var: variable,
             test_type: JoinTestType::Equal,
         }];
+        let sum = JoinTestType::Compare(Comparison::new(ComparisonOp::NotEqual, 0, 1));
         let (a, b) = (|| text(b'a', 1600), || text(b'b', 1600));
         let fact = row(vec![a(), a()]);
         // Sizing the fact and viewing its only split.
@@ -2686,7 +2678,7 @@ mod tests {
             for (test_type, comparison, matched) in [
                 (JoinTestType::Equal, comparison, matched),
                 (JoinTestType::NotEqual, comparison, !matched),
-                (JoinTestType::LexEqual, 0, false),
+                (sum, 0, false),
             ] {
                 let tests = [JoinTest {
                     test_type,

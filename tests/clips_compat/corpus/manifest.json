@@ -15112,6 +15112,53 @@
         "deftemplate",
         "multifield"
       ]
+    },
+    {
+      "path": "patterns/499_mixed_type_comparisons.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "return-value-constraint",
+        "not",
+        "type-sensitivity",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/499_sums_wrap_and_round.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "not",
+        "integer-overflow",
+        "float",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/499_str_compare_lexemes.clp",
+      "level": "boundary",
+      "covers": [
+        "str-compare",
+        "predicate-constraint",
+        "not",
+        "symbols",
+        "strings",
+        "instance-names",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/499_nan_comparisons.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "not",
+        "test",
+        "float",
+        "nan",
+        "salience"
+      ]
     }
   ]
 }

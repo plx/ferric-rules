@@ -7,8 +7,8 @@ use crate::ordered_set::OrderedSet;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use slotmap::SparseSecondaryMap;
 use smallvec::SmallVec;
-use std::cmp::Ordering;
 
+use crate::comparison::Comparison;
 use crate::fact::{Fact, FactBase, FactId, TemplateId};
 use crate::symbol::Symbol;
 use crate::token::NodeId;
@@ -55,30 +55,14 @@ pub enum ConstantTestType {
     NotEqual(AtomKey),
     /// Disjunctive equality: slot value must equal any one of the keys.
     EqualAny(Vec<AtomKey>),
-    /// Numeric greater-than comparison against an atom key.
-    GreaterThan(AtomKey),
-    /// Numeric less-than comparison against an atom key.
-    LessThan(AtomKey),
-    /// Numeric greater-than-or-equal comparison against an atom key.
-    GreaterOrEqual(AtomKey),
-    /// Numeric less-than-or-equal comparison against an atom key.
-    LessOrEqual(AtomKey),
+    /// The slot value compared with an atom key.
+    Compare(Comparison, AtomKey),
     /// Slot equality: current slot value must equal another slot value.
     EqualSlot(SlotIndex),
     /// Slot inequality: current slot value must not equal another slot value.
     NotEqualSlot(SlotIndex),
-    /// Numeric slot equality against another slot plus integer offset.
-    EqualSlotOffset(SlotIndex, i64),
-    /// Numeric slot inequality against another slot plus integer offset.
-    NotEqualSlotOffset(SlotIndex, i64),
-    /// Numeric slot greater-than against another slot plus integer offset.
-    GreaterThanSlotOffset(SlotIndex, i64),
-    /// Numeric slot less-than against another slot plus integer offset.
-    LessThanSlotOffset(SlotIndex, i64),
-    /// Numeric slot greater-or-equal against another slot plus integer offset.
-    GreaterOrEqualSlotOffset(SlotIndex, i64),
-    /// Numeric slot less-or-equal against another slot plus integer offset.
-    LessOrEqualSlotOffset(SlotIndex, i64),
+    /// The slot value compared with another slot value.
+    CompareSlot(Comparison, SlotIndex),
     /// Ordered fact cardinality, independent of any individual slot.
     /// An absent maximum permits a variable-length multifield match.
     OrderedFieldCount {
@@ -862,21 +846,8 @@ fn evaluate_field_test_inner<'v>(
         (ConstantTestType::EqualAny(keys), Some(slot_value)) => {
             atom_key_matches(slot_value, |slot_key| keys.contains(slot_key))
         }
-        (ConstantTestType::GreaterThan(test_key), Some(slot_value)) => {
-            compare_test_key(slot_value, test_key, |ord| matches!(ord, Ordering::Greater))
-        }
-        (ConstantTestType::LessThan(test_key), Some(slot_value)) => {
-            compare_test_key(slot_value, test_key, |ord| matches!(ord, Ordering::Less))
-        }
-        (ConstantTestType::GreaterOrEqual(test_key), Some(slot_value)) => {
-            compare_test_key(slot_value, test_key, |ord| {
-                matches!(ord, Ordering::Greater | Ordering::Equal)
-            })
-        }
-        (ConstantTestType::LessOrEqual(test_key), Some(slot_value)) => {
-            compare_test_key(slot_value, test_key, |ord| {
-                matches!(ord, Ordering::Less | Ordering::Equal)
-            })
+        (ConstantTestType::Compare(comparison, test_key), Some(slot_value)) => {
+            comparison.holds_for_key(slot_value, test_key)
         }
         (ConstantTestType::EqualSlot(other_slot), Some(slot_value)) => {
             compare_other_slot(field, *other_slot, |other_value| {
@@ -888,49 +859,9 @@ fn evaluate_field_test_inner<'v>(
                 !slot_value.structural_eq(other_value)
             })
         }
-        (ConstantTestType::EqualSlotOffset(other_slot, offset), Some(slot_value)) => {
+        (ConstantTestType::CompareSlot(comparison, other_slot), Some(slot_value)) => {
             compare_other_slot(field, *other_slot, |other_value| {
-                compare_offset(slot_value, other_value, *offset, |ord| {
-                    matches!(ord, Ordering::Equal)
-                })
-            })
-        }
-        // Like the join form `JoinTestType::NotEqualOffset`, this is not the
-        // complement of `EqualSlotOffset`: an undefined comparison (a
-        // non-numeric operand, NaN, or an integer sum outside `i64`) fails.
-        (ConstantTestType::NotEqualSlotOffset(other_slot, offset), Some(slot_value)) => {
-            compare_other_slot(field, *other_slot, |other_value| {
-                compare_offset(slot_value, other_value, *offset, |ord| {
-                    !matches!(ord, Ordering::Equal)
-                })
-            })
-        }
-        (ConstantTestType::GreaterThanSlotOffset(other_slot, offset), Some(slot_value)) => {
-            compare_other_slot(field, *other_slot, |other_value| {
-                compare_offset(slot_value, other_value, *offset, |ord| {
-                    matches!(ord, Ordering::Greater)
-                })
-            })
-        }
-        (ConstantTestType::LessThanSlotOffset(other_slot, offset), Some(slot_value)) => {
-            compare_other_slot(field, *other_slot, |other_value| {
-                compare_offset(slot_value, other_value, *offset, |ord| {
-                    matches!(ord, Ordering::Less)
-                })
-            })
-        }
-        (ConstantTestType::GreaterOrEqualSlotOffset(other_slot, offset), Some(slot_value)) => {
-            compare_other_slot(field, *other_slot, |other_value| {
-                compare_offset(slot_value, other_value, *offset, |ord| {
-                    matches!(ord, Ordering::Greater | Ordering::Equal)
-                })
-            })
-        }
-        (ConstantTestType::LessOrEqualSlotOffset(other_slot, offset), Some(slot_value)) => {
-            compare_other_slot(field, *other_slot, |other_value| {
-                compare_offset(slot_value, other_value, *offset, |ord| {
-                    matches!(ord, Ordering::Less | Ordering::Equal)
-                })
+                comparison.holds(slot_value, other_value)
             })
         }
     }
@@ -946,14 +877,6 @@ where
     predicate(&slot_key)
 }
 
-fn compare_test_key<F>(slot_value: &Value, test_key: &AtomKey, predicate: F) -> bool
-where
-    F: FnOnce(Ordering) -> bool,
-{
-    let rhs = test_key.to_value();
-    numeric_compare_matches(slot_value, &rhs, predicate)
-}
-
 fn compare_other_slot<'v, F>(
     field: &impl Fn(SlotIndex) -> Option<&'v Value>,
     other_slot: SlotIndex,
@@ -965,52 +888,24 @@ where
     field(other_slot).is_some_and(predicate)
 }
 
-fn compare_offset<F>(lhs: &Value, rhs: &Value, offset: i64, predicate: F) -> bool
-where
-    F: FnOnce(Ordering) -> bool,
-{
-    let Some(adjusted_rhs) = add_integer_offset(rhs, offset) else {
-        return false;
-    };
-    numeric_compare_matches(lhs, &adjusted_rhs, predicate)
-}
-
-fn numeric_compare_matches<F>(lhs: &Value, rhs: &Value, predicate: F) -> bool
-where
-    F: FnOnce(Ordering) -> bool,
-{
-    compare_numeric_values(lhs, rhs).is_some_and(predicate)
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn add_integer_offset(value: &Value, offset: i64) -> Option<Value> {
-    match value {
-        Value::Integer(i) => i.checked_add(offset).map(Value::Integer),
-        Value::Float(f) => Some(Value::Float(*f + offset as f64)),
-        _ => None,
-    }
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn compare_numeric_values(lhs: &Value, rhs: &Value) -> Option<Ordering> {
-    match (lhs, rhs) {
-        (Value::Integer(a), Value::Integer(b)) => Some(a.cmp(b)),
-        (Value::Integer(a), Value::Float(b)) => (*a as f64).partial_cmp(b),
-        (Value::Float(a), Value::Integer(b)) => a.partial_cmp(&(*b as f64)),
-        (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::comparison::ComparisonOp;
     use crate::fact::OrderedFact;
     use crate::string::FerricString;
     use crate::symbol::SymbolTable;
     use crate::StringEncoding;
     use slotmap::SlotMap;
     use smallvec::smallvec;
+
+    fn compare(op: ComparisonOp, key: i64) -> ConstantTestType {
+        ConstantTestType::Compare(Comparison::new(op, 0, 0), AtomKey::Integer(key))
+    }
+
+    fn compare_slot(op: ComparisonOp, other: usize, offset: i64) -> ConstantTestType {
+        ConstantTestType::CompareSlot(Comparison::new(op, 0, offset), SlotIndex::Ordered(other))
+    }
 
     // --- AlphaMemory tests ---
 
@@ -1478,12 +1373,12 @@ mod tests {
         let test = field(ConstantTestType::Any(vec![
             vec![field(ConstantTestType::Equal(AtomKey::Integer(10)))],
             vec![
-                field(ConstantTestType::GreaterThan(AtomKey::Integer(20))),
-                field(ConstantTestType::LessThan(AtomKey::Integer(30))),
+                field(compare(ComparisonOp::GreaterThan, 20)),
+                field(compare(ComparisonOp::LessThan, 30)),
             ],
             vec![
                 field(ConstantTestType::NotEqual(AtomKey::Integer(-1))),
-                field(ConstantTestType::LessThan(AtomKey::Integer(0))),
+                field(compare(ComparisonOp::LessThan, 0)),
             ],
         ]));
         for (value, expected) in [(10, true), (25, true), (-2, true), (-1, false), (30, false)] {
@@ -1666,7 +1561,7 @@ mod tests {
 
         let test = ConstantTest {
             slot: SlotIndex::Ordered(1),
-            test_type: ConstantTestType::EqualSlotOffset(SlotIndex::Ordered(0), 1),
+            test_type: compare_slot(ComparisonOp::Equal, 0, 1),
         };
 
         assert!(evaluate_test(&fact, &test));
@@ -1684,17 +1579,16 @@ mod tests {
 
         let test = ConstantTest {
             slot: SlotIndex::Ordered(0),
-            test_type: ConstantTestType::GreaterThanSlotOffset(SlotIndex::Ordered(1), 1),
+            test_type: compare_slot(ComparisonOp::GreaterThan, 1, 1),
         };
 
         assert!(evaluate_test(&fact, &test));
     }
 
-    /// `NotEqualSlotOffset` passes only for a defined numeric comparison, like
-    /// the join form `NotEqualOffset`: an overflowing sum, a non-numeric
-    /// operand or NaN fails the test instead of counting as "not equal".
+    /// `(neq ?y (+ ?x 1))`: the sum wraps, a value of another type is unequal
+    /// to it, and an operand that `+` cannot add fails the test.
     #[test]
-    fn constant_test_not_equal_slot_offset_fails_undefined_comparisons() {
+    fn constant_test_not_equal_slot_offset_follows_neq_and_plus() {
         let mut table = SymbolTable::new();
         let rel = table.intern_symbol("pair", StringEncoding::Ascii).unwrap();
         let word = table.intern_symbol("abc", StringEncoding::Ascii).unwrap();
@@ -1705,18 +1599,19 @@ mod tests {
             });
             let test = ConstantTest {
                 slot: SlotIndex::Ordered(1),
-                test_type: ConstantTestType::NotEqualSlotOffset(SlotIndex::Ordered(0), 1),
+                test_type: compare_slot(ComparisonOp::NotEqual, 0, 1),
             };
             evaluate_test(&fact, &test)
         };
 
         assert!(passes(Value::Integer(7), Value::Integer(9)));
         assert!(!passes(Value::Integer(7), Value::Integer(8)));
-        assert!(passes(Value::Integer(7), Value::Float(8.5)));
-        assert!(!passes(Value::Integer(i64::MAX), Value::Integer(0)));
+        assert!(passes(Value::Integer(7), Value::Float(8.0)));
+        assert!(!passes(Value::Float(7.0), Value::Float(8.0)));
+        assert!(!passes(Value::Integer(i64::MAX), Value::Integer(i64::MIN)));
+        assert!(passes(Value::Integer(5), Value::Symbol(word)));
         assert!(!passes(Value::Symbol(word), Value::Integer(5)));
-        assert!(!passes(Value::Integer(5), Value::Symbol(word)));
-        assert!(!passes(Value::Integer(5), Value::Float(f64::NAN)));
+        assert!(passes(Value::Integer(5), Value::Float(f64::NAN)));
     }
 
     #[test]
@@ -1731,7 +1626,7 @@ mod tests {
 
         let test = ConstantTest {
             slot: SlotIndex::Ordered(0),
-            test_type: ConstantTestType::GreaterThan(AtomKey::Integer(5)),
+            test_type: compare(ComparisonOp::GreaterThan, 5),
         };
 
         assert!(evaluate_test(&fact, &test));
@@ -1750,7 +1645,7 @@ mod tests {
 
         let test = ConstantTest {
             slot: SlotIndex::Ordered(0),
-            test_type: ConstantTestType::LessOrEqual(AtomKey::Integer(5)),
+            test_type: compare(ComparisonOp::LessOrEqual, 5),
         };
 
         assert!(!evaluate_test(&fact, &test));

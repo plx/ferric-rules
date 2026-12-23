@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use crate::alpha::{AlphaMemoryId, SlotIndex};
 use crate::binding::{BindingSet, VarId};
+use crate::comparison::Comparison;
 use crate::exists::{ExistsMemory, ExistsMemoryId};
 use crate::ncc::{NccMemory, NccMemoryId};
 use crate::negative::{NegativeMemory, NegativeMemoryId};
@@ -74,36 +75,11 @@ pub struct JoinTest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum JoinTestType {
+    /// Same type and value. The only test that a hash index can answer.
     Equal,
     NotEqual,
-    GreaterThan,
-    LessThan,
-    GreaterOrEqual,
-    LessOrEqual,
-    /// Lexeme equality (currently string-only) comparison.
-    LexEqual,
-    /// Lexeme inequality (currently string-only) comparison.
-    LexNotEqual,
-    /// Lexeme greater-than (currently string-only) comparison.
-    LexGreaterThan,
-    /// Lexeme less-than (currently string-only) comparison.
-    LexLessThan,
-    /// Lexeme greater-or-equal (currently string-only) comparison.
-    LexGreaterOrEqual,
-    /// Lexeme less-or-equal (currently string-only) comparison.
-    LexLessOrEqual,
-    /// Compare against the left binding plus an integer offset.
-    EqualOffset(i64),
-    /// Compare against the left binding plus an integer offset.
-    NotEqualOffset(i64),
-    /// Compare against the left binding plus an integer offset.
-    GreaterThanOffset(i64),
-    /// Compare against the left binding plus an integer offset.
-    LessThanOffset(i64),
-    /// Compare against the left binding plus an integer offset.
-    GreaterOrEqualOffset(i64),
-    /// Compare against the left binding plus an integer offset.
-    LessOrEqualOffset(i64),
+    /// The fact field compared with the bound value.
+    Compare(Comparison),
 }
 
 /// Unique identifier for a beta memory.

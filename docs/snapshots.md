@@ -25,7 +25,12 @@ of persisting a handle. See [host-api.md](host-api.md).
 
 ## Versions and application updates
 
-The current schema is 14. A snapshot taken between two parts of a run that a host
+The current schema is 15. Native comparison tests store the CLIPS function they
+replace and an integer offset for each operand. Schema 14 stored tests with
+other results and is rejected with
+`UnsupportedVersion(14)`.
+
+A snapshot taken between two parts of a run that a host
 splits retains the module in which the run continues. Schema 13 did not record it,
 so a restored run continued in the focused module, and is rejected with
 `UnsupportedVersion(13)`.
@@ -128,7 +133,7 @@ Every format uses the same binary envelope, including JSON:
 | Bytes | Meaning |
 | --- | --- |
 | 0–7 | Magic `FERRIC\0S` |
-| 8–9 | Little-endian schema version (`14`) |
+| 8–9 | Little-endian schema version (`15`) |
 | 10 | Codec: JSON `1`, CBOR `2` (`0`, `3`, `4` were removed codecs) |
 | 11 | Capability flags (`0`; unknown flags are rejected) |
 | 12–19 | Little-endian payload byte length |

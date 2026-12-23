@@ -368,18 +368,18 @@ The call is part of the match. A `data` fact that fails it neither blocks a
 `not` nor supports an `exists`, and asserting or retracting a fact that passes
 it updates the agenda at once (`patterns/446_*`).
 
-Ferric runs simple comparisons as native join tests instead of calling the
-function: one call of `eq`, `neq`, `<>`, `<`, `>`, `<=` or `>=` between the
-constrained field and a literal or variable, with optional integer offsets as
-in `(> (+ ?x 1) ?min)`; a comparison of `str-compare` with zero; and, inside
-`not` and `forall`, a return-value constraint with such an operand.
+Ferric runs simple comparisons as native tests, with the result that calling
+the function would give. A native test replaces one call of `eq`, `neq`, `<>`,
+`!=`, `<`, `>`, `<=` or `>=` between the constrained field and a literal or a
+variable. Either variable may have one INTEGER literal added or subtracted, as in
+`(> (+ ?x 1) ?min)`, and a return-value constraint such as `=(- ?min 1)` is an
+`eq` of that kind. Every other expression is evaluated for each candidate match.
 
-The lowered comparisons do not yet reproduce CLIPS on mixed operand types:
-`<>` compares types strictly, `eq`/`neq` with an integer offset and
-return-value integer offsets in negated patterns compare numerically, and the
-lowered `str-compare` form matches only when both values are strings. An
-offset that overflows 64-bit integers fails the test instead of wrapping.
-These differences are tracked in [#499](https://github.com/plx/ferric-rules/issues/499).
+As in CLIPS, `eq`, `neq` and `=(...)` distinguish the types, so
+`(eq (+ ?x 1) ?y)` is FALSE for `1` and `2.0`; `<>` and the orderings compare
+numbers of either type; and an INTEGER sum wraps at the 64-bit limits
+(`patterns/499_*`). A comparison that is an error in CLIPS, such as `(<> ?x 2)`
+for a SYMBOL, does not match. A native test reports no diagnostic for it.
 
 ### Conflict Resolution Strategies
 
@@ -594,10 +594,11 @@ A leading `exists` over negations or test CEs matches with its first condition.
 
 Some of these conditions count as different here although CLIPS shares them:
 queries and procedural forms such as `if` in a test CE, a negated conjunction
-that holds a test CE, and patterns that restrict a fact alike but are written
-differently, such as `(a ? $?)` and `(a $? ?)`. Removing or redefining the oldest
-rule of a condition makes the condition as old as the oldest rule that is left,
-while CLIPS keeps its age until no rule uses it
+that holds a test CE, a negated pattern with a field constraint that Ferric
+evaluates like one, and patterns that restrict a fact alike but are written
+differently, such as `(a ? $?)` and `(a $? ?)`. Removing or redefining the
+oldest rule of a condition makes the condition as old as the oldest rule that is
+left, while CLIPS keeps its age until no rule uses it
 ([#479](https://github.com/plx/ferric-rules/issues/479)).
 
 CLIPS also shares identical negative and NCC joins between rules; Ferric
@@ -608,21 +609,21 @@ recorded by exact corpus characterizations. A further pre-existing difference
 occurs for selected multi-pattern `exists` ties: Ferric lowers the conjunction
 through nested NCC nodes, while CLIPS uses a distinct existential join topology.
 Its independent-support example remains characterized. CLIPS also makes a test
-CE part of the join before it, so a rule with a test does not share that join
-with rules that lack it; Ferric shares the join and puts the test behind it,
-which can change ties among three or more rules over one pattern
-([#479](https://github.com/plx/ferric-rules/issues/479)). Ties among subscribers
-of different patterns, for example a later rule reusing an earlier rule's
-pattern behind a different first pattern, are ordered by node age rather than
-pattern by pattern as in CLIPS, and may differ. A nested NCC whose subnetwork
-entry is shared with an older rule settles after that entry, so Ferric never
-transiently retracts and refires the enclosing rule, as CLIPS can when another
-successor was linked to the same parent in between. Nested NCC chains, such as
-`(exists (exists ...))`, settle depth first as in CLIPS: when several rules'
-chains share one subnetwork, each chain finishes before the next one starts,
-so deeper and shallower nestings tie as the reference does. Equal-salience ties
-in network topologies the corpus does not cover are not a promise of
-replay-identical order across engines or versions.
+CE, or a field constraint that Ferric evaluates like one, part of its join, so a
+rule with a test does not share that join with rules that lack it; Ferric shares
+the join and puts the test behind it, which can change ties among three or more
+rules over one pattern ([#479](https://github.com/plx/ferric-rules/issues/479)).
+Ties among subscribers of different patterns, for example a later rule reusing
+an earlier rule's pattern behind a different first pattern, are ordered by node
+age rather than pattern by pattern as in CLIPS, and may differ. A nested NCC
+whose subnetwork entry is shared with an older rule settles after that entry, so
+Ferric never transiently retracts and refires the enclosing rule, as CLIPS can
+when another successor was linked to the same parent in between. Nested NCC
+chains, such as `(exists (exists ...))`, settle depth first as in CLIPS: when
+several rules' chains share one subnetwork, each chain finishes before the next
+one starts, so deeper and shallower nestings tie as the reference does.
+Equal-salience ties in network topologies the corpus does not cover are not a
+promise of replay-identical order across engines or versions.
 
 LEX and MEA first compare sorted fact recency and rule specificity, as described
 under [Conflict Resolution Strategies](#conflict-resolution-strategies).
@@ -1668,7 +1669,8 @@ Numeric comparisons take two or more operands and stop at the first failed
 comparison: `(< 2 1 (later-call))` returns FALSE without calling `later-call`.
 `eq` and `neq` also take two or more operands and stop at the first failed
 comparison. `(neq a b b)` is TRUE: the later operands need not differ from
-each other.
+each other. As in CLIPS, `!=`, `<>` and the orderings are TRUE when an operand is
+NaN, and `=` is FALSE.
 
 ### Logical Functions
 
