@@ -682,6 +682,28 @@ static bool print_run_fixture(const char *name, int64_t limit) {
     return true;
 }
 
+static bool execution_idle_host_halt(void) {
+    struct FerricEngine *engine = engine_from_fixture("run-limits.clp");
+    int32_t halted = 0;
+    uint64_t fired = 0;
+    enum FerricHaltReason reason = FERRIC_HALT_REASON_AGENDA_EMPTY;
+    bool success;
+    if (engine == NULL) {
+        return false;
+    }
+    success = ferric_engine_halt(engine) == FERRIC_ERROR_OK &&
+              ferric_engine_is_halted(engine, &halted) == FERRIC_ERROR_OK &&
+              ferric_engine_run_ex(engine, -1, &fired, &reason) == FERRIC_ERROR_OK;
+    ferric_engine_free(engine);
+    if (success) {
+        printf("{\"halted\":%s,\"next_run\":{\"fired\":%" PRIu64 ",\"reason\":\"%s\"}}",
+               halted != 0 ? "true" : "false",
+               fired,
+               halt_reason_name(reason));
+    }
+    return success;
+}
+
 static bool execution_run_limits(void) {
     fputs("{\"zero\":", stdout);
     if (!print_run_fixture("run-limits.clp", 0)) {
@@ -871,6 +893,15 @@ static bool run_case(const char *case_id) {
     }
     if (strcmp(case_id, "execution.diagnostic") == 0) {
         return execution_diagnostic();
+    }
+    if (strcmp(case_id, "execution.host-halt.idle") == 0) {
+        return execution_idle_host_halt();
+    }
+    if (strcmp(case_id, "execution.host-cancel.before-run") == 0 ||
+        strcmp(case_id, "execution.host-cancel.zero-limit") == 0) {
+        /* C runs take no cancellation token: a host chunks with continue_run_ex. */
+        fputs("{\"outcome\":\"unsupported\"}", stdout);
+        return true;
     }
     if (strcmp(case_id, "execution.batch-boundary-halt") == 0) {
         return print_run_fixture("batch-boundary-halt.clp", -1);

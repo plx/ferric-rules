@@ -518,7 +518,11 @@ export class EngineHandle {
     return this.call("step", []) as Promise<FiredRule | null>;
   }
 
-  /** Request the engine to halt. Idempotent. */
+  /**
+   * Set the engine's halt flag. Idempotent. The request is queued behind an
+   * active `run()`, so it cannot stop that run, and the next run clears the
+   * flag. To interrupt a run, abort the `signal` passed to it.
+   */
   async halt(): Promise<void> {
     await this.call("halt", []);
   }

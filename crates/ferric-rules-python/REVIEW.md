@@ -30,8 +30,11 @@ contract" is normative.
   - A logical run enters through `RunLimit::Count(0)` exactly once, then
     proceeds in chunks of at most 64 firings.
   - Each chunk's terminal result is kept.
+  - A completed explicit limit, including a zero limit, is checked before the
+    stop request, as in the Go, TypeScript and Swift bindings.
   - `LimitReached` while the engine is halted becomes `HaltRequested`.
-  - Deterministic tests for this live in `tests/test_gil_release.py`.
+  - Deterministic tests for this live in `tests/test_gil_release.py` and in the
+    unit tests of `src/engine.rs`.
 - **Error mapping** (`src/error.rs`, plus `snapshot_file_error_to_pyerr` and the
   snapshot errors in `src/engine.rs`).
   - Every `EngineError` and `LoadError` variant is matched explicitly. A `_ =>`

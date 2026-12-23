@@ -3,17 +3,23 @@
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+import ferric_tools.bindings_conformance as conformance
 from ferric_tools.bindings_conformance import (
     REQUIRED_BINDINGS,
     REQUIRED_SEMANTICS,
+    AdapterCommand,
     Case,
     Corpus,
     CorpusError,
     Deviation,
+    _default_adapter_commands,
     _parse_adapter_output,
     compare_observations,
     load_corpus,
+    run_adapter,
+    select_bindings,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -114,6 +120,87 @@ def test_adapter_protocol_rejects_missing_duplicate_and_unknown_cases() -> None:
         )
     with pytest.raises(CorpusError, match="unknown case"):
         _parse_adapter_output("rust", '{"case":"surprise","result":1}', {"probe"})
+
+
+def test_only_swift_is_left_out_and_only_off_macos() -> None:
+    corpus = load_corpus(CORPUS)
+
+    selected, omitted = select_bindings(corpus, None, "linux")
+    assert selected == ("rust", "c", "go", "node", "python")
+    assert omitted == ("swift",)
+
+    selected, omitted = select_bindings(corpus, None, "darwin")
+    assert selected == tuple(REQUIRED_BINDINGS)
+    assert omitted == ()
+
+
+def test_explicit_binding_selection_is_validated() -> None:
+    corpus = load_corpus(CORPUS)
+
+    selected, omitted = select_bindings(corpus, ["swift", "rust"], "darwin")
+    assert selected == ("rust", "swift")
+    assert omitted == ("c", "go", "node", "python")
+    with pytest.raises(CorpusError, match=r"unknown bindings \['ruby'\]"):
+        select_bindings(corpus, ["rust", "ruby"], "linux")
+
+
+def test_every_binding_has_an_adapter_command() -> None:
+    assert set(_default_adapter_commands(ROOT)) == set(REQUIRED_BINDINGS)
+
+
+def test_a_binding_without_observations_fails_unless_it_is_omitted() -> None:
+    corpus = _single_case_corpus()
+
+    with pytest.raises(CorpusError, match=r"no observations for required bindings: \['rust'\]"):
+        compare_observations(corpus, {})
+    assert compare_observations(corpus, {}, ("rust",)) == ([], [])
+
+
+def test_a_missing_adapter_fails(tmp_path: Path) -> None:
+    command = AdapterCommand((str(tmp_path / "missing-adapter"),), tmp_path)
+    case_ids = tmp_path / "case-ids.txt"
+    case_ids.write_text("probe\n", encoding="utf-8")
+
+    with pytest.raises(CorpusError, match="cannot start the c adapter"):
+        run_adapter("c", command, case_ids, ROOT)
+
+
+@pytest.mark.parametrize(
+    ("platform", "arguments", "exit_code", "expected"),
+    [
+        ("linux", [], 0, "NOT RUN swift: builds on darwin only"),
+        ("darwin", [], 1, "swift is not built"),
+        ("darwin", ["--binding", "rust"], 0, "NOT RUN swift: not selected"),
+        ("linux", ["--binding", "swift"], 1, "swift is not built"),
+        ("linux", ["--binding", "ruby"], 1, "unknown bindings"),
+    ],
+)
+def test_runner_reports_what_it_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    arguments: list[str],
+    exit_code: int,
+    expected: str,
+) -> None:
+    corpus = load_corpus(CORPUS)
+
+    def observe(binding: str, *_: object) -> dict[str, object]:
+        if binding == "swift":
+            raise CorpusError("swift is not built")
+        return {
+            case.id: case.deviations[binding].expected
+            if binding in case.deviations
+            else case.canonical
+            for case in corpus.cases
+        }
+
+    monkeypatch.setattr(conformance.sys, "platform", platform)
+    monkeypatch.setattr(conformance, "run_adapter", observe)
+
+    result = CliRunner().invoke(conformance.app, arguments, env={"COLUMNS": "200"})
+
+    assert result.exit_code == exit_code
+    assert expected in result.stderr
 
 
 def _single_case_corpus(deviation: Deviation | None = None) -> Corpus:

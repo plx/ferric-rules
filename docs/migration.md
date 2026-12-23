@@ -693,7 +693,10 @@ Python `Engine` ordinary operations now serialize across threads. Code that
 previously expected a `wrong thread` exception should use the normal result
 or operation error; a closed engine reports `engine has been closed` on every
 thread. `halt()` still cancels only an active run, and `close()` remains an
-idempotent destruction barrier. Same-engine reentry during Python conversion
+idempotent destruction barrier. A `halt()` or `close()` that arrives after the
+last firing of an explicit `limit`, or during `run(limit=0)`, no longer changes
+the result: the run returns `LIMIT_REACHED` rather than `HALT_REQUESTED`, as the
+Go, TypeScript and Swift bindings do. Same-engine reentry during Python conversion
 is explicitly rejected. This pre-1.0 change removes the creator-thread
 requirement without adding an asynchronous operation queue.
 

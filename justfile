@@ -157,7 +157,7 @@ py-bindings-test:
 python-consumer-smoke:
     scripts/python-consumer-smoke.sh
 
-# Run one language-neutral semantic corpus through Rust, C, Go, Node, and Python.
+# Run one language-neutral semantic corpus through Rust, C, Go, Node, and Python, plus Swift on macOS.
 bindings-conformance:
     just build-go-ffi
     just build-napi
@@ -165,6 +165,7 @@ bindings-conformance:
     cd packages/ferric && npm run test:bindings-conformance:types
     cd crates/ferric-rules-python && uv run maturin develop --locked --quiet
     ./scripts/build-bindings-conformance-c.sh
+    if [ "$(uname -s)" = Darwin ]; then ./scripts/build-swift.sh --macos-only && ./scripts/build-bindings-conformance-swift.sh; fi
     uv run --project tools/ferric-tools ferric-bindings-conformance
 
 # ── Composite checks ────────────────────────────────────────────────────────

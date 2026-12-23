@@ -377,6 +377,37 @@ function executionDiagnostic(): unknown {
   }
 }
 
+async function idleHostHalt(): Promise<unknown> {
+  const handle = await EngineHandle.create({ source: fixture("run-limits.clp") });
+  try {
+    await handle.halt();
+    const halted = await handle.getIsHalted();
+    return { halted, next_run: normalizeRun(await handle.run()) };
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Run with an already aborted signal, then again without one to show what the
+ * cancelled call left on the agenda.
+ */
+async function cancelledBeforeRun(limit: number): Promise<unknown> {
+  const handle = await EngineHandle.create({ source: fixture("run-limits.clp") });
+  try {
+    let outcome = "cancelled";
+    try {
+      const result = await handle.run({ limit, signal: AbortSignal.abort() });
+      outcome = reason(result.haltReason);
+    } catch (error) {
+      if (!(error instanceof DOMException) || error.name !== "AbortError") throw error;
+    }
+    return { outcome, next_run: normalizeRun(await handle.run()) };
+  } finally {
+    await handle.close();
+  }
+}
+
 async function batchBoundaryHalt(): Promise<unknown> {
   const handle = await EngineHandle.create({
     source: fixture("batch-boundary-halt.clp"),
@@ -493,6 +524,12 @@ async function runCase(caseId: string): Promise<unknown> {
     }
     case "execution.diagnostic":
       return executionDiagnostic();
+    case "execution.host-halt.idle":
+      return idleHostHalt();
+    case "execution.host-cancel.before-run":
+      return cancelledBeforeRun(2);
+    case "execution.host-cancel.zero-limit":
+      return cancelledBeforeRun(0);
     case "execution.batch-boundary-halt":
       return batchBoundaryHalt();
     case "snapshot.json-roundtrip":

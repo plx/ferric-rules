@@ -316,6 +316,13 @@ def execution_run_limits() -> Any:
     }
 
 
+def execution_idle_host_halt() -> Any:
+    with ferric.Engine.from_source(fixture("run-limits.clp")) as engine:
+        engine.halt()
+        halted = engine.is_halted
+        return {"halted": halted, "next_run": normalize_run(engine.run())}
+
+
 def execution_step() -> Any:
     engine = ferric.Engine.from_source(fixture("one-rule.clp"))
     try:
@@ -410,6 +417,11 @@ def run_case(case_id: str) -> Any:
         result, engine = run_fixture("batch-boundary-halt.clp")
         engine.close()
         return result
+    if case_id == "execution.host-halt.idle":
+        return execution_idle_host_halt()
+    if case_id in {"execution.host-cancel.before-run", "execution.host-cancel.zero-limit"}:
+        # run() takes no cancellation token, and halt() reaches only an active run.
+        return {"outcome": "unsupported"}
     if case_id == "snapshot.json-roundtrip":
         return snapshot_roundtrip()
     if case_id == "lifecycle.close":

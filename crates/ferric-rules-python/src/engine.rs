@@ -215,11 +215,11 @@ fn make_config(
     Ok(config)
 }
 
+/// Run one logical run in chunks, polling `stop_requested` before each of them.
 fn run_with_external_cancel(
     engine: &mut Engine,
     limit: RunLimit,
-    cancel: &AtomicBool,
-    closing: &AtomicBool,
+    stop_requested: impl Fn() -> bool,
 ) -> Result<NativeRunResult, EngineError> {
     // Every accepted logical run enters the native fresh-run path exactly
     // once, even when its limit is zero or external control is already set.
@@ -233,15 +233,9 @@ fn run_with_external_cancel(
     };
 
     loop {
-        // Cancellation precedes every positive firing chunk and a finite-limit
-        // result. A terminal result from an already-started positive chunk is
-        // handled below before control reaches this check again.
-        if cancel.load(Ordering::Acquire) || closing.load(Ordering::Acquire) {
-            return Ok(NativeRunResult {
-                rules_fired: total,
-                halt_reason: NativeHaltReason::HaltRequested,
-            });
-        }
+        // A completed caller limit fixes the result, including the native
+        // result of a zero-limit run, so it wins over a late stop request. The
+        // Go, TypeScript and Swift bindings use the same precedence.
         if remaining == 0 {
             return if ran_positive_chunk {
                 Ok(NativeRunResult {
@@ -251,6 +245,15 @@ fn run_with_external_cancel(
             } else {
                 Ok(entry_result)
             };
+        }
+        // Cancellation precedes every positive firing chunk. A terminal result
+        // from an already-started chunk is handled below before control
+        // reaches this check again.
+        if stop_requested() {
+            return Ok(NativeRunResult {
+                rules_fired: total,
+                halt_reason: NativeHaltReason::HaltRequested,
+            });
         }
 
         let chunk = remaining.min(RUN_CANCEL_CHUNK_SIZE);
@@ -384,7 +387,9 @@ impl PyEngine {
             // closed by publish's recheck of the closing flag.
             let active_run = self.active_run.publish(&self.closing);
             let cancel = active_run.token();
-            run_with_external_cancel(engine, limit, &cancel, &self.closing)
+            run_with_external_cancel(engine, limit, || {
+                cancel.load(Ordering::Acquire) || self.closing.load(Ordering::Acquire)
+            })
         })
     }
 
@@ -660,7 +665,8 @@ impl PyEngine {
     ///
     /// # Arguments
     ///
-    /// * `limit` -- Maximum number of rule firings (default: unlimited).
+    /// * `limit` -- Maximum number of rule firings (default: unlimited). A
+    ///   completed limit takes precedence over a concurrent `halt()` or `close()`.
     #[pyo3(signature = (*, limit=None))]
     fn run(&self, py: Python<'_>, limit: Option<usize>) -> PyResult<RunResult> {
         let run_limit = match limit {
@@ -998,4 +1004,66 @@ pub fn engine_instance_count() -> u64 {
 #[pyfunction]
 pub fn engine_run_active(engine: &PyEngine) -> bool {
     lock_unpoisoned(&engine.active_run.active).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// 200 activations, one per counted fact.
+    fn counting_engine() -> Engine {
+        let mut engine = Engine::with_rules("(defrule consume ?f <- (item ?) => (retract ?f))")
+            .expect("valid rules");
+        for value in 0..200_i64 {
+            engine.assert_ordered("item", value).expect("valid fact");
+        }
+        engine
+    }
+
+    #[test]
+    fn a_completed_limit_wins_over_a_stop_request() {
+        // The request arrives during the first chunk: it is absent at the first
+        // poll and present at every later one.
+        for (limit, fired, reason) in [
+            (64, 64, NativeHaltReason::LimitReached),
+            (65, 64, NativeHaltReason::HaltRequested),
+        ] {
+            let mut engine = counting_engine();
+            let polled = Cell::new(false);
+            let result = run_with_external_cancel(&mut engine, RunLimit::Count(limit), || {
+                polled.replace(true)
+            })
+            .expect("run succeeds");
+            assert_eq!((result.rules_fired, result.halt_reason), (fired, reason));
+            assert!(!engine.is_halted());
+        }
+    }
+
+    #[test]
+    fn a_stopped_zero_limit_run_returns_the_native_result() {
+        let mut engine =
+            Engine::with_rules("(defrule fault => (halt) (/ 1 0))").expect("valid rules");
+        engine.run(RunLimit::Unlimited).expect("run succeeds");
+        assert!(engine.is_halted());
+
+        let result = run_with_external_cancel(&mut engine, RunLimit::Count(0), || true)
+            .expect("run succeeds");
+        assert_eq!(result.rules_fired, 0);
+        assert_eq!(result.halt_reason, NativeHaltReason::LimitReached);
+        assert!(!engine.is_halted(), "a zero-limit run is still a fresh run");
+        assert!(engine.action_diagnostics().is_empty());
+    }
+
+    #[test]
+    fn a_request_before_a_positive_run_fires_nothing() {
+        for limit in [RunLimit::Count(64), RunLimit::Unlimited] {
+            let mut engine = counting_engine();
+            let result =
+                run_with_external_cancel(&mut engine, limit, || true).expect("run succeeds");
+            assert_eq!(result.rules_fired, 0);
+            assert_eq!(result.halt_reason, NativeHaltReason::HaltRequested);
+        }
+    }
 }

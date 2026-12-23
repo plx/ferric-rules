@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "suite_version": "1.5.0",
-  "bindings": ["rust", "c", "go", "node", "python"],
+  "suite_version": "1.6.0",
+  "bindings": ["rust", "c", "go", "node", "python", "swift"],
   "cases": [
     {
       "id": "value.void",
@@ -109,6 +109,15 @@
           },
           "rationale": "Python has no external-address wrapper; native external identities are explicitly rejected on conversion, never erased to None.",
           "since": "1.0.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/167"
+        },
+        "swift": {
+          "expected": {
+            "host_representation": "rejected",
+            "ingress": "unsupported"
+          },
+          "rationale": "The Swift Value enum has no external-address case; native external values throw unsupportedValue on conversion.",
+          "since": "1.6.0",
           "tracking_issue": "https://github.com/plx/ferric-rules/issues/167"
         }
       }
@@ -251,6 +260,12 @@
           "rationale": "Go inherits the C step result, which does not include a rule name.",
           "since": "1.0.0",
           "tracking_issue": "https://github.com/plx/ferric-rules/issues/112"
+        },
+        "swift": {
+          "expected": {"empty": true, "first_rule": null},
+          "rationale": "Swift inherits the C step result, which does not include a rule name.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/112"
         }
       }
     },
@@ -274,12 +289,126 @@
       "canonical": {"fired": 100, "reason": "halt_requested"}
     },
     {
+      "id": "execution.host-halt.idle",
+      "semantic": "execution.host_halt",
+      "canonical": {
+        "halted": true,
+        "next_run": {"fired": 3, "reason": "agenda_empty"}
+      },
+      "deviations": {
+        "python": {
+          "expected": {
+            "halted": false,
+            "next_run": {"fired": 3, "reason": "agenda_empty"}
+          },
+          "rationale": "Permanent: Python halt() is the out-of-band interrupt of an active run, so an idle call is a no-op that does not set the native halt flag.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/497"
+        },
+        "swift": {
+          "expected": {
+            "halted": false,
+            "next_run": {"fired": 3, "reason": "agenda_empty"}
+          },
+          "rationale": "Permanent: Swift halt() is the out-of-band interrupt of an active run, so an idle call is a no-op that does not set the native halt flag.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/497"
+        }
+      }
+    },
+    {
+      "id": "execution.host-cancel.before-run",
+      "semantic": "execution.host_cancel",
+      "canonical": {
+        "next_run": {"fired": 3, "reason": "agenda_empty"},
+        "outcome": "cancelled"
+      },
+      "deviations": {
+        "rust": {
+          "expected": {"outcome": "unsupported"},
+          "rationale": "Rust runs take no cancellation token; a host that needs one bounds each run and checks between calls.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/497"
+        },
+        "c": {
+          "expected": {"outcome": "unsupported"},
+          "rationale": "C runs take no cancellation token; a host chunks one logical run with ferric_engine_continue_run_ex and checks between chunks.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/497"
+        },
+        "python": {
+          "expected": {"outcome": "unsupported"},
+          "rationale": "Python run() takes no cancellation token, and halt() reaches only an active run, so a run cannot be cancelled before it starts.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/497"
+        }
+      }
+    },
+    {
+      "id": "execution.host-cancel.zero-limit",
+      "semantic": "execution.host_cancel",
+      "canonical": {
+        "next_run": {"fired": 3, "reason": "agenda_empty"},
+        "outcome": "limit_reached"
+      },
+      "deviations": {
+        "rust": {
+          "expected": {"outcome": "unsupported"},
+          "rationale": "Rust runs take no cancellation token; a host that needs one bounds each run and checks between calls.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/497"
+        },
+        "c": {
+          "expected": {"outcome": "unsupported"},
+          "rationale": "C runs take no cancellation token; a host chunks one logical run with ferric_engine_continue_run_ex and checks between chunks.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/497"
+        },
+        "go": {
+          "expected": {
+            "next_run": {"fired": 3, "reason": "agenda_empty"},
+            "outcome": "cancelled"
+          },
+          "rationale": "Go uses a zero public run limit to mean unlimited, so there is no completed limit to take precedence over the cancelled context.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/112"
+        },
+        "node": {
+          "expected": {
+            "next_run": {"fired": 3, "reason": "agenda_empty"},
+            "outcome": "cancelled"
+          },
+          "rationale": "An already aborted signal rejects with AbortError before dispatch, as is idiomatic for AbortSignal, so the zero-limit run never starts.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/497"
+        },
+        "python": {
+          "expected": {"outcome": "unsupported"},
+          "rationale": "Python run() takes no cancellation token, and halt() reaches only an active run, so a run cannot be cancelled before it starts.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/497"
+        }
+      }
+    },
+    {
       "id": "snapshot.json-roundtrip",
       "semantic": "snapshot",
       "canonical": {
         "fact_count": 1,
         "format": "json",
         "rules_fired": 1
+      },
+      "deviations": {
+        "swift": {
+          "expected": {
+            "fact_count": 1,
+            "format": "cbor",
+            "rules_fired": 1
+          },
+          "rationale": "Swift exposes only the recommended CBOR snapshot format, so its round trip uses CBOR.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/497"
+        }
       }
     },
     {
@@ -328,6 +457,12 @@
           "expected": {"error": "invalid_argument"},
           "rationale": "The Go binding rejects embedded NUL before crossing the legacy NUL-terminated C string boundary.",
           "since": "1.0.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/115"
+        },
+        "swift": {
+          "expected": {"error": "invalid_argument"},
+          "rationale": "Swift inherits the checked C byte-span constructor, which rejects embedded NUL because legacy FerricValue strings are NUL-terminated.",
+          "since": "1.6.0",
           "tracking_issue": "https://github.com/plx/ferric-rules/issues/115"
         }
       }

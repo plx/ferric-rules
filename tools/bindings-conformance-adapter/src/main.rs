@@ -457,6 +457,22 @@ fn execution_diagnostic() -> Result<JsonValue, String> {
     Ok(result)
 }
 
+fn execution_idle_host_halt() -> Result<JsonValue, String> {
+    let mut engine = new_with_fixture("run-limits.clp")?;
+    engine.halt();
+    let halted = engine.is_halted();
+    let next_run = engine
+        .run(RunLimit::Unlimited)
+        .map_err(|error| error.to_string())?;
+    Ok(json!({
+        "halted": halted,
+        "next_run": {
+            "fired": next_run.rules_fired,
+            "reason": halt_reason(next_run.halt_reason)
+        }
+    }))
+}
+
 fn snapshot_roundtrip() -> Result<JsonValue, String> {
     let mut engine = new_with_fixture("snapshot.clp")?;
     engine
@@ -524,6 +540,11 @@ fn run_case(case_id: &str) -> Result<JsonValue, String> {
         "execution.diagnostic" => execution_diagnostic(),
         "execution.batch-boundary-halt" => {
             execution_fixture("batch-boundary-halt.clp").map(|(_, result)| result)
+        }
+        "execution.host-halt.idle" => execution_idle_host_halt(),
+        // Rust runs take no cancellation token: a host bounds each run instead.
+        "execution.host-cancel.before-run" | "execution.host-cancel.zero-limit" => {
+            Ok(json!({"outcome": "unsupported"}))
         }
         "snapshot.json-roundtrip" => snapshot_roundtrip(),
         "lifecycle.close" => Ok(json!({

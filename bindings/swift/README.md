@@ -18,7 +18,13 @@ swift test --package-path bindings/swift -Xswiftc -strict-concurrency=complete
 scripts/swift-consumer-smoke.sh
 ```
 
-The script builds the three native static libraries with `serde` and the
+To compare the package with the other bindings on the shared semantic corpus, run
+`scripts/build-bindings-conformance-swift.sh` and then
+`uv run --project tools/ferric-tools ferric-bindings-conformance --binding rust --binding swift`,
+or `just bindings-conformance` for every binding. See
+[the corpus README](../../tests/bindings-conformance/README.md).
+
+`scripts/build-swift.sh` builds the three native static libraries with `serde` and the
 optimized `ffi-release` profile, then generates
 `bindings/swift/Artifacts/CFerric.xcframework`. It installs the three Rust target
 components when needed. `scripts/build-swift.sh --macos-only` is a faster local

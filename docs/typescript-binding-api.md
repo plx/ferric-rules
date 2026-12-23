@@ -466,6 +466,11 @@ export class EngineHandle {
   }): Promise<RunResult>;
 
   step(): Promise<FiredRule | null>;
+  /**
+   * Set the engine's halt flag. The request is queued behind an active run(),
+   * so it cannot stop that run, and the next run clears the flag. To interrupt
+   * a run, abort the signal passed to it.
+   */
   halt(): Promise<void>;
   reset(): Promise<void>;
   clear(): Promise<void>;

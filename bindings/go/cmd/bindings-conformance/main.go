@@ -535,6 +535,56 @@ func executionRunLimits() (any, error) {
 	return map[string]any{"zero": zero, "one": one, "unlimited": unlimited}, nil
 }
 
+func executionIdleHostHalt() (any, error) {
+	source, err := fixture("run-limits.clp")
+	if err != nil {
+		return nil, err
+	}
+	engine, err := withEngine(ferric.WithSource(source))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = engine.Close() }()
+	engine.Halt()
+	halted, err := engine.IsHaltedE()
+	if err != nil {
+		return nil, err
+	}
+	next, err := engine.Run(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"halted": halted, "next_run": normalizeRun(next)}, nil
+}
+
+// executionCancelledBeforeRun runs with an already cancelled context, then
+// again without one to show what the cancelled call left on the agenda.
+func executionCancelledBeforeRun(limit int) (any, error) {
+	source, err := fixture("run-limits.clp")
+	if err != nil {
+		return nil, err
+	}
+	engine, err := withEngine(ferric.WithSource(source))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = engine.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	result, err := engine.RunWithLimit(ctx, limit)
+	outcome := "cancelled"
+	if err == nil {
+		outcome = reason(result.HaltReason)
+	} else if !errors.Is(err, context.Canceled) {
+		return nil, err
+	}
+	next, err := engine.Run(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"outcome": outcome, "next_run": normalizeRun(next)}, nil
+}
+
 func executionStep() (any, error) {
 	source, err := fixture("one-rule.clp")
 	if err != nil {
@@ -705,6 +755,12 @@ func runCase(caseID string) (any, error) {
 			return nil, err
 		}
 		return normalizeRun(result), nil
+	case "execution.host-halt.idle":
+		return executionIdleHostHalt()
+	case "execution.host-cancel.before-run":
+		return executionCancelledBeforeRun(2)
+	case "execution.host-cancel.zero-limit":
+		return executionCancelledBeforeRun(0)
 	case "snapshot.json-roundtrip":
 		return snapshotRoundtrip()
 	case "lifecycle.close":

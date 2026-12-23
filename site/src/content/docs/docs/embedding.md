@@ -52,7 +52,7 @@ A snapshot captures the full state needed to resume execution identically—comp
 
 ## C ABI and language bindings
 
-None of these packages are published to external registries yet; each builds from a local checkout of the repository. A shared language-neutral conformance suite (`just bindings-conformance`) exercises the same rule, fact, error, and snapshot scenarios across the language adapters.
+None of these packages are published to external registries yet; each builds from a local checkout of the repository. A shared language-neutral conformance suite (`just bindings-conformance`) exercises the same rule, fact, error, and snapshot scenarios across the language adapters, with Swift included on macOS.
 
 | Target                | Location & documentation                                                                                                                                                      | Current scope                                                                                                                                                            |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
