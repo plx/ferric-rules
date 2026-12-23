@@ -90,6 +90,14 @@ retraction cycles.
 These cases time reset plus execution and verify the final accumulated value
 before measurement, including nested counter scopes and progn element indexes.
 
+### Evaluator callables
+
+`eval_callables/*` in `evaluator_bench` makes 1,000 calls per iteration and checks
+their sum against a model: a small deffunction called directly and through
+`funcall`, a deffunction with a long branch that is never taken, a generic with 40
+methods, and a chain of five methods. The cost of a call should not depend on the
+size of the definition.
+
 ### Shared-value and query workloads
 
 `join_strings_{100,1000}` and `join_nested_multifields_{100,1000}` load three

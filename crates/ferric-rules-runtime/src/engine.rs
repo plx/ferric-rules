@@ -19,7 +19,7 @@ use crate::actions::{self, ActionError, CompiledRuleInfo};
 use crate::config::EngineConfig;
 use crate::evaluator::RuntimeExpr;
 use crate::execution::{FiredRule, HaltReason, RunLimit, RunResult};
-use crate::functions::{FunctionEnv, GenericRegistry, GlobalStore, ModuleNameMap};
+use crate::functions::{ActiveCallable, FunctionEnv, GenericRegistry, GlobalStore, ModuleNameMap};
 use crate::host::{
     FactHandle, HostFact, HostState, HostValue, IntoHostFields, SymbolHandle, HOST_VALUE_MAX_ITEMS,
 };
@@ -235,8 +235,9 @@ pub struct Engine {
     /// set constructs aside; transient. See `forward_references`.
     pub(crate) built: Option<Vec<crate::forward_references::Replaceable>>,
     pub(crate) active_fact_initializers: usize,
-    /// Transient executing callable identities, retained across nested evaluator frames.
-    pub(crate) active_callables: Vec<(ModuleId, String)>,
+    /// Transient executing callables and their modules, retained across nested
+    /// evaluator frames.
+    pub(crate) active_callables: Vec<(ModuleId, ActiveCallable)>,
     /// Query schemas retained while restrictions, predicates, and bodies execute.
     pub(crate) active_query_targets: Vec<crate::query_targets::QueryTarget>,
     /// Templates whose fact is being assembled or published; transient like
@@ -2459,9 +2460,11 @@ mod tests {
         engine
             .active_query_targets
             .push(crate::query_targets::QueryTarget::Template(id));
-        engine
-            .active_callables
-            .push((engine.module_registry.current_module(), "f".to_owned()));
+        let generic = crate::functions::GenericFunction::new("f".to_owned());
+        engine.active_callables.push((
+            engine.module_registry.current_module(),
+            ActiveCallable::Generic(Arc::new(generic)),
+        ));
         engine.clear();
         // The new template reuses the cleared key; redefinition stays legal.
         engine.load_str("(deftemplate b (slot x))").unwrap();

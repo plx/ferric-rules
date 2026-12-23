@@ -30,7 +30,9 @@ use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
 use crate::engine::{Engine, EngineError};
 use crate::field_scanner::ScanNotice;
 use crate::forward_references::ForwardReferences;
-use crate::functions::{insert_module_entry, remove_module_entry, RegisteredMethod, UserFunction};
+use crate::functions::{
+    insert_module_entry, remove_module_entry, CallableEntry, RegisteredMethod, UserFunction,
+};
 use crate::pattern_path::PatternSlot;
 use crate::templates::RegisteredTemplate;
 use crate::tracing_support::{ferric_event, ferric_span};
@@ -271,8 +273,12 @@ impl CallableDefinition {
 
 /// What [`Engine::withdraw_callable`] needs to undo a declaration.
 pub(crate) enum DeclaredCallable {
-    Function { replaced: Option<UserFunction> },
-    Generic { created: bool },
+    Function {
+        replaced: Option<Arc<CallableEntry<UserFunction>>>,
+    },
+    Generic {
+        created: bool,
+    },
 }
 
 /// State shared by the forms of one [`Engine::load_str`] call.
@@ -529,21 +535,20 @@ impl Engine {
                         &function.span,
                     ));
                 }
-                let replaced = self.functions.get(module, &function.name).cloned();
                 insert_module_entry(
                     &mut self.function_modules,
                     module,
                     function.name.clone(),
                     module,
                 );
-                self.functions.register(
+                let replaced = self.functions.register_entry(
                     module,
-                    UserFunction {
+                    CallableEntry::new(UserFunction {
                         name: function.name.clone(),
                         parameters: function.parameters.clone(),
                         wildcard_parameter: function.wildcard_parameter.clone(),
                         body: function.body.clone(),
-                    },
+                    }),
                 );
                 Ok(DeclaredCallable::Function { replaced })
             }
@@ -575,7 +580,9 @@ impl Engine {
         match declared {
             DeclaredCallable::Function {
                 replaced: Some(previous),
-            } => self.functions.register(module, previous),
+            } => {
+                self.functions.register_entry(module, previous);
+            }
             DeclaredCallable::Function { replaced: None } => {
                 self.remove_function(module, callable.name());
             }
@@ -917,7 +924,7 @@ impl Engine {
         let active_callable = || {
             self.active_callables
                 .iter()
-                .any(|(owner, local)| *owner == module && *local == name)
+                .any(|(owner, callable)| *owner == module && callable.name() == name)
         };
         let reason = match keyword {
             "defrule"

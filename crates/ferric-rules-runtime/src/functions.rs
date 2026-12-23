@@ -5,10 +5,14 @@
 //! - [`FunctionEnv`]: A registry of all user-defined functions.
 //! - [`GlobalStore`]: Runtime storage for `defglobal` values.
 
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
+
 use ferric_rules_core::Value;
 use ferric_rules_parser::ActionExpr;
 use rustc_hash::FxHashMap as HashMap;
 
+use crate::evaluator::{from_action_expr, EvalError, RuntimeExpr};
 use crate::modules::ModuleId;
 
 pub(crate) type LocalNameMap<T> = HashMap<Box<str>, T>;
@@ -76,6 +80,116 @@ where
 }
 
 // ---------------------------------------------------------------------------
+// Registered callables
+// ---------------------------------------------------------------------------
+
+/// A deffunction or method in its registry, with the translation of its
+/// expressions. Calls share it, so that they copy neither.
+#[derive(Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub(crate) struct CallableEntry<T> {
+    definition: T,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    code: CallableCode,
+}
+
+/// A callable's expressions, translated when they are first needed: the engine
+/// that owns the callable has the symbol table that they refer to, and a
+/// snapshot stores only the definition.
+#[derive(Debug, Default)]
+struct CallableCode {
+    body: OnceLock<Vec<RuntimeExpr>>,
+    /// The queries of a method's fixed parameters, then that of its wildcard.
+    queries: OnceLock<Vec<Option<RuntimeExpr>>>,
+}
+
+impl<T> CallableEntry<T> {
+    pub(crate) fn new(definition: T) -> Arc<Self> {
+        Arc::new(Self {
+            definition,
+            code: CallableCode::default(),
+        })
+    }
+}
+
+impl<T> Deref for CallableEntry<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.definition
+    }
+}
+
+/// The value of `cell`, computed if this is its first use.
+fn get_or_translate<T>(
+    cell: &OnceLock<T>,
+    translate: impl FnOnce() -> Result<T, EvalError>,
+) -> Result<&T, EvalError> {
+    if let Some(translated) = cell.get() {
+        return Ok(translated);
+    }
+    let translated = translate()?;
+    Ok(cell.get_or_init(|| translated))
+}
+
+fn translate_body<'a>(
+    code: &'a CallableCode,
+    body: &[ActionExpr],
+    engine: &mut crate::Engine,
+) -> Result<&'a [RuntimeExpr], EvalError> {
+    get_or_translate(&code.body, || {
+        body.iter()
+            .map(|expression| {
+                from_action_expr(expression, &mut engine.symbol_table, &engine.config)
+            })
+            .collect()
+    })
+    .map(Vec::as_slice)
+}
+
+impl CallableEntry<UserFunction> {
+    pub(crate) fn translated_body(
+        &self,
+        engine: &mut crate::Engine,
+    ) -> Result<&[RuntimeExpr], EvalError> {
+        translate_body(&self.code, &self.body, engine)
+    }
+}
+
+impl CallableEntry<RegisteredMethod> {
+    pub(crate) fn translated_body(
+        &self,
+        engine: &mut crate::Engine,
+    ) -> Result<&[RuntimeExpr], EvalError> {
+        translate_body(&self.code, &self.body, engine)
+    }
+
+    /// The query of a fixed parameter or, at any later position, the wildcard.
+    pub(crate) fn translated_query(
+        &self,
+        parameter: usize,
+        engine: &mut crate::Engine,
+    ) -> Result<Option<&RuntimeExpr>, EvalError> {
+        let queries = get_or_translate(&self.code.queries, || {
+            self.parameter_queries
+                .iter()
+                .chain(std::iter::once(&self.wildcard_query))
+                .map(|query| {
+                    query
+                        .as_ref()
+                        .map(|query| {
+                            from_action_expr(query, &mut engine.symbol_table, &engine.config)
+                        })
+                        .transpose()
+                })
+                .collect()
+        })?;
+        Ok(queries[parameter.min(queries.len() - 1)].as_ref())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // User-defined functions
 // ---------------------------------------------------------------------------
 
@@ -101,7 +215,7 @@ pub struct FunctionEnv {
         feature = "serde",
         serde(with = "ferric_rules_core::serde_helpers::fx_hash_map_of_fx_hash_map")
     )]
-    pub(crate) functions: ModuleNameMap<UserFunction>,
+    pub(crate) functions: ModuleNameMap<Arc<CallableEntry<UserFunction>>>,
 }
 
 impl FunctionEnv {
@@ -114,12 +228,29 @@ impl FunctionEnv {
     /// Register a user-defined function in a module, replacing any existing
     /// definition in that same module with the same local name.
     pub fn register(&mut self, module: ModuleId, func: UserFunction) {
-        insert_module_entry(&mut self.functions, module, func.name.clone(), func);
+        self.register_entry(module, CallableEntry::new(func));
+    }
+
+    /// Register an existing entry, and return the one it replaces.
+    pub(crate) fn register_entry(
+        &mut self,
+        module: ModuleId,
+        entry: Arc<CallableEntry<UserFunction>>,
+    ) -> Option<Arc<CallableEntry<UserFunction>>> {
+        insert_module_entry(&mut self.functions, module, entry.name.clone(), entry)
     }
 
     /// Look up a user-defined function by module and local name.
     #[must_use]
     pub fn get(&self, module: ModuleId, name: &str) -> Option<&UserFunction> {
+        self.entry(module, name).map(|entry| &***entry)
+    }
+
+    pub(crate) fn entry(
+        &self,
+        module: ModuleId,
+        name: &str,
+    ) -> Option<&Arc<CallableEntry<UserFunction>>> {
         get_module_entry(&self.functions, module, name)
     }
 
@@ -298,7 +429,7 @@ pub struct GenericFunction {
     /// Generic function name.
     pub name: String,
     /// Methods in dispatch order: the first applicable one runs.
-    pub methods: Vec<RegisteredMethod>,
+    pub(crate) methods: Vec<Arc<CallableEntry<RegisteredMethod>>>,
     /// One more than the highest index used, or `i32::MAX` if that is too high
     /// to assign the next index from.
     pub(crate) next_index: i32,
@@ -337,6 +468,11 @@ impl GenericFunction {
         }
     }
 
+    /// The methods in dispatch order: the first applicable one runs.
+    pub fn methods(&self) -> impl ExactSizeIterator<Item = &RegisteredMethod> {
+        self.methods.iter().map(|method| &***method)
+    }
+
     /// Define a method as CLIPS 6.30 does, and return its index.
     ///
     /// The methods are searched in order. The first one with the restrictions of
@@ -363,14 +499,14 @@ impl GenericFunction {
                     return Err(IndistinguishableMethod { index, existing });
                 }
                 method.index = existing;
-                self.methods[position] = method;
+                self.methods[position] = CallableEntry::new(method);
                 Ok(existing)
             }
             MethodPlacement::Insert { position, replaced } => {
                 let index = index.unwrap_or_else(|| self.next_auto_index());
                 self.next_index = self.next_index.max(index.saturating_add(1));
                 method.index = index;
-                self.methods.insert(position, method);
+                self.methods.insert(position, CallableEntry::new(method));
                 if let Some(replaced) = replaced {
                     self.methods
                         .remove(replaced + usize::from(position <= replaced));
@@ -429,6 +565,22 @@ impl GenericFunction {
     }
 }
 
+/// A deffunction or generic that is executing.
+#[derive(Debug)]
+pub(crate) enum ActiveCallable {
+    Function(Arc<CallableEntry<UserFunction>>),
+    Generic(Arc<GenericFunction>),
+}
+
+impl ActiveCallable {
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Function(function) => &function.name,
+            Self::Generic(generic) => &generic.name,
+        }
+    }
+}
+
 /// Registry of generic functions and their methods.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -437,7 +589,7 @@ pub struct GenericRegistry {
         feature = "serde",
         serde(with = "ferric_rules_core::serde_helpers::fx_hash_map_of_fx_hash_map")
     )]
-    pub(crate) generics: ModuleNameMap<GenericFunction>,
+    pub(crate) generics: ModuleNameMap<Arc<GenericFunction>>,
 }
 
 impl GenericRegistry {
@@ -449,9 +601,7 @@ impl GenericRegistry {
 
     /// Register a generic function declaration. If already exists, this is a no-op.
     pub fn register_generic(&mut self, module: ModuleId, name: &str) {
-        let _ = get_or_insert_module_entry_with(&mut self.generics, module, name, || {
-            GenericFunction::new(name.to_string())
-        });
+        let _ = self.generic_mut(module, name);
     }
 
     /// Define a method (see [`GenericFunction::define_method`]), and the
@@ -468,15 +618,22 @@ impl GenericRegistry {
         index: Option<i32>,
         method: RegisteredMethod,
     ) -> Result<i32, IndistinguishableMethod> {
+        Arc::make_mut(self.generic_mut(module, name)).define_method(index, method)
+    }
+
+    fn generic_mut(&mut self, module: ModuleId, name: &str) -> &mut Arc<GenericFunction> {
         get_or_insert_module_entry_with(&mut self.generics, module, name, || {
-            GenericFunction::new(name.to_string())
+            Arc::new(GenericFunction::new(name.to_string()))
         })
-        .define_method(index, method)
     }
 
     /// Look up a generic function by name.
     #[must_use]
     pub fn get(&self, module: ModuleId, name: &str) -> Option<&GenericFunction> {
+        self.entry(module, name).map(|generic| &**generic)
+    }
+
+    pub(crate) fn entry(&self, module: ModuleId, name: &str) -> Option<&Arc<GenericFunction>> {
         get_module_entry(&self.generics, module, name)
     }
 
@@ -495,14 +652,14 @@ impl GenericRegistry {
     pub(crate) fn iter(&self) -> impl Iterator<Item = (ModuleId, &GenericFunction)> {
         self.generics
             .iter()
-            .flat_map(|(&module, names)| names.values().map(move |generic| (module, generic)))
+            .flat_map(|(&module, names)| names.values().map(move |generic| (module, &**generic)))
     }
 
     /// Check whether a generic already has a method with the given index.
     #[must_use]
     pub fn has_method_index(&self, module: ModuleId, name: &str, index: i32) -> bool {
-        get_module_entry(&self.generics, module, name)
-            .is_some_and(|g| g.methods.iter().any(|m| m.index == index))
+        self.get(module, name)
+            .is_some_and(|g| g.methods().any(|m| m.index == index))
     }
 
     /// Debug-only structural checks for generic/method bookkeeping.
@@ -1000,6 +1157,50 @@ mod tests {
             assert_eq!(assign(None, "MULTIFIELD"), 4);
             reg.debug_assert_consistency();
         }
+    }
+
+    /// The address of a translated body, or `None` before the first call.
+    fn translation<T>(entry: &Arc<CallableEntry<T>>) -> Option<*const RuntimeExpr> {
+        assert_eq!(
+            Arc::strong_count(entry),
+            1,
+            "a finished call kept the entry"
+        );
+        entry.code.body.get().map(Vec::as_ptr)
+    }
+
+    #[test]
+    fn calls_share_one_translation_of_a_callable() {
+        let mut engine = crate::Engine::new(crate::EngineConfig::utf8());
+        engine
+            .load_str(
+                "(deffunction f (?x) (+ ?x 1))
+                 (defmethod g ((?x INTEGER (> ?x 0))) (+ 1 (call-next-method)))
+                 (defmethod g (?x) ?x)",
+            )
+            .unwrap();
+        let main = engine.module_registry.main_module_id();
+        let translations = |engine: &crate::Engine| {
+            let generic = engine.generics.entry(main, "g").unwrap();
+            assert_eq!(Arc::strong_count(generic), 1);
+            let methods = generic.methods.iter().map(translation);
+            std::iter::once(translation(engine.functions.entry(main, "f").unwrap()))
+                .chain(methods)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(translations(&engine), [None; 3]);
+        let calls = "(+ (f 1) (g 1) (funcall f 1) (call-specific-method g 1 1))";
+        engine.eval_str(calls).unwrap();
+        let first = translations(&engine);
+        assert!(first.iter().all(Option::is_some));
+        engine.eval_str(calls).unwrap();
+        assert_eq!(translations(&engine), first);
+        // A new definition has its own translation.
+        engine
+            .load_str("(deffunction f (?x) (+ ?x 2)) (defmethod g (?y) 7)")
+            .unwrap();
+        assert_eq!(translations(&engine), [None, first[1], None]);
+        assert!(matches!(engine.eval_str(calls), Ok(Value::Integer(22))));
     }
 
     #[test]

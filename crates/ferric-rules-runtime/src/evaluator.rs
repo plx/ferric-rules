@@ -22,7 +22,9 @@ use ferric_rules_core::value::Value;
 use ferric_rules_core::{Fact, FactAddress, FactBase, FactId, StringEncoding};
 
 use crate::config::EngineConfig;
-use crate::functions::{GenericFunction, UserFunction};
+use crate::functions::{
+    ActiveCallable, CallableEntry, GenericFunction, RegisteredMethod, UserFunction,
+};
 use crate::qualified_name::{parse_qualified_name, QualifiedName};
 use crate::tracing_support::ferric_event;
 #[cfg(feature = "tracing")]
@@ -312,21 +314,19 @@ pub enum RuntimeExpr {
 
 /// Active generic dispatch chain for `call-next-method` support.
 ///
-/// When a generic method is executing, this tracks the ordered list of
-/// methods and the current position. Restriction
-/// queries run only while selecting the current or next method.
+/// When a generic method is executing, this tracks the generic's methods and
+/// the current position in their dispatch order. All of them stay candidates:
+/// replacement arguments may change which ones apply. Restriction queries run
+/// only while selecting the current or next method.
 #[derive(Clone, Debug)]
-pub struct MethodChain {
-    /// Name of the generic function being dispatched.
-    pub generic_name: String,
+pub(crate) struct MethodChain {
+    pub(crate) generic: Arc<GenericFunction>,
     /// Module where the generic is defined.
-    pub generic_module: crate::modules::ModuleId,
-    /// All methods, in dispatch precedence order; replacement arguments may change applicability.
-    pub candidate_methods: Vec<crate::functions::RegisteredMethod>,
-    /// Index of the currently executing method in `candidate_methods`.
-    pub current_index: usize,
+    pub(crate) generic_module: crate::modules::ModuleId,
+    /// Index of the currently executing method in `generic.methods`.
+    pub(crate) current_index: usize,
     /// The evaluated argument values (used to rebind parameters in the next method).
-    pub arg_values: Vec<Value>,
+    pub(crate) arg_values: Arc<[Value]>,
 }
 
 // ---------------------------------------------------------------------------
@@ -449,7 +449,7 @@ pub struct EvalContext<'a> {
     /// Dynamic defaults bind callable names at definition but read direct globals
     /// in the assertion caller. Ordinary callable boundaries clear this override.
     pub(crate) global_module: Option<crate::modules::ModuleId>,
-    pub method_chain: Option<MethodChain>,
+    pub(crate) method_chain: Option<MethodChain>,
     pub(crate) compact_fact_bindings: Option<&'a CompactFactBindings>,
     /// Engine mutation is forbidden during matching, including nested callables.
     pub(crate) allow_engine_effects: bool,
@@ -865,61 +865,12 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
                 Err(EvalError::UnknownFunction { name: unknown, .. })
                     if unknown.as_str() == name.as_str() =>
                 {
-                    let function_modules =
-                        sorted_dedup_modules(ctx.engine.functions.modules_for_name(name));
-                    if let Some(target_module) = resolve_unqualified_callable_module(
+                    resolve_user_callable(ctx, ctx.current_module, name, span.as_ref())?.call(
                         ctx,
-                        ctx.current_module,
                         name,
-                        "deffunction",
-                        &function_modules,
-                        AmbiguityMessages {
-                            expected: "unambiguous deffunction resolution",
-                            actual: "multiple visible deffunctions; use MODULE::name",
-                        },
+                        args,
                         span.clone(),
-                    )? {
-                        if let Some(func) = ctx.engine.functions.get(target_module, name).cloned() {
-                            return dispatch_user_function(
-                                ctx,
-                                &func,
-                                target_module,
-                                args,
-                                span.clone(),
-                            );
-                        }
-                    }
-
-                    let generic_modules =
-                        sorted_dedup_modules(ctx.engine.generics.modules_for_name(name));
-                    if let Some(target_module) = resolve_unqualified_callable_module(
-                        ctx,
-                        ctx.current_module,
-                        name,
-                        "defgeneric",
-                        &generic_modules,
-                        AmbiguityMessages {
-                            expected: "unambiguous defgeneric resolution",
-                            actual: "multiple visible defgenerics; use MODULE::name",
-                        },
-                        span.clone(),
-                    )? {
-                        if let Some(generic) = ctx.engine.generics.get(target_module, name).cloned()
-                        {
-                            return dispatch_generic(
-                                ctx,
-                                &generic,
-                                target_module,
-                                args,
-                                span.clone(),
-                            );
-                        }
-                    }
-
-                    Err(EvalError::UnknownFunction {
-                        name: name.clone(),
-                        span: span.clone(),
-                    })
+                    )
                 }
                 Err(e) => Err(e),
             }
@@ -1595,12 +1546,7 @@ fn dispatch_qualified_call(
         })?;
 
     // Try user-defined function first.
-    if let Some(func) = ctx
-        .engine
-        .functions
-        .get(target_module_id, local_name)
-        .cloned()
-    {
+    if ctx.engine.functions.contains(target_module_id, local_name) {
         if !ctx.engine.module_registry.is_construct_visible(
             ctx.current_module,
             target_module_id,
@@ -1615,16 +1561,11 @@ fn dispatch_qualified_call(
                 span,
             });
         }
-        return dispatch_user_function(ctx, &func, target_module_id, args, span);
+        return dispatch_user_function(ctx, target_module_id, local_name, args, span);
     }
 
     // Try generic function.
-    if let Some(generic) = ctx
-        .engine
-        .generics
-        .get(target_module_id, local_name)
-        .cloned()
-    {
+    if ctx.engine.generics.contains(target_module_id, local_name) {
         if !ctx.engine.module_registry.is_construct_visible(
             ctx.current_module,
             target_module_id,
@@ -1639,7 +1580,7 @@ fn dispatch_qualified_call(
                 span,
             });
         }
-        return dispatch_generic(ctx, &generic, target_module_id, args, span);
+        return dispatch_generic(ctx, target_module_id, local_name, args, span);
     }
 
     Err(EvalError::UnknownFunction {
@@ -1723,21 +1664,10 @@ fn execute_callable_body(
     ctx: &mut EvalContext<'_>,
     var_map: &VarMap,
     bindings: &BindingSet,
-    body: &[ferric_rules_parser::ActionExpr],
+    body: &[RuntimeExpr],
     current_module: crate::modules::ModuleId,
     method_chain: Option<MethodChain>,
 ) -> Result<Value, EvalError> {
-    // Translate body expressions (ActionExpr → RuntimeExpr) BEFORE constructing
-    // the inner EvalContext, because from_action_expr also needs &mut symbol_table.
-    let mut body_exprs = Vec::with_capacity(body.len());
-    for body_expr in body {
-        body_exprs.push(from_action_expr(
-            body_expr,
-            &mut ctx.engine.symbol_table,
-            &ctx.engine.config,
-        )?);
-    }
-
     // Each invocation has its own overrides, leaving original parameters intact
     // for local unbind and leaving caller locals outside the callable's scope.
     let mut callable_locals = CallableLocals::default();
@@ -1766,7 +1696,7 @@ fn execute_callable_body(
         .engine
         .module_registry
         .set_current_module(current_module);
-    let result = execute_callable_exprs(&mut inner_ctx, &body_exprs);
+    let result = execute_callable_exprs(&mut inner_ctx, body);
     inner_ctx
         .engine
         .module_registry
@@ -1795,27 +1725,37 @@ fn execute_callable_exprs(
     Ok(result)
 }
 
-/// Dispatch a call to a user-defined function.
-#[allow(clippy::too_many_lines)]
+fn unknown_callable(name: &str, span: Option<SourceSpan>) -> EvalError {
+    EvalError::UnknownFunction {
+        name: name.to_owned(),
+        span,
+    }
+}
+
+/// Dispatch a call to the deffunction `name` of `module`.
 fn dispatch_user_function(
     ctx: &mut EvalContext<'_>,
-    func: &UserFunction,
-    fn_module: crate::modules::ModuleId,
+    module: crate::modules::ModuleId,
+    name: &str,
     args: &[RuntimeExpr],
     span: Option<SourceSpan>,
 ) -> Result<Value, EvalError> {
-    with_active_callable(ctx, fn_module, &func.name, |ctx| {
-        dispatch_user_function_inner(ctx, func, fn_module, args, span)
+    let Some(func) = ctx.engine.functions.entry(module, name).map(Arc::clone) else {
+        return Err(unknown_callable(name, span));
+    };
+    let active = ActiveCallable::Function(Arc::clone(&func));
+    with_active_callable(ctx, module, active, |ctx| {
+        dispatch_user_function_inner(ctx, &func, module, args, span)
     })
 }
 
 fn with_active_callable<T>(
     ctx: &mut EvalContext<'_>,
     module: crate::modules::ModuleId,
-    name: &str,
+    callable: ActiveCallable,
     evaluate: impl FnOnce(&mut EvalContext<'_>) -> Result<T, EvalError>,
 ) -> Result<T, EvalError> {
-    ctx.engine.active_callables.push((module, name.to_owned()));
+    ctx.engine.active_callables.push((module, callable));
     let result = evaluate(ctx);
     ctx.engine.active_callables.pop();
     result
@@ -1823,7 +1763,7 @@ fn with_active_callable<T>(
 
 fn dispatch_user_function_inner(
     ctx: &mut EvalContext<'_>,
-    func: &UserFunction,
+    func: &CallableEntry<UserFunction>,
     fn_module: crate::modules::ModuleId,
     args: &[RuntimeExpr],
     span: Option<SourceSpan>,
@@ -1881,7 +1821,8 @@ fn dispatch_user_function_inner(
     )?;
     // Execute in the function's definition module so visibility is checked from
     // the function's definition site.
-    execute_callable_body(ctx, &fn_var_map, &fn_bindings, &func.body, fn_module, None)
+    let body = func.translated_body(ctx.engine)?;
+    execute_callable_body(ctx, &fn_var_map, &fn_bindings, body, fn_module, None)
 }
 
 // ---------------------------------------------------------------------------
@@ -1995,8 +1936,8 @@ fn type_list_compare(a: &[String], b: &[String]) -> RestrictionPrecedence {
 /// on their shared slots, whichever is new outranks the other. It places a
 /// single method; it cannot sort them.
 pub(crate) fn compare_method_restrictions(
-    new: &crate::functions::RegisteredMethod,
-    existing: &crate::functions::RegisteredMethod,
+    new: &RegisteredMethod,
+    existing: &RegisteredMethod,
 ) -> RestrictionPrecedence {
     let new_slots = method_slot_count(new);
     let existing_slots = method_slot_count(existing);
@@ -2042,7 +1983,7 @@ pub(crate) fn compare_method_restrictions(
 /// expression, with parameters and the variables that loops and fact queries
 /// declare compared by position rather than by name.
 fn method_query_identity(
-    method: &crate::functions::RegisteredMethod,
+    method: &RegisteredMethod,
     query: &ferric_rules_parser::ActionExpr,
 ) -> String {
     let parameters = method.parameters.iter().chain(&method.wildcard_parameter);
@@ -2191,11 +2132,11 @@ struct MethodSlot<'a> {
     query: Option<&'a ferric_rules_parser::ActionExpr>,
 }
 
-fn method_slot_count(method: &crate::functions::RegisteredMethod) -> usize {
+fn method_slot_count(method: &RegisteredMethod) -> usize {
     method.parameters.len() + usize::from(method.wildcard_parameter.is_some())
 }
 
-fn method_slot(method: &crate::functions::RegisteredMethod, slot: usize) -> MethodSlot<'_> {
+fn method_slot(method: &RegisteredMethod, slot: usize) -> MethodSlot<'_> {
     if slot < method.parameters.len() {
         MethodSlot {
             wildcard: false,
@@ -2217,7 +2158,7 @@ fn method_slot(method: &crate::functions::RegisteredMethod, slot: usize) -> Meth
 /// Prefilter dispatch candidates. A method with a query keeps its type checks
 /// for selection, where they interleave with the queries in argument order;
 /// a method without one has no observable checks, so its types filter here.
-fn method_may_apply(method: &crate::functions::RegisteredMethod, arg_values: &[Value]) -> bool {
+fn method_may_apply(method: &RegisteredMethod, arg_values: &[Value]) -> bool {
     let fixed_count = method.parameters.len();
     let arity = if method.wildcard_parameter.is_some() {
         arg_values.len() >= fixed_count
@@ -2253,7 +2194,7 @@ struct SelectedMethod {
 /// and method chains are not visible in a restriction query's scope.
 fn method_query_matches(
     ctx: &mut EvalContext<'_>,
-    query: &ferric_rules_parser::ActionExpr,
+    query: &RuntimeExpr,
     module: crate::modules::ModuleId,
     var_map: &VarMap,
     bindings: &BindingSet,
@@ -2272,12 +2213,7 @@ fn method_query_matches(
         engine: ctx.engine,
         allow_engine_effects: ctx.allow_engine_effects,
     };
-    let expression = from_action_expr(
-        query,
-        &mut query_ctx.engine.symbol_table,
-        &query_ctx.engine.config,
-    )?;
-    let value = finish_root_evaluation(eval_inner(&mut query_ctx, &expression))?;
+    let value = finish_root_evaluation(eval_inner(&mut query_ctx, query))?;
     Ok(is_truthy(&value, &query_ctx.engine.symbol_table))
 }
 
@@ -2290,37 +2226,31 @@ fn method_query_matches(
 fn method_applies(
     ctx: &mut EvalContext<'_>,
     chain: &MethodChain,
-    method: &crate::functions::RegisteredMethod,
+    method: &CallableEntry<RegisteredMethod>,
     bound: &mut Option<(VarMap, BindingSet)>,
     span: Option<&SourceSpan>,
 ) -> Result<bool, EvalError> {
     let fixed_count = method.parameters.len();
     for (i, value) in chain.arg_values.iter().enumerate() {
-        let (types, query) = if i < fixed_count {
-            (
-                method
-                    .type_restrictions
-                    .get(i)
-                    .map_or(&[][..], Vec::as_slice),
-                method.parameter_queries.get(i).and_then(Option::as_ref),
-            )
+        let types = if i < fixed_count {
+            method
+                .type_restrictions
+                .get(i)
+                .map_or(&[][..], Vec::as_slice)
         } else {
-            (
-                method.wildcard_type_restrictions.as_slice(),
-                method.wildcard_query.as_ref(),
-            )
+            method.wildcard_type_restrictions.as_slice()
         };
         if !types.is_empty() && !types.iter().any(|kind| value_matches_type(value, kind)) {
             return Ok(false);
         }
-        let Some(query) = query else {
+        let Some(query) = method.translated_query(i, ctx.engine)? else {
             continue;
         };
         let (var_map, bindings) = match bound {
             Some(bound) => bound,
             None => bound.insert(bind_callable_arguments(
                 ctx,
-                &chain.generic_name,
+                &chain.generic.name,
                 &method.parameters,
                 method.wildcard_parameter.as_deref(),
                 &chain.arg_values,
@@ -2340,7 +2270,7 @@ fn select_method(
     start: usize,
     span: Option<&SourceSpan>,
 ) -> Result<Option<SelectedMethod>, EvalError> {
-    for (index, method) in chain.candidate_methods.iter().enumerate().skip(start) {
+    for (index, method) in chain.generic.methods.iter().enumerate().skip(start) {
         // Replacement arguments from override-next-method can change arity
         // and type applicability, so the chain holds every method.
         if !method_may_apply(method, &chain.arg_values) {
@@ -2354,7 +2284,7 @@ fn select_method(
             Some(bound) => bound,
             None => bind_callable_arguments(
                 ctx,
-                &chain.generic_name,
+                &chain.generic.name,
                 &method.parameters,
                 method.wildcard_parameter.as_deref(),
                 &chain.arg_values,
@@ -2388,45 +2318,42 @@ fn no_applicable_method(name: &str, arg_values: &[Value], span: Option<SourceSpa
     }
 }
 
-/// Dispatch a call after evaluating arguments once. Restriction queries, and
-/// the type checks of methods that have them, run in argument order as
-/// selection reaches each candidate, throughout the call-next-method chain.
+/// Dispatch a call to the generic `name` of `module` after evaluating the
+/// arguments once. Restriction queries, and the type checks of methods that have
+/// them, run in argument order as selection reaches each candidate, throughout
+/// the call-next-method chain.
 fn dispatch_generic(
     ctx: &mut EvalContext<'_>,
-    generic: &GenericFunction,
-    generic_module: crate::modules::ModuleId,
+    module: crate::modules::ModuleId,
+    name: &str,
     args: &[RuntimeExpr],
     span: Option<SourceSpan>,
 ) -> Result<Value, EvalError> {
     let arg_values = eval_args(ctx, args)?;
     // Argument effects may legally replace a generic's methods before it is
     // executing. Selection observes the current definition after those effects.
-    let generic = ctx
-        .engine
-        .generics
-        .get(generic_module, &generic.name)
-        .cloned()
-        .unwrap_or_else(|| generic.clone());
-    with_active_callable(ctx, generic_module, &generic.name, |ctx| {
-        dispatch_generic_values(ctx, &generic, generic_module, arg_values, span)
+    let Some(generic) = ctx.engine.generics.entry(module, name).map(Arc::clone) else {
+        return Err(unknown_callable(name, span));
+    };
+    let active = ActiveCallable::Generic(Arc::clone(&generic));
+    with_active_callable(ctx, module, active, |ctx| {
+        dispatch_generic_values(ctx, generic, module, arg_values, span)
     })
 }
 
 fn dispatch_generic_values(
     ctx: &mut EvalContext<'_>,
-    generic: &GenericFunction,
+    generic: Arc<GenericFunction>,
     generic_module: crate::modules::ModuleId,
     arg_values: Vec<Value>,
     span: Option<SourceSpan>,
 ) -> Result<Value, EvalError> {
     if !generic
-        .methods
-        .iter()
+        .methods()
         .any(|method| method_may_apply(method, &arg_values))
     {
         return Err(no_applicable_method(&generic.name, &arg_values, span));
     }
-    let candidates = generic.methods.clone();
     let max_call_depth = ctx.engine.config.effective_max_call_depth();
     if ctx.call_depth >= max_call_depth {
         ferric_event!(warn, callable = %generic.name, call_depth = ctx.call_depth, max_call_depth, "eval_recursion_limit_reached");
@@ -2436,23 +2363,33 @@ fn dispatch_generic_values(
             span,
         });
     }
-    let mut chain = MethodChain {
-        generic_name: generic.name.clone(),
+    let chain = MethodChain {
+        generic,
         generic_module,
-        candidate_methods: candidates,
         current_index: 0,
-        arg_values,
+        arg_values: arg_values.into(),
     };
     let selected = select_method(ctx, &chain, 0, span.as_ref())?
-        .ok_or_else(|| no_applicable_method(&generic.name, &chain.arg_values, span))?;
+        .ok_or_else(|| no_applicable_method(&chain.generic.name, &chain.arg_values, span))?;
+    execute_selected_method(ctx, chain, &selected)
+}
+
+/// Run the body of a method selected from `chain`, with its position there as
+/// the start of any later search.
+fn execute_selected_method(
+    ctx: &mut EvalContext<'_>,
+    mut chain: MethodChain,
+    selected: &SelectedMethod,
+) -> Result<Value, EvalError> {
     chain.current_index = selected.index;
-    let method = chain.candidate_methods[selected.index].clone();
+    let method = Arc::clone(&chain.generic.methods[selected.index]);
+    let body = method.translated_body(ctx.engine)?;
     execute_callable_body(
         ctx,
         &selected.var_map,
         &selected.bindings,
-        &method.body,
-        generic_module,
+        body,
+        chain.generic_module,
         Some(chain),
     )
 }
@@ -2472,7 +2409,7 @@ fn dispatch_call_next_method(
             span,
         });
     }
-    let Some(mut chain) = ctx.method_chain.clone() else {
+    let Some(chain) = ctx.method_chain.clone() else {
         return Err(EvalError::TypeError {
             function: "call-next-method".to_string(),
             expected: "called from within a generic method body".to_string(),
@@ -2482,31 +2419,22 @@ fn dispatch_call_next_method(
     };
     let max_call_depth = ctx.engine.config.effective_max_call_depth();
     if ctx.call_depth >= max_call_depth {
-        ferric_event!(warn, callable = %chain.generic_name, call_depth = ctx.call_depth, max_call_depth, "eval_recursion_limit_reached");
+        ferric_event!(warn, callable = %chain.generic.name, call_depth = ctx.call_depth, max_call_depth, "eval_recursion_limit_reached");
         return Err(EvalError::RecursionLimit {
-            name: format!("call-next-method for `{}`", chain.generic_name),
+            name: format!("call-next-method for `{}`", chain.generic.name),
             depth: ctx.call_depth,
             span,
         });
     }
     let selected = select_method(ctx, &chain, chain.current_index + 1, span.as_ref())?
         .ok_or_else(|| {
-            ferric_event!(debug, callable = %chain.generic_name, current_index = chain.current_index, "call_next_method_missing_next");
+            ferric_event!(debug, callable = %chain.generic.name, current_index = chain.current_index, "call_next_method_missing_next");
             EvalError::NoApplicableMethod {
-                name: format!("call-next-method for `{}`", chain.generic_name),
+                name: format!("call-next-method for `{}`", chain.generic.name),
                 actual_types: "no next method in dispatch chain".to_string(), span,
             }
         })?;
-    chain.current_index = selected.index;
-    let method = chain.candidate_methods[selected.index].clone();
-    execute_callable_body(
-        ctx,
-        &selected.var_map,
-        &selected.bindings,
-        &method.body,
-        chain.generic_module,
-        Some(chain),
-    )
+    execute_selected_method(ctx, chain, &selected)
 }
 
 /// Generic control operations preserve the caller's chain and argument values.
@@ -2540,10 +2468,10 @@ pub(crate) fn dispatch_method_control(
                     actual: "called outside generic dispatch context".to_owned(),
                     span: span.clone(),
                 })?;
-            chain.arg_values = eval_args(ctx, args)?;
+            chain.arg_values = eval_args(ctx, args)?.into();
             let selected = select_method(ctx, &chain, chain.current_index + 1, span.as_ref())?
                 .ok_or_else(|| {
-                    no_applicable_method(&chain.generic_name, &chain.arg_values, span.clone())
+                    no_applicable_method(&chain.generic.name, &chain.arg_values, span.clone())
                 })?;
             invoke_control_method(ctx, chain, &selected, span)
         }
@@ -2554,34 +2482,25 @@ pub(crate) fn dispatch_method_control(
 
 fn invoke_control_method(
     ctx: &mut EvalContext<'_>,
-    mut chain: MethodChain,
+    chain: MethodChain,
     selected: &SelectedMethod,
     span: Option<SourceSpan>,
 ) -> Result<Value, EvalError> {
     if ctx.call_depth >= ctx.engine.config.effective_max_call_depth() {
         return Err(EvalError::RecursionLimit {
-            name: chain.generic_name.clone(),
+            name: chain.generic.name.clone(),
             depth: ctx.call_depth,
             span,
         });
     }
-    chain.current_index = selected.index;
-    let method = chain.candidate_methods[selected.index].clone();
-    execute_callable_body(
-        ctx,
-        &selected.var_map,
-        &selected.bindings,
-        &method.body,
-        chain.generic_module,
-        Some(chain),
-    )
+    execute_selected_method(ctx, chain, selected)
 }
 
 fn specific_generic(
     ctx: &EvalContext<'_>,
     raw: &str,
     span: Option<&SourceSpan>,
-) -> Result<(crate::modules::ModuleId, GenericFunction), EvalError> {
+) -> Result<(crate::modules::ModuleId, Arc<GenericFunction>), EvalError> {
     let missing = || EvalError::UnsupportedOperation {
         operation: "call-specific-method".to_owned(),
         reason: format!("unable to find generic function `{raw}`"),
@@ -2618,10 +2537,9 @@ fn specific_generic(
     let generic = ctx
         .engine
         .generics
-        .get(module, local)
-        .cloned()
+        .entry(module, local)
         .ok_or_else(missing)?;
-    Ok((module, generic))
+    Ok((module, Arc::clone(generic)))
 }
 
 fn dispatch_specific_method(
@@ -2661,28 +2579,26 @@ fn dispatch_specific_method(
     let generic = ctx
         .engine
         .generics
-        .get(module, &generic.name)
-        .cloned()
-        .unwrap_or(generic);
-    let methods: Vec<_> = generic.methods.clone();
-    let position = methods
-        .iter()
+        .entry(module, &generic.name)
+        .map_or(generic, Arc::clone);
+    let position = generic
+        .methods()
         .position(|method| i64::from(method.index) == index)
         .ok_or_else(|| EvalError::UnsupportedOperation {
             operation: name.to_owned(),
             reason: format!("unable to find method `{raw}` #{index}"),
             span: span.clone(),
         })?;
-    with_active_callable(ctx, module, &generic.name, |ctx| {
+    let active = ActiveCallable::Generic(Arc::clone(&generic));
+    with_active_callable(ctx, module, active, |ctx| {
         let values = eval_args(ctx, &args[2..])?;
         let chain = MethodChain {
-            generic_name: generic.name.clone(),
+            generic,
             generic_module: module,
-            candidate_methods: methods,
             current_index: position,
-            arg_values: values,
+            arg_values: values.into(),
         };
-        let method = &chain.candidate_methods[position];
+        let method = &chain.generic.methods[position];
         let mut bound = None;
         if !method_may_apply(method, &chain.arg_values)
             || !method_applies(ctx, &chain, method, &mut bound, span.as_ref())?
@@ -6856,7 +6772,7 @@ fn builtin_sort(
         }
     }
     let mut scratch = vec![Value::Void; fields.len()];
-    merge_sort_fields(ctx, &predicate, &name, &mut fields, &mut scratch, span)?;
+    merge_sort_fields(ctx, predicate, &name, &mut fields, &mut scratch, span)?;
     Ok(Value::Multifield(Box::new(fields.into_iter().collect())))
 }
 
@@ -6883,21 +6799,21 @@ fn sort_predicate(
             }
             result => result?,
         };
-    let (range, expected) = match &predicate {
+    let (range, expected) = match predicate {
         NamedCallable::Builtin => (
             crate::builtin_validation::arity_range(name),
             "function name expecting two arguments",
         ),
-        NamedCallable::Function(function, _) => {
-            let count = function.parameters.len();
-            (
-                Some((
+        NamedCallable::Function(module) => (
+            ctx.engine.functions.get(module, name).map(|function| {
+                let count = function.parameters.len();
+                (
                     count,
                     function.wildcard_parameter.is_none().then_some(count),
-                )),
-                "deffunction name expecting two arguments",
-            )
-        }
+                )
+            }),
+            "deffunction name expecting two arguments",
+        ),
         NamedCallable::Generic(..) => (None, ""),
     };
     let takes_two = range.map_or(true, |(minimum, maximum)| {
@@ -6914,7 +6830,7 @@ fn sort_predicate(
 /// current heads once: the order in which CLIPS 6.30 calls the predicate.
 fn merge_sort_fields(
     ctx: &mut EvalContext<'_>,
-    predicate: &NamedCallable,
+    predicate: NamedCallable,
     name: &str,
     fields: &mut [Value],
     scratch: &mut [Value],
@@ -7039,16 +6955,17 @@ fn builtin_funcall(
     )
 }
 
-/// A function named by a runtime value (`funcall`, `sort`).
+/// A function named by a runtime value (`funcall`, `sort`), and its module.
+#[derive(Clone, Copy)]
 enum NamedCallable {
     Builtin,
-    Function(UserFunction, crate::modules::ModuleId),
-    Generic(GenericFunction, crate::modules::ModuleId),
+    Function(crate::modules::ModuleId),
+    Generic(crate::modules::ModuleId),
 }
 
 impl NamedCallable {
     fn call(
-        &self,
+        self,
         ctx: &mut EvalContext<'_>,
         name: &str,
         args: &[RuntimeExpr],
@@ -7056,8 +6973,8 @@ impl NamedCallable {
     ) -> Result<Value, EvalError> {
         match self {
             Self::Builtin => dispatch_builtin(ctx, name, args, span),
-            Self::Function(func, module) => dispatch_user_function(ctx, func, *module, args, span),
-            Self::Generic(generic, module) => dispatch_generic(ctx, generic, *module, args, span),
+            Self::Function(module) => dispatch_user_function(ctx, module, name, args, span),
+            Self::Generic(module) => dispatch_generic(ctx, module, name, args, span),
         }
     }
 }
@@ -7073,7 +6990,16 @@ fn resolve_named_callable(
     if is_builtin_callable(name) && !ctx.engine.replaces_extension(lookup_module, name) {
         return Ok(NamedCallable::Builtin);
     }
+    resolve_user_callable(ctx, lookup_module, name, span)
+}
 
+/// Resolve the name of a deffunction or defgeneric from `lookup_module`.
+fn resolve_user_callable(
+    ctx: &EvalContext<'_>,
+    lookup_module: crate::modules::ModuleId,
+    name: &str,
+    span: Option<&SourceSpan>,
+) -> Result<NamedCallable, EvalError> {
     let function_modules = sorted_dedup_modules(ctx.engine.functions.modules_for_name(name));
     if let Some(target_module) = resolve_unqualified_callable_module(
         ctx,
@@ -7087,9 +7013,7 @@ fn resolve_named_callable(
         },
         span.cloned(),
     )? {
-        if let Some(func) = ctx.engine.functions.get(target_module, name) {
-            return Ok(NamedCallable::Function(func.clone(), target_module));
-        }
+        return Ok(NamedCallable::Function(target_module));
     }
 
     let generic_modules = sorted_dedup_modules(ctx.engine.generics.modules_for_name(name));
@@ -7105,18 +7029,13 @@ fn resolve_named_callable(
         },
         span.cloned(),
     )? {
-        if let Some(generic) = ctx.engine.generics.get(target_module, name) {
-            return Ok(NamedCallable::Generic(generic.clone(), target_module));
-        }
+        return Ok(NamedCallable::Generic(target_module));
     }
 
     if name == "println" {
         return Ok(NamedCallable::Builtin);
     }
-    Err(EvalError::UnknownFunction {
-        name: name.to_string(),
-        span: span.cloned(),
-    })
+    Err(unknown_callable(name, span.cloned()))
 }
 
 /// Whether a call named `name` would run a deffunction or defgeneric (not a
@@ -7131,8 +7050,8 @@ pub(crate) fn call_names_user_callable(ctx: &EvalContext<'_>, name: &str) -> boo
             .module_registry
             .get_by_name(&module)
             .is_some_and(|module| {
-                ctx.engine.functions.get(module, &name).is_some()
-                    || ctx.engine.generics.get(module, &name).is_some()
+                ctx.engine.functions.contains(module, &name)
+                    || ctx.engine.generics.contains(module, &name)
             });
     }
     matches!(
@@ -9597,26 +9516,13 @@ mod tests {
             "f".into(),
             CompactFactBinding::retained(address.clone(), record),
         )]);
-        let body = [ferric_rules_parser::ActionExpr::FunctionCall(
-            ferric_rules_parser::FunctionCall {
-                name: COMPACT_FACT_SLOT_REF.into(),
-                args: vec![
-                    ferric_rules_parser::ActionExpr::Variable("f".into(), dummy_span()),
-                    ferric_rules_parser::ActionExpr::Literal(ferric_rules_parser::LiteralValue {
-                        value: ferric_rules_parser::LiteralKind::Symbol("value".into()),
-                        span: dummy_span(),
-                    }),
-                ],
-                span: dummy_span(),
-            },
-        )];
+        let body = [compact_ref(&mut engine, "f", "value")];
         with_compact_context(&mut engine, Some(&scope), |ctx| {
             let method = MethodChain {
-                generic_name: "test".into(),
+                generic: Arc::new(GenericFunction::new("test".into())),
                 generic_module: ctx.current_module,
-                candidate_methods: Vec::new(),
                 current_index: 0,
-                arg_values: Vec::new(),
+                arg_values: Arc::new([]),
             };
             let current_module = ctx.current_module;
             for chain in [None, Some(method)] {
@@ -11899,8 +11805,8 @@ mod tests {
         index: i32,
         type_restrictions: Vec<Vec<String>>,
         wildcard: bool,
-    ) -> crate::functions::RegisteredMethod {
-        crate::functions::RegisteredMethod {
+    ) -> RegisteredMethod {
+        RegisteredMethod {
             index,
             parameters: (0..type_restrictions.len())
                 .map(|i| format!("p{i}"))
@@ -11964,10 +11870,10 @@ mod tests {
     }
 
     fn typed_wildcard(
-        mut method: crate::functions::RegisteredMethod,
+        mut method: RegisteredMethod,
         types: &[&str],
         query: bool,
-    ) -> crate::functions::RegisteredMethod {
+    ) -> RegisteredMethod {
         method.wildcard_type_restrictions = types.iter().map(|kind| (*kind).to_string()).collect();
         method.wildcard_query = query.then(|| {
             ferric_rules_parser::ActionExpr::Literal(ferric_rules_parser::LiteralValue {
@@ -12053,10 +11959,7 @@ mod tests {
         );
     }
 
-    fn with_query(
-        mut method: crate::functions::RegisteredMethod,
-        slot: usize,
-    ) -> crate::functions::RegisteredMethod {
+    fn with_query(mut method: RegisteredMethod, slot: usize) -> RegisteredMethod {
         method.parameter_queries[slot] = Some(ferric_rules_parser::ActionExpr::Literal(
             ferric_rules_parser::LiteralValue {
                 value: ferric_rules_parser::LiteralKind::Symbol("TRUE".into()),

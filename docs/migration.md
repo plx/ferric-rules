@@ -643,8 +643,10 @@ previously treated it as false.
 - In `ferric_rules_runtime::functions`, `GenericRegistry::define_method`
   replaces `register_method` and `register_restricted_method`, and
   `GenericFunction::define_method` replaces `add_method` and `next_auto_index`.
-  Both return an error for an indistinguishable method. `GenericFunction::methods`
-  is now in dispatch order, so `methods_by_precedence` is gone.
+  Both return an error for an indistinguishable method. The method
+  `GenericFunction::methods` replaces the field of that name and
+  `methods_by_precedence`; it lists the methods in dispatch order. The type
+  `evaluator::MethodChain` and the field `EvalContext::method_chain` are private.
 
 ## Pre-1.0 output channel names
 
