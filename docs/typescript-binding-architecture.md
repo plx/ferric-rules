@@ -170,15 +170,19 @@ packages/ferric/
 │   ├── index.js
 │   ├── runtime-target.js
 │   └── targets.json
+├── development-addon.js   (not packed)
 └── dist/
 ```
 
 `native/index.js` is a platform-neutral loader shipped in the main package.
 The main package pins the optional native packages declared in
 `native/targets.json` to its exact version. The loader verifies both package
-metadata and the version embedded in the Rust addon before exposing it. A source
-checkout can load a locally built addon; the packed main package excludes that
-host binary and resolves its native payload through the matching optional package.
+metadata and the version embedded in the Rust addon before exposing it.
+
+A source checkout can load a locally built addon from `crates/ferric-rules-napi`.
+Its path comes from `development-addon.js`, which the packed main package leaves
+out along with the host binary. Without that file the loader looks for an addon
+only in the matching optional package.
 
 The declared targets are macOS arm64 and x64; Linux arm64 and x64 with glibc;
 Linux arm64 and x64 with musl; and Windows x64 with MSVC. Linux runtime selection
@@ -189,9 +193,11 @@ CI builds the host addon and uses `scripts/test-node-package-artifact.mjs` to
 stage and pack the main package plus that host's optional package. The script
 installs those exact tarballs offline in a temporary consumer outside the
 checkout and checks CommonJS, ESM, workers, and TypeScript declarations without
-source access or a native rebuild in the consumer. Full release verification
-across all declared targets is deferred; there is no all-platform release
-artifact generation pipeline in the repository.
+source access or a native rebuild in the consumer. It also checks that an addon
+at `node_modules/crates/ferric-rules-napi`, where the checkout path would point
+from an installed package, is never opened. Full release verification across all
+declared targets is deferred; there is no all-platform release artifact
+generation pipeline in the repository.
 
 ## Ownership Boundaries
 - Rust owns engine correctness and low-level conversion primitives.

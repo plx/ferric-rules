@@ -82,7 +82,8 @@ refers to its sections.
   - The native version check runs before any engine is exposed.
   - Each Linux target names exactly one libc.
   - Flag any new native-addon lookup that resolves outside the package
-    directory.
+    directory. The one existing lookup, for a checkout build, depends on
+    `development-addon.js`, which must stay out of the tarball.
 - **Node version floor.** `engines` is `>=22`, but CI runs the latest 22.x. A
   runtime API added after Node 22.0 passes CI and still breaks the floor, unless
   `engines`, contract §2, the README, the API doc and the CI version all change
@@ -135,6 +136,8 @@ refers to its sections.
   - It exercises CommonJS, ESM, dynamic import, Node16/NodeNext type resolution
     and the worker path, and asserts the version and the `__continueRun` privacy
     check.
+  - It places a sentinel at `node_modules/crates/ferric-rules-napi/` and asserts
+    that the loader never opens it, with and without the platform package.
   - Flag anything that weakens these. It also reads
     `examples/embedding/launch-selection.clp`.
 - **Tests.**

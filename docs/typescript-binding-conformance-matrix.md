@@ -146,6 +146,7 @@ A release is conformant only if all are true:
 | `G-002` | Native load failure is explicit at runtime for missing, unsupported, or version-skewed value imports (no silent undefined API surface). | Simulate missing packages, unsupported targets, and metadata/embedded binary version mismatch. | Public API expectations; FR-DIST-001 | TSB-002 | PASS |
 | `G-003` | TS binding tests execute non-zero cases in CI/local scripts. | `npm test` should report >0 tests. | Process quality requirement | TSB-009 | PASS |
 | `G-004` | Conformance matrix items map to concrete test files and are tracked in CI. | CI config + test manifest check. | This document | TSB-009 | PASS |
+| `G-005` | A packed install loads native addons only from the declared optional dependency; the source-checkout lookup is unavailable there. | Install the host tarballs beside a sentinel at the former sibling path and record every opened addon, with and without the platform package. | Contract section 9 | - | PASS |
 
 ## Recommended Test Artifact Layout
 

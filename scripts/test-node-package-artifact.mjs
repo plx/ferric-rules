@@ -131,6 +131,10 @@ try {
     ));
   }
   const mainPack = await packPackage(mainPackageDirectory, artifactsDirectory);
+  // The loader looks for a checkout build only when this file is present.
+  if (mainPack.record.files.some((file) => file.path === "development-addon.js")) {
+    throw new Error("The packed facade must not contain development-addon.js");
+  }
 
   await writeFile(
     join(consumerDirectory, "package.json"),
@@ -158,6 +162,12 @@ try {
       },
     },
   );
+
+  // From node_modules/@ferric-rules/node the checkout addon path would name an
+  // unrelated sibling package. Occupy it with a file that cannot be loaded.
+  const siblingAddon = join(consumerDirectory, "node_modules", "crates", "ferric-rules-napi", nativeBinaryName);
+  await mkdir(dirname(siblingAddon), { recursive: true });
+  await writeFile(siblingAddon, "not a native addon\n", "utf8");
 
   await writeFile(join(consumerDirectory, "launch-selection.clp"), await readFile(join(repositoryRoot, "examples/embedding/launch-selection.clp")));
   await writeFile(join(consumerDirectory, "consumer.cts"), `
@@ -283,6 +293,36 @@ try {
   runCommand(process.execPath, ["--input-type=module", "-e", moduleSmoke], {
     cwd: consumerDirectory,
   });
+
+  // Every addon that a load attempts to open, including a rejected one.
+  const recordAddons = `
+    const assert = require("node:assert/strict");
+    const { existsSync, realpathSync } = require("node:fs");
+    const Module = require("node:module");
+    const opened = [];
+    const openAddon = Module._extensions[".node"];
+    Module._extensions[".node"] = (module, filename) => {
+      opened.push(filename);
+      return openAddon(module, filename);
+    };
+    assert.ok(existsSync(${JSON.stringify(siblingAddon)}));
+  `;
+  runCommand(process.execPath, ["-e", `${recordAddons}
+    const { Engine } = require("@ferric-rules/node");
+    new Engine().close();
+    assert.deepEqual(opened, [realpathSync(require.resolve(${JSON.stringify(target.packageName)}))]);
+  `], { cwd: consumerDirectory });
+
+  // Without the declared package the loader fails; it does not fall back to
+  // the sibling. This removes the addon, so it stays the last check.
+  await rm(join(consumerDirectory, "node_modules", ...target.packageName.split("/")), { recursive: true });
+  runCommand(process.execPath, ["-e", `${recordAddons}
+    assert.throws(
+      () => require("@ferric-rules/node"),
+      (error) => error.message.includes(${JSON.stringify(`Could not load ${target.packageName}@${mainPackage.version}`)}),
+    );
+    assert.deepEqual(opened, []);
+  `], { cwd: consumerDirectory });
 
   console.log(
     `clean npm host consumer passed for ${target.id}: ` +

@@ -370,6 +370,7 @@ E-017 independently validates the waiting-entry limit before construction.
 Must include:
 - Entrypoint exports availability (`G-001`).
 - Native load failure is explicit and deterministic (`G-002`).
+- A packed install never probes the source-checkout addon path (`G-005`).
 - Runtime smoke checks across documented import patterns.
 
 ## 5. Test Data and Fixtures
