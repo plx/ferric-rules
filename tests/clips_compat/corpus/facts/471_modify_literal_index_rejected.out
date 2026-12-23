@@ -1,0 +1,7 @@
+
+[TMPLTFUN1] Fact-indexes can only be used by modify as a top level command.
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (modify 1

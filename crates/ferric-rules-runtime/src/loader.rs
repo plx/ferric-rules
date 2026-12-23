@@ -33,7 +33,7 @@ use crate::forward_references::ForwardReferences;
 use crate::functions::{insert_module_entry, remove_module_entry, UserFunction};
 use crate::templates::RegisteredTemplate;
 use crate::tracing_support::{ferric_event, ferric_span};
-use crate::variable_validation::{variable_name, CheckedReads};
+use crate::variable_validation::{variable_name, CheckedReads, InvalidBody};
 // GenericRegistry accessed via self.generics (field on Engine)
 
 /// Derived name index, rebuilt from definitions when restoring a snapshot.
@@ -1134,7 +1134,9 @@ impl Engine {
         }
         for action in &rule.actions {
             let expressions = crate::effects::evaluated_arguments(self, module, &action.call);
-            self.validate_global_references(expressions, module, true)?;
+            self.validate_global_references(expressions.clone(), module, true)?;
+            Self::validate_fact_mutation(&action.call, false)?;
+            self.validate_fact_mutations(expressions, module, false)?;
         }
         load.result.rules.push(rule.clone());
         self.define_or_defer(CallingConstruct::Rule(Box::new(rule)), module, load)
@@ -1282,6 +1284,7 @@ impl Engine {
         for expression in expressions {
             self.validate_expression_query_structure(expression, module)?;
         }
+        self.validate_fact_mutations(expressions.to_vec(), module, false)?;
         self.validate_global_references(expressions.to_vec(), module, true)
     }
 
@@ -1880,6 +1883,7 @@ impl Engine {
             )
             .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
             self.validate_expression_query_declarations(&def.value, current_module, None)?;
+            self.validate_fact_mutations(vec![&def.value], current_module, false)?;
 
             // Translate the init-value expression.  This must happen before we
             // construct the EvalContext because from_action_expr also needs
@@ -2213,6 +2217,7 @@ impl Engine {
                     self.validate_expression_callable_name(
                         &call.name, &call.span, module, context,
                     )?;
+                    Self::validate_fact_mutation(call, false)?;
                     self.validate_builtin_call(call, module)?;
                     pending.extend(crate::effects::evaluated_arguments(self, module, call));
                 } else {
@@ -2264,7 +2269,7 @@ impl Engine {
                             self.resolve_template_id(&fact_pattern.name, current_module)
                         {
                             let registered = &self.template_defs[template_id];
-                            let slots = self.validate_supplied_slots(
+                            let slots = self.validate_asserted_slots(
                                 registered,
                                 &fact_pattern.args,
                                 &fact_pattern.span,
@@ -2387,23 +2392,108 @@ impl Engine {
         }
     }
 
-    /// Check the slots that source supplies to a fact, as CLIPS does when it
-    /// parses them: their names, and what is known of their values.
-    pub(crate) fn validate_supplied_slots<'a>(
+    /// Check every `modify` and `duplicate` in `expressions`.
+    pub(crate) fn validate_fact_mutations(
+        &self,
+        mut expressions: Vec<&ActionExpr>,
+        module: crate::modules::ModuleId,
+        top_level: bool,
+    ) -> Result<(), LoadError> {
+        while let Some(expression) = expressions.pop() {
+            if let ActionExpr::FunctionCall(call) = expression {
+                Self::validate_fact_mutation(call, top_level)?;
+                expressions.extend(crate::effects::evaluated_arguments(self, module, call));
+            } else {
+                expression.push_children(&mut expressions);
+            }
+        }
+        Ok(())
+    }
+
+    /// Check what CLIPS requires of a `modify` or `duplicate` whatever its
+    /// target turns out to be. Only a top-level command may name a fact by a
+    /// literal index. Ferric also accepts a call as the target.
+    fn validate_fact_mutation(call: &FunctionCall, top_level: bool) -> Result<(), LoadError> {
+        let name = &call.name;
+        if !matches!(name.as_str(), "modify" | "duplicate") {
+            return Ok(());
+        }
+        let reject = |detail: &str| Err(Self::compile_error_at(&call.span, detail));
+        let (target, slots) = call
+            .args
+            .split_first()
+            .map_or((None, &[][..]), |(target, slots)| (Some(target), slots));
+        let valid_target = match target {
+            Some(ActionExpr::Literal(literal)) => {
+                if matches!(literal.value, LiteralKind::Integer(_)) && !top_level {
+                    return reject(&format!(
+                        "[TMPLTFUN1] Fact-indexes can only be used by {name} as a top level command"
+                    ));
+                }
+                matches!(literal.value, LiteralKind::Integer(_))
+            }
+            Some(ActionExpr::Variable(variable, _)) => !variable.starts_with("$?"),
+            Some(_) => true,
+            None => false,
+        };
+        if !valid_target {
+            return reject(&format!(
+                "[ARGACCES5] Function {name} expected argument #1 to be of type fact-address or fact-index"
+            ));
+        }
+        let mut seen = HashSet::new();
+        for slot in slots {
+            let ActionExpr::FunctionCall(slot) = slot else {
+                return reject(
+                    "[PRNTUTIL2] Syntax Error: Check appropriate syntax for duplicate/modify function",
+                );
+            };
+            if !seen.insert(&slot.name) {
+                return reject(&format!(
+                    "[PRNTUTIL5] The slot {} has already been parsed",
+                    slot.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the slots that an assertion or a deffacts supplies to a fact, as
+    /// CLIPS does when it parses them: their names, and what is known of their
+    /// values.
+    pub(crate) fn validate_asserted_slots<'a>(
         &self,
         template: &RegisteredTemplate,
-        overrides: &'a [ActionExpr],
+        slots: &'a [ActionExpr],
         span: &Span,
     ) -> Result<Vec<(usize, &'a FunctionCall)>, LoadError> {
         let slots = template
-            .slot_overrides(overrides)
+            .slot_overrides(slots)
             .map_err(|message| Self::compile_error_at(span, &message))?;
         for (index, slot) in &slots {
             template
-                .validate_supplied_slot(*index, &slot.args, &self.symbol_table)
+                .validate_asserted_slot(*index, &slot.args, &self.symbol_table)
                 .map_err(|message| Self::compile_error_at(&slot.span, &message))?;
         }
         Ok(slots)
+    }
+
+    /// [`Self::validate_asserted_slots`] for a `modify` or `duplicate` of a fact
+    /// that a pattern of `template` matched.
+    pub(crate) fn validate_replaced_slots(
+        &self,
+        template: &RegisteredTemplate,
+        slots: &[ActionExpr],
+        span: &Span,
+    ) -> Result<(), LoadError> {
+        let slots = template
+            .slot_overrides(slots)
+            .map_err(|message| Self::compile_error_at(span, &message))?;
+        slots.into_iter().try_for_each(|(index, slot)| {
+            template
+                .validate_supplied_slot(index, &slot.args, &self.symbol_table)
+                .map_err(|message| Self::compile_error_at(&slot.span, &message))
+        })
     }
 
     #[allow(clippy::too_many_lines)] // Mirrors every structured expression and its query scope.
@@ -4130,15 +4220,18 @@ impl Engine {
             self,
             self.module_registry.current_module(),
             &rule.actions,
+            &flat_patterns,
             &exported_variables,
         )
-        .map_err(|mut undefined| {
-            if existential_locals.contains(&undefined.name) {
-                undefined
-                    .name
-                    .push_str(" (not exported by existential or negated conditional element)");
+        .map_err(|mut invalid| {
+            if let InvalidBody::Undefined(undefined) = &mut invalid {
+                if existential_locals.contains(&undefined.name) {
+                    undefined
+                        .name
+                        .push_str(" (not exported by existential or negated conditional element)");
+                }
             }
-            undefined.into_error(&format!("RHS of defrule `{}`", rule.name))
+            invalid.into_error(&format!("RHS of defrule `{}`", rule.name))
         })?;
 
         Ok(TranslatedRule {

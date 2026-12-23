@@ -67,7 +67,8 @@ fn duplicate_suppression_and_missing_mutation_targets_return_false() {
         (bind ?b (assert (p (v 2))))
         (printout t (assert (p (v 1))) " " (duplicate ?a) " ")
         (printout t (modify ?b (v 1)) " " (fact-existp ?b) crlf)
-        (printout t (modify 99 (v 3)) " " (duplicate 98 (v 4)) " continued" crlf)
+        (bind ?i 99)
+        (printout t (modify ?i (v 3)) " " (duplicate ?i (v 4)) " continued" crlf)
         (bind ?c (modify ?a (v 1)))
         (printout t (fact-index ?a) " " (fact-index ?c) crlf))
     "#);
@@ -488,12 +489,12 @@ fn syntax_slots_do_not_declare_phantom_callable_query_variables() {
     for body in [
         "(assert (box (bind ?ghost)))",
         "(assert (bind ?ghost))",
-        "(modify 1 (bind ?ghost))",
-        "(duplicate 1 (bind ?ghost))",
+        "(modify ?x (bind ?ghost))",
+        "(duplicate ?x (bind ?ghost))",
     ] {
         for definition in [
-            format!("(deffunction invalid () {body} (any-factp ((?q item)) (= ?ghost 1)))"),
-            format!("(defmethod invalid () {body} (any-factp ((?q item)) (= ?ghost 1)))"),
+            format!("(deffunction invalid (?x) {body} (any-factp ((?q item)) (= ?ghost 1)))"),
+            format!("(defmethod invalid (?x) {body} (any-factp ((?q item)) (= ?ghost 1)))"),
         ] {
             let mut engine = Engine::new(EngineConfig::utf8());
             engine

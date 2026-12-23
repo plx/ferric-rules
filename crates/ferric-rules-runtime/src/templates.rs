@@ -121,10 +121,7 @@ impl RegisteredTemplate {
             match supplied_fields(expression) {
                 SuppliedFields::One(_) => minimum += 1,
                 SuppliedFields::Multifield if single => {
-                    return Err(format!(
-                        "[TMPLTDEF2] single-field slot `{}` in template `{}` requires one scalar value",
-                        self.slot_names[index], self.name
-                    ));
+                    return Err(self.not_scalar(index));
                 }
                 SuppliedFields::Multifield | SuppliedFields::Unknown => complete = false,
             }
@@ -153,6 +150,29 @@ impl RegisteredTemplate {
             }
         }
         Ok(())
+    }
+
+    /// [`Self::validate_supplied_slot`] for an assertion or a deffacts. CLIPS
+    /// also refuses a `$?` variable there in a single-field slot; `modify` and
+    /// `duplicate` read it like the `?` spelling.
+    pub fn validate_asserted_slot(
+        &self,
+        index: usize,
+        expressions: &[ActionExpr],
+        symbols: &SymbolTable,
+    ) -> Result<(), String> {
+        let multifield = |expression: &ActionExpr| matches!(expression, ActionExpr::Variable(name, _) if name.starts_with("$?"));
+        if self.slot_types[index] == SlotType::Single && expressions.iter().any(multifield) {
+            return Err(self.not_scalar(index));
+        }
+        self.validate_supplied_slot(index, expressions, symbols)
+    }
+
+    fn not_scalar(&self, index: usize) -> String {
+        format!(
+            "[TMPLTDEF2] single-field slot `{}` in template `{}` requires one scalar value",
+            self.slot_names[index], self.name
+        )
     }
 
     fn constraint_error(&self, index: usize, reason: &str) -> String {
@@ -353,7 +373,7 @@ mod tests {
     fn load_time_types_check_constants_and_declared_results() {
         let mut template = make_template("sample", vec!["items".to_owned()]);
         template.allowed_types[0] = Some(vec![SlotValueType::Integer]);
-        let single = ["(create$ 1)", "(explode$ ?x)", "$?x"];
+        let single = ["(create$ 1)", "(explode$ ?x)"];
         let either = [
             "1",
             "a",
@@ -365,11 +385,26 @@ mod tests {
             "(printout t x)",
             "(if ?x then a)",
             "?x",
+            "$?x",
         ];
-        let known = ["1", "(+ 1 2)", "(printout t x)", "(if ?x then a)", "?x"];
+        let known = [
+            "1",
+            "(+ 1 2)",
+            "(printout t x)",
+            "(if ?x then a)",
+            "?x",
+            "$?x",
+        ];
         assert_eq!(accepted(&template, &single), [""; 0]);
         assert_eq!(accepted(&template, &either), known);
+        let asserted = |template: &RegisteredTemplate| {
+            template
+                .validate_asserted_slot(0, &expressions("$?x"), &SymbolTable::new())
+                .is_ok()
+        };
+        assert!(!asserted(&template));
         template.slot_types[0] = SlotType::Multi;
+        assert!(asserted(&template));
         assert_eq!(accepted(&template, &single), single);
         assert_eq!(accepted(&template, &either), known);
         assert_eq!(accepted(&template, &["?x a", "(create$ a) a"]), [""; 0]);

@@ -433,6 +433,7 @@ impl Engine {
         )
         .map_err(|(span, message)| invalid_at(span, &message))?;
         self.validate_expression_query_declarations(expression, module, None)?;
+        self.validate_fact_mutations(vec![expression], module, true)?;
         crate::variable_validation::check_body(
             self,
             module,
@@ -470,6 +471,7 @@ impl Engine {
         )
         .map_err(|(span, message)| invalid_at(span, &message))?;
         self.validate_expression_query_declarations(expression, module, None)?;
+        self.validate_fact_mutations(vec![expression], module, false)?;
         self.validate_action_expr_as_expression(expression, module, "salience", &HashSet::new())?;
         evaluator::from_action_expr(expression, &mut self.symbol_table, &self.config)
             .map_err(|error| LoadError::Compile(format!("salience: {error}")))
@@ -530,6 +532,8 @@ impl Engine {
         )
         .map_err(|(span, message)| invalid_at(span, &message))?;
         self.validate_expression_query_declarations(expression, module, None)?;
+        // Only the fields of a top-level assertion are a top-level command.
+        self.validate_fact_mutations(vec![expression], module, allow_local_reads)?;
         self.validate_action_expr_as_expression(
             expression,
             module,
@@ -577,7 +581,7 @@ impl Engine {
             .cloned()
             .map(ActionExpr::FunctionCall)
             .collect();
-        let validated = self.validate_supplied_slots(&template, &overrides, &span)?;
+        let validated = self.validate_asserted_slots(&template, &overrides, &span)?;
         self.declare_expression_query_order(
             validated.iter().flat_map(|(_, slot)| &slot.args),
             module,

@@ -297,9 +297,6 @@ pub(crate) fn supplied_fields(expression: &ActionExpr) -> SuppliedFields {
             SuppliedFields::One(None)
         }
         (Some(types), _) => SuppliedFields::One(Some(types)),
-        (None, ActionExpr::Variable(name, _)) if name.starts_with("$?") => {
-            SuppliedFields::Multifield
-        }
         (None, _) => SuppliedFields::Unknown,
     }
 }

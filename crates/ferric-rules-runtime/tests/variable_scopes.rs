@@ -89,7 +89,7 @@ fn every_body_rejects_a_variable_it_does_not_define() {
         ("(create$ (expand$ $?z))", "z"),
         ("(assert (a ?z))", "z"),
         ("(assert (p (n ?z)))", "z"),
-        ("(modify 1 (n ?z))", "z"),
+        ("(do-for-fact ((?f p)) TRUE (modify ?f (n ?z)))", "z"),
         ("(if FALSE then ?z)", "z"),
         ("(switch 1 (case ?z then 1))", "z"),
         ("(loop-for-count (?i 1 ?i) 1)", "i"),

@@ -14870,6 +14870,99 @@
         "assert",
         "default"
       ]
+    },
+    {
+      "path": "facts/471_modify_literal_range_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modify",
+        "template-constraints",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/471_duplicate_literal_type_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "duplicate",
+        "template-constraints",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/471_modify_cardinality_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modify",
+        "cardinality",
+        "template-constraints",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/471_modify_unknown_slot_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modify",
+        "template-slots",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/471_or_variant_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modify",
+        "or",
+        "template-constraints",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/471_duplicate_slot_twice_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "duplicate",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/471_modify_literal_index_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modify",
+        "fact-index",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/471_modify_symbol_target_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modify",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/471_unchecked_targets_load.clp",
+      "level": "interaction",
+      "covers": [
+        "modify",
+        "duplicate",
+        "fact-query",
+        "progn$",
+        "deffunction",
+        "template-constraints"
+      ]
     }
   ]
 }

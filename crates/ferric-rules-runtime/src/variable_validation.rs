@@ -6,9 +6,13 @@
 //! before its `bind` is a run-time error. Loop variables and fact-query members
 //! are visible only inside their form. Conditions read only what an earlier
 //! condition of the same scope binds.
+//!
+//! The same scopes decide whether a `modify` or `duplicate` changes a fact that
+//! a rule's pattern matched, whose template CLIPS then checks at load too.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use ferric_rules_core::TemplateId;
 use ferric_rules_parser::{
     Action, ActionExpr, Constraint, FunctionCall, LiteralKind, Pattern, RuleConstruct, SExpr, Span,
 };
@@ -68,7 +72,25 @@ impl UndefinedVariable {
     }
 }
 
-/// Which reads [`VariableReads`] reports.
+/// What makes a body invalid.
+pub(crate) enum InvalidBody {
+    Undefined(UndefinedVariable),
+    /// A `modify` or `duplicate` that cannot suit the template of its target.
+    Slots(LoadError),
+}
+
+impl InvalidBody {
+    pub(crate) fn into_error(self, construct: &str) -> LoadError {
+        match self {
+            Self::Undefined(undefined) => undefined.into_error(construct),
+            Self::Slots(error) => error,
+        }
+    }
+}
+
+type BodyResult = Result<(), InvalidBody>;
+
+/// Which reads [`Body`] reports.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CheckedReads {
     All,
@@ -98,9 +120,11 @@ impl Lexical<'_> {
     }
 }
 
-struct VariableReads<'a> {
+struct Body<'a> {
     engine: &'a Engine,
     module: ModuleId,
+    /// The templates of the facts that a rule's pattern addresses name.
+    fact_templates: HashMap<&'a str, TemplateId>,
     /// Names defined outside the checked expressions.
     names: &'a HashSet<String>,
     /// Names that the checked expressions themselves bind.
@@ -108,26 +132,29 @@ struct VariableReads<'a> {
     lexical: Vec<Lexical<'a>>,
 }
 
-/// Find a read of a variable that a construct's body does not define. `names`
-/// are its parameters or, for a rule, the variables of its conditions.
+/// Find a read of a variable that a callable's body does not define. `names`
+/// are its parameters.
 pub(crate) fn check_body<'a>(
     engine: &'a Engine,
     module: ModuleId,
     body: impl Iterator<Item = &'a ActionExpr> + Clone,
     names: &'a HashSet<String>,
     checked: CheckedReads,
-) -> Result<(), UndefinedVariable> {
+) -> BodyResult {
     let bound = bound_variables(engine, module, body.clone().collect());
-    VariableReads::new(engine, module, names, bound).check_all(body, checked)
+    Body::new(engine, module, names, bound).check_all(body, checked)
 }
 
-/// Like [`check_body`], for a rule's actions.
+/// Like [`check_body`], for the actions of a rule without disjunctions, whose
+/// conditions define `names`. As CLIPS does, also check the slots that a
+/// `modify` or `duplicate` supplies to a fact that `patterns` matched.
 pub(crate) fn check_actions<'a>(
     engine: &'a Engine,
     module: ModuleId,
     actions: &'a [Action],
+    patterns: &[&'a Pattern],
     names: &'a HashSet<String>,
-) -> Result<(), UndefinedVariable> {
+) -> BodyResult {
     let arguments = actions
         .iter()
         .flat_map(|action| crate::effects::evaluated_arguments(engine, module, &action.call));
@@ -137,10 +164,26 @@ pub(crate) fn check_actions<'a>(
             .iter()
             .filter_map(|action| bound_variable(&action.call)),
     );
-    let mut reads = VariableReads::new(engine, module, names, bound);
+    let mut body = Body::new(engine, module, names, bound);
+    for pattern in patterns {
+        let Pattern::Assigned {
+            variable, pattern, ..
+        } = pattern
+        else {
+            continue;
+        };
+        let relation = match pattern.as_ref() {
+            Pattern::Ordered(ordered) => &ordered.relation,
+            Pattern::Template(template) => &template.template,
+            _ => continue,
+        };
+        if let Ok(template) = engine.resolve_template_id(relation, module) {
+            body.fact_templates.entry(variable).or_insert(template);
+        }
+    }
     actions
         .iter()
-        .try_for_each(|action| reads.check_call(&action.call, CheckedReads::All))
+        .try_for_each(|action| body.check_call(&action.call, CheckedReads::All))
 }
 
 /// Find a read of a variable outside `names` in an expression that cannot read
@@ -150,11 +193,11 @@ pub(crate) fn check_closed_expression<'a>(
     module: ModuleId,
     expression: &'a ActionExpr,
     names: &'a HashSet<String>,
-) -> Result<(), UndefinedVariable> {
-    VariableReads::new(engine, module, names, HashSet::new()).check(expression, CheckedReads::All)
+) -> BodyResult {
+    Body::new(engine, module, names, HashSet::new()).check(expression, CheckedReads::All)
 }
 
-impl<'a> VariableReads<'a> {
+impl<'a> Body<'a> {
     fn new(
         engine: &'a Engine,
         module: ModuleId,
@@ -164,6 +207,7 @@ impl<'a> VariableReads<'a> {
         Self {
             engine,
             module,
+            fact_templates: HashMap::new(),
             names,
             bound,
             lexical: Vec::new(),
@@ -178,7 +222,7 @@ impl<'a> VariableReads<'a> {
         &mut self,
         expressions: impl IntoIterator<Item = &'a ActionExpr>,
         checked: CheckedReads,
-    ) -> Result<(), UndefinedVariable> {
+    ) -> BodyResult {
         expressions
             .into_iter()
             .try_for_each(|expression| self.check(expression, checked))
@@ -187,8 +231,8 @@ impl<'a> VariableReads<'a> {
     fn within(
         &mut self,
         lexical: impl IntoIterator<Item = Lexical<'a>>,
-        check: impl FnOnce(&mut Self) -> Result<(), UndefinedVariable>,
-    ) -> Result<(), UndefinedVariable> {
+        check: impl FnOnce(&mut Self) -> BodyResult,
+    ) -> BodyResult {
         let outer = self.lexical.len();
         self.lexical.extend(lexical);
         let result = check(self);
@@ -196,11 +240,7 @@ impl<'a> VariableReads<'a> {
         result
     }
 
-    fn check(
-        &mut self,
-        expression: &'a ActionExpr,
-        checked: CheckedReads,
-    ) -> Result<(), UndefinedVariable> {
+    fn check(&mut self, expression: &'a ActionExpr, checked: CheckedReads) -> BodyResult {
         match expression {
             ActionExpr::Variable(name, span) => {
                 let name = variable_name(name);
@@ -211,10 +251,10 @@ impl<'a> VariableReads<'a> {
                 if defined {
                     Ok(())
                 } else {
-                    Err(UndefinedVariable {
+                    Err(InvalidBody::Undefined(UndefinedVariable {
                         name: name.to_owned(),
                         span: *span,
-                    })
+                    }))
                 }
             }
             ActionExpr::FunctionCall(call) => self.check_call(call, checked),
@@ -228,7 +268,7 @@ impl<'a> VariableReads<'a> {
                 self.check(start, checked)?;
                 self.check(end, checked)?;
                 let count = var_name.as_deref().map(Lexical::LoopCount);
-                self.within(count, |reads| reads.check_all(body, checked))
+                self.within(count, |scope| scope.check_all(body, checked))
             }
             ActionExpr::Progn {
                 var_name,
@@ -237,8 +277,8 @@ impl<'a> VariableReads<'a> {
                 ..
             } => {
                 self.check(list_expr, checked)?;
-                self.within([Lexical::Field(var_name)], |reads| {
-                    reads.check_all(body, checked)
+                self.within([Lexical::Field(var_name)], |scope| {
+                    scope.check_all(body, checked)
                 })
             }
             ActionExpr::QueryAction {
@@ -259,9 +299,9 @@ impl<'a> VariableReads<'a> {
                 let members = bindings
                     .iter()
                     .map(|binding| Lexical::Member(&binding.variable));
-                self.within(members, |reads| {
-                    reads.check(query, predicate)?;
-                    reads.check_all(body, checked)
+                self.within(members, |scope| {
+                    scope.check(query, predicate)?;
+                    scope.check_all(body, checked)
                 })
             }
             ActionExpr::If { .. } | ActionExpr::While { .. } | ActionExpr::Switch { .. } => {
@@ -273,11 +313,7 @@ impl<'a> VariableReads<'a> {
         }
     }
 
-    fn check_call(
-        &mut self,
-        call: &'a FunctionCall,
-        checked: CheckedReads,
-    ) -> Result<(), UndefinedVariable> {
+    fn check_call(&mut self, call: &'a FunctionCall, checked: CheckedReads) -> BodyResult {
         // The parser keeps `?member:slot` as a call on the member's name. It is
         // a slot reference only inside a query of that member, whatever a loop
         // in between binds, and otherwise an ordinary variable.
@@ -298,12 +334,36 @@ impl<'a> VariableReads<'a> {
                 if self.defines(&name) {
                     return Ok(());
                 }
-                return Err(UndefinedVariable { name, span: *span });
+                return Err(InvalidBody::Undefined(UndefinedVariable {
+                    name,
+                    span: *span,
+                }));
             }
         }
+        self.check_slots(call)?;
         let target = usize::from(bound_variable(call).is_some());
         let arguments = crate::effects::evaluated_arguments(self.engine, self.module, call);
         self.check_all(arguments.into_iter().skip(target), checked)
+    }
+
+    /// Check a `modify` or `duplicate` of a pattern's address. The name decides,
+    /// even after a `bind` to something else, unless a loop variable or query
+    /// member of that name hides it.
+    fn check_slots(&self, call: &'a FunctionCall) -> BodyResult {
+        let ("modify" | "duplicate", Some((ActionExpr::Variable(target, _), slots))) =
+            (call.name.as_str(), call.args.split_first())
+        else {
+            return Ok(());
+        };
+        let Some(template) = self.fact_templates.get(target.as_str()) else {
+            return Ok(());
+        };
+        if self.lexical.iter().any(|lexical| lexical.defines(target)) {
+            return Ok(());
+        }
+        self.engine
+            .validate_replaced_slots(&self.engine.template_defs[*template], slots, &call.span)
+            .map_err(InvalidBody::Slots)
     }
 }
 
@@ -477,8 +537,14 @@ impl Conditions<'_> {
         let Ok(action) = ferric_rules_parser::interpret_action_expr(expression) else {
             return Ok(());
         };
-        check_closed_expression(self.engine, self.module, &action, bound)
-            .map_err(|undefined| self.unbound(&undefined.name, &expression.span(), reason))
+        check_closed_expression(self.engine, self.module, &action, bound).map_err(|invalid| {
+            match invalid {
+                InvalidBody::Undefined(undefined) => {
+                    self.unbound(&undefined.name, &expression.span(), reason)
+                }
+                InvalidBody::Slots(error) => error,
+            }
+        })
     }
 
     fn unbound(&self, name: &str, span: &Span, reason: &str) -> LoadError {

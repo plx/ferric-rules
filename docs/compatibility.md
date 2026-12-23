@@ -2021,6 +2021,17 @@ to `fact-index`, and a literal STRING slot name to `fact-slot-value` reject the
 containing rule at load with `ARGACCES5`. A SYMBOL literal designator loads and
 is checked when evaluated.
 
+`modify` and `duplicate` take a variable or a global that holds an address or an
+index. As in CLIPS, a literal index is accepted only in a top-level command,
+not in a construct or in `eval` source (`[TMPLTFUN1]`). Any other literal target
+(`[ARGACCES5]`) and a slot that is given twice (`[PRNTUTIL5]`) are rejected at
+load. When a rule names the address of one of its own patterns, `?f <- (item)`,
+the slots are also checked against the template at load, like those of an
+`assert` (see [Slots](#slots)): an unknown slot, a constant that violates a
+constraint, or a multifield for a single-field slot rejects the rule. Any other
+target is checked when the action runs. Ferric also accepts a call as the
+target, as in `(modify (nth$ 1 ?found) (n 2))`, which CLIPS 6.30 rejects.
+
 A missing or negative fact index, or a designator that is neither an address
 nor an INTEGER, also returns `FALSE` from `fact-existp`, `fact-relation`,
 `fact-slot-names`, and `fact-slot-value`, and the rule continues. `fact-index`

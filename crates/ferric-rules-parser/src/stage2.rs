@@ -2332,14 +2332,13 @@ fn interpret_fact_mutation_call(
 ) -> Result<FunctionCall, InterpretError> {
     let mut args = Vec::new();
 
-    // First arg is the fact variable, parse as normal action expression
-    if let Some(first) = rest.first() {
-        args.push(interpret_action_expr_inner(first)?);
-    }
-
-    // Remaining args are slot-value pairs: parse without keyword interception
-    for slot_expr in &rest[1..] {
-        args.push(interpret_action_expr_as_slot_pair(slot_expr)?);
+    // The first argument is the fact variable, parsed as a normal expression.
+    // The rest are slot-value pairs, parsed without keyword interception.
+    if let Some((target, slots)) = rest.split_first() {
+        args.push(interpret_action_expr_inner(target)?);
+        for slot in slots {
+            args.push(interpret_action_expr_as_slot_pair(slot)?);
+        }
     }
 
     Ok(FunctionCall {

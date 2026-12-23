@@ -186,6 +186,13 @@ These used to load and fail, or silently never match, when they ran:
   call has an unsuitable result type, or whose known fields already exceed the
   slot's cardinality (`[CSTRNCHK1]`), and a call that returns a multifield, or a
   `$?` variable, in a single-field slot (`[TMPLTDEF2]`).
+- A `modify` or `duplicate` of a rule's own pattern address whose slots cannot
+  suit the template: an unknown slot (`[TMPLTDEF1]`), a constant that violates
+  a constraint (`[CSTRNCHK1]`), or not one value for a single-field slot
+  (`[TMPLTDEF2]`).
+- A `modify` or `duplicate` in a construct with a literal target, such as
+  `(modify 1 (n 2))` (`[TMPLTFUN1]`, `[ARGACCES5]`), or with a slot given twice
+  (`[PRNTUTIL5]`). Bind the index to a variable first, or match the fact.
 
 A rule may now read a local above its `bind`, which was rejected before. A
 deffunction or defgeneric named `atan2`, `ceiling`, `floor` or `println` now

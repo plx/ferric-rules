@@ -191,7 +191,8 @@ fn host_template_assertion_keeps_its_template_while_defaults_build() {
     engine
         .load_str(
             "(defrule r ?f <- (p (x ?x))
-          => (printout t ?x \" \" (fact-slot-names ?f) crlf) (modify ?f (z 3)))",
+          => (printout t ?x \" \" (fact-slot-names ?f) crlf)
+             (bind ?g ?f) (modify ?g (z 3)))",
         )
         .unwrap();
     assert_eq!(

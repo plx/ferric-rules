@@ -1436,7 +1436,8 @@ mod tests {
             (defrule bad
                 ?f <- (person (name ?n))
                 =>
-                (modify ?f (nonexistent value)))
+                (bind ?g ?f)
+                (modify ?g (nonexistent value)))
             (deffacts startup (person (name Alice)))
         ",
         );

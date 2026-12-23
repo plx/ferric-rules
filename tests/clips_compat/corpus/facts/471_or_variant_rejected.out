@@ -1,0 +1,10 @@
+
+[CSTRNCHK1] A literal slot value found in the modify command
+does not fall in the allowed range 1 to 5 for slot n.
+
+ERROR:
+(defrule MAIN::r
+   (or  ?f <- (other)
+        ?f <- (item (n 1)))
+   =>
+   (modify ?f (n 99)))
