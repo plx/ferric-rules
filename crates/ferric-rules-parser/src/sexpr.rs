@@ -1023,11 +1023,21 @@ mod first_expression_tests {
         let parsed = parse_first_sexpr("; comment\r\n(a \"()\\\"\" (b)) garbage", FileId(0));
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         assert_eq!(parsed.exprs[0].as_list().unwrap().len(), 3);
-        for source in [") (valid)", "(a", "\"unterminated", "\0 7"] {
+        for source in [") (valid)", "(a", "(a\0)", "\"unterminated", "\x0b 7"] {
             assert!(
                 !parse_first_sexpr(source, FileId(0)).errors.is_empty(),
                 "{source:?}"
             );
+        }
+    }
+
+    /// NUL and ETX end the source, so nothing after them is the first form.
+    #[test]
+    fn finds_no_expression_before_an_end_of_source_character() {
+        for source in ["", "; comment", "\0 7", " \x03 7"] {
+            let parsed = parse_first_sexpr(source, FileId(0));
+            assert!(parsed.errors.is_empty(), "{source:?}: {:?}", parsed.errors);
+            assert!(parsed.exprs.is_empty(), "{source:?}");
         }
     }
 }

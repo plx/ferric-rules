@@ -1624,7 +1624,9 @@ exponents such as `5e` are single symbols. Source integers outside the signed
 does not emit the `[SCANNER1]` notice. This includes `load-facts` at run
 time, where CLIPS prints that warning within the program's output for each
 overflowing integer and Ferric prints nothing. Comments end at CR or LF,
-including files that use CR-only line endings.
+including files that use CR-only line endings. A form feed is whitespace
+within a line. A NUL or ETX (U+0003) between tokens ends the source, so the
+text after it is not read.
 
 In source strings, as in CLIPS, a backslash makes the next character literal:
 `"a\"b"` contains a quote and `"a\\b"` one backslash, but `"a\nb"` is `anb`

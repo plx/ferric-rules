@@ -2,7 +2,9 @@
 //! and string escapes.
 
 use ferric_rules_core::Fact;
-use ferric_rules_runtime::{Engine, EngineConfig, HaltReason, LoadError, RunLimit, Value};
+use ferric_rules_runtime::{
+    Engine, EngineConfig, HaltReason, LoadError, RunLimit, RunResult, Value,
+};
 
 fn single_field(engine: &Engine, relation: &str) -> Value {
     let facts = engine.find_facts(relation).unwrap();
@@ -93,39 +95,75 @@ fn source_integer_overflow_is_saturated_without_scanner_notices() {
     assert!(single_field(&engine, "negative").structural_eq(&Value::Integer(i64::MIN)));
 }
 
-#[test]
-fn load_facts_uses_the_same_scanner_for_ordered_and_template_fields() {
+/// Runs `rules` and a rule that prints the result of `load-facts` on a file
+/// holding `contents`.
+fn run_load_facts(contents: &str, rules: &str) -> (Engine, RunResult) {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("numeric.fct");
-    std::fs::write(
-        &path,
-        "; CR-only facts\r(ordered 1st .5 5e 99999999999999999999 12é)\r\
-         ; template follows\r(item (n 1.e3) (tags 0x10 -.5e1 1e+))\r",
-    )
-    .unwrap();
+    let path = directory.path().join("facts.fct");
+    std::fs::write(&path, contents).unwrap();
     let escaped = path
         .to_str()
         .unwrap()
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
     let mut engine = Engine::with_rules_config(
-        &format!(
-            "(deftemplate item (slot n) (multislot tags))
-             (defrule read => (load-facts \"{escaped}\"))
-             (defrule check (ordered $?fields) (item (n ?n) (tags $?tags))
-               => (printout t ?fields crlf ?n \" \" ?tags crlf))"
-        ),
+        &format!("{rules} (defrule read => (printout t (load-facts \"{escaped}\") crlf))"),
         EngineConfig::utf8(),
     )
     .unwrap();
     let result = engine.run(RunLimit::Unlimited).unwrap();
+    (engine, result)
+}
+
+#[test]
+fn load_facts_uses_the_same_scanner_for_ordered_and_template_fields() {
+    let (engine, result) = run_load_facts(
+        "; CR-only facts\r(ordered 1st .5 5e 99999999999999999999 12é)\r\
+         ; template follows\r(item (n 1.e3) (tags 0x10 -.5e1 1e+))\r",
+        "(deftemplate item (slot n) (multislot tags))
+         (defrule check (ordered $?fields) (item (n ?n) (tags $?tags))
+           => (printout t ?fields crlf ?n \" \" ?tags crlf))",
+    );
     assert_eq!(result.rules_fired, 2);
     assert_eq!(result.halt_reason, HaltReason::AgendaEmpty);
     assert!(engine.action_diagnostics().is_empty());
     assert_eq!(
         engine.get_output("t"),
-        Some("(1st 0.5 5e 9223372036854775807 12é)\n1000.0 (0x10 -5.0 1e+)\n")
+        Some("TRUE\n(1st 0.5 5e 9223372036854775807 12é)\n1000.0 (0x10 -5.0 1e+)\n")
     );
+}
+
+/// As in CLIPS 6.30, form feed separates tokens in every kind of source text,
+/// and NUL or ETX between tokens ends it.
+#[test]
+fn every_source_entry_reads_form_feed_and_end_of_source_characters() {
+    for end in ['\0', '\x03'] {
+        let facts = format!("\x0c(a\x0c1\x0c2)\x0c(b 3){end} (c 4) (");
+        let (engine, _) = run_load_facts(&facts, "");
+        assert_eq!(engine.get_output("t"), Some("TRUE\n"), "{end:?}");
+        assert!(engine.action_diagnostics().is_empty(), "{end:?}");
+        for (relation, count) in [("a", 1), ("b", 1), ("c", 0)] {
+            assert_eq!(engine.find_facts(relation).unwrap().len(), count);
+        }
+
+        let mut engine = Engine::new(EngineConfig::utf8());
+        engine
+            .load_str(&format!(
+                "(defrule\x0cr => (printout t (eval \"(+\x0c1\x0c2)\")\x0c\" \"
+                   (build \"(defrule\x0cb\x0c=>)\") \" \" (assert-string \"(x\x0c1)\") crlf))
+                 {end} (defrule unread => (printout t unread crlf)) ("
+            ))
+            .unwrap();
+        engine.reset().unwrap();
+        engine.run(RunLimit::Unlimited).unwrap();
+        assert_eq!(engine.get_output("t"), Some("3 TRUE <Fact-1>\n"));
+        assert!(matches!(
+            engine
+                .eval_str(&format!("\x0c(+ 1\x0c2)\x0c{end} ("))
+                .unwrap(),
+            Value::Integer(3)
+        ));
+    }
 }
 
 #[test]

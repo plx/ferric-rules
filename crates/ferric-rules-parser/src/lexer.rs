@@ -64,6 +64,9 @@ impl SpannedToken {
 /// they are collected and returned, but lexing continues to find as many
 /// errors as possible in a single pass.
 ///
+/// As in CLIPS 6.30 `GetToken`, a NUL or ETX (U+0003) between tokens ends the
+/// source: the text after it is not read.
+///
 /// # Errors
 ///
 /// Returns a vector of `LexError` if any lexical errors are encountered
@@ -124,10 +127,13 @@ impl<'a> Lexer<'a> {
         while let Some(&(_, ch)) = self.chars.peek() {
             let previous_tokens = self.tokens.len();
             match ch {
-                // Whitespace
-                ' ' | '\t' | '\n' | '\r' => {
+                // Whitespace, as in CLIPS 6.30 `GetToken`: a form feed is a
+                // blank and not a line ending; a vertical tab is an error.
+                ' ' | '\t' | '\n' | '\x0c' | '\r' => {
                     self.advance();
                 }
+                // `GetToken` reads these two as its end-of-file token.
+                '\0' | '\x03' => break,
                 // Comments
                 ';' => {
                     self.advance();
@@ -526,6 +532,63 @@ mod tests {
     fn lex_whitespace() {
         let tokens = lex("  \t\n  ", file()).unwrap();
         assert!(tokens.is_empty());
+    }
+
+    /// As in CLIPS 6.30 `GetToken`, a form feed is a blank that does not end
+    /// a line, in or outside a comment, and is content inside a string.
+    #[test]
+    fn lex_form_feed_is_whitespace_within_a_line() {
+        let source = "\x0c(a\x0c1\x0c?x\x0c\"q\x0cr\"\x0c.5\x0c)\x0c; c\x0c b\n\x0cz";
+        let tokens = lex(source, file()).unwrap();
+        let actual: Vec<_> = tokens
+            .iter()
+            .map(|token| {
+                let start = token.span.start;
+                (token.token.clone(), start.line, start.column)
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (Token::LeftParen, 1, 2),
+                (Token::Symbol("a".into()), 1, 3),
+                (Token::Integer(1), 1, 5),
+                (Token::SingleVar("x".into()), 1, 7),
+                (Token::String("q\x0cr".into()), 1, 10),
+                (Token::Float(0.5), 1, 16),
+                (Token::RightParen, 1, 19),
+                (Token::Symbol("z".into()), 2, 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn lex_vertical_tab_and_other_controls_stay_errors() {
+        for ch in ['\x01', '\x08', '\x0b', '\x1a', '\x7f'] {
+            let errors = lex(&format!("a{ch}b"), file()).unwrap_err();
+            assert_eq!(errors.len(), 1, "{ch:?}");
+            assert_eq!(errors[0].kind, ParseErrorKind::UnexpectedCharacter);
+            assert_eq!(errors[0].span.start.column, 2);
+        }
+    }
+
+    /// CLIPS 6.30 `GetToken` returns its end-of-file token for NUL and ETX,
+    /// but only between tokens: a comment or a string runs past them.
+    #[test]
+    fn lex_nul_and_etx_between_tokens_end_the_source() {
+        for end in ['\0', '\x03'] {
+            for (source, count) in [
+                (format!("(a){end} (b \"open"), 3),
+                (format!("(a{end})"), 2),
+                (format!("12{end}3"), 1),
+                (format!("{end}(a)"), 0),
+                (format!("; c{end} d\n(a)"), 3),
+                (format!("\"x{end}y\" z"), 2),
+            ] {
+                let tokens = lex(&source, file()).unwrap();
+                assert_eq!(tokens.len(), count, "{source:?}");
+            }
+        }
     }
 
     #[test]

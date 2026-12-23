@@ -35,3 +35,7 @@ tests/clips_compat/corpus/stdlib/137_implode_literal_crlf_preservation.clp -text
 tests/clips_compat/corpus/stdlib/137_implode_literal_crlf_preservation.out -text
 tests/clips_compat/corpus/stdlib/180_printout_multifield_literal_control_bytes.clp -text
 tests/clips_compat/corpus/stdlib/180_printout_multifield_literal_control_bytes.out -text
+# These sources contain literal form feed, NUL and ETX bytes.
+tests/clips_compat/corpus/patterns/450_source_form_feed.clp -text
+tests/clips_compat/corpus/patterns/450_source_ends_at_nul.clp -text
+tests/clips_compat/corpus/patterns/450_source_ends_at_etx.clp -text

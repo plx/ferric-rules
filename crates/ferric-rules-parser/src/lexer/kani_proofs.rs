@@ -135,8 +135,9 @@
 //! either; see numeric_scanner/kani_proofs.rs). So the dispatcher `lex_until`
 //! itself (its whitespace, delimiter and operator arms, the `=`/`<`/`$`
 //! look-ahead, the `first_only` depth logic) is checked only on the
-//! concrete sources above. `Float` tokens and `UnexpectedCharacter` errors
-//! are not checked at all: even the concrete source `a` LF `,` (one
+//! concrete sources above, which hold no form feed, NUL or ETX (whitespace
+//! and end of source; unit tests in lexer.rs cover them). `Float` tokens and
+//! `UnexpectedCharacter` errors are not checked at all: even the concrete source `a` LF `,` (one
 //! unexpected character) ran out of memory after 14 minutes in the
 //! formatting machinery behind `format!("{ch:?}")`. String literals are
 //! checked symbolically only for `"c` (one symbolic ASCII byte: outcome and
@@ -884,7 +885,9 @@ fn lex_variable_and_symbol_boundaries() {
 // ---------------------------------------------------------------------------
 
 /// Independent check that `bytes[from..to]` is only whitespace (space, tab,
-/// CR, LF) and `;` comments, each running to a CR or LF or to `to`.
+/// form feed, CR, LF, as in CLIPS 6.30 `GetToken`) and `;` comments, each
+/// running to a CR or LF or to `to`. The sources checked here hold no form
+/// feed, and no NUL or ETX (which would end them).
 fn assert_only_whitespace_and_comments(bytes: &[u8], from: usize, to: usize) {
     let mut i = from;
     let mut in_comment = false;
@@ -895,7 +898,7 @@ fn assert_only_whitespace_and_comments(bytes: &[u8], from: usize, to: usize) {
         } else if b == b';' {
             in_comment = true;
         } else {
-            assert!(in_comment || b == b' ' || b == b'\t');
+            assert!(in_comment || b == b' ' || b == b'\t' || b == 0x0c);
         }
         i += 1;
     }

@@ -335,6 +335,10 @@ tab or carriage return, and `"\q"` is `q` instead of keeping its backslash.
 Use `crlf` and `tab` in `printout`, or a line break inside the string.
 `"\""` and `"\\"` are unchanged.
 
+Source text, `load-facts` files and dynamic source now read a form feed as
+whitespace and a NUL or ETX between tokens as the end of the source. Each of
+these used to reject the whole source as an unexpected character.
+
 ## Pre-1.0 shell and inspection changes
 
 The fixes for issue #413 change these command-line and inspection behaviors:
