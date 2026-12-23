@@ -1,0 +1,219 @@
+# Weekly dependency catch-up. On Mondays, refreshes every lockfile into one pull
+# request and starts the checks on it. On Thursdays, merges that pull request if
+# every check passed and a fresh advisory scan is clean. A failing pull request
+# stays open for a person, and the next Monday run replaces its contents. Can
+# also be dispatched manually. See docs/dependency-security-policy.md.
+name: Dependency Update
+
+on:
+  schedule:
+    - cron: '17 5 * * 1' # propose
+    - cron: '17 5 * * 4' # merge
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Open or refresh the pull request, or merge a passing one"
+        required: true
+        type: choice
+        options: [propose, merge]
+
+concurrency:
+  group: dependency-update
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  UPDATE_BRANCH: automation/dependency-update
+  # Pull requests opened with GITHUB_TOKEN do not trigger workflows, so these
+  # are dispatched on the branch. The merge job requires each one to pass.
+  CHECK_WORKFLOWS: >-
+    ci.yml dependency-policy.yml pr-assessment.yml scaling.yml site-check.yml
+    swift.yml
+
+jobs:
+  refresh:
+    name: Refresh lockfiles
+    if: github.event.schedule == '17 5 * * 1' || inputs.action == 'propose'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.93.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.11.16
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: bindings/go/go.mod
+          cache: false
+      - name: Update every locked dependency graph
+        run: ./scripts/update-dependencies.sh
+      - name: Collect the diff
+        id: diff
+        run: |
+          git diff --binary > dependency-update.patch
+          if [[ -s dependency-update.patch ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v6
+        if: steps.diff.outputs.changed == 'true'
+        with:
+          name: dependency-update
+          path: dependency-update.patch
+          if-no-files-found: error
+
+  # The only third-party input here is the patch, which may touch nothing but
+  # the generated files listed below. No updater or dependency code runs with
+  # this job's write token.
+  propose:
+    name: Open pull request
+    needs: refresh
+    if: needs.refresh.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: actions/download-artifact@v7
+        with:
+          name: dependency-update
+          path: ${{ runner.temp }}
+      - name: Commit and push the update branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git apply --index "$RUNNER_TEMP/dependency-update.patch"
+          printf '%s\n' Cargo.lock THIRD_PARTY_NOTICES.md \
+            bindings/go/go.mod bindings/go/go.sum \
+            crates/ferric-rules-napi/package-lock.json \
+            crates/ferric-rules-python/uv.lock \
+            packages/ferric/package-lock.json site/package-lock.json \
+            tools/ferric-tools/uv.lock > "$RUNNER_TEMP/allowed"
+          git diff --cached --name-only > "$RUNNER_TEMP/updated"
+          if grep -vxFf "$RUNNER_TEMP/allowed" "$RUNNER_TEMP/updated"; then
+            echo "::error::The update changed files other than lockfiles and notices."
+            exit 1
+          fi
+
+          # Keep a branch that a person has taken over.
+          if git fetch --depth=1 origin "$UPDATE_BRANCH"; then
+            author="$(git log -1 --format=%ae FETCH_HEAD)"
+            open="$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$UPDATE_BRANCH" --jq length)"
+            if [[ "$open" != 0 && "$author" != *"github-actions[bot]"* ]]; then
+              echo "::error::$UPDATE_BRANCH has commits by $author; merge or close its pull request first."
+              exit 1
+            fi
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update locked dependencies"
+          git push --force origin "HEAD:refs/heads/$UPDATE_BRANCH"
+      - name: Open the pull request and start its checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pulls="repos/$GITHUB_REPOSITORY/pulls"
+          number="$(gh api "$pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$UPDATE_BRANCH" --jq '.[0].number // empty')"
+          if [[ -z "$number" ]]; then
+            cat > "$RUNNER_TEMP/body" <<'BODY'
+          Weekly refresh of every lockfile to the newest versions its constraints allow.
+
+          The Dependency Update workflow merges this on Thursday if every check on it
+          passes. Close it to skip this week's update. To fix a failure, push to the
+          branch; it is then left for a person to merge.
+          BODY
+            gh api "$pulls" -f title="Update locked dependencies" -f base=main \
+              -f head="$UPDATE_BRANCH" -F body=@"$RUNNER_TEMP/body" --jq .html_url
+          fi
+          base_sha="$(git rev-parse HEAD^)"
+          for workflow in $CHECK_WORKFLOWS; do
+            if [[ "$workflow" == pr-assessment.yml ]]; then
+              gh workflow run "$workflow" --ref "$UPDATE_BRANCH" -f base_sha="$base_sha"
+            else
+              gh workflow run "$workflow" --ref "$UPDATE_BRANCH"
+            fi
+          done
+
+  merge:
+    name: Merge passing update
+    if: github.event.schedule == '17 5 * * 4' || inputs.action == 'merge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify every check and merge
+        run: |
+          pulls="repos/$GH_REPO/pulls"
+          read -r number sha < <(gh api "$pulls?state=open&base=main&head=$GITHUB_REPOSITORY_OWNER:$UPDATE_BRANCH" \
+            --jq '.[0] | select(. != null) | "\(.number) \(.head.sha)"') || true
+          if [[ -z "${number:-}" ]]; then
+            echo "No open dependency update." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          author="$(gh api "repos/$GH_REPO/commits/$sha" --jq '.commit.author.email')"
+          if [[ "$author" != *"github-actions[bot]"* ]]; then
+            echo "Pull request $number has commits by a person; leaving the merge to them." \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # Advisories may have been published since the update was proposed.
+          before="$(gh api "repos/$GH_REPO/actions/workflows/dependency-policy.yml/runs?head_sha=$sha&per_page=1" --jq .total_count)"
+          gh workflow run dependency-policy.yml --ref "$UPDATE_BRANCH"
+
+          # The newest run of each workflow on exactly this commit must succeed.
+          deadline=$((SECONDS + 2400))
+          for workflow in $CHECK_WORKFLOWS; do
+            runs="repos/$GH_REPO/actions/workflows/$workflow/runs?head_sha=$sha&per_page=1"
+            while :; do
+              read -r count status conclusion < <(gh api "$runs" \
+                --jq '"\(.total_count) \(.workflow_runs[0].status // "missing") \(.workflow_runs[0].conclusion // "none")"')
+              if [[ "$status" == completed ]] &&
+                 [[ "$workflow" != dependency-policy.yml || "$count" -gt "$before" ]]; then
+                break
+              fi
+              if (( SECONDS > deadline )); then
+                echo "::error::$workflow did not finish on $sha (status: $status)."
+                exit 1
+              fi
+              sleep 30
+            done
+            if [[ "$conclusion" != success ]]; then
+              echo "::error::$workflow concluded '$conclusion' on $sha; pull request $number needs a person."
+              exit 1
+            fi
+            echo "- $workflow passed" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          # `sha` makes the merge fail if the branch moved after verification.
+          gh api -X PUT "$pulls/$number/merge" -f sha="$sha" -f merge_method=merge --jq .message
+          echo "Merged pull request $number." >> "$GITHUB_STEP_SUMMARY"

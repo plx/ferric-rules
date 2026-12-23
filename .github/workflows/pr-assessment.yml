@@ -1,15 +1,23 @@
 # Runs on every pull request to main, with no path filter: the branch ruleset
 # requires the "PR Compatibility Gate" check produced here. This is the only
 # per-PR run of the pinned CLIPS compatibility gate (inside compat-compare).
-# Performance comparison is manual: dispatch perf-compare.yml.
+# Performance comparison is manual: dispatch perf-compare.yml. The dispatch
+# trigger exists for dependency-update.yml, whose GITHUB_TOKEN pull requests do
+# not trigger pull_request workflows.
 name: PR Assessment
 
 on:
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: "Base commit SHA to compare the dispatched ref against"
+        required: true
+        type: string
 
 concurrency:
-  group: pr-assessment-${{ github.event.pull_request.number }}
+  group: pr-assessment-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -21,7 +29,7 @@ jobs:
     name: Compat Compare
     uses: ./.github/workflows/compat-compare.yml
     with:
-      base_sha: ${{ github.event.pull_request.base.sha }}
+      base_sha: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
       head_sha: ${{ github.sha }}
 
   compatibility-required:
@@ -38,7 +46,7 @@ jobs:
   comment:
     name: Post PR Comment
     needs: compat-compare
-    if: always()
+    if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
