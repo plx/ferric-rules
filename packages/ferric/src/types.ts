@@ -51,6 +51,22 @@ export interface WireInstanceNameObject {
 }
 
 /**
+ * Structural interface matching native FerricFactAddress instances. `index` is
+ * the public index printed as `<Fact-N>`, or `null` for `<Dummy Fact>`. It is
+ * display metadata, not a FactId, and it repeats after a reset.
+ */
+export interface FerricFactAddressInstance {
+  readonly index: number | null;
+  toString(): string;
+}
+
+/** Wire-form representation of a FerricFactAddress. */
+export interface WireFactAddressObject {
+  __type: "FerricFactAddress";
+  index: number | null;
+}
+
+/**
  * Union of all value types that can appear in CLIPS facts and expressions.
  *
  * Conversion rules (JS → CLIPS):
@@ -63,6 +79,7 @@ export interface WireInstanceNameObject {
  *   boolean                          → CLIPS symbol TRUE / FALSE
  *   ClipsValue[]                     → CLIPS multifield
  *   null                             → rejected as fact input (void output only)
+ *   FerricFactAddress                → rejected as fact input (output only)
  *
  * Conversion rules (CLIPS → JS):
  *   CLIPS symbol    → FerricSymbol (native) or WireSymbolObject (across postMessage)
@@ -71,6 +88,7 @@ export interface WireInstanceNameObject {
  *   CLIPS integer   → number (if within safe-integer range) or bigint
  *   CLIPS float     → number
  *   CLIPS multifield → ClipsValue[]
+ *   CLIPS fact address → FerricFactAddress (native) or its wire form
  *   CLIPS void      → null
  */
 export type ClipsValue =
@@ -78,6 +96,8 @@ export type ClipsValue =
   | WireSymbolObject
   | FerricInstanceNameInstance
   | WireInstanceNameObject
+  | FerricFactAddressInstance
+  | WireFactAddressObject
   | string
   | number
   | bigint

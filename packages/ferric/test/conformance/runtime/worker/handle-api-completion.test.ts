@@ -79,6 +79,37 @@ test("D-001 EngineHandle public methods cover loadFile/step/halt/clear/introspec
 });
 
 // ---------------------------------------------------------------------------
+// D-001 host halt during a run: queued behind it, then sets the native flag
+// ---------------------------------------------------------------------------
+test("D-001 EngineHandle.halt during a run waits for it and then sets the flag", async () => {
+  const handle = await EngineHandle.create({
+    source: `
+(deffacts start (count 0))
+(defrule advance ?f <- (count ?n&:(< ?n 5000)) =>
+  (retract ?f) (assert (count (+ ?n 1))))
+`,
+  });
+  try {
+    const settled: string[] = [];
+    // An abort signal makes the run one that the host can interrupt.
+    const running = handle.run({ signal: new AbortController().signal });
+    const [result] = await Promise.all([
+      running.finally(() => settled.push("run")),
+      handle.halt().finally(() => settled.push("halt")),
+    ]);
+
+    assert.deepStrictEqual(settled, ["run", "halt"]);
+    assert.deepStrictEqual(result, {
+      rulesFired: 5000,
+      haltReason: HaltReason.AgendaEmpty,
+    });
+    assert.strictEqual(await handle.getIsHalted(), true);
+  } finally {
+    await handle.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
 // D-001 table-driven API table: fact operations preserve documented shapes
 // ---------------------------------------------------------------------------
 test("D-001 table-driven EngineHandle fact operations preserve documented shapes", async () => {

@@ -80,6 +80,7 @@ Must include:
 - Fact shape and retrieval (`B-008`, `B-009`).
 - Lossless fact-ID boundaries and high-generation lifecycle round-trip
   (`B-010`, `B-011`), including every sync ID-taking API.
+- Opaque fact-address output and its rejection as input (`B-012`).
 - Run semantics including `limit` behavior (`D-006` sync side, `N-01`).
 - Fresh-run state semantics for `run(0)`, including clearing a prior halt
   request and action diagnostics (`D-006`, `N-08`).
@@ -89,7 +90,8 @@ Must include:
 
 ### 4.3 Worker Runtime Tests (minimum 35 cases)
 Must include:
-- Symbol input/output round-trip across worker boundary (`B-002`, `B-004`).
+- Symbol input/output round-trip and fact-address output across worker boundary
+  (`B-002`, `B-004`, `B-012`).
 - Snapshot transport using worker path (`D-002`, `D-007`).
 - `source`/`snapshot` exclusivity (`D-003`).
 - Cancellation pre-abort and in-flight abort (`D-004`, `D-005`), including a

@@ -100,7 +100,7 @@
 //!
 //! - `value_type_discriminants_are_validated_exactly`: for every `u32`,
 //!   `FerricValueType::from_raw` / `TryFrom` accept exactly the numbers of
-//!   ferric.h `FERRIC_VALUE_TYPE_*` (0..=7) and return the matching variant;
+//!   ferric.h `FERRIC_VALUE_TYPE_*` (0..=8) and return the matching variant;
 //!   `as_raw` returns the documented number.
 //! - `config_discriminants_are_validated_exactly`: for every
 //!   `FerricConfig` (any `u32` discriminants, any `max_call_depth`),
@@ -137,12 +137,12 @@
 //!   one-element array) and never touches inactive ones (garbage string and
 //!   external pointers, an inactive array pointer to a caller "poison"
 //!   array whose interpretation would be reported); unknown tags (all
-//!   `u32` above 7) touch nothing and return `InvalidArgument` with one
+//!   `u32` above 8) touch nothing and return `InvalidArgument` with one
 //!   diagnostic; the caller's struct is unchanged; null is a no-op.
 //!   `free_null_multifield_array_owns_nothing`: null array, any length.
 //! - `free_owned_tree_*` (6 harnesses): on the owned tree
 //!   `[String, [Symbol, Integer]]` with no node or one given node carrying
-//!   an unknown tag (any value above 7), free returns the documented code
+//!   an unknown tag (any value above 8), free returns the documented code
 //!   and releases everything except that node's own payload: the harness
 //!   frees that payload afterwards (a double free if production had freed
 //!   it) and the leak check shows nothing else remains.
@@ -155,9 +155,9 @@
 //!   `NullPointer` for any elements/length; null elements with any non-zero
 //!   length returns `NullPointer` with Void output; null elements with
 //!   length 0 builds the documented empty multifield.
-//! - `multifield_copy_flat_*` (19 harnesses, one per element shape: every
+//! - `multifield_copy_flat_*` (20 harnesses, one per element shape: every
 //!   tag, null and non-null active strings, empty and non-empty null
-//!   arrays, unknown tags 8 and `u32::MAX`, the empty array, and pairs
+//!   arrays, unknown tags 9 and `u32::MAX`, the empty array, and pairs
 //!   including failures after a successful string copy) [unwind 4]:
 //!   payloads are symbolic (texts of 0..=2 arbitrary bytes, any integer,
 //!   float bits, external id and pointer). Acceptance matches the
@@ -187,7 +187,7 @@
 //!   nesting limit at its boundary, through the private
 //!   `copy_borrowed_ferric_values` started at nesting level 127, 128 or 129
 //!   (the public entry point starts at 0 and adds one per nested
-//!   multifield, types.rs:829 and :914): an array at level 128 is copied
+//!   multifield, types.rs:849 and :934): an array at level 128 is copied
 //!   exactly; an array at level 129, including the empty array of an empty
 //!   nested multifield, is rejected; nothing leaks; the range stack is
 //!   empty again afterwards.
@@ -197,21 +197,21 @@
 //!   the ancestor (overlap), and in all three cases leaves the stack holding
 //!   exactly the ancestor's range (the push/pop discipline that lets
 //!   siblings share an array).
-//! - `ferric_to_value_*` (9) [unwind 3]: the C -> engine conversion used by
+//! - `ferric_to_value_*` (10) [unwind 3]: the C -> engine conversion used by
 //!   the structured assertion APIs, on engine-independent inputs (null
 //!   string and array pointers, any payload, any value budget, any depth),
 //!   one tag per harness: an integer or a float is accepted iff the budget is
 //!   non-zero, converted exactly (float bit-exact) and consumes one unit of
-//!   budget; Void, ExternalAddress, Symbol / String / InstanceName with a
-//!   null pointer and a Multifield with a null array of length 1 or
-//!   `usize::MAX` are rejected for every budget and depth.
-//! - `value_round_trip_*` (3), `value_to_ferric_rejects_*` (2) [unwind
-//!   3-4]: the engine -> C conversion on engine-independent values: an
-//!   integer, a float (bit-exact) and Void become the documented C form,
-//!   `ferric_to_value` gives the number back (Void is rejected), and
-//!   `ferric_value_free` releases the C form (leak-free); a fact address and
-//!   an external identity (any type id and token) are rejected without
-//!   allocating.
+//!   budget; Void, ExternalAddress, FactAddress, Symbol / String /
+//!   InstanceName with a null pointer and a Multifield with a null array of
+//!   length 1 or `usize::MAX` are rejected for every budget and depth.
+//! - `value_round_trip_*` (4), `value_to_ferric_rejects_external_address`
+//!   [unwind 3-4]: the engine -> C conversion on engine-independent values:
+//!   an integer, a float (bit-exact), Void and the dummy fact address become
+//!   the documented C form, `ferric_to_value` gives the number back (Void and
+//!   the address are rejected), and `ferric_value_free` releases the C form
+//!   (leak-free); an external identity (any type id and token) is rejected
+//!   without allocating.
 //!
 //! Sanity check of the harnesses' strength: six defects injected into
 //! types.rs one at a time (not committed) were each reported: the nested
@@ -252,23 +252,24 @@
 //!   Attempted and out of memory: `ferric_to_value` on an empty multifield
 //!   (478 s, inside `HostValue::multifield`'s validation and drop glue) and
 //!   on unknown tags 8 and `u32::MAX` (578 s and 516 s: symbolic execution
-//!   still entered the Multifield arm); `value_to_ferric` on a multifield
-//!   holding a string and an address (174 s) and on a string of two
+//!   still entered the Multifield arm; tag 8 has since become FactAddress);
+//!   `value_to_ferric` on a multifield holding a string and an address
+//!   (174 s) and on a string of two
 //!   arbitrary bytes (425 s: symbolic execution entered every arm of
 //!   `value_to_ferric`, so the documented embedded-NUL rejection on egress is
 //!   not proved). Not attempted after those: `[Integer, Float]` and
 //!   `[Integer, x]` through `ferric_to_value`, the `[Integer, [Float]]`
 //!   round trip. That unknown tags are rejected rests on `from_raw`
 //!   (`value_type_discriminants_are_validated_exactly`, all `u32`) and on
-//!   `ferric_to_value` validating the tag first (types.rs:477).
+//!   `ferric_to_value` validating the tag first (types.rs:494).
 //! - The `extern "C"` wrappers and panic containment (boundary.rs) are not
 //!   run; neither is the real thread-local error channel or the diagnostic
 //!   text (stubbed, see above).
 //! - Copy harnesses enumerate element shapes and nested-array targets
 //!   concretely (payloads symbolic): with symbolic tags and lengths,
 //!   symbolic execution of the copy ran out of memory. Unknown tags in
-//!   copies are the representatives 8 and `u32::MAX`; that every tag above
-//!   7 is rejected by `from_raw` is proved separately for all `u32`. Free
+//!   copies are the representatives 9 and `u32::MAX`; that every tag above
+//!   8 is rejected by `from_raw` is proved separately for all `u32`. Free
 //!   harnesses use symbolic unknown tags.
 //! - Intractable copy scenarios (out of memory, or no result within 10
 //!   minutes; all caused by the address-based validation described above):
@@ -393,7 +394,7 @@ fn stale_value() -> FerricValue {
     }
 }
 
-/// Documented tags whose `string_ptr` is active (types.rs:251-262).
+/// Documented tags whose `string_ptr` is active (types.rs:257-269).
 fn spec_is_text(tag: u32) -> bool {
     tag == 3 || tag == 4 || tag == 7
 }
@@ -480,10 +481,10 @@ unsafe fn scribble_bytes(bytes: *mut u8, len: usize) {
 // ---------------------------------------------------------------------------
 
 #[kani::proof]
-#[kani::unwind(10)]
+#[kani::unwind(11)]
 #[kani::stub(std::fmt::format, stub_format)]
 fn value_type_discriminants_are_validated_exactly() {
-    // ferric.h FERRIC_VALUE_TYPE_* / types.rs:191-201.
+    // ferric.h FERRIC_VALUE_TYPE_* / types.rs:191-206.
     let documented = [
         (FerricValueType::Void, 0_u32),
         (FerricValueType::Integer, 1),
@@ -493,6 +494,7 @@ fn value_type_discriminants_are_validated_exactly() {
         (FerricValueType::Multifield, 5),
         (FerricValueType::ExternalAddress, 6),
         (FerricValueType::InstanceName, 7),
+        (FerricValueType::FactAddress, 8),
     ];
     let raw: u32 = kani::any();
     let mut expected = None;
@@ -505,7 +507,7 @@ fn value_type_discriminants_are_validated_exactly() {
     assert_eq!(FerricValueType::from_raw(raw), expected);
     assert_eq!(FerricValueType::try_from(raw).ok(), expected);
     kani::cover!(expected.is_none());
-    kani::cover!(expected == Some(FerricValueType::InstanceName));
+    kani::cover!(expected == Some(FerricValueType::FactAddress));
 }
 
 #[kani::proof]
@@ -893,7 +895,7 @@ fn free_interprets_exactly_the_active_fields() {
     }
     let before = fields(&value);
     let rc = unsafe { __ferric_ffi_impl_ferric_value_free(&raw mut value) };
-    let known = tag <= 7;
+    let known = tag <= 8;
     assert_eq!(
         rc,
         if known {
@@ -910,6 +912,7 @@ fn free_interprets_exactly_the_active_fields() {
     kani::cover!(spec_is_text(tag) && !owned);
     kani::cover!(tag == 5);
     kani::cover!(tag == 6);
+    kani::cover!(tag == 8);
 }
 
 /// A Multifield with a null array owns nothing, whatever its length.
@@ -929,10 +932,10 @@ fn free_null_multifield_array_owns_nothing() {
 }
 
 /// The tag of a node of the free harnesses' owned trees: `node` carries an
-/// unknown tag (any value above 7) iff it is the `corrupted` one.
+/// unknown tag (any value above 8) iff it is the `corrupted` one.
 fn tag_unless_corrupted(node: u8, corrupted: u8, tag: FerricValueType) -> u32 {
     if node == corrupted {
-        kani::any_where(|bad: &u32| *bad > 7)
+        kani::any_where(|bad: &u32| *bad > 8)
     } else {
         tag.as_raw()
     }
@@ -1148,8 +1151,9 @@ enum Flat {
     /// Multifield with a null array; `true` = any non-zero length.
     NullArray(bool),
     External,
+    FactAddress,
     /// A representative unknown tag (`FerricValueType::from_raw` rejects
-    /// every tag above 7: `value_type_discriminants_are_validated_exactly`).
+    /// every tag above 8: `value_type_discriminants_are_validated_exactly`).
     Unknown(u32),
 }
 
@@ -1186,12 +1190,13 @@ fn flat_element(shape: Flat, text: *mut u8, poison: *mut u8) -> FerricValue {
             };
         }
         Flat::External => value.value_type = 6,
+        Flat::FactAddress => value.value_type = 8,
         Flat::Unknown(tag) => value.value_type = tag,
     }
     value
 }
 
-/// Documented acceptance of one flat element (types.rs:787-791): unknown
+/// Documented acceptance of one flat element (types.rs:807-811): unknown
 /// tags, null active string pointers and null non-empty arrays are rejected.
 fn spec_flat_ok(shape: Flat) -> bool {
     match shape {
@@ -1213,7 +1218,7 @@ unsafe fn assert_flat_copy(copy: &FerricValue, source: &Fields, text: &[u8]) {
         ..VOID
     };
     match source.tag {
-        1 => expected.integer = source.integer,
+        1 | 8 => expected.integer = source.integer,
         2 => expected.float_bits = source.float_bits,
         3 | 4 | 7 => {
             assert_ne!(copied.string, source.string);
@@ -1381,13 +1386,14 @@ flat_copy_harnesses!(
     multifield_copy_flat_empty_array => [Flat::NullArray(false)],
     multifield_copy_flat_null_non_empty_array => [Flat::NullArray(true)],
     multifield_copy_flat_external => [Flat::External],
-    multifield_copy_flat_unknown_8 => [Flat::Unknown(8)],
+    multifield_copy_flat_fact_address => [Flat::FactAddress],
+    multifield_copy_flat_unknown_9 => [Flat::Unknown(9)],
     multifield_copy_flat_unknown_max => [Flat::Unknown(u32::MAX)],
     multifield_copy_flat_empty => [],
     multifield_copy_flat_integer_string => [Flat::Integer, Flat::Text(4, false)],
     multifield_copy_flat_external_symbol => [Flat::External, Flat::Text(3, false)],
     // Failures after a successful string copy: the partial copy is released.
-    multifield_copy_flat_string_then_unknown => [Flat::Text(4, false), Flat::Unknown(8)],
+    multifield_copy_flat_string_then_unknown => [Flat::Text(4, false), Flat::Unknown(9)],
     multifield_copy_flat_string_then_null_string => [Flat::Text(4, false), Flat::Text(4, true)],
 );
 
@@ -1478,7 +1484,7 @@ impl Target {
     }
 }
 
-/// Documented acceptance of a nested array reference (types.rs:787-791):
+/// Documented acceptance of a nested array reference (types.rs:807-811):
 /// an empty array is accepted whatever its pointer; a non-empty one must be
 /// non-null (and, beyond the contract, aligned) and must not overlap the
 /// storage of any array on its path from the root ("cyclic or
@@ -1904,7 +1910,7 @@ enum Below {
 }
 
 /// The documented nesting limit at its boundary: "nesting deeper than 128
-/// levels" is rejected (types.rs:787-791); "no deeper than 128 nested
+/// levels" is rejected (types.rs:807-811); "no deeper than 128 nested
 /// multifield levels" (docs/compatibility.md, structured values); the unit
 /// test `copy_rejects_excessive_acyclic_nesting_before_recursive_free_is_unsafe`
 /// accepts 128 nested multifield values and rejects 129. So a value tree is
@@ -1914,8 +1920,8 @@ enum Below {
 /// reach through the public entry point (see Gaps), so this calls the
 /// private `copy_borrowed_ferric_values` with the level `LEVEL` of the array
 /// `outer` it copies (`ferric_value_multifield_copy` passes 0 for the
-/// top-level array, types.rs:829, and each nested multifield adds one,
-/// types.rs:914). `outer = [x]` where `x` is given by `below`. The ancestors
+/// top-level array, types.rs:849, and each nested multifield adds one,
+/// types.rs:934). `outer = [x]` where `x` is given by `below`. The ancestors
 /// of `outer` are not materialized (the range stack starts empty; the depth
 /// check does not read it). Also checked: the range stack is empty again
 /// afterwards, an accepted copy is exact, and a rejected one leaves nothing
@@ -2036,7 +2042,7 @@ enum StackTarget {
 /// failure. This is what makes sharing legal: siblings are each checked
 /// against their own ancestors only, so two elements may reference one array
 /// (only "cyclic or ancestor-overlapping" storage is rejected,
-/// types.rs:787-791; the direct sharing scenario is intractable, see Gaps).
+/// types.rs:807-811; the direct sharing scenario is intractable, see Gaps).
 /// The stack starts with the range of a caller array `other` (a stand-in
 /// ancestor); `outer = [multifield over target]` is copied. Afterwards the
 /// stack holds exactly the initial range again, and the outcome matches the
@@ -2120,10 +2126,10 @@ fn detached_engine<'a>() -> &'a mut Engine {
 /// nesting `depth`? Integers and floats are; an empty multifield is iff
 /// `depth` is below `HOST_VALUE_MAX_DEPTH` (host.rs:15 "Maximum host
 /// multifield nesting"; the top-level field is depth 0, engine.rs:1662);
-/// unknown tags (types.rs:459-461), Void ("void cannot be stored in a
+/// unknown tags (types.rs:476-478), Void ("void cannot be stored in a
 /// fact"), ExternalAddress (docs/compatibility.md: "Engine assertion and
-/// value-conversion APIs reject `ExternalAddress`"), null text pointers and a
-/// null non-empty array are rejected.
+/// value-conversion APIs reject `ExternalAddress`"), FactAddress (output
+/// only), null text pointers and a null non-empty array are rejected.
 fn spec_ferric_to_value_ok(tag: u32, mf_len: usize, depth: usize) -> bool {
     match tag {
         1 | 2 => true,
@@ -2228,10 +2234,11 @@ ferric_to_value_one_harnesses!(
     ferric_to_value_null_multifield_len_max => (5, Some(usize::MAX)),
     ferric_to_value_external_address => (6, None),
     ferric_to_value_null_instance_name => (7, None),
+    ferric_to_value_fact_address => (8, None),
 );
 
-/// The documented C form of a number or Void (types.rs:251-262): the active
-/// field only, everything else zero/null.
+/// The documented C form of a number, Void or the dummy fact address (the
+/// table on `FerricValue`): the active field only, everything else zero/null.
 fn expected_scalar_fields(value: &Value) -> Fields {
     match value {
         Value::Integer(i) => Fields {
@@ -2245,27 +2252,34 @@ fn expected_scalar_fields(value: &Value) -> Fields {
             ..VOID
         },
         Value::Void => VOID,
+        Value::FactAddress(address) if address.is_dummy() => Fields {
+            tag: 8,
+            integer: -1,
+            ..VOID
+        },
         _ => panic!("not a scalar"),
     }
 }
 
-/// Round trip of a number or Void (one kind per harness, any payload):
-/// `value_to_ferric` produces the documented C form; `ferric_to_value` gives
-/// the same number back (Void is rejected: it cannot be stored in a fact);
+/// Round trip of a number, Void or the dummy fact address (one kind per
+/// harness, any payload): `value_to_ferric` produces the documented C form;
+/// `ferric_to_value` gives the same number back (Void cannot be stored in a
+/// fact and an address is output only, so both are rejected);
 /// `ferric_value_free` releases the C form (leak-free).
 fn check_value_round_trip_scalar(value: &Value) {
+    let number = matches!(value, Value::Integer(_) | Value::Float(_));
     let mut converted = value_to_ferric(value, detached_engine()).expect("scalars convert");
     let expected = expected_scalar_fields(value);
     assert_eq!(fields(&converted), expected);
     let mut remaining = 1;
     match unsafe { ferric_to_value(&converted, detached_engine(), 0, &mut remaining) } {
         Ok(host) => {
-            assert!(!value.is_void());
+            assert!(number);
             assert_host_number(host.as_value(), &expected);
             forget_host_number(host);
         }
         Err(message) => {
-            assert!(value.is_void());
+            assert!(!number);
             drop(message);
         }
     }
@@ -2292,37 +2306,27 @@ value_round_trip_scalar_harnesses!(
     value_round_trip_integer => Value::Integer(kani::any()),
     value_round_trip_float => Value::Float(kani::any()),
     value_round_trip_void => Value::Void,
+    value_round_trip_dummy_fact_address =>
+        Value::FactAddress(ferric_rules_core::FactAddress::dummy()),
 );
 
-/// `value_to_ferric` rejects `address` (types.rs:375-377: fact addresses and
-/// host external identities cannot be represented) without allocating
-/// (leak-free). Neither value owns memory; it is not dropped (see
-/// `forget_host_number`).
-fn check_address_rejected(address: Value) {
-    let address = std::mem::ManuallyDrop::new(address);
+/// `value_to_ferric` rejects a host external identity, which the C form cannot
+/// represent, without allocating (leak-free). The value owns no memory; it is
+/// not dropped (see `forget_host_number`).
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
+#[kani::stub(std::fmt::format, stub_format)]
+fn value_to_ferric_rejects_external_address() {
+    let address =
+        std::mem::ManuallyDrop::new(Value::ExternalAddress(ferric_rules_core::ExternalAddress {
+            type_id: ferric_rules_core::ExternalTypeId(kani::any()),
+            token: kani::any(),
+        }));
     match value_to_ferric(&address, detached_engine()) {
         Ok(_) => panic!("an address was converted"),
         Err(message) => drop(message),
     }
     assert_eq!(global_errors(), 0);
     kani::cover!(true);
-}
-
-#[kani::proof]
-#[kani::unwind(4)]
-#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
-#[kani::stub(std::fmt::format, stub_format)]
-fn value_to_ferric_rejects_fact_address() {
-    check_address_rejected(Value::FactAddress(ferric_rules_core::FactAddress::dummy()));
-}
-
-#[kani::proof]
-#[kani::unwind(4)]
-#[kani::stub(crate::error::set_global_error, stub_set_global_error)]
-#[kani::stub(std::fmt::format, stub_format)]
-fn value_to_ferric_rejects_external_address() {
-    check_address_rejected(Value::ExternalAddress(ferric_rules_core::ExternalAddress {
-        type_id: ferric_rules_core::ExternalTypeId(kani::any()),
-        token: kani::any(),
-    }));
 }

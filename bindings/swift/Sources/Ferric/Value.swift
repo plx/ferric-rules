@@ -11,6 +11,10 @@ public indirect enum Value: Sendable, Equatable {
   /// A CLIPS instance name such as `[widget]`, spelled here without brackets.
   case instanceName(String)
   case multifield([Value])
+  /// A CLIPS fact address, as bound by `?f <- (...)`, or `<Dummy Fact>` when `index` is nil.
+  /// Output only: fact assertion rejects this value, including nested instances. The public
+  /// index is display metadata, not a `FactID`, and it repeats after a reset.
+  case factAddress(index: UInt64?)
 }
 
 /// A transient identity scoped to one Engine. Reset and restore return fresh identifiers.

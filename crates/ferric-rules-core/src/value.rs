@@ -49,8 +49,9 @@ pub struct ExternalAddress {
 /// Addresses belong to a working-memory epoch. The fact key and assertion
 /// timestamp distinguish reused arena entries; the epoch distinguishes resets.
 /// The cached index is presentation metadata and does not participate in equality.
-/// Host assertion APIs reject these values, including nested addresses: use the
-/// engine's host fact handles to access facts from an embedding application.
+/// Host assertion APIs reject an address of a fact, including a nested one: use
+/// the engine's host fact handles to access facts from an embedding application.
+/// They accept [`FactAddress::dummy`], which names no fact.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]

@@ -55,11 +55,12 @@ float, and lists/tuples to nested multifields. Fact inputs reject `None` (void),
 including nested values, because void represents an absent result and cannot be
 persisted as fact data. Use an explicit symbol such as `Symbol("nil")` when the
 application needs a stored sentinel. Conversion rejects unsupported objects and
-external identities explicitly. Rule-created fact addresses (`?f`, including
-`<Dummy Fact>` slot defaults and addresses inside multifields) have no Python
-representation: reading a global or fact holding one raises `TypeError`, and
-`facts()` fails as a whole while any fact holds one (`find_facts()` when one of
-its facts does). Use fact IDs and application keys instead. Host multifields are
+external identities explicitly. A fact address that a rule stored
+(`?f <- (...)`, or the `<Dummy Fact>` slot default) is returned as an opaque
+`FactAddress` whose `index` is the printed `<Fact-N>` number or `None`. It is
+output only: it has no constructor, asserting one raises `TypeError`, and the
+index is not a fact ID and repeats after `reset()`. Use fact IDs and application
+keys to look up facts. Host multifields are
 limited to 32 levels and 1,000,000 total values in an assertion.
 
 Returned symbol/string/instance-name values use owned `Symbol`/`String`/`InstanceName` wrappers. Equality
@@ -146,13 +147,15 @@ call is a no-op that returns `None`, does not set `is_halted`, and does not
 affect a future run. It does not wait for the active run to return.
 
 An active `run()` checks the control signal before each chunk of at most 64
-rule firings and before reporting finite-limit exhaustion. A chunk already in
-progress finishes first. An engine error or a natural `AGENDA_EMPTY`,
-`ACTION_ERROR`, or rule-side `HALT_REQUESTED` result fixed by that chunk is
-preserved; otherwise a halt or close observed at the next check returns a
-successful partial `RunResult` with `HaltReason.HALT_REQUESTED`. The bound is in
-rule firings, not wall-clock time: one rule action can itself take an
-unbounded amount of time.
+rule firings. A chunk already in progress finishes first. An engine error or a
+natural `AGENDA_EMPTY`, `ACTION_ERROR`, or rule-side `HALT_REQUESTED` result
+fixed by that chunk is preserved, and so is a completed explicit limit: once the
+`limit`-th rule has fired without a rule-side `(halt)`, the result is
+`LIMIT_REACHED` even if a halt or close arrived during that chunk, and
+`run(limit=0)` always returns the native zero-limit result. Otherwise a halt or
+close observed at the next check returns a successful partial `RunResult` with
+`HaltReason.HALT_REQUESTED`. The bound is in rule firings, not wall-clock time:
+one rule action can itself take an unbounded amount of time.
 
 `close()` and context-manager exit are synchronous lifecycle barriers.
 The first close marks the handle closing, signals an active run, and releases

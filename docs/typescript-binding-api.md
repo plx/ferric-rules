@@ -58,10 +58,11 @@ This separation means:
 
 ### Value Types
 
-`FerricSymbol` and `FerricInstanceName` are concrete constructor exports. Their
-instance and constructor types are exported under the `Native*` names below.
-A symbol's spelling is distinct from a quoted string; an instance name represents
-CLIPS `[widget]`, with `value` containing `widget` without brackets.
+`FerricSymbol`, `FerricInstanceName` and `FerricFactAddress` are concrete
+constructor exports. Their instance and constructor types are exported under the
+`Native*` names below. A symbol's spelling is distinct from a quoted string; an
+instance name represents CLIPS `[widget]`, with `value` containing `widget`
+without brackets.
 
 ```typescript
 export interface NativeFerricSymbolConstructor {
@@ -80,15 +81,23 @@ export interface NativeFerricInstanceName {
   toString(): string;
   valueOf(): string;
 }
+export interface NativeFerricFactAddressConstructor {
+  new (index: number | null): NativeFerricFactAddress;
+}
+export interface NativeFerricFactAddress {
+  readonly index: number | null;
+  toString(): string;
+}
 export declare const FerricSymbol: NativeFerricSymbolConstructor;
 export declare const FerricInstanceName: NativeFerricInstanceNameConstructor;
+export declare const FerricFactAddress: NativeFerricFactAddressConstructor;
 
 export interface WireSymbolObject {
   __type: "FerricSymbol";
   value: string;
 }
 
-// Structural helpers used by ClipsValue; these three names are not root exports.
+// Structural helpers used by ClipsValue; these five names are not root exports.
 interface FerricSymbolInstance {
   readonly value: string;
   toString(): string;
@@ -103,12 +112,22 @@ interface WireInstanceNameObject {
   __type: "FerricInstanceName";
   value: string;
 }
+interface FerricFactAddressInstance {
+  readonly index: number | null;
+  toString(): string;
+}
+interface WireFactAddressObject {
+  __type: "FerricFactAddress";
+  index: number | null;
+}
 
 export type ClipsValue =
   | FerricSymbolInstance
   | WireSymbolObject
   | FerricInstanceNameInstance
   | WireInstanceNameObject
+  | FerricFactAddressInstance
+  | WireFactAddressObject
   | string
   | number
   | bigint
@@ -127,15 +146,17 @@ wrapper objects do not become equal under JavaScript `===`.
 The union is therefore broader than the accepted fact-input domain. Arbitrary
 objects that merely satisfy a structural interface are not a replacement for
 the constructors or canonical tagged wire objects. The package also exports
-`WireSymbol` and `WireInstanceName` with those tagged transport shapes; the
-worker-backed APIs handle their conversion automatically.
+`WireSymbol`, `WireInstanceName` and `WireFactAddress` with those tagged
+transport shapes; the worker-backed APIs handle their conversion automatically.
 
-CLIPS fact addresses and external addresses have no `ClipsValue`
-representation. Rule-created fact addresses (`?f`, including `<Dummy Fact>`
-slot defaults and addresses inside multifields) are rejected instead of
-becoming `null`: reading a global or fact holding one throws, and `facts()`
-fails as a whole while any fact holds one (`findFacts()` when one of its facts
-does). Use fact IDs and application keys instead.
+A CLIPS fact address (`?f <- (...)`) stored in a fact or global is returned as a
+`FerricFactAddress`. Its `index` is the number CLIPS prints in `<Fact-N>`, or
+`null` for the `<Dummy Fact>` default of a `FACT-ADDRESS` slot; `toString()`
+returns that spelling. The value is opaque and output only: `assertFact` and
+`assertTemplate` reject it, including inside multifields. The index is display
+metadata, not a `FactId`, and it repeats after a reset. Use fact IDs and
+application keys to look up facts. External addresses have no `ClipsValue`
+representation, and reading one throws.
 
 ### Enums
 
@@ -445,6 +466,11 @@ export class EngineHandle {
   }): Promise<RunResult>;
 
   step(): Promise<FiredRule | null>;
+  /**
+   * Set the engine's halt flag. The request is queued behind an active run(),
+   * so it cannot stop that run, and the next run clears the flag. To interrupt
+   * a run, abort the signal passed to it.
+   */
   halt(): Promise<void>;
   reset(): Promise<void>;
   clear(): Promise<void>;
@@ -854,6 +880,7 @@ is expected. Concurrent `close()` calls share the cleanup completion barrier.
 | `boolean` | Symbol | `true` → `TRUE`, `false` → `FALSE` |
 | `Array` | Multifield | Recursive conversion |
 | `null` / `undefined` | Rejected as fact input | Also rejected inside nested multifields |
+| `FerricFactAddress` | Rejected as fact input | Output only, also inside nested multifields |
 
 Fact inputs allow at most 32 multifield levels and one million values per assertion.
 
@@ -868,7 +895,8 @@ Fact inputs allow at most 32 multifield levels and one million values per assert
 | Float | `number` | |
 | Multifield | `ClipsValue[]` | Recursive |
 | Void | `null` | |
-| FactAddress / ExternalAddress | Rejected | Explicit unsupported-value error, including inside multifields |
+| FactAddress | `FerricFactAddress` | `index` is the public index, or `null` for `<Dummy Fact>` |
+| ExternalAddress | Rejected | Explicit unsupported-value error, including inside multifields |
 
 ### Integer Representation
 
@@ -891,7 +919,8 @@ fit in a JavaScript safe integer. This applies to `assertString`, `assertFact`,
 
 These handles belong to the engine that returned them. Reset, clear, or restore
 requires fresh handles queried from durable application fields. They are not
-CLIPS fact-address values and cannot be substituted for those values in facts.
+CLIPS fact-address values: a `FerricFactAddress` index does not identify a fact
+to these APIs, and a handle cannot stand in for an address in a fact.
 
 ID-accepting APIs use `FactIdInput = FactId | number` as a deliberate migration
 bridge. A `number` is accepted only when it is finite, integral, non-negative,
@@ -939,8 +968,8 @@ export interface WorkerResponse {
 }
 ```
 
-Symbols and instance names use canonical tagged wire objects, and returned
-values are reconstructed as native wrappers. Fact IDs remain `bigint` through
+Symbols, instance names and fact addresses use canonical tagged wire objects, and
+returned values are reconstructed as native wrappers. Fact IDs remain `bigint` through
 structured clone. Snapshot transport copies the Buffer's byte range into an
 `ArrayBuffer` and transfers that buffer; it does not detach the caller's Buffer.
 
@@ -968,20 +997,23 @@ export interface PoolWorkerInit {
 }
 export interface WireSymbol { __type: "FerricSymbol"; value: string }
 export interface WireInstanceName { __type: "FerricInstanceName"; value: string }
+export interface WireFactAddress { __type: "FerricFactAddress"; index: number | null }
 export function isWireSymbol(value: unknown): value is WireSymbol;
 export function isWireInstanceName(value: unknown): value is WireInstanceName;
+export function isWireFactAddress(value: unknown): value is WireFactAddress;
 export function toWire(value: unknown): unknown;
 export function fromWire(
   value: unknown,
   FerricSymbolCtor?: new (value: string) => unknown,
   FerricInstanceNameCtor?: new (value: string) => unknown,
+  FerricFactAddressCtor?: new (index: number | null) => unknown,
 ): unknown;
 export const ABORT_FLAG_INDEX = 0;
 export const ABORT_BUFFER_SIZE = 1; // Int32 elements
 export const RUN_BATCH_SIZE = 100; // Rule firings per cancellation check
 ```
 
-`toWire` recursively converts name wrappers to tagged objects. `fromWire`
+`toWire` recursively converts these wrappers to tagged objects. `fromWire`
 reconstructs the corresponding wrappers when given their constructors; without
 a constructor it retains the tagged representation.
 

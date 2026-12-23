@@ -18,7 +18,13 @@ swift test --package-path bindings/swift -Xswiftc -strict-concurrency=complete
 scripts/swift-consumer-smoke.sh
 ```
 
-The script builds the three native static libraries with `serde` and the
+To compare the package with the other bindings on the shared semantic corpus, run
+`scripts/build-bindings-conformance-swift.sh` and then
+`uv run --project tools/ferric-tools ferric-bindings-conformance --binding rust --binding swift`,
+or `just bindings-conformance` for every binding. See
+[the corpus README](../../tests/bindings-conformance/README.md).
+
+`scripts/build-swift.sh` builds the three native static libraries with `serde` and the
 optimized `ffi-release` profile, then generates
 `bindings/swift/Artifacts/CFerric.xcframework`. It installs the three Rust target
 components when needed. `scripts/build-swift.sh --macos-only` is a faster local
@@ -138,10 +144,11 @@ are distinct, and nested multifields are supported up to
 `.void`, including nested instances, before allocating C values; it represents
 an absent result rather than durable fact data. Use an application symbol such
 as `.symbol("nil")` for a stored sentinel. External addresses have no Swift
-representation and are rejected explicitly. Rule-created fact addresses (`?f`,
-including `<Dummy Fact>` slot defaults and addresses inside multifields) are
-rejected through the C ABI as well, so `facts()` throws while any fact holds
-one. Use `FactID`s and application keys instead. Embedded NUL text is rejected at C string/value boundaries instead
+representation and are rejected explicitly. A fact address that a rule stored
+(`?f <- (...)`, or the `<Dummy Fact>` slot default) is returned as
+`.factAddress(index:)`, with the printed `<Fact-N>` number or nil. It is output
+only: asserting one throws, and the index is not a `FactID` and repeats after a
+reset. Use `FactID`s and application keys to look up facts. Embedded NUL text is rejected at C string/value boundaries instead
 of being silently truncated. `FactID` retains the full unsigned 64-bit native ID and belongs to one engine
 instance. Reset and restore invalidate old IDs; query new IDs and persist
 application keys instead of raw fact IDs. Copied symbol/string values are owned

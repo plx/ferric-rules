@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"unsafe"
 
 	ferric "github.com/plx/ferric-rules/bindings/go"
@@ -69,6 +68,12 @@ func normalize(value any) any {
 		return map[string]any{"type": "symbol", "value": string(value)}
 	case ferric.InstanceName:
 		return map[string]any{"type": "instance_name", "value": string(value)}
+	case ferric.FactAddress:
+		var publicIndex any
+		if index, ok := value.Index(); ok {
+			publicIndex = index
+		}
+		return map[string]any{"type": "fact_address", "public_index": publicIndex}
 	case string:
 		return map[string]any{"type": "string", "value": value}
 	case []any:
@@ -180,20 +185,49 @@ func valueCase(caseID string) (any, error) {
 	}
 }
 
-// factAddressCase reads a global bound to a rule's fact address. Go has no
-// fact-address value and inherits the C ABI's egress rejection.
+// factAddressCase reads a rule's fact address from a global and from working
+// memory, where one slot keeps its dummy default, then tries to assert both.
 func factAddressCase() (any, error) {
 	_, engine, err := runFixture("fact-address.clp", 0, false)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = engine.Close() }()
-	if _, err := engine.GetGlobal("address"); err == nil {
-		return nil, errors.New("a fact address crossed the Go value boundary")
-	} else if !strings.Contains(err.Error(), "fact addresses") {
+	address, err := engine.GetGlobal("address")
+	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"egress": "rejected", "ingress": "unsupported"}, nil
+	facts, err := engine.Facts()
+	if err != nil {
+		return nil, err
+	}
+	var slots map[string]any
+	for _, fact := range facts {
+		if fact.TemplateName == "holder" {
+			slots = fact.Slots
+		}
+	}
+	ingress := map[string]any{}
+	for name, value := range map[string]any{"address": address, "dummy": slots["unset"]} {
+		_, assertErr := engine.AssertFact("probe", value)
+		switch {
+		case assertErr == nil:
+			ingress[name] = "accepted"
+		case errors.Is(assertErr, ferric.ErrInvalidArgument):
+			ingress[name] = "rejected"
+		default:
+			return nil, assertErr
+		}
+	}
+	return map[string]any{
+		"egress": normalize(address),
+		"facts": map[string]any{
+			"at":    normalize(slots["at"]),
+			"count": len(facts),
+			"unset": normalize(slots["unset"]),
+		},
+		"ingress": ingress,
+	}, nil
 }
 
 func configurationDefault() (any, error) {
@@ -501,6 +535,107 @@ func executionRunLimits() (any, error) {
 	return map[string]any{"zero": zero, "one": one, "unlimited": unlimited}, nil
 }
 
+func executionIdleHostHalt() (any, error) {
+	source, err := fixture("run-limits.clp")
+	if err != nil {
+		return nil, err
+	}
+	engine, err := withEngine(ferric.WithSource(source))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = engine.Close() }()
+	engine.Halt()
+	halted, err := engine.IsHaltedE()
+	if err != nil {
+		return nil, err
+	}
+	next, err := engine.Run(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"halted": halted, "next_run": normalizeRun(next)}, nil
+}
+
+// executionActiveHostHalt halts while another goroutine runs the engine. The
+// context can be canceled, so the run is one that Go can interrupt between
+// chunks.
+func executionActiveHostHalt() (any, error) {
+	source, err := fixture("long-run.clp")
+	if err != nil {
+		return nil, err
+	}
+	engine, err := withEngine(ferric.WithSource(source))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = engine.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var result *ferric.RunResult
+	finished := make(chan error, 1)
+	go func() {
+		var runErr error
+		result, runErr = engine.Run(ctx)
+		finished <- runErr
+	}()
+	// Halt until the run has returned, so that one call finds it active. The
+	// next run clears the flag that the earlier calls set.
+	for running := true; running; {
+		engine.Halt()
+		select {
+		case err = <-finished:
+			running = false
+		default:
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	halted, err := engine.IsHaltedE()
+	if err != nil {
+		return nil, err
+	}
+	next, err := engine.RunWithLimit(ctx, 1)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"outcome":  reason(result.HaltReason),
+		"halted":   halted,
+		"next_run": normalizeRun(next),
+	}, nil
+}
+
+// executionCancelledBeforeRun runs with an already cancelled context, then
+// again without one to show what the cancelled call left on the agenda.
+func executionCancelledBeforeRun(limit int) (any, error) {
+	source, err := fixture("run-limits.clp")
+	if err != nil {
+		return nil, err
+	}
+	engine, err := withEngine(ferric.WithSource(source))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = engine.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	result, err := engine.RunWithLimit(ctx, limit)
+	outcome := "cancelled"
+	if err == nil {
+		outcome = reason(result.HaltReason)
+	} else if !errors.Is(err, context.Canceled) {
+		return nil, err
+	}
+	next, err := engine.Run(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"outcome": outcome, "next_run": normalizeRun(next)}, nil
+}
+
 func executionStep() (any, error) {
 	source, err := fixture("one-rule.clp")
 	if err != nil {
@@ -671,6 +806,14 @@ func runCase(caseID string) (any, error) {
 			return nil, err
 		}
 		return normalizeRun(result), nil
+	case "execution.host-halt.idle":
+		return executionIdleHostHalt()
+	case "execution.host-halt.active":
+		return executionActiveHostHalt()
+	case "execution.host-cancel.before-run":
+		return executionCancelledBeforeRun(2)
+	case "execution.host-cancel.zero-limit":
+		return executionCancelledBeforeRun(0)
 	case "snapshot.json-roundtrip":
 		return snapshotRoundtrip()
 	case "lifecycle.close":

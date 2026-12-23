@@ -308,7 +308,12 @@ typedef enum FerricValueType {
     FERRIC_VALUE_TYPE_MULTIFIELD = 5,
     FERRIC_VALUE_TYPE_EXTERNAL_ADDRESS = 6,
     // A CLIPS instance name; `string_ptr` holds the spelling without brackets.
-    FERRIC_VALUE_TYPE_INSTANCE_NAME = 7
+    FERRIC_VALUE_TYPE_INSTANCE_NAME = 7,
+    // A CLIPS fact address. Output only: assertion APIs reject it. `integer`
+    // holds the public index printed as `<Fact-N>`, or `-1` for `<Dummy Fact>`.
+    // The index is display metadata, not a host fact ID, and it repeats after a
+    // reset.
+    FERRIC_VALUE_TYPE_FACT_ADDRESS = 8
 } FerricValueType;
 
 // Opaque engine handle exposed to C.
@@ -362,6 +367,7 @@ typedef struct FerricConfig {
 // | InstanceName | `string_ptr` (spelling without brackets) |
 // | Multifield | `multifield_ptr`, `multifield_len` |
 // | ExternalAddress | `external_type_id`, `external_pointer` |
+// | FactAddress | `integer` (public index, or `-1` for `<Dummy Fact>`) |
 typedef struct FerricValue {
     // Raw `FerricValueType` discriminant.
     //
@@ -1571,6 +1577,8 @@ FERRIC_STATIC_ASSERT(FERRIC_VALUE_TYPE_EXTERNAL_ADDRESS == 6,
                      "FERRIC_VALUE_TYPE_EXTERNAL_ADDRESS must be 6");
 FERRIC_STATIC_ASSERT(FERRIC_VALUE_TYPE_INSTANCE_NAME == 7,
                      "FERRIC_VALUE_TYPE_INSTANCE_NAME must be 7");
+FERRIC_STATIC_ASSERT(FERRIC_VALUE_TYPE_FACT_ADDRESS == 8,
+                     "FERRIC_VALUE_TYPE_FACT_ADDRESS must be 8");
 
 /* FerricStringEncoding: stable numeric values. */
 FERRIC_STATIC_ASSERT(FERRIC_STRING_ENCODING_ASCII == 0, "FERRIC_STRING_ENCODING_ASCII must be 0");

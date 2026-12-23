@@ -79,6 +79,47 @@ impl InstanceName {
     }
 }
 
+/// A CLIPS fact address, as bound by `?f <- (...)`. Engines return it in facts
+/// and globals; it has no constructor, and assertion rejects it.
+///
+/// It carries only the public index that CLIPS prints, so it is display
+/// metadata and not a fact ID: indices repeat after `reset()`, and two addresses
+/// compare equal when their indices do.
+#[pyclass(frozen, name = "FactAddress", module = "ferric")]
+#[derive(Debug)]
+pub struct FactAddress {
+    /// The public fact index, or `None` for `<Dummy Fact>`.
+    #[pyo3(get)]
+    pub index: Option<u64>,
+}
+
+#[pymethods]
+impl FactAddress {
+    fn __repr__(&self) -> String {
+        match self.index {
+            Some(index) => format!("FactAddress(index={index})"),
+            None => "FactAddress(index=None)".to_owned(),
+        }
+    }
+
+    fn __str__(&self) -> String {
+        match self.index {
+            Some(index) => format!("<Fact-{index}>"),
+            None => "<Dummy Fact>".to_owned(),
+        }
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        other
+            .cast::<FactAddress>()
+            .is_ok_and(|address| self.index == address.get().index)
+    }
+
+    fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
+        ("ferric.FactAddress", self.index).into_pyobject(py)?.hash()
+    }
+}
+
 /// A CLIPS string value (distinct from a symbol).
 ///
 /// Plain Python `str` also maps to a CLIPS string literal.
@@ -122,7 +163,7 @@ impl ClipsString {
 /// # Errors
 ///
 /// Returns a `PyErr` if the Python object cannot be created or contains an
-/// unsupported external identity or fact address, including inside multifields.
+/// unsupported external identity, including inside multifields.
 pub fn value_to_python(py: Python<'_>, val: &Value, engine: &Engine) -> PyResult<Py<PyAny>> {
     match val {
         Value::Integer(i) => Ok(i.into_pyobject(py)?.into_any().unbind()),
@@ -162,9 +203,12 @@ pub fn value_to_python(py: Python<'_>, val: &Value, engine: &Engine) -> PyResult
             Ok(PyList::new(py, items?)?.into_any().unbind())
         }
         Value::Void => Ok(py.None()),
-        Value::FactAddress(_) => Err(pyo3::exceptions::PyTypeError::new_err(
-            "fact addresses are not supported by the Python binding",
-        )),
+        Value::FactAddress(address) => Ok(FactAddress {
+            index: address.public_index(),
+        }
+        .into_pyobject(py)?
+        .into_any()
+        .unbind()),
         Value::ExternalAddress(_) => Err(pyo3::exceptions::PyTypeError::new_err(
             "host external identities are not supported by the Python binding",
         )),
@@ -226,6 +270,12 @@ impl PythonValueBudget {
             return engine
                 .instance_name_value(&val)
                 .map_err(crate::error::engine_error_to_pyerr);
+        }
+
+        if obj.is_instance_of::<FactAddress>() {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                "fact addresses are output only and cannot be asserted; use fact IDs",
+            ));
         }
 
         // Check bool before int (bool is a subclass of int in Python)

@@ -12,6 +12,8 @@ let package = Package(
       dependencies: ["CFerric"],
       linkerSettings: [.linkedFramework("Security"), .linkedFramework("CoreFoundation")]
     ),
+    // Adapter for tests/bindings-conformance. Users of the Ferric library never build it.
+    .executableTarget(name: "BindingsConformance", dependencies: ["Ferric"]),
     .testTarget(name: "FerricTests", dependencies: ["Ferric"], resources: [.copy("Fixtures")]),
   ],
   swiftLanguageModes: [.v6]

@@ -59,9 +59,9 @@ refers to its sections.
 - **Values crossing the worker boundary.**
   - Outbound values go through `toWire` and then `fromWireToNative`, and results
     come back through `toWire` and then `fromWire`.
-  - Symbols and instance names come back as class instances, strings stay
-    strings, and fact IDs stay `bigint`.
-  - Conformance-matrix rows: B-002, B-004, D-008 and E-010.
+  - Symbols, instance names and fact addresses come back as class instances,
+    strings stay strings, and fact IDs stay `bigint`.
+  - Conformance-matrix rows: B-002, B-004, B-012, D-008 and E-010.
 - **Snapshot buffers.** Copy into an owned `ArrayBuffer` before transferring.
   Transferring `buf.buffer` directly detaches the caller's `Buffer`, and for a
   pooled `Buffer` it makes `postMessage` throw `DataCloneError`.

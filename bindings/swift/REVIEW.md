@@ -38,9 +38,12 @@ the native contract it relies on.
   `.swiftLanguageMode(.v5)`. In Swift 5 mode, CI's
   `-strict-concurrency=complete` reports data-race problems only as warnings,
   and the Swift job still passes.
+- **New public behaviour.** It needs a case in `tests/bindings-conformance/` and
+  support in `Sources/BindingsConformance`, which uses only the public API and
+  reports what it observes.
 
 ## Evidence required
 
 - A finding that Swift diverges from another binding must show the Swift
-  behaviour from a Swift test or a traced call path, because no
-  `tests/bindings-conformance/` case covers Swift.
+  behaviour from a Swift test, a traced call path or a
+  `tests/bindings-conformance/` case.

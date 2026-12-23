@@ -125,7 +125,8 @@ impl HostValue {
             match value {
                 Value::Symbol(_) | Value::InstanceName(_) if !has_provenance => return Err(EngineError::InvalidHostValue(
                     "raw core symbols have no host provenance; use engine.symbol_value, engine.instance_name_value, or an owned fact value".into())),
-                Value::FactAddress(_) => return Err(EngineError::InvalidHostValue(
+                // The dummy address names no fact, so it carries no provenance.
+                Value::FactAddress(address) if !address.is_dummy() => return Err(EngineError::InvalidHostValue(
                     "rule-language fact addresses cannot cross the host assertion boundary; use engine fact handles".into())),
                 Value::Void => return Err(EngineError::InvalidHostValue(
                     "void cannot be stored in a fact, including inside a multifield".into())),

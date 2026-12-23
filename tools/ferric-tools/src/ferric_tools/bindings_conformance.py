@@ -1,10 +1,11 @@
-"""Run and compare the shared Rust/C/Go/Node/Python semantic corpus."""
+"""Run and compare the shared Rust/C/Go/Node/Python/Swift semantic corpus."""
 
 from __future__ import annotations
 
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +16,11 @@ from rich.console import Console
 
 from ferric_tools._paths import repo_root
 
-REQUIRED_BINDINGS = ("rust", "c", "go", "node", "python")
+REQUIRED_BINDINGS = ("rust", "c", "go", "node", "python", "swift")
+# Bindings that build on one platform only (a `sys.platform` value). A default
+# run on another platform reports them as not run; every other binding is
+# required everywhere.
+PLATFORM_BINDINGS = {"swift": "darwin"}
 REQUIRED_SEMANTICS = (
     "value.void",
     "value.integer",
@@ -35,6 +40,8 @@ REQUIRED_SEMANTICS = (
     "fact.lifecycle",
     "execution.run",
     "execution.halt",
+    "execution.host_halt",
+    "execution.host_cancel",
     "execution.diagnostic",
     "execution.step",
     "snapshot",
@@ -226,7 +233,36 @@ def _default_adapter_commands(root: Path) -> dict[str, AdapterCommand]:
             ),
             root / "crates" / "ferric-rules-python",
         ),
+        "swift": AdapterCommand(
+            (str(root / "target" / "bindings-conformance" / "swift-adapter"),),
+            root,
+        ),
     }
+
+
+def select_bindings(
+    corpus: Corpus, requested: list[str] | None, platform: str
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return the bindings to run and the ones left out, in corpus order.
+
+    Without a request, every binding is selected except those that cannot be
+    built on this platform. A request names an explicit subset.
+    """
+
+    if requested:
+        unknown = sorted(set(requested) - set(corpus.bindings))
+        if unknown:
+            raise CorpusError(f"unknown bindings {unknown}; choose from {list(corpus.bindings)}")
+        chosen = set(requested)
+    else:
+        chosen = {
+            binding
+            for binding in corpus.bindings
+            if PLATFORM_BINDINGS.get(binding, platform) == platform
+        }
+    selected = tuple(binding for binding in corpus.bindings if binding in chosen)
+    omitted = tuple(binding for binding in corpus.bindings if binding not in chosen)
+    return selected, omitted
 
 
 def _parse_adapter_output(binding: str, stdout: str, expected_ids: set[str]) -> dict[str, Any]:
@@ -267,14 +303,17 @@ def run_adapter(
 
     env = os.environ.copy()
     env["FERRIC_BINDINGS_CONFORMANCE_ROOT"] = str(root)
-    completed = subprocess.run(
-        [*command.argv, str(case_ids_path)],
-        cwd=command.cwd,
-        env=env,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        completed = subprocess.run(
+            [*command.argv, str(case_ids_path)],
+            cwd=command.cwd,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as error:
+        raise CorpusError(f"cannot start the {binding} adapter: {error}") from error
     if completed.returncode != 0:
         details = completed.stderr.strip() or completed.stdout.strip() or "(no output)"
         raise CorpusError(f"{binding} adapter exited {completed.returncode}:\n{details}")
@@ -284,14 +323,23 @@ def run_adapter(
 
 
 def compare_observations(
-    corpus: Corpus, observations: dict[str, dict[str, Any]]
+    corpus: Corpus,
+    observations: dict[str, dict[str, Any]],
+    omitted: tuple[str, ...] = (),
 ) -> tuple[list[str], list[str]]:
-    """Return exact failures and accepted-deviation descriptions."""
+    """Return exact failures and accepted-deviation descriptions.
+
+    Every corpus binding must have observations or be named in `omitted`.
+    """
+
+    missing = set(corpus.bindings) - set(observations) - set(omitted)
+    if missing:
+        raise CorpusError(f"no observations for required bindings: {sorted(missing)}")
 
     failures: list[str] = []
     accepted: list[str] = []
     for case in corpus.cases:
-        for binding in sorted(case.required_bindings):
+        for binding in sorted(case.required_bindings - set(omitted)):
             actual = observations[binding][case.id]
             deviation = case.deviations.get(binding)
             if deviation is None:
@@ -326,8 +374,15 @@ def main(
         Path | None,
         typer.Option("--corpus", help="Path to the language-neutral corpus."),
     ] = None,
+    only: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--binding",
+            help="Run only this binding (repeatable). Default: every binding this platform builds.",
+        ),
+    ] = None,
 ) -> None:
-    """Run all adapters and reject unknown or stale semantic drift."""
+    """Run the adapters and reject unknown or stale semantic drift."""
 
     root = repo_root()
     path = corpus_path or root / "tests" / "bindings-conformance" / "corpus.json"
@@ -342,6 +397,7 @@ def main(
         if missing_semantics:
             raise CorpusError(f"corpus omits required semantics: {sorted(missing_semantics)}")
 
+        selected, omitted = select_bindings(corpus, only, sys.platform)
         commands = _default_adapter_commands(root)
         observations: dict[str, dict[str, Any]] = {}
         with tempfile.TemporaryDirectory(prefix="ferric-bindings-conformance-") as temp_dir:
@@ -350,11 +406,19 @@ def main(
                 "".join(f"{case.id}\n" for case in corpus.cases),
                 encoding="utf-8",
             )
-            for binding in corpus.bindings:
+            for binding in selected:
                 console.print(f"[cyan]running {binding} adapter[/]")
                 observations[binding] = run_adapter(binding, commands[binding], ids_path, root)
 
-        failures, accepted = compare_observations(corpus, observations)
+        failures, accepted = compare_observations(corpus, observations, omitted)
+        for binding in omitted:
+            required = PLATFORM_BINDINGS.get(binding)
+            reason = "not selected" if only or required is None else f"builds on {required} only"
+            recorded = sum(binding in case.deviations for case in corpus.cases)
+            console.print(
+                f"[yellow]NOT RUN[/] {binding}: {reason}; "
+                f"{recorded} recorded deviations were not checked"
+            )
         if failures:
             for failure in failures:
                 console.print(f"[red]FAIL[/] {failure}")
@@ -362,7 +426,8 @@ def main(
 
         console.print(
             f"[green]bindings conformance passed[/]: {len(corpus.cases)} cases, "
-            f"{len(corpus.bindings)} adapters, {len(accepted)} versioned deviations"
+            f"{len(selected)} of {len(corpus.bindings)} adapters ({', '.join(selected)}), "
+            f"{len(accepted)} versioned deviations"
         )
         for deviation in accepted:
             console.print(f"[yellow]DEVIATION[/] {deviation}")

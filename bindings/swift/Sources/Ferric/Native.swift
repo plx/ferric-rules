@@ -94,6 +94,8 @@ private func validateInputValues(_ values: [Value]) throws {
       throw EngineError.invalidArgument(
         "void cannot be stored in a fact, including inside a multifield"
       )
+    case .factAddress:
+      throw EngineError.invalidArgument("fact addresses are output only and cannot be asserted")
     case .multifield(let fields):
       guard depth < 32 else {
         throw EngineError.invalidArgument("multifield nesting exceeds 32 levels")
@@ -114,6 +116,8 @@ private func encode(_ value: Value, depth: Int) throws -> FerricValue {
     throw EngineError.invalidArgument(
       "void cannot be stored in a fact, including inside a multifield"
     )
+  case .factAddress:
+    throw EngineError.invalidArgument("fact addresses are output only and cannot be asserted")
   case .integer(let number): return ferric_value_integer(number)
   case .float(let number): return ferric_value_float(number)
   case .symbol(let string), .string(let string), .instanceName(let string):
@@ -168,6 +172,9 @@ func decode(_ value: FerricValue, depth: Int = 0) throws -> Value {
       count: try checkedCount(value.multifield_len)
     )
     return .multifield(try elements.map { try decode($0, depth: depth + 1) })
+  case FERRIC_VALUE_TYPE_FACT_ADDRESS.rawValue:
+    // The C ABI reserves -1 for the dummy address; indices are never negative.
+    return .factAddress(index: UInt64(exactly: value.integer))
   default:
     throw EngineError.unsupportedValue(
       "unsupported native value type \(value.value_type); external values are not transferable Swift values"

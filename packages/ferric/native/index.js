@@ -98,12 +98,13 @@ const nativeBinding = loadNativeBinding();
 const nativeContinueRun = nativeBinding.__continueRun;
 const continueRun = (engine, limit) => nativeContinueRun.call(engine, limit);
 
-// napi-rs class instances (FerricSymbol, FerricInstanceName) lose their native
-// pointer when passed through Vec<JsUnknown> extraction. Convert them to tagged
+// napi-rs class instances (FerricSymbol, FerricInstanceName, FerricFactAddress)
+// lose their native pointer when passed through Vec<JsUnknown> extraction. Convert them to tagged
 // plain objects that the Rust boundary recognizes. These shapes are distinct
 // from the worker wire representation in packages/ferric/src/wire.ts.
 const FerricSymbolClass = nativeBinding.FerricSymbol;
 const FerricInstanceNameClass = nativeBinding.FerricInstanceName;
+const FerricFactAddressClass = nativeBinding.FerricFactAddress;
 
 function marshalValue(value, depth = 0) {
   if (value === null || value === undefined) return value;
@@ -112,6 +113,10 @@ function marshalValue(value, depth = 0) {
   }
   if (FerricInstanceNameClass && value instanceof FerricInstanceNameClass) {
     return { __ferric_instance_name: true, value: value.value };
+  }
+  // Fact addresses are output only; the marker selects the native rejection.
+  if (FerricFactAddressClass && value instanceof FerricFactAddressClass) {
+    return { __ferric_fact_address: true };
   }
   if (Array.isArray(value)) {
     if (depth >= 128) throw new TypeError("multifield nesting exceeds 128 levels (cyclic values are unsupported)");
@@ -126,6 +131,7 @@ function marshalValue(value, depth = 0) {
     if (tag?.value === "FerricInstanceName" && typeof payload?.value === "string") {
       return { __ferric_instance_name: true, value: payload.value };
     }
+    if (tag?.value === "FerricFactAddress") return { __ferric_fact_address: true };
   }
   return value;
 }

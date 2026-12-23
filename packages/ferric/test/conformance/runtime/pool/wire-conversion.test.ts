@@ -6,6 +6,7 @@ import * as assert from "node:assert/strict";
 
 import {
   EnginePool,
+  FerricFactAddress,
   FerricSymbol,
   HaltReason,
 } from "../../../helpers/ferric";
@@ -112,6 +113,28 @@ test("B-004 symbol outputs from EnginePool.do proxy are FerricSymbol", async () 
       `Expected FerricSymbol, got ${field?.constructor?.name}`
     );
     assert.strictEqual(field.value, "blue");
+  } finally {
+    await pool.close();
+  }
+});
+
+test("B-012 fact addresses in EnginePool results are FerricFactAddress values", async () => {
+  const pool = await EnginePool.create(
+    [{
+      name: "test",
+      source: "(deffacts seed (item)) (defrule link ?f <- (item) => (assert (link ?f)))",
+    }],
+    { threads: 1 },
+  );
+  try {
+    const { facts } = await pool.evaluate("test", {});
+    const address = (facts.find((f: any) => f.relation === "link") as any).fields[0];
+    assert.ok(address instanceof FerricFactAddress);
+    assert.strictEqual(String(address), "<Fact-1>");
+    await assert.rejects(
+      pool.evaluate("test", { facts: [{ kind: "ordered", relation: "copy", fields: [address] }] }),
+      /fact addresses are output only/,
+    );
   } finally {
     await pool.close();
   }

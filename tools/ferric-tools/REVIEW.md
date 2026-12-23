@@ -78,6 +78,9 @@ Important**, even if every test still passes.
   never count as execution results.
 - **Bindings-conformance runner** (`bindings_conformance.py`).
   - Keep `REQUIRED_BINDINGS` and `REQUIRED_SEMANTICS`.
+  - A default run may leave out only a binding that `PLATFORM_BINDINGS` ties to
+    another platform. The output names every binding that did not run, and a
+    missing adapter stays an error.
   - Omitted, duplicate or unknown case IDs stay errors.
   - A recorded deviation whose binding now matches canonical must fail.
 

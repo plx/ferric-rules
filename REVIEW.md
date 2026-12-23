@@ -229,9 +229,10 @@ feature CI does not enable, or a workflow trigger that skips the job.
   - Borrowed last-error readers return `""` for a message containing NUL.
   - Operations inside `unsafe fn` bodies carry no `// SAFETY:` comments (edition
     2021).
-- **Fact addresses.** Fact-address values are rejected on output in every
-  binding, so whole-memory fact enumeration fails when any fact holds one. This
-  is tracked by an open issue.
+- **Fact addresses.** Every binding returns a fact address as an opaque value
+  carrying only the public index, and rejects it as input. The index is display
+  metadata, so equal indices compare equal. Rust alone accepts the
+  `<Dummy Fact>` address as input.
 - **Go.**
   - There is no `runtime.KeepAlive`: the lease mutex keeps the engine reachable.
   - `Halt()` cannot interrupt `Run`; cancel the context instead.
@@ -303,7 +304,10 @@ feature CI does not enable, or a workflow trigger that skips the job.
   - Generated verifier firings are filtered out by `origin == "fixture"`.
   - `ferric-oracle/empty-output-state.clp` deliberately has no committed
     harness.
-  - Swift is not yet in the bindings-conformance suite.
+  - The bindings-conformance runner leaves Swift out off macOS and says so; the
+    Swift job in `swift.yml` runs it with Rust.
+  - Host `halt()` differs per binding, as recorded in
+    `tests/bindings-conformance/README.md`.
   - Go's zero run limit and Node's 53-bit counts are recorded deviations.
 - **Site.** Two type-checkers (`astro check` on TypeScript 6 and `tsgo` on
   TypeScript 7), Playwright running against `vite preview`, `compressHTML`, and
@@ -452,15 +456,16 @@ feature CI does not enable, or a workflow trigger that skips the job.
 ### `tests/bindings-conformance/` and `tools/bindings-conformance-adapter/`
 
 - **Weakening conformance (Important).**
-  - Narrowing `required_bindings` to skip a failing binding.
+  - Narrowing `required_bindings`, or adding to `PLATFORM_BINDINGS` in the
+    runner, to skip a failing binding.
   - Adding a deviation without `rationale`, `since` and a `tracking_issue`. A
     temporary deviation cites an open issue; a deliberate one may cite the
     closed issue that decided it.
   - Editing `canonical` to match one binding.
   - An adapter reporting literal canonical values instead of observing the
     engine.
-- **New case.** It is implemented in all five adapters (Rust, C, Go, Node,
-  Python), lists any new semantic in `REQUIRED_SEMANTICS`, and comes with a
+- **New case.** It is implemented in all six adapters (Rust, C, Go, Node,
+  Python, Swift), lists any new semantic in `REQUIRED_SEMANTICS`, and comes with a
   `suite_version` bump. Canonical results use the shared, language-neutral
   vocabulary; binding-specific behaviour goes only in `deviations`.
 

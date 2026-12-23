@@ -78,6 +78,7 @@ A release is conformant only if all are true:
 | `B-009` | `Fact` shape conforms: ordered facts have `relation+fields`, template facts have `templateName+fields` and slot map when applicable. | Snapshot structural assertions. | Result types (`Fact`) | TSB-001 | PASS |
 | `B-010` | Sync `Engine` emits every fact ID as `bigint` and round-trips IDs below, at, and above `2^53-1` through every accepting API without loss. | Native conversion boundaries plus high-generation assert/get/retract subprocess. | Fact identifier representation + N-07 | FR-NODE-001 | PASS |
 | `B-011` | Every sync fact-ID consumer accepts `bigint` and legacy safe numbers, while rejecting unsafe numbers, negative/out-of-range bigints, and other types with targeted errors. | Input-kind and boundary matrix for `retract`, `getFact`, and `getFactSlot`. | Fact identifier representation + N-07 | FR-NODE-001 | PASS |
+| `B-012` | CLIPS fact addresses are returned as `FerricFactAddress` values by sync and worker-backed APIs, including inside multifields and for `<Dummy Fact>`, and are rejected as fact input. | Runtime assertion for `facts`/`findFacts`/`getGlobal`/`evaluate` output and for `assertFact`/`assertTemplate` input. | Value conversion CLIPS->JS | #464 | PASS |
 
 ### C) Error Mapping and Hierarchy
 

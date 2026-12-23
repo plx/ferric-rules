@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,8 @@ def normalize(value: Any) -> Any:
         return {"type": "symbol", "value": value.value}
     if isinstance(value, ferric.InstanceName):
         return {"type": "instance_name", "value": value.value}
+    if isinstance(value, ferric.FactAddress):
+        return {"type": "fact_address", "public_index": value.index}
     if isinstance(value, ferric.String):
         return {"type": "string", "value": value.value}
     if isinstance(value, bool):
@@ -105,16 +108,27 @@ def value_case(case_id: str) -> Any:
             engine.close()
         return {"host_representation": "rejected", "ingress": ingress}
     if case_id == "value.fact-address":
-        engine = ferric.Engine.from_source(fixture("fact-address.clp"))
-        try:
+        with ferric.Engine.from_source(fixture("fact-address.clp")) as engine:
             engine.run()
-            try:
-                engine.get_global("address")
-            except TypeError:
-                return {"egress": "rejected", "ingress": "unsupported"}
-            raise RuntimeError("a fact address crossed the Python value boundary")
-        finally:
-            engine.close()
+            address = engine.get_global("address")
+            facts = engine.facts()
+            (holder,) = [fact for fact in facts if fact.template_name == "holder"]
+            ingress = {}
+            for name, value in {"address": address, "dummy": holder.slots["unset"]}.items():
+                try:
+                    engine.assert_fact("probe", value)
+                    ingress[name] = "accepted"
+                except TypeError:
+                    ingress[name] = "rejected"
+            return {
+                "egress": normalize(address),
+                "facts": {
+                    "at": normalize(holder.slots["at"]),
+                    "count": len(facts),
+                    "unset": normalize(holder.slots["unset"]),
+                },
+                "ingress": ingress,
+            }
     raise RuntimeError(f"unknown value case {case_id}")
 
 
@@ -303,6 +317,39 @@ def execution_run_limits() -> Any:
     }
 
 
+def execution_idle_host_halt() -> Any:
+    with ferric.Engine.from_source(fixture("run-limits.clp")) as engine:
+        engine.halt()
+        halted = engine.is_halted
+        return {"halted": halted, "next_run": normalize_run(engine.run())}
+
+
+def execution_active_host_halt() -> Any:
+    """Halt a run from another thread until it ends, then show what it left."""
+
+    finished = threading.Event()
+
+    with ferric.Engine.from_source(fixture("long-run.clp")) as engine:
+
+        def halt_until_finished() -> None:
+            # A call that comes before the run is admitted does nothing.
+            while not finished.is_set():
+                engine.halt()
+
+        halting = threading.Thread(target=halt_until_finished)
+        halting.start()
+        try:
+            result = engine.run()
+        finally:
+            finished.set()
+            halting.join()
+        return {
+            "outcome": reason(result.halt_reason),
+            "halted": engine.is_halted,
+            "next_run": normalize_run(engine.run(limit=1)),
+        }
+
+
 def execution_step() -> Any:
     engine = ferric.Engine.from_source(fixture("one-rule.clp"))
     try:
@@ -397,6 +444,13 @@ def run_case(case_id: str) -> Any:
         result, engine = run_fixture("batch-boundary-halt.clp")
         engine.close()
         return result
+    if case_id == "execution.host-halt.idle":
+        return execution_idle_host_halt()
+    if case_id == "execution.host-halt.active":
+        return execution_active_host_halt()
+    if case_id in {"execution.host-cancel.before-run", "execution.host-cancel.zero-limit"}:
+        # run() takes no cancellation token, and halt() reaches only an active run.
+        return {"outcome": "unsupported"}
     if case_id == "snapshot.json-roundtrip":
         return snapshot_roundtrip()
     if case_id == "lifecycle.close":

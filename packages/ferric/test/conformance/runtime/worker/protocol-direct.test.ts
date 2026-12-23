@@ -188,6 +188,20 @@ test("D-006 table-driven direct worker batched run covers limit modes", async ()
         },
       },
       {
+        label: "zero limit wins over a pre-set abort buffer",
+        prepare: async () => {
+          await request(worker, "reset", []);
+          await request(worker, "assertFact", ["counter", 0]);
+          const sab = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
+          Atomics.store(new Int32Array(sab), 0, 1);
+          return [0, sab] as const;
+        },
+        verify: (result: any) => {
+          assert.strictEqual(result.rulesFired, 0);
+          assert.strictEqual(result.haltReason, HaltReason.LimitReached);
+        },
+      },
+      {
         label: "positive limit caps firings",
         prepare: async () => {
           await request(worker, "reset", []);

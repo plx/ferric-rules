@@ -48,7 +48,8 @@ teardown tests.
 | C | `crates/ferric-rules-ffi` | Static/dynamic library plus `ferric.h`. |
 
 `tests/bindings-conformance/` holds a language-neutral corpus that `just
-bindings-conformance` runs through the Rust, C, Go, Node, and Python adapters.
+bindings-conformance` runs through the Rust, C, Go, Node, and Python adapters,
+plus the Swift adapter on macOS.
 
 CI checks local packages through consumers outside the checkout:
 [`scripts/python-consumer-smoke.sh`](../scripts/python-consumer-smoke.sh)
@@ -135,7 +136,8 @@ that touch Rust crates or Cargo manifests (`scaling.yml`).
     weekly). `ci.yml` and `dependency-policy.yml` also run on pushes to
     `main`, where `compat-standalone.yml` runs the compatibility gate;
   - path-filtered: `scaling.yml` (Rust crates or manifests), `swift.yml`
-    (the Swift binding and the crates beneath it), and `site-check.yml` /
+    (the Swift binding, the crates beneath it, and the conformance corpus,
+    which it runs through the Rust and Swift adapters), and `site-check.yml` /
     `site-publish.yml` (`site/`);
   - weekly or manual: `benchmarks.yml`, and `dependency-update.yml` (refreshes
     every lockfile in one pull request on Monday and merges it on Thursday if

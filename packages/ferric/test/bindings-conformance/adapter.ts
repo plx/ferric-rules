@@ -12,6 +12,7 @@ import {
   Engine,
   EngineHandle,
   FerricCompileError,
+  FerricFactAddress,
   FerricFactNotFoundError,
   FerricInstanceName,
   FerricParseError,
@@ -53,6 +54,9 @@ function normalize(value: unknown): unknown {
   }
   if (value instanceof FerricInstanceName) {
     return { type: "instance_name", value: value.value };
+  }
+  if (value instanceof FerricFactAddress) {
+    return { type: "fact_address", public_index: value.index };
   }
   if (Array.isArray(value)) {
     return { type: "multifield", value: value.map(normalize) };
@@ -125,15 +129,27 @@ function valueCase(caseId: string): unknown {
       const engine = Engine.fromSource(fixture("fact-address.clp"));
       try {
         engine.run();
-        try {
-          engine.getGlobal("address");
-        } catch (error) {
-          if (/fact addresses.*not supported/.test(String(error))) {
-            return { egress: "rejected", ingress: "unsupported" };
+        const address = engine.getGlobal("address");
+        const facts = engine.facts();
+        const slots = facts.find((fact) => fact.templateName === "holder")?.slots;
+        const ingress = (value: unknown): string => {
+          try {
+            engine.assertFact("probe", value);
+            return "accepted";
+          } catch (error) {
+            if (/fact addresses are output only/.test(String(error))) return "rejected";
+            throw error;
           }
-          throw error;
-        }
-        throw new Error("a fact address crossed the Node value boundary");
+        };
+        return {
+          egress: normalize(address),
+          facts: {
+            at: normalize(slots?.["at"]),
+            count: facts.length,
+            unset: normalize(slots?.["unset"]),
+          },
+          ingress: { address: ingress(address), dummy: ingress(slots?.["unset"]) },
+        };
       } finally {
         engine.close();
       }
@@ -361,6 +377,52 @@ function executionDiagnostic(): unknown {
   }
 }
 
+async function idleHostHalt(): Promise<unknown> {
+  const handle = await EngineHandle.create({ source: fixture("run-limits.clp") });
+  try {
+    await handle.halt();
+    const halted = await handle.getIsHalted();
+    return { halted, next_run: normalizeRun(await handle.run()) };
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Halt a run that is in progress. halt() settles only after the run does. */
+async function activeHostHalt(): Promise<unknown> {
+  const handle = await EngineHandle.create({ source: fixture("long-run.clp") });
+  try {
+    const [result] = await Promise.all([handle.run(), handle.halt()]);
+    return {
+      outcome: reason(result.haltReason),
+      halted: await handle.getIsHalted(),
+      next_run: normalizeRun(await handle.run({ limit: 1 })),
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Run with an already aborted signal, then again without one to show what the
+ * cancelled call left on the agenda.
+ */
+async function cancelledBeforeRun(limit: number): Promise<unknown> {
+  const handle = await EngineHandle.create({ source: fixture("run-limits.clp") });
+  try {
+    let outcome = "cancelled";
+    try {
+      const result = await handle.run({ limit, signal: AbortSignal.abort() });
+      outcome = reason(result.haltReason);
+    } catch (error) {
+      if (!(error instanceof DOMException) || error.name !== "AbortError") throw error;
+    }
+    return { outcome, next_run: normalizeRun(await handle.run()) };
+  } finally {
+    await handle.close();
+  }
+}
+
 async function batchBoundaryHalt(): Promise<unknown> {
   const handle = await EngineHandle.create({
     source: fixture("batch-boundary-halt.clp"),
@@ -477,6 +539,14 @@ async function runCase(caseId: string): Promise<unknown> {
     }
     case "execution.diagnostic":
       return executionDiagnostic();
+    case "execution.host-halt.idle":
+      return idleHostHalt();
+    case "execution.host-halt.active":
+      return activeHostHalt();
+    case "execution.host-cancel.before-run":
+      return cancelledBeforeRun(2);
+    case "execution.host-cancel.zero-limit":
+      return cancelledBeforeRun(0);
     case "execution.batch-boundary-halt":
       return batchBoundaryHalt();
     case "snapshot.json-roundtrip":

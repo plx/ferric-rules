@@ -91,7 +91,8 @@ updating it, is a finding.
   - A recoverable condition returns FALSE and continues.
 - **Host values and handles** (`src/host.rs`, `docs/host-api.md`).
   - Host-facing APIs validate through `HostValue`.
-  - They reject raw core symbols, `FactAddress`, `Void` and over-limit values.
+  - They reject raw core symbols, `FactAddress` (except the dummy address,
+    which names no fact), `Void` and over-limit values.
   - A foreign or stale `FactHandle` returns `ForeignHandle` / `FactNotFound` and
     never selects some other fact.
 - **Focus and the run loop.**

@@ -30,8 +30,12 @@ contract" is normative.
   - A logical run enters through `RunLimit::Count(0)` exactly once, then
     proceeds in chunks of at most 64 firings.
   - Each chunk's terminal result is kept.
+  - A completed explicit limit, including a zero limit, is checked before the
+    stop request, as in the TypeScript and Swift bindings, and in Go for
+    positive limits (zero means unlimited there).
   - `LimitReached` while the engine is halted becomes `HaltRequested`.
-  - Deterministic tests for this live in `tests/test_gil_release.py`.
+  - Deterministic tests for this live in `tests/test_gil_release.py` and in the
+    unit tests of `src/engine.rs`.
 - **Error mapping** (`src/error.rs`, plus `snapshot_file_error_to_pyerr` and the
   snapshot errors in `src/engine.rs`).
   - Every `EngineError` and `LoadError` variant is matched explicitly. A `_ =>`
@@ -43,8 +47,9 @@ contract" is normative.
     `src/` currently has none.
 - **Value conversion** (`src/value.rs`).
   - `bool` is checked before `int`, and `None` is rejected.
-  - Fact and external addresses raise `TypeError`. They never become `None` or
-    an `int`.
+  - Fact addresses become `FactAddress` on output and raise `TypeError` on
+    input. External addresses always raise `TypeError`. Neither ever becomes
+    `None` or an `int`.
   - `Symbol`, `String` and `InstanceName` compare equal only to the same wrapper
     type, and `__hash__` includes a type tag. Equal values with unequal hashes
     break `dict` and `set` (see `TestHashContract`).
