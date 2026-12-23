@@ -13712,6 +13712,37 @@
         "reset"
       ],
       "resets": 2
+    },
+    {
+      "path": "patterns/447_forall_wide_disjunction.clp",
+      "level": "boundary",
+      "covers": [
+        "patterns",
+        "field-disjunction",
+        "activation-order",
+        "forall",
+        "ncc"
+      ]
+    },
+    {
+      "path": "patterns/447_forall_narrow_disjunction.clp",
+      "level": "boundary",
+      "covers": [
+        "patterns",
+        "field-disjunction",
+        "activation-order",
+        "forall",
+        "ncc"
+      ]
+    },
+    {
+      "path": "patterns/447_plain_wide_disjunction.clp",
+      "level": "boundary",
+      "covers": [
+        "patterns",
+        "field-disjunction",
+        "activation-order"
+      ]
     }
   ]
 }
