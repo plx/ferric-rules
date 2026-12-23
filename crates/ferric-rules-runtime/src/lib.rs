@@ -60,6 +60,7 @@ pub mod host;
 mod inspection;
 mod introspection;
 pub mod loader;
+mod matching;
 pub mod modules;
 pub mod qualified_name;
 mod query_cursor;

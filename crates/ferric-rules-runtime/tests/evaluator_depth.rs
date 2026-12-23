@@ -71,6 +71,29 @@ fn bounded_native_evaluation_child() {
             assert_eq!(engine.find_facts("done").unwrap().len(), 1);
         }
 
+        // The condition runs inside the propagation that reaches it, so the
+        // longest join chain a rule can have comes on top of the evaluator's
+        // own depth. Asserting the first pattern's fact last, or releasing a
+        // leading negation, sends one match down the whole chain.
+        let mut chain = String::new();
+        let mut facts = String::new();
+        for n in 1..62 {
+            write!(chain, "(c{n} ?v{n}) ").unwrap();
+            write!(facts, "(c{n} {n}) ").unwrap();
+        }
+        for (first, held, trigger) in [
+            ("(c0 ?v0)", "", "(assert (c0 0))"),
+            ("(not (block)) (c0 ?v0)", "(c0 0) (block)", "(do-for-fact ((?b block)) TRUE (retract ?b))"),
+        ] {
+            let mut engine = Engine::with_rules(&format!("{deep}
+              (deffacts seed {facts} {held})
+              (defrule watch {first} {chain} (test (deep 20)) =>)
+              (deffunction outer (?n) (if (> ?n 0) then (+ 0 (outer (- ?n 1))) else {trigger} 0))
+              (defrule run => (outer 19))")).unwrap();
+            engine.run(RunLimit::Count(10)).unwrap();
+            assert!(engine.action_diagnostics().iter().any(|error| error.to_string().contains("limit exceeded")), "{trigger}: {:?}", engine.action_diagnostics());
+        }
+
         // `build` at depth loads a defglobal whose initializer recurses, or a
         // rule whose definition-time salience recurses; each evaluation root
         // continues the caller's depth instead of starting over.

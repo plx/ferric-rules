@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1305
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1329
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -49,23 +49,23 @@ exact current output, so the test fails if the behavior changes in either
 direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
-and nine track network topology and installation-history differences: five
+and eight track network topology and installation-history differences: five
 equal-salience ties described with
-[#400](https://github.com/plx/ferric-rules/issues/400) and four
-auto-focus histories tracked in
-[#480](https://github.com/plx/ferric-rules/issues/480), three from late
-installation and one from a queued test CE:
+[#400](https://github.com/plx/ferric-rules/issues/400), one tracked in
+[#479](https://github.com/plx/ferric-rules/issues/479), and two
+auto-focus histories from late installation tracked in
+[#480](https://github.com/plx/ferric-rules/issues/480):
 
 | Area | Difference from CLIPS 6.30 | Cases |
 |------|----------------------------|-------|
 | Output that is not UTF-8 | CLIPS emits raw bytes for `%c` of a byte of 128 or more, for `%.Ns` that cuts a multibyte character, and for a scanned string that ends in an escaped end of input. Ferric strings are always UTF-8 and hold U+FFFD instead. | `stdlib/121_format_character_nul_and_bytes`, `stdlib/116_format_unicode_width_and_precision`, `io/read-unterminated-terminal-backslash` |
 | Malformed `format` directives | CLIPS adds its `ll` length modifier and passes a directive such as `%5-3d` to `printf`, which on glibc prints it back as `%5-3lld`; Ferric reports a format error. | `stdlib/120_format_repeated_and_misordered_modifiers` |
 | Identical negative/NCC joins | CLIPS shares these joins across rules; Ferric compiles them separately, changing selected equal-salience ties (under LEX/MEA, only when recency and specificity are also equal). | `patterns/400o_gap_shared_negative_assert_depth`, `patterns/400o_gap_shared_negative_retract_depth`, `patterns/400o_gap_identical_ncc_depth` |
+| Redefined leading conditions | On reset, CLIPS visits rules with the same leading condition where the first of them was defined, even after that rule is gone; Ferric goes by the oldest rule that is left. | `agenda/485_gap_redefined_first_join_depth` |
 | Multi-pattern `exists` | Lowering a conjunction through nested NCC nodes can visit independent supports in a different order. | `patterns/400o_gap_independent_multi_exists_depth` |
 | Nested NCC on a shared subnetwork entry | CLIPS can decide a nested NCC before its shared entry join has seen the token, transiently retracting and refiring the enclosing rule; Ferric waits for the entry and does not refire it. | `patterns/400o_gap_nested_ncc_shared_entry_refire_depth` |
-| Late-installed blocked NCC with auto-focus | Building an auto-focus rule whose NCC is blocked when it is installed can miss the transient focus push CLIPS performs during installation: a fresh subnetwork does not replay historical fact order, and a test CE after an NCC that shares the rule's left prefix is only queued before the subnetwork blocks the token. | `modules/398_gap_late_ncc_fresh_parent_first`, `modules/398_gap_late_ncc_shared_prefix_trailing_test` |
+| Late-installed blocked NCC with auto-focus | Building an auto-focus rule whose NCC is blocked when it is installed can miss the transient focus push CLIPS performs during installation, because a fresh subnetwork does not replay historical fact order. | `modules/398_gap_late_ncc_fresh_parent_first` |
 | Late-installed `(exists (and ...))` holding a negation | Building an auto-focus rule whose `(exists (and ...))` conjunction contains a `not` and does not hold when it is installed can make a transient focus push that CLIPS does not make. | `modules/398_gap_late_exists_conjunction_negation` |
-| Test CE after an NCC cancelled before it runs | During reset or assertion, a test CE after an NCC is only queued; when the NCC's subnetwork completes first and retracts the token, Ferric never creates the transient activation, so an auto-focus rule misses the focus push CLIPS keeps. | `modules/398_gap_ncc_deferred_test_cancelled_reset` |
 
 Some CLIPS-valid programs are rejected at load instead of running
 differently. The main case is a complex non-linear predicate or return-value
@@ -533,28 +533,20 @@ activations.
 
 Late installation of a blocked NCC rule follows CLIPS's transient focus push
 in two situations: when its fresh subnetwork shares the rule's left prefix with
-an older rule, unless a test CE follows the NCC; and when a fresh join inside
-the NCC follows a shared, already populated subnetwork entry join. There is no
-push when the only thing after that populated shared join is a test CE inside
-the NCC, whether or not the older rule also defers that test. Three
-characterized late-installation differences remain, tracked in
-[#480](https://github.com/plx/ferric-rules/issues/480): with a shared prefix and
-a trailing test CE, the test is only queued before the fresh subnetwork blocks
-the token, so the transient activation and its focus push never happen; a
-fresh subnetwork with no shared prefix does not reconstruct every transient
+an older rule; and when a fresh join inside the NCC follows a shared, already
+populated subnetwork entry join. There is no push when the only thing after that
+populated shared join is a test CE inside the NCC, whether or not the older rule
+also has that test. Two characterized late-installation differences remain,
+tracked in [#480](https://github.com/plx/ferric-rules/issues/480): a fresh
+subnetwork with no shared prefix does not reconstruct every transient
 activation from the historical fact assertion order, so such a rule can miss a
 historical focus push; and a rule guarded by `(exists (and ...))` whose
 conjunction contains a `not` and does not hold at installation can admit its
 token before the conjunction is primed, making a transient focus push that
 CLIPS does not make.
 
-A queued test CE loses CLIPS's transient focus push during ordinary reset and
-assertion too. When a test CE follows an NCC and the NCC's subnetwork
-completes and retracts the token before the queued test is evaluated, as for
-`(p) (not (and (a) (b))) (a) (test ...)` with `(a)` asserted after `(b)` and
-`(p)`, no activation is created, so the push CLIPS keeps never happens (also
-tracked in #480). Other assertion, reset, and blocker-retraction focus
-behavior has conforming coverage.
+Assertion, reset, and blocker-retraction focus behavior has conforming
+coverage.
 
 `when-activated` and `every-cycle` salience evaluation, `set-salience-evaluation`,
 and `refresh-agenda` remain unsupported. Invalid or duplicate declarations
@@ -584,9 +576,11 @@ predicate/return-value constraints. This expression grammar does not remove the
 [direct-negation restriction](#predicate-and-return-value-constraints) or the
 restrictions on general field expressions in
 [single-pattern `exists`](#single-pattern-exists-expressions). As in
-CLIPS, a test CE observes facts when the matching token reaches the test; a
-later change to a queried relation does not independently reevaluate an
-existing token. Queries can compare members with fact addresses bound by
+CLIPS, a test CE observes facts when the matching token reaches the test,
+which is during the `assert`, `retract`, `reset` or rule installation that
+completes the partial match: a fact being asserted is already visible and one
+being retracted is already gone. A later change to a queried relation does not
+independently reevaluate an existing token. Queries can compare members with fact addresses bound by
 earlier patterns. Unbound or later-bound variable references in these queries
 are load errors. Match-time expressions cannot mutate the engine.
 
@@ -635,14 +629,37 @@ reproducing CLIPS's stale-pointer reuse behavior.
 ### Activation Ordering Contract
 
 Depth and breadth follow CLIPS 6.30 for the reference-verified shared-positive,
-mixed-subscription, empty-LHS, OR-variant, and blocker-retraction cases in the
-corpus. Creation order follows network traversal, rather than rule name or
-source order alone. Each blocked match initially attaches to its oldest
-support. Retracting a fact processes its pattern matches as CLIPS does: alpha
-memories in creation order, and within each memory the positive cascade (NCC
-unblocks) before that memory's block list, newest attachment first. Matches
-with another support attach to the oldest survivor. This history survives
-snapshots and is cleared on reset.
+mixed-subscription, empty-LHS, OR-variant, test CE, and blocker-retraction cases
+in the corpus. Creation order follows network traversal, rather than rule name
+or source order alone. Traversal is depth first, and a test CE is evaluated
+where a partial match reaches it: a match that passes continues to its
+activation before the match's other successors are visited. Each blocked match
+initially attaches to its oldest support. Retracting a fact processes its
+pattern matches as CLIPS does: alpha memories in creation order, and within each
+memory the positive cascade (NCC unblocks) before that memory's block list,
+newest attachment first. Matches with another support attach to the oldest
+survivor. This history survives snapshots and is cleared on reset.
+
+Reset matches the rules that need no fact before it asserts the deffacts, in two
+passes as CLIPS does: first the rules with an empty LHS or leading test CEs,
+then the rules that start with a negation (`not`, `(not (and ...))` or
+`forall`). Each pass goes from the newest leading condition to the oldest. Rules
+with an empty LHS, with the same leading test CEs, or with the same leading
+negation (including the test CEs that follow it) count as one condition, as old
+as the oldest of those rules, and are visited newest first among themselves. Two
+test CEs are the same when they make the same calls on the same globals and
+constants, and consecutive test CEs are the same as one `and` of them. Two
+negations are the same when their patterns differ only in variable names. As in
+CLIPS, that is never so for an ordered pattern whose only field is `$?` or `$?x`.
+A leading `exists` over negations or test CEs matches with its first condition.
+
+Some of these conditions count as different here although CLIPS shares them:
+queries and procedural forms such as `if` in a test CE, a negated conjunction
+that holds a test CE, and patterns that restrict a fact alike but are written
+differently, such as `(a ? $?)` and `(a $? ?)`. Removing or redefining the oldest
+rule of a condition makes the condition as old as the oldest rule that is left,
+while CLIPS keeps its age until no rule uses it
+([#479](https://github.com/plx/ferric-rules/issues/479)).
 
 CLIPS also shares identical negative and NCC joins between rules; Ferric
 currently shares positive joins only. Equal-salience ties involving those
@@ -651,7 +668,11 @@ node-sharing boundary of [#400](https://github.com/plx/ferric-rules/issues/400),
 recorded by exact corpus characterizations. A further pre-existing difference
 occurs for selected multi-pattern `exists` ties: Ferric lowers the conjunction
 through nested NCC nodes, while CLIPS uses a distinct existential join topology.
-Its independent-support example remains characterized. Ties among subscribers
+Its independent-support example remains characterized. CLIPS also makes a test
+CE part of the join before it, so a rule with a test does not share that join
+with rules that lack it; Ferric shares the join and puts the test behind it,
+which can change ties among three or more rules over one pattern
+([#479](https://github.com/plx/ferric-rules/issues/479)). Ties among subscribers
 of different patterns, for example a later rule reusing an earlier rule's
 pattern behind a different first pattern, are ordered by node age rather than
 pattern by pattern as in CLIPS, and may differ. A nested NCC whose subnetwork

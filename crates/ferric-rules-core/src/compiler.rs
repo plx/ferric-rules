@@ -15,7 +15,7 @@ use crate::alpha::{
 use crate::beta::{BetaNetwork, BetaNode, JoinTest, JoinTestType, RuleId, Salience};
 use crate::binding::{VarId, VarMap};
 use crate::fact::FactBase;
-use crate::rete::{indexable_tests, ReteNetwork};
+use crate::rete::{indexable_tests, ReteNetwork, RulePriming};
 use crate::sequence::SequencePattern;
 use crate::symbol::{Symbol, SymbolId};
 use crate::token::NodeId;
@@ -286,6 +286,8 @@ impl ReteCompiler {
     ///
     /// Creates (or reuses) alpha paths for each pattern, builds the beta
     /// join chain with variable binding tests, and creates a terminal node.
+    /// The network has no host, so none of its test CEs pass (see
+    /// [`ReteNetwork::assert_fact`]).
     pub fn compile_rule(
         &mut self,
         rete: &mut ReteNetwork,
@@ -302,18 +304,21 @@ impl ReteCompiler {
         let var_map = Self::prepare_var_map(&conditions)?;
         rete.beta
             .ensure_node_capacity(maximum_new_beta_nodes(&conditions))?;
-        Ok(self.compile_conditions_unchecked(
+        let (result, priming) = self.build_conditions(
             rete,
             fact_base,
             rule.rule_id,
             (rule.salience, 0),
             &conditions,
             var_map,
-        ))
+        );
+        rete.hostless(fact_base).prime_rule(&priming);
+        Ok(result)
     }
 
     /// Compile conditional elements into the rete network. An empty sequence
     /// is an unconditional conjunction attached to the non-fact beta root.
+    /// The network has no host, as in [`Self::compile_rule`].
     pub fn compile_conditions(
         &mut self,
         rete: &mut ReteNetwork,
@@ -326,14 +331,10 @@ impl ReteCompiler {
         let var_map = Self::prepare_var_map(conditions)?;
         rete.beta
             .ensure_node_capacity(maximum_new_beta_nodes(conditions))?;
-        Ok(self.compile_conditions_unchecked(
-            rete,
-            fact_base,
-            rule_id,
-            (salience, 0),
-            conditions,
-            var_map,
-        ))
+        let (result, priming) =
+            self.build_conditions(rete, fact_base, rule_id, (salience, 0), conditions, var_map);
+        rete.hostless(fact_base).prime_rule(&priming);
+        Ok(result)
     }
 
     /// Validate and prepare conditional elements without mutating compiler or
@@ -353,12 +354,8 @@ impl ReteCompiler {
         })
     }
 
-    /// Install a previously validated condition plan.
-    ///
-    /// Structural checks occur in [`Self::plan_conditions`]. Before retiring any
-    /// previous rule, the caller must check [`crate::beta::BetaNetwork::ensure_node_capacity`]
-    /// for the sum of [`ConditionCompilationPlan::maximum_new_beta_nodes`] across
-    /// every plan being installed. This commit phase then cannot partially fail.
+    /// Install a previously validated condition plan in a network that has no
+    /// host, as [`Self::compile_rule`] does.
     pub fn install_condition_plan(
         &mut self,
         rete: &mut ReteNetwork,
@@ -366,7 +363,28 @@ impl ReteCompiler {
         rule_id: RuleId,
         plan: ConditionCompilationPlan,
     ) -> CompileResult {
-        self.compile_conditions_unchecked(
+        let (result, priming) = self.build_condition_plan(rete, fact_base, rule_id, plan);
+        rete.hostless(fact_base).prime_rule(&priming);
+        result
+    }
+
+    /// Build the nodes of a previously validated condition plan.
+    ///
+    /// The caller primes them right away, before any other change to the
+    /// network or the facts.
+    ///
+    /// Structural checks occur in [`Self::plan_conditions`]. Before retiring any
+    /// previous rule, the caller must check [`crate::beta::BetaNetwork::ensure_node_capacity`]
+    /// for the sum of [`ConditionCompilationPlan::maximum_new_beta_nodes`] across
+    /// every plan being installed. This commit phase then cannot partially fail.
+    pub fn build_condition_plan(
+        &mut self,
+        rete: &mut ReteNetwork,
+        fact_base: &FactBase,
+        rule_id: RuleId,
+        plan: ConditionCompilationPlan,
+    ) -> (CompileResult, RulePriming) {
+        self.build_conditions(
             rete,
             fact_base,
             rule_id,
@@ -431,7 +449,7 @@ impl ReteCompiler {
         Ok(var_map)
     }
 
-    fn compile_conditions_unchecked(
+    fn build_conditions(
         &mut self,
         rete: &mut ReteNetwork,
         fact_base: &FactBase,
@@ -439,7 +457,7 @@ impl ReteCompiler {
         (salience, complexity): (Salience, u16),
         conditions: &[CompilableCondition],
         mut var_map: VarMap,
-    ) -> CompileResult {
+    ) -> (CompileResult, RulePriming) {
         let mut alpha_memories = Vec::new();
         let mut bound_vars = SymbolSet::new();
         let mut current_parent = rete.beta.root_id();
@@ -499,26 +517,26 @@ impl ReteCompiler {
         // Cold-start compilation has no existing partial matches beyond the
         // root token, so retain the direct root-child path. Online installation
         // uses the wider frontier to seed descendants of populated old nodes.
-        if root_only_runtime {
-            let new_root_children: Vec<NodeId> = match rete.beta.get_node(rete.beta.root_id()) {
+        let priming = if root_only_runtime {
+            RulePriming::root_children(match rete.beta.get_node(rete.beta.root_id()) {
                 Some(BetaNode::Root { children, .. }) => children
                     .iter()
                     .skip(existing_root_children)
                     .copied()
                     .collect(),
                 _ => Vec::new(),
-            };
-            rete.activate_root_children(&new_root_children, fact_base);
+            })
         } else {
-            rete.initialize_beta_frontier(first_new_beta_node, fact_base);
-        }
+            RulePriming::frontier(first_new_beta_node)
+        };
 
-        CompileResult {
+        let result = CompileResult {
             rule_id,
             terminal_node: terminal,
             alpha_memories,
             var_map,
-        }
+        };
+        (result, priming)
     }
 
     fn validate_rule_patterns(patterns: &[CompilablePattern]) -> Result<(), CompileError> {

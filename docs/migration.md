@@ -291,15 +291,17 @@ new engine; see [snapshots.md](snapshots.md).
   `(declare (salience <expression>) (auto-focus TRUE|FALSE))`. Struct
   literals must add `salience_expression: None, auto_focus: false` to keep the
   previous meaning.
-- Hosts that drive `ferric_rules_core::ReteNetwork` directly must drain its
-  unified event queue in order with `pop_pending_event`: resolve each
-  `PendingReteEvent::Predicate` with `resolve_predicate_match`, each
-  `PendingReteEvent::NccLeft` with `resolve_ncc_left_activation`, and handle
-  `PendingReteEvent::AutoFocus` notices, until the queue is empty. NCC
-  admissions are queued behind pending predicates whether or not any rule uses
-  auto-focus, so NCC rules never activate for a host that only drains
-  predicates. `pop_pending_predicate_match` remains for compatibility but
-  returns `None` while an NCC admission precedes the next predicate.
+- `ferric_rules_core::ReteNetwork` no longer queues match-time work, so there
+  is nothing to drain: `pop_pending_predicate_match`, `pop_pending_event`,
+  `resolve_predicate_match`, `resolve_ncc_left_activation`, `PendingReteEvent`
+  and the `Pending*` structs are gone. A host with test CEs or auto-focus rules
+  implements `MatchHost`, which owns the network and the facts, answers each
+  test CE and receives each auto-focus notice. It then asserts, retracts and
+  resets through `NetworkDrive`, and installs rules with
+  `ReteCompiler::build_condition_plan` followed by `NetworkDrive::prime_rule`.
+  Remove a fact from the `FactBase` before `NetworkDrive::retract_fact`. The
+  `ReteNetwork` and `ReteCompiler` methods that take a `FactBase` still work
+  for a network without either; a test CE never passes there.
 
 ## Pre-1.0 CLIPS behavior fixes
 
@@ -378,6 +380,14 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
 - `eq` and `neq` take two or more arguments and compare every later argument
   with the first.
 - `mod` with a FLOAT operand returns `a - trunc(a / b) * b`, as CLIPS does.
+- A test CE, or a constraint evaluated like one, runs as soon as a partial
+  match reaches it instead of after the whole `assert`, `retract`, `reset` or
+  rule installation. Rules with a test CE can therefore fire in a different
+  order from rules of equal salience, and output from such a condition
+  can appear earlier.
+- On reset, rules with an empty LHS or a leading test CE activate before rules
+  that start with a negation, whichever is defined first. Under depth, a rule
+  that starts with a negation now fires first.
 - The new built-ins (`random`, `seed`, `time`, `eval`, `build`,
   `assert-string`, `str-assert`, `progn`, `expand$`, `delete-member$`,
   `replace-member$`, the `deftemplate-slot-*` functions,

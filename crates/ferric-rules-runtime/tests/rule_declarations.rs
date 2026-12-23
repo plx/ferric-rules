@@ -366,9 +366,9 @@ fn check_blocked_late_ncc(engine: &Engine) {
 }
 
 // (shared NCC, deferred support predicate, parent asserted before supports).
-// Only fresh parent-first installation remains outside this set; it, and a
-// shared prefix followed by a trailing test CE, have exact compatibility
-// characterizations in the 398 late-NCC gap corpus fixtures (#480).
+// Only fresh parent-first installation remains outside this set; it has an
+// exact compatibility characterization in the 398 late-NCC gap corpus fixture
+// (#480).
 const CONFORMING_LATE_NCC_CASES: [(bool, bool, bool); 6] = [
     (false, false, false),
     (false, true, false),

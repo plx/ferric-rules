@@ -74,7 +74,7 @@
 //! `ncc_left_activate`, whose propagation may call `add_result` on a pending
 //! parent before its own transition is applied; that interleaving is not
 //! covered. The spec functions `collect` and `settle` model the rete loops
-//! (rete.rs:1947 and rete.rs:1994); their fidelity is checked by review.
+//! (rete.rs:2131 and rete.rs:2178); their fidelity is checked by review.
 //! The bounded Kani harnesses in crates/ferric-rules-core/src/ncc/kani_proofs.rs
 //! exercise the production code itself.
 use vstd::prelude::*;
@@ -1410,7 +1410,7 @@ pub proof fn theorem_cascade_set_unblocked(m: NccMem, pending: Set<Tok>, p: Tok,
 {
 }
 
-/// Models phase one over a whole batch, the loop of rete.rs:1947
+/// Models phase one over a whole batch, the loop of rete.rs:2131
 /// `collect_ncc_result_retractions`, for one memory: for each removed result
 /// `rs[i..]` in order, skip it if it is not tracked (`let Some(parent) =
 /// result_owner.get(result) else { continue }`), record its parent if it is
@@ -1434,7 +1434,7 @@ pub open spec fn collect(m: NccMem, pending: Set<Tok>, rs: Seq<Tok>, i: int) -> 
     }
 }
 
-/// Models phase two over a whole batch, one rete.rs:1994
+/// Models phase two over a whole batch, one rete.rs:2178
 /// `apply_ncc_result_retraction` per recorded parent `ps[i..]` in order: its
 /// guard `primary_result[parent] == result` always holds here (see
 /// `theorem_cascade_remove_support`), so the parent is settled by

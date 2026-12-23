@@ -71,7 +71,7 @@ regressions, and they rarely show up in a small test.
   `remove_rules` (including alpha-memory remapping) and `clear_working_memory`.
   It must also be covered by `validate_consistency`. Existing holders show the
   scale: agenda indexes, beta variable indexes, negative/exists/NCC maps (with
-  `block_order` and `primary_result`), pending events and NCC batches.
+  `block_order` and `primary_result`) and NCC batches.
 - **Snapshot state is untrusted input** (`snapshot.rs`).
   - A new field that is not derived, marked `serde(skip)` or given a silent
     `serde(default)`, loses data on restore.

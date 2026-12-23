@@ -8,30 +8,26 @@ A future fix must remove/update its manifest characterization.
 
 The fixes for #320 to #346 resolved the gaps listed below. The manifest still
 characterizes four [accepted permanent output/format divergences](../../../docs/compatibility.md#accepted-utf-8-and-format-divergences)
-and five equal-salience tie cases. Three involving identical negative/NCC joins record the explicit
+and six equal-salience tie cases. Three involving identical negative/NCC joins record the explicit
 node-sharing boundary left out of [#400](https://github.com/plx/ferric-rules/issues/400);
 the supported shared-positive and blocker-history ordering cases conform. One
 further pre-existing multi-pattern `exists` case records a different network
 topology for independent supports, and one nested NCC case records a transient
-refire that CLIPS performs and Ferric avoids. Historical issue descriptions below are not a
-substitute for its exact observations.
+refire that CLIPS performs and Ferric avoids. A sixth tie case records the reset order after the
+oldest of several rules with [the same leading condition is redefined](agenda/485_gap_redefined_first_join_depth.clp),
+tracked in [#479](https://github.com/plx/ferric-rules/issues/479). Historical issue descriptions
+below are not a substitute for its exact observations.
 
-Three auto-focus cases added with [#398](https://github.com/plx/ferric-rules/issues/398)
+Two auto-focus cases added with [#398](https://github.com/plx/ferric-rules/issues/398)
 record a related late-installation boundary, now tracked in
 [#480](https://github.com/plx/ferric-rules/issues/480):
 [fresh NCC history](modules/398_gap_late_ncc_fresh_parent_first.clp) misses a
-transient focus push from earlier fact order, a
-[shared-prefix NCC followed by a test CE](modules/398_gap_late_ncc_shared_prefix_trailing_test.clp)
-misses the push CLIPS performs during installation, and a blocked
+transient focus push from earlier fact order, and a blocked
 [`exists (and ...)` holding a `not`](modules/398_gap_late_exists_conjunction_negation.clp)
-makes a push CLIPS does not. A fourth,
-[test CE cancelled by NCC completion during reset](modules/398_gap_ncc_deferred_test_cancelled_reset.clp),
-shows the same queued-test mechanism in ordinary propagation: the NCC
-retracts the token before its queued test runs, so the transient push CLIPS
-keeps never happens. Shared-prefix (without a
-trailing test), shared-join, shared-entry, and deferred-predicate late
-installation, ordinary activation hooks, and deferred-predicate admission have
-separate conforming coverage.
+makes a push CLIPS does not. Shared-prefix (with or without a trailing test),
+shared-join, shared-entry, and tested-subnetwork late installation, ordinary
+activation hooks, and a test CE after an NCC that then blocks have separate
+conforming coverage.
 
 Nine [#405](https://github.com/plx/ferric-rules/issues/405) cases preserve the
 remaining explicit conditional-element limits, with successful CLIPS goldens

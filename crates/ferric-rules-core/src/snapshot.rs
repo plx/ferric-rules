@@ -708,10 +708,6 @@ impl ReteNetwork {
             self.pending_ncc_results.is_none(),
             "snapshot has unfinished NCC results"
         );
-        require!(
-            self.pending_events.is_empty(),
-            "snapshot has unfinished runtime events"
-        );
         let mut work = Work(MAX_VALIDATION_WORK);
         self.validate_alpha_snapshot(facts, symbols, &mut work)?;
         let alpha_entries = self.alpha_memory_entry_types(&mut work)?;
@@ -2311,7 +2307,8 @@ mod tests {
             rete.beta
                 .create_terminal_node(negative, crate::RuleId(1), crate::Salience::DEFAULT);
             if activate_before_facts {
-                rete.activate_root_children(&[negative], &facts);
+                rete.hostless(&facts)
+                    .prime_rule(&crate::RulePriming::root_children(vec![negative]));
             }
             let mut asserted = Vec::new();
             for value in 0..3 {
@@ -2320,7 +2317,8 @@ mod tests {
                 asserted.push(id);
             }
             if !activate_before_facts {
-                rete.activate_root_children(&[negative], &facts);
+                rete.hostless(&facts)
+                    .prime_rule(&crate::RulePriming::root_children(vec![negative]));
             }
             let removed = facts.retract(asserted[1]).unwrap();
             rete.retract_fact(asserted[1], &removed.fact, &facts);

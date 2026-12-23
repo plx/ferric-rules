@@ -74,14 +74,6 @@ pub(crate) fn rule_index_insert<T>(
     entries[index].replace(value)
 }
 
-fn propagate_fact_assertion(rete: &mut ReteNetwork, fact_base: &FactBase, fact_id: FactId) {
-    let fact = &fact_base
-        .get(fact_id)
-        .expect("asserted fact should exist in fact base")
-        .fact;
-    rete.assert_fact(fact_id, fact, fact_base);
-}
-
 /// Result of attempting to assert a fact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FactAssertionResult<Id = FactHandle> {
@@ -253,8 +245,6 @@ pub struct Engine {
     pub(crate) watch: crate::inspection::WatchState,
     /// Non-fatal action diagnostics captured during execution.
     pub(crate) action_diagnostics: Vec<ActionError>,
-    /// Guards match-time predicate draining against evaluator-triggered assertions.
-    pub(crate) processing_predicates: bool,
     /// Evaluator depth `(call_depth, expression_depth)` of the active engine
     /// effect. Evaluation roots that an effect opens (match conditions,
     /// deffacts and defglobal initializers) start here instead of at zero, so
@@ -293,9 +283,6 @@ impl Engine {
         if rules.is_empty() {
             return;
         }
-        // Historical focus notices still refer to this metadata and must be
-        // applied before a retired RuleId can be reused by a new definition.
-        self.drain_network_events();
         let retired: HashSet<_> = rules
             .iter()
             .filter_map(|rule| {
@@ -392,7 +379,6 @@ impl Engine {
             active_rules: Vec::new(),
             watch: crate::inspection::WatchState::default(),
             action_diagnostics: Vec::new(),
-            processing_predicates: false,
             eval_depth_floor: (0, 0),
             halted: false,
             input_buffer: VecDeque::new(),
@@ -540,8 +526,7 @@ impl Engine {
             {
                 FactInsertionResult::Inserted(fact_id) => {
                     self.trace_fact(fact_id, true);
-                    propagate_fact_assertion(&mut self.rete, &self.fact_base, fact_id);
-                    self.drain_network_events();
+                    self.drive().assert_fact(fact_id);
                     FactAssertionResult::Asserted(fact_id)
                 }
                 FactInsertionResult::Duplicate(fact_id) => FactAssertionResult::Duplicate(fact_id),
@@ -567,118 +552,8 @@ impl Engine {
         // protected identity before any match-time expression can run.
         self.initial_fact_id = Some(fact_id);
         self.trace_fact(fact_id, true);
-        propagate_fact_assertion(&mut self.rete, &self.fact_base, fact_id);
-        self.drain_network_events();
+        self.drive().assert_fact(fact_id);
         Ok(())
-    }
-
-    pub(crate) fn drain_network_events(&mut self) {
-        if self.processing_predicates {
-            return;
-        }
-        self.processing_predicates = true;
-
-        while let Some(event) = self.rete.pop_pending_event() {
-            let pending = match event {
-                ferric_rules_core::PendingReteEvent::Predicate(pending) => pending,
-                ferric_rules_core::PendingReteEvent::NccLeft(pending) => {
-                    self.rete
-                        .resolve_ncc_left_activation(pending, &self.fact_base);
-                    continue;
-                }
-                ferric_rules_core::PendingReteEvent::AutoFocus(rule) => {
-                    if let Some(&module) = rule_index_get(&self.rule_modules, rule) {
-                        self.module_registry.push_focus(module);
-                    } else {
-                        self.action_diagnostics.push(ActionError::EvalError(format!(
-                            "internal invariant violation: auto-focus for rule {rule:?} has no module metadata"
-                        )));
-                    }
-                    continue;
-                }
-            };
-            let Some(token) = self.rete.token_store.get(pending.parent_token).cloned() else {
-                continue;
-            };
-            let Some(info) = rule_index_get(&self.rule_info, pending.rule).cloned() else {
-                self.action_diagnostics.push(ActionError::EvalError(format!(
-                    "internal invariant violation: predicate for rule {:?} has no executable metadata",
-                    pending.rule
-                )));
-                continue;
-            };
-            let Some(condition) = info.test_conditions.get(pending.condition_index as usize) else {
-                self.action_diagnostics.push(ActionError::EvalError(format!(
-                    "rule `{}` references missing match condition {}",
-                    info.name, pending.condition_index
-                )));
-                continue;
-            };
-            let Some(current_module) = rule_index_get(&self.rule_modules, pending.rule).copied()
-            else {
-                self.action_diagnostics.push(ActionError::EvalError(format!(
-                    "internal invariant violation: predicate for rule {:?} has no module metadata",
-                    pending.rule
-                )));
-                continue;
-            };
-            // A predicate sees only the facts already matched at its position.
-            // Later pattern addresses remain unbound in this private token copy.
-            // The graph retains its original pass-through bindings. Conditions
-            // that cannot read an address skip the copy entirely.
-            let mut bound_token = None;
-            if info.condition_reads_fact_addresses(
-                pending.condition_index as usize,
-                &self.symbol_table,
-                self.config.string_encoding,
-            ) {
-                let facts = self
-                    .rete
-                    .token_store
-                    .collect_all_facts(pending.parent_token);
-                actions::bind_fact_addresses(
-                    bound_token.insert(token.clone()),
-                    info.as_ref(),
-                    &facts,
-                    &self.symbol_table,
-                    self.config.string_encoding,
-                    &self.fact_base,
-                    self.initial_fact_id,
-                    self.fact_epoch,
-                    self.fact_index_starts_at_zero,
-                );
-            }
-            let evaluation = {
-                let mut context = actions::ActionExecutionContext {
-                    engine: self,
-                    current_module,
-                };
-                actions::evaluate_test_condition(
-                    bound_token.as_ref().unwrap_or(&token),
-                    info.as_ref(),
-                    condition,
-                    &mut context,
-                )
-            };
-            let passed = match evaluation {
-                Ok(passed) => passed,
-                Err(error) => {
-                    ferric_event!(
-                        warn,
-                        rule = %info.name,
-                        error = %error,
-                        "match_condition_eval_error"
-                    );
-                    self.action_diagnostics.push(error);
-                    false
-                }
-            };
-
-            self.rete
-                .resolve_predicate_match_with_parent(pending, passed, token, &self.fact_base);
-        }
-
-        self.processing_predicates = false;
     }
 
     fn host_fields(
@@ -1106,23 +981,11 @@ impl Engine {
             return Err(EngineError::ProtectedInitialFact);
         }
         self.trace_fact(fact_id, false);
-        let entry = self
-            .fact_base
-            .get(fact_id)
-            .ok_or(EngineError::FactNotFound(handle))?;
-        // Retract from rete first (needs fact_base for negative node handling).
-        // Rete borrows the fact base throughout cleanup, so no owned copy is needed.
-        self.rete
-            .retract_fact(fact_id, &entry.fact, &self.fact_base);
-
-        // Then retract from fact base
-        self.fact_base
-            .retract(fact_id)
-            .ok_or(EngineError::FactNotFound(handle))?;
-        self.drain_network_events();
-        self.host.remove(fact_id);
-
-        Ok(())
+        if self.retract_fact_internal(fact_id) {
+            Ok(())
+        } else {
+            Err(EngineError::FactNotFound(handle))
+        }
     }
 
     /// Get a user-visible fact by ID.
@@ -1448,9 +1311,6 @@ impl Engine {
             actions::execute_actions(&token, info.as_ref(), &mut action_context, &collected_facts)
         };
         self.active_rules.pop();
-        // Retractions and modifications performed by RHS actions can unblock
-        // negative nodes and create new predicate candidates.
-        self.drain_network_events();
 
         ferric_event!(
             debug,
@@ -1717,9 +1577,6 @@ impl Engine {
         self.fact_base = FactBase::new();
         self.initial_fact_id = None;
         self.fact_index_starts_at_zero = false;
-        // Reset focus before root matches emit their new auto-focus notices.
-        self.module_registry.reset_focus();
-        self.rete.clear_working_memory();
         if clear_halt {
             self.halted = false;
         }
@@ -1731,7 +1588,12 @@ impl Engine {
         for (module_id, name, value) in &self.registered_globals {
             self.globals.set(*module_id, name, value.clone());
         }
-        self.drain_network_events();
+
+        // Rules that can match without a fact do so now, after the globals and
+        // before the deffacts. Their auto-focus pushes need the focus stack
+        // reset first, and their leading test CEs the globals.
+        self.module_registry.reset_focus();
+        self.drive().clear_working_memory();
 
         // Establish the built-in initial fact before any application seed.
         // Unconditional/leading-negative matches already use the non-fact root.
@@ -1869,7 +1731,6 @@ impl Engine {
         self.generic_modules.clear();
         self.initial_fact_id = None;
         self.action_diagnostics.clear();
-        self.processing_predicates = false;
         self.eval_depth_floor = (0, 0);
         self.halted = false;
         if !preserve_io {
@@ -1928,20 +1789,23 @@ impl Engine {
         let mut facts: Vec<_> = self
             .fact_base
             .iter()
-            .map(|(id, entry)| (entry.timestamp, id, entry.fact.clone()))
+            .map(|(id, entry)| (entry.timestamp, id))
             .collect();
-        facts.sort_by_key(|(timestamp, _, _)| *timestamp);
+        facts.sort_by_key(|(timestamp, _)| *timestamp);
         // CLIPS removes the facts silently here: no `<==` traces.
-        for (_, id, fact) in facts {
-            self.rete.retract_fact(id, &fact, &self.fact_base);
-            self.fact_base.retract(id);
+        for (_, id) in facts {
+            if self.initial_fact_id == Some(id) {
+                // The remaining facts keep the indices they were given.
+                self.initial_fact_id = None;
+                self.fact_index_starts_at_zero = true;
+            }
+            self.retract_fact_internal(id);
         }
         self.fact_base = FactBase::new();
         self.initial_fact_id = None;
         self.fact_epoch = epoch;
         self.fact_index_starts_at_zero = true;
         self.host.clear_facts();
-        self.drain_network_events();
         self.router.write(
             "werror",
             "[CONSTRCT1] Some constructs are still in use. Clear cannot continue.\n",

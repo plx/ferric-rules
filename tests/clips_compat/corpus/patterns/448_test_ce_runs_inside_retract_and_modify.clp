@@ -1,0 +1,6 @@
+(deftemplate item (slot v))
+(deffunction seen () (length$ (find-all-facts ((?f item)) TRUE)))
+(defrule watch (go ?x) (not (item (v ?x))) (test (progn (printout t "[" ?x " sees " (seen) "]") TRUE)) => (printout t "free " ?x crlf))
+(defrule drop (declare (salience -5)) ?f <- (item (v 1)) => (printout t "retract ") (retract ?f) (printout t " done" crlf))
+(defrule change (declare (salience -10)) ?f <- (item (v 2)) => (printout t "modify ") (modify ?f (v 3)) (printout t " done" crlf))
+(deffacts d (item (v 1)) (item (v 2)) (go 1) (go 2))

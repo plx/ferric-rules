@@ -55,10 +55,13 @@ updating it, is a finding.
   - FLOATs in CLIPS-visible text go through `formatting::append_clips_float` or
     `value_print`, which produce `%.15g` plus `.0`, and `nan.0`. Never use Rust
     `{}` or `{:?}`.
-- **Rete event draining.** After any fact mutation, `drain_network_events()`
-  runs before a later action reads state. Draining only once after a whole RHS
-  evaluates later test CEs against stale state. Per-candidate predicate error
-  state resets for each candidate.
+- **Changes to matching state go through `Engine::drive`** (`src/matching.rs`),
+  so test CEs and auto-focus pushes happen inside the change, as in CLIPS. The
+  engine must already be in the state a condition may observe: an asserted fact
+  is in the fact base, a retracted one is not, a new rule's metadata is
+  registered, and reset has reinitialized globals and focus. A condition never
+  starts another drive. Per-candidate predicate error state resets for each
+  candidate.
 - **In-use holds and scope unwinding.**
   - Holds and scopes are opened through the closure helpers
     (`with_active_facts`, `with_active_expressions`, `with_active_callable`,

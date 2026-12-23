@@ -3363,13 +3363,13 @@ impl Engine {
         crate::engine::rule_index_insert(&mut self.rule_info, rule_id, prepared.info);
         crate::engine::rule_index_insert(&mut self.rule_modules, rule_id, prepared.module);
 
-        let compile_result = self.compiler.install_condition_plan(
+        let (compile_result, priming) = self.compiler.build_condition_plan(
             &mut self.rete,
             &self.fact_base,
             rule_id,
             prepared.plan,
         );
-        self.drain_network_events();
+        self.drive().prime_rule(&priming);
 
         compile_result
     }
@@ -4397,7 +4397,14 @@ impl Engine {
                 vec![Self::test_only_pattern_expression(inner)?],
                 *span,
             ),
-            Pattern::And(children, span) | Pattern::Exists(children, span) => (
+            // CLIPS 6.30 reads `exists` as `(not (not (and ...)))` and keeps
+            // both negations in the test, which tells it from a plain one.
+            Pattern::Exists(children, span) => {
+                let conjunction = Pattern::And(children.clone(), *span);
+                let negated = Pattern::Not(Box::new(conjunction), *span);
+                return Self::test_only_pattern_expression(&Pattern::Not(Box::new(negated), *span));
+            }
+            Pattern::And(children, span) => (
                 "and",
                 children
                     .iter()
