@@ -317,6 +317,49 @@
       }
     },
     {
+      "id": "execution.host-halt.active",
+      "semantic": "execution.host_halt",
+      "canonical": {
+        "halted": true,
+        "next_run": {"fired": 0, "reason": "agenda_empty"},
+        "outcome": "agenda_empty"
+      },
+      "deviations": {
+        "rust": {
+          "expected": {"outcome": "unsupported"},
+          "rationale": "Rust run() borrows the engine mutably, so halt() cannot be called before it returns; a host that needs to stop a run bounds each call.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/497"
+        },
+        "c": {
+          "expected": {"outcome": "unsupported"},
+          "rationale": "C rejects a call that overlaps a run with FERRIC_ERROR_INTERNAL_ERROR; a host chunks one logical run with ferric_engine_continue_run_ex and halts between chunks.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/497"
+        },
+        "python": {
+          "expected": {
+            "halted": false,
+            "next_run": {"fired": 1, "reason": "limit_reached"},
+            "outcome": "halt_requested"
+          },
+          "rationale": "Permanent: Python halt() is the out-of-band interrupt of an active run. It stops the run between chunks and does not set the native halt flag.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/497"
+        },
+        "swift": {
+          "expected": {
+            "halted": false,
+            "next_run": {"fired": 1, "reason": "limit_reached"},
+            "outcome": "halt_requested"
+          },
+          "rationale": "Permanent: Swift halt() is the out-of-band interrupt of an active run. It stops the run between chunks and does not set the native halt flag.",
+          "since": "1.6.0",
+          "tracking_issue": "https://github.com/plx/ferric-rules/issues/497"
+        }
+      }
+    },
+    {
       "id": "execution.host-cancel.before-run",
       "semantic": "execution.host_cancel",
       "canonical": {

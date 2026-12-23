@@ -557,6 +557,57 @@ func executionIdleHostHalt() (any, error) {
 	return map[string]any{"halted": halted, "next_run": normalizeRun(next)}, nil
 }
 
+// executionActiveHostHalt halts while another goroutine runs the engine. The
+// context can be canceled, so the run is one that Go can interrupt between
+// chunks.
+func executionActiveHostHalt() (any, error) {
+	source, err := fixture("long-run.clp")
+	if err != nil {
+		return nil, err
+	}
+	engine, err := withEngine(ferric.WithSource(source))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = engine.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var result *ferric.RunResult
+	finished := make(chan error, 1)
+	go func() {
+		var runErr error
+		result, runErr = engine.Run(ctx)
+		finished <- runErr
+	}()
+	// Halt until the run has returned, so that one call finds it active. The
+	// next run clears the flag that the earlier calls set.
+	for running := true; running; {
+		engine.Halt()
+		select {
+		case err = <-finished:
+			running = false
+		default:
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	halted, err := engine.IsHaltedE()
+	if err != nil {
+		return nil, err
+	}
+	next, err := engine.RunWithLimit(ctx, 1)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"outcome":  reason(result.HaltReason),
+		"halted":   halted,
+		"next_run": normalizeRun(next),
+	}, nil
+}
+
 // executionCancelledBeforeRun runs with an already cancelled context, then
 // again without one to show what the cancelled call left on the agenda.
 func executionCancelledBeforeRun(limit int) (any, error) {
@@ -757,6 +808,8 @@ func runCase(caseID string) (any, error) {
 		return normalizeRun(result), nil
 	case "execution.host-halt.idle":
 		return executionIdleHostHalt()
+	case "execution.host-halt.active":
+		return executionActiveHostHalt()
 	case "execution.host-cancel.before-run":
 		return executionCancelledBeforeRun(2)
 	case "execution.host-cancel.zero-limit":

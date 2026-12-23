@@ -52,6 +52,7 @@ func observe(_ caseID: String) async throws -> JSON {
   case "execution.diagnostic": return try await diagnostic()
   case "execution.batch-boundary-halt": return try await run("batch-boundary-halt.clp")
   case "execution.host-halt.idle": return try await idleHostHalt()
+  case "execution.host-halt.active": return try await activeHostHalt()
   case "execution.host-cancel.before-run": return try await cancelledBeforeRun(limit: 2)
   case "execution.host-cancel.zero-limit": return try await cancelledBeforeRun(limit: 0)
   case "snapshot.json-roundtrip": return try await snapshotRoundTrip()
@@ -271,6 +272,29 @@ private func idleHostHalt() async throws -> JSON {
     engine.halt()
     let halted = try await engine.isHalted
     return .object(["halted": .bool(halted), "next_run": normalize(try await engine.run())])
+  }
+}
+
+/// Halt a run from another task until it ends, then show what it left.
+private func activeHostHalt() async throws -> JSON {
+  try await withEngine(fixture: "long-run.clp") { engine in
+    // A call that comes before the run is admitted does nothing.
+    let halting = Task.detached {
+      while !Task.isCancelled {
+        engine.halt()
+        await Task.yield()
+      }
+    }
+    defer { halting.cancel() }
+    let result = try await engine.run()
+    halting.cancel()
+    await halting.value
+    let halted = try await engine.isHalted
+    return .object([
+      "outcome": normalize(result.haltReason),
+      "halted": .bool(halted),
+      "next_run": normalize(try await engine.run(limit: 1)),
+    ])
   }
 }
 

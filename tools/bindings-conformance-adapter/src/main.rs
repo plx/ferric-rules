@@ -542,10 +542,11 @@ fn run_case(case_id: &str) -> Result<JsonValue, String> {
             execution_fixture("batch-boundary-halt.clp").map(|(_, result)| result)
         }
         "execution.host-halt.idle" => execution_idle_host_halt(),
-        // Rust runs take no cancellation token: a host bounds each run instead.
-        "execution.host-cancel.before-run" | "execution.host-cancel.zero-limit" => {
-            Ok(json!({"outcome": "unsupported"}))
-        }
+        // A run borrows the engine mutably and takes no cancellation token, so
+        // nothing outside can reach it: a host bounds each run instead.
+        "execution.host-halt.active"
+        | "execution.host-cancel.before-run"
+        | "execution.host-cancel.zero-limit" => Ok(json!({"outcome": "unsupported"})),
         "snapshot.json-roundtrip" => snapshot_roundtrip(),
         "lifecycle.close" => Ok(json!({
             "explicit": false,

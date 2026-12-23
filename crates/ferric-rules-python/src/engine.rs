@@ -235,7 +235,8 @@ fn run_with_external_cancel(
     loop {
         // A completed caller limit fixes the result, including the native
         // result of a zero-limit run, so it wins over a late stop request. The
-        // Go, TypeScript and Swift bindings use the same precedence.
+        // TypeScript and Swift bindings use the same precedence, and so does Go
+        // for positive limits (a zero limit is unlimited there).
         if remaining == 0 {
             return if ran_positive_chunk {
                 Ok(NativeRunResult {

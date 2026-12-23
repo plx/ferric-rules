@@ -897,9 +897,13 @@ static bool run_case(const char *case_id) {
     if (strcmp(case_id, "execution.host-halt.idle") == 0) {
         return execution_idle_host_halt();
     }
-    if (strcmp(case_id, "execution.host-cancel.before-run") == 0 ||
+    if (strcmp(case_id, "execution.host-halt.active") == 0 ||
+        strcmp(case_id, "execution.host-cancel.before-run") == 0 ||
         strcmp(case_id, "execution.host-cancel.zero-limit") == 0) {
-        /* C runs take no cancellation token: a host chunks with continue_run_ex. */
+        /*
+         * C rejects a call that overlaps a run and takes no cancellation token:
+         * a host chunks one logical run with continue_run_ex instead.
+         */
         fputs("{\"outcome\":\"unsupported\"}", stdout);
         return true;
     }

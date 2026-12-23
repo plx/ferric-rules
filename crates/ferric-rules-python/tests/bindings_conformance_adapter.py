@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -323,6 +324,32 @@ def execution_idle_host_halt() -> Any:
         return {"halted": halted, "next_run": normalize_run(engine.run())}
 
 
+def execution_active_host_halt() -> Any:
+    """Halt a run from another thread until it ends, then show what it left."""
+
+    finished = threading.Event()
+
+    with ferric.Engine.from_source(fixture("long-run.clp")) as engine:
+
+        def halt_until_finished() -> None:
+            # A call that comes before the run is admitted does nothing.
+            while not finished.is_set():
+                engine.halt()
+
+        halting = threading.Thread(target=halt_until_finished)
+        halting.start()
+        try:
+            result = engine.run()
+        finally:
+            finished.set()
+            halting.join()
+        return {
+            "outcome": reason(result.halt_reason),
+            "halted": engine.is_halted,
+            "next_run": normalize_run(engine.run(limit=1)),
+        }
+
+
 def execution_step() -> Any:
     engine = ferric.Engine.from_source(fixture("one-rule.clp"))
     try:
@@ -419,6 +446,8 @@ def run_case(case_id: str) -> Any:
         return result
     if case_id == "execution.host-halt.idle":
         return execution_idle_host_halt()
+    if case_id == "execution.host-halt.active":
+        return execution_active_host_halt()
     if case_id in {"execution.host-cancel.before-run", "execution.host-cancel.zero-limit"}:
         # run() takes no cancellation token, and halt() reaches only an active run.
         return {"outcome": "unsupported"}

@@ -31,7 +31,8 @@ contract" is normative.
     proceeds in chunks of at most 64 firings.
   - Each chunk's terminal result is kept.
   - A completed explicit limit, including a zero limit, is checked before the
-    stop request, as in the Go, TypeScript and Swift bindings.
+    stop request, as in the TypeScript and Swift bindings, and in Go for
+    positive limits (zero means unlimited there).
   - `LimitReached` while the engine is halted becomes `HaltRequested`.
   - Deterministic tests for this live in `tests/test_gil_release.py` and in the
     unit tests of `src/engine.rs`.

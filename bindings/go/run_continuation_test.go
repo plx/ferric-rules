@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/plx/ferric-rules/bindings/go/internal/ffi"
 )
@@ -188,6 +189,55 @@ func TestCancelableRunPreservesDiagnosticsAcrossChunks(t *testing.T) {
 
 	cancelable := observeGoLogicalRun(t, source, true)
 	assertLogicalRunObservationsEqual(t, cancelable, direct)
+}
+
+func TestHaltDuringARunWaitsForItAndThenSetsTheFlag(t *testing.T) {
+	withFFIHooks(t)
+	const firings = 2*runBatchSize + 1
+	engine, err := NewEngine(WithSource(fmt.Sprintf(`
+		(deffacts start (count 0))
+		(defrule advance
+			?current <- (count ?n&:(< ?n %d))
+			=>
+			(retract ?current)
+			(assert (count (+ ?n 1))))
+	`, firings)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mustClose(t, engine)
+
+	active := make(chan struct{})
+	halted := make(chan struct{})
+	go func() {
+		defer close(halted)
+		<-active
+		engine.Halt()
+	}()
+	ffiEngineRunEx = func(handle ffi.EngineHandle, limit int64) (uint64, ffi.HaltReason, ffi.ErrorCode) {
+		fired, reason, rc := ffi.EngineRunEx(handle, limit)
+		close(active)
+		select {
+		case <-halted:
+			t.Error("Halt returned while the run was active")
+		case <-time.After(20 * time.Millisecond):
+		}
+		return fired, reason, rc
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result, err := engine.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *result != (RunResult{RulesFired: firings, HaltReason: HaltAgendaEmpty}) {
+		t.Fatalf("run result = %+v, want %d/AgendaEmpty", *result, firings)
+	}
+	<-halted
+	if flag, err := engine.IsHaltedE(); err != nil || !flag {
+		t.Fatalf("IsHaltedE = (%v, %v), want (true, nil)", flag, err)
+	}
 }
 
 func TestCancelableRunStartsOnceThenContinues(t *testing.T) {

@@ -388,6 +388,21 @@ async function idleHostHalt(): Promise<unknown> {
   }
 }
 
+/** Halt a run that is in progress. halt() settles only after the run does. */
+async function activeHostHalt(): Promise<unknown> {
+  const handle = await EngineHandle.create({ source: fixture("long-run.clp") });
+  try {
+    const [result] = await Promise.all([handle.run(), handle.halt()]);
+    return {
+      outcome: reason(result.haltReason),
+      halted: await handle.getIsHalted(),
+      next_run: normalizeRun(await handle.run({ limit: 1 })),
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * Run with an already aborted signal, then again without one to show what the
  * cancelled call left on the agenda.
@@ -526,6 +541,8 @@ async function runCase(caseId: string): Promise<unknown> {
       return executionDiagnostic();
     case "execution.host-halt.idle":
       return idleHostHalt();
+    case "execution.host-halt.active":
+      return activeHostHalt();
     case "execution.host-cancel.before-run":
       return cancelledBeforeRun(2);
     case "execution.host-cancel.zero-limit":

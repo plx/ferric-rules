@@ -94,19 +94,25 @@ permanent deviation, not remediation work:
 The native flag never carries over: every fresh run clears it, so in all
 bindings a `halt()` before a run does not stop that run.
 `execution.host-halt.idle` asserts that, and records the flag as the deviation.
+`execution.host-halt.active` calls `halt()` while a long run is active and
+records whether the run ended early, the flag, and whether work was left for a
+next run. It gives no partial count, because where a run stops depends on timing.
+
 The rationale for keeping both meanings is that Python has no other way to
 interrupt a run, Swift documents the same call beside task cancellation, and Go
 and Node already interrupt a run through the token their users expect. Changing
 either pair would break a published method without adding an ability.
 
-An adapter is single-threaded, so the matrix has no case for a cancellation that
-lands exactly on the limit or for a `halt()` during an active run: seen from
-outside, both are races. The binding suites cover them with deterministic hooks:
+The matrix has no case for a cancellation that lands exactly on the limit: seen
+from outside, that is a race. The binding suites cover it with hooks, and also
+hold the finer checks of cancellation and `halt()` during a run:
 
-- Go: `TestCancelableRunExplicitLimitPrecedesCancellationAndInspection` and
-  `TestCancelableRunReportsCancellationBetweenChunks`;
-- Node: `worker-entrypoint-guards.test.ts` for the limit, and the `D-005` and
-  `E-005` tests for in-flight aborts;
+- Go: `TestCancelableRunExplicitLimitPrecedesCancellationAndInspection`,
+  `TestCancelableRunReportsCancellationBetweenChunks` and
+  `TestHaltDuringARunWaitsForItAndThenSetsTheFlag`;
+- Node: `worker-entrypoint-guards.test.ts` for the limit, the `D-005` and
+  `E-005` tests for in-flight aborts, and the `D-001` test of
+  `EngineHandle.halt` during a run;
 - Python: the unit tests in `src/engine.rs` for the limit, and the
   `foreign_halt` scenario of `tests/test_gil_release.py`;
 - Swift: `explicitLimitWinsAtACombinedHaltAndCancellationBoundary` and
