@@ -41,6 +41,8 @@ packages/ferric/node_modules/
 # Compatibility assessment (generated)
 tests/examples/compat-manifest.json
 .ferric-compat/
+# Former default harness directory, still written by older checkouts
+tests/harnesses/
 
 # Dependency policy evidence (generated)
 /dependency-policy-evidence/

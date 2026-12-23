@@ -23,7 +23,7 @@ from ferric_tools._harness import (
     sha256_bytes,
 )
 from ferric_tools._manifest import load_manifest, save_manifest
-from ferric_tools._paths import repo_root
+from ferric_tools._paths import default_harness_dir, repo_root
 from ferric_tools.compat.scan import OracleRegistryError, scan_examples
 
 __all__ = [
@@ -88,7 +88,9 @@ def main(
     ] = None,
     output_dir: Annotated[
         str | None,
-        typer.Option(help="Output directory for generated harness files"),
+        typer.Option(
+            help="Output directory for generated harness files (default: .ferric-compat/harnesses)"
+        ),
     ] = None,
     dry_run: Annotated[
         bool,
@@ -104,7 +106,7 @@ def main(
     manifest_path = (
         Path(manifest_opt) if manifest_opt else root / "tests" / "examples" / "compat-manifest.json"
     )
-    out_dir = Path(output_dir) if output_dir else root / "tests" / "harnesses"
+    out_dir = Path(output_dir) if output_dir else default_harness_dir(root)
     examples_path = manifest_path.parent
 
     if not manifest_path.exists():
