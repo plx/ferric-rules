@@ -139,18 +139,20 @@ their checksum is valid.
 Supported persistence bounds are 16 MiB including the envelope, 128 Serde nesting
 levels, and 4,194,304 Serde decode steps across the whole payload. The step budget
 is derived from the configured byte cap (one step per four maximum bytes), not
-from the size of the particular input. Scalars, struct field names, options, enum
-tags, and containers consume steps; this is a work bound, not a count of facts or
-an exact heap-memory allowance. Ignored fields consume the same budget.
-Because steps count Serde operations rather than bytes, payloads made mostly of
-small values can reach the step limit before the byte cap: facts of repeated
-symbols do so at about 10.5 MB of CBOR, and indexed join pairs or small-integer
-facts at about 14 MB, while rule bases and two-slot template facts reach the byte
-cap first. `Engine::serialize` reports either case as `LimitExceeded`.
-Collection length hints are checked before allocation and do not control
-allocation capacity. Regression tests cover 50,000 runtime-asserted two-slot
+from the size of the particular input. Scalars, options, enums, containers and
+map keys consume steps. Struct field names, enum tags, newtype wrappers and the
+bytes of ASCII-mode strings do not, because decoding them cannot take more memory
+than the input that spells them. This is a work bound, not a count of facts or an
+exact heap-memory allowance. Ignored fields consume the same budget.
+Facts, join tokens and rules average five bytes or more per step, so snapshots
+made of them reach the byte cap first, even when most values are repeated symbols
+or small integers. The step limit mainly bounds forged payloads of one-byte
+elements. `Engine::serialize` reports either limit as `LimitExceeded`.
+Declared collection lengths do not control allocation capacity, and one above the
+byte cap is rejected before any element is read.
+Regression tests cover 50,000 runtime-asserted two-slot
 template facts, 5,000 pending indexed join matches, and a 2,500-rule base in both
-JSON and CBOR.
+JSON and CBOR, and facts of repeated symbols close to the byte cap in both.
 Runtime values allow 32 nested multifields; stored action/expression trees allow
 16 levels, alpha paths 64 value tests plus one ordered field-count test,
 beta parent paths 66 nodes (including root

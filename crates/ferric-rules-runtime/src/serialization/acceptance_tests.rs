@@ -130,27 +130,109 @@ fn issue_rule_base_beyond_the_old_budget_roundtrips_in_both_codecs() {
 }
 
 #[test]
-fn write_side_readback_reports_decoder_step_limit() {
+fn repeated_symbol_facts_reach_the_byte_cap_before_the_step_limit() {
+    // Repeated symbols are among the densest engine-produced payloads: the
+    // fewest encoded bytes for each decode step.
+    const FIELDS: usize = 1_000;
+    const COUNT: usize = 1_040;
     let mut engine = Engine::new(EngineConfig::default());
     let a = engine.symbol_value("a").unwrap();
-    let fields: Vec<HostValue> = vec![a; 750_000];
-    let handle = engine.assert_ordered("t", fields).unwrap();
-    // Repeated symbols cost few bytes per decode step: this payload is about
-    // 11 MB of CBOR (16.5 MB of JSON), under MAX_SNAPSHOT_BYTES, so only the
-    // read-back decode inside serialize can raise this limit.
-    for &format in SerializationFormat::ALL {
-        assert!(
-            matches!(
-                engine.serialize(format),
-                Err(SerializationError::LimitExceeded("decoder step"))
-            ),
-            "{format:?}"
-        );
+    for index in 0..i64::try_from(COUNT).unwrap() {
+        let mut fields = vec![a.clone(); FIELDS];
+        fields[0] = HostValue::from(index);
+        engine.assert_ordered("t", fields).unwrap();
     }
-    engine.retract(handle).unwrap();
-    for &format in SerializationFormat::ALL {
-        roundtrip(&engine, format);
+    let bytes = engine.serialize(SerializationFormat::Cbor).unwrap();
+    eprintln!("snapshot acceptance: symbol facts: {} bytes", bytes.len());
+    assert!(bytes.len() > 15_500_000);
+    let restored = Engine::deserialize(&bytes, SerializationFormat::Cbor).unwrap();
+    let mut seen = vec![false; COUNT];
+    for (_, fact) in restored.find_facts("t").unwrap() {
+        let Fact::Ordered(fact) = fact else {
+            panic!("t must remain ordered");
+        };
+        let [Value::Integer(index), symbols @ ..] = fact.fields.as_slice() else {
+            panic!("t must start with its index");
+        };
+        assert!(!std::mem::replace(
+            &mut seen[usize::try_from(*index).unwrap()],
+            true
+        ));
+        assert_eq!(symbols.len(), FIELDS - 1);
+        assert!(symbols.iter().all(|value| matches!(value,
+            Value::Symbol(symbol) if restored.symbol_table.resolve_symbol_str(*symbol) == Some("a"))));
     }
+    assert!(seen.into_iter().all(|present| present));
+
+    // JSON spells the same state in more bytes than a snapshot may have. The
+    // engine stays usable, and fewer facts fit.
+    assert!(matches!(
+        engine.serialize(SerializationFormat::Json),
+        Err(SerializationError::LimitExceeded("16 MiB byte"))
+    ));
+    let facts: Vec<_> = engine.facts().unwrap().map(|(handle, _)| handle).collect();
+    for handle in &facts[700..] {
+        engine.retract(*handle).unwrap();
+    }
+    let bytes = engine.serialize(SerializationFormat::Json).unwrap();
+    eprintln!(
+        "snapshot acceptance: symbol facts: {} bytes of JSON",
+        bytes.len()
+    );
+    assert!(bytes.len() > 15_500_000);
+    let restored = Engine::deserialize(&bytes, SerializationFormat::Json).unwrap();
+    assert_eq!(restored.facts().unwrap().count(), 700);
+}
+
+#[test]
+fn a_long_ascii_string_reaches_the_byte_cap_before_the_step_limit() {
+    // In ASCII mode each character is an array element of two bytes in CBOR.
+    const LENGTH: usize = 7_500_000;
+    let mut engine = Engine::new(EngineConfig::ascii());
+    let text = engine.create_string(&"x".repeat(LENGTH)).unwrap();
+    engine.assert_ordered("t", [Value::String(text)]).unwrap();
+    let bytes = engine.serialize(SerializationFormat::Cbor).unwrap();
+    assert!(bytes.len() > 2 * LENGTH);
+    let restored = Engine::deserialize(&bytes, SerializationFormat::Cbor).unwrap();
+    let facts = restored.find_facts("t").unwrap();
+    assert!(
+        matches!(facts[..], [(_, Fact::Ordered(ref fact))] if matches!(
+        fact.fields.as_slice(),
+        [Value::String(text)] if text.as_bytes().len() == LENGTH))
+    );
+    assert!(matches!(
+        engine.serialize(SerializationFormat::Json),
+        Err(SerializationError::LimitExceeded("16 MiB byte"))
+    ));
+}
+
+#[test]
+fn forged_one_byte_elements_reach_the_step_limit() {
+    // No engine state is this dense, so splice empty slots into a real payload.
+    const MARK: &[u8] = b"\x68@@slots@";
+    let engine = Engine::new(EngineConfig::default());
+    let original = engine.serialize(SerializationFormat::Cbor).unwrap();
+    let mut state: serde_json::Value = ciborium::de::from_reader(&original[HEADER_LEN..]).unwrap();
+    state["fact_base"]["by_relation"]["ascii"] = "@@slots@".into();
+    let state = encode(&state, SerializationFormat::Cbor).unwrap();
+    let mark = state
+        .windows(MARK.len())
+        .position(|window| window == MARK)
+        .unwrap();
+    let forge = |count: usize| {
+        let mut payload = state[..mark].to_vec();
+        payload.push(0x9a);
+        payload.extend(u32::try_from(count).unwrap().to_be_bytes());
+        payload.resize(payload.len() + count, 0xf6);
+        payload.extend(&state[mark + MARK.len()..]);
+        envelope(payload, SerializationFormat::Cbor).unwrap()
+    };
+    // Empty index slots are valid, so nothing but their number is at fault.
+    assert!(Engine::deserialize(&forge(1_000), SerializationFormat::Cbor).is_ok());
+    assert!(matches!(
+        Engine::deserialize(&forge(limited::MAX_STEPS + 1), SerializationFormat::Cbor),
+        Err(SerializationError::LimitExceeded("decoder step"))
+    ));
 }
 
 fn dormant_initializer() -> Engine {
