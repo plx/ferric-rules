@@ -505,7 +505,8 @@ fn repl_routes_whitespace_and_escaped_paths_without_ignoring_extra_arguments() {
     let out = stdout(&output);
     assert!(out.contains("(loaded)") && out.contains("5\n"), "{out}");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("invalid arguments for load"),
+        String::from_utf8_lossy(&output.stderr)
+            .contains("[ARGACCES4] Function load expected exactly 1 argument(s)"),
         "{output:?}"
     );
 }
@@ -581,4 +582,148 @@ fn facts_include_initial_fact_and_rules_list_the_current_module() {
         only\nFor a total of 1 defrule.\n";
     let out = stdout(&output);
     assert!(out.ends_with(expected), "{out}");
+}
+
+/// The commands of `script` after a common prelude, which ends with a reset.
+fn shell_commands(script: &str) -> Output {
+    let prelude = r#"
+        (defmodule MAIN (export ?ALL))
+        (defglobal ?*n* = 1 ?*m* = M ?*x* = 1.5 ?*s* = "str")
+        (deffacts d (a) (b))
+        (defrule r1 (a) => (printout t "r1" crlf))
+        (defrule r2 (b) => (printout t "r2" crlf))
+        (defmodule M (import MAIN ?ALL))
+        (deftemplate mt (slot x))
+        (deffacts md (mt (x 1)))
+        (defrule mr (mt) => (printout t "mr" crlf))
+        (defmodule EMPTY)
+        (reset)
+    "#;
+    run(&format!("{prelude}{script}"), "", false)
+}
+
+/// CLIPS 6.30 prints each expected text for the same commands.
+#[test]
+fn shell_commands_evaluate_their_arguments() {
+    let facts = "f-1     (a)\nf-2     (b)\nf-3     (mt (x 1))\n";
+    for (script, expected) in [
+        ("(run ?*n*)", "r2\n".to_owned()),
+        ("(run (+ 0 1))", "r2\n".to_owned()),
+        ("(run ?*x*)", "r2\n".to_owned()),
+        ("(run -5)", "r2\nr1\n".to_owned()),
+        ("(run 0)", "rule firing limit reached\n".to_owned()),
+        ("(run 4)", "r2\nr1\nrule firing limit reached\n".to_owned()),
+        ("(progn (run 1) (printout t x crlf))", "r2\nx\n".to_owned()),
+        (
+            "(facts M)",
+            format!("f-0     (initial-fact)\n{facts}For a total of 4 facts.\n"),
+        ),
+        (
+            "(facts M 1 9 1)",
+            "f-1     (a)\nFor a total of 1 fact.\n".to_owned(),
+        ),
+        ("(facts * 1)", format!("{facts}For a total of 3 facts.\n")),
+        ("(facts EMPTY) (facts 9) (facts 2 1)", String::new()),
+        (
+            "(agenda ?*m*)",
+            "0      mr: f-3\nFor a total of 1 activation.\n".to_owned(),
+        ),
+        (
+            "(run) (agenda *)",
+            "r2\nr1\nMAIN:\nM:\n   0      mr: f-3\nEMPTY:\nFor a total of 1 activation.\n"
+                .to_owned(),
+        ),
+        (
+            "(rules ?*m*) (rules *)",
+            "mr\nFor a total of 1 defrule.\nMAIN:\n   r1\n   r2\nM:\n   mr\nEMPTY:\n\
+             For a total of 3 defrules.\n"
+                .to_owned(),
+        ),
+        (
+            "(rules nope) (agenda ?*n*) (undefrule nope)",
+            "[ARGACCES5] Function list-defrules expected argument #1 to be of type defmodule name\n\
+             [ARGACCES5] Function agenda expected argument #1 to be of type defmodule name\n\
+             [PRNTUTIL1] Unable to find defrule nope.\n"
+                .to_owned(),
+        ),
+        ("(undefrule r1) (run)", "r2\n".to_owned()),
+    ] {
+        let output = shell_commands(script);
+        successful(&output);
+        assert_eq!(stdout(&output), expected, "{script}");
+    }
+}
+
+/// An unusable command fails when it is reached. CLIPS reports it and reads
+/// the next command; `ferric run` stops there.
+#[test]
+fn unusable_shell_commands_fail_after_the_commands_before_them() {
+    for (command, expected) in [
+        (
+            "(run bad)",
+            "[ARGACCES5] Function run expected argument #1 to be of type integer",
+        ),
+        (
+            "(run 1.5)",
+            "[ARGACCES5] Function run expected argument #1 to be of type integer",
+        ),
+        (
+            "(run ?*s*)",
+            "[ARGACCES5] Function run expected argument #1 to be of type integer",
+        ),
+        ("(run 1 2)", "[ARGACCES4] Function run expected"),
+        ("(facts 1 2 3 4 5)", "[ARGACCES4] Function facts expected"),
+        ("(facts -1)", "symbol or positive number"),
+        ("(load ?*n*)", "to be of type file name"),
+        ("(load \"a\" \"b\")", "[ARGACCES4] Function load expected"),
+        ("(exit 1 2)", "too many arguments for exit"),
+        ("(exit bad)", "to be of type integer"),
+        ("(help me)", "too many arguments for help"),
+    ] {
+        let output = shell_commands(&format!("(run 1) {command} (run)"));
+        assert_eq!(output.status.code(), Some(1), "{command}");
+        assert_eq!(stdout(&output), "r2\n", "{command}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{command}: {stderr}");
+    }
+    let output = shell_commands("(facts nope)");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stdout(&output),
+        "[PRNTUTIL1] Unable to find defmodule nope.\n"
+    );
+}
+
+#[test]
+fn load_evaluates_its_file_name() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("rules.clp"),
+        "(defrule loaded => (printout t loaded crlf))",
+    )
+    .unwrap();
+    let source = "(load (str-cat \"rules\" \".clp\")) (reset) (run)";
+    std::fs::write(directory.path().join("program.clp"), source).unwrap();
+    let output = invoke(&["run", "program.clp"], "", directory.path());
+    successful(&output);
+    assert_eq!(stdout(&output), "loaded\n");
+}
+
+#[test]
+fn exit_ends_the_process_with_its_status() {
+    for (command, status) in [
+        ("(exit)", 0),
+        ("(quit)", 0),
+        ("(exit 3)", 3),
+        ("(exit (+ ?*n* 3))", 4),
+        ("(exit ?*x*)", 1),
+    ] {
+        let output = shell_commands(&format!("{command} (run)"));
+        assert_eq!(output.status.code(), Some(status), "{command}");
+        assert_eq!(stdout(&output), "", "{command}");
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let output = invoke(&["repl"], "(+ 1 1)\n(exit 7)\n(+ 1 2)\n", directory.path());
+    assert_eq!(output.status.code(), Some(7));
+    assert!(stdout(&output).ends_with("2\n"), "{output:?}");
 }

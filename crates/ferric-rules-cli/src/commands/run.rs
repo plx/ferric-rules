@@ -51,8 +51,8 @@ pub fn execute(json_mode: bool, file_path: &Path) -> i32 {
     } else {
         for command in commands {
             match session.dispatch(command, false) {
-                Ok(true) => break,
-                Ok(false) => {}
+                Ok(Some(status)) => return status,
+                Ok(None) => {}
                 Err(()) => return 1,
             }
         }

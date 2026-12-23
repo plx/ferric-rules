@@ -1433,16 +1433,21 @@ impl Engine {
         Ok(result)
     }
 
-    fn run_inner(&mut self, limit: RunLimit, clear_execution_state: bool) -> RunResult {
+    /// Start a logical run: forget an earlier halt and default the focus to MAIN.
+    pub(crate) fn begin_run(&mut self) {
+        self.watch.firing_ordinal = 0;
+        self.halted = false;
+        if self.module_registry.current_focus().is_none() {
+            self.module_registry
+                .push_focus(self.module_registry.main_module_id());
+        }
+    }
+
+    pub(crate) fn run_inner(&mut self, limit: RunLimit, clear_execution_state: bool) -> RunResult {
         ferric_span!(info_span, "engine_run", limit = ?limit);
         if clear_execution_state {
-            self.watch.firing_ordinal = 0;
-            self.halted = false;
             self.action_diagnostics.clear();
-            if self.module_registry.current_focus().is_none() {
-                self.module_registry
-                    .push_focus(self.module_registry.main_module_id());
-            }
+            self.begin_run();
         }
 
         let max_fires = match limit {

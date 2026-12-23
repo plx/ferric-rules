@@ -35,7 +35,7 @@ fn failure(name: &str, reason: impl Into<String>, span: Option<&SourceSpan>) -> 
     }
 }
 
-fn require_effects(
+pub(crate) fn require_effects(
     ctx: &EvalContext<'_>,
     name: &str,
     span: Option<&SourceSpan>,
@@ -145,7 +145,7 @@ pub(crate) fn with_depth_floor<T>(
 
 /// Whether `ctx` evaluates a top-level expression (or `eval` source it runs)
 /// rather than a rule, callable body or fact initializer.
-fn is_root_context(ctx: &EvalContext<'_>) -> bool {
+pub(crate) fn is_root_context(ctx: &EvalContext<'_>) -> bool {
     ctx.call_depth == 0
         && ctx.engine.active_rules.is_empty()
         && ctx.engine.active_fact_initializers == 0

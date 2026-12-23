@@ -124,8 +124,9 @@ updating it, is a finding.
 
 - **Builtin added or changed.** Update in the same PR:
   - `is_builtin_callable` and `dispatch_builtin` in the evaluator or, for a
-    builtin implemented in `introspection.rs` or `environment.rs`, that module's
-    `is_builtin` list and `eval` (the evaluator delegates to them);
+    builtin implemented in `commands.rs`, `introspection.rs` or
+    `environment.rs`, that module's `is_builtin` list and `eval` (the evaluator
+    delegates to them);
   - the restriction table in `builtin_validation.rs`;
   - the `docs/compatibility.md` §16.10 entry;
   - a corpus case with a CLIPS golden.

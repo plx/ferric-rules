@@ -1,0 +1,63 @@
+a 1
+start
+first
+listing
+removal
+For a total of 4 defrules.
+MAIN
+f-0     (initial-fact)
+f-1     (c)
+f-2     (go)
+f-3     (a 1)
+For a total of 4 facts.
+[PRNTUTIL1] Unable to find defrule nosuch.
+[PRNTUTIL1] Unable to find deffacts nosuch.
+[PRNTUTIL4] Unable to delete defrule first.
+[PRNTUTIL4] Unable to delete defrule start.
+[PRNTUTIL4] Unable to delete defrule first.
+[PRNTUTIL4] Unable to delete defrule listing.
+[PRNTUTIL4] Unable to delete defrule removal.
+[PRNTUTIL1] Unable to find deffacts gone.
+[PRNTUTIL1] Unable to find defrule nosuch.
+[ARGACCES5] Function agenda expected argument #1 to be of type defmodule name
+[ARGACCES2] Function load was unable to open file no/such/file.clp.
+a 2
+0      removal: f-5
+0      first: f-4
+0      listing: f-3
+For a total of 3 activations.
+start
+first
+listing
+removal
+For a total of 4 defrules.
+MAIN
+f-0     (initial-fact)
+f-1     (c)
+f-2     (go)
+f-3     (a 1)
+f-4     (b)
+f-5     (a 2)
+For a total of 6 facts.
+listing 2
+removal
+first
+a 3
+0      listing: f-3
+For a total of 1 activation.
+start
+first
+listing
+removal
+For a total of 4 defrules.
+MAIN
+f-0     (initial-fact)
+f-1     (c)
+f-2     (go)
+f-3     (a 1)
+f-4     (b)
+f-5     (a 2)
+f-6     (a 3)
+For a total of 7 facts.
+listing 3
+listing 1

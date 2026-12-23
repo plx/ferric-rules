@@ -15,6 +15,7 @@ const COMMAND_NAMES: &[&str] = &[
     "(exit)",
     "(facts)",
     "(help)",
+    "(list-focus-stack)",
     "(load ",
     "(quit)",
     "(reset)",

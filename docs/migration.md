@@ -466,6 +466,42 @@ as in CLIPS. It was previously an error that stopped the reset or the rule.
 - The channel of `printout` in a rule may be a variable, global or call, as it
   already could in a deffunction. A computed channel previously stopped the rule.
 
+## Pre-1.0 prompt commands
+
+`list-focus-stack`, `agenda`, `rules`, `facts`, `run`, `load`, `undefrule`,
+`undeffacts` and `ppdefrule` now do the same in rules, deffunctions, methods and
+expressions, as in CLIPS (see
+[Prompt commands](compatibility.md#prompt-commands)):
+
+- Outside a rule's RHS, `undefrule`, `ppdefrule`, `rules` and `load` previously
+  did nothing and returned a value, and `list-focus-stack`, `agenda`, `run` and
+  `undeffacts` stopped the evaluation. All of them now act, and all but `load`
+  return no value.
+- An unqualified `undefrule` name means the rule in the current module or, if
+  that has none, in a module it imports, and `*` means the current module's
+  rules. Both previously removed matching rules of every module. Name another
+  module's rule as `MODULE::name`; the `MODULE::` form that selected all of a
+  module's rules is gone.
+- An unknown name in `undefrule`, `undeffacts` or `ppdefrule`, an unknown module
+  in `agenda`, and a file that `load` cannot open print a notice, and the rule
+  continues. `undefrule` and `ppdefrule` ignored an unknown name; the others
+  stopped the rule. `load` returns `FALSE` when the file or some of its
+  constructs do not load, instead of stopping the rule.
+- `rules` in a rule lists the current or named module's rules in definition order
+  with a tally. It previously listed all modules' rules, sorted, and printed
+  `(no rules)` when there were none.
+- `ppdefrule *` prints the `[PRNTUTIL1]` notice of CLIPS instead of every rule.
+- `(facts)` lists only facts whose template is visible in the current module;
+  use `(facts *)` for all. `(agenda *)` prints the headings of modules that have
+  no activations.
+- `facts`, `agenda`, `list-defrules`, `list-focus-stack`, `run` and `undeffacts`
+  are now built-in functions, so a deffunction with one of these names is no
+  longer called. CLIPS rejects such a definition.
+- `ferric run` executes the commands before one with unusable arguments, which
+  previously rejected the whole file, and `(exit status)` sets the exit status.
+- A module that a rule's `build` or `load` defines or selects is no longer
+  current after the rule.
+
 ## Pre-1.0 shell and inspection changes
 
 The fixes for issue #413 change these command-line and inspection behaviors:
@@ -649,7 +685,7 @@ Fact mutation works inside deffunctions, methods, and ordinary expressions:
     (printout t (record-and-double ?x) crlf))
 ```
 
-`(run)` called from a rule's RHS remains a documented no-op. Source `(reset)`
+`(run)` does nothing while a run is in progress, as in CLIPS. Source `(reset)`
 executes immediately, preserves output and active locals, and can reactivate
 rules before the run ends. Source `(clear)` removes facts but preserves
 constructs in active use. Both continue the current action sequence.

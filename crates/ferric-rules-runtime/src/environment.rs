@@ -2,10 +2,11 @@
 
 use ferric_rules_core::Value;
 use ferric_rules_parser::{
-    interpret_action_expr, parse_first_sexpr, Atom, FileId, ParseResult, SExpr,
+    interpret_action_expr, parse_first_sexpr, parse_sexprs, Atom, FileId, ParseResult, SExpr,
 };
 
-use crate::evaluator::{self, EvalContext, EvalError, RuntimeExpr, SourceSpan};
+use crate::effects::dynamic_module;
+use crate::evaluator::{self, boolean, EvalContext, EvalError, RuntimeExpr, SourceSpan};
 use crate::modules::ModuleId;
 
 pub(crate) fn is_builtin(name: &str) -> bool {
@@ -250,13 +251,8 @@ fn dynamic_source(
             .first()
             .map_or_else(|| "expected an expression".to_owned(), ToString::to_string);
         if name == "build" {
-            ctx.engine
-                .globals
-                .push_printout_event("werror".to_owned(), format!("{reason}\n"));
-            return Ok(evaluator::clips_false(
-                &mut ctx.engine.symbol_table,
-                ctx.engine.config.string_encoding,
-            ));
+            evaluator::notice(ctx, format!("{reason}\n"));
+            return Ok(boolean(ctx, false));
         }
         return Err(failure(name, &reason, span));
     }
@@ -278,7 +274,7 @@ fn dynamic_source(
         interpret_action_expr(&wrapped)
     }
     .map_err(|error| failure(name, &error, span))?;
-    let module = crate::effects::dynamic_module(ctx);
+    let module = dynamic_module(ctx);
     let expression = std::sync::Arc::new(
         ctx.engine
             .prepare_eval_expression(&expression, module)
@@ -385,10 +381,7 @@ fn build(
         ));
     }
     if !is_construct(first) {
-        return Ok(evaluator::clips_false(
-            &mut ctx.engine.symbol_table,
-            ctx.engine.config.string_encoding,
-        ));
+        return Ok(boolean(ctx, false));
     }
     // Reentrant construct loading can invalidate the outer loader's provisional
     // definitions. The reference itself crashes for these initializer calls;
@@ -400,44 +393,91 @@ fn build(
             span,
         ));
     }
-    if let Some(reason) = active_definition_error(ctx, first) {
-        ctx.engine
-            .globals
-            .push_printout_event("werror".to_owned(), format!("{reason}\n"));
-        return Ok(evaluator::clips_false(
-            &mut ctx.engine.symbol_table,
-            ctx.engine.config.string_encoding,
-        ));
+    if let Some(reason) = active_definition_error(ctx, first, Some(dynamic_module(ctx))) {
+        evaluator::notice(ctx, format!("{reason}\n"));
+        return Ok(boolean(ctx, false));
     }
-    ctx.engine
-        .module_registry
-        .set_current_module(crate::effects::dynamic_module(ctx));
-    // Defglobal initializers, rule-priming conditions, template defaults and
-    // fact initializers evaluated by this load continue the caller's depth.
-    let result = crate::effects::with_depth_floor(ctx, |ctx| {
-        ctx.engine.load_str(&source[..first.span().end.offset])
-    });
-    match result {
-        Ok(_) => Ok(evaluator::clips_true(
-            &mut ctx.engine.symbol_table,
-            ctx.engine.config.string_encoding,
-        )),
-        Err(errors) => {
-            for error in errors {
-                ctx.engine
-                    .globals
-                    .push_printout_event("werror".to_owned(), format!("{error}\n"));
-            }
-            Ok(evaluator::clips_false(
-                &mut ctx.engine.symbol_table,
-                ctx.engine.config.string_encoding,
-            ))
-        }
-    }
+    let loaded = load_source(ctx, &source[..first.span().end.offset]);
+    Ok(boolean(ctx, loaded))
 }
 
-fn active_definition_error(ctx: &EvalContext<'_>, first: &SExpr) -> Option<String> {
-    let items = first.as_list()?;
+/// Load constructs where dynamic source runs, reporting each error as output,
+/// and return whether all of them loaded.
+///
+/// The module that the source selects stays current for the rest of a root
+/// expression, as after a CLIPS command. A rule, callable or initializer
+/// restores the current module of its caller, so the load must not change it.
+pub(crate) fn load_source(ctx: &mut EvalContext<'_>, source: &str) -> bool {
+    let caller = ctx.engine.module_registry.current_module();
+    let restore = !crate::effects::is_root_context(ctx);
+    let module = dynamic_module(ctx);
+    ctx.engine.module_registry.set_current_module(module);
+    // Defglobal initializers, rule-priming conditions, template defaults and
+    // fact initializers evaluated by this load continue the caller's depth.
+    let result = crate::effects::with_depth_floor(ctx, |ctx| ctx.engine.load_str(source));
+    if restore {
+        ctx.engine.module_registry.set_current_module(caller);
+    }
+    let Err(errors) = result else {
+        return true;
+    };
+    for error in errors {
+        evaluator::notice(ctx, format!("{error}\n"));
+    }
+    false
+}
+
+/// Replace with spaces each definition of `source` that CLIPS would refuse
+/// because the construct is executing, reporting each. The rest of the source
+/// keeps its locations. Returns whether any was replaced.
+pub(crate) fn without_active_definitions(
+    ctx: &mut EvalContext<'_>,
+    source: String,
+) -> (String, bool) {
+    if ctx.engine.active_rules.is_empty() && ctx.engine.active_callables.is_empty() {
+        return (source, false);
+    }
+    // A module that the source itself creates owns no executing construct.
+    let mut module = Some(dynamic_module(ctx));
+    let mut kept = String::with_capacity(source.len());
+    let mut copied = 0;
+    for form in parse_sexprs(&source, FileId(0)).exprs {
+        if let Some([head, name, ..]) = form.as_list() {
+            if head.as_symbol() == Some("defmodule") {
+                module = name
+                    .as_symbol()
+                    .and_then(|name| ctx.engine.module_registry.get_by_name(name));
+                continue;
+            }
+        }
+        let Some(reason) = active_definition_error(ctx, &form, module) else {
+            continue;
+        };
+        evaluator::notice(ctx, format!("{reason}\n"));
+        let (start, end) = (form.span().start.offset, form.span().end.offset);
+        kept.push_str(&source[copied..start]);
+        kept.extend(
+            source[start..end]
+                .chars()
+                .map(|character| if character == '\n' { '\n' } else { ' ' }),
+        );
+        copied = end;
+    }
+    if copied == 0 {
+        return (source, false);
+    }
+    kept.push_str(&source[copied..]);
+    (kept, true)
+}
+
+/// Why CLIPS refuses `definition` while its construct executes. `module` owns
+/// an unqualified name, or is `None` for one that does not exist yet.
+fn active_definition_error(
+    ctx: &EvalContext<'_>,
+    definition: &SExpr,
+    module: Option<ModuleId>,
+) -> Option<String> {
+    let items = definition.as_list()?;
     let kind = items.first()?.as_symbol()?;
     if !matches!(kind, "deffunction" | "defgeneric" | "defmethod" | "defrule") {
         return None;
@@ -445,7 +485,7 @@ fn active_definition_error(ctx: &EvalContext<'_>, first: &SExpr) -> Option<Strin
     let parsed = crate::qualified_name::parse_qualified_name(items.get(1)?.as_symbol()?).ok()?;
     let module = match parsed.module_name() {
         Some(name) => ctx.engine.module_registry.get_by_name(name)?,
-        None => crate::effects::dynamic_module(ctx),
+        None => module?,
     };
     let name = parsed.local_name();
     let active = if kind == "defrule" {

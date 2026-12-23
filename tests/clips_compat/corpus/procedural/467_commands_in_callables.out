@@ -1,0 +1,31 @@
+MAIN
+0      low: *
+0      low2: *
+-10    last: f-2
+For a total of 3 activations.
+r
+low
+low2
+last
+For a total of 4 defrules.
+f-0     (initial-fact)
+f-1     (c)
+f-2     (k)
+For a total of 3 facts.
+still running
+[PRNTUTIL1] Unable to find defrule nosuch.
+[PRNTUTIL1] Unable to find deffacts nosuch.
+[ARGACCES5] Function agenda expected argument #1 to be of type defmodule name
+[ARGACCES5] Function list-defrules expected argument #1 to be of type defmodule name
+MAIN
+0      low2: *
+-10    last: f-2
+For a total of 2 activations.
+r
+low2
+last
+For a total of 3 defrules.
+method done
+values:[][MAIN
+][][]
+last

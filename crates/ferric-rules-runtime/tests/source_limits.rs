@@ -221,9 +221,8 @@ fn source_files_are_bounded_before_reading_and_keep_io_errors_distinct() {
 }
 
 /// CLIPS reads source and fact files byte for byte; Ferric keeps UTF-8 text
-/// (#394), so it refuses a file that is not UTF-8. A nested `load-facts`
-/// reports that it cannot open the file and returns FALSE; a `load` rule
-/// action reports an action error and skips the rest of that rule's actions.
+/// (#394), so it refuses a file that is not UTF-8: `load-facts` and `load`
+/// report that they cannot open it and return FALSE, and the rule continues.
 #[test]
 fn load_and_load_facts_refuse_files_that_are_not_utf8() {
     let directory = tempfile::tempdir().unwrap();
@@ -238,8 +237,7 @@ fn load_and_load_facts_refuse_files_that_are_not_utf8() {
         format!(
             "(defrule go
                => (printout t \"facts:\" (load-facts \"{}\") crlf)
-                  (load \"{}\")
-                  (printout t \"after\" crlf))",
+                  (printout t \"rules:\" (load \"{}\") crlf))",
             escape(&facts),
             escape(path)
         )
@@ -255,18 +253,18 @@ fn load_and_load_facts_refuse_files_that_are_not_utf8() {
     let mut engine = Engine::with_rules(&loading_rule(&rules)).unwrap();
     engine.reset().unwrap();
     assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 1);
-    assert_eq!(engine.get_output("t"), Some("facts:FALSE\n"));
-    let notice = engine.get_output("werror").unwrap_or_default();
-    assert!(
-        notice.contains("[ARGACCES2] Function load-facts was unable to open file"),
-        "{notice}"
+    assert_eq!(engine.get_output("t"), Some("facts:FALSE\nrules:FALSE\n"));
+    let notices = engine.get_output("werror").unwrap_or_default();
+    assert_eq!(
+        notices,
+        format!(
+            "[ARGACCES2] Function load-facts was unable to open file {}.\n\
+             [ARGACCES2] Function load was unable to open file {}.\n",
+            facts.display(),
+            rules.display()
+        )
     );
-    let diagnostics = engine.action_diagnostics();
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-    assert!(
-        diagnostics[0].to_string().contains("invalid utf-8"),
-        "{diagnostics:?}"
-    );
+    assert!(engine.action_diagnostics().is_empty());
     assert_eq!(rule_names(&engine), ["go"]);
     assert!(engine.find_facts("caf\u{e9}").unwrap().is_empty());
     assert!(engine.find_facts("caf\u{fffd}").unwrap().is_empty());
@@ -277,7 +275,7 @@ fn load_and_load_facts_refuse_files_that_are_not_utf8() {
     let mut control = Engine::with_rules(&loading_rule(&valid_rules)).unwrap();
     control.reset().unwrap();
     assert_eq!(control.run(RunLimit::Unlimited).unwrap().rules_fired, 2);
-    assert_eq!(control.get_output("t"), Some("facts:FALSE\nafter\n"));
+    assert_eq!(control.get_output("t"), Some("facts:FALSE\nrules:TRUE\n"));
     assert!(control.action_diagnostics().is_empty());
     let mut names = rule_names(&control);
     names.sort();

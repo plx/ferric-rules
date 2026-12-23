@@ -134,7 +134,10 @@ and retain failure artifacts as well as successful results.
     or defmodule name, the `[ARGACCES5]` notices for a `funcall` name that
     reaches no visible function or names one that CLIPS parses specially, and
     those for a `sort` predicate that reaches no function or cannot take two
-    arguments.
+    arguments. Also the notices of `agenda`, `rules`, `undefrule`, `undeffacts`,
+    `ppdefrule` and `load`: `[ARGACCES5]` for a first argument of the wrong kind,
+    `[PRNTUTIL1]` for a missing defrule or deffacts, `[PRNTUTIL4]` for one in
+    use, and `[ARGACCES2]` for a file that `load` cannot open.
   - `recoverable_build_notices`: CLIPS's rejection of a `build` that would
     redefine a deftemplate in use, `[CSTRCPSR4] Cannot redefine deftemplate NAME
     while it is in use.` with its leading newline and the `ERROR:` echo of the

@@ -94,6 +94,23 @@ fn bounded_native_evaluation_child() {
             assert!(engine.action_diagnostics().iter().any(|error| error.to_string().contains("limit exceeded")), "{trigger}: {:?}", engine.action_diagnostics());
         }
 
+        // A run that a nested call starts fires its rules on top of the
+        // caller's frames, so their actions continue its depth too.
+        let nested = |depth: usize, body: String| {
+            (0..depth).fold(body, |body, _| format!("(if TRUE then {body})"))
+        };
+        let mut engine = Engine::with_rules(&format!(
+            "{deep}
+              (defrule plain (declare (salience 1)) => {})
+              (defrule recursing => (deep 20))
+              (deffunction outer (?n) (if (> ?n 0) then (+ 0 (outer (- ?n 1))) else (run) 0))",
+            nested(7, "(assert (done))".to_owned())
+        ))
+        .unwrap();
+        let error = engine.eval_str("(outer 19)").unwrap_err();
+        assert!(error.to_string().contains("limit exceeded"), "{error}");
+        assert_eq!(engine.find_facts("done").unwrap().len(), 1);
+
         // `build` at depth loads a defglobal whose initializer recurses, or a
         // rule whose definition-time salience recurses; each evaluation root
         // continues the caller's depth instead of starting over.

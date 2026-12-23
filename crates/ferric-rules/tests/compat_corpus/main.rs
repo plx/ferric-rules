@@ -248,6 +248,7 @@ fn diagnostic_offset(line: &[u8]) -> Option<usize> {
         b"[EXPRNPSR3] ",
         b"[PRCDRPSR2] ",
         b"[PRNTUTIL1] Unable to find deftemplate ",
+        b"[PRNTUTIL1] Unable to find defmodule ",
         b"[PRNTUTIL2] ",
         b"[PRCCODE4] ",
         b"[PRCCODE5] ",

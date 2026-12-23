@@ -7,6 +7,7 @@ use crate::evaluator::{
     argument_type_notice, eval_inner, missing_item_notice, EvalContext, EvalError, RuntimeExpr,
     SourceSpan,
 };
+use crate::inspection::ListingScope;
 use crate::modules::ModuleId;
 use crate::templates::RegisteredTemplate;
 
@@ -67,10 +68,10 @@ fn names(
         .map(fields)
 }
 
-/// Evaluate argument #1, which names a deftemplate or defmodule. As in CLIPS,
-/// a value that is not a SYMBOL prints a recoverable `ARGACCES5` notice and
-/// yields `None`; the caller then returns its fallback value.
-fn construct_argument(
+/// Evaluate argument #1, which names a construct of the given `kind`. As in
+/// CLIPS, a value that is not a SYMBOL prints a recoverable `ARGACCES5` notice
+/// and yields `None`; the caller then returns its fallback value.
+pub(crate) fn construct_argument(
     ctx: &mut EvalContext<'_>,
     name: &str,
     expression: &RuntimeExpr,
@@ -392,46 +393,27 @@ fn construct_list(
             span: span.cloned(),
         });
     }
-    let requested = match args.first() {
-        Some(expression) => {
-            let Some(requested) = construct_argument(ctx, name, expression, "defmodule name")?
-            else {
-                return Ok(fields([]));
-            };
-            Some(requested)
-        }
-        None => None,
-    };
-    let all = requested.as_deref() == Some("*");
-    let module = if all {
-        None
-    } else if let Some(requested) = &requested {
-        let Some(module) = ctx.engine.module_registry.get_by_name(requested) else {
-            argument_type_notice(ctx, name, 1, "defmodule name");
-            return Ok(fields([]));
-        };
-        Some(module)
-    } else {
-        Some(crate::effects::dynamic_module(ctx))
+    let Some(scope) = crate::commands::module_argument(ctx, name, args)? else {
+        return Ok(fields([]));
     };
     let mut entries = list_entries(ctx, name);
-    if all {
-        entries.sort_by_key(|(module, _)| module.0);
-    }
-    let names_to_return = entries
-        .into_iter()
-        .filter(|(owner, _)| module.map_or(true, |module| module == *owner))
-        .map(|(owner, local)| {
-            if all {
-                format!(
-                    "{}::{local}",
-                    ctx.engine.module_registry.module_name(owner).unwrap_or("?")
-                )
-            } else {
-                local
-            }
-        })
-        .collect::<Vec<_>>();
+    let names_to_return: Vec<_> = match scope {
+        ListingScope::Module(module) => entries
+            .into_iter()
+            .filter(|(owner, _)| *owner == module)
+            .map(|(_, local)| local)
+            .collect(),
+        ListingScope::AllModules => {
+            entries.sort_by_key(|(module, _)| module.0);
+            entries
+                .into_iter()
+                .map(|(owner, local)| {
+                    let owner = ctx.engine.module_registry.module_name(owner).unwrap_or("?");
+                    format!("{owner}::{local}")
+                })
+                .collect()
+        }
+    };
     names(ctx, names_to_return)
 }
 

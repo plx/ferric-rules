@@ -99,10 +99,9 @@ The same decision applies to input. Source files read by `ferric run`, `load`,
 or `Engine::load_file`, and fact files read by `load-facts`, must be valid
 UTF-8, while CLIPS reads such files byte for byte. Ferric does not load a file
 that is not: `ferric run` exits with an invalid-UTF-8 error, `Engine::load_file`
-returns an I/O error, and `load-facts` reports that it cannot open the file and
-returns FALSE. As a top-level command, `load` stops `ferric run` with the same
-invalid-UTF-8 error; as a rule action, it reports an action error and skips the
-rest of that rule's actions. Invalid UTF-8 on `ferric run` standard
+returns an I/O error, and `load-facts` and `load` report that they cannot open
+the file and return FALSE. As a top-level command, `load` stops `ferric run`
+with the same invalid-UTF-8 error. Invalid UTF-8 on `ferric run` standard
 input reads as end of input (see
 [Command-line evaluation and inspection](#command-line-evaluation-and-inspection)).
 Corpus programs must be UTF-8, so Rust tests cover these cases, not corpus gap
@@ -582,7 +581,8 @@ completes the partial match: a fact being asserted is already visible and one
 being retracted is already gone. A later change to a queried relation does not
 independently reevaluate an existing token. Queries can compare members with fact addresses bound by
 earlier patterns. Unbound or later-bound variable references in these queries
-are load errors. Match-time expressions cannot mutate the engine.
+are load errors. Match-time expressions cannot mutate the engine, except that
+`undeffacts` can remove a definition (see [Prompt commands](#prompt-commands)).
 
 Ferric evaluates supported predicate and return-value constraints the same way,
 when the token reaches them. CLIPS instead evaluates a constraint that
@@ -707,9 +707,7 @@ activation order and the blocker history used for future activations.
 | `halt` | Stop the run once the current RHS finishes (loops and queries in it run to completion) |
 | `focus` | Push one or more modules onto the focus stack, skipping a module already on top; return `TRUE`, or `FALSE` with a `[PRNTUTIL1]` notice for a missing module |
 | `bind` | Bind a variable or update a global |
-| `list-focus-stack` | Print the current focus stack |
-| `agenda` | Print the current module's activations as CLIPS rows with fact bases (`*` for a negated condition or an empty LHS) and a tally, or every module's under headings with `*`; an empty agenda prints nothing |
-| `run` | No-op when called from RHS (documented behavior) |
+| `list-focus-stack`, `agenda`, `rules`, `facts`, `run`, `load`, `undefrule`, `undeffacts`, `ppdefrule` | See [Prompt commands](#prompt-commands) |
 | `reset` | Reset working memory and globals immediately, preserving current execution and printed output; return no value |
 | `clear` | During execution, retract all facts and refuse construct removal; continue execution and return no value |
 | `if`/`then`/`else` | Conditional execution; an unmatched condition without `else` returns `FALSE` |
@@ -772,6 +770,54 @@ multifield collection expressions, and query predicates cannot contain
 placement is rejected at load, including a `break` outside a loop in a rule's
 `test` CE or `:`/`=` pattern constraint (`[PRCDRPSR2]`). `while` and `loop-for-count` return `FALSE`
 after `break` as well as after normal completion.
+
+### Prompt commands
+
+These commands of the CLIPS prompt also work in rules, deffunctions, methods,
+expressions, `eval` source and `funcall`. Except for `load` they return no value.
+
+| Command | Behavior |
+|---------|----------|
+| `list-focus-stack` | Print the focused modules, current one first |
+| `agenda [module]` | Print a module's activations as CLIPS rows with fact bases (`*` for a negated condition or an empty LHS) and a tally |
+| `rules [module]`, `list-defrules [module]` | Print a module's rule names in definition order and a tally |
+| `facts [module] [start [end [maximum]]]` | Print the facts whose template is visible in a module, by fact index, with a tally |
+| `run [limit]` | Run rules; do nothing while a run is in progress |
+| `load file` | Load constructs from a file; return `TRUE` if all of them loaded |
+| `undefrule rule`, `undeffacts name` | Remove a construct, or all of the current module's with `*` |
+| `ppdefrule rule` | Print the rule's source text |
+
+The module defaults to the current one: in a rule or callable, the module that
+defines it. `*` as the module prints every module's items, for all but `facts`
+under a heading per module, including modules without any. An empty listing of
+one module prints nothing. The name of a rule or deffacts is looked up in the
+current module and then in the modules it imports; `MODULE::name` looks only
+there.
+
+As in CLIPS, a missing construct, an argument that names no module or construct,
+and a file that cannot be opened print a notice and evaluation continues, except
+that an unknown module, a negative number or an argument of the wrong type in
+`facts`, and a non-numeric limit of `run`, stop it. `load` prints the diagnostics
+of the constructs that fail, loads the others and returns `FALSE`; it does not
+replace a rule or callable that is executing.
+
+In a test CE the listings show the facts and activations that exist when the
+match reaches it. As in CLIPS, `undefrule` refuses there with `[PRNTUTIL4]`, as
+does `undeffacts` while a reset asserts facts. `load` and a `run` that would
+start firing rules are errors there, and while a source file or construct is
+loading.
+
+A `run` in an expression at the prompt, or in a callable that it calls, fires its
+rules before the expression continues. An action error in one of them stops that
+expression with the error. Because a host cannot interrupt an evaluation, each
+rule fired this way costs the expression one iteration of its action-loop budget
+(`EngineConfig::max_action_loop_iterations`); the rules have their own budget
+each. A top-level `(run)` command and `Engine::run` have no such limit.
+
+Differences from CLIPS: `ppdefrule` prints the rule as it was written instead of
+CLIPS's standard layout; `undefrule` can remove the executing rule; and
+`undeffacts` protects the built-in `initial-fact`: naming it is an error, and `*`
+keeps it.
 
 ### RHS evaluation errors
 
@@ -1837,6 +1883,9 @@ variables or method-chain state. Normal expression, source-size, and execution
 limits still apply. `build` is unavailable while another construct is being
 loaded, including in a construct initializer; pinned CLIPS 6.30 crashes for
 these reentrant initializer cases. Use a host load call or a later RHS action.
+A `defmodule` that `build` or `load` defines stays current for the rest of a root
+expression and for later commands. In a rule or callable it does not outlast the
+rule or call, as in CLIPS.
 A failed `build` returns FALSE and reports its load diagnostics; earlier effects
 of incremental loading are retained. A currently executing rule or callable
 cannot be replaced, including through a helper's `build` call; the original
@@ -2048,7 +2097,10 @@ containing any procedural form, including `assert`, is a script: its forms
 execute in source order, with no additional reset/run or expression-result echo.
 Use explicit `(reset)` and `(run)` where needed. The entire bounded file is
 parsed before execution; later evaluation/loading failures retain earlier
-effects and make the command exit unsuccessfully.
+effects and make the command exit unsuccessfully. That includes a command with
+unusable arguments, such as `(run bad)`, which fails when it is reached; CLIPS
+reports it and continues with the next command. `(exit)` ends the program, and
+`(exit status)` with that exit status.
 
 The CLI writes captured standard channels to process stdout in emission order:
 `t`, `stdin`, `stdout`, `stderr`, `wclips`, `wdialog`, `wdisplay`, `werror`,
@@ -2058,14 +2110,13 @@ retain their usual text/JSON error handling.
 
 The REPL accepts constructs, shell commands such as `(run)` and `(facts)`, and
 ordinary expressions. It echoes non-void values, including assertion addresses,
-and uses the runtime's CLIPS value/fact formatter. `(facts)` lists working
-memory by fact index, including `f-0     (initial-fact)`, with CLIPS's
-`For a total of N fact(s).` tally. A fresh Ferric engine has no
-`initial-fact` until it is reset or cleared or loads a rule, where CLIPS
-lists f-0 from start-up. `(rules)` lists the current module's rules
-unqualified, in definition order, with a `defrule(s)` tally. As in CLIPS,
-an empty `(facts)`, `(rules)`, or `(agenda)` listing prints nothing.
-`(agenda [module])` prints ordered rows with fact bases; `*` lists all modules. `(watch facts)` records each
+and uses the runtime's CLIPS value/fact formatter. The arguments of `run`,
+`load`, `exit` and the [listing commands](#prompt-commands) may be any
+expression. `(facts)` includes `f-0     (initial-fact)`. A fresh Ferric engine
+has no `initial-fact` until it is reset or cleared or loads a rule, where CLIPS
+lists f-0 from start-up. As in CLIPS, a negative `run` limit is none, and
+`(run 0)`, or a run that fires exactly half of its limit, prints
+`rule firing limit reached`. `(watch facts)` records each
 assertion and retraction, including facts created and removed within one run.
 `(watch rules)` includes each firing's fact basis. Watch settings are transient
 host state and are disabled when restoring a snapshot.
@@ -2136,9 +2187,8 @@ The following features are explicitly out of scope.
 | Nested `(forall ...)` | Not supported | Decompose with phase facts |
 | `forall` under `not`/`exists`, or with unsupported operands | Not supported | Use one fact condition and one fact/test requirement in a positive rule condition |
 | File routers (`open` and file-backed logical-name I/O) | Not supported | `close` is a compatibility stub; use host I/O, captured output, `load-facts`, or `save-facts` |
-| Source command `load` nested in an expression | Compatibility stub returning FALSE without reading the file; top-level `load` commands and rule actions read and load the file, which must be valid UTF-8 ([decision](#accepted-utf-8-and-format-divergences)) | Use host `Engine::load_str` / `load_file`, or `build` for one construct |
-| Environment commands `load*`, `facts`, `batch*`, `exit`, `ppfact` | Not supported | Drive loading, inspection, batching, and process lifetime from the host |
-| Remaining `ppdef*`, `list-def*`, and `undef*` commands | Not supported | `ppdefrule`, `rules`, and single-name `undefrule` are the implemented exceptions; construct-list getters are listed in §16.10 |
+| Environment commands `load*`, `batch*`, `ppfact`, and `exit` outside the command line | Not supported | Drive loading, batching, and process lifetime from the host |
+| Remaining `ppdef*`, `list-def*`, and `undef*` commands | Not supported | See [Prompt commands](#prompt-commands) for the implemented ones; construct-list getters are listed in §16.10 |
 | Legacy aliases `mv-append`, `str-implode`, `wordp`, `subset` | Not supported | Use `create$`, `implode$`, `symbolp`, and `subsetp` |
 | `set-salience-evaluation` | Not supported | Only definition-time salience evaluation is supported; when-activated/every-cycle modes are unavailable |
 | Random draws consumed by activation creation | Not supported | CLIPS 6.30 draws once per new activation; Ferric's seeded stream matches only when no activation is created between `seed` and a draw |

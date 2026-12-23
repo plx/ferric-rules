@@ -232,6 +232,11 @@ impl ModuleRegistry {
         self.modules.get(&id).map(|m| m.name.as_str())
     }
 
+    /// The registered modules in creation order.
+    pub(crate) fn ids(&self) -> impl Iterator<Item = ModuleId> {
+        (0..self.next_id).map(ModuleId)
+    }
+
     /// Return the names of all registered modules.
     pub fn module_names(&self) -> Vec<&str> {
         self.modules.values().map(|m| m.name.as_str()).collect()

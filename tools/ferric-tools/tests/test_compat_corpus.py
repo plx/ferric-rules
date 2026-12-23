@@ -508,6 +508,18 @@ INTROSPECTION_NOTICES = (
     "expecting two arguments\n"
     "[ARGACCES5] Function sort expected argument #1 to be of type deffunction name "
     "expecting two arguments\n"
+    "[PRNTUTIL1] Unable to find defrule A::missing.\n"
+    "[PRNTUTIL1] Unable to find defrule *.\n"
+    "[PRNTUTIL1] Unable to find deffacts missing.\n"
+    "[PRNTUTIL4] Unable to delete defrule busy.\n"
+    "[PRNTUTIL4] Unable to delete deffacts busy.\n"
+    "[ARGACCES5] Function undefrule expected argument #1 to be of type defrule name\n"
+    "[ARGACCES5] Function ppdefrule expected argument #1 to be of type defrule name\n"
+    "[ARGACCES5] Function undeffacts expected argument #1 to be of type deffacts name\n"
+    "[ARGACCES5] Function agenda expected argument #1 to be of type defmodule name\n"
+    "[ARGACCES5] Function list-defrules expected argument #1 to be of type defmodule name\n"
+    "[ARGACCES5] Function load expected argument #1 to be of type file name\n"
+    "[ARGACCES2] Function load was unable to open file no/such.clp.\n"
 )
 
 
@@ -539,6 +551,11 @@ def test_introspection_notice_requires_opt_in_and_remains_in_captured_output():
         "[ARGACCES5] Function funcall expected argument #2 to be of type function without "
         "specialized parser\n",
         "[ARGACCES5] Function sort expected argument #1 to be of type symbol\n",
+        "[PRNTUTIL1] Unable to find defmodule missing.\n",
+        "[PRNTUTIL4] Unable to delete deftemplate busy.\n",
+        "[ARGACCES5] Function undefrule expected argument #1 to be of type symbol\n",
+        "[ARGACCES5] Function facts expected argument #1 to be of type symbol or positive number\n",
+        "[ARGACCES2] Function load-facts was unable to open file no/such.fct.\n",
         "[PRCCODE4] Execution halted.\n",
     ],
 )

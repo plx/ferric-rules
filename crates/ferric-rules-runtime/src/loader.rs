@@ -171,7 +171,7 @@ pub(crate) fn validate_query_callable(
     self_name: Option<&str>,
 ) -> Result<(), String> {
     if self_name == Some(raw_name)
-        || raw_name == "call-next-method"
+        || matches!(raw_name, "call-next-method" | "println")
         || crate::evaluator::is_builtin_callable(raw_name)
     {
         return Ok(());
@@ -3132,7 +3132,9 @@ impl Engine {
         if callable == "__fact_slot_ref" {
             return true;
         }
-        if callable == "call-next-method" || crate::evaluator::is_builtin_callable(callable) {
+        if matches!(callable, "call-next-method" | "println")
+            || crate::evaluator::is_builtin_callable(callable)
+        {
             return true;
         }
 
@@ -3184,19 +3186,11 @@ impl Engine {
                 | "printout"
                 | "println"
                 | "focus"
-                | "list-focus-stack"
-                | "agenda"
-                | "rules"
-                | "run"
                 | "watch"
                 | "unwatch"
                 | "refresh-agenda"
                 | "set-fact-duplication"
                 | "get-fact-duplication"
-                | "undefrule"
-                | "undeffacts"
-                | "ppdefrule"
-                | "load"
                 | "close"
                 | "return"
                 | "break"

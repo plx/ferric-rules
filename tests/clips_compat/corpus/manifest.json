@@ -13939,6 +13939,101 @@
         "reset"
       ],
       "strategy": "breadth"
+    },
+    {
+      "path": "modules/492_rhs_listings.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "facts",
+        "rules",
+        "agenda",
+        "visibility",
+        "argument-error"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "procedural/467_commands_in_callables.clp",
+      "level": "interaction",
+      "covers": [
+        "deffunction",
+        "defmethod",
+        "run",
+        "agenda",
+        "rules",
+        "facts",
+        "list-focus-stack",
+        "undefrule",
+        "undeffacts",
+        "argument-error"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "modules/467_construct_removal_scope.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "undefrule",
+        "undeffacts",
+        "ppdefrule",
+        "visibility",
+        "qualified-name",
+        "reset",
+        "argument-error"
+      ],
+      "resets": 2,
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "patterns/467_match_time_commands.clp",
+      "level": "interaction",
+      "covers": [
+        "test",
+        "agenda",
+        "rules",
+        "facts",
+        "list-focus-stack",
+        "undefrule",
+        "undeffacts",
+        "load",
+        "argument-error"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "procedural/467_load_missing_file.clp",
+      "level": "boundary",
+      "covers": [
+        "load",
+        "deffunction",
+        "defmethod",
+        "argument-error"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "procedural/492_facts_unknown_module.clp",
+      "level": "boundary",
+      "covers": [
+        "facts",
+        "deffunction",
+        "modules",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "procedural/492_facts_negative_index.clp",
+      "level": "boundary",
+      "covers": [
+        "facts",
+        "conversion",
+        "argument-error",
+        "runtime-error"
+      ],
+      "error": "run"
     }
   ]
 }

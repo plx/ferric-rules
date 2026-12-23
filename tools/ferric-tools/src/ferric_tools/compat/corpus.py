@@ -73,14 +73,22 @@ BUILD_NOTICE = re.compile(
 )
 # A missing deftemplate, a first argument to template or construct
 # introspection that does not name a deftemplate or defmodule, a funcall name
-# that reaches no visible function or one that CLIPS parses specially, or a sort
-# predicate that reaches no function or cannot take two arguments.
+# that reaches no visible function or one that CLIPS parses specially, a sort
+# predicate that reaches no function or cannot take two arguments, a defrule or
+# deffacts that is missing, in use or not named by a symbol, or a file that
+# cannot be loaded.
 INTROSPECTION_NOTICE = re.compile(
-    r"\[PRNTUTIL1\] Unable to find deftemplate [A-Za-z0-9_:-]+\.\n"
+    r"\[PRNTUTIL1\] Unable to find (?:deftemplate|defrule|deffacts) [A-Za-z0-9_:*-]+\.\n"
+    r"|\[PRNTUTIL4\] Unable to delete (?:defrule|deffacts) [A-Za-z0-9_:-]+\.\n"
+    r"|\[ARGACCES5\] Function (?:undefrule|ppdefrule) "
+    r"expected argument #1 to be of type defrule name\n"
+    r"|\[ARGACCES5\] Function undeffacts expected argument #1 to be of type deffacts name\n"
+    r"|\[ARGACCES5\] Function load expected argument #1 to be of type file name\n"
+    r"|\[ARGACCES2\] Function load was unable to open file [A-Za-z0-9_./-]+\.\n"
     r"|\[ARGACCES5\] Function deftemplate-slot-(?:names|allowed-values|types|default-value"
     r"|defaultp|existp|multip|singlep|range|cardinality) "
     r"expected argument #1 to be of type deftemplate name\n"
-    r"|\[ARGACCES5\] Function get-(?:defrule|deftemplate|defglobal)-list "
+    r"|\[ARGACCES5\] Function (?:agenda|list-defrules|get-(?:defrule|deftemplate|defglobal)-list) "
     r"expected argument #1 to be of type defmodule name\n"
     r"|\[ARGACCES5\] Function funcall expected argument #1 to be of type "
     r"(?:function, deffunction, or generic function name"

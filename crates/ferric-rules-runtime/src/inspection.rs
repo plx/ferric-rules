@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use ferric_rules_core::beta::RuleId;
 use ferric_rules_core::{Activation, Fact, FactId, Timestamp, Value};
 
 use crate::engine::{rule_index_get, Engine, EngineError};
@@ -57,7 +58,158 @@ impl AgendaEntry {
     }
 }
 
+/// The modules that a CLIPS listing command covers.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ListingScope {
+    Module(ModuleId),
+    /// Every module, in creation order, each under its own heading.
+    AllModules,
+}
+
+/// The total that ends a CLIPS listing; an empty listing has none.
+fn append_tally(text: &mut String, count: usize, singular: &str, plural: &str) {
+    if count != 0 {
+        let noun = if count == 1 { singular } else { plural };
+        let _ = writeln!(text, "For a total of {count} {noun}.");
+    }
+}
+
 impl Engine {
+    /// Format rows as CLIPS lists the items of modules. `rows` are in listing
+    /// order within each module.
+    fn module_listing(
+        &self,
+        scope: ListingScope,
+        mut rows: Vec<(ModuleId, String)>,
+        singular: &str,
+        plural: &str,
+    ) -> String {
+        let mut text = String::new();
+        let mut count = 0;
+        match scope {
+            ListingScope::Module(module) => {
+                for (_, row) in rows.iter().filter(|(owner, _)| *owner == module) {
+                    let _ = writeln!(text, "{row}");
+                    count += 1;
+                }
+            }
+            ListingScope::AllModules => {
+                rows.sort_by_key(|(owner, _)| owner.0);
+                count = rows.len();
+                let mut rows = rows.into_iter().peekable();
+                for module in self.module_registry.ids() {
+                    let name = self.module_registry.module_name(module).unwrap_or("???");
+                    let _ = writeln!(text, "{name}:");
+                    while let Some((_, row)) = rows.next_if(|(owner, _)| *owner == module) {
+                        let _ = writeln!(text, "   {row}");
+                    }
+                }
+            }
+        }
+        append_tally(&mut text, count, singular, plural);
+        text
+    }
+
+    /// The text of the CLIPS `agenda` command.
+    pub(crate) fn agenda_listing(&self, scope: ListingScope) -> String {
+        let rows = self
+            .rete
+            .agenda
+            .iter_ordered()
+            .filter_map(|activation| {
+                let owner = *rule_index_get(&self.rule_modules, activation.rule)?;
+                if matches!(scope, ListingScope::Module(module) if module != owner) {
+                    return None;
+                }
+                Some((owner, self.describe_activation(activation)?.format_line()))
+            })
+            .collect();
+        self.module_listing(scope, rows, "activation", "activations")
+    }
+
+    /// The text of the CLIPS `rules` command.
+    pub(crate) fn rule_listing(&self, scope: ListingScope) -> String {
+        self.module_listing(scope, self.rule_declarations.clone(), "defrule", "defrules")
+    }
+
+    /// The text of the CLIPS `list-focus-stack` command, top module first.
+    pub(crate) fn focus_listing(&self) -> String {
+        let mut text = String::new();
+        for module in self.module_registry.focus_stack().iter().rev() {
+            text.push_str(self.module_registry.module_name(*module).unwrap_or("???"));
+            text.push('\n');
+        }
+        text
+    }
+
+    /// The text of the CLIPS `facts` command: the facts whose template is
+    /// visible in `scope`, with indices from `start` to `end`, up to `maximum`.
+    pub(crate) fn fact_listing_text(
+        &self,
+        scope: ListingScope,
+        start: u64,
+        end: Option<u64>,
+        maximum: Option<u64>,
+    ) -> Result<String, EngineError> {
+        let mut in_scope = crate::fact_io::FactFilter::new(self, |owner, local| match scope {
+            ListingScope::Module(module) => {
+                crate::fact_io::in_scope(self, module, owner, local, true)
+            }
+            ListingScope::AllModules => true,
+        });
+        let maximum = maximum.map_or(usize::MAX, |maximum| {
+            usize::try_from(maximum).unwrap_or(usize::MAX)
+        });
+        let mut text = String::new();
+        let mut count = 0;
+        let facts = self
+            .fact_listing()
+            .into_iter()
+            .skip_while(|(index, _)| *index < start)
+            .take_while(|(index, _)| end.map_or(true, |end| *index <= end))
+            .filter(|(_, fact)| in_scope.accepts(fact))
+            .take(maximum);
+        for (index, fact) in facts {
+            let _ = writeln!(text, "f-{index:<5} {}", self.format_fact(fact)?);
+            count += 1;
+        }
+        append_tally(&mut text, count, "fact", "facts");
+        Ok(text)
+    }
+
+    /// The compiled variants of the rules whose module and local name match,
+    /// in definition order.
+    pub(crate) fn compiled_rules(&self, matches: impl Fn(ModuleId, &str) -> bool) -> Vec<RuleId> {
+        self.rule_info
+            .iter()
+            .zip(&self.rule_modules)
+            .enumerate()
+            .filter_map(|(index, (info, module))| {
+                let info = info.as_ref()?;
+                let local = info.name.rsplit("::").next().unwrap_or(&info.name);
+                if !matches((*module)?, local) {
+                    return None;
+                }
+                u32::try_from(index).ok().map(RuleId)
+            })
+            .collect()
+    }
+
+    /// The text that `ppdefrule` prints: the rule as its source defined it.
+    pub(crate) fn rule_source(&self, rule: RuleId) -> String {
+        let Some(info) = rule_index_get(&self.rule_info, rule) else {
+            return String::new();
+        };
+        if let Some(source) = info.source_definition.as_deref() {
+            return format!("{source}\n");
+        }
+        let module = rule_index_get(&self.rule_modules, rule)
+            .and_then(|module| self.module_registry.module_name(*module))
+            .unwrap_or("MAIN");
+        let local = info.name.rsplit("::").next().unwrap_or(&info.name);
+        format!("(defrule {module}::{local} ...)\n")
+    }
+
     /// Return a live user fact's CLIPS index, independently of its opaque host handle.
     #[must_use]
     pub fn public_fact_index(&self, handle: FactHandle) -> Option<u64> {

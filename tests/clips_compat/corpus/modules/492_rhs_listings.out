@@ -1,0 +1,47 @@
+f-0     (initial-fact)
+f-1     (a)
+f-2     (shared (x 1))
+For a total of 3 facts.
+f-2     (shared (x 1))
+f-3     (own (y 1 "two" three))
+For a total of 2 facts.
+f-0     (initial-fact)
+f-1     (a)
+f-2     (shared (x 1))
+f-3     (own (y 1 "two" three))
+For a total of 4 facts.
+-- ranges
+f-1     (a)
+f-2     (shared (x 1))
+For a total of 2 facts.
+f-1     (a)
+For a total of 1 fact.
+f-0     (initial-fact)
+For a total of 1 fact.
+f-2     (shared (x 1))
+For a total of 1 fact.
+-- rules
+r1
+r2
+For a total of 2 defrules.
+o1
+For a total of 1 defrule.
+MAIN:
+   r1
+   r2
+OTHER:
+   o1
+HIDDEN:
+For a total of 3 defrules.
+[ARGACCES5] Function list-defrules expected argument #1 to be of type defmodule name
+-- agenda
+0      r2: f-1
+For a total of 1 activation.
+MAIN:
+   0      r2: f-1
+OTHER:
+   0      o1: f-3
+HIDDEN:
+For a total of 2 activations.
+values:[][]
+r2
