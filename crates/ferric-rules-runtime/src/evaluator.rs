@@ -13920,7 +13920,8 @@ mod tests {
 
     proptest! {
         /// Invariant: is_truthy follows CLIPS semantics.
-        /// Only Void and the FALSE symbol are falsy; all other values are truthy.
+        /// Only the FALSE symbol is falsy; all other values, including Void, are
+        /// truthy.
         /// Notably, integer 0 and float 0.0 ARE truthy in CLIPS (unlike many languages).
         #[test]
         fn truthiness_consistency(n in any::<i64>(), f in -1e10_f64..1e10_f64) {

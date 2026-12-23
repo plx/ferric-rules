@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use ferric_rules_core::Value;
 use ferric_rules_runtime::{Engine, EngineConfig, RunLimit};
 
-use super::commands::{ReplCommand, SourceForm};
+use super::commands::{Argument, ReplCommand, SourceForm};
 use super::display;
 use crate::commands::common::{emit_error, emit_warning};
 
@@ -45,22 +45,16 @@ impl ReplSession {
     /// exit status.
     pub fn dispatch(&mut self, command: ReplCommand, echo: bool) -> Result<Option<i32>, ()> {
         match command {
-            ReplCommand::Exit { status: None } => return Ok(Some(0)),
-            ReplCommand::Exit {
-                status: Some(status),
-            } => {
-                let status = self.integer(&status, "exit")?;
+            ReplCommand::Exit { status } => {
+                let status = self.integer(status.as_ref(), "exit")?.unwrap_or(0);
                 // As in CLIPS, the process gets the low bits.
                 #[allow(clippy::cast_possible_truncation)]
                 return Ok(Some(status as i32));
             }
             ReplCommand::Run { limit } => {
                 // A negative limit is none, as in CLIPS.
-                let limit = match limit {
-                    Some(limit) => usize::try_from(self.integer(&limit, "run")?).ok(),
-                    None => None,
-                };
-                self.cmd_run(limit)?;
+                let limit = self.integer(limit.as_ref(), "run")?;
+                self.cmd_run(limit.and_then(|limit| usize::try_from(limit).ok()))?;
             }
             ReplCommand::Load { file } => {
                 let file = self.file_name(&file)?;
@@ -78,36 +72,79 @@ impl ReplSession {
     }
 
     /// Report the argument of a shell command, as CLIPS words it.
-    fn argument_error(&self, argument: &SourceForm, command: &str, expected: &str) {
+    fn argument_error(&self, argument: &Argument, problem: std::fmt::Arguments<'_>) {
         self.error(
             "evaluation_error",
             format_args!(
-                "[ARGACCES5] Function {command} expected argument #1 to be of type {expected} at line {}, column {}",
-                argument.line, argument.column
+                "{problem} at line {}, column {}",
+                argument.form.line, argument.form.column
             ),
         );
     }
 
-    /// The argument of `command` as an INTEGER. CLIPS truncates a FLOAT.
-    fn integer(&mut self, argument: &SourceForm, command: &str) -> Result<i64, ()> {
-        match self.evaluate(argument)? {
-            Value::Integer(value) => Ok(value),
+    /// Evaluate the argument of a shell command to the values it passes: one,
+    /// or the fields of an `expand$` call.
+    fn arguments(&mut self, argument: &Argument) -> Result<Vec<Value>, ()> {
+        Ok(match self.evaluate(&argument.form)? {
+            Value::Multifield(fields) if argument.expanded => fields.as_slice().to_vec(),
+            value => vec![value],
+        })
+    }
+
+    /// The optional argument of `command` as an INTEGER. CLIPS truncates a
+    /// FLOAT.
+    fn integer(&mut self, argument: Option<&Argument>, command: &str) -> Result<Option<i64>, ()> {
+        let Some(argument) = argument else {
+            return Ok(None);
+        };
+        match self.arguments(argument)?[..] {
+            [] => Ok(None),
+            [Value::Integer(value)] => Ok(Some(value)),
             #[allow(clippy::cast_possible_truncation)]
-            Value::Float(value) => Ok(value as i64),
+            [Value::Float(value)] => Ok(Some(value as i64)),
+            [_] => {
+                self.argument_error(
+                    argument,
+                    format_args!(
+                        "[ARGACCES5] Function {command} expected argument #1 to be of type integer"
+                    ),
+                );
+                Err(())
+            }
             _ => {
-                self.argument_error(argument, command, "integer");
+                self.argument_error(
+                    argument,
+                    format_args!(
+                        "[ARGACCES4] Function {command} expected no more than 1 argument(s)"
+                    ),
+                );
                 Err(())
             }
         }
     }
 
-    fn file_name(&mut self, argument: &SourceForm) -> Result<String, ()> {
-        let name = match self.evaluate(argument)? {
+    fn file_name(&mut self, argument: &Argument) -> Result<String, ()> {
+        let values = self.arguments(argument)?;
+        let [value] = &values[..] else {
+            self.argument_error(
+                argument,
+                format_args!("[ARGACCES4] Function load expected exactly 1 argument(s)"),
+            );
+            return Err(());
+        };
+        let name = match value {
             Value::String(name) => Some(name.as_str().to_owned()),
-            Value::Symbol(name) => self.engine.resolve_core_symbol(name).map(str::to_owned),
+            Value::Symbol(name) => self.engine.resolve_core_symbol(*name).map(str::to_owned),
             _ => None,
         };
-        name.ok_or_else(|| self.argument_error(argument, "load", "file name"))
+        name.ok_or_else(|| {
+            self.argument_error(
+                argument,
+                format_args!(
+                    "[ARGACCES5] Function load expected argument #1 to be of type file name"
+                ),
+            );
+        })
     }
 
     pub fn error(&self, kind: &str, error: impl std::fmt::Display) {

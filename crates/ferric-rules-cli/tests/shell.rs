@@ -610,6 +610,8 @@ fn shell_commands_evaluate_their_arguments() {
         ("(run ?*n*)", "r2\n".to_owned()),
         ("(run (+ 0 1))", "r2\n".to_owned()),
         ("(run ?*x*)", "r2\n".to_owned()),
+        ("(run (expand$ (create$ 1)))", "r2\n".to_owned()),
+        ("(run (expand$ (create$)))", "r2\nr1\n".to_owned()),
         ("(run -5)", "r2\nr1\n".to_owned()),
         ("(run 0)", "rule firing limit reached\n".to_owned()),
         ("(run 4)", "r2\nr1\nrule firing limit reached\n".to_owned()),
@@ -678,6 +680,19 @@ fn unusable_shell_commands_fail_after_the_commands_before_them() {
         ("(load \"a\" \"b\")", "[ARGACCES4] Function load expected"),
         ("(exit 1 2)", "too many arguments for exit"),
         ("(exit bad)", "to be of type integer"),
+        (
+            "(run (expand$ (create$ 1 2)))",
+            "[ARGACCES4] Function run expected no more than 1 argument(s)",
+        ),
+        ("(run (expand$ (create$ a)))", "to be of type integer"),
+        (
+            "(load (expand$ (create$)))",
+            "[ARGACCES4] Function load expected exactly 1 argument(s)",
+        ),
+        (
+            "(exit (expand$ (create$ 1 2)))",
+            "[ARGACCES4] Function exit expected no more than 1 argument(s)",
+        ),
         ("(help me)", "too many arguments for help"),
     ] {
         let output = shell_commands(&format!("(run 1) {command} (run)"));
@@ -702,11 +717,16 @@ fn load_evaluates_its_file_name() {
         "(defrule loaded => (printout t loaded crlf))",
     )
     .unwrap();
-    let source = "(load (str-cat \"rules\" \".clp\")) (reset) (run)";
-    std::fs::write(directory.path().join("program.clp"), source).unwrap();
-    let output = invoke(&["run", "program.clp"], "", directory.path());
-    successful(&output);
-    assert_eq!(stdout(&output), "loaded\n");
+    for file in [
+        "(str-cat \"rules\" \".clp\")",
+        "(expand$ (create$ \"rules.clp\"))",
+    ] {
+        let source = format!("(load {file}) (reset) (run)");
+        std::fs::write(directory.path().join("program.clp"), source).unwrap();
+        let output = invoke(&["run", "program.clp"], "", directory.path());
+        successful(&output);
+        assert_eq!(stdout(&output), "loaded\n", "{file}");
+    }
 }
 
 #[test]
@@ -717,6 +737,8 @@ fn exit_ends_the_process_with_its_status() {
         ("(exit 3)", 3),
         ("(exit (+ ?*n* 3))", 4),
         ("(exit ?*x*)", 1),
+        ("(exit (expand$ (create$ 3)))", 3),
+        ("(exit (expand$ (create$)))", 0),
     ] {
         let output = shell_commands(&format!("{command} (run)"));
         assert_eq!(output.status.code(), Some(status), "{command}");

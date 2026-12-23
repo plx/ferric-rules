@@ -792,7 +792,8 @@ and a file that cannot be opened print a notice and evaluation continues, except
 that an unknown module, a negative number or an argument of the wrong type in
 `facts`, and a non-numeric limit of `run`, stop it. `load` prints the diagnostics
 of the constructs that fail, loads the others and returns `FALSE`; it does not
-replace a rule or callable that is executing.
+replace a rule or callable that is executing, and reports each such definition
+before it loads the rest of the file, where CLIPS reports it in its place.
 
 In a test CE the listings show the facts and activations that exist when the
 match reaches it. As in CLIPS, `undefrule` refuses there with `[PRNTUTIL4]`, as
@@ -2127,9 +2128,9 @@ The REPL accepts constructs, shell commands such as `(run)` and `(facts)`, and
 ordinary expressions. It echoes non-void values, including assertion addresses,
 and uses the runtime's CLIPS value/fact formatter. The arguments of `run`,
 `load`, `exit` and the [listing commands](#prompt-commands) may be any
-expression. `(facts)` includes `f-0     (initial-fact)`. A fresh Ferric engine
-has no `initial-fact` until it is reset or cleared or loads a rule, where CLIPS
-lists f-0 from start-up. As in CLIPS, a negative `run` limit is none, and
+expression, `expand$` included. `(facts)` includes `f-0     (initial-fact)`. A
+fresh Ferric engine has no `initial-fact` until it is reset or cleared or loads
+a rule, where CLIPS lists f-0 from start-up. As in CLIPS, a negative `run` limit is none, and
 `(run 0)`, or a run that fires exactly half of its limit, prints
 `rule firing limit reached`. `(watch facts)` records each
 assertion and retraction, including facts created and removed within one run.
@@ -2630,6 +2631,10 @@ Each diagnostic is a single JSON object on one line of stderr:
 | 0 | Success |
 | 1 | Runtime or load error |
 | 2 | Usage error (missing argument) |
+
+A program that `ferric run` or the REPL executes can end it with any status,
+including these, by calling `(exit status)`. The process gets the low bits of the
+INTEGER, as in CLIPS.
 
 ### Example: CI Integration
 

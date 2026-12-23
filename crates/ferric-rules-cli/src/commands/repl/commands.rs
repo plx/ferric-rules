@@ -8,13 +8,13 @@ use ferric_rules_runtime::MAX_SOURCE_BYTES;
 #[derive(Debug)]
 pub(crate) enum ReplCommand {
     Exit {
-        status: Option<SourceForm>,
+        status: Option<Argument>,
     },
     Run {
-        limit: Option<SourceForm>,
+        limit: Option<Argument>,
     },
     Load {
-        file: SourceForm,
+        file: Argument,
     },
     Help,
     Construct {
@@ -66,6 +66,30 @@ fn located_source(source: &str, expr: &SExpr) -> SourceForm {
     }
 }
 
+/// The argument expression of a command.
+#[derive(Debug)]
+pub(crate) struct Argument {
+    pub form: SourceForm,
+    /// Whether `form` returns the fields of an `expand$` argument, each of
+    /// which is an argument of the command.
+    pub expanded: bool,
+}
+
+fn argument(source: &str, expr: &SExpr) -> Argument {
+    // `expand$` needs a call around it. The added text shifts the columns of
+    // that call's own diagnostics on its first line.
+    let expanded = expr
+        .as_list()
+        .and_then(|items| items.first())
+        .and_then(SExpr::as_symbol)
+        == Some("expand$");
+    let mut form = located_source(source, expr);
+    if expanded {
+        form.text = format!("(create$ {})", form.text);
+    }
+    Argument { form, expanded }
+}
+
 pub(crate) fn parse_commands(source: &str) -> Result<Vec<ReplCommand>, String> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(format!("source exceeds the {MAX_SOURCE_BYTES}-byte limit"));
@@ -114,17 +138,17 @@ fn parse_command(source: &str, expr: &SExpr) -> ReplCommand {
             }
         }
         ("exit", [status]) => ReplCommand::Exit {
-            status: Some(located_source(source, status)),
+            status: Some(argument(source, status)),
         },
         ("run", []) => ReplCommand::Run { limit: None },
         // The engine rejects the literals that CLIPS does.
         ("run", [limit]) if !matches!(limit, SExpr::Atom(limit, _) if is_literal_without_integer(limit)) => {
             ReplCommand::Run {
-                limit: Some(located_source(source, limit)),
+                limit: Some(argument(source, limit)),
             }
         }
         ("load", [file]) => ReplCommand::Load {
-            file: located_source(source, file),
+            file: argument(source, file),
         },
         ("help", []) => ReplCommand::Help,
         ("exit" | "quit" | "help", _) => ReplCommand::Invalid {
@@ -149,10 +173,10 @@ mod tests {
             parse_commands("; comment\n( run\n 3 ) (load \"a\\\"b\\\\c.clp\") (exit ; done\n)")
                 .unwrap();
         assert!(
-            matches!(&commands[0], ReplCommand::Run { limit: Some(limit) } if limit.text == "3")
+            matches!(&commands[0], ReplCommand::Run { limit: Some(limit) } if limit.form.text == "3")
         );
         assert!(
-            matches!(&commands[1], ReplCommand::Load { file } if file.text == r#""a\"b\\c.clp""#)
+            matches!(&commands[1], ReplCommand::Load { file } if file.form.text == r#""a\"b\\c.clp""#)
         );
         assert!(matches!(commands[2], ReplCommand::Exit { status: None }));
     }
