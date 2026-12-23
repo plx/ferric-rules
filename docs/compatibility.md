@@ -653,7 +653,7 @@ activation order and the blocker history used for future activations.
 | `duplicate` | Assert a template copy with slot overrides; return its address or `FALSE` for a duplicate |
 | `printout` | Write to a named channel (`t` for stdout) |
 | `halt` | Stop the run once the current RHS finishes (loops and queries in it run to completion) |
-| `focus` | Push one or more modules onto the focus stack, skipping a module already on top; return `TRUE`, or `FALSE` for a missing module (without CLIPS's `[PRNTUTIL1]` notice) |
+| `focus` | Push one or more modules onto the focus stack, skipping a module already on top; return `TRUE`, or `FALSE` with a `[PRNTUTIL1]` notice for a missing module |
 | `bind` | Bind a variable or update a global |
 | `list-focus-stack` | Print the current focus stack |
 | `agenda` | Print the current module's activations as CLIPS rows with fact bases (`*` for a negated condition or an empty LHS) and a tally, or every module's under headings with `*`; an empty agenda prints nothing |
@@ -1858,8 +1858,14 @@ target of another type stops the rule, as in CLIPS. Given a stale address,
 `modify` and `duplicate` also stop the rule, whereas CLIPS 6.30 asserts a new
 fact from the retracted fact's data.
 
-CLIPS emits recoverable `[PRNTUTIL1]` or `[ARGACCES5]` notices for these
-calls; Ferric omits those notices.
+As in CLIPS, each recoverable case prints a notice on `werror`. A missing
+index prints `[PRNTUTIL1] Unable to find fact f-N.` from `retract`, `modify`,
+`duplicate`, `fact-slot-names` and `fact-slot-value`; `fact-existp` and
+`fact-relation` stay silent. A negative index to `retract`, a negative index or
+wrong-type designator to a `fact-*` function, and any argument of `fact-index`
+that is not a fact address print `[ARGACCES5]`. A stale or dummy address prints
+nothing. Where CLIPS also prints `[ARGACCES5]` for a target that stops the
+rule, Ferric reports its own action error instead.
 
 `save-facts` renders addresses as quoted strings, such as `"<Fact-1>"` or
 `"<Dummy Fact>"`, matching CLIPS. These fact files do not preserve address

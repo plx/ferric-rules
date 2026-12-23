@@ -230,12 +230,12 @@ fn eval_call_inner(
         }
         "retract" => {
             arity(name, args.len(), 1, false, span)?;
-            // CLIPS 6.30's `retract` skips a missing fact, stops at a negative
-            // index without evaluating later targets (execution continues),
-            // and reports a wrong-type target only after retracting the
-            // remaining targets.
+            // CLIPS 6.30's `retract` reports and skips a missing index, skips
+            // a stale address, and reports a negative index and ignores the
+            // later targets; execution continues in each case. A wrong-type
+            // target stops execution after the remaining targets.
             let mut wrong_type = None;
-            for expression in args {
+            for (position, expression) in args.iter().enumerate() {
                 // Once a wrong-type target has set CLIPS's halt flag, a later
                 // deffunction or generic target returns FALSE without running.
                 // Builtins, variables and literals still evaluate. Only a
@@ -247,8 +247,17 @@ fn eval_call_inner(
                 let value = evaluator::eval_inner(ctx, expression)?;
                 match resolve_target(ctx, name, &value, span)? {
                     FactTarget::Live(id) => retract(ctx.engine, id),
-                    FactTarget::MissingIndex | FactTarget::StaleAddress => {}
-                    FactTarget::NegativeIndex => break,
+                    FactTarget::MissingIndex(index) => missing_fact_notice(ctx, index),
+                    FactTarget::StaleAddress => {}
+                    FactTarget::NegativeIndex => {
+                        evaluator::argument_type_notice(
+                            ctx,
+                            name,
+                            position + 1,
+                            "fact-address, fact-index, or the symbol *",
+                        );
+                        break;
+                    }
                     FactTarget::WrongType => {
                         wrong_type.get_or_insert_with(|| wrong_target_type(name, &value, span));
                     }
@@ -276,6 +285,8 @@ fn eval_call_inner(
                     .resolve_symbol_str(symbol)
                     .ok_or_else(|| failure("focus", "invalid module symbol", span))?;
                 let Some(module) = ctx.engine.module_registry.get_by_name(name) else {
+                    let name = name.to_owned();
+                    evaluator::missing_item_notice(ctx, "defmodule", &name);
                     return boolean(ctx, false);
                 };
                 ctx.engine.module_registry.push_focus(module);
@@ -426,7 +437,10 @@ fn eval_syntax_inner(ctx: &mut EvalContext<'_>, call: &FunctionCall) -> Result<V
             // targets stop execution.
             let id = match resolve_target(ctx, name, &target, span)? {
                 FactTarget::Live(id) => id,
-                FactTarget::MissingIndex => return boolean(ctx, false),
+                FactTarget::MissingIndex(index) => {
+                    missing_fact_notice(ctx, index);
+                    return boolean(ctx, false);
+                }
                 FactTarget::StaleAddress => {
                     return Err(failure(name, "target fact does not exist", span))
                 }
@@ -580,12 +594,16 @@ fn eval_assert(
 enum FactTarget {
     Live(FactId),
     /// A non-negative INTEGER index that names no live fact.
-    MissingIndex,
+    MissingIndex(i64),
     /// A fact address whose fact was retracted (or a dummy address).
     StaleAddress,
     NegativeIndex,
     /// Neither a fact address nor an INTEGER index.
     WrongType,
+}
+
+fn missing_fact_notice(ctx: &mut EvalContext<'_>, index: i64) {
+    evaluator::missing_item_notice(ctx, "fact", &format!("f-{index}"));
 }
 
 fn wrong_target_type(name: &str, value: &Value, span: Option<&SourceSpan>) -> EvalError {
@@ -606,7 +624,7 @@ fn resolve_target(
     let missing = match value {
         Value::FactAddress(_) => FactTarget::StaleAddress,
         Value::Integer(index) if *index < 0 => return Ok(FactTarget::NegativeIndex),
-        Value::Integer(_) => FactTarget::MissingIndex,
+        Value::Integer(index) => FactTarget::MissingIndex(*index),
         _ => return Ok(FactTarget::WrongType),
     };
     let id = evaluator::designated_fact(

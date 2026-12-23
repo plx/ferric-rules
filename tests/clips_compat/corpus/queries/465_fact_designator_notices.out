@@ -1,0 +1,82 @@
+missing:
+ existp FALSE
+ relation FALSE
+ names [PRNTUTIL1] Unable to find fact f-99.
+FALSE
+ value [PRNTUTIL1] Unable to find fact f-99.
+FALSE
+ index [ARGACCES5] Function fact-index expected argument #1 to be of type fact-address
+-1
+negative:
+ existp [ARGACCES5] Function fact-existp expected argument #1 to be of type fact-address or fact-index
+FALSE
+ relation [ARGACCES5] Function fact-relation expected argument #1 to be of type fact-address or fact-index
+FALSE
+ names [ARGACCES5] Function fact-slot-names expected argument #1 to be of type fact-address or fact-index
+FALSE
+ value [ARGACCES5] Function fact-slot-value expected argument #1 to be of type fact-address or fact-index
+FALSE
+ index [ARGACCES5] Function fact-index expected argument #1 to be of type fact-address
+-1
+symbol:
+ existp [ARGACCES5] Function fact-existp expected argument #1 to be of type fact-address or fact-index
+FALSE
+ relation [ARGACCES5] Function fact-relation expected argument #1 to be of type fact-address or fact-index
+FALSE
+ names [ARGACCES5] Function fact-slot-names expected argument #1 to be of type fact-address or fact-index
+FALSE
+ value [ARGACCES5] Function fact-slot-value expected argument #1 to be of type fact-address or fact-index
+FALSE
+ index [ARGACCES5] Function fact-index expected argument #1 to be of type fact-address
+-1
+string:
+ existp [ARGACCES5] Function fact-existp expected argument #1 to be of type fact-address or fact-index
+FALSE
+ relation [ARGACCES5] Function fact-relation expected argument #1 to be of type fact-address or fact-index
+FALSE
+ names [ARGACCES5] Function fact-slot-names expected argument #1 to be of type fact-address or fact-index
+FALSE
+ value [ARGACCES5] Function fact-slot-value expected argument #1 to be of type fact-address or fact-index
+FALSE
+ index [ARGACCES5] Function fact-index expected argument #1 to be of type fact-address
+-1
+float:
+ existp [ARGACCES5] Function fact-existp expected argument #1 to be of type fact-address or fact-index
+FALSE
+ relation [ARGACCES5] Function fact-relation expected argument #1 to be of type fact-address or fact-index
+FALSE
+ names [ARGACCES5] Function fact-slot-names expected argument #1 to be of type fact-address or fact-index
+FALSE
+ value [ARGACCES5] Function fact-slot-value expected argument #1 to be of type fact-address or fact-index
+FALSE
+ index [ARGACCES5] Function fact-index expected argument #1 to be of type fact-address
+-1
+multifield:
+ existp [ARGACCES5] Function fact-existp expected argument #1 to be of type fact-address or fact-index
+FALSE
+ relation [ARGACCES5] Function fact-relation expected argument #1 to be of type fact-address or fact-index
+FALSE
+ names [ARGACCES5] Function fact-slot-names expected argument #1 to be of type fact-address or fact-index
+FALSE
+ value [ARGACCES5] Function fact-slot-value expected argument #1 to be of type fact-address or fact-index
+FALSE
+ index [ARGACCES5] Function fact-index expected argument #1 to be of type fact-address
+-1
+stale:
+ existp FALSE
+ relation FALSE
+ names FALSE
+ value FALSE
+ index -1
+[PRNTUTIL1] Unable to find fact f-99.
+[PRNTUTIL1] Unable to find fact f-98.
+[PRNTUTIL1] Unable to find fact f-97.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+kept TRUE
+retract:[side [PRNTUTIL1] Unable to find fact f-99.
+]
+modify [PRNTUTIL1] Unable to find fact f-99.
+FALSE
+duplicate [PRNTUTIL1] Unable to find fact f-99.
+FALSE
+after

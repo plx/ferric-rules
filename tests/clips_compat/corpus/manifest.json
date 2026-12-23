@@ -13263,6 +13263,30 @@
         "assert-string",
         "build"
       ]
+    },
+    {
+      "path": "queries/465_fact_designator_notices.clp",
+      "level": "boundary",
+      "covers": [
+        "queries",
+        "fact-address",
+        "missing-index",
+        "negative-index",
+        "wrong-type",
+        "recoverable-notice"
+      ],
+      "recoverable_fact_notices": true
+    },
+    {
+      "path": "queries/465_match_time_fact_notices.clp",
+      "level": "interaction",
+      "covers": [
+        "queries",
+        "test",
+        "predicate-constraint",
+        "recoverable-notice"
+      ],
+      "recoverable_fact_notices": true
     }
   ]
 }

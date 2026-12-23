@@ -62,6 +62,19 @@ fn missing_negative_and_raw_key_integers_do_not_retract_a_fact_or_stop_the_rule(
         engine.get_output("t"),
         Some("TRUE FALSE\nFALSE 1 continued\n")
     );
+    // Each notice CLIPS prints for these designators; `fact-relation` reports
+    // no missing index.
+    assert_eq!(
+        engine.get_output("werror"),
+        Some(
+            "[PRNTUTIL1] Unable to find fact f-9.\n\
+             [ARGACCES5] Function retract expected argument #2 to be of type \
+             fact-address, fact-index, or the symbol *\n\
+             [PRNTUTIL1] Unable to find fact f-9.\n\
+             [ARGACCES5] Function retract expected argument #3 to be of type \
+             fact-address, fact-index, or the symbol *\n"
+        )
+    );
     assert_eq!(engine.fact_count(), 0);
 }
 
@@ -82,7 +95,56 @@ fn missing_mutation_indices_and_negative_retract_indices_continue_the_rule() {
           (printout t (fact-existp ?f) ":continued" crlf))
         "#);
     assert_eq!(engine.get_output("t"), Some("TRUE:continued\n"));
+    assert_eq!(
+        engine.get_output("werror"),
+        Some(
+            "[PRNTUTIL1] Unable to find fact f-9.\n\
+             [PRNTUTIL1] Unable to find fact f-9.\n\
+             [ARGACCES5] Function retract expected argument #1 to be of type \
+             fact-address, fact-index, or the symbol *\n"
+        )
+    );
     assert_eq!(engine.fact_count(), 1);
+}
+
+#[test]
+fn fact_functions_report_bad_designators_on_werror_and_continue() {
+    // CLIPS 6.30 output: only fact-slot-names and fact-slot-value report a
+    // missing index, no function reports a stale address, and the slot
+    // argument of a failed fact-slot-value is not evaluated.
+    let engine = run(r#"
+        (deffacts seed (item 7))
+        (deffunction inspect-designator (?d)
+          (fact-existp ?d) (fact-relation ?d) (fact-slot-names ?d)
+          (fact-slot-value ?d (progn (printout t "evaluated") implied))
+          (fact-index ?d))
+        (defrule inspect ?f <- (item ?) =>
+          (retract ?f)
+          (inspect-designator ?f)
+          (printout werror "stale" crlf)
+          (inspect-designator 9)
+          (printout werror "missing" crlf)
+          (inspect-designator "x"))
+        "#);
+    let typed = |function: &str, expected: &str| {
+        format!("[ARGACCES5] Function {function} expected argument #1 to be of type {expected}\n")
+    };
+    assert_eq!(engine.get_output("t"), None);
+    assert_eq!(
+        engine.get_output("werror").unwrap(),
+        [
+            "stale\n".to_owned(),
+            "[PRNTUTIL1] Unable to find fact f-9.\n".repeat(2),
+            typed("fact-index", "fact-address"),
+            "missing\n".to_owned(),
+            typed("fact-existp", "fact-address or fact-index"),
+            typed("fact-relation", "fact-address or fact-index"),
+            typed("fact-slot-names", "fact-address or fact-index"),
+            typed("fact-slot-value", "fact-address or fact-index"),
+            typed("fact-index", "fact-address"),
+        ]
+        .concat()
+    );
 }
 
 #[test]

@@ -6692,9 +6692,11 @@ fn builtin_funcall(
             }
         };
     if unresolved {
-        ctx.engine.globals.push_printout_event(
-            "werror".to_owned(),
-            "[ARGACCES5] Function funcall expected argument #1 to be of type function, deffunction, or generic function name\n".to_owned(),
+        argument_type_notice(
+            ctx,
+            "funcall",
+            1,
+            "function, deffunction, or generic function name",
         );
         return Ok(clips_false(
             &mut ctx.engine.symbol_table,
@@ -7338,22 +7340,73 @@ pub(crate) fn designated_fact(
         .find(|&id| public_fact_index(fact_base, initial_fact_id, zero_based, id) == Some(index))
 }
 
-/// Evaluate a fact-function designator argument. `None` means the value
-/// names no live fact: a missing or negative index, a stale or dummy address,
-/// or a value of another type. CLIPS 6.30 reports each of these with a
-/// recoverable notice and returns `FALSE`, so none of them stops the rule.
+/// Print a recoverable CLIPS notice on `werror`. Evaluation continues.
+pub(crate) fn notice(ctx: &mut EvalContext<'_>, text: String) {
+    ctx.engine
+        .globals
+        .push_printout_event("werror".to_owned(), text);
+}
+
+/// Print CLIPS's recoverable `ARGACCES5` notice for an argument of the wrong
+/// type or value.
+pub(crate) fn argument_type_notice(
+    ctx: &mut EvalContext<'_>,
+    function: &str,
+    position: usize,
+    expected: &str,
+) {
+    notice(
+        ctx,
+        format!(
+            "[ARGACCES5] Function {function} expected argument #{position} to be of type {expected}\n"
+        ),
+    );
+}
+
+/// Print CLIPS's recoverable `PRNTUTIL1` notice for a name that reaches no
+/// construct or fact.
+pub(crate) fn missing_item_notice(ctx: &mut EvalContext<'_>, kind: &str, name: &str) {
+    notice(ctx, format!("[PRNTUTIL1] Unable to find {kind} {name}.\n"));
+}
+
+/// Whether a fact function reports a nonnegative index that names no fact.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MissingFact {
+    Silent,
+    Reported,
+}
+
+/// Evaluate argument #1 of a fact function. `None` means the value names no
+/// live fact, and the function returns `FALSE` without stopping the rule. As
+/// in CLIPS 6.30, a negative index or a value of another type prints a notice,
+/// a missing index prints one only for the functions that report it, and a
+/// stale or dummy address is silent.
 fn eval_fact_designator(
     ctx: &mut EvalContext<'_>,
     arg: &RuntimeExpr,
+    function: &str,
+    missing: MissingFact,
 ) -> Result<Option<FactId>, EvalError> {
     let value = eval_inner(ctx, arg)?;
-    Ok(designated_fact(
+    let fact = designated_fact(
         &ctx.engine.fact_base,
         ctx.engine.initial_fact_id,
         ctx.engine.fact_index_starts_at_zero,
         ctx.engine.fact_epoch,
         &value,
-    ))
+    );
+    if fact.is_none() {
+        match value {
+            Value::FactAddress(_) => {}
+            Value::Integer(index) if index >= 0 => {
+                if missing == MissingFact::Reported {
+                    missing_item_notice(ctx, "fact", &format!("f-{index}"));
+                }
+            }
+            _ => argument_type_notice(ctx, function, 1, "fact-address or fact-index"),
+        }
+    }
+    Ok(fact)
 }
 
 /// `(fact-existp <fact-address-or-index>)` — whether the fact is in working memory.
@@ -7363,7 +7416,7 @@ fn builtin_fact_existp(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_exact("fact-existp", args, 1, span)?;
-    let fact = eval_fact_designator(ctx, &args[0])?;
+    let fact = eval_fact_designator(ctx, &args[0], "fact-existp", MissingFact::Silent)?;
     let exists = fact.is_some();
     Ok(clips_bool(
         exists,
@@ -7374,7 +7427,8 @@ fn builtin_fact_existp(
 
 /// `(fact-index <fact-address>)` — return the public assertion index, or -1
 /// when the addressed fact has been retracted. Like CLIPS 6.30, any other
-/// argument type (including an INTEGER index) also returns -1 and continues.
+/// argument type (including an INTEGER index) prints a notice, returns -1 and
+/// continues.
 fn builtin_fact_index(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -7383,6 +7437,7 @@ fn builtin_fact_index(
     check_arity_exact("fact-index", args, 1, span)?;
     let val = eval_inner(ctx, &args[0])?;
     let Value::FactAddress(address) = &val else {
+        argument_type_notice(ctx, "fact-index", 1, "fact-address");
         return Ok(Value::Integer(-1));
     };
     if live_fact_id(&ctx.engine.fact_base, ctx.engine.fact_epoch, address).is_none() {
@@ -7409,7 +7464,7 @@ fn builtin_fact_relation(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_exact("fact-relation", args, 1, span)?;
-    let fact = eval_fact_designator(ctx, &args[0])?;
+    let fact = eval_fact_designator(ctx, &args[0], "fact-relation", MissingFact::Silent)?;
     let Some(fact_id) = fact else {
         return Ok(clips_false(
             &mut ctx.engine.symbol_table,
@@ -7549,7 +7604,9 @@ fn builtin_fact_slot_value(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_exact("fact-slot-value", args, 2, span)?;
-    let Some(fact_id) = eval_fact_designator(ctx, &args[0])? else {
+    let Some(fact_id) =
+        eval_fact_designator(ctx, &args[0], "fact-slot-value", MissingFact::Reported)?
+    else {
         return Ok(clips_false(
             &mut ctx.engine.symbol_table,
             ctx.engine.config.string_encoding,
@@ -7701,7 +7758,7 @@ fn builtin_fact_slot_names(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_exact("fact-slot-names", args, 1, span)?;
-    let fact = eval_fact_designator(ctx, &args[0])?;
+    let fact = eval_fact_designator(ctx, &args[0], "fact-slot-names", MissingFact::Reported)?;
     let Some(fact_id) = fact else {
         return Ok(clips_false(
             &mut ctx.engine.symbol_table,

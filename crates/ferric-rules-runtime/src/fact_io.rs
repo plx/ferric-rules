@@ -32,9 +32,7 @@ fn boolean(ctx: &mut EvalContext<'_>, value: bool) -> Value {
 }
 
 fn notice(ctx: &mut EvalContext<'_>, message: String) -> Value {
-    ctx.engine
-        .globals
-        .push_printout_event("werror".to_owned(), message);
+    evaluator::notice(ctx, message);
     boolean(ctx, false)
 }
 

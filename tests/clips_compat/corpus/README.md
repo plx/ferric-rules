@@ -112,44 +112,36 @@ and retain failure artifacts as well as successful results.
   output, that program prefix is kept. Other bracketed text stays output, so a
   run-error golden with a new code needs that list extended after CLIPS
   verification. Ferric's own diagnostic text is never compared.
-- Cases marked `recoverable_fact_notices: true` require successful execution
-  despite CLIPS notices for missing, negative, or wrong-type fact designators.
-  The full oracle retains the exact `[PRNTUTIL1]` missing-fact and
-  `[ARGACCES5]` fact-designator notices; output comparison removes only those
-  precise messages. Fatal slot/operand diagnostics are still errors. Ferric may omit
-  the recoverable notices.
-- Cases marked `recoverable_control_notices: true` allow only the exact
-  recoverable clear-refusal and missing-module notices captured from CLIPS.
-  Their golden retains the notices; comparison omits them from ordinary output
-  and from Ferric's separate notice routers. Changed messages, fatal errors,
-  load diagnostics, and undeclared cases remain failures.
-- Cases marked `recoverable_random_notices: true` allow only the exact
-  `MISCFUN2` wrong-count and `MISCFUN3` reversed-bounds notices. The oracle
-  retains them; comparison removes them from ordinary output and from Ferric's
-  notice router while requiring successful execution and the correct draws.
-- Cases marked `recoverable_build_notices: true` allow only CLIPS's exact
-  rejection of a `build` that would redefine a deftemplate in use: the
-  `[CSTRCPSR4] Cannot redefine deftemplate NAME while it is in use.` message
-  with its leading newline, and the `ERROR:` echo of the construct up to its
-  module-qualified name. The oracle retains them. Comparison moves each one to
-  the expected notices as its message line, and Ferric's own rejection text
-  for the same deftemplate or ordered relation is compared as that line, so
-  the number and order of rejected builds and their names must still agree.
-  Such a case must otherwise succeed.
-- Cases marked `recoverable_introspection_notices: true` allow only CLIPS's
-  exact recoverable introspection notices: `[PRNTUTIL1] Unable to find
-  deftemplate NAME.`, the `[ARGACCES5]` notice for a first argument of a
-  `deftemplate-slot-*` function or a construct list that is not a deftemplate
-  or defmodule name, and the `[ARGACCES5]` notice for a `funcall` name that
-  reaches no visible function. The oracle retains them; comparison moves them
-  to the expected notices, so Ferric must print the same notices, in order, on
-  `werror`. Such a case must otherwise succeed.
-- A separate exception is the two recoverable `[SCANNER1]` scanner notices (integer
-  overflow, unterminated string). CLIPS prints them on its warning and error
-  routers, interleaved with `t` in the oracle; the runner removes them from the
-  oracle and compares them with Ferric's `wwarning` and `werror` output. Those
-  written while the program loads precede the oracle's frame, so neither runner
-  compares them.
+- A case without `error` compares everything Ferric prints on its standard
+  channels, in emission order, with the golden: CLIPS prints `t`, `wwarning`
+  and `werror` to the same stdout. A missing, extra, reworded, reordered or
+  misplaced notice fails. A run-error case may omit CLIPS's diagnostics, but
+  every notice Ferric does print there must be in the golden, in order.
+- A golden may hold a CLIPS diagnostic without an `error` only when the case
+  declares which recoverable notices it expects. Such a case must succeed. The
+  flags tell the reference check which exact notices to accept; any other
+  diagnostic fails it, and so does a declared kind that does not occur:
+  - `recoverable_fact_notices`: `[PRNTUTIL1]` for a missing fact, and the
+    `[ARGACCES5]` notices of `retract` and the `fact-*` functions for a
+    negative or wrong-type designator.
+  - `recoverable_control_notices`: the `[CONSTRCT1]` refusal of `clear` and
+    `[PRNTUTIL1]` for a missing defmodule.
+  - `recoverable_random_notices`: the `MISCFUN2` wrong-count and `MISCFUN3`
+    reversed-bounds notices.
+  - `recoverable_introspection_notices`: `[PRNTUTIL1]` for a missing
+    deftemplate, the `[ARGACCES5]` notice for a first argument of a
+    `deftemplate-slot-*` function or a construct list that is not a deftemplate
+    or defmodule name, and the `[ARGACCES5]` notice for a `funcall` name that
+    reaches no visible function.
+  - `recoverable_build_notices`: CLIPS's rejection of a `build` that would
+    redefine a deftemplate in use, `[CSTRCPSR4] Cannot redefine deftemplate NAME
+    while it is in use.` with its leading newline and the `ERROR:` echo of the
+    construct up to its module-qualified name. Ferric words this rejection
+    differently, so the runner compares both as one message line in place: the
+    number, order and names of rejected builds must still agree.
+- Any golden may hold the two `[SCANNER1]` scanner notices (integer overflow,
+  unterminated string) without a flag. They are compared in place too, except
+  those written while the program loads, which precede the oracle's frame.
 
 ## Conformance versus characterization
 

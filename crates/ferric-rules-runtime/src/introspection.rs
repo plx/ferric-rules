@@ -3,7 +3,10 @@
 use ferric_rules_core::{Multifield, Value};
 use ferric_rules_parser::{NumericBound, SlotType, SlotValueType};
 
-use crate::evaluator::{eval_inner, EvalContext, EvalError, RuntimeExpr, SourceSpan};
+use crate::evaluator::{
+    argument_type_notice, eval_inner, missing_item_notice, EvalContext, EvalError, RuntimeExpr,
+    SourceSpan,
+};
 use crate::modules::ModuleId;
 use crate::templates::RegisteredTemplate;
 
@@ -74,7 +77,7 @@ fn construct_argument(
     kind: &str,
 ) -> Result<Option<String>, EvalError> {
     let Value::Symbol(value) = eval_inner(ctx, expression)? else {
-        argument_notice(ctx, name, kind);
+        argument_type_notice(ctx, name, 1, kind);
         return Ok(None);
     };
     Ok(Some(
@@ -84,13 +87,6 @@ fn construct_argument(
             .unwrap_or("")
             .to_owned(),
     ))
-}
-
-fn argument_notice(ctx: &mut EvalContext<'_>, name: &str, kind: &str) {
-    ctx.engine.globals.push_printout_event(
-        "werror".to_owned(),
-        format!("[ARGACCES5] Function {name} expected argument #1 to be of type {kind}\n"),
-    );
 }
 
 /// What a template query returns for a missing deftemplate or an invalid
@@ -190,10 +186,7 @@ pub(crate) fn eval(
             .engine
             .has_implicit_template(&raw, crate::effects::dynamic_module(ctx))
     {
-        ctx.engine.globals.push_printout_event(
-            "werror".to_owned(),
-            format!("[PRNTUTIL1] Unable to find deftemplate {raw}.\n"),
-        );
+        missing_item_notice(ctx, "deftemplate", &raw);
         return Ok(missing_fallback(ctx, name));
     }
     // The built-in initial-fact is a deftemplate without slots in CLIPS, not
@@ -414,7 +407,7 @@ fn construct_list(
         None
     } else if let Some(requested) = &requested {
         let Some(module) = ctx.engine.module_registry.get_by_name(requested) else {
-            argument_notice(ctx, name, "defmodule name");
+            argument_type_notice(ctx, name, 1, "defmodule name");
             return Ok(fields([]));
         };
         Some(module)

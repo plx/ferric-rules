@@ -353,6 +353,20 @@ first 1,000 and one final error. `ParseErrorKind` has two new variants for
 these, `TokenLimitExceeded` and `ErrorLimitExceeded`, which exhaustive matches
 must handle.
 
+## Pre-1.0 recoverable notices
+
+These cases now print the notices that CLIPS 6.30 prints on `werror`, where
+Ferric was silent. The calls still return the same values and the rule
+continues, but `ferric run` and the REPL show the new lines, and a host that
+treats any `werror` text as a failure sees them:
+
+- A missing fact index prints `[PRNTUTIL1]` from `retract`, `modify`,
+  `duplicate`, `fact-slot-names` and `fact-slot-value`.
+- A negative index to `retract`, a negative index or wrong-type designator to a
+  `fact-*` function, and an argument of `fact-index` that is not a fact address
+  print `[ARGACCES5]`.
+- `focus` on a missing module prints `[PRNTUTIL1]`.
+
 ## Pre-1.0 shell and inspection changes
 
 The fixes for issue #413 change these command-line and inspection behaviors:

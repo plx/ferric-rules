@@ -1,0 +1,10 @@
+[PRNTUTIL1] Unable to find fact f-98.
+[PRNTUTIL1] Unable to find fact f-98.
+asserted
+[ARGACCES5] Function fact-slot-value expected argument #1 to be of type fact-address or fact-index
+[ARGACCES5] Function fact-slot-names expected argument #1 to be of type fact-address or fact-index
+test 1
+constraint 1
+[PRNTUTIL1] Unable to find fact f-70.
+[PRNTUTIL1] Unable to find fact f-71.
+done
