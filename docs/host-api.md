@@ -27,14 +27,25 @@ explicitly rejected by snapshot serialization.
 Rule-language `Value::FactAddress` values are distinct from host `FactHandle`s.
 They retain their printed index after retraction and snapshots preserve their
 internal identity. Host assertions reject them, including nested values and
-owned fact copies. C, Python, and Node value extraction also rejects addresses,
-and Go and Swift inherit that rejection through the C ABI. This covers every
-rule-created `FACT-ADDRESS` value, including `<Dummy Fact>` slot defaults and
-addresses inside multifields: reading a global or a fact that holds one raises
-an error. While any fact in working memory holds an address, enumerating all
-facts fails for the whole call, and a relation lookup fails whenever one of
-its facts holds one. Inspect or retract facts using the host handles returned
-by the engine instead, and keep application IDs in facts.
+owned fact copies. The `<Dummy Fact>` default of an unset `FACT-ADDRESS` slot
+names no fact, so the Rust API accepts it and an owned copy of such a fact can
+be reasserted.
+
+The other bindings return an address as an opaque, read-only value that carries
+only the public index printed as `<Fact-N>`, or no index for `<Dummy Fact>`, so
+facts and globals that hold one stay readable. They reject every address as
+input, `<Dummy Fact>` included. The index is display metadata, not an identity:
+it repeats after `reset`, a stale address keeps it, and it is not a host fact
+handle. Inspect or retract facts using the host handles returned by the engine,
+and keep application IDs in facts.
+
+| Binding | Fact-address value | Public index |
+| --- | --- | --- |
+| C | `FERRIC_VALUE_TYPE_FACT_ADDRESS` | `integer`, or `-1` for `<Dummy Fact>` |
+| Go | `FactAddress` | `Index()` |
+| Swift | `Value.factAddress(index:)` | associated value |
+| Node | `FerricFactAddress` | `index` |
+| Python | `FactAddress` | `index` |
 
 `SymbolHandle` and `HostValue` can move between threads along with their engine.
 Symbols survive `reset`. They are invalid after `clear` or in a separately

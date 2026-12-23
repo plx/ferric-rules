@@ -215,10 +215,21 @@ addresses, and wrong-type targets stop the rule.
 `FactAddress` equality uses the assertion identity and working-memory epoch, so
 stale addresses cannot alias facts created after reset.
 
-Rust host assertions reject fact-address values even when nested or copied from
-an owned fact. C, Python, and Node value conversion also rejects them. Use host
+Rust host assertions reject the address of a fact even when nested or copied from
+an owned fact. They accept the `<Dummy Fact>` default, which names no fact, so an
+owned copy of a fact with an unset `FACT-ADDRESS` slot can be reasserted. Use host
 fact handles for embedding operations; do not persist or decode runtime addresses
 as host handles. Snapshots retain internal addresses as described below.
+
+The bindings return addresses as opaque, read-only values. Earlier versions
+rejected them on output, which made `facts()` fail while any fact held one. The C
+ABI adds value type `FERRIC_VALUE_TYPE_FACT_ADDRESS = 8`, whose `integer` holds
+the public index or `-1` for `<Dummy Fact>`; C and Go hosts that switch on
+`value_type` should handle it. Go returns `FactAddress`, Python `FactAddress`,
+TypeScript `FerricFactAddress` (a new member of the `ClipsValue` union) and Swift
+`Value.factAddress(index:)` (a new case, so exhaustive switches need an arm). All
+of them reject an address as fact input. See
+[Host values and fact handles](host-api.md) for what the index means.
 
 ## Pre-1.0 snapshot schema 13
 

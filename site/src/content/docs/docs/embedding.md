@@ -25,7 +25,7 @@ To prevent silent cross-engine bugs, the host API separates external handles fro
 
 - **`SymbolHandle` and `HostValue`:** Primitive integers (`i64`), floats (`f64`), and UTF-8 strings convert directly into `HostValue`. Symbols are interned through `engine.symbol_value("name")?` and carry their owning engine's identity; passing a foreign symbol (even nested inside a multifield) returns an error instead of resolving the wrong entry.
 - **`FactHandle`:** Asserting a fact from host code returns a process-unique 64-bit `FactHandle`. The engine validates ownership and liveness on lookup or retraction, rejecting stale handles after retraction, `reset()`, `clear()`, or snapshot restore.
-- **Rule-level `FACT-ADDRESS` vs. host IDs:** Inside CLIPS rules, `?f <- (pattern)` binds a `FACT-ADDRESS` value (printed as `<Fact-N>`). Those addresses belong to rule evaluation and are intentionally not interchangeable with host `FactHandle` integers. When your application needs durable correlation across resets or snapshots, store your own application ID in a fact field or template slot.
+- **Rule-level `FACT-ADDRESS` vs. host IDs:** Inside CLIPS rules, `?f <- (pattern)` binds a `FACT-ADDRESS` value (printed as `<Fact-N>`). Those addresses belong to rule evaluation and are intentionally not interchangeable with host `FactHandle` integers. The bindings return one as an opaque read-only value carrying the printed index, and reject it as input. When your application needs durable correlation across resets or snapshots, store your own application ID in a fact field or template slot.
 
 See the repository's [host API notes](https://github.com/plx/ferric-rules/blob/main/docs/host-api.md) for full details.
 

@@ -273,39 +273,63 @@ class TestHashContract:
 
 
 class TestFactAddressBoundary:
-    @pytest.mark.parametrize("expression", ["?f", '(create$ "allocated first" ?f)'])
-    def test_fact_addresses_are_rejected_without_losing_engine_state(self, engine, expression):
-        engine.load(
-            f"""
-            (deftemplate item (slot value))
-            (defglobal ?*address* = FALSE)
-            (deffacts seed (item (value 7)))
-            (defrule capture ?f <- (item) => (bind ?*address* {expression}))
-            """
-        )
-        engine.reset()
-        fact = engine.facts()[0]
-        assert engine.run().rules_fired == 1
-        with pytest.raises(TypeError, match="fact addresses.*not supported"):
-            engine.get_global("address")
-        assert engine.get_fact(fact.id).slots["value"] == 7
-        engine.retract(fact.id)
-        with pytest.raises(TypeError, match="fact addresses.*not supported"):
-            engine.get_global("address")
-        assert engine.fact_count == 0
+    SOURCE = """
+        (deftemplate item (slot value))
+        (deftemplate saved (slot address) (multislot nested) (slot unset (type FACT-ADDRESS)))
+        (defglobal ?*address* = FALSE)
+        (deffacts seed (item (value 7)))
+        (defrule capture ?f <- (item) =>
+          (bind ?*address* ?f)
+          (assert (link ?f) (saved (address ?f) (nested "first" ?f))))
+        """
 
-    @pytest.mark.parametrize("slot", ["(slot address)", "(multislot address)"])
-    def test_fact_snapshot_rejects_address_fields(self, engine, slot):
-        engine.load(
-            f"""
-            (deftemplate saved {slot})
-            (defrule capture ?f <- (item ?value) => (assert (saved (address ?f))))
-            """
-        )
+    @pytest.fixture
+    def linked(self, engine):
+        engine.load(self.SOURCE)
         engine.reset()
-        original = engine.assert_fact("item", 7)
         assert engine.run().rules_fired == 1
-        with pytest.raises(TypeError, match="fact addresses.*not supported"):
-            engine.facts()
-        assert engine.get_fact(original).fields == [7]
-        assert engine.fact_count == 2
+        return engine
+
+    def test_fact_addresses_do_not_block_fact_enumeration(self, linked):
+        original = next(f for f in linked.facts() if f.template_name == "item")
+        for retracted in (False, True):
+            if retracted:
+                linked.retract(original.id)
+            facts = linked.facts()
+            assert len(facts) == linked.fact_count == (2 if retracted else 3)
+            address = linked.get_global("address")
+            assert isinstance(address, ferric.FactAddress)
+            assert address.index == 1
+            assert linked.find_facts("link")[0].fields == [address]
+            slots = next(f for f in facts if f.template_name == "saved").slots
+            assert slots["address"] == address
+            assert slots["nested"] == [ferric.String("first"), address]
+            assert slots["unset"].index is None
+
+    def test_fact_address_is_an_opaque_display_value(self, linked):
+        address = linked.get_global("address")
+        slots = next(f for f in linked.facts() if f.template_name == "saved").slots
+        dummy = slots["unset"]
+        assert (str(address), repr(address)) == ("<Fact-1>", "FactAddress(index=1)")
+        assert (str(dummy), repr(dummy)) == ("<Dummy Fact>", "FactAddress(index=None)")
+        assert address != dummy
+        assert address != 1
+        assert hash(address) == hash(linked.get_global("address"))
+        assert len({address, dummy, slots["address"], 1, None}) == 4
+        with pytest.raises(AttributeError):
+            address.index = 2
+        with pytest.raises(TypeError):
+            ferric.FactAddress(1)
+
+    def test_fact_addresses_are_rejected_as_input(self, linked):
+        address = linked.get_global("address")
+        slots = next(f for f in linked.facts() if f.template_name == "saved").slots
+        count = linked.fact_count
+        for value in (address, slots["unset"], slots["nested"], [[address]]):
+            with pytest.raises(TypeError, match="fact addresses are output only"):
+                linked.assert_fact("copy", value)
+            with pytest.raises(TypeError, match="fact addresses are output only"):
+                linked.assert_template("saved", nested=value)
+        with pytest.raises(TypeError):
+            linked.get_fact(address)
+        assert linked.fact_count == count

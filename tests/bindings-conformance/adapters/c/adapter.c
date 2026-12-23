@@ -150,6 +150,14 @@ static bool print_normalized_value(const struct FerricValue *value) {
     case FERRIC_VALUE_TYPE_EXTERNAL_ADDRESS:
         fputs("{\"type\":\"external_address\"}", stdout);
         return true;
+    case FERRIC_VALUE_TYPE_FACT_ADDRESS:
+        fputs("{\"type\":\"fact_address\",\"public_index\":", stdout);
+        if (value->integer < 0) {
+            fputs("null}", stdout);
+        } else {
+            printf("%" PRId64 "}", value->integer);
+        }
+        return true;
     default:
         return false;
     }
@@ -179,6 +187,62 @@ static bool print_asserted_value(struct FerricValue *input) {
         ferric_value_free(&output);
     }
     ferric_engine_free(engine);
+    return success;
+}
+
+static const char *fact_address_ingress(struct FerricEngine *engine,
+                                        const struct FerricValue *value) {
+    uint64_t id = 0;
+    enum FerricError code =
+        ferric_engine_assert_ordered(engine, "probe", value, 1U, &id);
+    const char *message = ferric_engine_last_error(engine);
+    if (code == FERRIC_ERROR_OK) {
+        return "accepted";
+    }
+    return code == FERRIC_ERROR_INVALID_ARGUMENT && message != NULL &&
+                   strstr(message, "fact addresses") != NULL
+               ? "rejected"
+               : "unexpected_error";
+}
+
+/* Read a rule's fact address from a global and from every fact, where one slot
+ * keeps its dummy default, then try to assert both. */
+static bool print_fact_address_case(struct FerricEngine *engine) {
+    struct FerricValue address = ferric_value_void();
+    struct FerricValue at = ferric_value_void();
+    struct FerricValue unset = ferric_value_void();
+    uint64_t ids[8];
+    uintptr_t count = 0;
+    uintptr_t index;
+    bool success;
+
+    success = ferric_engine_get_global(engine, "address", &address) == FERRIC_ERROR_OK &&
+              ferric_engine_fact_ids(engine, ids, 8U, &count) == FERRIC_ERROR_OK;
+    for (index = 0; success && index < count; index++) {
+        enum FerricFactType type = FERRIC_FACT_TYPE_ORDERED;
+        success = ferric_engine_get_fact_type(engine, ids[index], &type) == FERRIC_ERROR_OK;
+        if (success && type == FERRIC_FACT_TYPE_TEMPLATE) {
+            success =
+                ferric_engine_get_fact_slot_by_name(engine, ids[index], "at", &at) ==
+                    FERRIC_ERROR_OK &&
+                ferric_engine_get_fact_slot_by_name(engine, ids[index], "unset", &unset) ==
+                    FERRIC_ERROR_OK;
+        }
+    }
+    if (success) {
+        fputs("{\"egress\":", stdout);
+        success = print_normalized_value(&address);
+        fputs(",\"facts\":{\"at\":", stdout);
+        success = success && print_normalized_value(&at);
+        printf(",\"count\":%" PRIuPTR ",\"unset\":", count);
+        success = success && print_normalized_value(&unset);
+        printf("},\"ingress\":{\"address\":\"%s\",\"dummy\":\"%s\"}}",
+               fact_address_ingress(engine, &address),
+               fact_address_ingress(engine, &unset));
+    }
+    ferric_value_free(&address);
+    ferric_value_free(&at);
+    ferric_value_free(&unset);
     return success;
 }
 
@@ -296,37 +360,17 @@ static bool value_case(const char *case_id) {
         return true;
     }
     if (strcmp(case_id, "value.fact-address") == 0) {
-        /* The C value model has no fact-address type, so there is no
-         * ingress constructor; egress must fail rather than erase it. */
         struct FerricEngine *engine = engine_from_fixture("fact-address.clp");
-        struct FerricValue value;
         uint64_t fired = 0;
         enum FerricHaltReason reason = FERRIC_HALT_REASON_AGENDA_EMPTY;
-        enum FerricError code;
-        const char *message;
-        bool rejected;
+        bool success;
         if (engine == NULL) {
             return false;
         }
-        if (ferric_engine_run_ex(engine, -1, &fired, &reason) != FERRIC_ERROR_OK) {
-            ferric_engine_free(engine);
-            return false;
-        }
-        memset(&value, 0, sizeof(value));
-        code = ferric_engine_get_global(engine, "address", &value);
-        message = ferric_engine_last_error(engine);
-        rejected = code == FERRIC_ERROR_INVALID_ARGUMENT &&
-                   value.value_type == FERRIC_VALUE_TYPE_VOID && message != NULL &&
-                   strstr(message, "fact addresses") != NULL;
-        if (code == FERRIC_ERROR_OK) {
-            ferric_value_free(&value);
-        }
+        success = ferric_engine_run_ex(engine, -1, &fired, &reason) == FERRIC_ERROR_OK &&
+                  print_fact_address_case(engine);
         ferric_engine_free(engine);
-        if (!rejected) {
-            return false;
-        }
-        fputs("{\"egress\":\"rejected\",\"ingress\":\"unsupported\"}", stdout);
-        return true;
+        return success;
     }
     return false;
 }

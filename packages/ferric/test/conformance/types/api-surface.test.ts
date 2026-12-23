@@ -15,6 +15,8 @@ import * as assert from "node:assert/strict";
 
 import {
   Engine,
+  FerricFactAddress,
+  FerricInstanceName,
   FerricSymbol,
   EngineHandle,
   EnginePool,
@@ -105,6 +107,10 @@ test("A-003 table-driven ClipsValue accepts public value variants", () => {
   const values: ClipsValue[] = [
     new FerricSymbol("x"),
     { __type: "FerricSymbol", value: "wired" },
+    new FerricInstanceName("x"),
+    { __type: "FerricInstanceName", value: "wired" },
+    new FerricFactAddress(1),
+    { __type: "FerricFactAddress", index: null },
     "text",
     1,
     1.5,
@@ -113,7 +119,7 @@ test("A-003 table-driven ClipsValue accepts public value variants", () => {
     [new FerricSymbol("nested"), "text"],
     null,
   ];
-  assert.strictEqual(values.length, 9);
+  assert.strictEqual(values.length, 13);
 });
 
 // ---------------------------------------------------------------------------

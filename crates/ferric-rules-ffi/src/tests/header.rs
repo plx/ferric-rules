@@ -255,6 +255,10 @@ fn header_contains_ferric_value_type_enum() {
         header.contains("FERRIC_VALUE_TYPE_INSTANCE_NAME"),
         "Missing FERRIC_VALUE_TYPE_INSTANCE_NAME variant"
     );
+    assert!(
+        header.contains("FERRIC_VALUE_TYPE_FACT_ADDRESS"),
+        "Missing FERRIC_VALUE_TYPE_FACT_ADDRESS variant"
+    );
 }
 
 #[test]
@@ -366,6 +370,7 @@ fn header_has_abi_static_assertions() {
         "FERRIC_STATIC_ASSERT(FERRIC_VALUE_TYPE_VOID == 0",
         "FERRIC_STATIC_ASSERT(FERRIC_VALUE_TYPE_EXTERNAL_ADDRESS == 6",
         "FERRIC_STATIC_ASSERT(FERRIC_VALUE_TYPE_INSTANCE_NAME == 7",
+        "FERRIC_STATIC_ASSERT(FERRIC_VALUE_TYPE_FACT_ADDRESS == 8",
         "FERRIC_STATIC_ASSERT(FERRIC_ERROR_INVALID_ARGUMENT == 9",
         "FERRIC_STATIC_ASSERT(FERRIC_ERROR_INTERNAL_ERROR == 99",
         "FERRIC_STATIC_ASSERT(FERRIC_STRING_ENCODING_ASCII == 0",

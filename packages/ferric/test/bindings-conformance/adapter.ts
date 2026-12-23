@@ -12,6 +12,7 @@ import {
   Engine,
   EngineHandle,
   FerricCompileError,
+  FerricFactAddress,
   FerricFactNotFoundError,
   FerricInstanceName,
   FerricParseError,
@@ -53,6 +54,9 @@ function normalize(value: unknown): unknown {
   }
   if (value instanceof FerricInstanceName) {
     return { type: "instance_name", value: value.value };
+  }
+  if (value instanceof FerricFactAddress) {
+    return { type: "fact_address", public_index: value.index };
   }
   if (Array.isArray(value)) {
     return { type: "multifield", value: value.map(normalize) };
@@ -125,15 +129,27 @@ function valueCase(caseId: string): unknown {
       const engine = Engine.fromSource(fixture("fact-address.clp"));
       try {
         engine.run();
-        try {
-          engine.getGlobal("address");
-        } catch (error) {
-          if (/fact addresses.*not supported/.test(String(error))) {
-            return { egress: "rejected", ingress: "unsupported" };
+        const address = engine.getGlobal("address");
+        const facts = engine.facts();
+        const slots = facts.find((fact) => fact.templateName === "holder")?.slots;
+        const ingress = (value: unknown): string => {
+          try {
+            engine.assertFact("probe", value);
+            return "accepted";
+          } catch (error) {
+            if (/fact addresses are output only/.test(String(error))) return "rejected";
+            throw error;
           }
-          throw error;
-        }
-        throw new Error("a fact address crossed the Node value boundary");
+        };
+        return {
+          egress: normalize(address),
+          facts: {
+            at: normalize(slots?.["at"]),
+            count: facts.length,
+            unset: normalize(slots?.["unset"]),
+          },
+          ingress: { address: ingress(address), dummy: ingress(slots?.["unset"]) },
+        };
       } finally {
         engine.close();
       }

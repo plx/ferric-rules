@@ -44,6 +44,20 @@ export interface NativeFerricInstanceName {
   valueOf(): string;
 }
 
+/**
+ * Native FerricFactAddress constructor interface. Engines create these values;
+ * the constructor rebuilds them on the receiving side of a worker message.
+ */
+export interface NativeFerricFactAddressConstructor {
+  new (index: number | null): NativeFerricFactAddress;
+}
+
+/** A native FerricFactAddress instance; `index` is `null` for `<Dummy Fact>`. */
+export interface NativeFerricFactAddress {
+  readonly index: number | null;
+  toString(): string;
+}
+
 /** Native Engine constructor interface. */
 export interface NativeEngineConstructor {
   new (options?: { strategy?: number; encoding?: number; maxCallDepth?: number }): NativeEngine;
@@ -246,3 +260,14 @@ export const FerricSymbol = nativeModule["FerricSymbol"] as NativeFerricSymbolCo
 export const FerricInstanceName = nativeModule[
   "FerricInstanceName"
 ] as NativeFerricInstanceNameConstructor;
+
+/**
+ * The native FerricFactAddress class exported by the napi-rs addon.
+ *
+ * Engines return it where a rule stored a fact address (`?f <- (...)`). It is
+ * output only: passing it to `assertFact` or `assertTemplate` is rejected.
+ * `index` is display metadata, not a `FactId`.
+ */
+export const FerricFactAddress = nativeModule[
+  "FerricFactAddress"
+] as NativeFerricFactAddressConstructor;

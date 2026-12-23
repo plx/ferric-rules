@@ -62,6 +62,7 @@ export {
   Engine,
   FerricSymbol,
   FerricInstanceName,
+  FerricFactAddress,
 } from "./native";
 
 export type {
@@ -71,6 +72,8 @@ export type {
   NativeFerricSymbolConstructor,
   NativeFerricInstanceName,
   NativeFerricInstanceNameConstructor,
+  NativeFerricFactAddress,
+  NativeFerricFactAddressConstructor,
 } from "./native";
 
 // ---------------------------------------------------------------------------
@@ -95,6 +98,7 @@ export type {
 export {
   isWireSymbol,
   isWireInstanceName,
+  isWireFactAddress,
   toWire,
   fromWire,
   ABORT_FLAG_INDEX,
@@ -105,6 +109,7 @@ export {
 export type {
   WireSymbol,
   WireInstanceName,
+  WireFactAddress,
   WorkerRequest,
   WorkerResponse,
   WorkerErrorPayload,

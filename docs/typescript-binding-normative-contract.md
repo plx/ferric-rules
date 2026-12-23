@@ -54,6 +54,7 @@ and is removed from the `Engine` prototype before addon initialization completes
    - `Engine` (class)
    - `FerricSymbol` (class)
    - `FerricInstanceName` (class)
+   - `FerricFactAddress` (class)
    - `EngineHandle` (class)
    - `EnginePool` (class)
    - `EnginePoolQueueFullError` (class)
@@ -63,6 +64,7 @@ and is removed from the `Engine` prototype before addon initialization completes
 ### 2.2 Public Types
 1. `ClipsValue` `MUST` accept `FerricSymbol` and `FerricInstanceName` instances
    through its structural instance types, alongside their canonical wire forms.
+   It also includes `FerricFactAddress`, which occurs only in returned values.
    The [API reference](typescript-binding-api.md#value-types) identifies which
    type names are exported from the package root.
 2. Wire-only transport types `MUST NOT` replace public API value types.
@@ -87,6 +89,8 @@ and is removed from the `Engine` prototype before addon initialization completes
    multifields. Use an explicit application sentinel when absence must be stored.
 9. Fact inputs allow at most 32 multifield levels and one million total values
    per assertion.
+10. `FerricFactAddress` is rejected as a fact input, including inside nested
+    multifields.
 
 ### 3.2 CLIPS -> JS
 1. CLIPS Symbol -> `FerricSymbol`.
@@ -96,8 +100,11 @@ and is removed from the `Engine` prototype before addon initialization completes
 5. CLIPS Integer outside safe range -> `bigint`.
 6. CLIPS Float -> `number`.
 7. CLIPS Multifield -> `ClipsValue[]` recursively.
-8. CLIPS Void -> `null`. FactAddress and ExternalAddress are explicitly rejected,
-   including inside multifields; they are not converted to `null` or to host fact IDs.
+8. CLIPS fact address -> `FerricFactAddress`, whose `index` is the public index
+   printed as `<Fact-N>`, or `null` for `<Dummy Fact>`. The index is display
+   metadata, not a `FactId`, and it repeats after a reset.
+9. CLIPS Void -> `null`. ExternalAddress is explicitly rejected, including inside
+   multifields; it is not converted to `null`.
 
 ### 3.3 Fact Identifiers
 1. Every fact ID returned by `assertString`, `assertFact`, or `assertTemplate`,
@@ -120,16 +127,17 @@ and is removed from the `Engine` prototype before addon initialization completes
 
 ### 3.4 Worker Boundary
 1. Worker transport `MUST` preserve the semantics in 3.1, 3.2, and 3.3.
-2. Canonical symbol and instance-name wire representations `MUST` be:
+2. Canonical symbol, instance-name and fact-address wire representations `MUST` be:
 
 ```ts
 { __type: "FerricSymbol", value: string }
 { __type: "FerricInstanceName", value: string }
+{ __type: "FerricFactAddress", index: number | null }
 ```
 
 3. Transport layers `MUST` convert to/from these wire representations transparently.
-4. Callers of `EngineHandle` and `EnginePool` `MUST NOT` need manual symbol or
-   instance-name marshalling.
+4. Callers of `EngineHandle` and `EnginePool` `MUST NOT` need manual symbol,
+   instance-name or fact-address marshalling.
 5. `EngineHandle` and `EnginePool` `MUST` preserve `FactId` values as `bigint`
    through structured clone in both request and response directions.
 

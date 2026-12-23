@@ -255,3 +255,19 @@ export declare class FerricInstanceName {
   /** Return the spelling without brackets (for JS `valueOf` protocol). */
   valueOf(): string
 }
+/**
+ * A CLIPS fact address, as bound by `?f <- (...)`. Engines return it in facts
+ * and globals; assertion rejects it.
+ *
+ * It carries only the public index that CLIPS prints, so it is display
+ * metadata and not a fact ID, and indices repeat after `reset()`. The
+ * constructor exists so that worker results can be rebuilt on the main thread.
+ */
+export declare class FerricFactAddress {
+  /** Create an address value from its public index, or `null` for `<Dummy Fact>`. */
+  constructor(index?: number | undefined | null)
+  /** The public fact index, or `null` for `<Dummy Fact>`. */
+  get index(): number | null
+  /** Return the CLIPS spelling, `<Fact-N>` or `<Dummy Fact>`. */
+  toString(): string
+}

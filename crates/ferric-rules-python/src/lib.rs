@@ -24,6 +24,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<value::Symbol>()?;
     m.add_class::<value::ClipsString>()?;
     m.add_class::<value::InstanceName>()?;
+    m.add_class::<value::FactAddress>()?;
 
     // Config enums
     m.add_class::<config::Strategy>()?;

@@ -13,6 +13,7 @@
 //! | `FerricSymbol`     | Symbol            |
 //! | `FerricInstanceName` | Instance name   |
 //! | `Array`            | Multifield        |
+//! | `FerricFactAddress` | output only; rejected as fact input |
 
 use napi::{
     Env, Error, JsBigInt, JsBoolean, JsNull, JsNumber, JsObject, JsString, JsUnknown,
@@ -23,6 +24,7 @@ use napi_derive::napi;
 use ferric_rules_runtime::{Engine, HostValue, Value, HOST_VALUE_MAX_DEPTH};
 
 use crate::error::engine_error_to_napi;
+use crate::result::checked_count;
 
 /// A CLIPS symbol value — distinct from a plain string.
 ///
@@ -94,6 +96,50 @@ impl FerricInstanceName {
     #[napi]
     pub fn value_of(&self) -> String {
         self.name.clone()
+    }
+}
+
+/// A CLIPS fact address, as bound by `?f <- (...)`. Engines return it in facts
+/// and globals; assertion rejects it.
+///
+/// It carries only the public index that CLIPS prints, so it is display
+/// metadata and not a fact ID, and indices repeat after `reset()`. The
+/// constructor exists so that worker results can be rebuilt on the main thread.
+#[napi]
+pub struct FerricFactAddress {
+    index: Option<f64>,
+}
+
+#[napi]
+impl FerricFactAddress {
+    /// Create an address value from its public index, or `null` for `<Dummy Fact>`.
+    #[napi(constructor)]
+    pub fn new(index: Option<f64>) -> Result<Self> {
+        if index.is_some_and(|index| {
+            index.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&index)
+        }) {
+            return Err(Error::new(
+                Status::InvalidArg,
+                "fact index must be a non-negative safe integer or null",
+            ));
+        }
+        Ok(Self { index })
+    }
+
+    /// The public fact index, or `null` for `<Dummy Fact>`.
+    #[napi(getter)]
+    pub fn index(&self) -> Option<f64> {
+        self.index
+    }
+
+    /// Return the CLIPS spelling, `<Fact-N>` or `<Dummy Fact>`.
+    #[napi]
+    #[allow(clippy::inherent_to_string)]
+    pub fn to_string(&self) -> String {
+        match self.index {
+            Some(index) => format!("<Fact-{index}>"),
+            None => "<Dummy Fact>".to_owned(),
+        }
     }
 }
 
@@ -212,13 +258,19 @@ pub fn js_to_owned(
                 }
                 return Ok(OwnedValue::Multifield(values));
             }
-            // The loader marshals FerricSymbol and FerricInstanceName to these
-            // private native-call forms. Worker wire values are reconstructed first.
+            // The loader marshals the binding's value classes to these private
+            // native-call forms. Worker wire values are reconstructed first.
             if let Some(value) = marked_name(&obj, "__ferric_symbol")? {
                 return Ok(OwnedValue::Symbol(value));
             }
             if let Some(value) = marked_name(&obj, "__ferric_instance_name")? {
                 return Ok(OwnedValue::InstanceName(value));
+            }
+            if obj.has_own_property("__ferric_fact_address")? {
+                return Err(Error::new(
+                    Status::InvalidArg,
+                    "fact addresses are output only and cannot be asserted; use fact IDs",
+                ));
             }
             Err(Error::new(
                 Status::InvalidArg,
@@ -258,7 +310,8 @@ fn marked_name(obj: &JsObject, marker: &str) -> Result<Option<String>> {
 /// - `Value::String` → `string`
 /// - `Value::Multifield` → `Array`
 /// - `Value::Void` → `null`
-/// - `Value::ExternalAddress` / `Value::FactAddress` → explicit unsupported-value error
+/// - `Value::FactAddress` → `FerricFactAddress` instance
+/// - `Value::ExternalAddress` → explicit unsupported-value error
 ///
 /// # Errors
 ///
@@ -312,10 +365,16 @@ pub fn value_to_js(env: &Env, val: &Value, engine: &Engine) -> Result<JsUnknown>
         }
 
         Value::Void => env.get_null().map(JsNull::into_unknown),
-        Value::FactAddress(_) => Err(Error::new(
-            Status::InvalidArg,
-            "fact addresses are not supported by the Node binding",
-        )),
+        Value::FactAddress(address) => {
+            let index = address
+                .public_index()
+                .map(|index| {
+                    checked_count(usize::try_from(index).unwrap_or(usize::MAX), "fact index")
+                })
+                .transpose()?;
+            let instance = FerricFactAddress { index }.into_instance(*env)?;
+            Ok(instance.as_object(*env).into_unknown())
+        }
         Value::ExternalAddress(_) => Err(Error::new(
             Status::InvalidArg,
             "host external identities are not supported by the Node binding",

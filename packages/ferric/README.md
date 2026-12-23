@@ -36,7 +36,7 @@ integer range must use signed 64-bit `bigint`. Unsafe integral numbers are
 rejected, including values formerly guessed as floats. Run limits and counts
 are safe-integer numbers. Raw fact IDs are opaque bigint handles belonging
 to their engine; persist application keys and query fresh IDs after restore.
-Stored null/void values, including nested ones, are rejected. Use a `FerricSymbol("nil")` for the CLIPS symbol. Multifields allow at most 32 nested levels and one million values per assertion. External addresses are rejected instead of silently becoming null. Rule-created fact addresses (`?f`, including `<Dummy Fact>` slot defaults and addresses inside multifields) are rejected too: reading a global or fact holding one throws, and `facts()` fails as a whole while any fact holds one (`findFacts()` when one of its facts does). Use fact IDs and application keys instead.
+Stored null/void values, including nested ones, are rejected. Use a `FerricSymbol("nil")` for the CLIPS symbol. Multifields allow at most 32 nested levels and one million values per assertion. External addresses are rejected instead of silently becoming null. A fact address that a rule stored (`?f <- (...)`, or the `<Dummy Fact>` slot default) is returned as an opaque `FerricFactAddress` whose `index` is the printed `<Fact-N>` number or null. It is output only: asserting one is rejected, and the index is not a fact ID. Use fact IDs and application keys to look up facts.
 
 Configuration and format selectors reject fractional/out-of-range numbers.
 `maxCallDepth` accepts integers from zero through 4294967295; zero disallows

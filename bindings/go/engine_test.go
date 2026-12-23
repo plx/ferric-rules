@@ -257,6 +257,91 @@ func TestInstanceNameRoundTrip(t *testing.T) {
 	}
 }
 
+// engineWithFactAddresses runs a rule that stores a fact address in a global, an
+// ordered fact and a template fact, whose slot "at" keeps its dummy default.
+func engineWithFactAddresses(t *testing.T) (*Engine, FactAddress, map[string]any) {
+	t.Helper()
+
+	e, err := NewEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { mustClose(t, e) })
+	mustNoError(t, e.Load(`
+		(deftemplate holder (slot at (type FACT-ADDRESS)) (multislot all))
+		(defglobal ?*address* = FALSE)
+		(deffacts seed (a 1))
+		(defrule link ?f <- (a 1) =>
+			(bind ?*address* ?f)
+			(assert (link ?f) (holder (all x ?f))))`))
+	mustNoError(t, e.Reset())
+	_, err = e.Run(context.Background())
+	mustNoError(t, err)
+
+	global, err := e.GetGlobal("address")
+	mustNoError(t, err)
+	address, ok := global.(FactAddress)
+	if !ok {
+		t.Fatalf("expected FactAddress, got %#v", global)
+	}
+	facts, err := e.Facts()
+	mustNoError(t, err)
+	if len(facts) != 3 {
+		t.Fatalf("expected 3 facts, got %#v", facts)
+	}
+	for _, fact := range facts {
+		if fact.TemplateName == "holder" {
+			return e, address, fact.Slots
+		}
+	}
+	t.Fatalf("expected a holder fact, got %#v", facts)
+	return nil, FactAddress{}, nil
+}
+
+func TestFactAddressesAreOpaqueOutputValues(t *testing.T) {
+	lockThread(t)
+
+	e, address, slots := engineWithFactAddresses(t)
+	if index, live := address.Index(); index != 1 || !live || address.String() != "<Fact-1>" {
+		t.Fatalf("expected <Fact-1>, got %v (%d, %v)", address, index, live)
+	}
+	links, err := e.FindFacts("link")
+	mustNoError(t, err)
+	if len(links) != 1 || links[0].Fields[0] != address {
+		t.Fatalf("expected %v, got %#v", address, links)
+	}
+	nested, ok := slots["all"].([]any)
+	if !ok || len(nested) != 2 || nested[1] != address {
+		t.Fatalf("expected a nested address, got %#v", slots["all"])
+	}
+
+	dummy := FactAddress{}
+	if index, live := dummy.Index(); index != 0 || live || dummy.String() != "<Dummy Fact>" {
+		t.Fatalf("expected <Dummy Fact>, got %v (%d, %v)", dummy, index, live)
+	}
+	if slots["at"] != dummy {
+		t.Fatalf("expected the dummy address, got %#v", slots["at"])
+	}
+}
+
+func TestFactAddressesAreRejectedAsInput(t *testing.T) {
+	lockThread(t)
+
+	e, address, slots := engineWithFactAddresses(t)
+	for _, value := range []any{address, slots["at"], slots["all"], []any{[]any{address}}} {
+		if _, err := e.AssertFact("bad", value); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("expected ErrInvalidArgument for %#v, got %v", value, err)
+		}
+		_, err := e.AssertTemplate("holder", map[string]any{"all": value})
+		if !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("expected ErrInvalidArgument for slot %#v, got %v", value, err)
+		}
+	}
+	if count, err := e.FactCount(); err != nil || count != 3 {
+		t.Fatalf("rejected values must assert nothing, got %d (%v)", count, err)
+	}
+}
+
 func TestFindFacts(t *testing.T) {
 	lockThread(t)
 

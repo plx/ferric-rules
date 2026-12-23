@@ -168,27 +168,54 @@ fn value_case(case_id: &str) -> Result<JsonValue, String> {
                 "ingress": if accepted { "accepted" } else { "rejected" }
             }))
         }
-        "value.fact-address" => {
-            let mut engine = new_with_fixture("fact-address.clp")?;
-            engine
-                .run(RunLimit::Unlimited)
-                .map_err(|error| error.to_string())?;
-            let address = engine
-                .get_global("address")
-                .cloned()
-                .ok_or_else(|| "global address is missing".to_string())?;
-            let egress = normalize_value(&address, &engine);
-            let rejected = matches!(
-                engine.assert_ordered("probe", address),
-                Err(EngineError::InvalidHostValue(_))
-            );
-            Ok(json!({
-                "egress": egress,
-                "ingress": if rejected { "rejected" } else { "accepted" }
-            }))
-        }
+        "value.fact-address" => fact_address_case(),
         _ => Err(format!("unknown value case {case_id}")),
     }
+}
+
+/// Read a rule's fact address from a global and from every fact, where one slot
+/// keeps its dummy default, then try to assert both.
+fn fact_address_case() -> Result<JsonValue, String> {
+    let mut engine = new_with_fixture("fact-address.clp")?;
+    engine
+        .run(RunLimit::Unlimited)
+        .map_err(|error| error.to_string())?;
+    let address = engine
+        .get_global("address")
+        .cloned()
+        .ok_or_else(|| "global address is missing".to_string())?;
+    let facts: Vec<_> = engine
+        .facts()
+        .map_err(|error| error.to_string())?
+        .map(|(_, fact)| fact)
+        .collect();
+    let slots = facts
+        .iter()
+        .find_map(|fact| match fact {
+            Fact::Template(fact) => Some(&fact.slots),
+            Fact::Ordered(_) => None,
+        })
+        .ok_or_else(|| "holder fact is missing".to_string())?;
+    let [at, unset] = &slots[..] else {
+        return Err("holder fact does not have two slots".to_string());
+    };
+    let observed = json!({
+        "at": normalize_value(at, &engine),
+        "count": facts.len(),
+        "unset": normalize_value(unset, &engine),
+    });
+    let egress = normalize_value(&address, &engine);
+    let dummy = unset.clone();
+    let mut ingress = |value: Value| match engine.assert_ordered("probe", value) {
+        Ok(_) => Ok("accepted"),
+        Err(EngineError::InvalidHostValue(_)) => Ok("rejected"),
+        Err(error) => Err(error.to_string()),
+    };
+    Ok(json!({
+        "egress": egress,
+        "facts": observed,
+        "ingress": {"address": ingress(address)?, "dummy": ingress(dummy)?}
+    }))
 }
 
 fn configuration_default() -> JsonValue {

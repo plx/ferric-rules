@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"unsafe"
 
 	ferric "github.com/plx/ferric-rules/bindings/go"
@@ -69,6 +68,12 @@ func normalize(value any) any {
 		return map[string]any{"type": "symbol", "value": string(value)}
 	case ferric.InstanceName:
 		return map[string]any{"type": "instance_name", "value": string(value)}
+	case ferric.FactAddress:
+		var publicIndex any
+		if index, ok := value.Index(); ok {
+			publicIndex = index
+		}
+		return map[string]any{"type": "fact_address", "public_index": publicIndex}
 	case string:
 		return map[string]any{"type": "string", "value": value}
 	case []any:
@@ -180,20 +185,49 @@ func valueCase(caseID string) (any, error) {
 	}
 }
 
-// factAddressCase reads a global bound to a rule's fact address. Go has no
-// fact-address value and inherits the C ABI's egress rejection.
+// factAddressCase reads a rule's fact address from a global and from working
+// memory, where one slot keeps its dummy default, then tries to assert both.
 func factAddressCase() (any, error) {
 	_, engine, err := runFixture("fact-address.clp", 0, false)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = engine.Close() }()
-	if _, err := engine.GetGlobal("address"); err == nil {
-		return nil, errors.New("a fact address crossed the Go value boundary")
-	} else if !strings.Contains(err.Error(), "fact addresses") {
+	address, err := engine.GetGlobal("address")
+	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"egress": "rejected", "ingress": "unsupported"}, nil
+	facts, err := engine.Facts()
+	if err != nil {
+		return nil, err
+	}
+	var slots map[string]any
+	for _, fact := range facts {
+		if fact.TemplateName == "holder" {
+			slots = fact.Slots
+		}
+	}
+	ingress := map[string]any{}
+	for name, value := range map[string]any{"address": address, "dummy": slots["unset"]} {
+		_, assertErr := engine.AssertFact("probe", value)
+		switch {
+		case assertErr == nil:
+			ingress[name] = "accepted"
+		case errors.Is(assertErr, ferric.ErrInvalidArgument):
+			ingress[name] = "rejected"
+		default:
+			return nil, assertErr
+		}
+	}
+	return map[string]any{
+		"egress": normalize(address),
+		"facts": map[string]any{
+			"at":    normalize(slots["at"]),
+			"count": len(facts),
+			"unset": normalize(slots["unset"]),
+		},
+		"ingress": ingress,
+	}, nil
 }
 
 func configurationDefault() (any, error) {

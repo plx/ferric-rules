@@ -1,6 +1,6 @@
 //! Host identities must never alias another engine's interners or arenas.
 
-use ferric_rules_core::{ExternalAddress, ExternalTypeId, Fact, FerricString};
+use ferric_rules_core::{ExternalAddress, ExternalTypeId, Fact, FactAddress, FerricString};
 use ferric_rules_runtime::{
     Engine, EngineConfig, EngineError, FactHandle, HostValue, RunLimit, Value,
 };
@@ -415,4 +415,32 @@ fn rule_fact_addresses_are_rejected_even_in_owned_fact_copies() {
     ));
     assert!(engine.find_facts("copy").unwrap().is_empty());
     assert_eq!(engine.find_facts("saved").unwrap().len(), 1);
+}
+
+#[test]
+fn owned_facts_with_dummy_fact_addresses_can_be_reasserted() {
+    let mut engine =
+        Engine::with_rules("(deftemplate link (slot to (type FACT-ADDRESS)) (multislot all))")
+            .unwrap();
+    let dummy = Value::FactAddress(FactAddress::dummy());
+    let original = engine
+        .assert_template(
+            "link",
+            &["all"],
+            vec![Value::Multifield(Box::new(
+                [Value::Integer(1), dummy.clone()].into_iter().collect(),
+            ))],
+        )
+        .unwrap();
+    let owned = engine.get_fact_owned(original).unwrap().unwrap();
+    engine.retract(original).unwrap();
+
+    let copy = engine.assert(owned).unwrap();
+    let Fact::Template(fact) = engine.get_fact(copy).unwrap().unwrap() else {
+        panic!("template link fact")
+    };
+    assert!(fact.slots[0].structural_eq(&dummy));
+
+    let ordered = engine.assert_ordered("saved", dummy).unwrap();
+    assert!(engine.get_fact(ordered).unwrap().is_some());
 }

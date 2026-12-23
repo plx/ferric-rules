@@ -186,8 +186,16 @@ export interface WireInstanceName {
   value: string;
 }
 
+/** Wire representation of a FerricFactAddress (`index` is null for `<Dummy Fact>`). */
+export interface WireFactAddress {
+  __type: "FerricFactAddress";
+  index: number | null;
+}
+
 /** Native constructor for a tagged CLIPS name class. */
 type NameCtor = new (value: string) => unknown;
+/** Native constructor for FerricFactAddress. */
+type FactAddressCtor = new (index: number | null) => unknown;
 
 function hasWireTag(val: unknown, name: string): boolean {
   if (typeof val !== "object" || val === null) return false;
@@ -210,6 +218,19 @@ export function isWireInstanceName(val: unknown): val is WireInstanceName {
   return hasWireTag(val, "FerricInstanceName");
 }
 
+/**
+ * Type guard: returns true if `val` is a wire-format FerricFactAddress.
+ */
+export function isWireFactAddress(val: unknown): val is WireFactAddress {
+  if (typeof val !== "object" || val === null) return false;
+  const tag = Object.getOwnPropertyDescriptor(val, "__type");
+  const index = Object.getOwnPropertyDescriptor(val, "index");
+  return (
+    tag?.value === "FerricFactAddress" &&
+    (index?.value === null || typeof index?.value === "number")
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Serialization helpers
 // ---------------------------------------------------------------------------
@@ -219,7 +240,8 @@ export function isWireInstanceName(val: unknown): val is WireInstanceName {
  * to a structured-clonable wire value for postMessage.
  *
  * Handles:
- * - Native FerricSymbol instances → WireSymbol tagged object
+ * - Native FerricSymbol, FerricInstanceName and FerricFactAddress instances →
+ *   their tagged objects
  * - Arrays → recursively converted
  * - Plain objects → recursively converted (e.g. Fact.slots)
  * - Primitives → unchanged
@@ -257,8 +279,15 @@ export function toWire(val: unknown): unknown {
       } satisfies WireSymbol | WireInstanceName;
     }
 
-    // Already a wire name — pass through unchanged.
-    if (isWireSymbol(val) || isWireInstanceName(val)) {
+    if (ctorName === "FerricFactAddress") {
+      const index = (val as { index?: unknown }).index;
+      if (index === null || typeof index === "number") {
+        return { __type: ctorName, index } satisfies WireFactAddress;
+      }
+    }
+
+    // Already a wire value — pass through unchanged.
+    if (isWireSymbol(val) || isWireInstanceName(val) || isWireFactAddress(val)) {
       return val;
     }
 
@@ -299,6 +328,8 @@ export function fromWireToNative(
   if (isWireInstanceName(val) && FerricInstanceNameCtor) {
     return new FerricInstanceNameCtor(val.value);
   }
+  // Fact addresses are output only; the engine rejects the tagged form.
+  if (isWireFactAddress(val)) return val;
 
   if (Array.isArray(val)) {
     return val.map((v) => fromWireToNative(v, FerricSymbolCtor, FerricInstanceNameCtor));
@@ -314,17 +345,18 @@ export function fromWireToNative(
 /**
  * Convert a wire-format value back into its canonical form.
  *
- * Reconstructs WireSymbol tagged objects back into native FerricSymbol
- * instances so that callers of EngineHandle/EnginePool see proper
- * FerricSymbol values, not raw tagged objects.
+ * Reconstructs tagged objects back into native FerricSymbol,
+ * FerricInstanceName and FerricFactAddress instances so that callers of
+ * EngineHandle/EnginePool see proper values, not raw tagged objects.
  *
- * The FerricSymbol constructor is passed in to avoid a circular import
- * with native.ts (which may not be loadable at type-check time).
+ * The constructors are passed in to avoid a circular import with native.ts
+ * (which may not be loadable at type-check time).
  */
 export function fromWire(
   val: unknown,
   FerricSymbolCtor?: NameCtor,
   FerricInstanceNameCtor?: NameCtor,
+  FerricFactAddressCtor?: FactAddressCtor,
 ): unknown {
   if (val === null || val === undefined) return val;
 
@@ -338,16 +370,21 @@ export function fromWire(
   }
 
   if (Array.isArray(val)) {
-    return val.map((v) => fromWire(v, FerricSymbolCtor, FerricInstanceNameCtor));
+    return val.map((v) =>
+      fromWire(v, FerricSymbolCtor, FerricInstanceNameCtor, FerricFactAddressCtor),
+    );
   }
 
   if (typeof val === "object") {
-    // Reconstruct wire names back to the native classes.
+    // Reconstruct wire values back to the native classes.
     if (isWireSymbol(val) && FerricSymbolCtor) {
       return new FerricSymbolCtor(val.value);
     }
     if (isWireInstanceName(val) && FerricInstanceNameCtor) {
       return new FerricInstanceNameCtor(val.value);
+    }
+    if (isWireFactAddress(val) && FerricFactAddressCtor) {
+      return new FerricFactAddressCtor(val.index);
     }
 
     // Skip non-plain objects like Buffer, ArrayBuffer, etc.
@@ -360,7 +397,7 @@ export function fromWire(
     // Recursively convert plain objects (e.g. Fact, slots).
     const result: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(val)) {
-      result[k] = fromWire(v, FerricSymbolCtor, FerricInstanceNameCtor);
+      result[k] = fromWire(v, FerricSymbolCtor, FerricInstanceNameCtor, FerricFactAddressCtor);
     }
     return result;
   }

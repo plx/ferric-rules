@@ -111,6 +111,51 @@ struct EngineTests {
   }
 
   @Test
+  func factAddressesAreOpaqueOutputValues() async throws {
+    let engine = try await Engine.create()
+    try await engine.load(
+      """
+      (deftemplate holder (slot unset (type FACT-ADDRESS)) (multislot all))
+      (defglobal ?*address* = FALSE)
+      (deffacts seed (item))
+      (defrule capture ?f <- (item) =>
+        (bind ?*address* ?f)
+        (assert (link ?f) (holder (all x ?f))))
+      """
+    )
+    try await engine.reset()
+    #expect(try await engine.run().rulesFired == 1)
+    let address = Value.factAddress(index: 1)
+    let dummy = Value.factAddress(index: nil)
+    #expect(try await engine.global("address") == address)
+    let facts = try await engine.facts()
+    #expect(facts.count == 3)
+    #expect(
+      facts.contains {
+        if case .ordered(_, "link", let fields) = $0 { fields == [address] } else { false }
+      }
+    )
+    let holder = try #require(
+      facts.first { if case .template(_, "holder", _) = $0 { true } else { false } }
+    )
+    guard case .template(_, _, let slots) = holder else { return }
+    let nested = Value.multifield([.symbol("x"), address])
+    #expect(slots == ["unset": dummy, "all": nested])
+
+    for value in [address, dummy, nested] {
+      let error = EngineError.invalidArgument(
+        "fact addresses are output only and cannot be asserted"
+      )
+      await #expect(throws: error) { try await engine.assertFact("copy", fields: [value]) }
+      await #expect(throws: error) {
+        try await engine.assertTemplate("holder", slots: ["all": value])
+      }
+    }
+    #expect(try await engine.facts().count == 3)
+    try await engine.close()
+  }
+
+  @Test
   func nestedBoundaryAndOwnedValuesSurviveRestoreAndClose() async throws {
     let engine = try await Engine.create()
     var nested = Value.symbol("retained")

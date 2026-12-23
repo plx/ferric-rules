@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 
 import {
   Engine,
+  FerricFactAddress,
   FerricInstanceName,
   FerricRuntimeError,
   FerricSymbol,
@@ -250,46 +251,56 @@ test("action evaluation error stops the current run", () => {
   e.close();
 });
 
-test("fact addresses are rejected directly and inside multifields without changing state", () => {
-  for (const expression of ["?f", '(create$ "allocated first" ?f)']) {
-    const e = new Engine();
-    try {
-      e.load(`
-        (deftemplate item (slot value))
-        (defglobal ?*address* = FALSE)
-        (deffacts seed (item (value 7)))
-        (defrule capture ?f <- (item) => (bind ?*address* ${expression}))
-      `);
-      e.reset();
-      const original = e.facts()[0];
-      assert.strictEqual(e.run().rulesFired, 1);
-      assert.throws(() => e.getGlobal("address"), /fact addresses.*not supported/);
-      assert.strictEqual(e.getFact(original.id)?.slots?.value, 7);
-      e.retract(original.id);
-      assert.throws(() => e.getGlobal("address"), /fact addresses.*not supported/);
-      assert.strictEqual(e.factCount, 0);
-    } finally {
-      e.close();
+test("B-012 fact addresses are opaque output values and do not block fact enumeration", () => {
+  const e = new Engine();
+  try {
+    e.load(`
+      (deftemplate item (slot value))
+      (deftemplate saved (slot address) (multislot nested) (slot unset (type FACT-ADDRESS)))
+      (defglobal ?*address* = FALSE)
+      (deffacts seed (item (value 7)))
+      (defrule capture ?f <- (item) =>
+        (bind ?*address* ?f)
+        (assert (link ?f) (saved (address ?f) (nested "first" ?f))))
+    `);
+    e.reset();
+    assert.strictEqual(e.run().rulesFired, 1);
+    const original = e.facts().find((fact) => fact.templateName === "item")!;
+    for (const retracted of [false, true]) {
+      if (retracted) e.retract(original.id);
+      const facts = e.facts();
+      assert.strictEqual(facts.length, retracted ? 2 : 3);
+      const slots = facts.find((fact) => fact.templateName === "saved")!.slots as any;
+      const address = e.getGlobal("address") as any;
+      for (const value of [address, e.findFacts("link")[0].fields![0], slots.address, slots.nested[1]]) {
+        assert.ok(value instanceof FerricFactAddress);
+        assert.strictEqual(value.index, 1);
+        assert.strictEqual(String(value), "<Fact-1>");
+      }
+      assert.ok(slots.unset instanceof FerricFactAddress);
+      assert.strictEqual(slots.unset.index, null);
+      assert.strictEqual(String(slots.unset), "<Dummy Fact>");
     }
+  } finally {
+    e.close();
   }
 });
 
-test("fact snapshots reject address fields and multislot elements", () => {
-  for (const slot of ["(slot address)", "(multislot address)"]) {
-    const e = new Engine();
-    try {
-      e.load(`
-        (deftemplate saved ${slot})
-        (defrule capture ?f <- (item ?value) => (assert (saved (address ?f))))
-      `);
-      e.reset();
-      const original = e.assertFact("item", 7);
-      assert.strictEqual(e.run().rulesFired, 1);
-      assert.throws(() => e.facts(), /fact addresses.*not supported/);
-      assert.deepStrictEqual(e.getFact(original)?.fields, [7]);
-      assert.strictEqual(e.factCount, 2);
-    } finally {
-      e.close();
+test("B-012 fact addresses are rejected as fact input without changing state", () => {
+  const e = new Engine();
+  try {
+    e.load("(deftemplate holder (multislot all))");
+    for (const value of [
+      new FerricFactAddress(1),
+      new FerricFactAddress(null),
+      { __type: "FerricFactAddress", index: 1 },
+      ["first", [new FerricFactAddress(1)]],
+    ]) {
+      assert.throws(() => e.assertFact("copy", value), /fact addresses are output only/);
+      assert.throws(() => e.assertTemplate("holder", { all: value }), /fact addresses are output only/);
     }
+    assert.strictEqual(e.factCount, 0);
+  } finally {
+    e.close();
   }
 });

@@ -43,8 +43,9 @@ contract" is normative.
     `src/` currently has none.
 - **Value conversion** (`src/value.rs`).
   - `bool` is checked before `int`, and `None` is rejected.
-  - Fact and external addresses raise `TypeError`. They never become `None` or
-    an `int`.
+  - Fact addresses become `FactAddress` on output and raise `TypeError` on
+    input. External addresses always raise `TypeError`. Neither ever becomes
+    `None` or an `int`.
   - `Symbol`, `String` and `InstanceName` compare equal only to the same wrapper
     type, and `__hash__` includes a type tag. Equal values with unequal hashes
     break `dict` and `set` (see `TestHashContract`).

@@ -30,8 +30,9 @@ wins.
   - CLIPS integers become `number` inside the safe-integer range and `bigint`
     outside it.
   - Fact IDs are always `bigint`.
-- **Address values.** Outgoing `Value::FactAddress` and `Value::ExternalAddress`
-  raise an error. They must never become `null`, a number or a fact ID.
+- **Address values.** Outgoing `Value::FactAddress` becomes a
+  `FerricFactAddress`, and `Value::ExternalAddress` raises an error. Neither may
+  become `null`, a number or a fact ID. Incoming fact addresses are rejected.
 - **Input shape.**
   - `null` and `undefined` are rejected at any depth.
   - Nesting stays capped at `HOST_VALUE_MAX_DEPTH`, and the total value count at

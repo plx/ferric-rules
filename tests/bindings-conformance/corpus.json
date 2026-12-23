@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "suite_version": "1.4.0",
+  "suite_version": "1.5.0",
   "bindings": ["rust", "c", "go", "node", "python"],
   "cases": [
     {
@@ -118,31 +118,26 @@
       "semantic": "value.fact_address",
       "canonical": {
         "egress": {"type": "fact_address", "public_index": 1},
-        "ingress": "rejected"
+        "facts": {
+          "at": {"type": "fact_address", "public_index": 1},
+          "count": 2,
+          "unset": {"type": "fact_address", "public_index": null}
+        },
+        "ingress": {"address": "rejected", "dummy": "rejected"}
       },
       "deviations": {
-        "c": {
-          "expected": {"egress": "rejected", "ingress": "unsupported"},
-          "rationale": "The C value model has no fact-address discriminant; value conversion rejects rule-created fact addresses, including nested ones, and hosts use fact IDs instead.",
-          "since": "1.4.0",
-          "tracking_issue": "https://github.com/plx/ferric-rules/issues/464"
-        },
-        "go": {
-          "expected": {"egress": "rejected", "ingress": "unsupported"},
-          "rationale": "Go inherits the C value conversion, which rejects rule-created fact addresses; hosts use fact IDs instead.",
-          "since": "1.4.0",
-          "tracking_issue": "https://github.com/plx/ferric-rules/issues/464"
-        },
-        "node": {
-          "expected": {"egress": "rejected", "ingress": "unsupported"},
-          "rationale": "Node has no fact-address wrapper; rule-created fact addresses are rejected on conversion, never erased to null or an integer.",
-          "since": "1.4.0",
-          "tracking_issue": "https://github.com/plx/ferric-rules/issues/464"
-        },
-        "python": {
-          "expected": {"egress": "rejected", "ingress": "unsupported"},
-          "rationale": "Python has no fact-address wrapper; rule-created fact addresses are rejected on conversion with TypeError, never erased to None or an integer.",
-          "since": "1.4.0",
+        "rust": {
+          "expected": {
+            "egress": {"type": "fact_address", "public_index": 1},
+            "facts": {
+              "at": {"type": "fact_address", "public_index": 1},
+              "count": 2,
+              "unset": {"type": "fact_address", "public_index": null}
+            },
+            "ingress": {"address": "rejected", "dummy": "accepted"}
+          },
+          "rationale": "Rust reasserts owned fact copies, whose unset FACT-ADDRESS slots hold the dummy address. It names no fact and carries no provenance, so the Rust host API accepts it; the other bindings keep every address output only.",
+          "since": "1.5.0",
           "tracking_issue": "https://github.com/plx/ferric-rules/issues/464"
         }
       }

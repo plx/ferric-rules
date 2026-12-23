@@ -33,6 +33,7 @@ _TOP_LEVEL = {
     "Encoding",
     "Engine",
     "Fact",
+    "FactAddress",
     "FactType",
     "FerricCompileError",
     "FerricEncodingError",

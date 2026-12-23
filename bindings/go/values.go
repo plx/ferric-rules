@@ -23,6 +23,32 @@ type Symbol string
 // brackets. It is distinct from Symbol; Ferric has no object system.
 type InstanceName string
 
+// FactAddress is a CLIPS fact address, as bound by ?f <- (...). Engines return
+// it in facts and globals; assertion rejects it with ErrInvalidArgument. The
+// zero value is the <Dummy Fact> address, which names no fact.
+//
+// It carries only the public index that CLIPS prints, so it is display
+// metadata and not a fact ID: indices repeat after Reset, and two addresses
+// compare equal when their indices do. Use the IDs of returned facts to look
+// up or retract facts.
+type FactAddress struct {
+	index    uint64
+	hasIndex bool
+}
+
+// Index returns the public fact index, or false for the <Dummy Fact> address.
+func (a FactAddress) Index() (uint64, bool) {
+	return a.index, a.hasIndex
+}
+
+// String returns the CLIPS spelling: <Fact-N> or <Dummy Fact>.
+func (a FactAddress) String() string {
+	if !a.hasIndex {
+		return "<Dummy Fact>"
+	}
+	return fmt.Sprintf("<Fact-%d>", a.index)
+}
+
 // goToFFIValue converts a Go value to a Ferric-owned C FerricValue for passing
 // to the FFI layer. Recursive multifields are constructed through Ferric's
 // copy API; no Go- or C-allocated value array is transferred to Rust cleanup.
@@ -77,6 +103,9 @@ func goToFFIValueAtPath(v any, path string, depth int) (ffi.Value, error) {
 			return ffi.Value{}, copyErr
 		}
 		return result, nil
+	case FactAddress:
+		return ffi.Value{}, fmt.Errorf(
+			"%w: %s is a fact address, which is output only; use a fact ID", ErrInvalidArgument, path)
 	default:
 		return ffi.Value{}, fmt.Errorf("%w at %s: %T", errUnsupportedGoTypeForFFI, path, v)
 	}
@@ -159,6 +188,13 @@ func ffiValueToGo(v *ffi.Value) any {
 		return result
 	case ffi.ValueTypeExternalAddress:
 		return ffi.ValueGetExternalPointer(v)
+	case ffi.ValueTypeFactAddress:
+		// The C ABI reserves -1 for the dummy address; indices are never negative.
+		index := ffi.ValueGetInteger(v)
+		if index < 0 {
+			return FactAddress{}
+		}
+		return FactAddress{index: uint64(index), hasIndex: true}
 	default:
 		return nil
 	}

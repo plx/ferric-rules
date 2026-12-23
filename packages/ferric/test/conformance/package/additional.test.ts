@@ -136,6 +136,27 @@ test("toWire/fromWire round-trip preserves FerricInstanceName identity", async (
   assert.strictEqual((restored[0] as any).value, "widget");
 });
 
+test("toWire/fromWire round-trip preserves FerricFactAddress values", async () => {
+  const { FerricFactAddress, FerricInstanceName, FerricSymbol, toWire, fromWire, isWireFactAddress } =
+    await import("../../../dist/index");
+  const wire = toWire({ slots: [new FerricFactAddress(3), new FerricFactAddress(null)] }) as any;
+  assert.deepStrictEqual(wire, {
+    slots: [
+      { __type: "FerricFactAddress", index: 3 },
+      { __type: "FerricFactAddress", index: null },
+    ],
+  });
+  assert.ok(wire.slots.every(isWireFactAddress));
+  assert.ok(!isWireFactAddress({ __type: "FerricFactAddress" }));
+  assert.deepStrictEqual(fromWire(toWire(wire)), wire, "tagged values pass through unchanged");
+  const restored = fromWire(wire, FerricSymbol, FerricInstanceName, FerricFactAddress) as any;
+  assert.ok(restored.slots.every((value: unknown) => value instanceof FerricFactAddress));
+  assert.deepStrictEqual(restored.slots.map(String), ["<Fact-3>", "<Dummy Fact>"]);
+  for (const invalid of [-1, 1.5, Number.NaN, 2 ** 53]) {
+    assert.throws(() => new FerricFactAddress(invalid), /fact index/);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // G-004: toWire/fromWire preserves primitive JS values
 // ---------------------------------------------------------------------------

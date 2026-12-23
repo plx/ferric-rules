@@ -33,6 +33,8 @@ def normalize(value: Any) -> Any:
         return {"type": "symbol", "value": value.value}
     if isinstance(value, ferric.InstanceName):
         return {"type": "instance_name", "value": value.value}
+    if isinstance(value, ferric.FactAddress):
+        return {"type": "fact_address", "public_index": value.index}
     if isinstance(value, ferric.String):
         return {"type": "string", "value": value.value}
     if isinstance(value, bool):
@@ -105,16 +107,27 @@ def value_case(case_id: str) -> Any:
             engine.close()
         return {"host_representation": "rejected", "ingress": ingress}
     if case_id == "value.fact-address":
-        engine = ferric.Engine.from_source(fixture("fact-address.clp"))
-        try:
+        with ferric.Engine.from_source(fixture("fact-address.clp")) as engine:
             engine.run()
-            try:
-                engine.get_global("address")
-            except TypeError:
-                return {"egress": "rejected", "ingress": "unsupported"}
-            raise RuntimeError("a fact address crossed the Python value boundary")
-        finally:
-            engine.close()
+            address = engine.get_global("address")
+            facts = engine.facts()
+            (holder,) = [fact for fact in facts if fact.template_name == "holder"]
+            ingress = {}
+            for name, value in {"address": address, "dummy": holder.slots["unset"]}.items():
+                try:
+                    engine.assert_fact("probe", value)
+                    ingress[name] = "accepted"
+                except TypeError:
+                    ingress[name] = "rejected"
+            return {
+                "egress": normalize(address),
+                "facts": {
+                    "at": normalize(holder.slots["at"]),
+                    "count": len(facts),
+                    "unset": normalize(holder.slots["unset"]),
+                },
+                "ingress": ingress,
+            }
     raise RuntimeError(f"unknown value case {case_id}")
 
 

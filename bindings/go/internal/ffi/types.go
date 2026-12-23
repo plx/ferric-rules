@@ -42,6 +42,7 @@ const (
 	ValueTypeMultifield      ValueType = C.FERRIC_VALUE_TYPE_MULTIFIELD
 	ValueTypeExternalAddress ValueType = C.FERRIC_VALUE_TYPE_EXTERNAL_ADDRESS
 	ValueTypeInstanceName    ValueType = C.FERRIC_VALUE_TYPE_INSTANCE_NAME
+	ValueTypeFactAddress     ValueType = C.FERRIC_VALUE_TYPE_FACT_ADDRESS
 )
 
 // FactType mirrors the C FerricFactType enum.

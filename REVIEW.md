@@ -229,9 +229,10 @@ feature CI does not enable, or a workflow trigger that skips the job.
   - Borrowed last-error readers return `""` for a message containing NUL.
   - Operations inside `unsafe fn` bodies carry no `// SAFETY:` comments (edition
     2021).
-- **Fact addresses.** Fact-address values are rejected on output in every
-  binding, so whole-memory fact enumeration fails when any fact holds one. This
-  is tracked by an open issue.
+- **Fact addresses.** Every binding returns a fact address as an opaque value
+  carrying only the public index, and rejects it as input. The index is display
+  metadata, so equal indices compare equal. Rust alone accepts the
+  `<Dummy Fact>` address as input.
 - **Go.**
   - There is no `runtime.KeepAlive`: the lease mutex keeps the engine reachable.
   - `Halt()` cannot interrupt `Run`; cancel the context instead.

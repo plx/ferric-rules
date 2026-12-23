@@ -2449,7 +2449,9 @@ Ferric-owned tree that must be released with `ferric_value_free`; only
 Ferric-owned trees may be passed to Ferric value cleanup APIs. External-address
 payload pointers are shallow and caller-owned in this legacy copy helper.
 Engine assertion and value-conversion APIs reject `ExternalAddress`; copying
-this field does not create a transferable Rust host token. Multifield-copy inputs
+this field does not create a transferable Rust host token. A `FactAddress` value
+is output only: `integer` holds the public index printed as `<Fact-N>`, or `-1`
+for `<Dummy Fact>`, and assertion APIs reject it. Multifield-copy inputs
 must be acyclic and no deeper than 128 nested multifield levels.
 
 Other borrowed pointers must **not** be freed by the caller.

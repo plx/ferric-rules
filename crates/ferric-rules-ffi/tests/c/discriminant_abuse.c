@@ -42,7 +42,7 @@ static int failures = 0;
 
 /* Discriminants that must be rejected: first invalid value, arbitrary
  * garbage, and bit patterns that would be invalid Rust enum reprs. */
-static const uint32_t INVALID_TAGS[] = {8u, 42u, 0xDEADBEEFu, 0xFFFFFFFFu};
+static const uint32_t INVALID_TAGS[] = {9u, 42u, 0xDEADBEEFu, 0xFFFFFFFFu};
 static const size_t INVALID_TAG_COUNT =
     sizeof(INVALID_TAGS) / sizeof(INVALID_TAGS[0]);
 
@@ -164,7 +164,7 @@ static void test_assert_template(FerricEngine *engine) {
     FerricValue elems[2];
     elems[0] = ferric_value_integer(1);
     elems[1] = ferric_value_void();
-    elems[1].value_type = 8u;
+    elems[1].value_type = 9u;
     elems[1].string_ptr = (char *)&elems[1];
 
     FerricValue mf = ferric_value_void();
@@ -176,7 +176,7 @@ static void test_assert_template(FerricEngine *engine) {
                                                     &mf, 1, NULL);
     CHECK(err == FERRIC_ERROR_INVALID_ARGUMENT,
           "assert_template must reject an invalid nested discriminant");
-    check_diag_names_tag(ferric_engine_last_error(engine), 8u,
+    check_diag_names_tag(ferric_engine_last_error(engine), 9u,
                          "template nested diagnostic must name the tag");
     expect_engine_usable(engine);
 }
@@ -366,6 +366,72 @@ static void test_valid_values_preserve_meaning(FerricEngine *engine) {
     }
 }
 
+/* A fact address is a documented value type that engines only return. It
+ * frees and copies like a scalar, and assertion rejects it at any depth. */
+static void test_fact_address_is_output_only(FerricEngine *engine) {
+    const char *source =
+        "(deftemplate holder (slot at (type FACT-ADDRESS)) (multislot all))"
+        "(defrule link ?f <- (origin) => (assert (holder (all x ?f))))";
+    CHECK(ferric_engine_load_string(engine, source) == FERRIC_ERROR_OK,
+          "fact-address source must load");
+    CHECK(ferric_engine_assert_string(engine, "(assert (origin))", NULL) ==
+              FERRIC_ERROR_OK,
+          "origin fact must assert");
+    uint64_t fired = 0;
+    CHECK(ferric_engine_run(engine, 1, &fired) == FERRIC_ERROR_OK &&
+              fired == 1,
+          "the linking rule must fire");
+    uint64_t ids[16];
+    size_t count = 0;
+    uint64_t holder = 0;
+    CHECK(ferric_engine_fact_ids(engine, ids, 16, &count) == FERRIC_ERROR_OK &&
+              count <= 16,
+          "fact ids must be readable");
+    FerricValue dummy = ferric_value_void();
+    FerricValue all = ferric_value_void();
+    int found = 0;
+    for (size_t i = 0; i < count && !found; i++) {
+        found = ferric_engine_get_fact_slot_by_name(engine, ids[i], "at",
+                                                    &dummy) == FERRIC_ERROR_OK;
+        holder = ids[i];
+    }
+    CHECK(found, "the dummy default must be readable");
+    CHECK(dummy.value_type == FERRIC_VALUE_TYPE_FACT_ADDRESS &&
+              dummy.integer == -1,
+          "a dummy fact address must carry index -1");
+    CHECK(ferric_engine_get_fact_slot_by_name(engine, holder, "all", &all) ==
+              FERRIC_ERROR_OK,
+          "a multislot holding an address must be readable");
+    CHECK(all.value_type == FERRIC_VALUE_TYPE_MULTIFIELD &&
+              all.multifield_len == 2 &&
+              all.multifield_ptr[1].value_type ==
+                  FERRIC_VALUE_TYPE_FACT_ADDRESS &&
+              all.multifield_ptr[1].integer > 0,
+          "a nested fact address must carry its public index");
+
+    const FerricValue *rejected[2] = {&dummy, &all};
+    for (size_t i = 0; i < 2; i++) {
+        CHECK(ferric_engine_assert_ordered(engine, "bad", rejected[i], 1,
+                                           NULL) ==
+                  FERRIC_ERROR_INVALID_ARGUMENT,
+              "asserting a fact address must be rejected");
+        const char *diag = ferric_engine_last_error(engine);
+        CHECK(diag != NULL && strstr(diag, "fact addresses are output only"),
+              "the diagnostic must name the fact address");
+        expect_engine_usable(engine);
+    }
+
+    FerricValue copy = ferric_value_void();
+    CHECK(ferric_value_multifield_copy(&all, 1, &copy) == FERRIC_ERROR_OK &&
+              copy.multifield_ptr[0].multifield_ptr[1].integer ==
+                  all.multifield_ptr[1].integer,
+          "copying a fact address must keep its index");
+    CHECK(ferric_value_free(&copy) == FERRIC_ERROR_OK &&
+              ferric_value_free(&all) == FERRIC_ERROR_OK &&
+              ferric_value_free(&dummy) == FERRIC_ERROR_OK,
+          "freeing fact addresses must succeed");
+}
+
 int main(void) {
     FerricEngine *engine = ferric_engine_new();
     CHECK(engine != NULL, "engine creation must succeed");
@@ -390,6 +456,7 @@ int main(void) {
     test_value_array_free_top_level_invalid(engine);
     test_value_array_free_nested_invalid(engine);
     test_valid_values_preserve_meaning(engine);
+    test_fact_address_is_output_only(engine);
 
     ferric_engine_free(engine);
 

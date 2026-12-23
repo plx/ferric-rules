@@ -138,10 +138,11 @@ are distinct, and nested multifields are supported up to
 `.void`, including nested instances, before allocating C values; it represents
 an absent result rather than durable fact data. Use an application symbol such
 as `.symbol("nil")` for a stored sentinel. External addresses have no Swift
-representation and are rejected explicitly. Rule-created fact addresses (`?f`,
-including `<Dummy Fact>` slot defaults and addresses inside multifields) are
-rejected through the C ABI as well, so `facts()` throws while any fact holds
-one. Use `FactID`s and application keys instead. Embedded NUL text is rejected at C string/value boundaries instead
+representation and are rejected explicitly. A fact address that a rule stored
+(`?f <- (...)`, or the `<Dummy Fact>` slot default) is returned as
+`.factAddress(index:)`, with the printed `<Fact-N>` number or nil. It is output
+only: asserting one throws, and the index is not a `FactID` and repeats after a
+reset. Use `FactID`s and application keys to look up facts. Embedded NUL text is rejected at C string/value boundaries instead
 of being silently truncated. `FactID` retains the full unsigned 64-bit native ID and belongs to one engine
 instance. Reset and restore invalidate old IDs; query new IDs and persist
 application keys instead of raw fact IDs. Copied symbol/string values are owned

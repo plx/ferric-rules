@@ -9,6 +9,7 @@ import * as assert from "node:assert/strict";
 
 import {
   EngineHandle,
+  FerricFactAddress,
   FerricInstanceName,
   FerricSymbol,
   HaltReason,
@@ -162,6 +163,36 @@ test("B-002/B-004 FerricInstanceName round-trips through EngineHandle", async ()
       `Expected FerricInstanceName instance, got ${field?.constructor?.name}`
     );
     assert.strictEqual(field.value, "widget");
+  } finally {
+    await handle.close();
+  }
+});
+
+test("B-012 fact addresses reach EngineHandle callers and are rejected as input", async () => {
+  const handle = await EngineHandle.create({
+    source: `
+      (deftemplate holder (slot unset (type FACT-ADDRESS)) (multislot all))
+      (defglobal ?*address* = FALSE)
+      (deffacts seed (item))
+      (defrule capture ?f <- (item) =>
+        (bind ?*address* ?f)
+        (assert (holder (all x ?f))))`,
+  });
+  try {
+    await handle.run();
+    const address = (await handle.getGlobal("address")) as any;
+    assert.ok(address instanceof FerricFactAddress);
+    assert.strictEqual(address.index, 1);
+    const facts = await handle.facts();
+    assert.strictEqual(facts.length, 2);
+    const slots = facts.find((fact: any) => fact.templateName === "holder")!.slots as any;
+    assert.ok(slots.unset instanceof FerricFactAddress);
+    assert.strictEqual(slots.unset.index, null);
+    assert.ok(slots.all[1] instanceof FerricFactAddress);
+    for (const value of [address, slots.unset, slots.all]) {
+      await assert.rejects(handle.assertFact("copy", value), /fact addresses are output only/);
+    }
+    assert.strictEqual(await handle.getFactCount(), 2);
   } finally {
     await handle.close();
   }

@@ -198,6 +198,11 @@ pub enum FerricValueType {
     ExternalAddress = 6,
     /// A CLIPS instance name; `string_ptr` holds the spelling without brackets.
     InstanceName = 7,
+    /// A CLIPS fact address. Output only: assertion APIs reject it. `integer`
+    /// holds the public index printed as `<Fact-N>`, or `-1` for `<Dummy Fact>`.
+    /// The index is display metadata, not a host fact ID, and it repeats after a
+    /// reset.
+    FactAddress = 8,
 }
 
 impl FerricValueType {
@@ -218,6 +223,7 @@ impl FerricValueType {
             5 => Some(Self::Multifield),
             6 => Some(Self::ExternalAddress),
             7 => Some(Self::InstanceName),
+            8 => Some(Self::FactAddress),
             _ => None,
         }
     }
@@ -228,7 +234,7 @@ impl TryFrom<u32> for FerricValueType {
 
     fn try_from(raw: u32) -> Result<Self, Self::Error> {
         Self::from_raw(raw)
-            .ok_or_else(|| format!("invalid value_type discriminant: {raw} (expected 0..=7)"))
+            .ok_or_else(|| format!("invalid value_type discriminant: {raw} (expected 0..=8)"))
     }
 }
 
@@ -260,6 +266,7 @@ impl TryFrom<u32> for FerricValueType {
 /// | InstanceName | `string_ptr` (spelling without brackets) |
 /// | Multifield | `multifield_ptr`, `multifield_len` |
 /// | ExternalAddress | `external_type_id`, `external_pointer` |
+/// | FactAddress | `integer` (public index, or `-1` for `<Dummy Fact>`) |
 #[repr(C)]
 pub struct FerricValue {
     /// Raw `FerricValueType` discriminant.
@@ -363,6 +370,9 @@ impl Drop for OwnedFerricValues {
 
 use ferric_rules_core::Value;
 
+/// `FerricValue::integer` of a fact address that names no fact.
+const DUMMY_FACT_INDEX: i64 = -1;
+
 /// Convert a Rust `Value` to a C-facing `FerricValue`.
 ///
 /// Heap-allocates strings (for Symbol/String variants) and arrays (for Multifield).
@@ -373,8 +383,9 @@ use ferric_rules_core::Value;
 /// cannot represent embedded NUL. Such values return an error instead of
 /// silently becoming an empty or truncated C string.
 /// Host external identities are also rejected: they are not memory addresses
-/// and cannot be represented by the legacy `external_pointer` field. Fact
-/// addresses are rejected too; host fact handles remain a separate API type.
+/// and cannot be represented by the legacy `external_pointer` field. A fact
+/// address carries only its public index; host fact handles remain a separate
+/// API type.
 pub(crate) fn value_to_ferric(value: &Value, engine: &Engine) -> Result<FerricValue, String> {
     match value {
         Value::Integer(i) => Ok(FerricValue {
@@ -412,9 +423,15 @@ pub(crate) fn value_to_ferric(value: &Value, engine: &Engine) -> Result<FerricVa
             }
             Ok(values.into_multifield())
         }
-        Value::FactAddress(_) => {
-            Err("fact addresses are not supported by the C binding".to_string())
-        }
+        Value::FactAddress(address) => Ok(FerricValue {
+            value_type: FerricValueType::FactAddress.as_raw(),
+            integer: match address.public_index() {
+                Some(index) => i64::try_from(index)
+                    .map_err(|_| "fact index exceeds the signed 64-bit range".to_string())?,
+                None => DUMMY_FACT_INDEX,
+            },
+            ..FerricValue::void()
+        }),
         Value::ExternalAddress(_) => Err(
             "host external identities cannot be converted to legacy FFI pointer values".to_string(),
         ),
@@ -532,6 +549,9 @@ pub(crate) unsafe fn ferric_to_value(
         }
         FerricValueType::ExternalAddress => {
             Err("ExternalAddress cannot be converted from FFI".into())
+        }
+        FerricValueType::FactAddress => {
+            Err("fact addresses are output only and cannot be asserted; use host fact IDs".into())
         }
     }
 }
@@ -921,6 +941,11 @@ unsafe fn copy_borrowed_ferric_value(
             external_pointer: value.external_pointer,
             ..FerricValue::void()
         }),
+        FerricValueType::FactAddress => Ok(FerricValue {
+            value_type: FerricValueType::FactAddress.as_raw(),
+            integer: value.integer,
+            ..FerricValue::void()
+        }),
     }
 }
 
@@ -1105,10 +1130,11 @@ unsafe fn free_value_resources(val: &FerricValue) -> Result<(), String> {
             FerricValueType::Void
             | FerricValueType::Integer
             | FerricValueType::Float
-            | FerricValueType::ExternalAddress,
+            | FerricValueType::ExternalAddress
+            | FerricValueType::FactAddress,
         ) => Ok(()),
         None => Err(format!(
-            "cannot free value: invalid value_type discriminant: {} (expected 0..=7); \
+            "cannot free value: invalid value_type discriminant: {} (expected 0..=8); \
              its owned resources were not freed",
             val.value_type
         )),

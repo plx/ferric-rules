@@ -5,9 +5,9 @@ use std::ptr;
 
 use crate::engine::{
     ferric_engine_assert_ordered, ferric_engine_fact_count, ferric_engine_free,
-    ferric_engine_get_fact_field, ferric_engine_get_fact_field_count, ferric_engine_get_global,
-    ferric_engine_load_string, ferric_engine_new, ferric_engine_reset, ferric_engine_retract,
-    FerricEngine,
+    ferric_engine_get_fact_field, ferric_engine_get_fact_field_count,
+    ferric_engine_get_fact_slot_by_name, ferric_engine_get_global, ferric_engine_load_string,
+    ferric_engine_new, ferric_engine_reset, ferric_engine_retract, FerricEngine,
 };
 use crate::error::FerricError;
 use crate::types::{
@@ -573,88 +573,131 @@ fn full_assert_query_retract_cycle() {
 }
 
 #[test]
-fn fact_addresses_fail_ffi_egress_without_exposing_a_partial_value() {
-    for (slot, expression) in [
-        ("(slot address)", "?f"),
-        ("(multislot address)", "(create$ \"allocated first\" ?f)"),
-    ] {
-        unsafe {
-            let engine = ferric_engine_new();
-            let source = CString::new(format!(
-                "(deftemplate item (slot value))
-                 (deftemplate saved {slot})
-                 (defglobal ?*address* = FALSE)
-                 (deffacts seed (item (value 7)))
-                 (defrule capture ?f <- (item) =>
-                   (bind ?*address* {expression})
-                   (assert (saved (address {expression}))))"
-            ))
-            .unwrap();
-            assert_eq!(
-                ferric_engine_load_string(engine, source.as_ptr()),
-                FerricError::Ok
-            );
-            assert_eq!(ferric_engine_reset(engine), FerricError::Ok);
-            let original = first_fact_id(&*engine);
-            let mut fired = 0;
-            assert_eq!(
-                crate::engine::ferric_engine_run(engine, -1, &mut fired),
-                FerricError::Ok
-            );
-            assert_eq!(fired, 1);
-            let global = CString::new("address").unwrap();
-            for _ in 0..2 {
-                let mut out = crate::types::ferric_value_integer(99);
-                assert_eq!(
-                    ferric_engine_get_global(engine, global.as_ptr(), &mut out),
-                    FerricError::InvalidArgument
-                );
-                assert_eq!(out.value_type, FerricValueType::Void.as_raw());
-                assert_eq!(out.integer, 0);
-                assert!(out.multifield_ptr.is_null());
-                let error = CStr::from_ptr(crate::engine::ferric_engine_last_error(engine));
-                assert!(error.to_str().unwrap().contains("fact addresses"));
+fn fact_addresses_cross_ffi_egress_as_their_public_index() {
+    unsafe {
+        let engine = ferric_engine_new();
+        let source = CString::new(
+            "(deftemplate item (slot value))
+             (deftemplate saved (slot address) (multislot nested) (slot unset (type FACT-ADDRESS)))
+             (defglobal ?*address* = FALSE)
+             (deffacts seed (item (value 7)))
+             (defrule capture ?f <- (item) =>
+               (bind ?*address* ?f)
+               (assert (saved (address ?f) (nested \"allocated first\" ?f))))",
+        )
+        .unwrap();
+        assert_eq!(
+            ferric_engine_load_string(engine, source.as_ptr()),
+            FerricError::Ok
+        );
+        assert_eq!(ferric_engine_reset(engine), FerricError::Ok);
+        let original = first_fact_id(&*engine);
+        let mut fired = 0;
+        assert_eq!(
+            crate::engine::ferric_engine_run(engine, -1, &mut fired),
+            FerricError::Ok
+        );
+        assert_eq!(fired, 1);
+        let saved = (*engine)
+            .engine
+            .facts()
+            .unwrap()
+            .map(|(id, _)| id.as_raw())
+            .find(|id| *id != original)
+            .expect("capture asserted the saved template fact");
+
+        // Every fact in working memory stays readable, before and after the
+        // addressed fact is retracted.
+        for retracted in [false, true] {
+            if retracted {
+                assert_eq!(ferric_engine_retract(engine, original), FerricError::Ok);
             }
-            let saved = (*engine)
-                .engine
-                .facts()
-                .unwrap()
-                .map(|(id, _)| id.as_raw())
-                .find(|id| *id != original)
-                .expect("capture asserted the saved template fact");
+            let global = CString::new("address").unwrap();
             let mut out = FerricValue::void();
             assert_eq!(
-                ferric_engine_get_fact_field(engine, saved, 0, &mut out),
-                FerricError::InvalidArgument
-            );
-            assert_eq!(out.value_type, FerricValueType::Void.as_raw());
-            assert_eq!(
-                ferric_engine_get_fact_field(engine, original, 0, &mut out),
+                ferric_engine_get_global(engine, global.as_ptr(), &mut out),
                 FerricError::Ok
             );
-            assert_eq!(out.integer, 7);
-            ferric_value_free(&mut out);
-            assert_eq!(ferric_engine_retract(engine, original), FerricError::Ok);
+            assert_fact_address(&out, 1);
+            assert_eq!(ferric_value_free(&mut out), FerricError::Ok);
+
             assert_eq!(
-                ferric_engine_get_global(engine, global.as_ptr(), &mut out),
-                FerricError::InvalidArgument
+                ferric_engine_get_fact_field(engine, saved, 0, &mut out),
+                FerricError::Ok
             );
-            assert_eq!(out.value_type, FerricValueType::Void.as_raw());
-            ferric_engine_free(engine);
+            assert_fact_address(&out, 1);
+
+            assert_eq!(
+                ferric_engine_get_fact_field(engine, saved, 1, &mut out),
+                FerricError::Ok
+            );
+            assert_eq!(out.value_type, FerricValueType::Multifield.as_raw());
+            assert_eq!(out.multifield_len, 2);
+            assert_fact_address(&*out.multifield_ptr.add(1), 1);
+            assert_eq!(ferric_value_free(&mut out), FerricError::Ok);
+
+            let unset = CString::new("unset").unwrap();
+            assert_eq!(
+                ferric_engine_get_fact_slot_by_name(engine, saved, unset.as_ptr(), &mut out),
+                FerricError::Ok
+            );
+            assert_fact_address(&out, -1);
         }
+        ferric_engine_free(engine);
     }
 }
 
+fn assert_fact_address(value: &FerricValue, index: i64) {
+    assert_eq!(value.value_type, FerricValueType::FactAddress.as_raw());
+    assert_eq!(value.integer, index);
+    assert!(value.string_ptr.is_null());
+    assert!(value.multifield_ptr.is_null());
+    assert!(value.external_pointer.is_null());
+}
+
 #[test]
-fn deeply_nested_fact_addresses_are_rejected_by_ffi_conversion() {
-    use ferric_rules_core::{FactAddress, Value};
-    let engine = ferric_rules_runtime::Engine::new(ferric_rules_runtime::EngineConfig::default());
-    let mut value = Value::FactAddress(FactAddress::dummy());
-    for _ in 0..3 {
-        value = Value::Multifield(Box::new([Value::Integer(7), value].into_iter().collect()));
+fn fact_addresses_are_rejected_by_ffi_ingress() {
+    for index in [-1, 0, 3] {
+        let address = FerricValue {
+            value_type: FerricValueType::FactAddress.as_raw(),
+            integer: index,
+            ..FerricValue::void()
+        };
+        unsafe {
+            let engine = ferric_engine_new();
+            let mut nested = FerricValue::void();
+            // Copying is not assertion: the copy keeps the index and owns nothing.
+            assert_eq!(
+                crate::types::ferric_value_multifield_copy(&address, 1, &mut nested),
+                FerricError::Ok
+            );
+            assert_fact_address(&*nested.multifield_ptr, index);
+            let relation = CString::new("bad").unwrap();
+            for value in [&address, &nested] {
+                assert_eq!(
+                    ferric_engine_assert_ordered(
+                        engine,
+                        relation.as_ptr(),
+                        value,
+                        1,
+                        ptr::null_mut()
+                    ),
+                    FerricError::InvalidArgument
+                );
+                let error = CStr::from_ptr(crate::engine::ferric_engine_last_error(engine));
+                assert!(error
+                    .to_str()
+                    .unwrap()
+                    .contains("fact addresses are output only"));
+            }
+            assert_eq!(ferric_value_free(&mut nested), FerricError::Ok);
+            let mut count = 99;
+            assert_eq!(
+                ferric_engine_fact_count(engine, &mut count),
+                FerricError::Ok
+            );
+            assert_eq!(count, 0);
+            ferric_engine_free(engine);
+        }
     }
-    let error = crate::types::value_to_ferric(&value, &engine)
-        .err()
-        .expect("nested addresses cannot become FFI integers");
-    assert!(error.contains("fact addresses"));
 }
