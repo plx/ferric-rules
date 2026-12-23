@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1284
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1305
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -165,11 +165,11 @@ error, such as `(/ 1 0)`, an unbound local variable or an undefined global,
 stops the command and keeps the facts it completed earlier. CLIPS 6.30 still
 inserts the failing fact: an ordered fact loses all of its fields (`(bad)`),
 and a template fact keeps its other slots while the failing slot holds an
-unspecified value. Ferric inserts none of it. Each top-level assertion is evaluated in the module current
-at its position in the source, and the last `defmodule` stays current
-afterwards. Void results, such as those of `printout`, are omitted from
-ordered fields and multislots, and a void result for a single-field slot is
-stored as `nil`. Template slot expressions are evaluated in the
+unspecified value. Ferric inserts none of it. Each top-level assertion runs
+[in source order](#source-order), in the module current at its position. Void
+results, such as those of `printout`, are omitted from ordered fields and
+multislots, and a void result for a single-field slot is stored as `nil`.
+Template slot expressions are evaluated in the
 template's slot declaration order, not the order the source writes them.
 
 Ordered patterns consume every field: `?` and `?name` match one field, while
@@ -241,6 +241,34 @@ Structural equality is defined as follows:
 previous setting. Existing duplicate facts are not collapsed when duplication
 is disabled. The setting survives `reset`, `clear`, and engine snapshot
 round-trips.
+
+### Source Order
+
+As in CLIPS, each top-level form takes effect before the next one is read,
+whether one `load_str` call supplies them all or each has its own. An assertion
+runs before the next form, a rule is installed before the next form, and a
+rejected form affects no other. Static slot defaults, defglobal initializers and
+salience expressions therefore see exactly what precedes them, including the
+effects of earlier assertions, and an assertion, deffacts definition,
+initializer, default or salience expression that calls a function defined later
+is a load error (`[EXPRNPSR3]`). So is naming a defglobal that is defined later,
+except to read it in a deffacts field or a dynamic default, which happens only
+when a fact is made. Each form belongs to the module that is current at its
+position, which a `defmodule` or a
+[module-qualified construct name](#module-qualified-names) selects.
+
+Known difference: CLIPS 6.30 also rejects a deffunction, defmethod or defrule
+that calls a function defined later. Ferric accepts it if a later form of the
+same load defines that function: it sets the caller aside and defines it right
+after that form, as if it had been written there. Nothing evaluated in between
+can use the caller, a previous deffunction of its name is dropped at once as for
+a [rejected body](#rejected-redefinitions), and a rule set aside this way is
+installed after the rules it was written before. If another form defines the
+same deffunction or defrule while one is set aside, the newer definition stands,
+as in CLIPS. `ferric run` scripts and the REPL load each form
+separately, so there it is an error. Source for both engines should declare the
+function first with an empty body, `(deffunction name (?x))`, and define it
+later.
 
 ### initial-fact
 
@@ -460,8 +488,8 @@ node-sharing boundary.
 ### Salience
 
 Rules may declare one integer or expression salience. Expressions evaluate once
-when the rule is defined, in its owning module, using the globals and callables
-available at that point in the source. The result must be an integer in
+when the rule is defined, in its owning module, using the globals, callables and
+rules defined before it in the source. The result must be an integer in
 -10000 through 10000. Later global changes, activations, and reset do not
 reevaluate it; OR branches share the single resolved value. Higher salience
 fires first within the chosen conflict resolution strategy:
@@ -702,7 +730,7 @@ use, clear removes constructs, restores `initial-fact` as f-0, and selects
 MAIN; the next user assertion is f-1. As in CLIPS, a top-level expression
 follows the current module while it runs: a root clear or reset, including
 one inside `eval` source or a loop body, selects MAIN, and a built
-`defmodule` selects itself. Dynamic source that the expression evaluates
+`defmodule` or construct with a qualified name selects its module. Dynamic source that the expression evaluates
 afterwards (`build`, `eval`, `assert-string`, fact files, `save-facts`
 selectors), construct lookups by name (`funcall`, `sort`, construct lists,
 computed fact-query restrictions) and defglobal reads resolve in that module,
@@ -1079,16 +1107,15 @@ Each named global is installed after its initializer succeeds. Earlier names in
 one `defglobal` group remain available to later initializers. If an initializer
 fails, including when a query in it names an unknown deftemplate, its name and
 later names in that group are not installed; earlier globals and following
-top-level constructs retain their incremental load behavior.
+top-level constructs retain their incremental load behavior. An initializer
+that calls a rejected callable is itself rejected, even if the call would not
+have reached the fault.
 
-Known difference: callable bodies are validated after the whole source is
-read, but initializers run in source order. An initializer can therefore call
-a deffunction or method defined earlier in the same load before that
-callable's validation finishes. If the callable is then rejected (for
-example, for an unknown call in a branch that never ran), the global keeps
-the initializer's value and any side effects of the call remain. CLIPS 6.30
-rejects the callable first and then rejects the initializer, so the global is
-never defined.
+A rule, deffunction or defmethod that names a defglobal its module cannot see,
+because it is undefined, defined later or not imported, is rejected at load
+(`[GLOBLPSR1]`). Deffacts fields and dynamic slot defaults may read a defglobal
+that is defined later, since they are evaluated later, but a `bind` in one needs
+its defglobal to exist already.
 
 ```clp
 (defglobal ?*count* = 0)
@@ -1169,9 +1196,8 @@ activation.
 
 Loop bodies support `break`, which exits their nearest loop and continues the
 current call. Unknown function calls in deffunction and method bodies are
-load errors. Ferric resolves calls against the declarations in the loaded
-source, including forward references; CLIPS requires a prior declaration,
-which can be an empty deffunction body replaced by a later definition.
+load errors; see [Source Order](#source-order) for calls to a function that is
+defined later.
 
 Bodies evaluate ordinary expressions and engine effects, including assertions,
 retraction, modification, duplication, action fact queries, halt, focus, and
@@ -1198,9 +1224,7 @@ Recursive calls are supported with a requested maximum call depth, capped at
 32 effective callable frames in every build profile. Active expression evaluation
 is bounded at 64 frames across nested bodies and calls; expression translation
 and cloning accept trees up to 16 levels. Limit violations report an execution
-or load diagnostic before continuing recursive evaluation. Callable bodies
-are checked before registration; a failed function redefinition or implicit
-generic registration preserves the previous registry state.
+or load diagnostic before continuing recursive evaluation.
 
 Known difference: match conditions and deffacts or defglobal initializers
 evaluated by an engine effect (`assert`, `retract`, `modify`, `duplicate`,
@@ -1210,28 +1234,34 @@ a condition or initializer past these limits. Ferric reports that as a
 diagnostic, and an affected match condition does not match; CLIPS 6.30 has no
 such limit and evaluates them normally.
 
-Known difference: when a deffunction redefinition fails, CLIPS 6.30 removes
-the deffunction, so later callers are rejected at load; Ferric keeps the
-previous body and its callers still load. Likewise, CLIPS 6.30 removes an
-existing defrule before parsing its redefinition, so a replacement that fails
-any load check leaves no rule of that name; Ferric keeps the previous rule
-installed and it still fires. Both keep the previous method when
-a `defmethod` redefinition fails. Until a rejected callable is removed at the
-end of the load, it still counts as using the templates it references, so a
-`deftemplate` replacement later in the same source is refused with
-`[CSTRCPSR4]` where CLIPS accepts it.
-
-Known difference: an undefined global variable in a deffunction body, a
-defmethod body, or a method restriction query does not stop the load. Ferric
-reports it only when the expression is evaluated; CLIPS 6.30 rejects the
-construct at load with `[GLOBLPSR1]`.
-
 Embedding note: release recursion regressions run on 512 KiB native stacks;
 unoptimized development regressions use 2 MiB. These are supported test
 baselines, not a promise for arbitrarily small host stacks. Larger requested
 call limits remain readable and persistable but cannot raise the enforced
 ceiling. This pre-1.0 change replaces unsafe high-depth behavior with explicit
 execution errors.
+
+### Rejected Redefinitions
+
+As in CLIPS, a deffunction whose new body is rejected does not keep its
+previous body. If a rule (its salience expression included), callable, deffacts,
+dynamic default or running expression calls it, an empty function with the new
+parameters remains, which returns `FALSE`; otherwise the function is gone and
+later callers are rejected. An invalid name or parameter list leaves the previous
+function untouched, and a rejected `defmethod` leaves the generic and its methods
+as they were.
+
+Known differences from CLIPS 6.30:
+
+- CLIPS also counts a call in a defglobal initializer, which Ferric does not keep
+  once it has the value. A function that nothing else calls is removed, so its
+  later callers are rejected where CLIPS gives them `FALSE`.
+- A caller that passes the old number of arguments gets `FALSE` in CLIPS. Ferric
+  checks the argument count of a deffunction call when it runs, so with a
+  different new parameter list the call is an error and stops the run.
+- CLIPS also removes an existing defrule, deffacts or deftemplate before parsing
+  its redefinition, so a replacement that is rejected leaves nothing of that
+  name. Ferric keeps the previous definition: the old rule still fires.
 
 ### Conflict with defgeneric
 
@@ -1328,11 +1358,9 @@ runs once per excess argument and not at all when there are none.
 Lower-priority method queries are not evaluated after a match is found. A
 query error stops dispatch instead of trying a fallback. Queries may bind
 globals, but cannot bind local variables or parameters. `return` anywhere in
-a query is rejected at load (`[PRCDRPSR2]`). Undefined variables
-and templates unavailable when the method is defined are load errors. An
-undefined global in a query is reported only when the query runs, which stops
-dispatch; CLIPS 6.30 rejects the method at load (`[GLOBLPSR1]`), as it does
-for an undefined global in a deffunction or method body.
+a query is rejected at load (`[PRCDRPSR2]`). Undefined variables, defglobals
+that are not visible, and templates unavailable when the method is defined are
+load errors.
 
 ```clp
 (defgeneric classify)
@@ -1418,13 +1446,21 @@ Supported construct types for import/export: `deftemplate`, `deffunction`,
 
 ### Module-Qualified Names
 
-Constructs can be referenced with `MODULE::name` syntax:
+Constructs can be defined and referenced with `MODULE::name` syntax:
 
 ```clp
 (deffacts MAIN::startup (go))
 (defrule MAIN::start (go) => (printout t "started" crlf))
 (bind ?*CONFIG::base-value* 42)
 ```
+
+As in CLIPS, defining any construct with a qualified name makes that module
+current for the forms after it, as `defmodule` does, even if the construct is
+then rejected. A `defglobal` names its module before its variables:
+`(defglobal CONFIG ?*base-value* = 10)`. An unknown module (`[PRNTUTIL1]`) or a
+malformed name (`[PRNTUTIL2]`) rejects the construct. The qualifier is not part
+of the name: after `(deffunction LIB::twice (?x) (* 2 ?x))`, code that can see
+LIB calls `(twice 3)` or `(LIB::twice 3)`.
 
 ### Focus Stack
 
@@ -1462,10 +1498,9 @@ this is not a claim that every built-in or argument combination is identical.
 
 Known arity and literal argument types are checked while loading constructs.
 For example, `(abs 1 2)`, `(eq a)`, and `(min 1 a)` reject the containing rule
-with an `ARGACCES4` or `ARGACCES5` diagnostic. An invalid replacement leaves
-Ferric's previous rule or callable installed; CLIPS 6.30 removes the old
-defrule or deffunction before parsing its redefinition, so its rule no longer
-fires (see the known difference in Recursive Calls). Independent later
+with an `ARGACCES4` or `ARGACCES5` diagnostic. What becomes of the previous
+definition is described under
+[Rejected Redefinitions](#rejected-redefinitions). Independent later
 definitions can still load. Computed values and dynamically selected `funcall`
 targets retain runtime checks. Ferric does not check the declared result type
 of a nested built-in call at load: CLIPS rejects `(abs (str-cat a))`,

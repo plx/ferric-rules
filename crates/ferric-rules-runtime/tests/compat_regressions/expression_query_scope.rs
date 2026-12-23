@@ -1,7 +1,9 @@
 use ferric_rules_runtime::{Engine, RunLimit};
 
+/// The rule calls `keep`, so CLIPS 6.30 leaves an empty deffunction behind and
+/// prints `FALSE`. A rejected defmethod changes nothing: `7`.
 #[test]
-fn invalid_callable_query_scope_cannot_replace_an_existing_definition() {
+fn invalid_callable_query_scope_follows_the_callable_replacement_rules() {
     let invalid = [
         ("(any-factp ((?f item)) (> ?missing 0))", "missing"),
         (
@@ -29,13 +31,8 @@ fn invalid_callable_query_scope_cannot_replace_an_existing_definition() {
             "absent-predicate",
         ),
     ];
-    for method in [false, true] {
+    for (definition, printed) in [("deffunction keep", "FALSE\n"), ("defmethod keep 1", "7\n")] {
         for (body, expected) in invalid {
-            let definition = if method {
-                "defmethod keep 1"
-            } else {
-                "deffunction keep"
-            };
             let mut engine = Engine::with_rules(&format!(
                 "(deftemplate item (slot value))
                  ({definition} () 7)
@@ -57,7 +54,7 @@ fn invalid_callable_query_scope_cannot_replace_an_existing_definition() {
                 "{:?}",
                 engine.action_diagnostics()
             );
-            assert_eq!(engine.get_output("t"), Some("7\n"));
+            assert_eq!(engine.get_output("t"), Some(printed));
         }
     }
 }

@@ -219,6 +219,9 @@ pub struct Engine {
     pub(crate) fact_index_starts_at_zero: bool,
     pub(crate) reset_in_progress: bool,
     pub(crate) source_load_depth: usize,
+    /// What `build` defines while a top-level assertion runs in a load that has
+    /// set constructs aside; transient. See `forward_references`.
+    pub(crate) built: Option<Vec<crate::forward_references::Replaceable>>,
     pub(crate) active_fact_initializers: usize,
     /// Transient executing callable identities, retained across nested evaluator frames.
     pub(crate) active_callables: Vec<(ModuleId, String)>,
@@ -379,6 +382,7 @@ impl Engine {
             fact_index_starts_at_zero: false,
             reset_in_progress: false,
             source_load_depth: 0,
+            built: None,
             active_fact_initializers: 0,
             active_callables: Vec::new(),
             active_query_targets: Vec::new(),

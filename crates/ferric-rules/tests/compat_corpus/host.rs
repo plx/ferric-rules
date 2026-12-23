@@ -196,3 +196,140 @@ fn sequence_prefix_indexes_follow_host_retraction_and_reassertion() {
     // descendant against the resident sequence facts.
     check(&mut engine, 6, &AFTER_NEW_KEY);
 }
+
+/// Issue #453: a top-level assertion or deffacts cannot call a function the
+/// source defines later. CLIPS 6.30 `batch*` reports
+/// `[EXPRNPSR3] Missing function declaration for late.` for each form below
+/// and drops it; the function and the rule still load, so `(reset) (run)`
+/// prints only `after 3`. An assertion cannot read a later defglobal either, but
+/// CLIPS resolves one in a deffacts field when `reset` evaluates it, so there it
+/// is not an error.
+#[test]
+fn top_level_forms_do_not_see_later_definitions() {
+    for form in ["(deffacts d (p (late)))", "(assert (p (late)))"] {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        let errors = engine
+            .load_str(&format!(
+                "{form}
+                 (deffunction late () 3)
+                 (deffacts after (after (late)))
+                 (defrule show (p ?x) => (printout t \"p \" ?x crlf))
+                 (defrule show-after (after ?x) => (printout t \"after \" ?x crlf))"
+            ))
+            .unwrap_err();
+        assert!(
+            matches!(&errors[..], [error] if error
+                .to_string()
+                .contains("[EXPRNPSR3] Missing function declaration for late ")),
+            "{form}: {errors:?}"
+        );
+        assert!(engine.find_facts("p").unwrap().is_empty(), "{form}");
+        engine.reset().unwrap();
+        assert_eq!(run(&mut engine), 1, "{form}");
+        assert_eq!(engine.get_output("t"), Some("after 3\n"), "{form}");
+    }
+
+    // An assertion reads it at once: `[GLOBLDEF1] Global variable ?*late* is
+    // unbound.` CLIPS then asserts `(p)` without the field; Ferric, nothing.
+    let mut engine = Engine::new(EngineConfig::utf8());
+    let errors = engine
+        .load_str("(assert (p ?*late*)) (defglobal ?*late* = 3) (assert (p after ?*late*))")
+        .unwrap_err();
+    assert!(
+        matches!(&errors[..], [error] if error
+            .to_string()
+            .contains("unbound global variable `?*late*`")),
+        "{errors:?}"
+    );
+    assert_eq!(engine.find_facts("p").unwrap().len(), 1);
+
+    let mut engine = loaded(
+        "(deffacts d (p ?*late*))
+         (defglobal ?*late* = 3)
+         (defrule show (p ?x) => (printout t \"p \" ?x crlf))",
+    );
+    engine.reset().unwrap();
+    assert_eq!(run(&mut engine), 1);
+    assert_eq!(engine.get_output("t"), Some("p 3\n"));
+}
+
+/// Issue #473: a top-level assertion runs before the next form is read, so
+/// static defaults and defglobal initializers see its effects. CLIPS 6.30
+/// prints these values and fact indexes.
+#[test]
+fn top_level_assertions_run_in_source_order() {
+    for (definition, assertion, expected) in [
+        (
+            "(deftemplate sample (slot n (default ?*n*)))
+             (defrule show ?f <- (sample (n ?n)) => (printout t \"n=\" ?n \" \" (fact-index ?f) crlf))",
+            "(assert (sample))",
+            "n=7 2\n",
+        ),
+        (
+            "(defglobal ?*m* = ?*n*)
+             (defrule show ?f <- (m ?m) => (printout t \"m=\" ?m \" \" (fact-index ?f) crlf))",
+            "(assert (m ?*m*))",
+            "m=7 2\n",
+        ),
+    ] {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        engine
+            .load_str(&format!(
+                "(defglobal ?*n* = 1)
+                 (assert (before (bind ?*n* 7)))
+                 {definition}
+                 {assertion}"
+            ))
+            .unwrap();
+        let mut restored = restored(&engine);
+        for engine in [&mut engine, &mut restored] {
+            assert_eq!(run(engine), 1);
+            assert_eq!(engine.get_output("t"), Some(expected));
+        }
+    }
+}
+
+/// Issue #473: each interleaved assertion is evaluated in the module that is
+/// current at its position. Both modules define a private `value`. CLIPS 6.30
+/// prints these two lines after `(focus B) (run)`, in the opposite order
+/// (issue #480 tracks the order of rules defined after their facts).
+#[test]
+fn interleaved_assertions_follow_the_current_module() {
+    let mut engine = loaded(
+        "(defmodule A (export deftemplate ?ALL))
+         (deftemplate seen (slot by) (slot value))
+         (deffunction value () 1)
+         (assert (seen (by a) (value (value))))
+         (defmodule B (import A deftemplate ?ALL))
+         (deffunction value () 2)
+         (assert (seen (by b) (value (value))))
+         (deftemplate copy (slot value (default (value))))
+         (assert (copy))
+         (defrule show (seen (by ?who) (value ?v)) (copy (value ?c))
+           => (printout t ?who \" \" ?v \" \" ?c crlf))",
+    );
+    assert_eq!(engine.current_module(), "B");
+    engine.set_focus("B").unwrap();
+    assert_eq!(run(&mut engine), 2);
+    let mut lines: Vec<_> = engine.get_output("t").unwrap().lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["a 1 2", "b 2 2"]);
+}
+
+/// Issue #455: a qualified construct name makes its module current for the
+/// top-level assertion after it. `value` is visible only in A. CLIPS 6.30
+/// prints `p 1` after `(focus A) (run)`.
+#[test]
+fn assertions_after_a_qualified_name_run_in_its_module() {
+    let mut engine = loaded(
+        "(defmodule A (export ?ALL))
+         (defmodule B)
+         (deffunction A::value () 1)
+         (assert (p (value)))
+         (defrule A::show (p ?x) => (printout t \"p \" ?x crlf))
+         (defmodule C)",
+    );
+    engine.set_focus("A").unwrap();
+    assert_eq!(run(&mut engine), 1);
+    assert_eq!(engine.get_output("t"), Some("p 1\n"));
+}

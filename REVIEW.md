@@ -142,7 +142,8 @@ feature CI does not enable, or a workflow trigger that skips the job.
   emit raw bytes). Malformed `format` directives are errors, and widths or
   precisions above 4096 are rejected.
 - **Loading.**
-  - An invalid redefinition leaves the old construct in place.
+  - An invalid redefinition leaves the old construct in place, except that a
+    deffunction with an invalid body is emptied or removed, as in CLIPS.
   - Multi-construct loads are incremental and do not roll back earlier
     successes.
   - Diagnostic wording that differs from CLIPS is fine. The corpus compares

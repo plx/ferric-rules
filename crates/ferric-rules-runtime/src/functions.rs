@@ -49,6 +49,14 @@ pub(crate) fn insert_module_entry<T>(
         .insert(name.into(), value)
 }
 
+pub(crate) fn remove_module_entry<T>(
+    entries: &mut ModuleNameMap<T>,
+    module: ModuleId,
+    name: &str,
+) -> Option<T> {
+    entries.get_mut(&module)?.remove(name)
+}
+
 pub(crate) fn get_or_insert_module_entry_with<'a, T, F>(
     entries: &'a mut ModuleNameMap<T>,
     module: ModuleId,

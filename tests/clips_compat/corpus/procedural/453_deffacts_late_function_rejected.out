@@ -1,0 +1,6 @@
+
+[EXPRNPSR3] Missing function declaration for late.
+
+ERROR:
+(deffacts MAIN::d
+   (p (late

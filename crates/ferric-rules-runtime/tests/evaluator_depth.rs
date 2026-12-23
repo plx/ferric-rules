@@ -179,7 +179,7 @@ fn snapshot_preserves_requested_depth_and_reapplies_effective_ceiling() {
 }
 
 #[test]
-fn excessive_callable_bodies_reject_before_registry_changes() {
+fn excessive_callable_bodies_are_rejected_like_other_invalid_ones() {
     let mut body = "7".to_owned();
     for _ in 0..20 {
         body = format!("(if TRUE then {body})");
@@ -201,8 +201,9 @@ fn excessive_callable_bodies_reject_before_registry_changes() {
             "{errors:?}"
         );
     }
-    // A failed implicit generic registration must not reserve its name.
-    engine.load_str(r#"(deffunction fresh () 9) (defrule check => (printout t (keep) ":" (method) ":" (fresh)))"#).unwrap();
+    // The rejected body took `keep` with it, and a failed implicit generic
+    // registration must not reserve its name.
+    engine.load_str(r#"(defmethod keep () 8) (deffunction fresh () 9) (defrule check => (printout t (keep) ":" (method) ":" (fresh)))"#).unwrap();
     assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 1);
-    assert_eq!(engine.get_output("t"), Some("42:7:9"));
+    assert_eq!(engine.get_output("t"), Some("8:7:9"));
 }

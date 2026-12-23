@@ -65,21 +65,6 @@ fn nested_and_qualified_unknown_calls_reject_functions_and_methods() {
 }
 
 #[test]
-fn invalid_function_replacement_preserves_the_previous_body() {
-    let mut engine = Engine::new(EngineConfig::default());
-    engine
-        .load_str("(deffunction existing (?x) (+ ?x 1))")
-        .unwrap();
-    assert!(engine
-        .load_str("(deffunction existing (?x) (+ (missing ?x) 1))")
-        .is_err());
-    assert_eq!(
-        run_output(&mut engine, "(printout t (existing 6) crlf)"),
-        "7\n"
-    );
-}
-
-#[test]
 fn invalid_new_callable_invalidates_its_callers_without_removing_valid_definitions() {
     let mut engine = Engine::new(EngineConfig::default());
     assert!(engine

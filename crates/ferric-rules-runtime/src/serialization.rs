@@ -266,6 +266,7 @@ impl EngineSnapshotOwned {
             host: crate::host::HostState::new(),
             reset_in_progress: false,
             source_load_depth: 0,
+            built: None,
             active_fact_initializers: 0,
             active_rules: Vec::new(),
             active_callables: Vec::new(),

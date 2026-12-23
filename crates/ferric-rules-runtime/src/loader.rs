@@ -21,16 +21,16 @@ use ferric_rules_core::{
 };
 use ferric_rules_parser::{
     interpret_constructs, parse_sexprs, parse_sexprs_at, ActionExpr, Atom, Constraint, Construct,
-    FactBody, FileId, FunctionCall, FunctionConstruct, GenericConstruct, GlobalConstruct,
-    InterpretError, InterpreterConfig, LiteralKind, MethodConstruct, ModuleConstruct,
-    OrderedPattern, ParseError, ParseErrorKind, Pattern, RuleConstruct, SExpr, SlotType, Span,
-    TemplateConstruct,
+    FileId, FunctionCall, FunctionConstruct, GenericConstruct, GlobalConstruct, InterpretError,
+    InterpreterConfig, LiteralKind, MethodConstruct, ModuleConstruct, OrderedPattern, ParseError,
+    ParseErrorKind, Pattern, RuleConstruct, SExpr, SlotType, Span, TemplateConstruct,
 };
 
 use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
 use crate::engine::{Engine, EngineError};
 use crate::field_scanner::ScanNotice;
-use crate::functions::{insert_module_entry, GenericFunction, UserFunction};
+use crate::forward_references::ForwardReferences;
+use crate::functions::{insert_module_entry, remove_module_entry, UserFunction};
 use crate::templates::RegisteredTemplate;
 use crate::tracing_support::{ferric_event, ferric_span};
 // GenericRegistry accessed via self.generics (field on Engine)
@@ -258,99 +258,86 @@ struct RuleRhsScope<'a> {
     lhs_test: Option<ferric_rules_parser::Span>,
 }
 
-/// Definitions are provisionally visible during loading to support forward
-/// references. Invalid definitions are retired before rules or facts use them.
-#[derive(Default)]
-struct PendingCallables {
-    originals: HashMap<(crate::modules::ModuleId, String), OriginalCallables>,
-    definitions: Vec<PendingCallable>,
+/// A construct that CLIPS rejects unless every function it calls is declared.
+pub(crate) enum CallingConstruct {
+    Callable(CallableDefinition),
+    Rule(Box<RuleConstruct>),
 }
 
-struct OriginalCallables {
-    function: Option<UserFunction>,
-    generic: Option<GenericFunction>,
-}
-
-struct PendingCallable {
-    module: crate::modules::ModuleId,
-    definition: CallableDefinition,
-    valid: bool,
-}
-
-enum CallableDefinition {
+pub(crate) enum CallableDefinition {
     Function(Box<FunctionConstruct>),
-    Generic(GenericConstruct),
     Method(Box<MethodConstruct>),
 }
 
 impl CallableDefinition {
-    fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         match self {
             Self::Function(function) => &function.name,
-            Self::Generic(generic) => &generic.name,
             Self::Method(method) => &method.name,
         }
     }
+}
 
-    fn referenced_callables(&self, is_template: &dyn Fn(&str) -> bool) -> HashSet<&str> {
-        let mut expressions: Vec<_> = match self {
-            Self::Function(function) => function.body.iter().collect(),
-            Self::Generic(_) => Vec::new(),
-            Self::Method(method) => method
-                .body
-                .iter()
-                .chain(
-                    method
-                        .parameters
-                        .iter()
-                        .filter_map(|parameter| parameter.query.as_ref()),
-                )
-                .chain(method.wildcard_query.as_ref())
-                .collect(),
-        };
-        let mut names = HashSet::new();
-        while let Some(expression) = expressions.pop() {
-            if let ActionExpr::FunctionCall(call) = expression {
-                names.insert(call.name.as_str());
-                match call.name.as_str() {
-                    "assert" => {
-                        for argument in &call.args {
-                            if let ActionExpr::FunctionCall(fact) = argument {
-                                if is_template(&fact.name) {
-                                    Self::push_slot_values(&fact.args, &mut expressions);
-                                } else {
-                                    expressions.extend(&fact.args);
-                                }
-                            } else {
-                                expressions.push(argument);
-                            }
-                        }
-                        continue;
-                    }
-                    "modify" | "duplicate" => {
-                        if let Some((target, slots)) = call.args.split_first() {
-                            expressions.push(target);
-                            Self::push_slot_values(slots, &mut expressions);
-                        }
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
-            expression.push_children(&mut expressions);
-        }
-        names
-    }
+/// What [`Engine::withdraw_callable`] needs to undo a declaration.
+pub(crate) enum DeclaredCallable {
+    Function { replaced: Option<UserFunction> },
+    Generic { created: bool },
+}
 
-    fn push_slot_values<'a>(slots: &'a [ActionExpr], expressions: &mut Vec<&'a ActionExpr>) {
-        for slot in slots {
-            if let ActionExpr::FunctionCall(slot) = slot {
-                expressions.extend(&slot.args);
-            } else {
-                expressions.push(slot);
-            }
-        }
+/// State shared by the forms of one [`Engine::load_str`] call.
+pub(crate) struct SourceLoad<'a> {
+    source: &'a str,
+    pub(crate) expansion_budget: crate::source_limits::LoadBudget,
+    pub(crate) forward: ForwardReferences<'a>,
+    result: LoadResult,
+    pub(crate) errors: Vec<LoadError>,
+}
+
+/// The keyword of a supported construct form, such as `defrule`.
+fn construct_keyword(form: &SExpr) -> Option<&str> {
+    let keyword = form.as_list()?.first()?.as_symbol()?;
+    matches!(
+        keyword,
+        "defrule"
+            | "deftemplate"
+            | "deffacts"
+            | "deffunction"
+            | "defglobal"
+            | "defmodule"
+            | "defgeneric"
+            | "defmethod"
+    )
+    .then_some(keyword)
+}
+
+/// A deffunction form's name and parameters, if both are valid. The body is
+/// left out and may be malformed.
+pub(crate) fn deffunction_header(form: &SExpr) -> Option<FunctionConstruct> {
+    let items = form.as_list()?;
+    if items.first()?.as_symbol()? != "deffunction" {
+        return None;
     }
+    let parameters = items.iter().position(|item| item.as_list().is_some())?;
+    let header = SExpr::List(items[..=parameters].to_vec(), form.span());
+    match interpret_constructs(&[header], &InterpreterConfig::default())
+        .constructs
+        .pop()?
+    {
+        Construct::Function(mut function) => {
+            function.name = Engine::construct_local_name(&function.name);
+            Some(function)
+        }
+        _ => None,
+    }
+}
+
+/// A method's parameter queries and its wildcard query, in source order.
+pub(crate) fn method_queries(method: &MethodConstruct) -> impl Iterator<Item = &ActionExpr> {
+    method
+        .parameters
+        .iter()
+        .filter_map(|parameter| parameter.query.as_ref())
+        .chain(method.wildcard_query.as_ref())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -594,36 +581,79 @@ pub struct LoadResult {
 }
 
 impl Engine {
-    fn stage_callable(
+    /// Define a deffunction, defmethod or defrule in `module`. A rejected
+    /// construct leaves the engine as it was.
+    pub(crate) fn define_calling_construct(
         &mut self,
-        pending: &mut PendingCallables,
+        construct: &CallingConstruct,
         module: crate::modules::ModuleId,
-        definition: CallableDefinition,
-    ) {
-        let name = definition.name().to_owned();
-        pending
-            .originals
-            .entry((module, name.clone()))
-            .or_insert_with(|| OriginalCallables {
-                function: self.functions.get(module, &name).cloned(),
-                generic: self.generics.get(module, &name).cloned(),
+        load: &mut SourceLoad<'_>,
+    ) -> Result<(), LoadError> {
+        let callable = match construct {
+            CallingConstruct::Callable(callable) => callable,
+            CallingConstruct::Rule(rule) => {
+                let current = self.module_registry.current_module();
+                self.module_registry.set_current_module(module);
+                let compiled =
+                    self.compile_rule_construct(rule, load.source, &mut load.expansion_budget);
+                self.module_registry.set_current_module(current);
+                return compiled.map(|_| ());
+            }
+        };
+        let declared = self.declare_callable(callable, module)?;
+        let installed = self
+            .validate_callable(callable, module)
+            .and_then(|()| match callable {
+                CallableDefinition::Function(_) => Ok(()),
+                CallableDefinition::Method(method) => self.install_method(method, module),
             });
-        // Preserve source-order visibility for immediate global initializers.
-        // A conflicting candidate stays dormant until final callable validation.
-        let _ = self.install_callable(module, &definition);
-        pending.definitions.push(PendingCallable {
-            module,
-            definition,
-            valid: true,
-        });
+        if installed.is_err() {
+            self.withdraw_callable(callable, module, declared);
+        }
+        installed
     }
 
-    fn install_callable(
+    fn install_method(
         &mut self,
+        method: &MethodConstruct,
         module: crate::modules::ModuleId,
-        definition: &CallableDefinition,
     ) -> Result<(), LoadError> {
-        match definition {
+        if let Some(index) = method.index {
+            if self.generics.has_method_index(module, &method.name, index) {
+                return Err(Self::duplicate_method_index_error(
+                    &method.name,
+                    index,
+                    &method.span,
+                ));
+            }
+        }
+        self.generics.register_restricted_method(
+            module,
+            &method.name,
+            method.index,
+            method.parameters.iter().map(|p| p.name.clone()).collect(),
+            method
+                .parameters
+                .iter()
+                .map(|p| p.type_restrictions.clone())
+                .collect(),
+            method.parameters.iter().map(|p| p.query.clone()).collect(),
+            method.wildcard_parameter.clone(),
+            method.wildcard_type_restrictions.clone(),
+            method.wildcard_query.clone(),
+            method.body.clone(),
+        );
+        Ok(())
+    }
+
+    /// Publish a deffunction, or the generic of a defmethod, so that its own
+    /// body can call it.
+    pub(crate) fn declare_callable(
+        &mut self,
+        callable: &CallableDefinition,
+        module: crate::modules::ModuleId,
+    ) -> Result<DeclaredCallable, LoadError> {
+        match callable {
             CallableDefinition::Function(function) => {
                 if self.generics.contains(module, &function.name) {
                     return Err(Self::construct_conflict_error(
@@ -633,31 +663,23 @@ impl Engine {
                         &function.span,
                     ));
                 }
-                self.publish_function(module, function);
-            }
-            CallableDefinition::Generic(generic) => {
-                if self.functions.contains(module, &generic.name) {
-                    return Err(Self::construct_conflict_error(
-                        "defgeneric",
-                        "deffunction",
-                        &generic.name,
-                        &generic.span,
-                    ));
-                }
-                if self.generics.contains(module, &generic.name) {
-                    return Err(Self::duplicate_definition_error(
-                        "defgeneric",
-                        &generic.name,
-                        &generic.span,
-                    ));
-                }
+                let replaced = self.functions.get(module, &function.name).cloned();
                 insert_module_entry(
-                    &mut self.generic_modules,
+                    &mut self.function_modules,
                     module,
-                    generic.name.clone(),
+                    function.name.clone(),
                     module,
                 );
-                self.generics.register_generic(module, &generic.name);
+                self.functions.register(
+                    module,
+                    UserFunction {
+                        name: function.name.clone(),
+                        parameters: function.parameters.clone(),
+                        wildcard_parameter: function.wildcard_parameter.clone(),
+                        body: function.body.clone(),
+                    },
+                );
+                Ok(DeclaredCallable::Function { replaced })
             }
             CallableDefinition::Method(method) => {
                 if self.functions.contains(module, &method.name) {
@@ -668,294 +690,54 @@ impl Engine {
                         &method.span,
                     ));
                 }
-                if let Some(index) = method.index {
-                    if self.generics.has_method_index(module, &method.name, index) {
-                        return Err(Self::duplicate_method_index_error(
-                            &method.name,
-                            index,
-                            &method.span,
-                        ));
-                    }
+                let created = !self.generics.contains(module, &method.name);
+                if created {
+                    self.register_generic(module, &method.name);
                 }
-                insert_module_entry(
-                    &mut self.generic_modules,
-                    module,
-                    method.name.clone(),
-                    module,
-                );
-                self.generics.register_restricted_method(
-                    module,
-                    &method.name,
-                    method.index,
-                    method.parameters.iter().map(|p| p.name.clone()).collect(),
-                    method
-                        .parameters
-                        .iter()
-                        .map(|p| p.type_restrictions.clone())
-                        .collect(),
-                    method.parameters.iter().map(|p| p.query.clone()).collect(),
-                    method.wildcard_parameter.clone(),
-                    method.wildcard_type_restrictions.clone(),
-                    method.wildcard_query.clone(),
-                    method.body.clone(),
-                );
-            }
-        }
-        Ok(())
-    }
-
-    fn publish_function(&mut self, module: crate::modules::ModuleId, function: &FunctionConstruct) {
-        insert_module_entry(
-            &mut self.function_modules,
-            module,
-            function.name.clone(),
-            module,
-        );
-        self.functions.register(
-            module,
-            UserFunction {
-                name: function.name.clone(),
-                parameters: function.parameters.clone(),
-                wildcard_parameter: function.wildcard_parameter.clone(),
-                body: function.body.clone(),
-            },
-        );
-    }
-
-    fn restore_original_callables(&mut self, pending: &PendingCallables) {
-        for ((module, name), original) in &pending.originals {
-            if let Some(entries) = self.functions.functions.get_mut(module) {
-                entries.remove(name.as_str());
-            }
-            if let Some(entries) = self.function_modules.get_mut(module) {
-                entries.remove(name.as_str());
-            }
-            if let Some(entries) = self.generics.generics.get_mut(module) {
-                entries.remove(name.as_str());
-            }
-            if let Some(entries) = self.generic_modules.get_mut(module) {
-                entries.remove(name.as_str());
-            }
-            if let Some(function) = &original.function {
-                self.functions.register(*module, function.clone());
-                insert_module_entry(&mut self.function_modules, *module, name.clone(), *module);
-            }
-            if let Some(generic) = &original.generic {
-                insert_module_entry(
-                    &mut self.generics.generics,
-                    *module,
-                    name.clone(),
-                    generic.clone(),
-                );
-                insert_module_entry(&mut self.generic_modules, *module, name.clone(), *module);
+                Ok(DeclaredCallable::Generic { created })
             }
         }
     }
 
-    fn original_blocks_candidate(pending: &PendingCallables, candidate: &PendingCallable) -> bool {
-        let original =
-            &pending.originals[&(candidate.module, candidate.definition.name().to_owned())];
-        match &candidate.definition {
-            CallableDefinition::Function(_) => original.generic.is_some(),
-            CallableDefinition::Generic(_) => {
-                original.function.is_some() || original.generic.is_some()
-            }
-            CallableDefinition::Method(method) => {
-                original.function.is_some()
-                    || original.generic.as_ref().is_some_and(|generic| {
-                        method.index.is_some_and(|index| {
-                            generic.methods.iter().any(|method| method.index == index)
-                        })
-                    })
-            }
-        }
-    }
-
-    fn publish_pending_names(&mut self, pending: &PendingCallables) {
-        self.restore_original_callables(pending);
-        for candidate in &pending.definitions {
-            if !candidate.valid || Self::original_blocks_candidate(pending, candidate) {
-                continue;
-            }
-            match &candidate.definition {
-                CallableDefinition::Function(function) => {
-                    self.publish_function(candidate.module, function);
-                }
-                definition => {
-                    let name = definition.name();
-                    insert_module_entry(
-                        &mut self.generic_modules,
-                        candidate.module,
-                        name.to_owned(),
-                        candidate.module,
-                    );
-                    self.generics.register_generic(candidate.module, name);
-                }
-            }
-        }
-    }
-
-    fn reject_invalid_candidates(
-        &self,
-        pending: &mut PendingCallables,
-        selected: Option<&HashSet<usize>>,
-        errors: &mut Vec<LoadError>,
-    ) -> bool {
-        let mut rejected = Vec::new();
-        for (index, candidate) in pending.definitions.iter().enumerate() {
-            if !candidate.valid || selected.is_some_and(|selected| !selected.contains(&index)) {
-                continue;
-            }
-            let result = match &candidate.definition {
-                CallableDefinition::Function(function) => self.validate_callable_body(
-                    &function.body,
-                    candidate.module,
-                    "deffunction",
-                    &function.name,
-                    selected.is_some(),
-                ),
-                CallableDefinition::Method(method) => {
-                    self.validate_method_body(method, candidate.module, selected.is_some())
-                }
-                CallableDefinition::Generic(_) => Ok(()),
-            };
-            if let Err(error) = result {
-                rejected.push((index, error));
-            }
-        }
-        let changed = !rejected.is_empty();
-        let settled = selected.map(|_| self.settled_callable_failures(pending, &rejected));
-        for (index, error) in rejected {
-            if settled
-                .as_ref()
-                .map_or(true, |settled| settled.contains(&index))
-            {
-                pending.definitions[index].valid = false;
-                errors.push(error);
-            }
-        }
-        changed
-    }
-
-    fn settled_callable_failures(
-        &self,
-        pending: &PendingCallables,
-        rejected: &[(usize, LoadError)],
-    ) -> HashSet<usize> {
-        let dependencies: Vec<Vec<usize>> = rejected
-            .iter()
-            .map(|(index, _)| {
-                let caller = &pending.definitions[*index];
-                let names = caller.definition.referenced_callables(&|name| {
-                    self.resolve_template_id(name, caller.module).is_ok()
-                });
-                rejected
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(position, (other, _))| {
-                        let dependency = &pending.definitions[*other];
-                        if caller.module == dependency.module
-                            && caller.definition.name() == dependency.definition.name()
-                        {
-                            return None;
-                        }
-                        names
-                            .iter()
-                            .any(|name| {
-                                self.references_callable_candidate(name, caller.module, dependency)
-                            })
-                            .then_some(position)
-                    })
-                    .collect()
-            })
-            .collect();
-        // Failures in a callee may uncover an opposite-kind replacement that
-        // repairs its callers. Settle only terminal dependency components;
-        // mutually dependent failures retire together without dropping callers.
-        let reachable: Vec<HashSet<usize>> = (0..rejected.len())
-            .map(|index| {
-                let mut visited = HashSet::new();
-                let mut queue = vec![index];
-                while let Some(next) = queue.pop() {
-                    if visited.insert(next) {
-                        queue.extend(dependencies[next].iter().copied());
-                    }
-                }
-                visited
-            })
-            .collect();
-        rejected
-            .iter()
-            .enumerate()
-            .filter_map(|(position, (index, _))| {
-                reachable[position]
-                    .iter()
-                    .all(|other| reachable[*other].contains(&position))
-                    .then_some(*index)
-            })
-            .collect()
-    }
-
-    fn references_callable_candidate(
-        &self,
-        raw_name: &str,
-        current_module: crate::modules::ModuleId,
-        candidate: &PendingCallable,
-    ) -> bool {
-        match parse_qualified_name(raw_name) {
-            Ok(QualifiedName::Qualified { module, name }) => {
-                name == candidate.definition.name()
-                    && self.module_registry.get_by_name(&module) == Some(candidate.module)
-            }
-            Ok(QualifiedName::Unqualified(name)) => {
-                name == candidate.definition.name()
-                    && ["deffunction", "defgeneric"].iter().any(|kind| {
-                        self.module_registry.is_construct_visible(
-                            current_module,
-                            candidate.module,
-                            kind,
-                            &name,
-                        )
-                    })
-            }
-            Err(_) => false,
-        }
-    }
-
-    fn validate_pending_callables(
+    /// Undo [`Self::declare_callable`].
+    pub(crate) fn withdraw_callable(
         &mut self,
-        pending: &mut PendingCallables,
-        errors: &mut Vec<LoadError>,
+        callable: &CallableDefinition,
+        module: crate::modules::ModuleId,
+        declared: DeclaredCallable,
     ) {
-        loop {
-            // Forward references see every viable candidate name. Do not remove
-            // a caller while a later opposite-kind definition can supply its callee.
-            loop {
-                self.publish_pending_names(pending);
-                if !self.reject_invalid_candidates(pending, None, errors) {
-                    break;
-                }
+        match declared {
+            DeclaredCallable::Function {
+                replaced: Some(previous),
+            } => self.functions.register(module, previous),
+            DeclaredCallable::Function { replaced: None } => {
+                self.remove_function(module, callable.name());
             }
-            self.restore_original_callables(pending);
-            let mut selected = HashSet::new();
-            let mut conflicts = Vec::new();
-            for (index, candidate) in pending.definitions.iter().enumerate() {
-                if !candidate.valid {
-                    continue;
-                }
-                match self.install_callable(candidate.module, &candidate.definition) {
-                    Ok(()) => {
-                        selected.insert(index);
-                    }
-                    Err(error) => conflicts.push(error),
-                }
+            DeclaredCallable::Generic { created: true } => {
+                remove_module_entry(&mut self.generics.generics, module, callable.name());
+                remove_module_entry(&mut self.generic_modules, module, callable.name());
             }
-            // Selecting a kind can change visibility through kind-specific imports.
-            // Keep unselected candidates available until this choice is stable.
-            if !self.reject_invalid_candidates(pending, Some(&selected), errors) {
-                errors.extend(conflicts);
-                break;
+            DeclaredCallable::Generic { created: false } => {}
+        }
+    }
+
+    fn register_generic(&mut self, module: crate::modules::ModuleId, name: &str) {
+        insert_module_entry(&mut self.generic_modules, module, name, module);
+        self.generics.register_generic(module, name);
+    }
+
+    /// Check a declared callable's body and method queries against the
+    /// callables visible from its module.
+    pub(crate) fn validate_callable(
+        &self,
+        callable: &CallableDefinition,
+        module: crate::modules::ModuleId,
+    ) -> Result<(), LoadError> {
+        match callable {
+            CallableDefinition::Function(function) => {
+                self.validate_callable_body(&function.body, module, "deffunction", &function.name)
             }
+            CallableDefinition::Method(method) => self.validate_method_body(method, module),
         }
     }
 
@@ -963,52 +745,23 @@ impl Engine {
         &self,
         method: &MethodConstruct,
         module: crate::modules::ModuleId,
-        validate_visibility: bool,
     ) -> Result<(), LoadError> {
-        self.validate_callable_body(
-            &method.body,
-            module,
-            "defmethod",
-            &method.name,
-            validate_visibility,
-        )?;
+        self.validate_callable_body(&method.body, module, "defmethod", &method.name)?;
         let parameters = method
             .parameters
             .iter()
             .map(|parameter| parameter.name.clone())
             .chain(method.wildcard_parameter.iter().cloned())
             .collect();
-        self.validate_method_queries_with_visibility(
-            &parameters,
-            method
-                .parameters
-                .iter()
-                .filter_map(|parameter| parameter.query.as_ref())
-                .chain(method.wildcard_query.as_ref()),
-            module,
-            &method.name,
-            validate_visibility,
-        )
+        self.validate_method_queries(&parameters, method_queries(method), module, &method.name)
     }
 
-    #[cfg(feature = "serde")]
     pub(crate) fn validate_method_queries<'a>(
         &self,
         parameters: &HashSet<String>,
         queries: impl IntoIterator<Item = &'a ActionExpr>,
         module: crate::modules::ModuleId,
         name: &str,
-    ) -> Result<(), LoadError> {
-        self.validate_method_queries_with_visibility(parameters, queries, module, name, true)
-    }
-
-    fn validate_method_queries_with_visibility<'a>(
-        &self,
-        parameters: &HashSet<String>,
-        queries: impl IntoIterator<Item = &'a ActionExpr>,
-        module: crate::modules::ModuleId,
-        name: &str,
-        validate_visibility: bool,
     ) -> Result<(), LoadError> {
         let scope = RuleRhsScope {
             engine: self,
@@ -1059,11 +812,7 @@ impl Engine {
                 }
             }
             Self::validate_rule_rhs_expr(&context, query, &scope, &mut HashSet::new())?;
-            if validate_visibility {
-                self.validate_expression_query_declarations(query, module, Some(name))?;
-            } else {
-                self.validate_expression_query_structure(query, module)?;
-            }
+            self.validate_expression_query_declarations(query, module, Some(name))?;
             self.validate_action_expr_as_expression(query, module, &context, &HashSet::new())?;
         }
         Ok(())
@@ -1075,7 +824,6 @@ impl Engine {
         module: crate::modules::ModuleId,
         construct: &str,
         name: &str,
-        validate_visibility: bool,
     ) -> Result<(), LoadError> {
         let context = format!("{construct} `{name}`");
         crate::callable_validation::validate_breaks_with_templates(body, &|name| {
@@ -1084,16 +832,15 @@ impl Engine {
         .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
         for expression in body {
             self.validate_action_expr_as_action(expression, module, &context, &HashSet::new())?;
-            if validate_visibility {
-                self.validate_expression_query_declarations(expression, module, Some(name))?;
-            }
+            self.validate_expression_query_declarations(expression, module, Some(name))?;
         }
         Ok(())
     }
 
     /// Load CLIPS source code from a string.
     ///
-    /// Parses and processes top-level forms:
+    /// Parses the source, then processes its top-level forms in order. Each
+    /// takes effect before the next one is read:
     /// - `(assert ...)` — assert facts into working memory
     /// - `(defrule ...)` — register rule definitions
     /// - `(deffacts ...)` — register named seed facts, asserted only by `reset`
@@ -1135,20 +882,6 @@ impl Engine {
         line: u32,
         column: u32,
     ) -> Result<LoadResult, Vec<LoadError>> {
-        let previous_depth = self.source_load_depth;
-        self.source_load_depth += 1;
-        let result = self.load_str_inner(source, line, column);
-        self.source_load_depth = previous_depth;
-        result
-    }
-
-    #[allow(clippy::too_many_lines)] // Sequential pipeline steps; each section is clearly delineated
-    fn load_str_inner(
-        &mut self,
-        source: &str,
-        line: u32,
-        column: u32,
-    ) -> Result<LoadResult, Vec<LoadError>> {
         ferric_span!(info_span, "engine_load_str", len = source.len());
         crate::source_limits::check_source_size(source.len()).map_err(|e| vec![e])?;
 
@@ -1177,571 +910,33 @@ impl Engine {
             return Err(errors);
         }
 
-        let mut result = LoadResult::default();
-        let mut errors = Vec::new();
-        // Source offsets at which the current module changes. Each top-level
-        // assertion is prepared and evaluated in the module current at its
-        // position, as CLIPS does when it executes the form in place.
-        let mut module_transitions = vec![(0, self.module_registry.current_module())];
+        let forms = parse_result.exprs;
+        let mut load = SourceLoad {
+            source,
+            expansion_budget: crate::source_limits::LoadBudget::default(),
+            forward: ForwardReferences::new(&forms),
+            result: LoadResult::default(),
+            errors: Vec::new(),
+        };
 
-        // Separate top-level (assert ...) forms from constructs; asserts are
-        // processed directly after the constructs load.
-        let mut assert_forms = Vec::new();
-        let mut checked_asserts = HashSet::new();
-        let mut invalid_asserts = HashSet::new();
-        let mut construct_forms = Vec::new();
-
-        for expr in parse_result.exprs {
-            if let Some(list) = expr.as_list() {
-                if !list.is_empty() && list[0].as_symbol() == Some("assert") {
-                    assert_forms.push(expr);
-                } else if !list.is_empty()
-                    && matches!(
-                        list[0].as_symbol(),
-                        Some(
-                            "defrule"
-                                | "deftemplate"
-                                | "deffacts"
-                                | "deffunction"
-                                | "defglobal"
-                                | "defmodule"
-                                | "defgeneric"
-                                | "defmethod"
-                        )
-                    )
-                {
-                    construct_forms.push(expr);
-                } else {
-                    // Unknown top-level form
-                    let (name, line, column) = if let Some(head) = list.first() {
-                        (
-                            head.as_symbol().unwrap_or("<non-symbol>").to_string(),
-                            head.span().start.line,
-                            head.span().start.column,
-                        )
-                    } else {
-                        (
-                            "<empty-list>".to_string(),
-                            expr.span().start.line,
-                            expr.span().start.column,
-                        )
-                    };
-                    errors.push(LoadError::UnsupportedForm { name, line, column });
-                }
-            } else {
-                result.warnings.push(format!(
-                    "skipping non-list top-level form at line {}",
-                    expr.span().start.line
-                ));
+        // Explicit initial-fact patterns use a protected built-in fact, which
+        // precedes every fact this source asserts. Empty/negative prefixes use
+        // the independent RETE root token.
+        if forms.iter().any(|form| construct_keyword(form).is_some()) {
+            if let Err(error) = self.ensure_initial_fact() {
+                load.errors.push(error.into());
             }
         }
-        ferric_event!(
-            debug,
-            assert_forms = assert_forms.len(),
-            construct_forms = construct_forms.len(),
-            unsupported_forms = errors.len(),
-            warning_count = result.warnings.len(),
-            "load_forms_partitioned"
-        );
 
-        // Interpret constructs via Stage 2
-        if !construct_forms.is_empty() {
-            let config = InterpreterConfig::default();
-            let interpret_result = {
-                ferric_span!(debug_span, "load_interpret");
-                interpret_constructs(&construct_forms, &config)
-            };
-
-            // Convert interpret errors to LoadError
-            if !interpret_result.errors.is_empty() {
-                for e in interpret_result.errors {
-                    errors.push(LoadError::Interpret(e));
-                }
-            }
-
-            // Collect constructs by type; deffacts only register reset seeds.
-            //
-            // Rules are collected with their owning module captured at the
-            // time they appear in source so that defmodule statements
-            // interleaved with defrule statements are respected.
-            let mut deffacts_constructs: Vec<(
-                ferric_rules_parser::FactsConstruct,
-                crate::modules::ModuleId,
-            )> = Vec::new();
-            let mut rules_with_module = Vec::new();
-            let mut pending_ordered_fact_names = HashSet::new();
-            let mut callable_load = PendingCallables::default();
-            let mut declaration_asserts = assert_forms.iter().peekable();
-            for construct in interpret_result.constructs {
-                let offset = match &construct {
-                    Construct::Rule(value) => value.span.start.offset,
-                    Construct::Template(value) => value.span.start.offset,
-                    Construct::Facts(value) => value.span.start.offset,
-                    Construct::Function(value) => value.span.start.offset,
-                    Construct::Global(value) => value.span.start.offset,
-                    Construct::Module(value) => value.span.start.offset,
-                    Construct::Generic(value) => value.span.start.offset,
-                    Construct::Method(value) => value.span.start.offset,
-                };
-                while declaration_asserts
-                    .peek()
-                    .is_some_and(|expr| expr.span().start.offset < offset)
-                {
-                    let assertion = declaration_asserts.next().expect("peeked assertion");
-                    checked_asserts.insert(assertion.span().start.offset);
-                    if let Ok(expression) = ferric_rules_parser::interpret_action_expr(assertion) {
-                        if let Err(error) = self.declare_expression_query_order(
-                            std::iter::once(&expression),
-                            self.module_registry.current_module(),
-                        ) {
-                            invalid_asserts.insert(assertion.span().start.offset);
-                            errors.push(error);
-                            continue;
-                        }
-                        self.declare_expression_templates(
-                            &expression,
-                            self.module_registry.current_module(),
-                        );
-                    }
-                }
-                match construct {
-                    Construct::Rule(mut rule) => {
-                        // Determine the owning module for this rule. If the rule
-                        // name is module-qualified (e.g. `MAIN::start`), the
-                        // declared module takes precedence over the current module
-                        // so that rules like `(defrule MAIN::foo ...)` appearing
-                        // inside a `(defmodule REPORT ...)` section still belong
-                        // to MAIN for focus-aware dispatch.
-                        let qualified = match parse_qualified_name(&rule.name) {
-                            Ok(name) => name,
-                            Err(error) => {
-                                errors.push(Self::compile_error_at(&rule.span, &error));
-                                continue;
-                            }
-                        };
-                        let owning_module = if let Some(name) = qualified.module_name() {
-                            let Some(module) = self.module_registry.get_by_name(name) else {
-                                errors.push(Self::compile_error_at(
-                                    &rule.span,
-                                    &format!("unknown module `{name}` for rule `{}`", rule.name),
-                                ));
-                                continue;
-                            };
-                            module
-                        } else {
-                            self.module_registry.current_module()
-                        };
-                        if let Err(error) = self.evaluate_rule_salience(&mut rule, owning_module) {
-                            errors.push(error);
-                            continue;
-                        }
-                        if let Err(error) = self.declare_rule_query_order(&rule, owning_module) {
-                            errors.push(error);
-                            continue;
-                        }
-                        self.declare_rule_templates(&rule, owning_module);
-                        // Query restrictions must exist where the rule is written;
-                        // later declarations must not make an invalid query loadable.
-                        if let Err(error) = rule.actions.iter().try_for_each(|action| {
-                            crate::effects::evaluated_arguments(self, owning_module, &action.call)
-                                .into_iter()
-                                .try_for_each(|expr| {
-                                    self.validate_expression_query_declarations(
-                                        expr,
-                                        owning_module,
-                                        None,
-                                    )
-                                })
-                        }) {
-                            errors.push(error);
-                            continue;
-                        }
-                        rules_with_module.push((rule, owning_module));
-                    }
-                    Construct::Template(template) => {
-                        let owning_module = match self.template_definition_identity(&template) {
-                            Ok((module, _)) => module,
-                            Err(error) => {
-                                errors.push(error);
-                                continue;
-                            }
-                        };
-                        let expressions = template
-                            .slots
-                            .iter()
-                            .filter_map(|slot| match &slot.default {
-                                Some(
-                                    ferric_rules_parser::DefaultValue::Expressions(expressions)
-                                    | ferric_rules_parser::DefaultValue::Dynamic(expressions),
-                                ) => Some(expressions),
-                                _ => None,
-                            })
-                            .flatten();
-                        if let Err(error) =
-                            self.declare_expression_query_order(expressions, owning_module)
-                        {
-                            errors.push(error);
-                            continue;
-                        }
-                        for slot in &template.slots {
-                            if let Some(
-                                ferric_rules_parser::DefaultValue::Expressions(expressions)
-                                | ferric_rules_parser::DefaultValue::Dynamic(expressions),
-                            ) = &slot.default
-                            {
-                                for expression in expressions {
-                                    self.declare_expression_templates(expression, owning_module);
-                                }
-                            }
-                        }
-                        // Register template BEFORE compiling rules so that
-                        // rules referencing this template can resolve the ID.
-                        let name = Self::template_local_name(&template.name);
-                        let pending_ordered_use = rules_with_module.iter().any(|(rule, module)| {
-                            self.rule_uses_ordered_name(rule, *module, &name)
-                        }) || pending_ordered_fact_names.contains(&name)
-                            || deffacts_constructs.iter().any(|(facts, module)| {
-                                facts.facts.iter().any(|fact| {
-                                    self.fact_body_uses_ordered_name(fact, *module, &name)
-                                })
-                            })
-                            || assert_forms.iter().any(|expr| {
-                                expr.span().start.offset < template.span.start.offset
-                                    && expr.as_list().is_some_and(|form| {
-                                        form.iter().skip(1).any(|fact| {
-                                            fact.as_list()
-                                                .and_then(|fields| fields.first())
-                                                .and_then(SExpr::as_symbol)
-                                                .is_some_and(|raw| {
-                                                    Self::ordered_relation_name_is(raw, &name)
-                                                })
-                                        })
-                                    })
-                            });
-                        let pending_use =
-                            self.template_definition_identity(&template)
-                                .ok()
-                                .and_then(|(_, id)| id)
-                                .is_some_and(|id| {
-                                    rules_with_module.iter().any(|(rule, module)| {
-                                        self.rule_uses_template(rule, *module, id)
-                                    }) || deffacts_constructs.iter().any(|(facts, module)| {
-                                        facts.facts.iter().any(|fact| {
-                                            self.fact_body_uses_template(fact, *module, id)
-                                        })
-                                    })
-                                });
-                        if pending_ordered_use {
-                            errors.push(Self::ordered_template_conflict(&template));
-                        } else if pending_use {
-                            errors.push(Self::template_in_use_error(&template));
-                        } else if let Err(e) = self.register_template(&template, &mut result) {
-                            errors.push(e);
-                        } else {
-                            result.templates.push(template);
-                        }
-                    }
-                    Construct::Facts(facts) => {
-                        let parsed = parse_qualified_name(&facts.name).map_err(LoadError::Compile);
-                        let owning_module = match parsed {
-                            Ok(name) => match name.module_name() {
-                                Some(module) => {
-                                    self.module_registry.get_by_name(module).ok_or_else(|| {
-                                        LoadError::Compile(format!(
-                                            "unknown module `{module}` for deffacts `{}`",
-                                            facts.name
-                                        ))
-                                    })
-                                }
-                                None => Ok(self.module_registry.current_module()),
-                            },
-                            Err(error) => Err(error),
-                        };
-                        match owning_module {
-                            Ok(module) => {
-                                if let Err(error) =
-                                    self.declare_facts_query_order(&facts.facts, module)
-                                {
-                                    errors.push(error);
-                                    continue;
-                                }
-                                for fact in &facts.facts {
-                                    let relation = match fact {
-                                        FactBody::Ordered(fact) => &fact.relation,
-                                        FactBody::Template(fact) => &fact.template,
-                                    };
-                                    self.declare_fact_templates(fact, module);
-                                    if self.resolve_template_id(relation, module).is_err() {
-                                        pending_ordered_fact_names
-                                            .insert(Self::template_local_name(relation));
-                                    }
-                                }
-                                deffacts_constructs.push((facts, module));
-                            }
-                            Err(error) => errors.push(error),
-                        }
-                    }
-                    Construct::Function(func) => {
-                        let declaration_module = self.module_registry.current_module();
-                        if let Err(error) =
-                            self.declare_expression_query_order(&func.body, declaration_module)
-                        {
-                            errors.push(error);
-                            continue;
-                        }
-                        for expression in &func.body {
-                            self.declare_expression_templates(expression, declaration_module);
-                        }
-                        if let Err(error) = func
-                            .body
-                            .iter()
-                            .try_for_each(crate::evaluator::validate_action_depth)
-                        {
-                            errors.push(Self::compile_error_at(&func.span, &error.to_string()));
-                            continue;
-                        }
-                        let owning_module = self.module_registry.current_module();
-                        if let Err(error) = func.body.iter().try_for_each(|expr| {
-                            self.validate_expression_query_structure(expr, owning_module)
-                        }) {
-                            errors.push(error);
-                            continue;
-                        }
-                        let ordinary = func
-                            .parameters
-                            .iter()
-                            .map(String::as_str)
-                            .chain(func.wildcard_parameter.as_deref())
-                            .map(|name| Self::existential_scope_variable_name(name).to_owned())
-                            .collect();
-                        if let Err((span, message)) = crate::query_validation::validate_query_scopes(
-                            &func.body,
-                            ordinary,
-                            &HashSet::new(),
-                            self,
-                            owning_module,
-                        ) {
-                            errors.push(Self::compile_error_at(&span, &message));
-                            continue;
-                        }
-                        if let Err((span, message)) =
-                            crate::callable_validation::validate_iterator_binds_with_templates(
-                                &func.body,
-                                &|name| self.resolve_template_id(name, owning_module).is_ok(),
-                            )
-                        {
-                            errors.push(Self::compile_error_at(&span, &message));
-                            continue;
-                        }
-                        self.stage_callable(
-                            &mut callable_load,
-                            owning_module,
-                            CallableDefinition::Function(Box::new(func.clone())),
-                        );
-                        result.functions.push(func);
-                    }
-                    Construct::Global(global) => {
-                        // Evaluate initial values and store in the global store.
-                        if let Err(e) = self.process_global_construct(&global) {
-                            errors.push(e);
-                        }
-                        result.globals.push(global);
-                    }
-                    Construct::Module(module) => {
-                        if let Err(message) = self.module_registry.validate_imports(&module.imports)
-                        {
-                            errors.push(Self::compile_error_at(&module.span, &message));
-                            continue;
-                        }
-                        // Register the module (or update its exports/imports if it already
-                        // exists). Re-defining a module (including MAIN) is allowed in CLIPS
-                        // to set up imports and exports; only truly conflicting definitions
-                        // (handled elsewhere) are rejected.
-                        let module_id = self.module_registry.register(
-                            &module.name,
-                            module.exports.clone(),
-                            module.imports.clone(),
-                        );
-                        self.module_registry.set_current_module(module_id);
-                        module_transitions.push((module.span.start.offset, module_id));
-                        result.modules.push(module);
-                    }
-                    Construct::Generic(generic) => {
-                        let owning_module = self.module_registry.current_module();
-                        self.stage_callable(
-                            &mut callable_load,
-                            owning_module,
-                            CallableDefinition::Generic(generic.clone()),
-                        );
-                        result.generics.push(generic);
-                    }
-                    Construct::Method(method) => {
-                        let declaration_module = self.module_registry.current_module();
-                        if let Err(error) = self.declare_expression_query_order(
-                            method
-                                .parameters
-                                .iter()
-                                .filter_map(|parameter| parameter.query.as_ref())
-                                .chain(method.wildcard_query.as_ref())
-                                .chain(&method.body),
-                            declaration_module,
-                        ) {
-                            errors.push(error);
-                            continue;
-                        }
-                        for expression in &method.body {
-                            self.declare_expression_templates(expression, declaration_module);
-                        }
-                        if let Err(error) = method
-                            .body
-                            .iter()
-                            .try_for_each(crate::evaluator::validate_action_depth)
-                        {
-                            errors.push(Self::compile_error_at(&method.span, &error.to_string()));
-                            continue;
-                        }
-                        let owning_module = self.module_registry.current_module();
-                        if let Err(error) = method
-                            .body
-                            .iter()
-                            .chain(
-                                method
-                                    .parameters
-                                    .iter()
-                                    .filter_map(|parameter| parameter.query.as_ref()),
-                            )
-                            .chain(method.wildcard_query.as_ref())
-                            .try_for_each(|expr| {
-                                self.validate_expression_query_structure(expr, owning_module)
-                            })
-                        {
-                            errors.push(error);
-                            continue;
-                        }
-                        let ordinary = method
-                            .parameters
-                            .iter()
-                            .map(|parameter| parameter.name.as_str())
-                            .chain(method.wildcard_parameter.as_deref())
-                            .map(|name| Self::existential_scope_variable_name(name).to_owned())
-                            .collect();
-                        if let Err((span, message)) = crate::query_validation::validate_query_scopes(
-                            &method.body,
-                            ordinary,
-                            &HashSet::new(),
-                            self,
-                            owning_module,
-                        ) {
-                            errors.push(Self::compile_error_at(&span, &message));
-                            continue;
-                        }
-                        if let Err((span, message)) =
-                            crate::callable_validation::validate_iterator_binds_with_templates(
-                                &method.body,
-                                &|name| self.resolve_template_id(name, owning_module).is_ok(),
-                            )
-                        {
-                            errors.push(Self::compile_error_at(&span, &message));
-                            continue;
-                        }
-                        self.stage_callable(
-                            &mut callable_load,
-                            owning_module,
-                            CallableDefinition::Method(Box::new(method.clone())),
-                        );
-                        result.methods.push(method);
-                    }
-                }
-            }
-
-            for expr in declaration_asserts {
-                checked_asserts.insert(expr.span().start.offset);
-                if let Ok(expression) = ferric_rules_parser::interpret_action_expr(expr) {
-                    if let Err(error) = self.declare_expression_query_order(
-                        std::iter::once(&expression),
-                        self.module_registry.current_module(),
-                    ) {
-                        invalid_asserts.insert(expr.span().start.offset);
-                        errors.push(error);
-                        continue;
-                    }
-                    self.declare_expression_templates(
-                        &expression,
-                        self.module_registry.current_module(),
-                    );
-                }
-            }
-            self.validate_pending_callables(&mut callable_load, &mut errors);
-
-            // Compile rules so rete has patterns before facts arrive.
-            // Templates are already registered at this point.
-            // Restore each rule's owning module before compiling so that
-            // cross-module template visibility checks use the correct module.
-            let saved_module = self.module_registry.current_module();
-            let mut expansion_budget = crate::source_limits::LoadBudget::default();
-            for (rule, owning_module) in &rules_with_module {
-                self.module_registry.set_current_module(*owning_module);
-                match self.compile_rule_construct(rule, source, &mut expansion_budget) {
-                    Ok(_) => {}
-                    Err(e) => errors.push(e),
-                }
-                result.rules.push(rule.clone());
-            }
-            self.module_registry.set_current_module(saved_module);
-
-            // Explicit initial-fact patterns use a protected built-in fact.
-            // Empty/negative prefixes use the independent RETE root token.
-            if let Err(e) = self.ensure_initial_fact() {
-                errors.push(e.into());
-            }
-
-            // Register dormant definitions; reset will assert their facts.
-            for (facts, owning_module) in &deffacts_constructs {
-                self.module_registry.set_current_module(*owning_module);
-                if let Err(e) = self.process_deffacts_construct(facts, &mut result) {
-                    errors.push(e);
-                }
-            }
-            self.module_registry.set_current_module(saved_module);
+        // As in CLIPS, each form takes effect before the next one is read, and
+        // a rejected form does not stop the ones after it.
+        for (position, form) in forms.iter().enumerate() {
+            load.forward.start_form(position);
+            self.load_form(form, &mut load);
         }
-
-        // Construct parsing is complete. A top-level assertion may now build a
-        // new construct through a field expression without reentering a loader
-        // that still owns provisional construct definitions.
-        self.source_load_depth -= 1;
-        // Process assert forms AFTER rules are compiled so facts flow through rete.
-        // The last defmodule in the source stays current afterwards.
-        let loaded_module = self.module_registry.current_module();
-        for expr in &assert_forms {
-            let offset = expr.span().start.offset;
-            if invalid_asserts.contains(&offset) {
-                continue;
-            }
-            let module = module_transitions
-                .iter()
-                .rev()
-                .find(|(start, _)| *start <= offset)
-                .map_or(loaded_module, |(_, module)| *module);
-            if !checked_asserts.contains(&offset) {
-                if let Ok(expression) = ferric_rules_parser::interpret_action_expr(expr) {
-                    if let Err(error) =
-                        self.declare_expression_query_order(std::iter::once(&expression), module)
-                    {
-                        errors.push(error);
-                        continue;
-                    }
-                }
-            }
-            if let Some(list) = expr.as_list() {
-                self.module_registry.set_current_module(module);
-                if let Err(e) = self.process_assert(&list[1..], &mut result) {
-                    errors.push(e);
-                }
-            }
-        }
-        self.module_registry.set_current_module(loaded_module);
 
         self.host.prune(&self.fact_base);
+        let SourceLoad { result, errors, .. } = load;
         if errors.is_empty() {
             ferric_event!(
                 info,
@@ -1761,6 +956,387 @@ impl Engine {
             ferric_event!(warn, error_count = errors.len(), "engine_load_str_failed");
             Err(errors)
         }
+    }
+
+    /// Load one top-level form, collecting its errors.
+    fn load_form(&mut self, form: &SExpr, load: &mut SourceLoad<'_>) {
+        let Some(items) = form.as_list() else {
+            load.result.warnings.push(format!(
+                "skipping non-list top-level form at line {}",
+                form.span().start.line
+            ));
+            return;
+        };
+        if construct_keyword(form).is_some() {
+            // Expressions evaluated while a construct is being defined cannot
+            // `build` another one; those of a top-level assertion can.
+            self.source_load_depth += 1;
+            if let Err(error) = self.select_construct_module(items) {
+                load.errors.push(error);
+            } else {
+                let module = self.module_registry.current_module();
+                self.redefine_function(form, module, load);
+                if let Err(error) = self.load_construct(form, load) {
+                    load.errors.push(error);
+                    if let Some(function) = deffunction_header(form) {
+                        self.drop_previous_function(module, &function);
+                    }
+                }
+            }
+            self.resume_deferred(form, load);
+            self.source_load_depth -= 1;
+        } else if items.first().and_then(SExpr::as_symbol) == Some("assert") {
+            let asserted = self.noting_builds(load, |engine, load| {
+                engine.load_assertion(form, &items[1..], &mut load.result)
+            });
+            load.errors.extend(asserted.err());
+        } else {
+            // Unknown top-level form
+            let (name, span) = items.first().map_or(("<empty-list>", form.span()), |head| {
+                (head.as_symbol().unwrap_or("<non-symbol>"), head.span())
+            });
+            load.errors.push(LoadError::UnsupportedForm {
+                name: name.to_string(),
+                line: span.start.line,
+                column: span.start.column,
+            });
+        }
+    }
+
+    /// Read a construct's name as CLIPS does, before the rest of the form. A
+    /// `MODULE::` qualifier, or the module a defglobal names, makes that module
+    /// current, and it stays current whether or not the construct is accepted.
+    fn select_construct_module(&mut self, form: &[SExpr]) -> Result<(), LoadError> {
+        let [keyword, name, ..] = form else {
+            return Ok(());
+        };
+        // Stage 2 reports a missing name.
+        let (Some(keyword), Some(raw)) = (keyword.as_symbol(), name.as_symbol()) else {
+            return Ok(());
+        };
+        let syntax_error = |subject: &str| {
+            Self::compile_error_at(
+                &name.span(),
+                &format!("[PRNTUTIL2] Syntax Error: Check appropriate syntax for {subject}."),
+            )
+        };
+        let (module, local) = match (keyword, raw.split_once("::")) {
+            ("defglobal", None) => (raw, None),
+            (_, None) => return Ok(()),
+            ("defglobal", Some(_)) => return Err(syntax_error("defglobal")),
+            ("defmodule", Some(_)) => return Err(syntax_error("module specifier")),
+            (_, Some(("", _))) => return Err(syntax_error("construct name")),
+            (_, Some((module, local))) => (module, Some(local)),
+        };
+        let module = self.module_registry.get_by_name(module).ok_or_else(|| {
+            Self::compile_error_at(
+                &name.span(),
+                &format!("[PRNTUTIL1] Unable to find defmodule {module}."),
+            )
+        })?;
+        self.module_registry.set_current_module(module);
+        if local.is_some_and(|local| local.is_empty() || local.contains("::")) {
+            return Err(syntax_error("construct name"));
+        }
+        Ok(())
+    }
+
+    /// Drop the definition that a deffunction whose body was rejected would
+    /// have replaced.
+    ///
+    /// CLIPS replaces a deffunction as soon as it has read the new name and
+    /// parameters. A body it then rejects takes the previous definition with
+    /// it: an empty function with the new parameters remains if anything calls
+    /// it, and otherwise nothing. Other constructs keep their previous
+    /// definition, which for a defmethod is what CLIPS does.
+    pub(crate) fn drop_previous_function(
+        &mut self,
+        module: crate::modules::ModuleId,
+        rejected: &FunctionConstruct,
+    ) {
+        if !self.functions.contains(module, &rejected.name) {
+            return;
+        }
+        if self.function_is_referenced(module, &rejected.name) {
+            self.functions.register(
+                module,
+                UserFunction {
+                    name: rejected.name.clone(),
+                    parameters: rejected.parameters.clone(),
+                    wildcard_parameter: rejected.wildcard_parameter.clone(),
+                    body: Vec::new(),
+                },
+            );
+        } else {
+            self.remove_function(module, &rejected.name);
+        }
+    }
+
+    fn remove_function(&mut self, module: crate::modules::ModuleId, name: &str) {
+        remove_module_entry(&mut self.functions.functions, module, name);
+        remove_module_entry(&mut self.function_modules, module, name);
+    }
+
+    fn load_assertion(
+        &mut self,
+        form: &SExpr,
+        facts: &[SExpr],
+        result: &mut LoadResult,
+    ) -> Result<(), LoadError> {
+        let module = self.module_registry.current_module();
+        if let Ok(expression) = ferric_rules_parser::interpret_action_expr(form) {
+            self.declare_expression_query_order(std::iter::once(&expression), module)?;
+            self.declare_expression_templates(&expression, module);
+        }
+        self.process_assert(facts, result)
+    }
+
+    /// Interpret one construct form (Stage 2) and define it.
+    fn load_construct(&mut self, form: &SExpr, load: &mut SourceLoad<'_>) -> Result<(), LoadError> {
+        let interpreted = {
+            ferric_span!(debug_span, "load_interpret");
+            interpret_constructs(std::slice::from_ref(form), &InterpreterConfig::default())
+        };
+        if let Some(error) = interpreted.errors.into_iter().next() {
+            return Err(LoadError::Interpret(error));
+        }
+        for construct in interpreted.constructs {
+            match construct {
+                Construct::Rule(rule) => self.load_rule(rule, load)?,
+                Construct::Template(template) => self.load_template(template, load)?,
+                Construct::Facts(facts) => self.load_deffacts(&facts)?,
+                Construct::Function(function) => self.load_function(function, load)?,
+                Construct::Global(global) => {
+                    self.process_global_construct(&global)?;
+                    load.result.globals.push(global);
+                }
+                Construct::Module(module) => {
+                    self.module_registry
+                        .validate_imports(&module.imports)
+                        .map_err(|message| Self::compile_error_at(&module.span, &message))?;
+                    // Register the module (or update its exports/imports if it already
+                    // exists). Re-defining a module (including MAIN) is allowed in CLIPS
+                    // to set up imports and exports; only truly conflicting definitions
+                    // (handled elsewhere) are rejected.
+                    let module_id = self.module_registry.register(
+                        &module.name,
+                        module.exports.clone(),
+                        module.imports.clone(),
+                    );
+                    self.module_registry.set_current_module(module_id);
+                    load.result.modules.push(module);
+                }
+                Construct::Generic(generic) => self.load_generic(generic, load)?,
+                Construct::Method(method) => self.load_method(method, load)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn load_rule(
+        &mut self,
+        mut rule: RuleConstruct,
+        load: &mut SourceLoad<'_>,
+    ) -> Result<(), LoadError> {
+        let module = self.module_registry.current_module();
+        self.evaluate_rule_salience(&mut rule, module)?;
+        self.declare_rule_query_order(&rule, module)?;
+        self.declare_rule_templates(&rule, module);
+        // Query restrictions must exist where the rule is written;
+        // later declarations must not make an invalid query loadable.
+        for action in &rule.actions {
+            for expr in crate::effects::evaluated_arguments(self, module, &action.call) {
+                self.validate_expression_query_declarations(expr, module, None)?;
+            }
+        }
+        for action in &rule.actions {
+            let expressions = crate::effects::evaluated_arguments(self, module, &action.call);
+            self.validate_global_references(expressions, module, true)?;
+        }
+        load.result.rules.push(rule.clone());
+        self.define_or_defer(CallingConstruct::Rule(Box::new(rule)), module, load)
+    }
+
+    fn load_template(
+        &mut self,
+        template: TemplateConstruct,
+        load: &mut SourceLoad<'_>,
+    ) -> Result<(), LoadError> {
+        let module = self.module_registry.current_module();
+        let expressions = || {
+            template
+                .slots
+                .iter()
+                .filter_map(|slot| match &slot.default {
+                    Some(
+                        ferric_rules_parser::DefaultValue::Expressions(expressions)
+                        | ferric_rules_parser::DefaultValue::Dynamic(expressions),
+                    ) => Some(expressions),
+                    _ => None,
+                })
+                .flatten()
+        };
+        self.declare_expression_query_order(expressions(), module)?;
+        for expression in expressions() {
+            self.declare_expression_templates(expression, module);
+        }
+        self.register_template(&template, &mut load.result)?;
+        load.result.templates.push(template);
+        Ok(())
+    }
+
+    fn load_deffacts(
+        &mut self,
+        facts: &ferric_rules_parser::FactsConstruct,
+    ) -> Result<(), LoadError> {
+        let module = self.module_registry.current_module();
+        self.declare_facts_query_order(&facts.facts, module)?;
+        for fact in &facts.facts {
+            self.declare_fact_templates(fact, module);
+        }
+        // Loading only registers the definition; reset asserts its facts.
+        self.process_deffacts_construct(facts)
+    }
+
+    fn load_function(
+        &mut self,
+        mut function: FunctionConstruct,
+        load: &mut SourceLoad<'_>,
+    ) -> Result<(), LoadError> {
+        let module = self.module_registry.current_module();
+        self.prepare_callable_expressions(
+            &function.body.iter().collect::<Vec<_>>(),
+            &function.span,
+            module,
+        )?;
+        self.validate_callable_locals(
+            &function.body,
+            function
+                .parameters
+                .iter()
+                .chain(&function.wildcard_parameter),
+            module,
+        )?;
+        load.result.functions.push(function.clone());
+        function.name = Self::construct_local_name(&function.name);
+        let callable = CallableDefinition::Function(Box::new(function));
+        self.define_or_defer(CallingConstruct::Callable(callable), module, load)
+    }
+
+    fn load_generic(
+        &mut self,
+        generic: GenericConstruct,
+        load: &mut SourceLoad<'_>,
+    ) -> Result<(), LoadError> {
+        let module = self.module_registry.current_module();
+        let name = Self::construct_local_name(&generic.name);
+        if self.functions.contains(module, &name) {
+            return Err(Self::construct_conflict_error(
+                "defgeneric",
+                "deffunction",
+                &name,
+                &generic.span,
+            ));
+        }
+        if self.generics.contains(module, &name) {
+            return Err(Self::duplicate_definition_error(
+                "defgeneric",
+                &name,
+                &generic.span,
+            ));
+        }
+        self.register_generic(module, &name);
+        load.result.generics.push(generic);
+        Ok(())
+    }
+
+    fn load_method(
+        &mut self,
+        mut method: MethodConstruct,
+        load: &mut SourceLoad<'_>,
+    ) -> Result<(), LoadError> {
+        let module = self.module_registry.current_module();
+        let expressions: Vec<_> = method_queries(&method).chain(&method.body).collect();
+        self.prepare_callable_expressions(&expressions, &method.span, module)?;
+        self.validate_callable_locals(
+            &method.body,
+            method
+                .parameters
+                .iter()
+                .map(|parameter| &parameter.name)
+                .chain(&method.wildcard_parameter),
+            module,
+        )?;
+        load.result.methods.push(method.clone());
+        method.name = Self::construct_local_name(&method.name);
+        let callable = CallableDefinition::Method(Box::new(method));
+        self.define_or_defer(CallingConstruct::Callable(callable), module, load)
+    }
+
+    /// Declare the relations a callable's body and queries introduce, and
+    /// check what does not depend on other callables.
+    fn prepare_callable_expressions(
+        &mut self,
+        expressions: &[&ActionExpr],
+        span: &Span,
+        module: crate::modules::ModuleId,
+    ) -> Result<(), LoadError> {
+        self.declare_expression_query_order(expressions.iter().copied(), module)?;
+        for expression in expressions {
+            self.declare_expression_templates(expression, module);
+        }
+        for expression in expressions {
+            crate::evaluator::validate_action_depth(expression)
+                .map_err(|error| Self::compile_error_at(span, &error.to_string()))?;
+        }
+        for expression in expressions {
+            self.validate_expression_query_structure(expression, module)?;
+        }
+        self.validate_global_references(expressions.to_vec(), module, true)
+    }
+
+    /// CLIPS rejects a construct that names a defglobal its module cannot see.
+    /// Only fact fields and dynamic defaults may read one before it is defined.
+    pub(crate) fn validate_global_references(
+        &self,
+        expressions: Vec<&ActionExpr>,
+        module: crate::modules::ModuleId,
+        reads: bool,
+    ) -> Result<(), LoadError> {
+        match self.undefined_global(expressions, module, reads) {
+            None => Ok(()),
+            Some((name, span)) => Err(Self::compile_error_at(
+                &span,
+                &format!(
+                    "[GLOBLPSR1] Global variable ?*{name}* was referenced, but is not defined."
+                ),
+            )),
+        }
+    }
+
+    /// Check a callable body's uses of its parameters and iteration variables.
+    fn validate_callable_locals<'a>(
+        &self,
+        body: &[ActionExpr],
+        parameters: impl Iterator<Item = &'a String>,
+        module: crate::modules::ModuleId,
+    ) -> Result<(), LoadError> {
+        let ordinary = parameters
+            .map(|name| Self::existential_scope_variable_name(name).to_owned())
+            .collect();
+        crate::query_validation::validate_query_scopes(
+            body,
+            ordinary,
+            &HashSet::new(),
+            self,
+            module,
+        )
+        .and_then(|()| {
+            crate::callable_validation::validate_iterator_binds_with_templates(body, &|name| {
+                self.resolve_template_id(name, module).is_ok()
+            })
+        })
+        .map_err(|(span, message)| Self::compile_error_at(&span, &message))
     }
 
     /// Load CLIPS source code from a file.
@@ -1784,7 +1360,6 @@ impl Engine {
     fn process_deffacts_construct(
         &mut self,
         definition: &ferric_rules_parser::FactsConstruct,
-        _result: &mut LoadResult,
     ) -> Result<(), LoadError> {
         let name = parse_qualified_name(&definition.name).map_err(LoadError::Compile)?;
         let module = self.module_registry.current_module();
@@ -1957,7 +1532,7 @@ impl Engine {
         }
     }
 
-    fn template_local_name(raw: &str) -> String {
+    fn construct_local_name(raw: &str) -> String {
         Self::template_ref_parts(raw).1.to_owned()
     }
 
@@ -2009,35 +1584,16 @@ impl Engine {
         ))
     }
 
-    /// Find the owning module and any previous same-name definition.
-    fn template_definition_identity(
+    fn template_defined_in(
         &self,
-        template: &TemplateConstruct,
-    ) -> Result<
-        (
-            crate::modules::ModuleId,
-            Option<ferric_rules_core::TemplateId>,
-        ),
-        LoadError,
-    > {
-        let name = parse_qualified_name(&template.name)
-            .map_err(|message| Self::compile_error_at(&template.span, &message))?;
-        let module = if let Some(module) = name.module_name() {
-            self.module_registry.get_by_name(module).ok_or_else(|| {
-                Self::compile_error_at(
-                    &template.span,
-                    &format!("unknown module `{module}` for template `{}`", template.name),
-                )
-            })?
-        } else {
-            self.module_registry.current_module()
-        };
-        let existing = self.template_defs.iter().find_map(|(id, definition)| {
+        module: crate::modules::ModuleId,
+        local_name: &str,
+    ) -> Option<ferric_rules_core::TemplateId> {
+        self.template_defs.iter().find_map(|(id, definition)| {
             (self.template_modules.get(id) == Some(&module)
-                && Self::template_ref_parts(&definition.name).1 == name.local_name())
-            .then_some(id)
-        });
-        Ok((module, existing))
+                && Self::template_ref_parts(&definition.name).1 == local_name)
+                .then_some(id)
+        })
     }
 
     fn template_in_use_error(template: &TemplateConstruct) -> LoadError {
@@ -2138,7 +1694,9 @@ impl Engine {
         template: &TemplateConstruct,
         result: &mut LoadResult,
     ) -> Result<(), LoadError> {
-        let (owning_module, existing) = self.template_definition_identity(template)?;
+        let owning_module = self.module_registry.current_module();
+        let local_name = Self::construct_local_name(&template.name);
+        let existing = self.template_defined_in(owning_module, &local_name);
         if existing.is_some_and(|id| self.template_is_in_use(id)) {
             return Err(Self::template_in_use_error(template));
         }
@@ -2147,11 +1705,10 @@ impl Engine {
                 &template.span,
                 &format!(
                     "template spelling `{}` already belongs to another module; use a module-qualified declaration such as `MODULE::{}` for a distinct template",
-                    template.name, Self::template_local_name(&template.name)
+                    template.name, local_name
                 ),
             ));
         }
-        let local_name = Self::template_local_name(&template.name);
         if existing.is_none() && self.ordered_identity_is_live(&local_name) {
             return Err(Self::ordered_template_conflict(template));
         }
@@ -2618,7 +2175,7 @@ impl Engine {
         Ok(())
     }
 
-    fn validate_rule_action_callables(
+    pub(crate) fn validate_rule_action_callables(
         &self,
         rule: &RuleConstruct,
         current_module: crate::modules::ModuleId,
@@ -2627,8 +2184,8 @@ impl Engine {
             self.resolve_template_id(name, current_module).is_ok()
         })
         .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
-        self.validate_pattern_builtin_calls(&rule.patterns, current_module)?;
         let context = format!("rule `{}`", rule.name);
+        self.validate_condition_calls(rule, current_module, &context)?;
         for action in &rule.actions {
             self.validate_rule_action_call(
                 &action.call,
@@ -2640,49 +2197,13 @@ impl Engine {
         Ok(())
     }
 
-    fn validate_pattern_builtin_calls(
+    fn validate_condition_calls(
         &self,
-        patterns: &[Pattern],
+        rule: &RuleConstruct,
         module: crate::modules::ModuleId,
+        context: &str,
     ) -> Result<(), LoadError> {
-        let mut pending: Vec<_> = patterns.iter().collect();
-        let mut constraints = Vec::new();
-        let mut expressions = Vec::new();
-        while let Some(pattern) = pending.pop() {
-            match pattern {
-                Pattern::Ordered(pattern) => constraints.extend(&pattern.constraints),
-                Pattern::Template(pattern) => {
-                    constraints.extend(
-                        pattern
-                            .slot_constraints
-                            .iter()
-                            .flat_map(|slot| &slot.constraints),
-                    );
-                }
-                Pattern::Test(expression, _) => expressions.push(expression),
-                Pattern::Not(inner, _) | Pattern::Assigned { pattern: inner, .. } => {
-                    pending.push(inner);
-                }
-                Pattern::And(children, _)
-                | Pattern::Or(children, _)
-                | Pattern::Exists(children, _)
-                | Pattern::Forall(children, _)
-                | Pattern::Logical(children, _) => pending.extend(children),
-            }
-        }
-        while let Some(constraint) = constraints.pop() {
-            match constraint {
-                Constraint::Predicate(expression, _) | Constraint::ReturnValue(expression, _) => {
-                    expressions.push(expression);
-                }
-                Constraint::Not(inner, _) => constraints.push(inner),
-                Constraint::And(children, _) | Constraint::Or(children, _) => {
-                    constraints.extend(children);
-                }
-                _ => {}
-            }
-        }
-        for expression in expressions {
+        for expression in crate::template_identity::rule_lhs_expressions(rule) {
             let expression = ferric_rules_parser::interpret_action_expr(expression)
                 .map_err(LoadError::Interpret)?;
             self.validate_sequence_expansion(&expression, module, true, false)?;
@@ -2690,6 +2211,9 @@ impl Engine {
             let mut pending = vec![&expression];
             while let Some(expression) = pending.pop() {
                 if let ActionExpr::FunctionCall(call) = expression {
+                    self.validate_expression_callable_name(
+                        &call.name, &call.span, module, context,
+                    )?;
                     crate::builtin_validation::validate_call(call)
                         .map_err(|message| Self::compile_error_at(&call.span, &message))?;
                     pending.extend(crate::effects::evaluated_arguments(self, module, call));
@@ -2697,6 +2221,7 @@ impl Engine {
                     expression.push_children(&mut pending);
                 }
             }
+            self.validate_global_references(vec![&expression], module, true)?;
         }
         Ok(())
     }
@@ -3461,8 +2986,8 @@ impl Engine {
         Ok(())
     }
 
-    // Templates must exist at the definition site. Callable names in staged
-    // definitions are checked after recovery settles their kind and visibility.
+    // Templates must exist where the expression is written, also for a
+    // construct that is defined later because of a forward reference.
     fn validate_expression_query_structure(
         &self,
         expr: &ActionExpr,
@@ -3599,7 +3124,7 @@ impl Engine {
         ))
     }
 
-    fn is_declared_expression_callable(
+    pub(crate) fn is_declared_expression_callable(
         &self,
         callable: &str,
         current_module: crate::modules::ModuleId,
@@ -8726,7 +8251,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_expression_query_does_not_replace_callable_or_create_generic() {
+    fn invalid_expression_query_removes_function_and_does_not_create_generic() {
         let mut engine = new_utf8_engine();
         load_ok(&mut engine, "(deffunction keep () 7)");
         let main = engine.module_registry.main_module_id();
@@ -8739,17 +8264,17 @@ mod tests {
                 .iter()
                 .any(|error| error.to_string().contains("unknown template")));
         }
-        assert!(engine.functions.contains(main, "keep"));
+        assert!(!engine.functions.contains(main, "keep"));
+        assert!(!engine
+            .function_modules
+            .get(&main)
+            .is_some_and(|names| names.contains_key("keep")));
         assert!(!engine.generics.contains(main, "absent"));
         assert!(!engine
             .generic_modules
             .get(&main)
             .is_some_and(|names| names.contains_key("absent")));
-        load_ok(&mut engine, "(defrule invoke => (printout t (keep) crlf))");
-        engine.reset().unwrap();
-        engine.run(crate::RunLimit::Unlimited).unwrap();
-        assert!(engine.action_diagnostics().is_empty());
-        assert_eq!(engine.get_output("t"), Some("7\n"));
+        engine.debug_assert_consistency();
     }
 
     #[test]

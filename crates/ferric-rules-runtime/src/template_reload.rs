@@ -4,7 +4,7 @@
 //! state instead of maintaining another serialized reference-count registry.
 
 use ferric_rules_core::{AlphaEntryType, RuleId, TemplateId};
-use ferric_rules_parser::{ActionExpr, FactBody, FactValue, FunctionCall, Pattern, RuleConstruct};
+use ferric_rules_parser::{ActionExpr, FunctionCall};
 
 use crate::actions::CompiledTestCondition;
 use crate::engine::{rule_index_get, Engine};
@@ -118,74 +118,6 @@ impl Engine {
             RuntimeExpr::EffectCall { call } => self.call_uses_template(call, module, id),
             _ => false,
         }
-    }
-
-    /// A deffacts body that is still queued in the current load uses a template
-    /// through its head or through a fact query in one of its initializers.
-    pub(crate) fn fact_body_uses_template(
-        &self,
-        fact: &FactBody,
-        module: ModuleId,
-        id: TemplateId,
-    ) -> bool {
-        let initializer_uses = |value: &FactValue| matches!(value, FactValue::Expression(expr) if self.expr_uses_template(expr, module, id));
-        match fact {
-            FactBody::Ordered(fact) => {
-                self.template_name_is(&fact.relation, module, id)
-                    || fact.values.iter().any(initializer_uses)
-            }
-            FactBody::Template(fact) => {
-                self.template_name_is(&fact.template, module, id)
-                    || fact.slot_values.iter().any(|slot| {
-                        slot.values.iter().any(initializer_uses)
-                            || slot
-                                .ordered_expression
-                                .as_deref()
-                                .is_some_and(|expr| self.expr_uses_template(expr, module, id))
-                    })
-            }
-        }
-    }
-
-    pub(crate) fn rule_uses_template(
-        &self,
-        rule: &RuleConstruct,
-        module: ModuleId,
-        id: TemplateId,
-    ) -> bool {
-        let mut patterns: Vec<_> = rule.patterns.iter().collect();
-        while let Some(pattern) = patterns.pop() {
-            match pattern {
-                Pattern::Ordered(pattern)
-                    if self.template_name_is(&pattern.relation, module, id) =>
-                {
-                    return true
-                }
-                Pattern::Template(pattern)
-                    if self.template_name_is(&pattern.template, module, id) =>
-                {
-                    return true
-                }
-                Pattern::Not(pattern, _) | Pattern::Assigned { pattern, .. } => {
-                    patterns.push(pattern);
-                }
-                Pattern::And(children, _)
-                | Pattern::Or(children, _)
-                | Pattern::Exists(children, _)
-                | Pattern::Forall(children, _)
-                | Pattern::Logical(children, _) => patterns.extend(children),
-                _ => {}
-            }
-        }
-        rule.actions
-            .iter()
-            .any(|action| self.call_uses_template(&action.call, module, id))
-            || crate::template_identity::rule_lhs_expressions(rule)
-                .into_iter()
-                .any(|expression| {
-                    ferric_rules_parser::interpret_action_expr(expression)
-                        .is_ok_and(|expression| self.expr_uses_template(&expression, module, id))
-                })
     }
 
     fn call_uses_template(&self, call: &FunctionCall, module: ModuleId, id: TemplateId) -> bool {

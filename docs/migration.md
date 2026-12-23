@@ -88,7 +88,8 @@ branches, and completed `while`/`loop-for-count` expressions return `FALSE`.
 Wildcard parameters flatten excess multifield arguments; fixed parameters
 preserve multifields as single arguments. Unknown calls in function and method
 bodies now fail during loading, including calls in branches that never execute.
-Forward references within a load remain supported.
+Forward references within a load remain supported (see
+[the source-order changes](#pre-10-source-order-loading)).
 
 Calls to a deffunction or generic from rule RHS actions, function and method
 bodies, and method queries now fail during loading unless the callable is
@@ -105,6 +106,51 @@ and runtime `RegisteredMethod` also store wildcard type/query restrictions;
 and empty restriction vectors when there are no queries or wildcard types.
 The existing `GenericRegistry::register_method` API retains its signature;
 `register_restricted_method` accepts the additional restrictions.
+
+## Pre-1.0 source-order loading
+
+One `load_str`, `load_file` or `with_rules` call now defines each top-level form
+before it reads the next, as CLIPS does and as separate calls always did (see
+[Source Order](compatibility.md#source-order)). It previously defined rules
+after every other construct and ran assertions last. Sources that relied on that
+need changes:
+
+- A top-level `assert` or a `deffacts` that calls a function defined later in the
+  source is a load error, and so is a top-level `assert` that reads a defglobal
+  defined later. Move the definition up. Deffacts may still read a defglobal that
+  is defined later.
+- A deffunction, defmethod or defrule may still call a function that the same
+  load defines later, but it now takes effect with that function: defglobal
+  initializers, static defaults, salience expressions and assertions before that
+  point cannot call it, nor a previous definition of it, and such a rule is
+  installed after rules that were written after it, which can change the order of
+  equal-salience activations.
+- A rule that follows a top-level `assert` in the source is installed after that
+  fact exists, so the order of its equal-salience activations can change.
+- A rule cannot precede a `deftemplate` that it uses.
+- A rule, deffunction or defmethod that names an undefined defglobal, or one its
+  module does not import, is rejected with `[GLOBLPSR1]` instead of failing when
+  it runs. A rule condition that calls an unknown function is likewise rejected
+  with `[EXPRNPSR3]`.
+- `Err` lists the load errors in source order; a caller rejected after waiting
+  for a later function is listed with that function.
+- A construct defined with a module-qualified name, such as
+  `(deffunction A::f ...)`, and `(defglobal A ...)` make module A current, so
+  unqualified forms after it, in the same load or the next, belong to A, and
+  `Engine::current_module()` reports it. Put a `defmodule` or a qualified name on
+  the next form where another module is meant.
+- `(defglobal A ?*x* = 1)` defines the global in A rather than in the current
+  module, and naming an unknown module is an error for every construct kind.
+- A deffunction, defgeneric or defmethod defined as `A::f` is registered as `f` in
+  A: call it as `(f)` or `(A::f)`. `(funcall A::f)` no longer reaches it, as in
+  CLIPS; use `(funcall f)`.
+
+A deffunction whose redefinition has an invalid body no longer keeps its
+previous body, as in CLIPS: it becomes an empty function returning `FALSE` if
+something calls it, and is removed otherwise (see
+[Rejected Redefinitions](compatibility.md#rejected-redefinitions)). A host that
+reloads deffunctions should not rely on the old one surviving an `Err`. Rules,
+deffacts, deftemplates and methods still keep their previous definition.
 
 ## Expression effects and source lifecycle
 

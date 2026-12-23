@@ -1,0 +1,7 @@
+
+[GLOBLPSR1] 
+Global variable ?*late* was referenced, but is not defined.
+
+ERROR:
+(deffacts MAIN::d
+   (p (bind ?*late*

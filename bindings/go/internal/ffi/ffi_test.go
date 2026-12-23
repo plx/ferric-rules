@@ -70,13 +70,13 @@ func TestLoadAndRun(t *testing.T) {
 	defer EngineFree(h)
 
 	rc := EngineLoadString(h, `
+		(deftemplate person
+			(slot name (type STRING)))
+
 		(defrule greet
 			(person (name ?n))
 			=>
 			(printout t "Hello, " ?n "!" crlf))
-
-		(deftemplate person
-			(slot name (type STRING)))
 	`)
 	if rc != ErrOK {
 		t.Fatalf("EngineLoadString returned %d, error: %s", rc, EngineLastError(h))

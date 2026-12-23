@@ -1,0 +1,9 @@
+
+[GLOBLPSR1] 
+Global variable ?*late* was referenced, but is not defined.
+
+ERROR:
+(deffunction MAIN::scaled
+   (?x)
+   (* ?x ?*late*)
+   )

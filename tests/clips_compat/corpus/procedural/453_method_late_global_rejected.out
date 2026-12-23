@@ -1,0 +1,17 @@
+
+[GLOBLPSR1] 
+Global variable ?*late* was referenced, but is not defined.
+
+ERROR:
+(defmethod MAIN::over
+   ((?x INTEGER (> ?x ?*late*)))
+   
+
+[GLOBLPSR1] 
+Global variable ?*late* was referenced, but is not defined.
+
+ERROR:
+(defmethod MAIN::scaled
+   ((?x INTEGER))
+   (* ?x ?*late*)
+   )

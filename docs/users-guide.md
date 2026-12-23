@@ -810,9 +810,12 @@ problems such as missing templates, encoding violations, or stale or foreign
 handles.
 
 Known built-in arity and literal type errors are also load errors: a rule
-containing `(abs 1 2)` or `(min 1 wrong)` is rejected before execution. Failed
-replacements retain the earlier definition, and other valid constructs in the
-same source can still load. Values computed at runtime are checked when used.
+containing `(abs 1 2)` or `(min 1 wrong)` is rejected before execution. Other
+valid constructs in the same source still load. A rejected replacement leaves
+the earlier rule, deffacts, deftemplate or method in place, but a deffunction
+whose new body is rejected loses its earlier one (see
+[Rejected Redefinitions](compatibility.md#rejected-redefinitions)). Values
+computed at runtime are checked when used.
 
 **Non-fatal action diagnostics** are warnings from the most recent `run` or
 `step` — for example, division by zero during expression evaluation. The

@@ -67,3 +67,37 @@ fn invalid_qualified_rule_identity_rejects_before_salience_effects() {
         engine.rete().debug_assert_consistency();
     }
 }
+
+/// Issue #481: each rule is defined before the next form is read, so a later
+/// salience expression sees it, however the source is split into loads.
+/// CLIPS 6.30 prints `three two one` and `late early`.
+#[test]
+fn salience_sees_the_rules_defined_before_it() {
+    let sources: [&[&str]; 2] = [
+        &[
+            "(defrule one => (printout t \"one \"))",
+            "(defrule two (declare (salience (length$ (get-defrule-list)))) => (printout t \"two \"))",
+            "(defrule three (declare (salience (length$ (get-defrule-list)))) => (printout t \"three \"))",
+        ],
+        &[
+            "(defmodule M)",
+            "(defrule focused (declare (auto-focus TRUE)) =>)",
+            "(defmodule MAIN)",
+            "(defrule early => (printout t \"early \"))",
+            "(defrule late (declare (salience (if (eq (get-focus) M) then 1 else -1)))
+               => (printout t \"late \"))",
+        ],
+    ];
+    for (forms, expected) in sources.iter().zip(["three two one ", "late early "]) {
+        let mut together = Engine::new(EngineConfig::default());
+        together.load_str(&forms.join("\n")).unwrap();
+        let mut separate = Engine::new(EngineConfig::default());
+        for form in *forms {
+            separate.load_str(form).unwrap();
+        }
+        for engine in [&mut together, &mut separate] {
+            engine.run(RunLimit::Unlimited).unwrap();
+            assert_eq!(engine.get_output("t"), Some(expected));
+        }
+    }
+}
