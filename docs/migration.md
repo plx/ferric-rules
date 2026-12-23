@@ -130,7 +130,18 @@ need changes:
   module does not import, is rejected with `[GLOBLPSR1]` instead of failing when
   it runs. A rule condition that calls an unknown function is likewise rejected
   with `[EXPRNPSR3]`.
-- `Err` lists the load errors in source order.
+- `Err` lists the load errors in source order; a caller rejected after waiting
+  for a later function is listed with that function.
+- A construct defined with a module-qualified name, such as
+  `(deffunction A::f ...)`, and `(defglobal A ...)` make module A current, so
+  unqualified forms after it, in the same load or the next, belong to A, and
+  `Engine::current_module()` reports it. Put a `defmodule` or a qualified name on
+  the next form where another module is meant.
+- `(defglobal A ?*x* = 1)` defines the global in A rather than in the current
+  module, and naming an unknown module is an error for every construct kind.
+- A deffunction, defgeneric or defmethod defined as `A::f` is registered as `f` in
+  A: call it as `(f)` or `(A::f)`. `(funcall A::f)` no longer reaches it, as in
+  CLIPS; use `(funcall f)`.
 
 A deffunction whose redefinition has an invalid body no longer keeps its
 previous body, as in CLIPS: it becomes an empty function returning `FALSE` if

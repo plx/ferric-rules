@@ -251,7 +251,9 @@ rejected form affects no other. Static slot defaults, defglobal initializers and
 salience expressions therefore see exactly what precedes them, including the
 effects of earlier assertions, and an assertion, deffacts definition,
 initializer, default or salience expression that calls a function defined later
-is a load error (`[EXPRNPSR3]`).
+is a load error (`[EXPRNPSR3]`). Each form belongs to the module that is current
+at its position, which a `defmodule` or a
+[module-qualified construct name](#module-qualified-names) selects.
 
 Known difference: CLIPS 6.30 also rejects a deffunction, defmethod or defrule
 that calls a function defined later. Ferric accepts it if a later form of the
@@ -723,7 +725,7 @@ use, clear removes constructs, restores `initial-fact` as f-0, and selects
 MAIN; the next user assertion is f-1. As in CLIPS, a top-level expression
 follows the current module while it runs: a root clear or reset, including
 one inside `eval` source or a loop body, selects MAIN, and a built
-`defmodule` selects itself. Dynamic source that the expression evaluates
+`defmodule` or construct with a qualified name selects its module. Dynamic source that the expression evaluates
 afterwards (`build`, `eval`, `assert-string`, fact files, `save-facts`
 selectors), construct lookups by name (`funcall`, `sort`, construct lists,
 computed fact-query restrictions) and defglobal reads resolve in that module,
@@ -1431,13 +1433,21 @@ Supported construct types for import/export: `deftemplate`, `deffunction`,
 
 ### Module-Qualified Names
 
-Constructs can be referenced with `MODULE::name` syntax:
+Constructs can be defined and referenced with `MODULE::name` syntax:
 
 ```clp
 (deffacts MAIN::startup (go))
 (defrule MAIN::start (go) => (printout t "started" crlf))
 (bind ?*CONFIG::base-value* 42)
 ```
+
+As in CLIPS, defining any construct with a qualified name makes that module
+current for the forms after it, as `defmodule` does, even if the construct is
+then rejected. A `defglobal` names its module before its variables:
+`(defglobal CONFIG ?*base-value* = 10)`. An unknown module (`[PRNTUTIL1]`) or a
+malformed name (`[PRNTUTIL2]`) rejects the construct. The qualifier is not part
+of the name: after `(deffunction LIB::twice (?x) (* 2 ?x))`, code that can see
+LIB calls `(twice 3)` or `(LIB::twice 3)`.
 
 ### Focus Stack
 

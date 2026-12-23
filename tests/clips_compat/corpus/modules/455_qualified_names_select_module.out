@@ -1,0 +1,4 @@
+(r1 after-rule after-template after-global after-function after-generic after-method after-facts)
+()()()()()()()
+(t1 seed)(g1)()
+main

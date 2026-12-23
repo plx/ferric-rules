@@ -13561,6 +13561,92 @@
         "compile-time-validation"
       ],
       "error": "load"
+    },
+    {
+      "path": "modules/455_qualified_names_select_module.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "defmodule",
+        "qualified-names",
+        "defrule",
+        "deftemplate",
+        "deffacts",
+        "defglobal",
+        "deffunction",
+        "defgeneric",
+        "defmethod",
+        "source-order"
+      ]
+    },
+    {
+      "path": "modules/455_global_module_designator.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "defmodule",
+        "defglobal",
+        "deftemplate",
+        "default-dynamic",
+        "deffunction",
+        "source-order"
+      ]
+    },
+    {
+      "path": "modules/455_qualified_function_visibility.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "defmodule",
+        "deffunction",
+        "qualified-names",
+        "module-visibility"
+      ]
+    },
+    {
+      "path": "modules/494_qualified_callable_definitions.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "defmodule",
+        "deffunction",
+        "defgeneric",
+        "defmethod",
+        "qualified-names",
+        "qualified-function-call"
+      ]
+    },
+    {
+      "path": "modules/494_unknown_module_function_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "deffunction",
+        "qualified-names",
+        "missing-module"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/494_unknown_module_method_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "defmethod",
+        "qualified-names",
+        "missing-module"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/455_unknown_global_module_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "defglobal",
+        "missing-module"
+      ],
+      "error": "load"
     }
   ]
 }

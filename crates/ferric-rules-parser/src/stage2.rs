@@ -1218,7 +1218,8 @@ fn interpret_global(elements: &[SExpr], span: Span) -> Result<GlobalConstruct, I
 
     // CLIPS allows an optional module name prefix: (defglobal MAIN ?*x* = 1)
     // If the first element is a plain symbol (not a global var), skip it as
-    // the module qualifier.
+    // the module qualifier. The loader reads and checks it from the source
+    // form, as it does the qualifier in every other construct's name.
     if idx < elements.len() {
         if let Some(Atom::Symbol(_)) = elements[idx].as_atom() {
             idx += 1;

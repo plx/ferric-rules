@@ -324,7 +324,10 @@ fn deffunction_header(form: &SExpr) -> Option<FunctionConstruct> {
         .constructs
         .pop()?
     {
-        Construct::Function(function) => Some(function),
+        Construct::Function(mut function) => {
+            function.name = Engine::construct_local_name(&function.name);
+            Some(function)
+        }
         _ => None,
     }
 }
@@ -970,7 +973,9 @@ impl Engine {
             // Expressions evaluated while a construct is being defined cannot
             // `build` another one; those of a top-level assertion can.
             self.source_load_depth += 1;
-            if let Err(error) = self.load_construct(form, load) {
+            if let Err(error) = self.select_construct_module(items) {
+                load.errors.push(error);
+            } else if let Err(error) = self.load_construct(form, load) {
                 let module = self.module_registry.current_module();
                 self.reject_construct(form, module, error, load);
             }
@@ -991,6 +996,44 @@ impl Engine {
                 column: span.start.column,
             });
         }
+    }
+
+    /// Read a construct's name as CLIPS does, before the rest of the form. A
+    /// `MODULE::` qualifier, or the module a defglobal names, makes that module
+    /// current, and it stays current whether or not the construct is accepted.
+    fn select_construct_module(&mut self, form: &[SExpr]) -> Result<(), LoadError> {
+        let [keyword, name, ..] = form else {
+            return Ok(());
+        };
+        // Stage 2 reports a missing name.
+        let (Some(keyword), Some(raw)) = (keyword.as_symbol(), name.as_symbol()) else {
+            return Ok(());
+        };
+        let syntax_error = |subject: &str| {
+            Self::compile_error_at(
+                &name.span(),
+                &format!("[PRNTUTIL2] Syntax Error: Check appropriate syntax for {subject}."),
+            )
+        };
+        let (module, local) = match (keyword, raw.split_once("::")) {
+            ("defglobal", None) => (raw, None),
+            (_, None) => return Ok(()),
+            ("defglobal", Some(_)) => return Err(syntax_error("defglobal")),
+            ("defmodule", Some(_)) => return Err(syntax_error("module specifier")),
+            (_, Some(("", _))) => return Err(syntax_error("construct name")),
+            (_, Some((module, local))) => (module, Some(local)),
+        };
+        let module = self.module_registry.get_by_name(module).ok_or_else(|| {
+            Self::compile_error_at(
+                &name.span(),
+                &format!("[PRNTUTIL1] Unable to find defmodule {module}."),
+            )
+        })?;
+        self.module_registry.set_current_module(module);
+        if local.is_some_and(|local| local.is_empty() || local.contains("::")) {
+            return Err(syntax_error("construct name"));
+        }
+        Ok(())
     }
 
     /// Record that `form`, written in `module`, was rejected.
@@ -1095,23 +1138,7 @@ impl Engine {
         mut rule: RuleConstruct,
         load: &mut SourceLoad<'_>,
     ) -> Result<(), LoadError> {
-        // Determine the owning module for this rule. If the rule
-        // name is module-qualified (e.g. `MAIN::start`), the
-        // declared module takes precedence over the current module
-        // so that rules like `(defrule MAIN::foo ...)` appearing
-        // inside a `(defmodule REPORT ...)` section still belong
-        // to MAIN for focus-aware dispatch.
-        let qualified = parse_qualified_name(&rule.name)
-            .map_err(|error| Self::compile_error_at(&rule.span, &error))?;
-        let module = match qualified.module_name() {
-            Some(name) => self.module_registry.get_by_name(name).ok_or_else(|| {
-                Self::compile_error_at(
-                    &rule.span,
-                    &format!("unknown module `{name}` for rule `{}`", rule.name),
-                )
-            })?,
-            None => self.module_registry.current_module(),
-        };
+        let module = self.module_registry.current_module();
         self.evaluate_rule_salience(&mut rule, module)?;
         self.declare_rule_query_order(&rule, module)?;
         self.declare_rule_templates(&rule, module);
@@ -1135,7 +1162,7 @@ impl Engine {
         template: TemplateConstruct,
         load: &mut SourceLoad<'_>,
     ) -> Result<(), LoadError> {
-        let (module, _) = self.template_definition_identity(&template)?;
+        let module = self.module_registry.current_module();
         let expressions = || {
             template
                 .slots
@@ -1162,31 +1189,18 @@ impl Engine {
         &mut self,
         facts: &ferric_rules_parser::FactsConstruct,
     ) -> Result<(), LoadError> {
-        let name = parse_qualified_name(&facts.name).map_err(LoadError::Compile)?;
-        let current = self.module_registry.current_module();
-        let module = match name.module_name() {
-            Some(module) => self.module_registry.get_by_name(module).ok_or_else(|| {
-                LoadError::Compile(format!(
-                    "unknown module `{module}` for deffacts `{}`",
-                    facts.name
-                ))
-            })?,
-            None => current,
-        };
+        let module = self.module_registry.current_module();
         self.declare_facts_query_order(&facts.facts, module)?;
         for fact in &facts.facts {
             self.declare_fact_templates(fact, module);
         }
         // Loading only registers the definition; reset asserts its facts.
-        self.module_registry.set_current_module(module);
-        let registered = self.process_deffacts_construct(facts);
-        self.module_registry.set_current_module(current);
-        registered
+        self.process_deffacts_construct(facts)
     }
 
     fn load_function(
         &mut self,
-        function: FunctionConstruct,
+        mut function: FunctionConstruct,
         load: &mut SourceLoad<'_>,
     ) -> Result<(), LoadError> {
         let module = self.module_registry.current_module();
@@ -1204,6 +1218,7 @@ impl Engine {
             module,
         )?;
         load.result.functions.push(function.clone());
+        function.name = Self::construct_local_name(&function.name);
         let callable = CallableDefinition::Function(Box::new(function));
         self.define_or_defer(CallingConstruct::Callable(callable), module, load)
     }
@@ -1214,29 +1229,30 @@ impl Engine {
         load: &mut SourceLoad<'_>,
     ) -> Result<(), LoadError> {
         let module = self.module_registry.current_module();
-        if self.functions.contains(module, &generic.name) {
+        let name = Self::construct_local_name(&generic.name);
+        if self.functions.contains(module, &name) {
             return Err(Self::construct_conflict_error(
                 "defgeneric",
                 "deffunction",
-                &generic.name,
+                &name,
                 &generic.span,
             ));
         }
-        if self.generics.contains(module, &generic.name) {
+        if self.generics.contains(module, &name) {
             return Err(Self::duplicate_definition_error(
                 "defgeneric",
-                &generic.name,
+                &name,
                 &generic.span,
             ));
         }
-        self.register_generic(module, &generic.name);
+        self.register_generic(module, &name);
         load.result.generics.push(generic);
         Ok(())
     }
 
     fn load_method(
         &mut self,
-        method: MethodConstruct,
+        mut method: MethodConstruct,
         load: &mut SourceLoad<'_>,
     ) -> Result<(), LoadError> {
         let module = self.module_registry.current_module();
@@ -1252,6 +1268,7 @@ impl Engine {
             module,
         )?;
         load.result.methods.push(method.clone());
+        method.name = Self::construct_local_name(&method.name);
         let callable = CallableDefinition::Method(Box::new(method));
         self.define_or_defer(CallingConstruct::Callable(callable), module, load)
     }
@@ -1515,7 +1532,7 @@ impl Engine {
         }
     }
 
-    fn template_local_name(raw: &str) -> String {
+    fn construct_local_name(raw: &str) -> String {
         Self::template_ref_parts(raw).1.to_owned()
     }
 
@@ -1567,35 +1584,16 @@ impl Engine {
         ))
     }
 
-    /// Find the owning module and any previous same-name definition.
-    fn template_definition_identity(
+    fn template_defined_in(
         &self,
-        template: &TemplateConstruct,
-    ) -> Result<
-        (
-            crate::modules::ModuleId,
-            Option<ferric_rules_core::TemplateId>,
-        ),
-        LoadError,
-    > {
-        let name = parse_qualified_name(&template.name)
-            .map_err(|message| Self::compile_error_at(&template.span, &message))?;
-        let module = if let Some(module) = name.module_name() {
-            self.module_registry.get_by_name(module).ok_or_else(|| {
-                Self::compile_error_at(
-                    &template.span,
-                    &format!("unknown module `{module}` for template `{}`", template.name),
-                )
-            })?
-        } else {
-            self.module_registry.current_module()
-        };
-        let existing = self.template_defs.iter().find_map(|(id, definition)| {
+        module: crate::modules::ModuleId,
+        local_name: &str,
+    ) -> Option<ferric_rules_core::TemplateId> {
+        self.template_defs.iter().find_map(|(id, definition)| {
             (self.template_modules.get(id) == Some(&module)
-                && Self::template_ref_parts(&definition.name).1 == name.local_name())
-            .then_some(id)
-        });
-        Ok((module, existing))
+                && Self::template_ref_parts(&definition.name).1 == local_name)
+                .then_some(id)
+        })
     }
 
     fn template_in_use_error(template: &TemplateConstruct) -> LoadError {
@@ -1696,7 +1694,9 @@ impl Engine {
         template: &TemplateConstruct,
         result: &mut LoadResult,
     ) -> Result<(), LoadError> {
-        let (owning_module, existing) = self.template_definition_identity(template)?;
+        let owning_module = self.module_registry.current_module();
+        let local_name = Self::construct_local_name(&template.name);
+        let existing = self.template_defined_in(owning_module, &local_name);
         if existing.is_some_and(|id| self.template_is_in_use(id)) {
             return Err(Self::template_in_use_error(template));
         }
@@ -1705,11 +1705,10 @@ impl Engine {
                 &template.span,
                 &format!(
                     "template spelling `{}` already belongs to another module; use a module-qualified declaration such as `MODULE::{}` for a distinct template",
-                    template.name, Self::template_local_name(&template.name)
+                    template.name, local_name
                 ),
             ));
         }
-        let local_name = Self::template_local_name(&template.name);
         if existing.is_none() && self.ordered_identity_is_live(&local_name) {
             return Err(Self::ordered_template_conflict(template));
         }

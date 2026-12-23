@@ -1,0 +1,31 @@
+;; A module-qualified name of any construct kind makes its module current for
+;; the unqualified constructs after it.
+;; Level: interaction
+;; Covers: modules, defmodule, qualified-names, defrule, deftemplate, deffacts, defglobal, deffunction, defgeneric, defmethod, source-order
+(defmodule A (export ?ALL))
+(defmodule B1 (export ?ALL))
+(defrule A::r1 => )
+(defrule after-rule => )
+(defmodule B2)
+(deftemplate A::t1 (slot x))
+(defrule after-template => )
+(defmodule B3)
+(defglobal A ?*g1* = 1)
+(defrule after-global => )
+(defmodule B4)
+(deffunction A::f1 () 1)
+(defrule after-function => )
+(defmodule B5)
+(defgeneric A::k)
+(defrule after-generic => )
+(defmodule B6)
+(defmethod A::k ((?x INTEGER)) ?x)
+(defrule after-method => )
+(defmodule B7)
+(deffacts A::d (seed 1))
+(defrule after-facts => )
+(defrule MAIN::report =>
+  (printout t (get-defrule-list A) crlf)
+  (printout t (get-defrule-list B1) (get-defrule-list B2) (get-defrule-list B3) (get-defrule-list B4) (get-defrule-list B5) (get-defrule-list B6) (get-defrule-list B7) crlf)
+  (printout t (get-deftemplate-list A) (get-defglobal-list A) (get-defglobal-list B3) crlf))
+(defrule after-main => (printout t "main" crlf))

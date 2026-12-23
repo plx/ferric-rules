@@ -300,3 +300,21 @@ fn interleaved_assertions_follow_the_current_module() {
     lines.sort_unstable();
     assert_eq!(lines, ["a 1 2", "b 2 2"]);
 }
+
+/// Issue #455: a qualified construct name makes its module current for the
+/// top-level assertion after it. `value` is visible only in A. CLIPS 6.30
+/// prints `p 1` after `(focus A) (run)`.
+#[test]
+fn assertions_after_a_qualified_name_run_in_its_module() {
+    let mut engine = loaded(
+        "(defmodule A (export ?ALL))
+         (defmodule B)
+         (deffunction A::value () 1)
+         (assert (p (value)))
+         (defrule A::show (p ?x) => (printout t \"p \" ?x crlf))
+         (defmodule C)",
+    );
+    engine.set_focus("A").unwrap();
+    assert_eq!(run(&mut engine), 1);
+    assert_eq!(engine.get_output("t"), Some("p 1\n"));
+}
