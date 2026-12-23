@@ -13263,6 +13263,160 @@
         "assert-string",
         "build"
       ]
+    },
+    {
+      "path": "queries/465_fact_designator_notices.clp",
+      "level": "boundary",
+      "covers": [
+        "queries",
+        "fact-address",
+        "missing-index",
+        "negative-index",
+        "wrong-type",
+        "recoverable-notice"
+      ],
+      "recoverable_fact_notices": true
+    },
+    {
+      "path": "queries/465_match_time_fact_notices.clp",
+      "level": "interaction",
+      "covers": [
+        "queries",
+        "test",
+        "predicate-constraint",
+        "recoverable-notice"
+      ],
+      "recoverable_fact_notices": true
+    },
+    {
+      "path": "procedural/472_funcall_specialized_parsers.clp",
+      "level": "interaction",
+      "covers": [
+        "procedural",
+        "funcall",
+        "eval",
+        "return",
+        "break",
+        "bind",
+        "template-default",
+        "recoverable-notice"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "stdlib/495_sort_predicate_notices.clp",
+      "level": "boundary",
+      "covers": [
+        "stdlib",
+        "sort",
+        "deffunction",
+        "defgeneric",
+        "module-visibility",
+        "recoverable-notice"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "facts/466_retract_star.clp",
+      "level": "boundary",
+      "covers": [
+        "facts",
+        "retract",
+        "initial-fact",
+        "fact-index",
+        "fact-query",
+        "not",
+        "reset",
+        "salience"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "facts/466_retract_failing_target.clp",
+      "level": "boundary",
+      "covers": [
+        "facts",
+        "retract",
+        "deffunction",
+        "not",
+        "join",
+        "runtime-error",
+        "reset",
+        "salience"
+      ],
+      "resets": 2,
+      "error": "run"
+    },
+    {
+      "path": "facts/454_void_single_slot.clp",
+      "level": "boundary",
+      "covers": [
+        "facts",
+        "deftemplate",
+        "slot",
+        "default",
+        "deffacts",
+        "assert",
+        "modify",
+        "duplicate",
+        "void"
+      ]
+    },
+    {
+      "path": "io/452_uppercase_t_channel.clp",
+      "level": "basic",
+      "covers": [
+        "io",
+        "printout",
+        "format",
+        "logical-name",
+        "defglobal",
+        "deffunction"
+      ]
+    },
+    {
+      "path": "io/452_computed_printout_channel.clp",
+      "level": "basic",
+      "covers": [
+        "io",
+        "printout",
+        "logical-name",
+        "defglobal",
+        "deffunction",
+        "bind",
+        "salience"
+      ]
+    },
+    {
+      "path": "facts/456_mutation_slot_order.clp",
+      "level": "interaction",
+      "covers": [
+        "facts",
+        "deftemplate",
+        "assert",
+        "modify",
+        "duplicate",
+        "evaluation-order",
+        "defglobal",
+        "deffunction"
+      ]
+    },
+    {
+      "path": "facts/466_retract_initial_fact_target.clp",
+      "level": "boundary",
+      "covers": [
+        "facts",
+        "retract",
+        "initial-fact",
+        "deffunction",
+        "not",
+        "join",
+        "runtime-error",
+        "reset",
+        "salience"
+      ],
+      "resets": 2,
+      "error": "run"
     }
   ]
 }

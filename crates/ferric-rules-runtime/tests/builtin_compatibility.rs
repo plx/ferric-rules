@@ -558,3 +558,50 @@ fn invalid_callable_replacement_retains_previous_body_and_later_definitions() {
     assert_eq!(engine.get_output("t"), Some("7|8\n"));
     assert!(engine.action_diagnostics().is_empty());
 }
+
+/// CLIPS 6.30 checks a `sort` predicate before it evaluates the values, prints
+/// one notice and returns FALSE. Only the predicate's own error stops the rule.
+#[test]
+fn sort_reports_an_unusable_predicate_and_continues() {
+    let notice = |expected: &str| {
+        format!("[ARGACCES5] Function sort expected argument #1 to be of type {expected}\n")
+    };
+    let unknown = notice("function name, deffunction name, or defgeneric name");
+    let deffunction = notice("deffunction name expecting two arguments");
+    for (call, expected) in [
+        ("(sort nosuch (value))", unknown.clone()),
+        ("(sort MAIN::gt (value))", unknown),
+        ("(sort one (value))", deffunction.clone()),
+        ("(sort one)", deffunction),
+        (
+            "(sort not (value))",
+            notice("function name expecting two arguments"),
+        ),
+    ] {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        engine
+            .load_str(&format!(
+                "(deffunction gt (?a ?b) (> ?a ?b))
+                 (deffunction one (?a) FALSE)
+                 (deffunction value () (printout t \"evaluated\") 1)
+                 (defrule r => (printout t {call} \" after\"))"
+            ))
+            .unwrap();
+        let result = engine.run(RunLimit::Unlimited).unwrap();
+        assert_eq!(result.halt_reason, HaltReason::AgendaEmpty, "{call}");
+        assert_eq!(engine.get_output("t"), Some("FALSE after"), "{call}");
+        assert_eq!(
+            engine.get_output("werror"),
+            Some(expected.as_str()),
+            "{call}"
+        );
+    }
+
+    let mut engine = Engine::new(EngineConfig::utf8());
+    engine
+        .load_str("(defrule r => (printout t (sort + 1 b) \" after\"))")
+        .unwrap();
+    let result = engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(result.halt_reason, HaltReason::ActionError);
+    assert_eq!(engine.get_output("t"), None);
+}

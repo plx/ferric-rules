@@ -43,13 +43,21 @@ pub(crate) struct SlotEvaluationError {
 /// How a void result (such as `printout`'s) is treated in a slot expression.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VoidPolicy {
-    /// Supplied slot fields: a void multislot element is omitted.
-    Omit,
-    /// Dynamic defaults: a void single-field value becomes `nil`, and a void
-    /// multislot element is omitted.
+    /// Supplied slots and dynamic defaults: as in CLIPS 6.30, a void
+    /// single-field value becomes `nil`, and a void multislot element is
+    /// omitted.
     NilOrOmit,
     /// Static defaults: CLIPS 6.30 rejects any void result (CSTRNCHK1).
     Reject,
+}
+
+/// The symbol that a void single-field slot value is stored as.
+pub(crate) fn nil(engine: &mut Engine) -> Result<Value, String> {
+    engine
+        .symbol_table
+        .intern_symbol("nil", engine.config.string_encoding)
+        .map(Value::Symbol)
+        .map_err(|error| error.to_string())
 }
 
 /// Evaluate one complete slot; multifield expressions splice into the aggregate.
@@ -69,12 +77,7 @@ fn evaluate_expressions(
         };
         let mut value = evaluator::eval_inner(ctx, expression)?;
         if void_policy == VoidPolicy::NilOrOmit && matches!(value, Value::Void) {
-            value = Value::Symbol(
-                ctx.engine
-                    .symbol_table
-                    .intern_symbol("nil", ctx.engine.config.string_encoding)
-                    .map_err(|error| SlotFailure::Invalid(error.to_string()))?,
-            );
+            value = nil(ctx.engine).map_err(SlotFailure::Invalid)?;
         }
         if matches!(value, Value::Multifield(_) | Value::Void) {
             return Err(SlotFailure::Invalid(format!(
@@ -113,7 +116,7 @@ fn evaluate_actions(
             evaluator::from_action_expr(field, &mut ctx.engine.symbol_table, &ctx.engine.config)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    evaluate_expressions(ctx, slot_type, name, &expressions, VoidPolicy::Omit)
+    evaluate_expressions(ctx, slot_type, name, &expressions, VoidPolicy::NilOrOmit)
 }
 
 pub(crate) fn evaluate_dynamic(
@@ -190,9 +193,9 @@ fn with_dynamic_context<T>(
         compact_fact_bindings: None,
         allow_engine_effects: ctx.allow_engine_effects,
     };
-    // A default is not lexically inside the asserting callable or loop, so a
-    // `return` or `break` reached through `funcall` must not escape into it:
-    // callers contain control signals in the result.
+    // A default is not lexically inside the asserting callable or loop. Loading
+    // rejects a `return` or `break` written there and `funcall` refuses both;
+    // callers still contain a control signal in the result as a backstop.
     // The counter makes `clear` refuse while a fact initializer is running.
     child.engine.active_fact_initializers += 1;
     let result = evaluate(&mut child);
@@ -271,7 +274,7 @@ fn evaluate_slots_inner(
                 continue;
             }
             SlotSource::Exprs(expressions) => {
-                evaluate_expressions(ctx, slot_type, name, expressions, VoidPolicy::Omit)
+                evaluate_expressions(ctx, slot_type, name, expressions, VoidPolicy::NilOrOmit)
             }
             SlotSource::Actions(fields) => evaluate_actions(ctx, slot_type, name, fields),
             SlotSource::Default => match &template.dynamic_defaults[index] {

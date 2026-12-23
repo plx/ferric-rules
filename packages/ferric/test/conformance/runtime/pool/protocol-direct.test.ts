@@ -275,14 +275,14 @@ test("E-007 direct pool worker diagnostics and unknown errors are structured", a
     await request(worker, "__init", [{
       specs: [{
         name: "rules",
-        source: "(defrule bad-channel (channel ?ch) => (printout ?ch \"bad\" crlf))",
+        source: "(defrule bad-channel (channel ?ch) => (printout (create$ ?ch) \"bad\" crlf))",
       }],
     }]);
 
     await request(worker, "assertFact", ["rules", "channel", "dynamic"]);
     await request(worker, "__batched_run", ["rules", 1, null]);
 
-    // Dynamic printout channel errors are accumulated as non-fatal diagnostics;
+    // Multifield printout channel errors are accumulated as non-fatal diagnostics;
     // this covers the diagnostics protocol without relying on a thrown error.
     const diagnostics = await request(worker, "getDiagnostics", ["rules"]) as string[];
     assert.ok(

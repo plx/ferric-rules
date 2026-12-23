@@ -353,6 +353,52 @@ first 1,000 and one final error. `ParseErrorKind` has two new variants for
 these, `TokenLimitExceeded` and `ErrorLimitExceeded`, which exhaustive matches
 must handle.
 
+## Pre-1.0 recoverable notices
+
+These cases now print the notice that CLIPS 6.30 prints on `werror`, and the
+rule continues. `ferric run` and the REPL show the new lines, and a host that
+treats any `werror` text as a failure sees them. The fact and focus calls were
+silent before and still return the same values:
+
+- A missing fact index prints `[PRNTUTIL1]` from `retract`, `modify`,
+  `duplicate`, `fact-slot-names` and `fact-slot-value`.
+- A negative index to `retract`, a negative index or wrong-type designator to a
+  `fact-*` function, and an argument of `fact-index` that is not a fact address
+  print `[ARGACCES5]`.
+- `focus` on a missing module prints `[PRNTUTIL1]`.
+- `funcall` of a function that CLIPS parses specially, such as `return`,
+  `break`, `bind`, `progn`, `if` or `assert`, prints `[ARGACCES5]` and returns
+  `FALSE` without evaluating its operands. `return` and `break` previously acted
+  on the enclosing function or loop, `progn` ran its operands, and `bind` and
+  `assert` stopped the rule. Write the call directly instead.
+- `sort` with a predicate name that reaches no function, is module-qualified, or
+  names a function that cannot take two arguments prints `[ARGACCES5]` and
+  returns `FALSE` without evaluating the values to sort. These calls previously
+  stopped the rule, except that a qualified name could sort and a predicate with
+  the wrong parameter count returned `()` when there was nothing to compare.
+
+## Pre-1.0 retract targets
+
+- `(retract *)` retracts every fact, including `initial-fact`, and the rule
+  continues; it previously stopped the rule. The initial fact returns at the
+  next reset.
+- A `retract` target whose evaluation fails, or that names the protected
+  initial fact, no longer keeps the later targets. They are retracted first and
+  the rule then stops, as for a target of the wrong type.
+
+## Pre-1.0 void slot values
+
+A void result supplied for a single-field slot, such as `(n (printout t ""))`,
+is stored as the symbol `nil` in `assert`, `deffacts`, `modify` and `duplicate`,
+as in CLIPS. It was previously an error that stopped the reset or the rule.
+
+## Pre-1.0 output channel names
+
+- `printout` and `format` to `T` write to the channel `t`, as in CLIPS. The text
+  previously went to a separate channel; read `t` instead of `T`.
+- The channel of `printout` in a rule may be a variable, global or call, as it
+  already could in a deffunction. A computed channel previously stopped the rule.
+
 ## Pre-1.0 shell and inspection changes
 
 The fixes for issue #413 change these command-line and inspection behaviors:

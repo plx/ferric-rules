@@ -7,6 +7,7 @@ mod host;
 use ferric_rules::core::ConflictResolutionStrategy;
 use ferric_rules::runtime::{
     Engine, EngineConfig, HaltReason, RunLimit, SerializationError, SerializationFormat,
+    STANDARD_CHANNELS,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -89,18 +90,32 @@ struct Gap {
     observed: Observation,
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Observation {
     phase: String,
+    /// Text written to `t`.
     output: String,
-    /// `[SCANNER1]` notices, as written to `wwarning` then `werror`.
+    /// Text written to `wwarning` and `werror`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     notices: String,
     diagnostics: Vec<String>,
+    /// Text of every standard channel in emission order. CLIPS prints them all
+    /// to stdout, so this is what a golden is compared with. A gap entry
+    /// records the other fields.
+    #[serde(skip)]
+    stream: String,
 }
 
 impl Observation {
+    /// Whether this is the observation a gap entry records.
+    fn is(&self, recorded: &Self) -> bool {
+        self.phase == recorded.phase
+            && self.output == recorded.output
+            && self.notices == recorded.notices
+            && self.diagnostics == recorded.diagnostics
+    }
+
     fn failed(mut self, phase: &str, diagnostic: String) -> Self {
         self.phase = phase.into();
         self.diagnostics.push(diagnostic);
@@ -108,161 +123,33 @@ impl Observation {
     }
 }
 
-/// CLIPS scanner notices. CLIPS writes them to its warning and error routers,
-/// which share stdout with `t` in the reference run; Ferric keeps routers apart.
-const NOTICES: [(&str, &str); 2] = [
-    (
-        "wwarning",
-        "[SCANNER1] WARNING: Over or underflow of long long integer.\n",
-    ),
-    (
-        "werror",
-        "\n[SCANNER1] Encountered End-Of-File while scanning a string\n",
-    ),
-];
-
-/// A CLIPS golden split into `t` output and its notices (warnings, then
-/// errors). Bytes stay exact: a golden need not be valid UTF-8.
-struct Golden {
-    output: Vec<u8>,
-    notices: Vec<u8>,
-}
-
-fn golden(
-    bytes: &[u8],
-    error: Option<ErrorPhase>,
-    recoverable_fact_notices: bool,
-    recoverable_control_notices: bool,
-    recoverable_random_notices: bool,
-) -> Golden {
-    let mut output = Vec::new();
-    let mut found: [Vec<u8>; 2] = Default::default();
-    let mut rest = bytes;
-    'scan: while let Some((&first, tail)) = rest.split_first() {
-        if recoverable_random_notices {
-            if let Some(length) = random_notice_length(rest) {
-                rest = &rest[length..];
-                continue 'scan;
-            }
+/// Split run-time error text into the program's output and the diagnostics
+/// CLIPS adds to it. Bytes stay exact: a golden need not be valid UTF-8.
+fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
+    // These parser diagnostics start with their own newline even when eval
+    // or assert-string is called midway through a printout. Remove exactly
+    // that newline, preserving any preceding newline printed by the program.
+    const PARSER_PREFIXES: &[&[u8]] = &[b"[EXPRNPSR3] ", b"[PRCDRPSR2] ", b"[PRNTUTIL2] "];
+    let bytes: Vec<u8> = bytes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &byte)| {
+            (!(byte == b'\n'
+                && PARSER_PREFIXES
+                    .iter()
+                    .any(|prefix| bytes[index + 1..].starts_with(prefix))))
+            .then_some(byte)
+        })
+        .collect();
+    let (mut output, mut diagnostics) = (Vec::new(), Vec::new());
+    for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+        let (printed, diagnostic) = line.split_at(diagnostic_offset(line).unwrap_or(line.len()));
+        output.extend_from_slice(printed);
+        if !diagnostic.is_empty() {
+            diagnostics.push(diagnostic.to_vec());
         }
-        if recoverable_fact_notices {
-            if let Some(length) = fact_notice_length(rest) {
-                rest = &rest[length..];
-                continue 'scan;
-            }
-        }
-        if recoverable_control_notices {
-            if let Some(length) = control_notice_length(rest) {
-                rest = &rest[length..];
-                continue 'scan;
-            }
-        }
-        for (index, (_, notice)) in NOTICES.iter().enumerate() {
-            if let Some(after) = rest.strip_prefix(notice.as_bytes()) {
-                found[index].extend_from_slice(notice.as_bytes());
-                rest = after;
-                continue 'scan;
-            }
-        }
-        output.push(first);
-        rest = tail;
     }
-    if error == Some(ErrorPhase::Run) {
-        // These parser diagnostics start with their own newline even when eval
-        // or assert-string is called midway through a printout. Remove exactly
-        // that newline, preserving any preceding newline printed by the program.
-        const PARSER_PREFIXES: &[&[u8]] = &[b"[EXPRNPSR3] ", b"[PRCDRPSR2] ", b"[PRNTUTIL2] "];
-        output = output
-            .iter()
-            .enumerate()
-            .filter_map(|(index, &byte)| {
-                (!(byte == b'\n'
-                    && PARSER_PREFIXES
-                        .iter()
-                        .any(|prefix| output[index + 1..].starts_with(prefix))))
-                .then_some(byte)
-            })
-            .collect();
-        output = output
-            .split_inclusive(|&byte| byte == b'\n')
-            .flat_map(|line| &line[..diagnostic_offset(line).unwrap_or(line.len())])
-            .copied()
-            .collect();
-    }
-    let [warnings, errors] = found;
-    Golden {
-        output,
-        notices: [warnings, errors].concat(),
-    }
-}
-
-/// Only these exact recoverable fact-designator notices may be omitted. In
-/// particular, fatal slot/operand errors and other bracketed output stay intact.
-fn fact_notice_length(bytes: &[u8]) -> Option<usize> {
-    fn digits_then(bytes: &[u8], suffix: &[u8], nonzero: bool) -> bool {
-        let count = bytes
-            .iter()
-            .take_while(|byte| byte.is_ascii_digit())
-            .count();
-        count > 0 && (!nonzero || bytes[0] != b'0') && &bytes[count..] == suffix
-    }
-    let length = bytes.iter().position(|&byte| byte == b'\n')? + 1;
-    let line = &bytes[..length];
-    if let Some(index) = line.strip_prefix(b"[PRNTUTIL1] Unable to find fact f-") {
-        return digits_then(index, b".\n", false).then_some(length);
-    }
-    let function = line.strip_prefix(b"[ARGACCES5] Function ")?;
-    if function == b"fact-index expected argument #1 to be of type fact-address\n" {
-        return Some(length);
-    }
-    if let Some(argument) = function.strip_prefix(b"retract expected argument #") {
-        return digits_then(
-            argument,
-            b" to be of type fact-address, fact-index, or the symbol *\n",
-            true,
-        )
-        .then_some(length);
-    }
-    [
-        "fact-existp",
-        "fact-relation",
-        "fact-slot-names",
-        "fact-slot-value",
-    ]
-    .iter()
-    .any(|name| {
-        function.strip_prefix(name.as_bytes())
-            == Some(b" expected argument #1 to be of type fact-address or fact-index\n".as_slice())
-    })
-    .then_some(length)
-}
-
-const RANDOM_NOTICE: &[u8] =
-    b"[MISCFUN3] Function random expected argument #1 to be less than argument #2\n";
-
-const RANDOM_ARITY_NOTICE: &[u8] = b"[MISCFUN2] Function random expected either 0 or 2 arguments\n";
-
-fn random_notice_length(bytes: &[u8]) -> Option<usize> {
-    [RANDOM_NOTICE, RANDOM_ARITY_NOTICE]
-        .into_iter()
-        .find(|notice| bytes.starts_with(notice))
-        .map(<[u8]>::len)
-}
-
-fn control_notice_length(bytes: &[u8]) -> Option<usize> {
-    const MODULE: &[u8] = b"[PRNTUTIL1] Unable to find defmodule ";
-    const CLEAR: &[u8] = b"[CONSTRCT1] Some constructs are still in use. Clear cannot continue.\n";
-    if bytes.starts_with(CLEAR) {
-        return Some(CLEAR.len());
-    }
-    let name = bytes.strip_prefix(MODULE)?;
-    let end = name.iter().position(|&byte| byte == b'\n')?;
-    let name = name[..end].strip_suffix(b".")?;
-    (!name.is_empty()
-        && name
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_:-".contains(byte)))
-    .then_some(MODULE.len() + end + 1)
+    (output, diagnostics)
 }
 
 /// CLIPS rejects a `build` that would redefine a deftemplate in use with
@@ -298,27 +185,27 @@ fn build_notice_line(name: &[u8]) -> Vec<u8> {
     .concat()
 }
 
-/// Move CLIPS's recoverable build rejections out of a golden: return the
-/// golden without them and their notices, in order.
-fn split_build_notices(bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    let (mut output, mut notices) = (Vec::new(), Vec::new());
+/// Replace each of CLIPS's recoverable build rejections in a golden with its
+/// notice line.
+fn normalize_clips_build_notices(bytes: &[u8]) -> Vec<u8> {
+    let mut output = Vec::new();
     let mut rest = bytes;
     while let Some((&first, tail)) = rest.split_first() {
         if let Some((length, name)) = build_notice(rest) {
-            notices.extend(build_notice_line(name));
+            output.extend(build_notice_line(name));
             rest = &rest[length..];
         } else {
             output.push(first);
             rest = tail;
         }
     }
-    (output, notices)
+    output
 }
 
 /// Ferric reports a rejected `build` with its own load error text, one line
 /// per rejection. Compare each such line as CLIPS's notice for the same
-/// deftemplate, so the count and names must still agree.
-fn normalize_ferric_build_notices(notices: &str) -> String {
+/// deftemplate, so the count, order and names must still agree.
+fn normalize_ferric_build_notices(output: &str) -> String {
     fn rejected_name(line: &str) -> Option<&str> {
         let rest = line.strip_prefix("compile error: ")?;
         let (rest, suffix) = match rest.strip_prefix("[CSTRCPSR4] cannot redefine template `") {
@@ -334,7 +221,7 @@ fn normalize_ferric_build_notices(notices: &str) -> String {
         (!name.is_empty() && !name.contains(char::is_whitespace) && number(line) && number(column))
             .then_some(name)
     }
-    notices
+    output
         .split_inclusive('\n')
         .map(|line| {
             rejected_name(line).map_or_else(
@@ -343,112 +230,6 @@ fn normalize_ferric_build_notices(notices: &str) -> String {
             )
         })
         .collect()
-}
-
-/// CLIPS's recoverable template and construct introspection notices: a
-/// missing deftemplate, a first argument that does not name a deftemplate or
-/// defmodule, or a `funcall` name that reaches no visible function. Return the
-/// notice's length.
-fn introspection_notice_length(bytes: &[u8]) -> Option<usize> {
-    const TEMPLATE: &[u8] = b"[PRNTUTIL1] Unable to find deftemplate ";
-    const ARGUMENT: &[u8] = b"[ARGACCES5] Function ";
-    const TEMPLATE_QUERIES: [&str; 10] = [
-        "deftemplate-slot-names",
-        "deftemplate-slot-allowed-values",
-        "deftemplate-slot-types",
-        "deftemplate-slot-default-value",
-        "deftemplate-slot-defaultp",
-        "deftemplate-slot-existp",
-        "deftemplate-slot-multip",
-        "deftemplate-slot-singlep",
-        "deftemplate-slot-range",
-        "deftemplate-slot-cardinality",
-    ];
-    const CONSTRUCT_LISTS: [&str; 3] = [
-        "get-defrule-list",
-        "get-deftemplate-list",
-        "get-defglobal-list",
-    ];
-    let length = bytes.iter().position(|&byte| byte == b'\n')? + 1;
-    let line = &bytes[..length];
-    if let Some(name) = line.strip_prefix(TEMPLATE) {
-        let name = name.strip_suffix(b".\n")?;
-        return (!name.is_empty()
-            && name
-                .iter()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_:-".contains(byte)))
-        .then_some(length);
-    }
-    let function = line.strip_prefix(ARGUMENT)?;
-    let expected = |functions: &[&str], kind: &[u8]| {
-        functions.iter().any(|name| {
-            function
-                .strip_prefix(name.as_bytes())
-                .and_then(|rest| rest.strip_prefix(b" expected argument #1 to be of type "))
-                .and_then(|rest| rest.strip_suffix(b" name\n"))
-                == Some(kind)
-        })
-    };
-    (expected(&TEMPLATE_QUERIES, b"deftemplate")
-        || expected(&CONSTRUCT_LISTS, b"defmodule")
-        || expected(&["funcall"], b"function, deffunction, or generic function"))
-    .then_some(length)
-}
-
-/// Move CLIPS's recoverable introspection notices out of a golden: return the
-/// golden without them and the notices, in order. Ferric prints them on
-/// `werror`, so they are compared exactly.
-fn split_introspection_notices(bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    let (mut output, mut notices) = (Vec::new(), Vec::new());
-    let mut rest = bytes;
-    while let Some((&first, tail)) = rest.split_first() {
-        if let Some(length) = introspection_notice_length(rest) {
-            notices.extend_from_slice(&rest[..length]);
-            rest = &rest[length..];
-        } else {
-            output.push(first);
-            rest = tail;
-        }
-    }
-    (output, notices)
-}
-
-/// The golden a corpus case's program is compared with.
-fn case_golden(case: &Case, bytes: &[u8], error: Option<ErrorPhase>) -> Golden {
-    let (bytes, build_notices) = if case.recoverable_build_notices {
-        split_build_notices(bytes)
-    } else {
-        (bytes.to_vec(), Vec::new())
-    };
-    let (bytes, introspection_notices) = if case.recoverable_introspection_notices {
-        split_introspection_notices(&bytes)
-    } else {
-        (bytes, Vec::new())
-    };
-    let mut expected = golden(
-        &bytes,
-        error,
-        case.recoverable_fact_notices,
-        case.recoverable_control_notices,
-        case.recoverable_random_notices,
-    );
-    expected.notices.extend(build_notices);
-    expected.notices.extend(introspection_notices);
-    expected
-}
-
-fn strip_control_notices(bytes: &[u8]) -> Vec<u8> {
-    let mut output = Vec::new();
-    let mut rest = bytes;
-    while let Some((&first, tail)) = rest.split_first() {
-        if let Some(length) = control_notice_length(rest) {
-            rest = &rest[length..];
-        } else {
-            output.push(first);
-            rest = tail;
-        }
-    }
-    output
 }
 
 /// CLIPS may append an error to a partially printed line. Keep the program's
@@ -485,7 +266,7 @@ fn diagnostic_offset(line: &[u8]) -> Option<usize> {
     })
 }
 
-/// A CLIPS diagnostic line: `[CODE123] message`.
+/// Text that starts with a CLIPS diagnostic: `[CODE123] message`.
 fn is_diagnostic(line: &[u8]) -> bool {
     let Some(rest) = line.strip_prefix(b"[") else {
         return false;
@@ -497,6 +278,17 @@ fn is_diagnostic(line: &[u8]) -> bool {
         .count();
     letters > 0 && digits > 0 && rest[letters + digits..].starts_with(b"] ")
 }
+
+/// Whether a golden holds a CLIPS diagnostic, at the start of a line or after
+/// other text. The two scanner notices may appear in any case.
+fn has_diagnostic(golden: &[u8]) -> bool {
+    (0..golden.len()).any(|index| {
+        let text = &golden[index..];
+        is_diagnostic(text) && !text.starts_with(SCANNER_NOTICE)
+    })
+}
+
+const SCANNER_NOTICE: &[u8] = b"[SCANNER1] ";
 
 /// Frame input as CLIPS reads `stdin` lines: a CR or an LF ends each line.
 fn input_lines(input: &str) -> impl Iterator<Item = &str> {
@@ -545,41 +337,39 @@ fn split_rules(source: &str) -> Option<(&str, &str)> {
 /// Serialize and restore, or `None` when JSON cannot hold a non-finite float.
 fn restored(engine: &Engine, format: SerializationFormat) -> Option<Result<Engine, String>> {
     match engine.serialize(format) {
-        Ok(bytes) => Some(Engine::deserialize(&bytes, format).map_err(|error| error.to_string())),
+        Ok(bytes) => Some(
+            Engine::deserialize(&bytes, format)
+                .map(|mut engine| {
+                    engine.enable_output_events();
+                    engine
+                })
+                .map_err(|error| error.to_string()),
+        ),
         Err(SerializationError::Encode(_)) if format == SerializationFormat::Json => None,
         Err(error) => Some(Err(error.to_string())),
     }
 }
 
-/// Load source, dropping the notices the load itself writes: CLIPS prints
-/// those before the output that a golden holds.
-fn load(engine: &mut Engine, source: &str) -> Result<(), Vec<String>> {
-    let result = engine.load_str(source);
-    for (router, _) in NOTICES {
-        engine.clear_output_channel(router);
-    }
-    match result {
-        Ok(_) => Ok(()),
-        Err(errors) => Err(errors.iter().map(ToString::to_string).collect()),
-    }
-}
-
 /// Move printed output and diagnostics from the engine into `observation`.
 fn drain(engine: &mut Engine, observation: &mut Observation) {
-    observation
-        .output
-        .push_str(engine.get_output("t").unwrap_or(""));
-    engine.clear_output_channel("t");
-    for (router, _) in NOTICES {
-        observation
-            .notices
-            .push_str(engine.get_output(router).unwrap_or(""));
-        engine.clear_output_channel(router);
+    for (channel, text) in engine.drain_output_events() {
+        record(observation, &channel, &text);
     }
     observation
         .diagnostics
         .extend(engine.action_diagnostics().iter().map(ToString::to_string));
     engine.clear_action_diagnostics();
+}
+
+fn record(observation: &mut Observation, channel: &str, text: &str) {
+    if STANDARD_CHANNELS.contains(&channel) {
+        observation.stream.push_str(text);
+    }
+    match channel {
+        "t" => observation.output.push_str(text),
+        "wwarning" | "werror" => observation.notices.push_str(text),
+        _ => {}
+    }
 }
 
 /// Run a program, or return `None` when `mode` does not apply to it.
@@ -601,12 +391,16 @@ fn observe(case: &Case, source: &str, input: Option<&str>, mode: Mode) -> Option
         output: String::new(),
         notices: String::new(),
         diagnostics: Vec::new(),
+        stream: String::new(),
     };
-    if let Err(errors) = load(&mut engine, early) {
+    engine.enable_output_events();
+    if let Err(errors) = engine.load_str(early) {
         observation.phase = "load".into();
-        observation.diagnostics = errors;
+        observation.diagnostics = errors.iter().map(ToString::to_string).collect();
         return Some(observation);
     }
+    // CLIPS prints load output before the frame that the golden holds.
+    engine.drain_output_events();
     for index in 0..case.resets {
         if let Err(error) = engine.reset() {
             return Some(observation.failed("reset", error.to_string()));
@@ -619,13 +413,22 @@ fn observe(case: &Case, source: &str, input: Option<&str>, mode: Mode) -> Option
                     Err(error) => return Some(observation.failed("restore", error)),
                 };
             }
-            if let Err(errors) = load(&mut engine, late) {
+            if let Err(errors) = engine.load_str(late) {
                 observation.phase = "load".into();
-                observation.diagnostics = errors;
+                observation.diagnostics = errors.iter().map(ToString::to_string).collect();
                 return Some(observation);
             }
         }
-        engine.clear_output_channel("t");
+        // The same holds for `t` output of a late load and for the notices of
+        // integers clamped while it is read; any other notice from there or
+        // from the reset still fails the comparison.
+        for (channel, text) in engine.drain_output_events() {
+            let clamped_in_late_source =
+                index == 0 && mode.late_rules && text.contains("[SCANNER1]");
+            if channel != "t" && !clamped_in_late_source {
+                record(&mut observation, &channel, &text);
+            }
+        }
         if let Some(input) = input {
             for line in input_lines(input) {
                 engine.push_input(line);
@@ -678,9 +481,15 @@ fn observe(case: &Case, source: &str, input: Option<&str>, mode: Mode) -> Option
 
 /// Whether Ferric's observation agrees with the CLIPS golden. `ordered`
 /// false compares the printed lines as a multiset.
+///
+/// A program that succeeds must print the golden byte for byte, including the
+/// place of each recoverable notice in the program's output. After a run-time
+/// error the output must be the golden without its diagnostics, whose text
+/// Ferric words differently, and every notice that Ferric does print must be
+/// one of them, in their order.
 fn conforms(
     error: Option<ErrorPhase>,
-    expected: &Golden,
+    expected: &[u8],
     actual: &Observation,
     ordered: bool,
 ) -> bool {
@@ -690,19 +499,33 @@ fn conforms(
         lines
     }
     // Compare bytes, so a golden that is not valid UTF-8 never matches.
-    let output = if ordered {
-        actual.output.as_bytes() == expected.output
-    } else {
-        lines(actual.output.as_bytes()) == lines(&expected.output)
+    let printed = |expected: &[u8], actual: &[u8]| {
+        if ordered {
+            actual == expected
+        } else {
+            lines(actual) == lines(expected)
+        }
     };
-    let printed = output && actual.notices.as_bytes() == expected.notices;
+    let stream = actual.stream.as_bytes();
     match error {
-        None => actual.phase == "complete" && actual.diagnostics.is_empty() && printed,
+        None => {
+            actual.phase == "complete" && actual.diagnostics.is_empty() && printed(expected, stream)
+        }
         Some(ErrorPhase::Load) => actual.phase == "load",
         Some(ErrorPhase::Run) => {
+            let (expected, mut diagnostics) = split_diagnostics(expected);
+            let (output, mut notices) = split_diagnostics(stream);
+            if !ordered {
+                diagnostics.sort_unstable();
+                notices.sort_unstable();
+            }
+            let mut diagnostics = diagnostics.iter();
             matches!(actual.phase.as_str(), "complete" | "run")
                 && !actual.diagnostics.is_empty()
-                && printed
+                && printed(&expected, &output)
+                && notices
+                    .iter()
+                    .all(|notice| diagnostics.any(|diagnostic| diagnostic == notice))
         }
     }
 }
@@ -727,17 +550,8 @@ fn fixture_files(directory: &Path, root: &Path, paths: &mut BTreeSet<String>) {
 /// The runner strips only listed run-time diagnostics; an unlisted code would
 /// otherwise surface as an unexplained output mismatch.
 fn assert_run_diagnostics_are_listed(case: &Case, expected: &[u8]) {
-    for line in golden(
-        expected,
-        None,
-        case.recoverable_fact_notices,
-        case.recoverable_control_notices,
-        case.recoverable_random_notices,
-    )
-    .output
-    .split(|&byte| byte == b'\n')
-    {
-        if is_diagnostic(line) {
+    for line in expected.split(|&byte| byte == b'\n') {
+        if is_diagnostic(line) && !line.starts_with(SCANNER_NOTICE) {
             let code = line.split(|&byte| byte == b' ').next().unwrap_or(line);
             assert_eq!(
                 diagnostic_offset(line),
@@ -750,48 +564,14 @@ fn assert_run_diagnostics_are_listed(case: &Case, expected: &[u8]) {
     }
 }
 
-/// A case that opts in to recoverable notices must succeed and its golden
-/// must hold at least one notice of each kind it allows.
-fn assert_recoverable_notices_are_present(case: &Case, expected: &[u8]) {
-    if case.recoverable_fact_notices {
-        assert!(case.error.is_none(), "recoverable notices require success");
-        assert!(
-            (0..expected.len()).any(|index| fact_notice_length(&expected[index..]).is_some()),
-            "missing recoverable fact notice: {}",
-            case.path
-        );
-    }
-    if case.recoverable_control_notices {
-        assert!(case.error.is_none(), "recoverable notices require success");
-        assert!(
-            (0..expected.len()).any(|index| control_notice_length(&expected[index..]).is_some()),
-            "missing recoverable control notice: {}",
-            case.path
-        );
-    }
-    if case.recoverable_random_notices {
-        assert!(case.error.is_none(), "recoverable notices require success");
-        assert!(
-            (0..expected.len()).any(|index| random_notice_length(&expected[index..]).is_some()),
-            "missing recoverable random notice: {}",
-            case.path
-        );
-    }
-    if case.recoverable_build_notices {
-        assert!(case.error.is_none(), "recoverable notices require success");
-        assert!(
-            !split_build_notices(expected).1.is_empty(),
-            "missing recoverable build notice: {}",
-            case.path
-        );
-    }
-    if case.recoverable_introspection_notices {
-        assert!(case.error.is_none(), "recoverable notices require success");
-        assert!(
-            !split_introspection_notices(expected).1.is_empty(),
-            "missing recoverable introspection notice: {}",
-            case.path
-        );
+impl Case {
+    /// Whether the reference check accepts recoverable notices in the golden.
+    fn has_recoverable_notices(&self) -> bool {
+        self.recoverable_fact_notices
+            || self.recoverable_control_notices
+            || self.recoverable_random_notices
+            || self.recoverable_build_notices
+            || self.recoverable_introspection_notices
     }
 }
 
@@ -834,16 +614,18 @@ fn manifest_covers_every_program() {
             "empty/vacuous oracle: {}",
             case.path
         );
-        assert_eq!(
-            case.error.is_some(),
-            case_golden(case, &expected, None)
-                .output
-                .split(|&byte| byte == b'\n')
-                .any(|line| is_diagnostic(line) || diagnostic_offset(line).is_some()),
-            "only a golden with a CLIPS diagnostic has an error phase: {}",
+        assert!(
+            case.error.is_none() || !case.has_recoverable_notices(),
+            "recoverable notices require success: {}",
             case.path
         );
-        assert_recoverable_notices_are_present(case, &expected);
+        assert_eq!(
+            case.error.is_some() || case.has_recoverable_notices(),
+            has_diagnostic(&expected),
+            "a golden has a CLIPS diagnostic exactly when its case declares an \
+             error phase or recoverable notices: {}",
+            case.path
+        );
         if case.error == Some(ErrorPhase::Run) {
             assert_run_diagnostics_are_listed(case, &expected);
         }
@@ -871,7 +653,7 @@ struct Program {
     case: Case,
     source: String,
     input: Option<String>,
-    expected: Golden,
+    expected: Vec<u8>,
 }
 
 /// The programs `FERRIC_CORPUS_FILTER` and `FERRIC_CORPUS_LEVEL` select.
@@ -889,16 +671,17 @@ fn selected_programs() -> Vec<Program> {
         .filter(|case| case.path.contains(&filter) && (level.is_empty() || case.level == level))
         .map(|case| {
             let input_path = root.join(&case.path).with_extension("in");
+            let golden = std::fs::read(root.join(&case.path).with_extension("out")).unwrap();
             Program {
                 source: std::fs::read_to_string(root.join(&case.path)).unwrap(),
                 input: input_path
                     .is_file()
                     .then(|| std::fs::read_to_string(input_path).unwrap()),
-                expected: case_golden(
-                    &case,
-                    &std::fs::read(root.join(&case.path).with_extension("out")).unwrap(),
-                    case.error,
-                ),
+                expected: if case.recoverable_build_notices {
+                    normalize_clips_build_notices(&golden)
+                } else {
+                    golden
+                },
                 case,
             }
         })
@@ -913,19 +696,8 @@ fn selected_programs() -> Vec<Program> {
 impl Program {
     fn observe(&self, mode: Mode) -> Option<Observation> {
         let mut observation = observe(&self.case, &self.source, self.input.as_deref(), mode)?;
-        if self.case.recoverable_control_notices {
-            observation.notices =
-                String::from_utf8(strip_control_notices(observation.notices.as_bytes())).unwrap();
-        }
         if self.case.recoverable_build_notices {
-            observation.notices = normalize_ferric_build_notices(&observation.notices);
-        }
-        if self.case.recoverable_random_notices {
-            for notice in [RANDOM_NOTICE, RANDOM_ARITY_NOTICE] {
-                observation.notices = observation
-                    .notices
-                    .replace(std::str::from_utf8(notice).unwrap(), "");
-            }
+            observation.stream = normalize_ferric_build_notices(&observation.stream);
         }
         Some(observation)
     }
@@ -958,7 +730,10 @@ fn characterize_corpus() {
         let matches = conforms(case.error, &program.expected, &actual, true);
         status.record(
             &case.path,
-            verdict(matches, case.gap.as_ref().map(|gap| actual == gap.observed)),
+            verdict(
+                matches,
+                case.gap.as_ref().map(|gap| actual.is(&gap.observed)),
+            ),
         );
         if let Some(gap) = &case.gap {
             gaps += 1;
@@ -968,7 +743,7 @@ fn characterize_corpus() {
                     case.path,
                     gap.issues.join(", ")
                 ));
-            } else if actual != gap.observed {
+            } else if !actual.is(&gap.observed) {
                 failures.push(format!(
                     "{}: characterization changed ({})\nexpected {:#?}\nactual {actual:#?}",
                     case.path,
@@ -981,10 +756,9 @@ fn characterize_corpus() {
         passing += 1;
         if !matches {
             failures.push(format!(
-                "{}: CLIPS mismatch\nexpected output {:?}\nexpected notices {:?}\nactual {actual:#?}",
+                "{}: CLIPS mismatch\nexpected {:?}\nactual {actual:#?}",
                 case.path,
-                String::from_utf8_lossy(&program.expected.output),
-                String::from_utf8_lossy(&program.expected.notices),
+                String::from_utf8_lossy(&program.expected),
             ));
         }
     }
@@ -1184,245 +958,175 @@ fn replay_with_rules_loaded_after_reset() {
 }
 
 #[test]
-fn golden_run_error_preserves_exact_partial_output() {
-    let expected = golden(
+fn run_error_split_preserves_exact_partial_output() {
+    let (output, diagnostics) = split_diagnostics(
         b"ready\nprefix \xff [ARGACCES5] invalid operand\n\
           [PRCCODE4] Execution halted.\n",
-        Some(ErrorPhase::Run),
-        false,
-        false,
-        false,
     );
-    assert_eq!(expected.output, b"ready\nprefix \xff ");
-    assert!(expected.notices.is_empty());
+    assert_eq!(output, b"ready\nprefix \xff ");
+    assert_eq!(
+        diagnostics,
+        [
+            b"[ARGACCES5] invalid operand\n".as_slice(),
+            b"[PRCCODE4] Execution halted.\n",
+        ]
+    );
 }
 
 #[test]
-fn golden_run_error_strips_verified_math_and_multifield_diagnostics() {
+fn run_error_split_covers_verified_math_and_multifield_diagnostics() {
     for code in ["EMATHFUN1", "EMATHFUN2", "EMATHFUN3", "MULTIFUN1"] {
         let output = format!("prefix [{code}] runtime failure\n[PRCCODE4] Execution halted.\n");
-        let expected = golden(
-            output.as_bytes(),
-            Some(ErrorPhase::Run),
-            false,
-            false,
-            false,
-        );
-        assert_eq!(expected.output, b"prefix ", "{code}");
-        assert!(expected.notices.is_empty());
+        assert_eq!(split_diagnostics(output.as_bytes()).0, b"prefix ", "{code}");
     }
 }
 
 #[test]
-fn golden_run_error_preserves_non_diagnostic_bracket_text() {
-    let output = b"[USER123] literal\nprefix [USER123] literal\n[USER123]\n\
-        [lower1] literal\n[CODE] literal\n[CODE1]\tliteral\n";
-    let expected = golden(output, Some(ErrorPhase::Run), false, false, false);
-    assert_eq!(expected.output, output);
-    assert!(expected.notices.is_empty());
+fn run_error_split_preserves_other_bracket_text() {
+    let scanner = "prefix [SCANNER1] WARNING: Over or underflow of long long integer.\ntail\n";
+    for literal in [
+        "[USER123] literal\nprefix [USER123] literal\n[USER123]\n\
+         [lower1] literal\n[CODE] literal\n[CODE1]\tliteral\n",
+        "[PRNTUTIL1] literal\nprefix [PRNTUTIL1] Unable to find fact f-9.\n\
+         [PRNTUTIL1] Unable to find deftemplate\n",
+        "prefix:\n[USER123] literal\n[EXPRNPSR3]\tliteral\n\
+         [PRCDRPSR2]\ninline [PRNTUTIL2]literal\n",
+        scanner,
+    ] {
+        assert_eq!(
+            split_diagnostics(literal.as_bytes()),
+            (literal.as_bytes().to_vec(), Vec::new())
+        );
+    }
 }
 
 #[test]
-fn golden_query_target_errors_preserve_prefix_and_other_prntutil1_messages() {
+fn run_error_split_covers_query_target_errors() {
     let output = b"before[PRNTUTIL1] Unable to find deftemplate missing in function any-factp.\n\n\
         [PRNTUTIL2] Syntax Error:  Check appropriate syntax for fact-set query class restrictions.\n\
         [PRCCODE4] Execution halted during the actions of defrule query.\n";
-    assert_eq!(
-        golden(output, Some(ErrorPhase::Run), false, false, false).output,
-        b"before"
-    );
-    let literal = b"[PRNTUTIL1] literal\nprefix [PRNTUTIL1] Unable to find fact f-9.\n\
-        [PRNTUTIL1] Unable to find deftemplate\n";
-    assert_eq!(
-        golden(literal, Some(ErrorPhase::Run), false, false, false).output,
-        literal
-    );
-    for phase in [None, Some(ErrorPhase::Load)] {
-        assert_eq!(golden(output, phase, false, false, false).output, output);
-    }
+    let (output, diagnostics) = split_diagnostics(output);
+    assert_eq!(output, b"before");
+    assert_eq!(diagnostics.len(), 3);
 }
 
 #[test]
-fn golden_dynamic_parser_errors_remove_only_the_diagnostic_leading_newline() {
+fn run_error_split_removes_only_a_parser_diagnostic_leading_newline() {
     for code in ["EXPRNPSR3", "PRCDRPSR2", "PRNTUTIL2"] {
         for prefix in ["prefix:", "prefix:\n"] {
             let output = format!("{prefix}\n[{code}] parser failure\n[PRCCODE4] halted\n");
-            let expected = golden(
-                output.as_bytes(),
-                Some(ErrorPhase::Run),
-                false,
-                false,
-                false,
+            assert_eq!(
+                split_diagnostics(output.as_bytes()).0,
+                prefix.as_bytes(),
+                "{code}"
             );
-            assert_eq!(expected.output, prefix.as_bytes(), "{code}");
-            assert!(expected.notices.is_empty());
         }
     }
-    let literal = b"prefix:\n[USER123] literal\n[EXPRNPSR3]\tliteral\n\
-        [PRCDRPSR2]\ninline [PRNTUTIL2]literal\n";
-    assert_eq!(
-        golden(literal, Some(ErrorPhase::Run), false, false, false).output,
-        literal
-    );
+}
+
+fn completed(stream: &str, diagnostics: &[&str]) -> Observation {
+    Observation {
+        phase: "complete".into(),
+        output: String::new(),
+        notices: String::new(),
+        diagnostics: diagnostics.iter().map(ToString::to_string).collect(),
+        stream: stream.into(),
+    }
+}
+
+/// A successful program reproduces the text, count, order and place of every
+/// recoverable notice.
+#[test]
+fn recoverable_notices_compare_in_place() {
+    const CLEAR: &str = "[CONSTRCT1] Some constructs are still in use. Clear cannot continue.\n";
+    const FACT: &str = "[PRNTUTIL1] Unable to find fact f-9.\n";
+    let golden = format!("a\nclear:[{CLEAR}]\nfind:[{FACT}FALSE]\n");
+    let matches = |stream: &str| conforms(None, golden.as_bytes(), &completed(stream, &[]), true);
+    assert!(matches(&golden));
+    for (change, stream) in [
+        ("missing", golden.replace(CLEAR, "")),
+        ("repeated", golden.replace(CLEAR, &CLEAR.repeat(2))),
+        ("reworded", golden.replace("f-9", "f-8")),
+        (
+            "reordered",
+            format!("a\nclear:[{FACT}]\nfind:[{CLEAR}FALSE]\n"),
+        ),
+        ("moved", format!("a\n{CLEAR}clear:[]\nfind:[{FACT}FALSE]\n")),
+    ] {
+        assert!(!matches(&stream), "{change} notice was accepted");
+    }
+    assert!(!conforms(
+        None,
+        golden.as_bytes(),
+        &completed(&golden, &["action error"]),
+        true
+    ));
+}
+
+/// After a run-time error Ferric may omit CLIPS's diagnostics, but it prints
+/// the same output and no notice that CLIPS does not.
+#[test]
+fn run_errors_accept_only_notices_from_the_golden() {
+    let golden = "a:[ARGACCES5] one\nFALSE\nb:[ARGACCES5] two\n[PRCCODE4] Execution halted.\n";
+    let matches = |stream: &str, diagnostics: &[&str], ordered| {
+        conforms(
+            Some(ErrorPhase::Run),
+            golden.as_bytes(),
+            &completed(stream, diagnostics),
+            ordered,
+        )
+    };
+    for ordered in [true, false] {
+        assert!(matches("a:FALSE\nb:", &["error"], ordered));
+        assert!(matches("a:[ARGACCES5] one\nFALSE\nb:", &["error"], ordered));
+        assert!(!matches("a:FALSE\nb:", &[], ordered), "no reported error");
+        assert!(!matches("a:FALSE\n", &["error"], ordered));
+        assert!(!matches(
+            "a:[ARGACCES5] three\nFALSE\nb:",
+            &["error"],
+            ordered
+        ));
+        assert!(!matches(
+            "a:[ARGACCES5] one\n[ARGACCES5] one\nFALSE\nb:",
+            &["error"],
+            ordered
+        ));
+    }
+    let reordered = "a:[ARGACCES5] two\nFALSE\nb:[ARGACCES5] one\n";
+    assert!(!matches(reordered, &["error"], true));
+    assert!(matches(reordered, &["error"], false));
 }
 
 #[test]
-fn golden_preserves_diagnostics_outside_run_error_cases() {
-    let output = b"prefix [ARGACCES5] invalid operand\n[PRCCODE4] Execution halted.\n";
-    for phase in [None, Some(ErrorPhase::Load)] {
-        let expected = golden(output, phase, false, false, false);
-        assert_eq!(expected.output, output);
-        assert!(expected.notices.is_empty());
+fn only_declared_diagnostics_are_allowed_in_goldens() {
+    for golden in [
+        b"before:[PRNTUTIL1] Unable to find fact f-9.\nFALSE\n".as_slice(),
+        b"[CONSTRCT1] Some constructs are still in use. Clear cannot continue.\n",
+        b"\n[SCANNER1] Encountered End-Of-File while scanning a string\n[PRCCODE4] halted\n",
+    ] {
+        assert!(has_diagnostic(golden));
+    }
+    for golden in [
+        b"plain [USER123]\n[lower1] text\n[CODE] text\n".as_slice(),
+        b"x[SCANNER1] WARNING: Over or underflow of long long integer.\n",
+    ] {
+        assert!(!has_diagnostic(golden));
     }
 }
 
 #[test]
-fn golden_run_error_retains_scanner_notices_separately() {
-    let notice = NOTICES[0].1;
-    let output = format!("prefix {notice}tail [ARGACCES5] invalid operand\n");
-    let expected = golden(
-        output.as_bytes(),
-        Some(ErrorPhase::Run),
-        false,
-        false,
-        false,
-    );
-    assert_eq!(expected.output, b"prefix tail ");
-    assert_eq!(expected.notices, notice.as_bytes());
-}
-
-#[test]
-fn golden_fact_notices_preserve_exact_partial_output() {
-    let source = b"before:[PRNTUTIL1] Unable to find fact f-9.\nFALSE\n\
-        [ARGACCES5] Function fact-slot-value expected argument #1 to be of type fact-address or fact-index\n\
-        [ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *\n\
-        [ARGACCES5] Function fact-index expected argument #1 to be of type fact-address\n\
-        -1\n\
-        continued\n";
-    let expected = golden(source, None, true, false, false);
-    assert_eq!(expected.output, b"before:FALSE\n-1\ncontinued\n");
-    assert!(expected.notices.is_empty());
-    assert_eq!(golden(source, None, false, false, false).output, source);
-}
-
-#[test]
-fn golden_fact_notices_retain_fatal_errors_and_literal_near_matches() {
-    let source = b"[PRNTUTIL1] Unable to find fact f-nine.\n\
-        prefix [PRNTUTIL1] Unable to find fact f-9. extra\n\
-        [ARGACCES5] Function + expected argument #1 to be of type integer or float\n\
-        [ARGACCES5] Function fact-slot-value expected argument #2 to be of type symbol\n\
-        [ARGACCES5] Function fact-index expected argument #1 to be of type fact-address or fact-index\n\
-        [PRCCODE4] Execution halted.\n[USER123] literal\n";
-    assert_eq!(golden(source, None, true, false, false).output, source);
-}
-
-#[test]
-fn golden_control_notices_preserve_prefix_and_require_opt_in() {
-    let source =
-        b"clear:[[CONSTRCT1] Some constructs are still in use. Clear cannot continue.\n]\n\
-        focus:[[PRNTUTIL1] Unable to find defmodule MISSING.\nFALSE]\ncontinued\n";
-    assert_eq!(
-        golden(source, None, false, true, false).output,
-        b"clear:[]\nfocus:[FALSE]\ncontinued\n"
-    );
-    assert_eq!(golden(source, None, false, false, false).output, source);
-    assert_eq!(
-        strip_control_notices(source),
-        b"clear:[]\nfocus:[FALSE]\ncontinued\n"
-    );
-}
-
-#[test]
-fn control_notice_filter_retains_literal_near_matches_and_fatal_errors() {
-    let source = b"[CONSTRCT1] Some constructs are still in use. Clear cannot continue. extra\n\
-        [PRNTUTIL1] Unable to find defmodule MISSING. extra\n\
-        [PRNTUTIL1] Unable to find deftemplate MISSING.\n\
-        [ARGACCES5] Function focus expected argument #1 to be of type symbol\n\
-        [PRCCODE4] Execution halted.\n[USER123] literal\n";
-    assert_eq!(golden(source, None, false, true, false).output, source);
-    assert_eq!(strip_control_notices(source), source);
-}
-
-#[test]
-fn golden_random_notice_is_exact_and_requires_opt_in() {
-    let source = [b"before".as_slice(), RANDOM_NOTICE, b"after\n"].concat();
-    assert_eq!(
-        golden(&source, None, false, false, true).output,
-        b"beforeafter\n"
-    );
-    assert_eq!(golden(&source, None, false, false, false).output, source);
-    let near_match =
-        b"[MISCFUN3] Function random expected argument #1 to be less than argument #3\n";
-    assert_eq!(
-        golden(near_match, None, false, false, true).output,
-        near_match
-    );
-}
-
-#[test]
-fn golden_build_notices_become_exact_notices() {
+fn golden_build_notices_normalize_in_place() {
     let block = b"\n[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.\n\nERROR:\n(deftemplate MAIN::p\n";
-    let source = [
-        b"before".as_slice(),
-        block,
-        b"<Fact-1>\n",
-        block,
-        b"after\n",
-    ]
-    .concat();
-    let (output, notices) = split_build_notices(&source);
-    assert_eq!(output, b"before<Fact-1>\nafter\n");
-    let line = b"[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.\n";
-    assert_eq!(notices, [line.as_slice(), line].concat());
+    let line = b"[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.\n".as_slice();
+    let golden = |notice: &[u8]| [b"before", notice, b"<Fact-1>\n", notice, b"after\n"].concat();
+    assert_eq!(normalize_clips_build_notices(&golden(block)), golden(line));
     for near_match in [
         b"\n[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.\n\nERROR:\n(deftemplate MAIN::q\n".as_slice(),
         b"\n[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.\n\nERROR:\n(deftemplate p\n",
         b"\n[CSTRCPSR4] Cannot redefine defrule p while it is in use.\n\nERROR:\n(defrule MAIN::p\n",
         b"\n[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.\n",
     ] {
-        assert_eq!(split_build_notices(near_match), (near_match.to_vec(), Vec::new()));
-    }
-}
-
-#[test]
-fn golden_introspection_notices_become_exact_notices() {
-    let missing = b"[PRNTUTIL1] Unable to find deftemplate missing.\n".as_slice();
-    let template =
-        b"[ARGACCES5] Function deftemplate-slot-types expected argument #1 to be of type deftemplate name\n"
-            .as_slice();
-    let module =
-        b"[ARGACCES5] Function get-defrule-list expected argument #1 to be of type defmodule name\n"
-            .as_slice();
-    let funcall = b"[ARGACCES5] Function funcall expected argument #1 to be of type function, deffunction, or generic function name\n"
-        .as_slice();
-    let source = [
-        missing,
-        b"()\n",
-        template,
-        b"()\n",
-        module,
-        b"()\n",
-        funcall,
-        b"FALSE\nafter\n",
-    ]
-    .concat();
-    let (output, notices) = split_introspection_notices(&source);
-    assert_eq!(output, b"()\n()\n()\nFALSE\nafter\n");
-    assert_eq!(notices, [missing, template, module, funcall].concat());
-    for near_match in [
-        b"[PRNTUTIL1] Unable to find deftemplate missing. extra\n".as_slice(),
-        b"[PRNTUTIL1] Unable to find fact f-9.\n",
-        b"[ARGACCES5] Function deftemplate-slot-types expected argument #2 to be of type symbol\n",
-        b"[ARGACCES5] Function deftemplate-slot-types expected argument #1 to be of type defmodule name\n",
-        b"[ARGACCES5] Function get-defrule-list expected argument #1 to be of type deftemplate name\n",
-        b"[ARGACCES5] Function focus expected argument #1 to be of type defmodule name\n",
-        b"[ARGACCES5] Function funcall expected argument #1 to be of type symbol or string\n",
-        b"[ARGACCES5] Function sort expected argument #1 to be of type function, deffunction, or generic function name\n",
-    ] {
-        assert_eq!(
-            split_introspection_notices(near_match),
-            (near_match.to_vec(), Vec::new())
-        );
+        assert_eq!(normalize_clips_build_notices(near_match), near_match);
     }
 }
 

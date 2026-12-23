@@ -151,8 +151,8 @@ feature CI does not enable, or a workflow trigger that skips the job.
     `cargo test` checks those.
 - **Modules.** Facts are global across modules, and template spellings must be
   distinct across modules.
-- **`initial-fact`.** It is hidden from host queries and protected from retract,
-  modify and duplicate.
+- **`initial-fact`.** It is hidden from host queries and protected from retract
+  (except by `(retract *)`), modify and duplicate.
 - **Restore.** It does not re-evaluate stored expressions, install callbacks or
   enable output events. Host fact handles and symbols do not survive a restore.
 - **Printing.** `printout` does not escape STRING fields inside multifields;

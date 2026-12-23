@@ -433,7 +433,7 @@ fn action_error_stops_before_halt_and_is_captured_without_output_leakage() {
   (declare (salience 10))
   (channel ?channel)
   =>
-  (printout ?channel "must-not-leak")
+  (printout (create$ ?channel) "must-not-leak")
   (halt))
 (defrule left-on-agenda
   (channel ?channel)

@@ -292,8 +292,9 @@ fn current_epoch_address_accepts_exactly_the_assigned_index() {
 
 /// Addresses outlive their facts: a retained query member keeps the address
 /// captured while its fact was live (runtime `fact_address.rs`), and the
-/// protected initial fact cannot be retracted within an epoch (runtime
-/// `engine.rs` refuses to retract it). So in the current epoch an address of
+/// protected initial fact cannot be retracted within an epoch (the runtime
+/// refuses to retract it alone, and `(retract *)` starts a new epoch). So in
+/// the current epoch an address of
 /// a retracted fact is accepted exactly when its timestamp is below the
 /// counter and its public index is the one the runtime assigned.
 #[kani::proof]

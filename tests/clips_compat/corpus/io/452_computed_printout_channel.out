@@ -1,0 +1,6 @@
+hello "two words"
+global channel
+matched channel
+bound channel
+call channel
+done

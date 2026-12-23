@@ -3,7 +3,7 @@
 use ferric_rules_core::{Fact, FactId, OrderedFact, TemplateFact, Value};
 use ferric_rules_parser::{ActionExpr, FunctionCall, SlotType};
 
-use crate::engine::{Engine, FactAssertionResult, FactIdentity};
+use crate::engine::{Engine, EngineError, FactAssertionResult, FactIdentity};
 use crate::evaluator::{self, EvalContext, EvalError, RuntimeExpr, SourceSpan};
 use crate::fact_address::{live_fact_id, make_fact_address};
 use crate::loader::TemplateLookupError;
@@ -228,34 +228,7 @@ fn eval_call_inner(
             }
             Ok(Value::Void)
         }
-        "retract" => {
-            arity(name, args.len(), 1, false, span)?;
-            // CLIPS 6.30's `retract` skips a missing fact, stops at a negative
-            // index without evaluating later targets (execution continues),
-            // and reports a wrong-type target only after retracting the
-            // remaining targets.
-            let mut wrong_type = None;
-            for expression in args {
-                // Once a wrong-type target has set CLIPS's halt flag, a later
-                // deffunction or generic target returns FALSE without running.
-                // Builtins, variables and literals still evaluate. Only a
-                // top-level call is checked: a user callable nested inside a
-                // builtin target or called through `funcall` still runs.
-                if wrong_type.is_some() && calls_user_callable(ctx, expression) {
-                    continue;
-                }
-                let value = evaluator::eval_inner(ctx, expression)?;
-                match resolve_target(ctx, name, &value, span)? {
-                    FactTarget::Live(id) => retract(ctx.engine, id),
-                    FactTarget::MissingIndex | FactTarget::StaleAddress => {}
-                    FactTarget::NegativeIndex => break,
-                    FactTarget::WrongType => {
-                        wrong_type.get_or_insert_with(|| wrong_target_type(name, &value, span));
-                    }
-                }
-            }
-            wrong_type.map_or(Ok(Value::Void), Err)
-        }
+        "retract" => eval_retract(ctx, name, args, span),
         "focus" => {
             arity(name, args.len(), 1, false, span)?;
             // CLIPS evaluates and pushes right to left. A later failure keeps
@@ -276,6 +249,8 @@ fn eval_call_inner(
                     .resolve_symbol_str(symbol)
                     .ok_or_else(|| failure("focus", "invalid module symbol", span))?;
                 let Some(module) = ctx.engine.module_registry.get_by_name(name) else {
+                    let name = name.to_owned();
+                    evaluator::missing_item_notice(ctx, "defmodule", &name);
                     return boolean(ctx, false);
                 };
                 ctx.engine.module_registry.push_focus(module);
@@ -284,6 +259,70 @@ fn eval_call_inner(
         }
         _ => Err(failure(name, "unknown engine effect", span)),
     }
+}
+
+/// CLIPS 6.30's `retract` reports and skips a missing index, skips a stale
+/// address, and reports a negative index and ignores the later targets;
+/// execution continues in each case. The symbol `*` retracts every fact and
+/// also ignores the later targets. A wrong-type target, or one whose evaluation
+/// fails, stops execution after the remaining targets. So does the initial
+/// fact, which CLIPS retracts and Ferric protects.
+fn eval_retract(
+    ctx: &mut EvalContext<'_>,
+    name: &str,
+    args: &[RuntimeExpr],
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
+    arity(name, args.len(), 1, false, span)?;
+    let mut failed = None;
+    // Whether CLIPS would have set its halt flag by now.
+    let mut halted = false;
+    for (position, expression) in args.iter().enumerate() {
+        // With CLIPS's halt flag set, a later deffunction or generic target
+        // returns FALSE without running. Builtins, variables and literals still
+        // evaluate. Only a top-level call is checked: a user callable nested
+        // inside a builtin target or called through `funcall` still runs.
+        if halted && calls_user_callable(ctx, expression) {
+            continue;
+        }
+        let value = match evaluator::eval_inner(ctx, expression) {
+            Ok(value) => value,
+            Err(error) if unwinds(&error) => return Err(error),
+            Err(error) => {
+                failed.get_or_insert(error);
+                halted = true;
+                continue;
+            }
+        };
+        if matches!(value, Value::Symbol(symbol)
+            if ctx.engine.symbol_table.resolve_symbol_str(symbol) == Some("*"))
+        {
+            retract_all(ctx.engine).map_err(|error| failure(name, error.to_string(), span))?;
+            break;
+        }
+        match resolve_target(ctx, &value) {
+            FactTarget::Live(id) => retract(ctx.engine, id),
+            FactTarget::InitialFact => {
+                failed.get_or_insert_with(|| protected_target(name, span));
+            }
+            FactTarget::MissingIndex(index) => missing_fact_notice(ctx, index),
+            FactTarget::StaleAddress => {}
+            FactTarget::NegativeIndex => {
+                evaluator::argument_type_notice(
+                    ctx,
+                    name,
+                    position + 1,
+                    "fact-address, fact-index, or the symbol *",
+                );
+                break;
+            }
+            FactTarget::WrongType => {
+                failed.get_or_insert_with(|| wrong_target_type(name, &value, span));
+                halted = true;
+            }
+        }
+    }
+    failed.map_or(Ok(Value::Void), Err)
 }
 
 fn eval_source(ctx: &mut EvalContext<'_>, expression: &ActionExpr) -> Result<Value, EvalError> {
@@ -329,9 +368,8 @@ fn apply_slots(
         .map_err(|error| failure(name, error, span))?;
     for (index, call) in overrides {
         slots[index] = match template.slot_types[index] {
-            SlotType::Single => {
-                let value = eval_source(ctx, &call.args[0])?;
-                if matches!(value, Value::Multifield(_) | Value::Void) {
+            SlotType::Single => match eval_source(ctx, &call.args[0])? {
+                Value::Multifield(_) => {
                     return Err(failure(
                         name,
                         format!(
@@ -339,10 +377,12 @@ fn apply_slots(
                             call.name
                         ),
                         span,
-                    ));
+                    ))
                 }
-                value
-            }
+                Value::Void => template_defaults::nil(ctx.engine)
+                    .map_err(|error| failure(name, error, span))?,
+                value => value,
+            },
             SlotType::Multi => Value::Multifield(Box::new(
                 eval_fields(ctx, &call.args)?.into_iter().collect(),
             )),
@@ -424,9 +464,13 @@ fn eval_syntax_inner(ctx: &mut EvalContext<'_>, call: &FunctionCall) -> Result<V
             // CLIPS 6.30 reports a missing index and continues without
             // evaluating or applying the slot overrides; other unresolved
             // targets stop execution.
-            let id = match resolve_target(ctx, name, &target, span)? {
+            let id = match resolve_target(ctx, &target) {
                 FactTarget::Live(id) => id,
-                FactTarget::MissingIndex => return boolean(ctx, false),
+                FactTarget::InitialFact => return Err(protected_target(name, span)),
+                FactTarget::MissingIndex(index) => {
+                    missing_fact_notice(ctx, index);
+                    return boolean(ctx, false);
+                }
                 FactTarget::StaleAddress => {
                     return Err(failure(name, "target fact does not exist", span))
                 }
@@ -579,13 +623,19 @@ fn eval_assert(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FactTarget {
     Live(FactId),
+    /// The live internal initial fact, which only `(retract *)` may change.
+    InitialFact,
     /// A non-negative INTEGER index that names no live fact.
-    MissingIndex,
+    MissingIndex(i64),
     /// A fact address whose fact was retracted (or a dummy address).
     StaleAddress,
     NegativeIndex,
     /// Neither a fact address nor an INTEGER index.
     WrongType,
+}
+
+fn missing_fact_notice(ctx: &mut EvalContext<'_>, index: i64) {
+    evaluator::missing_item_notice(ctx, "fact", &format!("f-{index}"));
 }
 
 fn wrong_target_type(name: &str, value: &Value, span: Option<&SourceSpan>) -> EvalError {
@@ -597,17 +647,16 @@ fn wrong_target_type(name: &str, value: &Value, span: Option<&SourceSpan>) -> Ev
     }
 }
 
-fn resolve_target(
-    ctx: &EvalContext<'_>,
-    name: &str,
-    value: &Value,
-    span: Option<&SourceSpan>,
-) -> Result<FactTarget, EvalError> {
+fn protected_target(name: &str, span: Option<&SourceSpan>) -> EvalError {
+    failure(name, "the internal initial-fact is protected", span)
+}
+
+fn resolve_target(ctx: &EvalContext<'_>, value: &Value) -> FactTarget {
     let missing = match value {
         Value::FactAddress(_) => FactTarget::StaleAddress,
-        Value::Integer(index) if *index < 0 => return Ok(FactTarget::NegativeIndex),
-        Value::Integer(_) => FactTarget::MissingIndex,
-        _ => return Ok(FactTarget::WrongType),
+        Value::Integer(index) if *index < 0 => return FactTarget::NegativeIndex,
+        Value::Integer(index) => FactTarget::MissingIndex(*index),
+        _ => return FactTarget::WrongType,
     };
     let id = evaluator::designated_fact(
         &ctx.engine.fact_base,
@@ -616,14 +665,11 @@ fn resolve_target(
         ctx.engine.fact_epoch,
         value,
     );
-    if id.is_some() && id == ctx.engine.initial_fact_id {
-        return Err(failure(
-            name,
-            "the internal initial-fact is protected",
-            span,
-        ));
+    match id {
+        Some(_) if id == ctx.engine.initial_fact_id => FactTarget::InitialFact,
+        Some(id) => FactTarget::Live(id),
+        None => missing,
     }
-    Ok(id.map_or(missing, FactTarget::Live))
 }
 
 /// Whether `expression` is a top-level call that runs a deffunction or
@@ -633,8 +679,56 @@ fn calls_user_callable(ctx: &EvalContext<'_>, expression: &RuntimeExpr) -> bool 
         if evaluator::call_names_user_callable(ctx, name))
 }
 
+/// Whether an evaluation error leaves the enclosing call at once instead of
+/// failing one operand: a control signal, or an exhausted evaluation limit
+/// that the remaining operands would only exhaust again.
+fn unwinds(error: &EvalError) -> bool {
+    matches!(
+        error,
+        EvalError::ReturnControl { .. }
+            | EvalError::BreakControl { .. }
+            | EvalError::RecursionLimit { .. }
+            | EvalError::ExpressionNestingLimit { .. }
+            | EvalError::ActionIterationLimit { .. }
+    )
+}
+
 fn retract(engine: &mut Engine, id: FactId) {
     engine.trace_fact(id, false);
+    remove_fact(engine, id);
+}
+
+/// `(retract *)`: retract every fact in assertion order, including the
+/// otherwise protected `initial-fact`, which stays absent until the next reset.
+/// Fact indices keep counting.
+fn retract_all(engine: &mut Engine) -> Result<(), EngineError> {
+    // No address survives this, so a new epoch lets a snapshot keep addresses
+    // whose indices were assigned relative to the removed initial fact.
+    let epoch = engine
+        .fact_epoch
+        .checked_add(1)
+        .ok_or(EngineError::FactEpochExhausted)?;
+    let mut facts: Vec<_> = engine
+        .fact_base
+        .iter()
+        .map(|(id, entry)| (entry.timestamp, id))
+        .collect();
+    facts.sort_unstable_by_key(|(timestamp, _)| *timestamp);
+    for (_, id) in facts {
+        engine.trace_fact(id, false);
+        if engine.initial_fact_id == Some(id) {
+            // Every remaining fact was asserted after f-0. Without it, their
+            // indices and those of new facts still equal the timestamps.
+            engine.initial_fact_id = None;
+            engine.fact_index_starts_at_zero = true;
+        }
+        remove_fact(engine, id);
+    }
+    engine.fact_epoch = epoch;
+    Ok(())
+}
+
+fn remove_fact(engine: &mut Engine, id: FactId) {
     if let Some(entry) = engine.fact_base.get(id) {
         engine.rete.retract_fact(id, &entry.fact, &engine.fact_base);
         engine.fact_base.retract(id);

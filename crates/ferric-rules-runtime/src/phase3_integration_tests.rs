@@ -1619,24 +1619,52 @@ mod tests {
     }
 
     #[test]
-    fn printout_channel_must_be_literal() {
+    fn printout_channel_may_be_computed() {
+        // CLIPS 6.30 evaluates the logical name and treats `T` as `t`.
         let mut engine = new_utf8_engine();
         load_ok(
             &mut engine,
             r#"
-            (defrule show (channel ?ch) => (printout ?ch "hello"))
+            (defglobal ?*out* = T)
+            (defrule show (channel ?ch) =>
+              (printout ?ch "field ")
+              (printout ?*out* "global ")
+              (bind ?local audit)
+              (printout ?local "audited")
+              (printout (sym-cat T) "call")
+              (printout ?*none* "unevaluated " (/ 1 0))
+              (printout nil "unevaluated " (/ 1 0))
+              (printout T " literal"))
             (deffacts startup (channel t))
+            (defglobal ?*none* = nil)
         "#,
         );
         engine.reset().unwrap();
         let result = run_to_completion(&mut engine);
         assert_eq!(result.rules_fired, 1);
+        assert_eq!(engine.get_output("t"), Some("field global call literal"));
+        assert_eq!(engine.get_output("T"), None);
+        assert_eq!(engine.get_output("audit"), Some("audited"));
+        assert_eq!(engine.get_output("nil"), None);
+        assert!(engine.action_diagnostics().is_empty());
+    }
 
-        // No output should be produced because the channel argument is invalid.
-        assert!(engine.get_output("t").is_none());
-        assert!(engine.action_diagnostics().iter().any(|e| {
-            matches!(e, crate::actions::ActionError::EvalError(msg) if msg.contains("printout: channel must be a literal"))
-        }));
+    #[test]
+    fn printout_to_a_value_that_names_no_channel_stops_the_rule() {
+        let mut engine = new_utf8_engine();
+        load_ok(
+            &mut engine,
+            r#"(defrule show => (bind ?ch (create$ t)) (printout ?ch "hello") (printout t "after"))"#,
+        );
+        let result = run_to_completion(&mut engine);
+        assert_eq!(result.rules_fired, 1);
+        assert_eq!(engine.get_output("t"), None);
+        let [error] = engine.action_diagnostics() else {
+            panic!("{:?}", engine.action_diagnostics());
+        };
+        assert!(error.to_string().contains("`printout`"), "{error}");
+        assert!(error.to_string().contains("MULTIFIELD"), "{error}");
+        assert!(error.to_string().contains("line 1"), "{error}");
     }
 
     #[test]

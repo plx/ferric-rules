@@ -14,7 +14,7 @@ use ferric_rules_core::beta::{RuleId, Salience};
 use ferric_rules_core::binding::{BindingSet, ValueRef, VarId, VarMap};
 use ferric_rules_core::token::Token;
 use ferric_rules_core::{EncodingError, FactBase, FactId, SymbolTable, Value};
-use ferric_rules_parser::{Action, ActionExpr, FunctionCall, LiteralKind};
+use ferric_rules_parser::{Action, ActionExpr, FunctionCall, LiteralKind, LiteralValue};
 
 use crate::evaluator::{CompactFactBinding, EvalError};
 use crate::modules::ModuleRegistry;
@@ -771,7 +771,7 @@ fn execute_single_action(
         "printout" => execute_printout(
             token,
             rule_info,
-            &call.args,
+            call,
             context,
             eval_env,
             collected_facts,
@@ -2274,38 +2274,47 @@ fn runtime_value_type_name(value: &Value) -> &'static str {
 
 /// Execute a `printout` action.
 ///
-/// The first argument is the channel name (typically `t`) and must be a literal.
-/// Remaining arguments are evaluated and formatted, with the special symbols
+/// The first argument names the channel (typically `t`) and may be any
+/// expression. Remaining arguments are evaluated and formatted, with the special symbols
 /// `crlf`, `tab`, `vtab`, and `ff` producing `\n`, `\t`, `\x0B`, and `\x0C` respectively.
 #[allow(clippy::too_many_arguments)] // Context requires all these parameters
 fn execute_printout(
     token: &Token,
     rule_info: &CompiledRuleInfo,
-    args: &[ActionExpr],
+    call: &FunctionCall,
     context: &mut ActionExecutionContext<'_>,
     eval_env: &mut ActionEvalEnv,
     collected_facts: &[FactId],
 ) -> Result<(), ActionError> {
+    let args = call.args.as_slice();
     if args.is_empty() {
         return Err(ActionError::EvalError(
             "printout requires at least a channel argument".to_string(),
         ));
     }
 
-    // First argument is the channel name and must be a literal token.
-    let channel = match &args[0] {
-        ActionExpr::Literal(lit) => match &lit.value {
-            LiteralKind::Symbol(s) | LiteralKind::String(s) | LiteralKind::InstanceName(s) => {
-                s.clone()
-            }
-            LiteralKind::Integer(n) => n.to_string(),
-            LiteralKind::Float(f) => f.to_string(),
-        },
-        _ => {
-            return Err(ActionError::EvalError(
-                "printout: channel must be a literal symbol or string".to_string(),
-            ))
-        }
+    // Almost every channel is a literal name, which needs no evaluation.
+    let computed;
+    let channel = if let ActionExpr::Literal(LiteralValue {
+        value:
+            LiteralKind::Symbol(name) | LiteralKind::String(name) | LiteralKind::InstanceName(name),
+        ..
+    }) = &args[0]
+    {
+        crate::evaluator::output_channel(name)
+    } else {
+        let value = eval_env.eval_expr(token, rule_info, &args[0], context, collected_facts)?;
+        computed = crate::evaluator::output_channel_name(
+            &value,
+            &context.engine.symbol_table,
+            "printout",
+            Some(&crate::evaluator::SourceSpan {
+                line: call.span.start.line,
+                column: call.span.start.column,
+            }),
+        )
+        .map_err(ActionError::Evaluator)?;
+        &computed
     };
 
     // CLIPS suppresses both output and operand evaluation for the nil router.
@@ -2323,7 +2332,7 @@ fn execute_printout(
             &context.engine.symbol_table,
             &mut output,
         );
-        write_output(context, &channel, &output);
+        write_output(context, channel, &output);
         output.clear();
     }
     Ok(())

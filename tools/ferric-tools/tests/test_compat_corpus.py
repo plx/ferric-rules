@@ -500,6 +500,14 @@ INTROSPECTION_NOTICES = (
     "[ARGACCES5] Function get-defrule-list expected argument #1 to be of type defmodule name\n"
     "[ARGACCES5] Function funcall expected argument #1 to be of type function, deffunction, "
     "or generic function name\n"
+    "[ARGACCES5] Function funcall expected argument #1 to be of type function without "
+    "specialized parser\n"
+    "[ARGACCES5] Function sort expected argument #1 to be of type function name, "
+    "deffunction name, or defgeneric name\n"
+    "[ARGACCES5] Function sort expected argument #1 to be of type function name "
+    "expecting two arguments\n"
+    "[ARGACCES5] Function sort expected argument #1 to be of type deffunction name "
+    "expecting two arguments\n"
 )
 
 
@@ -528,6 +536,9 @@ def test_introspection_notice_requires_opt_in_and_remains_in_captured_output():
         "deftemplate name\n",
         "[ARGACCES5] Function focus expected argument #1 to be of type defmodule name\n",
         "[ARGACCES5] Function funcall expected argument #1 to be of type symbol or string\n",
+        "[ARGACCES5] Function funcall expected argument #2 to be of type function without "
+        "specialized parser\n",
+        "[ARGACCES5] Function sort expected argument #1 to be of type symbol\n",
         "[PRCCODE4] Execution halted.\n",
     ],
 )

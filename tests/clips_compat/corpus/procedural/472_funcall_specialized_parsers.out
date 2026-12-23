@@ -1,0 +1,61 @@
+[ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+after return
+done
+[ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+after eval
+done
+[ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+loop 1
+[ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+loop 2
+[ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+field a
+[ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+field b
+done
+[ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+3
+[ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+rule continues
+assert [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+modify [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+duplicate [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+bind [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+if [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+while [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+loop-for-count [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+progn [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+progn$ [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+foreach [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+switch [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+return [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+break [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+any-factp [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+find-fact [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+find-all-facts [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+do-for-fact [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+do-for-all-facts [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+delayed-do-for-all-facts [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+return [ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+FALSE
+[ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser
+default FALSE

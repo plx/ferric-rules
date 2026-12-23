@@ -210,9 +210,12 @@ pub struct Engine {
     ///
     /// It supports explicit `(initial-fact)` patterns. Empty/negative prefixes
     /// use the independent non-fact root. Public host queries hide this protected
-    /// implementation fact, and retraction rejects its ID.
+    /// implementation fact, and retraction rejects its ID; only `(retract *)`
+    /// removes it.
     pub(crate) initial_fact_id: Option<FactId>,
     pub(crate) fact_epoch: u64,
+    /// Working memory has no initial fact before the next reset, and a fact's
+    /// index is its timestamp: after a refused `clear` or a `(retract *)`.
     pub(crate) fact_index_starts_at_zero: bool,
     pub(crate) reset_in_progress: bool,
     pub(crate) source_load_depth: usize,

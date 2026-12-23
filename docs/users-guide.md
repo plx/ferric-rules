@@ -710,7 +710,7 @@ output in an in-memory buffer; read it back with `get_output(name)` and
 clear it with `clear_output_channel(name)`. You can write to any channel
 name — `t` is the conventional "standard output," but using a dedicated
 channel per concern (`audit`, `trace`, etc.) and reading them separately
-is often cleaner.
+is often cleaner. As in CLIPS, `T` is the same channel as `t`.
 
 To consume output in cross-channel order, enable `engine.enable_output_events()`
 before execution, then call `engine.drain_output_events()`. Each returned pair

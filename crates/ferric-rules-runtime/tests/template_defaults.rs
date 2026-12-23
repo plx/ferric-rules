@@ -484,6 +484,18 @@ fn diagnostics(engine: &Engine) -> String {
         .join("\n")
 }
 
+/// CLIPS 6.30's notice for a `funcall` of a function it parses specially.
+const SPECIAL_PARSER_NOTICE: &str = "[ARGACCES5] Function funcall expected argument #1 to be of type function without specialized parser\n";
+
+/// The value of slot `n` in each `item` fact, as printed by `printout`.
+fn item_values(engine: &mut Engine) -> String {
+    engine.clear_output_channel("t");
+    engine
+        .eval_str("(do-for-all-facts ((?f item)) TRUE (printout t ?f:n \"|\"))")
+        .unwrap();
+    engine.get_output("t").unwrap_or_default().to_owned()
+}
+
 #[test]
 fn funcall_return_in_a_dynamic_default_does_not_return_from_the_asserting_function() {
     let mut engine = Engine::with_rules(
@@ -494,18 +506,11 @@ fn funcall_return_in_a_dynamic_default_does_not_return_from_the_asserting_functi
     .unwrap();
     assert_eq!(
         engine.run(RunLimit::Unlimited).unwrap().halt_reason,
-        HaltReason::ActionError
+        HaltReason::AgendaEmpty
     );
-    let output = engine.get_output("t").unwrap_or_default();
-    assert!(!output.contains("result 7"), "{output}");
-    assert!(!output.contains("after"), "{output}");
-    let diagnostics = diagnostics(&engine);
-    assert!(
-        diagnostics.contains("not valid outside a callable"),
-        "{diagnostics}"
-    );
-    assert!(!diagnostics.contains("internal"), "{diagnostics}");
-    assert!(engine.find_facts("item").unwrap().is_empty());
+    assert_eq!(engine.get_output("t"), Some("result after\n1\n"));
+    assert_eq!(engine.get_output("werror"), Some(SPECIAL_PARSER_NOTICE));
+    assert_eq!(item_values(&mut engine), "FALSE|");
 }
 
 #[test]
@@ -519,46 +524,30 @@ fn funcall_break_in_a_dynamic_default_does_not_end_the_enclosing_loop() {
     .unwrap();
     assert_eq!(
         engine.run(RunLimit::Unlimited).unwrap().halt_reason,
-        HaltReason::ActionError
+        HaltReason::AgendaEmpty
     );
-    assert!(!engine.get_output("t").unwrap_or_default().contains("done"));
-    let diagnostics = diagnostics(&engine);
-    assert!(
-        diagnostics.contains("not valid outside a loop"),
-        "{diagnostics}"
+    assert_eq!(engine.get_output("t"), Some("1\n2\n3\ndone\n"));
+    assert_eq!(
+        engine.get_output("werror").unwrap(),
+        SPECIAL_PARSER_NOTICE.repeat(3)
     );
-    assert!(engine.find_facts("item").unwrap().is_empty());
+    assert_eq!(item_values(&mut engine), "FALSE|");
 }
 
 #[test]
-fn funcall_return_in_root_defaults_and_deffacts_reports_the_user_error() {
-    let mut engine = Engine::new(EngineConfig::default());
-    let error = engine
-        .load_str("(deftemplate item (slot n (default (funcall return 7))))")
-        .unwrap_err();
-    let message = format!("{error:?}");
-    assert!(
-        message.contains("not valid outside a callable"),
-        "{message}"
-    );
-    assert!(!message.contains("internal"), "{message}");
-
+fn funcall_of_control_flow_in_root_defaults_and_deffacts_is_a_notice() {
     let mut engine = Engine::new(EngineConfig::default());
     engine
         .load_str(
-            "(deftemplate item (slot n))
-      (deffacts seed (item (n (funcall return 7))))",
+            "(deftemplate item (slot n (default (funcall return 7))))
+      (deffacts seed (item) (item (n (funcall break))))",
         )
         .unwrap();
-    let message = engine
-        .reset()
-        .map_err(|error| error.to_string())
-        .unwrap_err();
-    assert!(
-        message.contains("not valid outside a callable"),
-        "{message}"
-    );
-    assert!(!message.contains("internal"), "{message}");
+    assert_eq!(engine.get_output("werror"), Some(SPECIAL_PARSER_NOTICE));
+    engine.clear_output_channel("werror");
+    engine.reset().unwrap();
+    assert_eq!(engine.get_output("werror"), Some(SPECIAL_PARSER_NOTICE));
+    assert_eq!(item_values(&mut engine), "FALSE|");
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use ferric_rules_core::{Fact, TemplateFact};
 use ferric_rules_runtime::FactHandle as FactId;
-use ferric_rules_runtime::{Engine, HaltReason, RunLimit, Value};
+use ferric_rules_runtime::{Engine, EngineConfig, HaltReason, RunLimit, Value};
 
 fn template_facts<'a>(engine: &'a Engine, name: &str) -> Vec<(FactId, &'a TemplateFact)> {
     engine
@@ -344,4 +344,48 @@ fn a_template_multislot_binding_has_both_rhs_variable_spellings() {
         panic!("ordered fact required")
     };
     assert!(matches!(copy.fields.as_slice(), [Value::Integer(3)]));
+}
+
+/// CLIPS 6.30 stores the symbol `nil` for a void single-field slot value on
+/// every path, whatever the slot's default, before it looks for a duplicate.
+#[test]
+fn a_void_single_slot_value_is_stored_as_nil() {
+    let mut engine = Engine::new(EngineConfig::utf8());
+    engine
+        .load_str(
+            r#"(deftemplate item (slot id) (slot n (default ?NONE)) (slot m (default 7)))
+               (deffacts seed (item (id seed) (n (printout t "")) (m (printout t ""))))
+               (deffunction make (?id) (assert (item (id ?id) (n (printout t "")))))
+               (defrule go =>
+                 (make callable)
+                 (bind ?f (assert (item (id rhs) (n (printout t "")))))
+                 (bind ?copy (duplicate ?f (id copy) (n 1) (m (printout t ""))))
+                 (modify ?copy (id changed) (n (printout t "")))
+                 (printout t "again " (assert (item (id rhs) (n nil))) crlf))
+               (defrule show (declare (salience -1)) (item (id ?id) (n ?n) (m ?m)) =>
+                 (printout t ?id " " ?m " " (eq ?n nil) crlf))"#,
+        )
+        .unwrap();
+    engine.reset().unwrap();
+    engine
+        .load_str(r#"(assert (item (id top) (n (printout t ""))))"#)
+        .unwrap();
+    let result = engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(result.halt_reason, HaltReason::AgendaEmpty);
+    assert_eq!(
+        engine.get_output("t"),
+        Some(
+            "again FALSE\nchanged nil TRUE\nrhs 7 TRUE\ncallable 7 TRUE\ntop 7 TRUE\nseed nil TRUE\n"
+        )
+    );
+
+    // Ferric always checks constraints, so `nil` must fit the slot.
+    let mut engine = Engine::with_rules(
+        r#"(deftemplate item (slot n (type INTEGER)))
+           (defrule go => (assert (item (n (printout t "")))))"#,
+    )
+    .unwrap();
+    let result = engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(result.halt_reason, HaltReason::ActionError);
+    assert!(engine.find_facts("item").unwrap().is_empty());
 }

@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1273
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1284
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -168,7 +168,8 @@ and a template fact keeps its other slots while the failing slot holds an
 unspecified value. Ferric inserts none of it. Each top-level assertion is evaluated in the module current
 at its position in the source, and the last `defmodule` stays current
 afterwards. Void results, such as those of `printout`, are omitted from
-ordered fields and multislots. Template slot expressions are evaluated in the
+ordered fields and multislots, and a void result for a single-field slot is
+stored as `nil`. Template slot expressions are evaluated in the
 template's slot declaration order, not the order the source writes them.
 
 Ordered patterns consume every field: `?` and `?name` match one field, while
@@ -201,7 +202,8 @@ field constraint and cannot bind a named multifield capture.
 
 RHS assertions resolve declared templates in the rule's module, evaluate supplied
 values and missing dynamic defaults in template slot declaration order, and
-propagate template matches. Multislots splice supplied
+propagate template matches. `modify` and `duplicate` evaluate their overrides in
+written order instead, as CLIPS does. Multislots splice supplied
 multifield values; both `?items` and `$?items` read the same bound value. Invalid
 slot names, repeated slots and statically invalid cardinality reject the rule
 before installation. A dynamic single-slot cardinality error stops that RHS
@@ -246,11 +248,12 @@ On `(reset)`, Ferric asserts the protected `(initial-fact)` first and then the
 registered `deffacts`, the same order as CLIPS. The fact supports explicit
 `(initial-fact)` patterns; rules with no patterns or a leading negation match
 without it. Host fact queries do not return it, and it cannot be retracted,
-modified, or duplicated. Its fact index is 0 and, as for CLIPS's slotless
-`initial-fact` deftemplate, `fact-slot-names` and `deftemplate-slot-names` of
-it are `()`. An `initial-fact`
-the host asserts through the engine API is an ordinary user fact with an
-ordinary index; CLIPS gives it index 0.
+modified, or duplicated, except that `(retract *)` removes it with every other
+fact until the next reset, as in CLIPS. Its fact index is 0 and, as for CLIPS's
+slotless `initial-fact` deftemplate, `fact-slot-names` and
+`deftemplate-slot-names` of it are `()`. An `initial-fact` the host asserts
+through the engine API is an ordinary user fact with an ordinary index; CLIPS
+gives it index 0.
 
 ### Behavioral Notes
 
@@ -648,12 +651,12 @@ activation order and the blocker history used for future activations.
 | Action | Notes |
 |--------|-------|
 | `assert` | Assert ordered or template facts; return the last address, or `FALSE` if that assertion is a duplicate |
-| `retract` | Retract by address or public index; return no value |
+| `retract` | Retract by address or public index, or every fact with `*`; return no value |
 | `modify` | Retract the original template fact and assert its replacement; return the new address or `FALSE` for a duplicate |
 | `duplicate` | Assert a template copy with slot overrides; return its address or `FALSE` for a duplicate |
-| `printout` | Write to a named channel (`t` for stdout) |
+| `printout` | Write to a channel named by any expression (`t` for stdout) |
 | `halt` | Stop the run once the current RHS finishes (loops and queries in it run to completion) |
-| `focus` | Push one or more modules onto the focus stack, skipping a module already on top; return `TRUE`, or `FALSE` for a missing module (without CLIPS's `[PRNTUTIL1]` notice) |
+| `focus` | Push one or more modules onto the focus stack, skipping a module already on top; return `TRUE`, or `FALSE` with a `[PRNTUTIL1]` notice for a missing module |
 | `bind` | Bind a variable or update a global |
 | `list-focus-stack` | Print the current focus stack |
 | `agenda` | Print the current module's activations as CLIPS rows with fact bases (`*` for a negated condition or an empty LHS) and a tally, or every module's under headings with `*`; an empty agenda prints nothing |
@@ -798,7 +801,11 @@ in defaults are rejected; a called function may return normally. A static void
 default is invalid, including a void element of a static multislot default
 (CLIPS 6.30 reports `[CSTRNCHK1]` after evaluating every element). A dynamic
 scalar void result fills the slot with `nil`, and dynamic multislot defaults
-omit void elements.
+omit void elements. A supplied value, in an assertion, `deffacts`, `modify` or
+`duplicate`, follows the same rule: a void single-field value is stored as
+`nil`, even when the slot has another default or `(default ?NONE)`. CLIPS 6.30
+does not check that `nil` against the slot; Ferric does, so a slot whose
+constraints exclude the symbol `nil` rejects the void value.
 CLIPS 6.30 removes a template's old definition before it parses a redefinition's
 body, so a default there that asserts the replaced template with slot syntax
 (`[EXPRNPSR3]`) or queries it (`[PRNTUTIL1]`) is rejected at load in both
@@ -1699,8 +1706,12 @@ is `(2 3)`.
 named by a SYMBOL (a builtin, deffunction or defgeneric). As in CLIPS, the
 predicate answers "should these two be exchanged?", so `(sort > (create$ 3 1
 2))` returns `(1 2 3)`. It is a stable merge sort that calls the predicate in
-the same order as CLIPS 6.30. A predicate error or an unknown name is an action
-error; CLIPS instead reports an unknown name and continues with `FALSE`.
+the same order as CLIPS 6.30. The predicate is checked before any value is
+evaluated: a name that reaches no visible function, any module-qualified name,
+and a builtin or deffunction that cannot take two arguments print CLIPS's
+`[ARGACCES5]` notice, and `sort` returns `FALSE`. An error inside the predicate
+is an action error. So is a syntax form such as `if`, which CLIPS accepts as a
+predicate with meaningless results.
 
 Explicit `expand$` operands are evaluated first, in source order; remaining
 operands keep their ordinary evaluation order and short-circuit behavior.
@@ -1715,7 +1726,14 @@ effects can install a new callable definition before that invocation begins.
 A module-qualified name, or a name that reaches no visible function, prints
 CLIPS's `[ARGACCES5]` notice and returns FALSE without evaluating the
 operands; as in CLIPS 6.30, `funcall` never resolves a qualified name, even one
-that names a visible function.
+that names a visible function. It likewise refuses every function that CLIPS
+parses specially: `assert`, `modify`, `duplicate`, `bind`, `progn`, `if`,
+`while`, `loop-for-count`, `progn$`, `foreach`, `switch`, `return`, `break`,
+the fact queries (`any-factp`, `find-fact`, `do-for-fact` and so on) and the
+COOL instance functions. The call prints `[ARGACCES5] Function funcall expected
+argument #1 to be of type function without specialized parser` and returns
+FALSE, so a computed call cannot return from a function, end a loop or bind a
+variable.
 
 ### Construct Introspection
 
@@ -1843,23 +1861,38 @@ INSTANCE-NAME slot name.
 
 `retract` skips a missing index or a stale address and goes on to its next
 target. A negative index ends that `retract` call: later targets are neither
-evaluated nor retracted, and the rule continues. A target of any other type
-stops the rule, after the remaining targets have been retracted. As in CLIPS,
-a later target that calls a deffunction or generic function is not called and
-retracts nothing, while variables, literals, and builtin calls are still
-evaluated and retracted. CLIPS 6.30 also fails some builtin targets in that
-state, such as `progn$`, `switch`, `funcall`, or `(nth$ 1 (create$ ?f))`, and
-keeps their facts, whereas Ferric still evaluates and retracts them. A
-deffunction or generic function reached through such a builtin, whether nested
-in it or called through `funcall`, still runs in Ferric; CLIPS 6.30 does not
-call it. `modify` and `duplicate` given a missing index do nothing, without
-evaluating their slot overrides, and the rule continues; a negative index or a
-target of another type stops the rule, as in CLIPS. Given a stale address,
-`modify` and `duplicate` also stop the rule, whereas CLIPS 6.30 asserts a new
-fact from the retracted fact's data.
+evaluated nor retracted, and the rule continues. The symbol `*`, literal or
+computed, retracts every fact in assertion order, including `initial-fact`;
+later targets are ignored, the rule continues, and fact indices keep counting.
+A target of any other type, or one whose evaluation fails, stops the rule after
+the remaining targets have been retracted; an exhausted recursion, nesting or
+loop limit stops it at once. A target that names the protected initial fact, as
+in `(retract 0 ?f)`, also stops the rule after the remaining targets, including
+a later `*`; CLIPS retracts the fact and continues. After some failures of a
+numeric function, such as `(div 1 0)` or `(+ 1 ?symbol)`, CLIPS 6.30 instead
+retracts the fact whose index equals the partial result; Ferric retracts nothing
+for that target. As in CLIPS, after a failed or wrong-type target, a later
+target that calls a deffunction or generic function is not called and retracts
+nothing, while variables, literals, and builtin calls are still evaluated and
+retracted. CLIPS 6.30 also fails some builtin targets in that state, such as
+`progn$`, `switch`, `funcall`, or `(nth$ 1 (create$ ?f))`, and keeps their
+facts, whereas Ferric still evaluates and retracts them. A deffunction or
+generic function reached through such a builtin, whether nested in it or called
+through `funcall`, still runs in Ferric; CLIPS 6.30 does not call it. `modify`
+and `duplicate` given a missing index do nothing, without evaluating their slot
+overrides, and the rule continues; a negative index or a target of another type
+stops the rule, as in CLIPS. Given a stale address, `modify` and `duplicate`
+also stop the rule, whereas CLIPS 6.30 asserts a new fact from the retracted
+fact's data.
 
-CLIPS emits recoverable `[PRNTUTIL1]` or `[ARGACCES5]` notices for these
-calls; Ferric omits those notices.
+As in CLIPS, each recoverable case prints a notice on `werror`. A missing
+index prints `[PRNTUTIL1] Unable to find fact f-N.` from `retract`, `modify`,
+`duplicate`, `fact-slot-names` and `fact-slot-value`; `fact-existp` and
+`fact-relation` stay silent. A negative index to `retract`, a negative index or
+wrong-type designator to a `fact-*` function, and any argument of `fact-index`
+that is not a fact address print `[ARGACCES5]`. A stale or dummy address prints
+nothing. Where CLIPS also prints `[ARGACCES5]` for a target that stops the
+rule, Ferric reports its own action error instead.
 
 `save-facts` renders addresses as quoted strings, such as `"<Fact-1>"` or
 `"<Dummy Fact>"`, matching CLIPS. These fact files do not preserve address
@@ -1920,6 +1953,20 @@ writes each argument before evaluating the next, including inside callable
 bodies. Output from nested calls appears in evaluation order, and an error
 in a later argument preserves the output already written. `printout` to `nil`
 writes nothing and evaluates none of its arguments.
+
+The channel of `printout` and `format` may be any expression that yields a
+SYMBOL, STRING, INSTANCE-NAME or number; another value stops the rule. As in
+CLIPS, `T` names the same channel as `t`.
+
+Unknown channel names are an intentional difference. For a name other than `t`,
+`stdout`, `stdin`, `nil`, `wclips`, `wdialog`, `wdisplay`, `werror`, `wtrace`,
+`wwarning`, an open file or a router the host added, CLIPS 6.30 prints
+`[ROUTER1] Logical name NAME was not recognized by any routers`, evaluates no
+further argument, and continues; `format` then returns `""`. Ferric hosts do not
+register channels: every name is a channel, which the host reads with
+`get_output(name)` or `drain_output_events()`, and `format` returns its text. A
+misspelled name is therefore not reported, and `ferric run` and the REPL print
+only the [standard channels](#command-line-evaluation-and-inspection).
 
 `format` follows CLIPS 6.30 and C `printf`: `%d %o %x %u` (FLOATs truncate),
 `%f %e %g` (INTEGERs convert), `%s` (STRING, SYMBOL or INSTANCE-NAME; a number

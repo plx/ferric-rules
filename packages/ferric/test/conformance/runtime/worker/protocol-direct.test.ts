@@ -322,13 +322,13 @@ test("D-001 table-driven direct worker method table preserves result shapes", as
 test("D-001 direct worker diagnostics and unknown-method errors are structured", async () => {
   await withWorker(async (worker) => {
     await request(worker, "__init", [{
-      source: "(defrule bad-channel (channel ?ch) => (printout ?ch \"bad\" crlf))",
+      source: "(defrule bad-channel (channel ?ch) => (printout (create$ ?ch) \"bad\" crlf))",
     }]);
     await request(worker, "reset", []);
     await request(worker, "assertFact", ["channel", "dynamic"]);
     await request(worker, "__run_batched", [1, null]);
 
-    // A dynamic printout channel is a non-fatal action diagnostic, which lets
+    // A multifield printout channel is a non-fatal action diagnostic, which lets
     // the protocol prove getDiagnostics and clearDiagnostics both work.
     const diagnostics = await request(worker, "getDiagnostics", []) as string[];
     assert.ok(

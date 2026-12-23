@@ -3397,6 +3397,53 @@ pub(crate) fn is_builtin_callable(name: &str) -> bool {
     )
 }
 
+/// Whether CLIPS 6.30 parses calls of this system function specially, so that
+/// `funcall` refuses it. COOL functions are included although Ferric does not
+/// implement them.
+fn has_specialized_parser(name: &str) -> bool {
+    matches!(
+        name,
+        "assert"
+            | "modify"
+            | "duplicate"
+            | "bind"
+            | "progn"
+            | "progn$"
+            | "foreach"
+            | "if"
+            | "while"
+            | "loop-for-count"
+            | "switch"
+            | "return"
+            | "break"
+            | "any-factp"
+            | "find-fact"
+            | "find-all-facts"
+            | "do-for-fact"
+            | "do-for-all-facts"
+            | "delayed-do-for-all-facts"
+            | "make-instance"
+            | "initialize-instance"
+            | "active-make-instance"
+            | "active-initialize-instance"
+            | "modify-instance"
+            | "active-modify-instance"
+            | "message-modify-instance"
+            | "active-message-modify-instance"
+            | "duplicate-instance"
+            | "active-duplicate-instance"
+            | "message-duplicate-instance"
+            | "active-message-duplicate-instance"
+            | "any-instancep"
+            | "find-instance"
+            | "find-all-instances"
+            | "do-for-instance"
+            | "do-for-all-instances"
+            | "delayed-do-for-all-instances"
+            | "object-pattern-match-delay"
+    )
+}
+
 /// Dispatch a built-in function call.
 #[allow(clippy::too_many_lines)]
 fn dispatch_builtin(
@@ -6569,6 +6616,10 @@ fn builtin_rest_mf(
 /// is merge-sorted in CLIPS 6.30's comparison order. The predicate is called
 /// with the current left and right fields; any result other than the symbol
 /// `FALSE` puts the right field first, so `>` sorts ascending.
+///
+/// The predicate is checked before any value is evaluated: a name that reaches
+/// no function, or a function that cannot take two arguments, prints a
+/// recoverable notice and the call returns `FALSE`.
 fn builtin_sort(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -6590,7 +6641,16 @@ fn builtin_sort(
         .resolve_symbol_str(symbol)
         .unwrap_or("")
         .to_string();
-    let predicate = resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), &name, span)?;
+    let predicate = match sort_predicate(ctx, &name, span)? {
+        Ok(predicate) => predicate,
+        Err(expected) => {
+            argument_type_notice(ctx, "sort", 1, expected);
+            return Ok(clips_false(
+                &mut ctx.engine.symbol_table,
+                ctx.engine.config.string_encoding,
+            ));
+        }
+    };
     let mut fields = Vec::new();
     for arg in &args[1..] {
         match eval_inner(ctx, arg)? {
@@ -6601,6 +6661,56 @@ fn builtin_sort(
     let mut scratch = vec![Value::Void; fields.len()];
     merge_sort_fields(ctx, &predicate, &name, &mut fields, &mut scratch, span)?;
     Ok(Value::Multifield(Box::new(fields.into_iter().collect())))
+}
+
+/// Resolve a `sort` predicate as CLIPS 6.30 does, or name what its notice
+/// expects. A module-qualified name never names a predicate, and the parameter
+/// count of a generic function is not checked.
+fn sort_predicate(
+    ctx: &EvalContext<'_>,
+    name: &str,
+    span: Option<&SourceSpan>,
+) -> Result<Result<NamedCallable, &'static str>, EvalError> {
+    const NAME: &str = "function name, deffunction name, or defgeneric name";
+    if is_module_qualified(name) {
+        return Ok(Err(NAME));
+    }
+    let predicate =
+        match resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), name, span) {
+            // CLIPS accepts `if` and other syntax forms and calls them with
+            // meaningless results. Ferric cannot, so the name stays an error.
+            Err(EvalError::UnknownFunction { .. } | EvalError::NotVisible { .. })
+                if !has_specialized_parser(name) =>
+            {
+                return Ok(Err(NAME))
+            }
+            result => result?,
+        };
+    let (range, expected) = match &predicate {
+        NamedCallable::Builtin => (
+            crate::builtin_validation::arity_range(name),
+            "function name expecting two arguments",
+        ),
+        NamedCallable::Function(function, _) => {
+            let count = function.parameters.len();
+            (
+                Some((
+                    count,
+                    function.wildcard_parameter.is_none().then_some(count),
+                )),
+                "deffunction name expecting two arguments",
+            )
+        }
+        NamedCallable::Generic(..) => (None, ""),
+    };
+    let takes_two = range.map_or(true, |(minimum, maximum)| {
+        minimum <= 2 && maximum.map_or(true, |maximum| maximum >= 2)
+    });
+    Ok(if takes_two {
+        Ok(predicate)
+    } else {
+        Err(expected)
+    })
 }
 
 /// Top-down merge sort with the left half rounded up, comparing each pair of
@@ -6656,11 +6766,15 @@ fn merge_sort_fields(
 ///
 /// `(funcall <name> <args>...)` — evaluates the first argument to get a
 /// function name (symbol or string), then dispatches with remaining args.
+/// Functions that CLIPS parses specially, such as `return` and `bind`, cannot
+/// be called this way.
 fn builtin_funcall(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
+    const UNKNOWN: &str = "function, deffunction, or generic function name";
+    const SPECIAL: &str = "function without specialized parser";
     check_arity_min("funcall", args, 1, span)?;
     let name_val = eval_inner(ctx, &args[0])?;
     let fn_name = match &name_val {
@@ -6681,21 +6795,28 @@ fn builtin_funcall(
         }
     };
     // As in CLIPS 6.30, a module-qualified name never names a funcall target,
-    // and a name that reaches no visible function is a notice: either way the
-    // call returns FALSE without evaluating its operands.
-    let unresolved = is_module_qualified(&fn_name)
-        || match resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), &fn_name, span) {
-            Err(EvalError::UnknownFunction { .. } | EvalError::NotVisible { .. }) => true,
-            result => {
-                result?;
-                false
+    // and a name that reaches no visible function, or a function that CLIPS
+    // parses specially, is a notice: the call returns FALSE without evaluating
+    // its operands. Only calls written in source can therefore run control
+    // flow, bindings and fact patterns.
+    let refused = if is_module_qualified(&fn_name) {
+        Some(UNKNOWN)
+    } else {
+        match resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), &fn_name, span) {
+            Ok(NamedCallable::Function(..) | NamedCallable::Generic(..)) => None,
+            Ok(NamedCallable::Builtin) => has_specialized_parser(&fn_name).then_some(SPECIAL),
+            Err(EvalError::UnknownFunction { .. } | EvalError::NotVisible { .. }) => {
+                Some(if has_specialized_parser(&fn_name) {
+                    SPECIAL
+                } else {
+                    UNKNOWN
+                })
             }
-        };
-    if unresolved {
-        ctx.engine.globals.push_printout_event(
-            "werror".to_owned(),
-            "[ARGACCES5] Function funcall expected argument #1 to be of type function, deffunction, or generic function name\n".to_owned(),
-        );
+            Err(error) => return Err(error),
+        }
+    };
+    if let Some(expected) = refused {
+        argument_type_notice(ctx, "funcall", 1, expected);
         return Ok(clips_false(
             &mut ctx.engine.symbol_table,
             ctx.engine.config.string_encoding,
@@ -6942,31 +7063,46 @@ fn builtin_rules(
     ))
 }
 
-fn output_channel_name(
+/// The channel that a logical name written as an output destination means. In
+/// CLIPS `T` and `t` both name the default router.
+pub(crate) fn output_channel(logical_name: &str) -> &str {
+    if logical_name == "T" {
+        "t"
+    } else {
+        logical_name
+    }
+}
+
+/// The output channel an evaluated logical name argument selects. CLIPS uses
+/// the printed form of a number.
+pub(crate) fn output_channel_name(
     value: &Value,
     symbol_table: &SymbolTable,
     function: &str,
     span: Option<&SourceSpan>,
 ) -> Result<String, EvalError> {
-    match value {
-        Value::Symbol(sym) => Ok(symbol_table
-            .resolve_symbol_str(*sym)
-            .unwrap_or("???")
-            .to_string()),
-        Value::String(s) => Ok(s.as_str().to_string()),
-        Value::InstanceName(name) => Ok(symbol_table
+    let name = match value {
+        Value::Symbol(sym) => symbol_table.resolve_symbol_str(*sym).unwrap_or("???"),
+        Value::String(s) => s.as_str(),
+        Value::InstanceName(name) => symbol_table
             .resolve_symbol_str(name.as_symbol())
-            .unwrap_or("???")
-            .to_string()),
-        Value::Integer(n) => Ok(n.to_string()),
-        Value::Float(f) => Ok(f.to_string()),
-        other => Err(EvalError::TypeError {
-            function: function.to_string(),
-            expected: "SYMBOL, STRING, INSTANCE-NAME, INTEGER, or FLOAT channel".to_string(),
-            actual: generic_value_type_name(other).to_string(),
-            span: span.cloned(),
-        }),
-    }
+            .unwrap_or("???"),
+        Value::Integer(n) => return Ok(n.to_string()),
+        Value::Float(f) => {
+            let mut name = String::new();
+            crate::formatting::append_clips_float(*f, &mut name);
+            return Ok(name);
+        }
+        other => {
+            return Err(EvalError::TypeError {
+                function: function.to_string(),
+                expected: "SYMBOL, STRING, INSTANCE-NAME, INTEGER, or FLOAT channel".to_string(),
+                actual: generic_value_type_name(other).to_string(),
+                span: span.cloned(),
+            })
+        }
+    };
+    Ok(output_channel(name).to_owned())
 }
 
 /// `printout` — evaluator-level output command for deffunction/method bodies.
@@ -7338,22 +7474,73 @@ pub(crate) fn designated_fact(
         .find(|&id| public_fact_index(fact_base, initial_fact_id, zero_based, id) == Some(index))
 }
 
-/// Evaluate a fact-function designator argument. `None` means the value
-/// names no live fact: a missing or negative index, a stale or dummy address,
-/// or a value of another type. CLIPS 6.30 reports each of these with a
-/// recoverable notice and returns `FALSE`, so none of them stops the rule.
+/// Print a recoverable CLIPS notice on `werror`. Evaluation continues.
+pub(crate) fn notice(ctx: &mut EvalContext<'_>, text: String) {
+    ctx.engine
+        .globals
+        .push_printout_event("werror".to_owned(), text);
+}
+
+/// Print CLIPS's recoverable `ARGACCES5` notice for an argument of the wrong
+/// type or value.
+pub(crate) fn argument_type_notice(
+    ctx: &mut EvalContext<'_>,
+    function: &str,
+    position: usize,
+    expected: &str,
+) {
+    notice(
+        ctx,
+        format!(
+            "[ARGACCES5] Function {function} expected argument #{position} to be of type {expected}\n"
+        ),
+    );
+}
+
+/// Print CLIPS's recoverable `PRNTUTIL1` notice for a name that reaches no
+/// construct or fact.
+pub(crate) fn missing_item_notice(ctx: &mut EvalContext<'_>, kind: &str, name: &str) {
+    notice(ctx, format!("[PRNTUTIL1] Unable to find {kind} {name}.\n"));
+}
+
+/// Whether a fact function reports a nonnegative index that names no fact.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MissingFact {
+    Silent,
+    Reported,
+}
+
+/// Evaluate argument #1 of a fact function. `None` means the value names no
+/// live fact, and the function returns `FALSE` without stopping the rule. As
+/// in CLIPS 6.30, a negative index or a value of another type prints a notice,
+/// a missing index prints one only for the functions that report it, and a
+/// stale or dummy address is silent.
 fn eval_fact_designator(
     ctx: &mut EvalContext<'_>,
     arg: &RuntimeExpr,
+    function: &str,
+    missing: MissingFact,
 ) -> Result<Option<FactId>, EvalError> {
     let value = eval_inner(ctx, arg)?;
-    Ok(designated_fact(
+    let fact = designated_fact(
         &ctx.engine.fact_base,
         ctx.engine.initial_fact_id,
         ctx.engine.fact_index_starts_at_zero,
         ctx.engine.fact_epoch,
         &value,
-    ))
+    );
+    if fact.is_none() {
+        match value {
+            Value::FactAddress(_) => {}
+            Value::Integer(index) if index >= 0 => {
+                if missing == MissingFact::Reported {
+                    missing_item_notice(ctx, "fact", &format!("f-{index}"));
+                }
+            }
+            _ => argument_type_notice(ctx, function, 1, "fact-address or fact-index"),
+        }
+    }
+    Ok(fact)
 }
 
 /// `(fact-existp <fact-address-or-index>)` — whether the fact is in working memory.
@@ -7363,7 +7550,7 @@ fn builtin_fact_existp(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_exact("fact-existp", args, 1, span)?;
-    let fact = eval_fact_designator(ctx, &args[0])?;
+    let fact = eval_fact_designator(ctx, &args[0], "fact-existp", MissingFact::Silent)?;
     let exists = fact.is_some();
     Ok(clips_bool(
         exists,
@@ -7374,7 +7561,8 @@ fn builtin_fact_existp(
 
 /// `(fact-index <fact-address>)` — return the public assertion index, or -1
 /// when the addressed fact has been retracted. Like CLIPS 6.30, any other
-/// argument type (including an INTEGER index) also returns -1 and continues.
+/// argument type (including an INTEGER index) prints a notice, returns -1 and
+/// continues.
 fn builtin_fact_index(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -7383,6 +7571,7 @@ fn builtin_fact_index(
     check_arity_exact("fact-index", args, 1, span)?;
     let val = eval_inner(ctx, &args[0])?;
     let Value::FactAddress(address) = &val else {
+        argument_type_notice(ctx, "fact-index", 1, "fact-address");
         return Ok(Value::Integer(-1));
     };
     if live_fact_id(&ctx.engine.fact_base, ctx.engine.fact_epoch, address).is_none() {
@@ -7409,7 +7598,7 @@ fn builtin_fact_relation(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_exact("fact-relation", args, 1, span)?;
-    let fact = eval_fact_designator(ctx, &args[0])?;
+    let fact = eval_fact_designator(ctx, &args[0], "fact-relation", MissingFact::Silent)?;
     let Some(fact_id) = fact else {
         return Ok(clips_false(
             &mut ctx.engine.symbol_table,
@@ -7549,7 +7738,9 @@ fn builtin_fact_slot_value(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_exact("fact-slot-value", args, 2, span)?;
-    let Some(fact_id) = eval_fact_designator(ctx, &args[0])? else {
+    let Some(fact_id) =
+        eval_fact_designator(ctx, &args[0], "fact-slot-value", MissingFact::Reported)?
+    else {
         return Ok(clips_false(
             &mut ctx.engine.symbol_table,
             ctx.engine.config.string_encoding,
@@ -7701,7 +7892,7 @@ fn builtin_fact_slot_names(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_exact("fact-slot-names", args, 1, span)?;
-    let fact = eval_fact_designator(ctx, &args[0])?;
+    let fact = eval_fact_designator(ctx, &args[0], "fact-slot-names", MissingFact::Reported)?;
     let Some(fact_id) = fact else {
         return Ok(clips_false(
             &mut ctx.engine.symbol_table,
@@ -12965,7 +13156,13 @@ mod tests {
 
     #[test]
     fn format_routes_and_returns_the_same_completed_string() {
-        for name in ["t", "stdout", "wtrace", "application"] {
+        for (name, routed) in [
+            ("t", "t"),
+            ("T", "t"),
+            ("stdout", "stdout"),
+            ("wtrace", "wtrace"),
+            ("application", "application"),
+        ] {
             for channel in logical_name_forms(name) {
                 let (result, events) = eval_expr_with_output(&call(
                     "format",
@@ -12975,10 +13172,10 @@ mod tests {
                     panic!("format must return a string");
                 };
                 assert_eq!(value.as_str(), "value=42\n");
-                assert_eq!(events, [(name.to_owned(), "value=42\n".to_owned())]);
+                assert_eq!(events, [(routed.to_owned(), "value=42\n".to_owned())]);
             }
         }
-        for (channel, expected) in [(int(23), "23"), (float(2.5), "2.5")] {
+        for (channel, expected) in [(int(23), "23"), (float(2.5), "2.5"), (float(3.0), "3.0")] {
             let (result, events) =
                 eval_expr_with_output(&call("format", vec![channel, str_lit("number")]));
             assert!(result.is_ok());
