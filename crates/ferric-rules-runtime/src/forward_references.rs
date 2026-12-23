@@ -4,12 +4,16 @@
 //! defined yet. Ferric extends it: a deffunction, defmethod or defrule that is
 //! rejected while a callable it lacks is still to come is set aside, and
 //! defined right after the form that supplies the callable, as if it had been
-//! written there. Anything evaluated during the load (assertions, deffacts,
-//! initializers, defaults, salience) gets no such treatment.
+//! written there. Until then the engine is as CLIPS leaves it after rejecting
+//! the construct, and a later definition of the same deffunction or defrule
+//! stands: the construct that waited no longer takes effect. Anything
+//! evaluated during the load (assertions, deffacts, initializers, defaults,
+//! salience) gets no such treatment.
 //!
 //! This module is the whole extension. To remove it, replace the loader's
-//! `define_or_defer` calls with `define_calling_construct` and drop its
-//! `start_form` and `resume_deferred` calls.
+//! `define_or_defer` calls with `define_calling_construct`, drop its
+//! `start_form`, `redefine_function`, `noting_builds` and `resume_deferred`
+//! calls, and drop `Engine::built`.
 
 use std::collections::HashMap;
 
@@ -17,7 +21,8 @@ use ferric_rules_parser::SExpr;
 
 use crate::engine::Engine;
 use crate::loader::{
-    CallableDefinition, CallingConstruct, DeclaredCallable, LoadError, SourceLoad,
+    deffunction_header, CallableDefinition, CallingConstruct, DeclaredCallable, LoadError,
+    SourceLoad,
 };
 use crate::modules::ModuleId;
 
@@ -36,22 +41,50 @@ impl Deferred {
         }
     }
 
-    fn defines(&self, name: &str) -> bool {
-        self.callable()
-            .is_some_and(|callable| Engine::template_ref_parts(callable.name()).1 == name)
+    /// The local name a waiting callable will have.
+    fn name(&self) -> Option<&str> {
+        self.callable().map(CallableDefinition::name)
+    }
+
+    /// What a later form would have to define to replace this construct. A
+    /// method only joins the others of its generic.
+    fn replaceable(&self) -> Option<Replaceable> {
+        let (keyword, name) = match &self.construct {
+            CallingConstruct::Callable(CallableDefinition::Function(function)) => {
+                ("deffunction", &function.name)
+            }
+            CallingConstruct::Rule(rule) => ("defrule", &rule.name),
+            CallingConstruct::Callable(CallableDefinition::Method(_)) => return None,
+        };
+        let name = Engine::template_ref_parts(name).1.to_owned();
+        Some((keyword, self.module, name))
     }
 }
 
+/// A deffunction or defrule, by keyword, module and local name.
+pub(crate) type Replaceable = (&'static str, ModuleId, String);
+
 pub(crate) struct ForwardReferences<'a> {
-    /// The last form that defines each callable name, without its module.
-    definitions: HashMap<&'a str, usize>,
+    /// The forms that define each callable name, without its module, in order.
+    definitions: HashMap<&'a str, Vec<usize>>,
     /// Index of the top-level form being loaded.
     form: usize,
-    /// Constructs set aside, by the later-defined name they wait for. One that
-    /// lacks another deferred callable waits for the same name as that one.
-    waiting: HashMap<String, Vec<Deferred>>,
-    /// The name the current form was set aside for, if it was.
-    deferred_to: Option<String>,
+    /// Constructs set aside, by the form after which to try them again: the
+    /// first that might supply what they lack. If they wait for each other and
+    /// one of them is redefined, it can be a later form than necessary.
+    waiting: HashMap<usize, Vec<Deferred>>,
+    /// Where the constructs waiting for a form went when it was set aside.
+    moved: HashMap<usize, usize>,
+    /// The forms that waiting callables of each name wait for. An entry can be
+    /// out of date: `moved` leads on from it, and `waiting` tells if it holds.
+    expected: HashMap<String, Vec<usize>>,
+    /// Whether the current form was set aside until a later one.
+    set_aside: bool,
+    /// The last form so far that took over each function or rule name, noted
+    /// only while constructs wait. A construct set aside before that form is
+    /// outdated. As in CLIPS, a deffunction takes its name over even if its body
+    /// is then rejected; a rule does once it is defined.
+    replaced_by: HashMap<Replaceable, usize>,
 }
 
 /// The local name a deffunction, defgeneric or defmethod form defines.
@@ -70,59 +103,145 @@ fn defined_callable(form: &SExpr) -> Option<&str> {
 
 impl<'a> ForwardReferences<'a> {
     pub(crate) fn new(forms: &'a [SExpr]) -> Self {
+        let mut definitions: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, form) in forms.iter().enumerate() {
+            if let Some(name) = defined_callable(form) {
+                definitions.entry(name).or_default().push(index);
+            }
+        }
         Self {
-            definitions: forms
-                .iter()
-                .enumerate()
-                .filter_map(|(index, form)| Some((defined_callable(form)?, index)))
-                .collect(),
+            definitions,
             form: 0,
             waiting: HashMap::new(),
-            deferred_to: None,
+            moved: HashMap::new(),
+            expected: HashMap::new(),
+            set_aside: false,
+            replaced_by: HashMap::new(),
         }
     }
 
     pub(crate) fn start_form(&mut self, index: usize) {
         self.form = index;
-        self.deferred_to = None;
+        self.set_aside = false;
     }
 
-    /// The later-defined name that a caller of `name` has to wait for: `name`
-    /// itself or, when its definition is waiting too, what that one waits for.
-    fn awaited(&self, name: &str) -> Option<(usize, &str)> {
-        let later = self
-            .definitions
-            .get_key_value(name)
-            .filter(|(_, form)| **form > self.form)
-            .map(|(name, form)| (*form, *name));
-        later.or_else(|| {
-            self.waiting
-                .iter()
-                .filter(|(_, deferred)| deferred.iter().any(|deferred| deferred.defines(name)))
-                .map(|(awaited, _)| (self.definitions[awaited.as_str()], awaited.as_str()))
-                .min()
-        })
+    fn is_outdated(&self, deferred: &Deferred) -> bool {
+        !self.replaced_by.is_empty()
+            && deferred
+                .replaceable()
+                .and_then(|key| self.replaced_by.get(&key))
+                .is_some_and(|form| *form > deferred.form)
     }
 
-    /// Take the constructs that `name`, defined by the current form, releases.
-    fn take_released(&mut self, name: &str) -> Vec<Deferred> {
-        let mut released = self.waiting.remove(name).unwrap_or_default();
-        match self.deferred_to.take() {
-            // The form itself was set aside, so its callers wait with it.
-            Some(awaited) if awaited != name => {
-                let waiting = self.waiting.entry(awaited).or_default();
-                if waiting.len() < released.len() {
-                    std::mem::swap(waiting, &mut released);
-                }
-                waiting.append(&mut released);
-            }
-            _ => released.sort_by_key(|deferred| deferred.form),
+    /// The next form that defines `name`.
+    fn next_definition(&self, name: &str) -> Option<usize> {
+        let forms = self.definitions.get(name)?;
+        let next = forms.partition_point(|form| *form <= self.form);
+        forms.get(next).copied()
+    }
+
+    /// The first form that might supply `name`: the next one that defines it
+    /// or, if a definition is waiting, the form which that one waits for.
+    fn awaited(&mut self, name: &str) -> Option<usize> {
+        let mut expected = self.expected.remove(name).unwrap_or_default();
+        for form in &mut expected {
+            *form = self.follow_moves(*form);
         }
+        expected.retain(|form| self.waiting.contains_key(form));
+        expected.sort_unstable();
+        expected.dedup();
+        let first = expected.first().copied();
+        if first.is_some() {
+            self.expected.insert(name.to_owned(), expected);
+        }
+        self.next_definition(name).into_iter().chain(first).min()
+    }
+
+    /// Where the constructs that waited for `form` are now.
+    fn follow_moves(&mut self, form: usize) -> usize {
+        let mut current = form;
+        while let Some(next) = self.moved.get(&current) {
+            current = *next;
+        }
+        let mut passed = form;
+        while passed != current {
+            passed = self.moved.insert(passed, current).unwrap_or(current);
+        }
+        current
+    }
+
+    fn wait(&mut self, deferred: Deferred, awaited: usize) {
+        if let Some(name) = deferred.name() {
+            let expected = self.expected.entry(name.to_owned()).or_default();
+            expected.push(awaited);
+        }
+        self.waiting.entry(awaited).or_default().push(deferred);
+    }
+
+    /// Take the constructs to try after the current form, which defines `name`.
+    fn take_released(&mut self, name: &str) -> Vec<Deferred> {
+        let Some(mut released) = self.waiting.remove(&self.form) else {
+            return Vec::new();
+        };
+        // If the form itself was set aside, its callers wait with it, or for the
+        // next definition of the name if that comes first.
+        let awaited = self.set_aside.then(|| self.awaited(name)).flatten();
+        if let Some(awaited) = awaited {
+            self.moved.insert(self.form, awaited);
+            let waiting = self.waiting.entry(awaited).or_default();
+            if waiting.len() < released.len() {
+                std::mem::swap(waiting, &mut released);
+            }
+            waiting.append(&mut released);
+        }
+        released.sort_by_key(|deferred| deferred.form);
         released
     }
 }
 
 impl Engine {
+    /// Whether anything waits, in this load or in the one whose assertion runs
+    /// this one through `build`.
+    fn constructs_wait(&self, load: &SourceLoad<'_>) -> bool {
+        self.built.is_some() || !load.forward.waiting.is_empty()
+    }
+
+    fn note_replacement(&mut self, name: Replaceable, form: usize, load: &mut SourceLoad<'_>) {
+        if let Some(built) = &mut self.built {
+            built.push(name.clone());
+        }
+        load.forward.replaced_by.insert(name, form);
+    }
+
+    /// Note that the current form, written in `module`, redefines a function.
+    pub(crate) fn redefine_function(
+        &mut self,
+        form: &SExpr,
+        module: ModuleId,
+        load: &mut SourceLoad<'_>,
+    ) {
+        if self.constructs_wait(load) {
+            if let Some(function) = deffunction_header(form) {
+                let name = ("deffunction", module, function.name);
+                self.note_replacement(name, load.forward.form, load);
+            }
+        }
+    }
+
+    /// Run a top-level assertion, which can `build` a deffunction or defrule.
+    pub(crate) fn noting_builds<T>(
+        &mut self,
+        load: &mut SourceLoad<'_>,
+        assert: impl FnOnce(&mut Self, &mut SourceLoad<'_>) -> T,
+    ) -> T {
+        self.built = self.constructs_wait(load).then(Vec::new);
+        let outcome = assert(self, load);
+        for name in self.built.take().into_iter().flatten() {
+            load.forward.replaced_by.insert(name, load.forward.form);
+        }
+        outcome
+    }
+
     /// Define `construct`, or set it aside if a callable it lacks is still to
     /// come.
     pub(crate) fn define_or_defer(
@@ -148,31 +267,44 @@ impl Engine {
         load: &mut SourceLoad<'_>,
     ) -> Result<(), LoadError> {
         let budget = load.expansion_budget;
-        let defined = self.define_calling_construct(&deferred.construct, deferred.module, load);
-        defined.or_else(|error| {
-            self.set_aside(deferred, &mut load.forward)
+        match self.define_calling_construct(&deferred.construct, deferred.module, load) {
+            Ok(()) => {
+                if self.constructs_wait(load) {
+                    if let Some(name) = deferred.replaceable() {
+                        self.note_replacement(name, deferred.form, load);
+                    }
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.set_aside(deferred, &mut load.forward).ok_or(error)?;
                 // Its conditions are charged when it is defined.
-                .map(|()| load.expansion_budget = budget)
-                .ok_or(error)
-        })
+                load.expansion_budget = budget;
+                Ok(())
+            }
+        }
     }
 
     /// Keep a rejected construct if a callable it lacks is still to come.
-    fn set_aside(&self, deferred: Deferred, forward: &mut ForwardReferences<'_>) -> Option<()> {
-        let (_, awaited) = self
+    fn set_aside(&mut self, deferred: Deferred, forward: &mut ForwardReferences<'_>) -> Option<()> {
+        let awaited = self
             .undeclared_callables(&deferred.construct, deferred.module)
             .iter()
             .filter_map(|name| forward.awaited(Self::template_ref_parts(name).1))
             .max()?;
-        let awaited = awaited.to_owned();
         if deferred.form == forward.form {
-            forward.deferred_to = Some(awaited.clone());
+            forward.set_aside = awaited != forward.form;
+            if let CallingConstruct::Callable(CallableDefinition::Function(function)) =
+                &deferred.construct
+            {
+                self.drop_previous_function(deferred.module, function);
+            }
         }
-        forward.waiting.entry(awaited).or_default().push(deferred);
+        forward.wait(deferred, awaited);
         Some(())
     }
 
-    /// Define the constructs that waited for the callable `form` defines.
+    /// Define the constructs that waited for `form`, the current one.
     pub(crate) fn resume_deferred(&mut self, form: &SExpr, load: &mut SourceLoad<'_>) {
         let Some(name) = defined_callable(form) else {
             return;
@@ -181,6 +313,9 @@ impl Engine {
         if released.is_empty() {
             return;
         }
+        let (outdated, released): (Vec<_>, Vec<_>) = released
+            .into_iter()
+            .partition(|deferred| load.forward.is_outdated(deferred));
 
         // The callables may call each other. Declare them all, then withdraw
         // those that still lack a callee until the rest agree. Callees mostly
@@ -233,6 +368,20 @@ impl Engine {
         for deferred in rules {
             self.resume_one(deferred, None, load);
         }
+        // These no longer take effect, but still have to be valid.
+        for deferred in outdated {
+            let checked = match &deferred.construct {
+                CallingConstruct::Callable(callable) => {
+                    self.validate_callable(callable, deferred.module)
+                }
+                CallingConstruct::Rule(rule) => {
+                    self.validate_rule_action_callables(rule, deferred.module)
+                }
+            };
+            if let Err(error) = checked {
+                self.resume_one(deferred, Some(error), load);
+            }
+        }
     }
 
     /// Define a released construct unless it is already known to be rejected.
@@ -243,14 +392,12 @@ impl Engine {
         rejection: Option<LoadError>,
         load: &mut SourceLoad<'_>,
     ) {
-        let (form, module) = (deferred.form, deferred.module);
         let outcome = match rejection {
             None => self.define_deferred(deferred, load),
             Some(error) => self.set_aside(deferred, &mut load.forward).ok_or(error),
         };
-        if let Err(error) = outcome {
-            self.reject_construct(&load.forms[form], module, error, load);
-        }
+        // The previous function was dropped when this one was set aside.
+        load.errors.extend(outcome.err());
     }
 
     /// Withdraw one provisional declaration. A later one of the same name

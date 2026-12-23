@@ -128,6 +128,169 @@ fn rejecting_the_awaited_function_rejects_its_callers() {
     assert_eq!(output(&mut engine), "fine\n");
 }
 
+/// Issue #453: a construct that waits does not come back over a later
+/// definition of the same name. CLIPS 6.30, which rejects the waiting one at
+/// once, prints the same values.
+#[test]
+fn a_later_definition_replaces_a_waiting_one() {
+    for (source, expected) in [
+        (
+            "(deffunction f () (late)) (deffunction f () 2)
+             (defglobal ?*before* = (f))
+             (deffunction late () 3)
+             (defglobal ?*after* = (f))
+             (defrule r => (printout t ?*before* ?*after* (f) crlf))",
+            "222\n",
+        ),
+        // An empty body is a definition too.
+        (
+            "(deffunction f () (late)) (deffunction f ()) (deffunction late () 3)
+             (defrule r => (printout t (f) crlf))",
+            "FALSE\n",
+        ),
+        (
+            "(defrule r (declare (salience 5)) => (printout t old (late) crlf))
+             (defrule r => (printout t new crlf))
+             (deffunction late () 3)",
+            "new\n",
+        ),
+        (
+            "(defmodule OTHER) (defmodule MAIN)
+             (deffunction MAIN::f () (late)) (defrule r => (printout t old (late) crlf))
+             (deffunction f () 2) (defrule MAIN::r => (printout t (f) crlf))
+             (deffunction late () 3)",
+            "2\n",
+        ),
+        (
+            "(deffunction f () (late)) (defrule r => (printout t old (late) crlf))
+             (assert (built (build \"(deffunction f () 2)\")))
+             (assert (built (build \"(defrule r => (printout t new (f) crlf))\")))
+             (deffunction late () 3)",
+            "new2\n",
+        ),
+    ] {
+        assert_eq!(output(&mut loaded(source)), expected, "{source}");
+    }
+
+    // The same name in another module is another construct.
+    let mut engine = loaded(
+        "(defmodule OTHER) (defmodule MAIN)
+         (deffunction f () (late)) (defrule r => (printout t (f) crlf))
+         (deffunction OTHER::f () other) (defrule r => (printout t other crlf))
+         (defmodule MAIN)
+         (deffunction late () 3)",
+    );
+    assert_eq!(output(&mut engine), "3\n");
+
+    // Of two that wait, the last written is defined, whichever is first ready.
+    for order in [
+        "(deffunction one () 1) (deffunction two () 2)",
+        "(deffunction two () 2) (deffunction one () 1)",
+    ] {
+        let mut engine = loaded(&format!(
+            "(deffunction f () (one)) (defrule r => (printout t old (one) crlf))
+             (deffunction f () (two)) (defrule r => (printout t (f) (two) crlf))
+             {order}"
+        ));
+        assert_eq!(output(&mut engine), "22\n", "{order}");
+    }
+}
+
+/// Issue #457: rejecting a construct that waited leaves a newer definition of
+/// its name alone. For the first two, CLIPS 6.30 also prints `f=2` and `new`;
+/// it reports the calls to `late` as well, wherever they are.
+#[test]
+fn rejecting_a_replaced_construct_keeps_the_newer_one() {
+    for (source, expected_errors, expected) in [
+        (
+            "(deffunction f () (late)) (deffunction f () 2)
+             (deffunction late () (missing))
+             (defrule r => (printout t f= (f) crlf))",
+            &["missing", "late"][..],
+            "f=2\n",
+        ),
+        (
+            "(defrule r => (printout t old (late) crlf)) (defrule r => (printout t new crlf))
+             (deffunction late () (missing))",
+            &["missing", "late"],
+            "new\n",
+        ),
+        (
+            "(deffunction f () (late) (missing)) (deffunction f () (late))
+             (deffunction late () 3)
+             (defrule r => (printout t f= (f) crlf))",
+            &["missing"],
+            "f=3\n",
+        ),
+        // As for a definition that is in place, a rejected body removes the
+        // function, and a rejected rule keeps the one written before it.
+        (
+            "(deffunction f () (late)) (deffunction f () (missing))
+             (deffunction late () 3)
+             (defrule r => (f)) (defrule s => (printout t late= (late) crlf))",
+            &["missing", "f"],
+            "late=3\n",
+        ),
+        (
+            "(defrule r => (printout t old= (late) crlf)) (defrule r => (missing))
+             (deffunction late () 3)",
+            &["missing"],
+            "old=3\n",
+        ),
+    ] {
+        let (mut engine, errors) = load(source);
+        assert_eq!(undeclared(&errors), expected_errors, "{source}");
+        assert_eq!(output(&mut engine), expected, "{source}");
+    }
+}
+
+/// Issue #457: a new body that waits has already replaced the previous one, as
+/// a rejected one does. CLIPS 6.30 leaves the same functions behind: an unused
+/// one is gone, and one that is called returns `FALSE`.
+#[test]
+fn a_waiting_body_has_dropped_the_previous_one() {
+    let mut engine = loaded(
+        "(deffunction f () 1) (deffunction user () (f))
+         (deffunction f () (late))
+         (defglobal ?*before* = (user))
+         (deffunction late () 3)
+         (defrule r => (printout t ?*before* \" \" (user) crlf))",
+    );
+    assert_eq!(output(&mut engine), "FALSE 3\n");
+
+    let (mut engine, errors) = load(
+        "(deffunction f () 1)
+         (deffunction f () (late))
+         (assert (before (f)))
+         (deffunction late () 3)
+         (defrule r => (printout t (f) crlf))",
+    );
+    assert_eq!(undeclared(&errors), ["f"]);
+    assert_eq!(output(&mut engine), "3\n");
+}
+
+/// A caller takes effect with whichever definition of its callee comes first.
+#[test]
+fn callers_do_not_wait_for_a_redefinition() {
+    for (definitions, expected) in [
+        // The first body of `helper` still waits when the second replaces it.
+        ("(deffunction helper () 2)", "2 2\n"),
+        // The first body of `helper` is defined before the second replaces it.
+        ("(deffunction late () 3)", "3 2\n"),
+    ] {
+        let mut engine = loaded(&format!(
+            "(deffunction caller () (helper))
+             (deffunction helper () (late))
+             {definitions}
+             (defglobal ?*x* = (caller))
+             (deffunction late () 3)
+             (deffunction helper () 2)
+             (defrule r => (printout t ?*x* \" \" (caller) crlf))"
+        ));
+        assert_eq!(output(&mut engine), expected);
+    }
+}
+
 /// The awaited name is only a candidate: a definition elsewhere that the
 /// caller cannot see does not satisfy it, but a later visible one still does.
 #[test]
@@ -209,7 +372,8 @@ fn a_waiting_callable_does_not_block_a_template() {
 }
 
 /// A long chain of forward calls is settled without recursion, and in work
-/// proportional to its length whether or not it holds.
+/// proportional to its length whether or not it holds, in either direction and
+/// when its functions are written twice.
 #[test]
 fn long_chains_settle() {
     const LENGTH: usize = 2_000;
@@ -229,4 +393,13 @@ fn long_chains_settle() {
 
     let (_, errors) = load(&format!("{chain}(deffunction f{LENGTH} () (f0))"));
     assert!(errors.is_empty(), "{} errors", errors.len());
+
+    let backwards = (1..LENGTH)
+        .map(|index| format!("(deffunction f{index} () (f{}))", index - 1))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let backwards = format!("(deffunction f0 () (f{LENGTH})) {backwards}");
+    for chain in [chain, backwards] {
+        loaded(&format!("{chain} {chain} (deffunction f{LENGTH} () end)"));
+    }
 }

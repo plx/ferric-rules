@@ -189,8 +189,8 @@ impl Engine {
         }
     }
 
-    /// The callables `construct` calls that are not declared where `module`
-    /// can see them.
+    /// The callables other than itself that `construct` calls and that are not
+    /// declared where `module` can see them.
     pub(crate) fn undeclared_callables(
         &self,
         construct: &CallingConstruct,
@@ -217,7 +217,15 @@ impl Engine {
                     .collect()
             }
         };
-        names.retain(|name| !self.is_declared_expression_callable(name, module));
+        let calls_itself = |name| match construct {
+            CallingConstruct::Callable(callable) => {
+                self.call_reaches(name, module, module, callable.name())
+            }
+            CallingConstruct::Rule(_) => false,
+        };
+        names.retain(|name| {
+            !self.is_declared_expression_callable(name, module) && !calls_itself(name)
+        });
         names.into_iter().map(ToOwned::to_owned).collect()
     }
 

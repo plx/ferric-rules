@@ -251,16 +251,21 @@ rejected form affects no other. Static slot defaults, defglobal initializers and
 salience expressions therefore see exactly what precedes them, including the
 effects of earlier assertions, and an assertion, deffacts definition,
 initializer, default or salience expression that calls a function defined later
-is a load error (`[EXPRNPSR3]`). Each form belongs to the module that is current
-at its position, which a `defmodule` or a
+is a load error (`[EXPRNPSR3]`). So is naming a defglobal that is defined later,
+except to read it in a deffacts field or a dynamic default, which happens only
+when a fact is made. Each form belongs to the module that is current at its
+position, which a `defmodule` or a
 [module-qualified construct name](#module-qualified-names) selects.
 
 Known difference: CLIPS 6.30 also rejects a deffunction, defmethod or defrule
 that calls a function defined later. Ferric accepts it if a later form of the
 same load defines that function: it sets the caller aside and defines it right
 after that form, as if it had been written there. Nothing evaluated in between
-can use the caller, and a rule set aside this way is installed after the rules
-it was written before. `ferric run` scripts and the REPL load each form
+can use the caller, a previous deffunction of its name is dropped at once as for
+a [rejected body](#rejected-redefinitions), and a rule set aside this way is
+installed after the rules it was written before. If another form defines the
+same deffunction or defrule while one is set aside, the newer definition stands,
+as in CLIPS. `ferric run` scripts and the REPL load each form
 separately, so there it is an error. Source for both engines should declare the
 function first with an empty body, `(deffunction name (?x))`, and define it
 later.

@@ -201,10 +201,11 @@ fn sequence_prefix_indexes_follow_host_retraction_and_reassertion() {
 /// source defines later. CLIPS 6.30 `batch*` reports
 /// `[EXPRNPSR3] Missing function declaration for late.` for each form below
 /// and drops it; the function and the rule still load, so `(reset) (run)`
-/// prints only `after 3`. CLIPS resolves a defglobal in a deffacts field when
-/// `reset` evaluates it, so one that is defined later is not an error.
+/// prints only `after 3`. An assertion cannot read a later defglobal either, but
+/// CLIPS resolves one in a deffacts field when `reset` evaluates it, so there it
+/// is not an error.
 #[test]
-fn top_level_forms_do_not_see_later_functions() {
+fn top_level_forms_do_not_see_later_definitions() {
     for form in ["(deffacts d (p (late)))", "(assert (p (late)))"] {
         let mut engine = Engine::new(EngineConfig::utf8());
         let errors = engine
@@ -227,6 +228,20 @@ fn top_level_forms_do_not_see_later_functions() {
         assert_eq!(run(&mut engine), 1, "{form}");
         assert_eq!(engine.get_output("t"), Some("after 3\n"), "{form}");
     }
+
+    // An assertion reads it at once: `[GLOBLDEF1] Global variable ?*late* is
+    // unbound.` CLIPS then asserts `(p)` without the field; Ferric, nothing.
+    let mut engine = Engine::new(EngineConfig::utf8());
+    let errors = engine
+        .load_str("(assert (p ?*late*)) (defglobal ?*late* = 3) (assert (p after ?*late*))")
+        .unwrap_err();
+    assert!(
+        matches!(&errors[..], [error] if error
+            .to_string()
+            .contains("unbound global variable `?*late*`")),
+        "{errors:?}"
+    );
+    assert_eq!(engine.find_facts("p").unwrap().len(), 1);
 
     let mut engine = loaded(
         "(deffacts d (p ?*late*))

@@ -116,13 +116,15 @@ after every other construct and ran assertions last. Sources that relied on that
 need changes:
 
 - A top-level `assert` or a `deffacts` that calls a function defined later in the
-  source is a load error. Move the function up. Deffacts may still read a
-  defglobal that is defined later.
+  source is a load error, and so is a top-level `assert` that reads a defglobal
+  defined later. Move the definition up. Deffacts may still read a defglobal that
+  is defined later.
 - A deffunction, defmethod or defrule may still call a function that the same
   load defines later, but it now takes effect with that function: defglobal
   initializers, static defaults, salience expressions and assertions before that
-  point cannot call it, and such a rule is installed after rules that were
-  written after it, which can change the order of equal-salience activations.
+  point cannot call it, nor a previous definition of it, and such a rule is
+  installed after rules that were written after it, which can change the order of
+  equal-salience activations.
 - A rule that follows a top-level `assert` in the source is installed after that
   fact exists, so the order of its equal-salience activations can change.
 - A rule cannot precede a `deftemplate` that it uses.

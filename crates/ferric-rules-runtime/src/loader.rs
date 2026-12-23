@@ -287,7 +287,6 @@ pub(crate) enum DeclaredCallable {
 /// State shared by the forms of one [`Engine::load_str`] call.
 pub(crate) struct SourceLoad<'a> {
     source: &'a str,
-    pub(crate) forms: &'a [SExpr],
     pub(crate) expansion_budget: crate::source_limits::LoadBudget,
     pub(crate) forward: ForwardReferences<'a>,
     result: LoadResult,
@@ -313,7 +312,7 @@ fn construct_keyword(form: &SExpr) -> Option<&str> {
 
 /// A deffunction form's name and parameters, if both are valid. The body is
 /// left out and may be malformed.
-fn deffunction_header(form: &SExpr) -> Option<FunctionConstruct> {
+pub(crate) fn deffunction_header(form: &SExpr) -> Option<FunctionConstruct> {
     let items = form.as_list()?;
     if items.first()?.as_symbol()? != "deffunction" {
         return None;
@@ -914,7 +913,6 @@ impl Engine {
         let forms = parse_result.exprs;
         let mut load = SourceLoad {
             source,
-            forms: &forms,
             expansion_budget: crate::source_limits::LoadBudget::default(),
             forward: ForwardReferences::new(&forms),
             result: LoadResult::default(),
@@ -975,16 +973,23 @@ impl Engine {
             self.source_load_depth += 1;
             if let Err(error) = self.select_construct_module(items) {
                 load.errors.push(error);
-            } else if let Err(error) = self.load_construct(form, load) {
+            } else {
                 let module = self.module_registry.current_module();
-                self.reject_construct(form, module, error, load);
+                self.redefine_function(form, module, load);
+                if let Err(error) = self.load_construct(form, load) {
+                    load.errors.push(error);
+                    if let Some(function) = deffunction_header(form) {
+                        self.drop_previous_function(module, &function);
+                    }
+                }
             }
             self.resume_deferred(form, load);
             self.source_load_depth -= 1;
         } else if items.first().and_then(SExpr::as_symbol) == Some("assert") {
-            if let Err(error) = self.load_assertion(form, &items[1..], &mut load.result) {
-                load.errors.push(error);
-            }
+            let asserted = self.noting_builds(load, |engine, load| {
+                engine.load_assertion(form, &items[1..], &mut load.result)
+            });
+            load.errors.extend(asserted.err());
         } else {
             // Unknown top-level form
             let (name, span) = items.first().map_or(("<empty-list>", form.span()), |head| {
@@ -1036,39 +1041,34 @@ impl Engine {
         Ok(())
     }
 
-    /// Record that `form`, written in `module`, was rejected.
+    /// Drop the definition that a deffunction whose body was rejected would
+    /// have replaced.
     ///
     /// CLIPS replaces a deffunction as soon as it has read the new name and
     /// parameters. A body it then rejects takes the previous definition with
     /// it: an empty function with the new parameters remains if anything calls
     /// it, and otherwise nothing. Other constructs keep their previous
     /// definition, which for a defmethod is what CLIPS does.
-    pub(crate) fn reject_construct(
+    pub(crate) fn drop_previous_function(
         &mut self,
-        form: &SExpr,
         module: crate::modules::ModuleId,
-        error: LoadError,
-        load: &mut SourceLoad<'_>,
+        rejected: &FunctionConstruct,
     ) {
-        load.errors.push(error);
-        let Some(function) = deffunction_header(form) else {
-            return;
-        };
-        if !self.functions.contains(module, &function.name) {
+        if !self.functions.contains(module, &rejected.name) {
             return;
         }
-        if self.function_is_referenced(module, &function.name) {
+        if self.function_is_referenced(module, &rejected.name) {
             self.functions.register(
                 module,
                 UserFunction {
-                    name: function.name,
-                    parameters: function.parameters,
-                    wildcard_parameter: function.wildcard_parameter,
+                    name: rejected.name.clone(),
+                    parameters: rejected.parameters.clone(),
+                    wildcard_parameter: rejected.wildcard_parameter.clone(),
                     body: Vec::new(),
                 },
             );
         } else {
-            self.remove_function(module, &function.name);
+            self.remove_function(module, &rejected.name);
         }
     }
 
@@ -2175,7 +2175,7 @@ impl Engine {
         Ok(())
     }
 
-    fn validate_rule_action_callables(
+    pub(crate) fn validate_rule_action_callables(
         &self,
         rule: &RuleConstruct,
         current_module: crate::modules::ModuleId,
