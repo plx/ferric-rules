@@ -25,7 +25,11 @@ of persisting a handle. See [host-api.md](host-api.md).
 
 ## Versions and application updates
 
-The current schema is 17. Defglobals retain their initializer expressions and the
+The current schema is 18. A generic's methods are stored in dispatch order, which
+depends on the order of their definitions. Schema 17 stored them in index order and is rejected with
+`UnsupportedVersion(17)`.
+
+Defglobals retain their initializer expressions and the
 modules that these were written in. Restoration validates the expressions
 without executing them; each later reset evaluates them. Schema 16 stored only
 the values that the initializers produced at load and is rejected with
@@ -147,7 +151,7 @@ Every format uses the same binary envelope, including JSON:
 | Bytes | Meaning |
 | --- | --- |
 | 0–7 | Magic `FERRIC\0S` |
-| 8–9 | Little-endian schema version (`17`) |
+| 8–9 | Little-endian schema version (`18`) |
 | 10 | Codec: JSON `1`, CBOR `2` (`0`, `3`, `4` were removed codecs) |
 | 11 | Capability flags (`0`; unknown flags are rejected) |
 | 12–19 | Little-endian payload byte length |

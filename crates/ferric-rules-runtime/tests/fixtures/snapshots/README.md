@@ -144,15 +144,22 @@ The resume test asserts such facts, installs a rule that shares a restored
 pattern, and checks that the rules activate in the CLIPS order.
 Schema 15 bytes remain unchanged and are explicitly rejected.
 
-`schema-17.cbor` is the current format. Its source adds defglobals whose
+`schema-17.cbor` preserves the previous format. Its source adds defglobals whose
 initializers use `gensym*`, assert a fact and query it. The resume test checks
 that restoring does not evaluate them, and that each reset does, with a function
 replaced after restoration. The asserted fact precedes the initial fact, so the
 saved fact indices start at zero.
 Schema 16 bytes remain unchanged and are explicitly rejected.
 
-Regenerate schema 17 only after an intentional change to its unreleased layout:
+`schema-18.cbor` is the current format. A generic's methods are stored in their
+dispatch order rather than in index order. Its source adds two methods that do
+not outrank each other, the first with the higher index. The resume test checks
+that the first still runs and that a method with its restrictions replaces it in
+place.
+Schema 17 bytes remain unchanged and are explicitly rejected.
+
+Regenerate schema 18 only after an intentional change to its unreleased layout:
 
 ```sh
-cargo test -p ferric-rules-runtime --features serde regenerate_schema_seventeen_fixture -- --ignored
+cargo test -p ferric-rules-runtime --features serde regenerate_schema_eighteen_fixture -- --ignored
 ```

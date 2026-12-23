@@ -5,8 +5,8 @@
 //! rejected while a callable it lacks is still to come is set aside, and
 //! defined right after the form that supplies the callable, as if it had been
 //! written there. Until then the engine is as CLIPS leaves it after rejecting
-//! the construct, and a later definition of the same deffunction or defrule
-//! stands: the construct that waited no longer takes effect. Anything
+//! the construct, and a later definition of the same deffunction, defrule or
+//! method stands: the construct that waited no longer takes effect. Anything
 //! evaluated during the load (assertions, deffacts, initializers, defaults,
 //! salience) gets no such treatment.
 //!
@@ -46,22 +46,26 @@ impl Deferred {
         self.callable().map(CallableDefinition::name)
     }
 
-    /// What a later form would have to define to replace this construct. A
-    /// method only joins the others of its generic.
-    fn replaceable(&self) -> Option<Replaceable> {
+    /// What this construct replaces, or has replaced once it is defined.
+    fn replaceable(&self, engine: &Engine) -> Option<Replaceable> {
         let (keyword, name) = match &self.construct {
             CallingConstruct::Callable(CallableDefinition::Function(function)) => {
                 ("deffunction", &function.name)
             }
             CallingConstruct::Rule(rule) => ("defrule", &rule.name),
-            CallingConstruct::Callable(CallableDefinition::Method(_)) => return None,
+            CallingConstruct::Callable(CallableDefinition::Method(method)) => {
+                let index = engine.method_to_replace(method, self.module)?;
+                let name = format!("{} {index}", method.name);
+                return Some(("defmethod", self.module, name));
+            }
         };
         let name = Engine::template_ref_parts(name).1.to_owned();
         Some((keyword, self.module, name))
     }
 }
 
-/// A deffunction or defrule, by keyword, module and local name.
+/// A deffunction, defrule or method, by keyword, module and local name. A
+/// method's name is that of its generic and its index.
 pub(crate) type Replaceable = (&'static str, ModuleId, String);
 
 pub(crate) struct ForwardReferences<'a> {
@@ -80,10 +84,10 @@ pub(crate) struct ForwardReferences<'a> {
     expected: HashMap<String, Vec<usize>>,
     /// Whether the current form was set aside until a later one.
     set_aside: bool,
-    /// The last form so far that took over each function or rule name, noted
+    /// The last form so far that defined each function, rule or method, noted
     /// only while constructs wait. A construct set aside before that form is
     /// outdated. As in CLIPS, a deffunction takes its name over even if its body
-    /// is then rejected; a rule does once it is defined.
+    /// is then rejected; the others do once they are defined.
     replaced_by: HashMap<Replaceable, usize>,
 }
 
@@ -125,10 +129,10 @@ impl<'a> ForwardReferences<'a> {
         self.set_aside = false;
     }
 
-    fn is_outdated(&self, deferred: &Deferred) -> bool {
+    fn is_outdated(&self, deferred: &Deferred, engine: &Engine) -> bool {
         !self.replaced_by.is_empty()
             && deferred
-                .replaceable()
+                .replaceable(engine)
                 .and_then(|key| self.replaced_by.get(&key))
                 .is_some_and(|form| *form > deferred.form)
     }
@@ -270,7 +274,7 @@ impl Engine {
         match self.define_calling_construct(&deferred.construct, deferred.module, load) {
             Ok(()) => {
                 if self.constructs_wait(load) {
-                    if let Some(name) = deferred.replaceable() {
+                    if let Some(name) = deferred.replaceable(self) {
                         self.note_replacement(name, deferred.form, load);
                     }
                 }
@@ -315,7 +319,7 @@ impl Engine {
         }
         let (outdated, released): (Vec<_>, Vec<_>) = released
             .into_iter()
-            .partition(|deferred| load.forward.is_outdated(deferred));
+            .partition(|deferred| load.forward.is_outdated(deferred, self));
 
         // The callables may call each other. Declare them all, then withdraw
         // those that still lack a callee until the rest agree. Callees mostly

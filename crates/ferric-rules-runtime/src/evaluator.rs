@@ -1920,16 +1920,14 @@ fn generic_value_type_name(value: &Value) -> &'static str {
     }
 }
 
-/// The result of comparing two restrictions, as CLIPS 6.30's
-/// `TypeListCompare` and `RestrictionsCompare` report it: the first one
-/// outranks the second, is outranked by it, differs without either one
-/// outranking the other, or is identical.
+/// How a new method's restrictions rank against an existing method's, as CLIPS
+/// 6.30's `TypeListCompare` and `RestrictionsCompare` report it. `Lower` also
+/// covers restrictions that differ without either outranking the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RestrictionPrecedence {
+pub(crate) enum RestrictionPrecedence {
     Higher,
-    Lower,
-    Different,
     Identical,
+    Lower,
 }
 
 /// Every superclass of a CLIPS 6.30 system class, as
@@ -1952,8 +1950,8 @@ fn type_superclasses(type_name: &str) -> &'static [&'static str] {
 ///
 /// An empty list (any type) is outranked by any other list. Otherwise, at the
 /// first position in written order where one type is a subclass of the other,
-/// the subclass wins. Failing that, the shorter list wins. Lists of equal
-/// length that differ anywhere are `Different`: neither outranks the other.
+/// the subclass wins. Failing that, the shorter list wins. Of two lists of equal
+/// length that differ, neither outranks the other, so each ranks `Lower`.
 fn type_list_compare(a: &[String], b: &[String]) -> RestrictionPrecedence {
     match (a.is_empty(), b.is_empty()) {
         (true, true) => return RestrictionPrecedence::Identical,
@@ -1976,74 +1974,221 @@ fn type_list_compare(a: &[String], b: &[String]) -> RestrictionPrecedence {
     match a.len().cmp(&b.len()) {
         std::cmp::Ordering::Less => RestrictionPrecedence::Higher,
         std::cmp::Ordering::Greater => RestrictionPrecedence::Lower,
-        std::cmp::Ordering::Equal if differ => RestrictionPrecedence::Different,
+        std::cmp::Ordering::Equal if differ => RestrictionPrecedence::Lower,
         std::cmp::Ordering::Equal => RestrictionPrecedence::Identical,
     }
 }
 
-/// Whether method `a` has strictly higher dispatch precedence than `b`, as
-/// CLIPS 6.30's `RestrictionsCompare` decides when it places a new method.
+/// Rank the restrictions of `new` against those of `existing`, as CLIPS 6.30's
+/// `RestrictionsCompare` does when it places a method among those defined
+/// before it.
 ///
-/// The relation is not transitive (a wildcard slot loses at once to a method
-/// without a wildcard, while typed slots compare by their type lists), so it
-/// must not drive a sort: [`GenericFunction::methods_by_precedence`] uses it to
-/// insert methods one at a time, as CLIPS does.
-pub(crate) fn method_has_higher_precedence(
-    a: &crate::functions::RegisteredMethod,
-    b: &crate::functions::RegisteredMethod,
-) -> bool {
-    compare_method_restrictions(a, b).is_lt()
-}
-
-/// Compare two methods' restrictions. Returns `Ordering::Less` if `a` has
-/// higher precedence than `b`, `Ordering::Greater` if `b` does, and
-/// `Ordering::Equal` when neither outranks the other.
+/// Each method's restriction slots are its fixed parameters followed by its
+/// wildcard, compared left to right. A wildcard slot loses at once to a regular
+/// parameter of a method that has no wildcard. Otherwise the first slot whose
+/// type lists are not identical decides ([`type_list_compare`]). With identical
+/// lists, a query outranks no query, and different queries make the methods
+/// differ. When the shared slots tie, a method with more fixed parameters
+/// outranks, then one without a wildcard.
 ///
-/// Following CLIPS 6.30, each method's restriction slots are its fixed
-/// parameters followed by its wildcard, compared left to right. A wildcard slot
-/// loses at once to a regular parameter of a method that has no wildcard.
-/// Otherwise the slots' type lists are compared ([`type_list_compare`]); the
-/// first slot whose lists are not identical decides, and lists that differ
-/// without either outranking the other leave the methods unranked. When the
-/// lists are identical, a query outranks no query. When the shared slots tie,
-/// a method without a wildcard wins, then the method with more slots.
-fn compare_method_restrictions(
-    a: &crate::functions::RegisteredMethod,
-    b: &crate::functions::RegisteredMethod,
-) -> std::cmp::Ordering {
-    let a_slots = method_slot_count(a);
-    let b_slots = method_slot_count(b);
-    for i in 0..a_slots.min(b_slots) {
-        let a_slot = method_slot(a, i);
-        let b_slot = method_slot(b, i);
-        if a_slot.wildcard && b.wildcard_parameter.is_none() {
-            return std::cmp::Ordering::Greater;
+/// The ranking is not transitive, and of two methods without wildcards that tie
+/// on their shared slots, whichever is new outranks the other. It places a
+/// single method; it cannot sort them.
+pub(crate) fn compare_method_restrictions(
+    new: &crate::functions::RegisteredMethod,
+    existing: &crate::functions::RegisteredMethod,
+) -> RestrictionPrecedence {
+    let new_slots = method_slot_count(new);
+    let existing_slots = method_slot_count(existing);
+    let mut same_queries = true;
+    for i in 0..new_slots.min(existing_slots) {
+        let new_slot = method_slot(new, i);
+        let existing_slot = method_slot(existing, i);
+        if new_slot.wildcard && existing.wildcard_parameter.is_none() {
+            return RestrictionPrecedence::Lower;
         }
-        if b_slot.wildcard && a.wildcard_parameter.is_none() {
-            return std::cmp::Ordering::Less;
+        if existing_slot.wildcard && new.wildcard_parameter.is_none() {
+            return RestrictionPrecedence::Higher;
         }
-        match type_list_compare(a_slot.types, b_slot.types) {
-            RestrictionPrecedence::Higher => return std::cmp::Ordering::Less,
-            RestrictionPrecedence::Lower => return std::cmp::Ordering::Greater,
-            RestrictionPrecedence::Different => return std::cmp::Ordering::Equal,
-            RestrictionPrecedence::Identical => {}
+        let types = type_list_compare(new_slot.types, existing_slot.types);
+        if types != RestrictionPrecedence::Identical {
+            return types;
         }
-        let order = b_slot.query.cmp(&a_slot.query);
-        if !order.is_eq() {
-            return order;
+        match (new_slot.query, existing_slot.query) {
+            (None, None) => {}
+            (None, Some(_)) => return RestrictionPrecedence::Lower,
+            (Some(_), None) => return RestrictionPrecedence::Higher,
+            (Some(new_query), Some(existing_query)) => {
+                same_queries = same_queries
+                    && method_query_identity(new, new_query)
+                        == method_query_identity(existing, existing_query);
+            }
         }
     }
-    a.wildcard_parameter
-        .is_some()
-        .cmp(&b.wildcard_parameter.is_some())
-        .then_with(|| b_slots.cmp(&a_slots))
+    if new_slots == existing_slots {
+        if same_queries {
+            RestrictionPrecedence::Identical
+        } else {
+            RestrictionPrecedence::Lower
+        }
+    } else if new.parameters.len() > existing.parameters.len() || new.wildcard_parameter.is_none() {
+        RestrictionPrecedence::Higher
+    } else {
+        RestrictionPrecedence::Lower
+    }
+}
+
+/// Text that is equal for queries that CLIPS 6.30 takes for identical: the same
+/// expression, with parameters and the variables that loops and fact queries
+/// declare compared by position rather than by name.
+fn method_query_identity(
+    method: &crate::functions::RegisteredMethod,
+    query: &ferric_rules_parser::ActionExpr,
+) -> String {
+    let parameters = method.parameters.iter().chain(&method.wildcard_parameter);
+    let mut identity = QueryIdentity {
+        scope: parameters.map(|name| (name.as_str(), false)).collect(),
+        text: String::new(),
+    };
+    identity.write(query);
+    identity.text
+}
+
+struct QueryIdentity<'a> {
+    /// The variables in scope, and whether each also declares `<name>-index`.
+    scope: Vec<(&'a str, bool)>,
+    text: String,
+}
+
+impl<'a> QueryIdentity<'a> {
+    fn write_all(&mut self, expressions: &'a [ferric_rules_parser::ActionExpr]) {
+        self.text.push('(');
+        for expression in expressions {
+            self.write(expression);
+        }
+        self.text.push(')');
+    }
+
+    fn write_variable(&mut self, name: &str) {
+        use std::fmt::Write;
+
+        // CLIPS reads `$?x` in an expression as `?x`.
+        let local = name.strip_prefix("$?").unwrap_or(name);
+        let position = self.scope.iter().rposition(|(declared, indexed)| {
+            local == *declared || (*indexed && local.strip_suffix("-index") == Some(*declared))
+        });
+        let _ = match position {
+            Some(position) if self.scope[position].0 == local => {
+                write!(self.text, "?#{position} ")
+            }
+            Some(position) => write!(self.text, "?#{position}-index "),
+            None => write!(self.text, "?{local} "),
+        };
+    }
+
+    fn write(&mut self, expression: &'a ferric_rules_parser::ActionExpr) {
+        use ferric_rules_parser::ActionExpr;
+        use std::fmt::Write;
+
+        let outer = self.scope.len();
+        match expression {
+            ActionExpr::Literal(literal) => {
+                let _ = write!(self.text, "{:?} ", literal.value);
+            }
+            ActionExpr::Variable(name, _) => self.write_variable(name),
+            ActionExpr::GlobalVariable(name, _) => {
+                let _ = write!(self.text, "?*{name}* ");
+            }
+            ActionExpr::FunctionCall(call) => {
+                let _ = write!(self.text, "{} ", call.name);
+                self.write_all(&call.args);
+            }
+            ActionExpr::If {
+                condition,
+                then_actions,
+                else_actions,
+                ..
+            } => {
+                self.text.push_str("if ");
+                self.write(condition);
+                self.write_all(then_actions);
+                self.write_all(else_actions);
+            }
+            ActionExpr::While {
+                condition, body, ..
+            } => {
+                self.text.push_str("while ");
+                self.write(condition);
+                self.write_all(body);
+            }
+            ActionExpr::LoopForCount {
+                var_name,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                self.text.push_str("loop-for-count ");
+                self.write(start);
+                self.write(end);
+                self.scope.push((var_name.as_deref().unwrap_or(""), false));
+                self.write_all(body);
+            }
+            ActionExpr::Progn {
+                var_name,
+                list_expr,
+                body,
+                ..
+            } => {
+                self.text.push_str("progn$ ");
+                self.write(list_expr);
+                self.scope.push((var_name, true));
+                self.write_all(body);
+            }
+            ActionExpr::QueryAction {
+                name,
+                bindings,
+                query,
+                body,
+                ..
+            } => {
+                let _ = write!(self.text, "{name} ");
+                for binding in bindings {
+                    self.write_all(&binding.restrictions);
+                }
+                let members = bindings.iter();
+                self.scope
+                    .extend(members.map(|binding| (binding.variable.as_str(), false)));
+                self.write(query);
+                self.write_all(body);
+            }
+            ActionExpr::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                self.text.push_str("switch ");
+                self.write(expr);
+                for (value, body) in cases {
+                    self.write(value);
+                    self.write_all(body);
+                }
+                if let Some(body) = default {
+                    self.text.push_str("default ");
+                    self.write_all(body);
+                }
+            }
+        }
+        self.scope.truncate(outer);
+    }
 }
 
 /// One restriction slot of a method: a fixed parameter or the wildcard.
 struct MethodSlot<'a> {
     wildcard: bool,
     types: &'a [String],
-    query: bool,
+    query: Option<&'a ferric_rules_parser::ActionExpr>,
 }
 
 fn method_slot_count(method: &crate::functions::RegisteredMethod) -> usize {
@@ -2058,16 +2203,13 @@ fn method_slot(method: &crate::functions::RegisteredMethod, slot: usize) -> Meth
                 .type_restrictions
                 .get(slot)
                 .map_or(&[][..], Vec::as_slice),
-            query: method
-                .parameter_queries
-                .get(slot)
-                .is_some_and(Option::is_some),
+            query: method.parameter_queries.get(slot).and_then(Option::as_ref),
         }
     } else {
         MethodSlot {
             wildcard: true,
             types: &method.wildcard_type_restrictions,
-            query: method.wildcard_query.is_some(),
+            query: method.wildcard_query.as_ref(),
         }
     }
 }
@@ -2278,12 +2420,13 @@ fn dispatch_generic_values(
     span: Option<SourceSpan>,
 ) -> Result<Value, EvalError> {
     if !generic
-        .methods_by_precedence()
+        .methods
+        .iter()
         .any(|method| method_may_apply(method, &arg_values))
     {
         return Err(no_applicable_method(&generic.name, &arg_values, span));
     }
-    let candidates: Vec<_> = generic.methods_by_precedence().cloned().collect();
+    let candidates = generic.methods.clone();
     let max_call_depth = ctx.engine.config.effective_max_call_depth();
     if ctx.call_depth >= max_call_depth {
         ferric_event!(warn, callable = %generic.name, call_depth = ctx.call_depth, max_call_depth, "eval_recursion_limit_reached");
@@ -2521,7 +2664,7 @@ fn dispatch_specific_method(
         .get(module, &generic.name)
         .cloned()
         .unwrap_or(generic);
-    let methods: Vec<_> = generic.methods_by_precedence().cloned().collect();
+    let methods: Vec<_> = generic.methods.clone();
     let position = methods
         .iter()
         .position(|method| i64::from(method.index) == index)
@@ -11723,7 +11866,7 @@ mod tests {
     }
 
     #[test]
-    fn type_list_compare_shorter_wins_then_different() {
+    fn type_list_compare_shorter_wins_and_different_is_lower() {
         assert_eq!(
             type_list_compare(&types(&["INTEGER"]), &types(&["INTEGER", "SYMBOL"])),
             RestrictionPrecedence::Higher
@@ -11733,14 +11876,14 @@ mod tests {
                 &types(&["INTEGER", "SYMBOL"]),
                 &types(&["INTEGER", "STRING"])
             ),
-            RestrictionPrecedence::Different
+            RestrictionPrecedence::Lower
         );
         assert_eq!(
             type_list_compare(
                 &types(&["INTEGER", "SYMBOL"]),
                 &types(&["SYMBOL", "INTEGER"])
             ),
-            RestrictionPrecedence::Different
+            RestrictionPrecedence::Lower
         );
         assert_eq!(
             type_list_compare(
@@ -11781,12 +11924,12 @@ mod tests {
         let number_method = make_method(1, vec![vec!["NUMBER".to_string()]], false);
         assert_eq!(
             compare_method_restrictions(&integer_method, &number_method),
-            std::cmp::Ordering::Less,
-            "INTEGER method should be more specific (Less) than NUMBER method"
+            RestrictionPrecedence::Higher,
+            "INTEGER method should outrank NUMBER method"
         );
         assert_eq!(
             compare_method_restrictions(&number_method, &integer_method),
-            std::cmp::Ordering::Greater,
+            RestrictionPrecedence::Lower,
         );
     }
 
@@ -11796,7 +11939,7 @@ mod tests {
         let unrestricted = make_method(1, vec![vec![]], false);
         assert_eq!(
             compare_method_restrictions(&restricted, &unrestricted),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
     }
 
@@ -11806,22 +11949,18 @@ mod tests {
         let variadic = make_method(1, vec![vec!["INTEGER".to_string()]], true);
         assert_eq!(
             compare_method_restrictions(&fixed, &variadic),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
     }
 
     #[test]
-    fn compare_specificity_identical_restrictions_tie() {
-        // Identical restrictions: neither outranks the other, so definition
-        // order decides.
+    fn compare_specificity_identical_restrictions() {
         let m0 = make_method(0, vec![vec!["INTEGER".to_string()]], false);
         let m1 = make_method(1, vec![vec!["INTEGER".to_string()]], false);
         assert_eq!(
             compare_method_restrictions(&m0, &m1),
-            std::cmp::Ordering::Equal,
+            RestrictionPrecedence::Identical,
         );
-        assert!(!method_has_higher_precedence(&m0, &m1));
-        assert!(!method_has_higher_precedence(&m1, &m0));
     }
 
     fn typed_wildcard(
@@ -11846,13 +11985,13 @@ mod tests {
         let variadic = make_method(0, vec![vec![]], true);
         assert_eq!(
             compare_method_restrictions(&fixed, &variadic),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
         let empty = make_method(1, vec![], false);
         let wildcard = make_method(0, vec![], true);
         assert_eq!(
             compare_method_restrictions(&empty, &wildcard),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
     }
 
@@ -11863,20 +12002,20 @@ mod tests {
         let untyped = make_method(2, vec![vec![]], true);
         assert_eq!(
             compare_method_restrictions(&typed, &untyped),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
         // p8: (($?xs INTEGER)) outranks (?x ?y $?z).
         let two_fixed_wild = make_method(2, vec![vec![], vec![]], true);
         assert_eq!(
             compare_method_restrictions(&typed, &two_fixed_wild),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
         // p7: a wildcard slot loses to a regular parameter of a method with
         // no wildcard, whatever its types: (?x ?y) outranks (($?xs INTEGER)).
         let two_fixed = make_method(2, vec![vec![], vec![]], false);
         assert_eq!(
             compare_method_restrictions(&typed, &two_fixed),
-            std::cmp::Ordering::Greater,
+            RestrictionPrecedence::Lower,
         );
     }
 
@@ -11891,7 +12030,7 @@ mod tests {
         let b = make_method(2, vec![vec!["INTEGER".to_string()], vec![]], true);
         assert_eq!(
             compare_method_restrictions(&a, &b),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
         // p5: equal shared slots, so more slots wins:
         // ((?x INTEGER) $?xs) outranks (($?xs INTEGER)).
@@ -11899,7 +12038,7 @@ mod tests {
         let int_fixed_wild = make_method(2, vec![vec!["INTEGER".to_string()]], true);
         assert_eq!(
             compare_method_restrictions(&int_fixed_wild, &typed),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
     }
 
@@ -11910,7 +12049,7 @@ mod tests {
         let untyped = make_method(2, vec![vec![]], true);
         assert_eq!(
             compare_method_restrictions(&queried, &untyped),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
     }
 
@@ -11938,11 +12077,11 @@ mod tests {
         );
         assert_eq!(
             compare_method_restrictions(&queried, &plain),
-            std::cmp::Ordering::Equal,
+            RestrictionPrecedence::Lower,
         );
         assert_eq!(
             compare_method_restrictions(&plain, &queried),
-            std::cmp::Ordering::Equal,
+            RestrictionPrecedence::Lower,
         );
         // With identical types, the query decides.
         let queried_same = with_query(
@@ -11951,7 +12090,7 @@ mod tests {
         );
         assert_eq!(
             compare_method_restrictions(&queried_same, &plain),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
     }
 
@@ -11967,9 +12106,8 @@ mod tests {
         );
         assert_eq!(
             compare_method_restrictions(&b, &a),
-            std::cmp::Ordering::Equal
+            RestrictionPrecedence::Lower
         );
-        assert!(!method_has_higher_precedence(&b, &a));
     }
 
     // -------------------------------------------------------------------

@@ -72,17 +72,19 @@ def test_other_source_scanner_notices_remain_protocol_failures(notice):
 
 
 @pytest.mark.parametrize(
-    "construct",
+    "redefinition",
     [
-        "deffunction: APP::value",
-        "defglobal: value",
-        "deftemplate: value",
-        "defrule: value",
-        "defrule: APP::value =j+j",
+        "Redefining deffunction: APP::value",
+        "Redefining defglobal: value",
+        "Redefining deftemplate: value",
+        "Redefining defgeneric: value",
+        "Redefining defrule: value",
+        "Redefining defrule: APP::value =j+j",
+        "Method #12 redefined.",
     ],
 )
-def test_construct_redefinition_warnings_are_allowed_only_during_load(construct):
-    warning = f"[CSTRCPSR1] WARNING: Redefining {construct}\n"
+def test_construct_redefinition_warnings_are_allowed_only_during_load(redefinition):
+    warning = f"[CSTRCPSR1] WARNING: {redefinition}\n"
     assert extract_output(f"{warning}BEGIN\nnew\nEND\n", "", "BEGIN", "END") == "new\n"
     with pytest.raises(ReferenceFailure, match="load/protocol diagnostic"):
         extract_output(f"BEGIN\nnew\nEND\n{warning}", "", "BEGIN", "END")
@@ -100,6 +102,8 @@ def test_construct_redefinition_warnings_are_allowed_only_during_load(construct)
         "[CSTRCPSR1] WARNING: Redefining deffunction: value extra\n",
         "prefix [CSTRCPSR1] WARNING: Redefining deffunction: value\n",
         "[CSTRCPSR1] WARNING: Redefining deffunction: \n",
+        "[CSTRCPSR1] WARNING: Method #value redefined.\n",
+        "[CSTRCPSR1] WARNING: Method #1 redefined. extra\n",
     ],
 )
 def test_other_redefinition_warning_shapes_remain_protocol_failures(warning):

@@ -271,7 +271,8 @@ impl GlobalStore {
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RegisteredMethod {
-    /// Method index (determines dispatch priority; lower = tried first).
+    /// The number that `call-specific-method` finds the method by. It does not
+    /// affect the dispatch order.
     pub index: i32,
     /// Regular parameter names (without `?` prefix).
     pub parameters: Vec<String>,
@@ -293,42 +294,37 @@ pub struct RegisteredMethod {
 /// A generic function with its collection of methods.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(from = "GenericFunctionData"))]
 pub struct GenericFunction {
     /// Generic function name.
     pub name: String,
-    /// Methods sorted by index (ascending).
+    /// Methods in dispatch order: the first applicable one runs.
     pub methods: Vec<RegisteredMethod>,
     /// One more than the highest index used, or `i32::MAX` if that is too high
     /// to assign the next index from.
     pub(crate) next_index: i32,
-    /// Positions in `methods`, in dispatch precedence order. Derived from the
-    /// methods, so snapshots omit it and rebuild it on restore.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    precedence: Vec<usize>,
 }
 
-/// The serialized fields of a [`GenericFunction`].
-#[cfg(feature = "serde")]
-#[derive(serde::Deserialize)]
-struct GenericFunctionData {
-    name: String,
-    methods: Vec<RegisteredMethod>,
-    next_index: i32,
+/// The error for a new method that has an explicit index and the restrictions
+/// of a method with another index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("[GENRCPSR2] New method #{index} would be indistinguishable from method #{existing}.")]
+pub struct IndistinguishableMethod {
+    /// The new method's index.
+    pub index: i32,
+    /// The index of the method with the same restrictions.
+    pub existing: i32,
 }
 
-#[cfg(feature = "serde")]
-impl From<GenericFunctionData> for GenericFunction {
-    fn from(data: GenericFunctionData) -> Self {
-        let mut generic = Self {
-            name: data.name,
-            methods: data.methods,
-            next_index: data.next_index,
-            precedence: Vec::new(),
-        };
-        generic.rebuild_precedence();
-        generic
-    }
+/// Where a new method goes among a generic's methods.
+enum MethodPlacement {
+    /// In place of the method at this position, which has the same restrictions.
+    Replace(usize),
+    /// Before the method now at this position. The method that has the new
+    /// one's index, if any, is removed.
+    Insert {
+        position: usize,
+        replaced: Option<usize>,
+    },
 }
 
 impl GenericFunction {
@@ -338,78 +334,98 @@ impl GenericFunction {
             name,
             methods: Vec::new(),
             next_index: 1,
-            precedence: Vec::new(),
         }
     }
 
-    /// Add a method. Methods are kept sorted by index (ascending), and the
-    /// precedence order is updated as CLIPS 6.30 orders methods.
-    pub fn add_method(&mut self, method: RegisteredMethod) {
-        if method.index >= self.next_index {
-            self.next_index = method.index.saturating_add(1);
-        }
-        let pos = self.methods.partition_point(|m| m.index < method.index);
-        self.methods.insert(pos, method);
-        if pos + 1 == self.methods.len() && self.precedence.len() == pos {
-            Self::insert_by_precedence(&self.methods, &mut self.precedence, pos);
-        } else {
-            self.rebuild_precedence();
-        }
-    }
-
-    /// The methods in dispatch precedence order, most specific first.
+    /// Define a method as CLIPS 6.30 does, and return its index.
     ///
-    /// CLIPS 6.30 does not sort methods: as each one is defined it is inserted
-    /// before the first existing method it has higher precedence over, or
-    /// appended. The slot-wise precedence relation is not transitive, so the
-    /// order depends on definition order. Methods are inserted here in index
-    /// order, which is definition order for auto-assigned indices.
-    pub fn methods_by_precedence(&self) -> impl Iterator<Item = &RegisteredMethod> {
-        let order = if self.precedence.len() == self.methods.len() {
-            std::borrow::Cow::Borrowed(self.precedence.as_slice())
-        } else {
-            std::borrow::Cow::Owned(Self::precedence_order(&self.methods))
-        };
-        (0..order.len()).map(move |i| &self.methods[order[i]])
-    }
-
-    fn rebuild_precedence(&mut self) {
-        self.precedence = Self::precedence_order(&self.methods);
-    }
-
-    fn precedence_order(methods: &[RegisteredMethod]) -> Vec<usize> {
-        let mut order = Vec::with_capacity(methods.len());
-        for position in 0..methods.len() {
-            Self::insert_by_precedence(methods, &mut order, position);
+    /// The methods are searched in order. The first one with the restrictions of
+    /// `method` is replaced, keeping its index and position, unless `method`
+    /// outranks an earlier one: then it goes before that one, and otherwise
+    /// last. This does not sort the methods. The slot-wise ranking is not
+    /// transitive, so their order depends on the order of definition.
+    ///
+    /// An explicit `index` that another method has is taken over from that
+    /// method, which is removed. `method.index` is ignored.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `index` differs from that of the method to replace.
+    pub fn define_method(
+        &mut self,
+        index: Option<i32>,
+        mut method: RegisteredMethod,
+    ) -> Result<i32, IndistinguishableMethod> {
+        match self.placement(index, &method) {
+            MethodPlacement::Replace(position) => {
+                let existing = self.methods[position].index;
+                if let Some(index) = index.filter(|index| *index != existing) {
+                    return Err(IndistinguishableMethod { index, existing });
+                }
+                method.index = existing;
+                self.methods[position] = method;
+                Ok(existing)
+            }
+            MethodPlacement::Insert { position, replaced } => {
+                let index = index.unwrap_or_else(|| self.next_auto_index());
+                self.next_index = self.next_index.max(index.saturating_add(1));
+                method.index = index;
+                self.methods.insert(position, method);
+                if let Some(replaced) = replaced {
+                    self.methods
+                        .remove(replaced + usize::from(position <= replaced));
+                }
+                Ok(index)
+            }
         }
-        order
     }
 
-    fn insert_by_precedence(methods: &[RegisteredMethod], order: &mut Vec<usize>, position: usize) {
-        let method = &methods[position];
-        let slot = order
-            .iter()
-            .position(|&placed| {
-                crate::evaluator::method_has_higher_precedence(method, &methods[placed])
-            })
-            .unwrap_or(order.len());
-        order.insert(slot, position);
+    /// The index of the method that `method` would replace if defined with this
+    /// explicit `index`.
+    pub(crate) fn method_to_replace(
+        &self,
+        index: Option<i32>,
+        method: &RegisteredMethod,
+    ) -> Option<i32> {
+        let position = match self.placement(index, method) {
+            MethodPlacement::Replace(position) => Some(position),
+            MethodPlacement::Insert { replaced, .. } => replaced,
+        };
+        position.map(|position| self.methods[position].index)
     }
 
-    /// Allocate the next auto index: one more than the highest used so far.
+    fn placement(&self, index: Option<i32>, method: &RegisteredMethod) -> MethodPlacement {
+        use crate::evaluator::{compare_method_restrictions, RestrictionPrecedence};
+
+        let mut position = self.methods.len();
+        for (candidate, existing) in self.methods.iter().enumerate() {
+            match compare_method_restrictions(method, existing) {
+                RestrictionPrecedence::Identical => return MethodPlacement::Replace(candidate),
+                RestrictionPrecedence::Higher => {
+                    position = candidate;
+                    break;
+                }
+                RestrictionPrecedence::Lower => {}
+            }
+        }
+        MethodPlacement::Insert {
+            position,
+            replaced: index.and_then(|index| self.methods.iter().position(|m| m.index == index)),
+        }
+    }
+
+    /// The next auto index: one more than the highest used so far.
     ///
     /// When that runs out, auto indices start over from the lowest unused one.
     /// CLIPS 6.30 also gives #1 and #2 to the methods after #2147483647.
-    pub fn next_auto_index(&mut self) -> i32 {
-        if self.next_index == i32::MAX {
-            let used: std::collections::HashSet<_> = self.methods.iter().map(|m| m.index).collect();
-            return (1..i32::MAX)
-                .find(|index| !used.contains(index))
-                .unwrap_or(i32::MAX);
+    fn next_auto_index(&self) -> i32 {
+        if self.next_index < i32::MAX {
+            return self.next_index;
         }
-        let idx = self.next_index;
-        self.next_index += 1;
-        idx
+        let used: std::collections::HashSet<_> = self.methods.iter().map(|m| m.index).collect();
+        (1..i32::MAX)
+            .find(|index| !used.contains(index))
+            .unwrap_or(i32::MAX)
     }
 }
 
@@ -438,63 +454,24 @@ impl GenericRegistry {
         });
     }
 
-    /// Register a method. Auto-creates the generic if it doesn't exist.
-    #[allow(clippy::too_many_arguments)]
-    pub fn register_method(
+    /// Define a method (see [`GenericFunction::define_method`]), and the
+    /// generic if it doesn't exist.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `index` differs from that of a method with the same
+    /// restrictions.
+    pub fn define_method(
         &mut self,
         module: ModuleId,
         name: &str,
         index: Option<i32>,
-        parameters: Vec<String>,
-        type_restrictions: Vec<Vec<String>>,
-        wildcard_parameter: Option<String>,
-        body: Vec<ferric_rules_parser::ActionExpr>,
-    ) {
-        let parameter_queries = vec![None; parameters.len()];
-        self.register_restricted_method(
-            module,
-            name,
-            index,
-            parameters,
-            type_restrictions,
-            parameter_queries,
-            wildcard_parameter,
-            Vec::new(),
-            None,
-            body,
-        );
-    }
-
-    /// Register a method with type and query restrictions.
-    #[allow(clippy::too_many_arguments)]
-    pub fn register_restricted_method(
-        &mut self,
-        module: ModuleId,
-        name: &str,
-        index: Option<i32>,
-        parameters: Vec<String>,
-        type_restrictions: Vec<Vec<String>>,
-        parameter_queries: Vec<Option<ActionExpr>>,
-        wildcard_parameter: Option<String>,
-        wildcard_type_restrictions: Vec<String>,
-        wildcard_query: Option<ActionExpr>,
-        body: Vec<ActionExpr>,
-    ) -> i32 {
-        let generic = get_or_insert_module_entry_with(&mut self.generics, module, name, || {
+        method: RegisteredMethod,
+    ) -> Result<i32, IndistinguishableMethod> {
+        get_or_insert_module_entry_with(&mut self.generics, module, name, || {
             GenericFunction::new(name.to_string())
-        });
-        let actual_index = index.unwrap_or_else(|| generic.next_auto_index());
-        generic.add_method(RegisteredMethod {
-            index: actual_index,
-            parameters,
-            type_restrictions,
-            parameter_queries,
-            wildcard_parameter,
-            wildcard_type_restrictions,
-            wildcard_query,
-            body,
-        });
-        actual_index
+        })
+        .define_method(index, method)
     }
 
     /// Look up a generic function by name.
@@ -539,19 +516,19 @@ impl GenericRegistry {
                     "generic registry key `{name}` does not match generic.name `{}`",
                     generic.name
                 );
-                for w in generic.methods.windows(2) {
+                let mut indices = std::collections::HashSet::new();
+                for method in &generic.methods {
                     assert!(
-                        w[0].index < w[1].index,
-                        "generic `{name}` has non-increasing/duplicate method indices: {} then {}",
-                        w[0].index,
-                        w[1].index
+                        method.index >= 1 && indices.insert(method.index),
+                        "generic `{name}` has an invalid or duplicate method index {}",
+                        method.index
+                    );
+                    assert!(
+                        method.index < generic.next_index || generic.next_index == i32::MAX,
+                        "generic `{name}` can assign the used method index {} again",
+                        method.index
                     );
                 }
-                assert_eq!(
-                    generic.precedence,
-                    GenericFunction::precedence_order(&generic.methods),
-                    "generic `{name}` has a stale method precedence order"
-                );
             }
         }
     }
@@ -820,233 +797,192 @@ mod tests {
         assert!(!reg.contains(main_module(), "missing"));
     }
 
-    #[test]
-    fn generic_registry_method_auto_creates_generic() {
-        let mut reg = GenericRegistry::new();
-        reg.register_method(
-            main_module(),
-            "format",
-            None,
-            vec!["x".into()],
-            vec![vec!["INTEGER".into()]],
-            None,
-            vec![],
-        );
-        assert!(reg.get(main_module(), "format").is_some());
-        assert_eq!(reg.get(main_module(), "format").unwrap().methods.len(), 1);
+    /// A method of one parameter with these type restrictions.
+    fn typed_method(types: &[&str]) -> RegisteredMethod {
+        RegisteredMethod {
+            index: 0,
+            parameters: vec!["x".into()],
+            type_restrictions: vec![types.iter().map(|&kind| kind.into()).collect()],
+            parameter_queries: vec![None],
+            wildcard_parameter: None,
+            wildcard_type_restrictions: vec![],
+            wildcard_query: None,
+            body: vec![],
+        }
     }
 
-    #[test]
-    fn generic_registry_methods_sorted_by_index() {
-        let mut reg = GenericRegistry::new();
-        reg.register_method(
-            main_module(),
-            "f",
-            Some(3),
-            vec!["x".into()],
-            vec![vec![]],
-            None,
-            vec![],
-        );
-        reg.register_method(
-            main_module(),
-            "f",
-            Some(1),
-            vec!["x".into()],
-            vec![vec!["INTEGER".into()]],
-            None,
-            vec![],
-        );
-        reg.register_method(
-            main_module(),
-            "f",
-            Some(2),
-            vec!["x".into()],
-            vec![vec!["FLOAT".into()]],
-            None,
-            vec![],
-        );
-        let methods = &reg.get(main_module(), "f").unwrap().methods;
-        assert_eq!(methods[0].index, 1);
-        assert_eq!(methods[1].index, 2);
-        assert_eq!(methods[2].index, 3);
-    }
-
-    /// Register the cyclic set A=(($?x INTEGER)), B=((?x NUMBER) $?y), C=(?x):
-    /// A outranks B, B outranks C, and C outranks A.
-    fn register_cyclic_method(reg: &mut GenericRegistry, index: Option<i32>, label: &str) {
-        let (parameters, types, wildcard, wildcard_types) = match label {
-            "A" => (vec![], vec![], Some("x".into()), vec!["INTEGER".into()]),
-            "B" => (
-                vec!["x".into()],
-                vec![vec!["NUMBER".into()]],
-                Some("y".into()),
-                vec![],
-            ),
-            _ => (vec!["x".into()], vec![vec![]], None, vec![]),
-        };
-        let queries = vec![None; parameters.len()];
-        reg.register_restricted_method(
-            main_module(),
-            "g",
-            index,
-            parameters,
-            types,
-            queries,
-            wildcard,
-            wildcard_types,
-            None,
-            vec![ActionExpr::Literal(ferric_rules_parser::LiteralValue {
-                value: ferric_rules_parser::LiteralKind::Symbol(label.into()),
-                span: ferric_rules_parser::Span::point(
-                    ferric_rules_parser::Position {
-                        offset: 0,
-                        line: 1,
-                        column: 1,
-                    },
-                    ferric_rules_parser::FileId(0),
-                ),
-            })],
-        );
-    }
-
-    fn precedence_labels(reg: &GenericRegistry) -> Vec<String> {
-        reg.get(main_module(), "g")
-            .unwrap()
-            .methods_by_precedence()
-            .map(|method| match &method.body[0] {
-                ActionExpr::Literal(literal) => match &literal.value {
-                    ferric_rules_parser::LiteralKind::Symbol(label) => label.clone(),
-                    other => panic!("unexpected label {other:?}"),
+    fn symbol(name: &str) -> ActionExpr {
+        ActionExpr::Literal(ferric_rules_parser::LiteralValue {
+            value: ferric_rules_parser::LiteralKind::Symbol(name.into()),
+            span: ferric_rules_parser::Span::point(
+                ferric_rules_parser::Position {
+                    offset: 0,
+                    line: 1,
+                    column: 1,
                 },
-                other => panic!("unexpected body {other:?}"),
-            })
+                ferric_rules_parser::FileId(0),
+            ),
+        })
+    }
+
+    fn labeled(mut method: RegisteredMethod, label: &str) -> RegisteredMethod {
+        method.body = vec![symbol(label)];
+        method
+    }
+
+    /// Each method's index and label, in dispatch order.
+    fn dispatch_order(generic: &GenericFunction) -> Vec<(i32, String)> {
+        let label = |method: &RegisteredMethod| match &method.body[..] {
+            [ActionExpr::Literal(literal)] => match &literal.value {
+                ferric_rules_parser::LiteralKind::Symbol(label) => label.clone(),
+                other => panic!("unexpected label {other:?}"),
+            },
+            other => panic!("unexpected body {other:?}"),
+        };
+        let methods = generic.methods.iter();
+        methods
+            .map(|method| (method.index, label(method)))
             .collect()
     }
 
-    #[test]
-    fn generic_precedence_inserts_cyclic_methods_in_definition_order() {
-        let mut reg = GenericRegistry::new();
-        for label in ["A", "B", "C"] {
-            register_cyclic_method(&mut reg, None, label);
-        }
-        assert_eq!(precedence_labels(&reg), ["C", "A", "B"]);
-
-        let mut reg = GenericRegistry::new();
-        for label in ["C", "A", "B"] {
-            register_cyclic_method(&mut reg, None, label);
-        }
-        assert_eq!(precedence_labels(&reg), ["B", "C", "A"]);
-        reg.debug_assert_consistency();
+    fn labels(generic: &GenericFunction) -> Vec<String> {
+        let methods = dispatch_order(generic).into_iter();
+        methods.map(|(_, label)| label).collect()
     }
 
     #[test]
-    fn generic_precedence_keeps_definition_order_for_different_type_lists() {
+    fn generic_registry_method_auto_creates_generic() {
+        let mut reg = GenericRegistry::new();
+        let index = reg.define_method(main_module(), "format", None, typed_method(&["INTEGER"]));
+        assert_eq!(index, Ok(1));
+        assert_eq!(reg.get(main_module(), "format").unwrap().methods.len(), 1);
+        reg.debug_assert_consistency();
+    }
+
+    /// The cyclic set A=(($?x INTEGER)), B=((?x NUMBER) $?y), C=(?x):
+    /// A outranks B, B outranks C, and C outranks A.
+    fn cyclic_method(label: &str) -> RegisteredMethod {
+        let mut method = typed_method(if label == "B" { &["NUMBER"] } else { &[] });
+        match label {
+            "A" => {
+                method.parameters.clear();
+                method.type_restrictions.clear();
+                method.parameter_queries.clear();
+                method.wildcard_parameter = Some("x".into());
+                method.wildcard_type_restrictions = vec!["INTEGER".into()];
+            }
+            "B" => method.wildcard_parameter = Some("y".into()),
+            _ => {}
+        }
+        labeled(method, label)
+    }
+
+    #[test]
+    fn methods_are_inserted_in_definition_order_whatever_their_indices() {
+        for (definitions, expected) in [
+            ([(1, "A"), (2, "B"), (3, "C")], ["C", "A", "B"]),
+            ([(1, "C"), (2, "A"), (3, "B")], ["B", "C", "A"]),
+            ([(3, "C"), (1, "A"), (2, "B")], ["B", "C", "A"]),
+        ] {
+            let mut generic = GenericFunction::new("g".into());
+            for (index, label) in definitions {
+                let defined = generic.define_method(Some(index), cyclic_method(label));
+                assert_eq!(defined, Ok(index));
+            }
+            assert_eq!(labels(&generic), expected);
+        }
+    }
+
+    #[test]
+    fn unranked_methods_keep_their_definition_order() {
         // CLIPS: ((?x INTEGER SYMBOL)) and ((?x INTEGER STRING (eq ?x 1)))
         // differ without either outranking, so the query does not promote
         // the later method.
-        let label = |name: &str| {
-            vec![ActionExpr::Literal(ferric_rules_parser::LiteralValue {
-                value: ferric_rules_parser::LiteralKind::Symbol(name.into()),
-                span: ferric_rules_parser::Span::point(
-                    ferric_rules_parser::Position {
-                        offset: 0,
-                        line: 1,
-                        column: 1,
-                    },
-                    ferric_rules_parser::FileId(0),
-                ),
-            })]
-        };
-        let mut reg = GenericRegistry::new();
-        reg.register_restricted_method(
-            main_module(),
-            "g",
-            None,
-            vec!["x".into()],
-            vec![vec!["INTEGER".into(), "SYMBOL".into()]],
-            vec![None],
-            None,
-            vec![],
-            None,
-            label("first"),
-        );
-        reg.register_restricted_method(
-            main_module(),
-            "g",
-            None,
-            vec!["x".into()],
-            vec![vec!["INTEGER".into(), "STRING".into()]],
-            vec![Some(label("TRUE").remove(0))],
-            None,
-            vec![],
-            None,
-            label("second"),
-        );
-        assert_eq!(precedence_labels(&reg), ["first", "second"]);
-        reg.debug_assert_consistency();
+        let mut generic = GenericFunction::new("g".into());
+        let first = labeled(typed_method(&["INTEGER", "SYMBOL"]), "first");
+        let mut second = labeled(typed_method(&["INTEGER", "STRING"]), "second");
+        second.parameter_queries = vec![Some(symbol("TRUE"))];
+        assert_eq!(generic.define_method(None, first), Ok(1));
+        assert_eq!(generic.define_method(None, second), Ok(2));
+        assert_eq!(labels(&generic), ["first", "second"]);
     }
 
     #[test]
-    fn generic_precedence_follows_index_order_for_explicit_indices() {
-        let mut reg = GenericRegistry::new();
-        for (index, label) in [(3, "C"), (1, "A"), (2, "B")] {
-            register_cyclic_method(&mut reg, Some(index), label);
+    fn a_method_with_the_same_restrictions_is_replaced_in_place() {
+        let mut generic = GenericFunction::new("g".into());
+        for (index, types, label) in [
+            (None, "NUMBER", "number"),
+            (None, "INTEGER", "integer"),
+            (None, "FLOAT", "float"),
+            (None, "INTEGER", "integer again"),
+            (Some(1), "NUMBER", "number again"),
+        ] {
+            let method = labeled(typed_method(&[types]), label);
+            generic.define_method(index, method).unwrap();
         }
-        assert_eq!(precedence_labels(&reg), ["C", "A", "B"]);
-        reg.debug_assert_consistency();
+        let expected = [(2, "integer again"), (3, "float"), (1, "number again")];
+        assert_eq!(
+            dispatch_order(&generic),
+            expected.map(|(index, label)| (index, label.to_string()))
+        );
+        // A replacement does not use up an index.
+        assert_eq!(generic.define_method(None, typed_method(&[])), Ok(4));
     }
 
     #[test]
-    fn generic_registry_auto_index_increments() {
-        let mut reg = GenericRegistry::new();
-        reg.register_method(
-            main_module(),
-            "f",
-            None,
-            vec!["x".into()],
-            vec![vec!["INTEGER".into()]],
-            None,
-            vec![],
+    fn another_index_for_the_same_restrictions_is_rejected() {
+        let mut generic = GenericFunction::new("g".into());
+        let original = labeled(typed_method(&["INTEGER"]), "original");
+        generic.define_method(Some(1), original).unwrap();
+        let error = generic
+            .define_method(Some(2), typed_method(&["INTEGER"]))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "[GENRCPSR2] New method #2 would be indistinguishable from method #1."
         );
-        reg.register_method(
-            main_module(),
-            "f",
-            None,
-            vec!["x".into()],
-            vec![vec!["FLOAT".into()]],
-            None,
-            vec![],
-        );
-        let methods = &reg.get(main_module(), "f").unwrap().methods;
-        assert_eq!(methods[0].index, 1);
-        assert_eq!(methods[1].index, 2);
+        assert_eq!(dispatch_order(&generic), [(1, "original".to_string())]);
+        assert_eq!(generic.next_index, 2);
     }
 
     #[test]
-    fn generic_registry_explicit_index_updates_next_auto() {
-        let mut reg = GenericRegistry::new();
-        reg.register_method(
-            main_module(),
-            "f",
-            Some(10),
-            vec!["x".into()],
-            vec![vec![]],
-            None,
-            vec![],
+    fn a_reused_index_moves_to_the_position_of_the_new_method() {
+        let unranked = |second: &str| typed_method(&["INTEGER", second]);
+        // The old method with the index comes before, or after, the new one.
+        for (replaced, method, expected) in [
+            (1, unranked("STRING"), ["B", "new", "C"]),
+            (3, typed_method(&["INTEGER"]), ["new", "A", "B"]),
+            (2, typed_method(&["INTEGER"]), ["new", "A", "C"]),
+        ] {
+            let mut generic = GenericFunction::new("g".into());
+            for (kind, label) in [("SYMBOL", "A"), ("FLOAT", "B"), ("LEXEME", "C")] {
+                let method = labeled(unranked(kind), label);
+                generic.define_method(None, method).unwrap();
+            }
+            assert_eq!(labels(&generic), ["A", "B", "C"]);
+            let defined = generic.define_method(Some(replaced), labeled(method, "new"));
+            assert_eq!(defined, Ok(replaced));
+            assert_eq!(labels(&generic), expected);
+        }
+    }
+
+    #[test]
+    fn auto_indices_follow_the_highest_index() {
+        let mut generic = GenericFunction::new("f".into());
+        assert_eq!(
+            generic.define_method(None, typed_method(&["INTEGER"])),
+            Ok(1)
         );
-        reg.register_method(
-            main_module(),
-            "f",
-            None,
-            vec!["x".into()],
-            vec![vec![]],
-            None,
-            vec![],
+        assert_eq!(generic.define_method(None, typed_method(&["FLOAT"])), Ok(2));
+        assert_eq!(
+            generic.define_method(Some(10), typed_method(&["SYMBOL"])),
+            Ok(10)
         );
-        let methods = &reg.get(main_module(), "f").unwrap().methods;
-        assert_eq!(methods[0].index, 10);
-        assert_eq!(methods[1].index, 11);
+        assert_eq!(
+            generic.define_method(Some(5), typed_method(&["STRING"])),
+            Ok(5)
+        );
+        assert_eq!(generic.define_method(None, typed_method(&[])), Ok(11));
     }
 
     #[test]
@@ -1054,18 +990,8 @@ mod tests {
         for highest in [i32::MAX - 1, i32::MAX] {
             let mut reg = GenericRegistry::new();
             let mut assign = |index, kind: &str| {
-                reg.register_restricted_method(
-                    main_module(),
-                    "f",
-                    index,
-                    vec!["x".into()],
-                    vec![vec![kind.into()]],
-                    vec![None],
-                    None,
-                    Vec::new(),
-                    None,
-                    Vec::new(),
-                )
+                reg.define_method(main_module(), "f", index, typed_method(&[kind]))
+                    .unwrap()
             };
             assert_eq!(assign(Some(2), "INTEGER"), 2);
             assert_eq!(assign(Some(highest), "FLOAT"), highest);
@@ -1077,33 +1003,10 @@ mod tests {
     }
 
     #[test]
-    fn generic_registry_method_with_wildcard() {
-        let mut reg = GenericRegistry::new();
-        reg.register_method(
-            main_module(),
-            "f",
-            None,
-            vec!["x".into()],
-            vec![vec![]],
-            Some("rest".into()),
-            vec![],
-        );
-        let method = &reg.get(main_module(), "f").unwrap().methods[0];
-        assert_eq!(method.wildcard_parameter, Some("rest".into()));
-    }
-
-    #[test]
     fn generic_registry_has_method_index() {
         let mut reg = GenericRegistry::new();
-        reg.register_method(
-            main_module(),
-            "f",
-            Some(3),
-            vec!["x".into()],
-            vec![vec![]],
-            None,
-            vec![],
-        );
+        reg.define_method(main_module(), "f", Some(3), typed_method(&[]))
+            .unwrap();
         assert!(reg.has_method_index(main_module(), "f", 3));
         assert!(!reg.has_method_index(main_module(), "f", 2));
         assert!(!reg.has_method_index(main_module(), "missing", 3));
@@ -1139,24 +1042,10 @@ mod tests {
         globals.debug_assert_consistency();
 
         let mut reg = GenericRegistry::new();
-        reg.register_method(
-            main_module(),
-            "m",
-            Some(1),
-            vec!["x".into()],
-            vec![vec![]],
-            None,
-            vec![],
-        );
-        reg.register_method(
-            main_module(),
-            "m",
-            Some(2),
-            vec!["x".into()],
-            vec![vec![]],
-            None,
-            vec![],
-        );
+        for kind in ["INTEGER", "FLOAT"] {
+            reg.define_method(main_module(), "m", None, typed_method(&[kind]))
+                .unwrap();
+        }
         reg.debug_assert_consistency();
     }
 
@@ -1529,199 +1418,95 @@ mod tests {
     // Property tests: GenericFunction & GenericRegistry
     // -----------------------------------------------------------------------
 
-    /// Helper to build a minimal `RegisteredMethod` for testing.
-    fn make_method(index: i32) -> RegisteredMethod {
-        RegisteredMethod {
-            index,
-            parameters: vec!["x".to_string()],
-            type_restrictions: vec![vec![]],
-            parameter_queries: vec![None],
-            wildcard_parameter: None,
-            wildcard_type_restrictions: vec![],
-            wildcard_query: None,
-            body: vec![],
-        }
-    }
-
-    proptest! {
-        /// Invariant: After inserting methods with arbitrary indices (0..100),
-        /// the methods vec is always sorted in strictly ascending order by index.
-        /// This verifies that `add_method` maintains the sorted invariant under
-        /// any insertion order.
-        #[test]
-        fn methods_always_sorted(indices in prop::collection::vec(0i32..100, 1..20)) {
-            let mut gf = GenericFunction::new("test".to_string());
-            // Track which indices we've already added to avoid duplicates
-            // (duplicate indices violate the strict-ascending invariant).
-            let mut seen = std::collections::HashSet::new();
-            for idx in &indices {
-                if seen.insert(*idx) {
-                    gf.add_method(make_method(*idx));
-                }
-            }
-            // Invariant: methods are in strictly ascending index order.
-            for w in gf.methods.windows(2) {
-                prop_assert!(
-                    w[0].index < w[1].index,
-                    "methods not strictly sorted: {} then {}",
-                    w[0].index, w[1].index
-                );
-            }
-        }
-
-        /// Invariant: Each successive call to `next_auto_index` returns a value
-        /// strictly larger than the previous. Auto-index is monotonically increasing.
-        #[test]
-        fn next_auto_index_always_increases(n_calls in 1usize..20) {
-            let mut gf = GenericFunction::new("test".to_string());
-            let mut prev = gf.next_auto_index();
-            for _ in 1..n_calls {
-                let next = gf.next_auto_index();
-                prop_assert!(
-                    next > prev,
-                    "next_auto_index did not increase: got {} after {}",
-                    next, prev
-                );
-                prev = next;
-            }
-        }
-    }
+    /// Distinct restrictions. With single types, a repeated definition always
+    /// finds the first one: whatever it outranks comes later.
+    const METHOD_TYPES: [&[&str]; 6] = [
+        &[],
+        &["NUMBER"],
+        &["INTEGER"],
+        &["FLOAT"],
+        &["LEXEME"],
+        &["SYMBOL"],
+    ];
 
     /// Operations for the `GenericRegistry` shadow-model property test.
     #[derive(Clone, Debug)]
-    #[allow(clippy::enum_variant_names)]
     enum GenericOp {
         /// Register a generic by (`module_idx`, `name_idx`) — no-op if already present.
-        RegisterGeneric(usize, usize),
-        /// Register a method with an explicit index.
-        RegisterMethodExplicit(usize, usize, i32),
-        /// Register a method with an auto-assigned index.
-        RegisterMethodAuto(usize, usize),
+        Generic(usize, usize),
+        /// Define a method with the restrictions `METHOD_TYPES[types_idx]`.
+        Method(usize, usize, usize, Option<i32>),
     }
 
     fn generic_op_strategy() -> impl Strategy<Value = GenericOp> {
         prop_oneof![
-            2 => (0usize..3, 0usize..5).prop_map(|(m, n)| GenericOp::RegisterGeneric(m, n)),
-            3 => (0usize..3, 0usize..5, 1i32..50).prop_map(|(m, n, i)| GenericOp::RegisterMethodExplicit(m, n, i)),
-            3 => (0usize..3, 0usize..5).prop_map(|(m, n)| GenericOp::RegisterMethodAuto(m, n)),
+            2 => (0usize..3, 0usize..5).prop_map(|(m, n)| GenericOp::Generic(m, n)),
+            6 => (0usize..3, 0usize..5, 0..METHOD_TYPES.len(), prop::option::of(1i32..12))
+                .prop_map(|(m, n, types, index)| GenericOp::Method(m, n, types, index)),
         ]
     }
+
+    /// The `METHOD_TYPES` index of each method, by method index.
+    type ShadowMethods = std::collections::BTreeMap<i32, usize>;
 
     proptest! {
         /// Shadow-model invariant test for GenericRegistry.
         ///
-        /// We execute a random sequence of register_generic / register_method
-        /// operations against both a `GenericRegistry` and a shadow model
-        /// (HashMap tracking which (module, name) entries exist and their method
-        /// indices), then verify at every step that:
-        ///   - register/get roundtrip is consistent
-        ///   - method auto-creation via register_method works
+        /// We execute a random sequence of register_generic / define_method
+        /// operations against both a `GenericRegistry` and a shadow model that
+        /// maps each method index to its restrictions, then verify at every
+        /// step that:
+        ///   - the same restrictions keep their index, and reject another one
+        ///   - other methods get the index asked for, or the next one
         ///   - has_method_index agrees with the shadow model
-        ///   - debug_assert_consistency() passes (sorted methods, name bookkeeping)
+        ///   - debug_assert_consistency() passes (unique indices, names)
         #[test]
         fn generic_registry_shadow_model(
             ops in prop::collection::vec(generic_op_strategy(), 1..40)
         ) {
-            // Pre-allocate 3 module ids and 5 generic names to keep the space small.
             let modules = [ModuleId(0), ModuleId(1), ModuleId(2)];
             let names = ["alpha", "beta", "gamma", "delta", "epsilon"];
-
-            // Shadow model: tracks method indices per (module_idx, name) pair.
-            // None means the generic has never been registered.
-            let mut shadow: std::collections::HashMap<(usize, usize), std::collections::BTreeSet<i32>> =
-                std::collections::HashMap::new();
-            // Track the next auto-index per (module, name) key.
-            let mut next_auto: std::collections::HashMap<(usize, usize), i32> =
-                std::collections::HashMap::new();
-
+            // The generics' methods, and the highest index each has used.
+            let mut shadow = std::collections::HashMap::<(usize, usize), (ShadowMethods, i32)>::new();
             let mut reg = GenericRegistry::new();
 
             for op in &ops {
-                match op {
-                    GenericOp::RegisterGeneric(mi, ni) => {
-                        let module = modules[*mi];
-                        let name = names[*ni];
-                        reg.register_generic(module, name);
-                        // Shadow: ensure entry exists (no-op if already present).
-                        shadow.entry((*mi, *ni)).or_default();
+                match *op {
+                    GenericOp::Generic(mi, ni) => {
+                        reg.register_generic(modules[mi], names[ni]);
+                        shadow.entry((mi, ni)).or_default();
                     }
-                    GenericOp::RegisterMethodExplicit(mi, ni, idx) => {
-                        let module = modules[*mi];
-                        let name = names[*ni];
-                        // Only add if the index is not already present in the shadow
-                        // (duplicate indices would violate the sorted-unique invariant).
-                        let key = (*mi, *ni);
-                        let indices = shadow.entry(key).or_default();
-                        if !indices.contains(idx) {
-                            indices.insert(*idx);
-                            // Update next_auto to be at least idx+1.
-                            let na = next_auto.entry(key).or_insert(1);
-                            if *idx >= *na {
-                                *na = *idx + 1;
+                    GenericOp::Method(mi, ni, types, index) => {
+                        let (methods, highest) = shadow.entry((mi, ni)).or_default();
+                        let same = methods.iter().find(|(_, other)| **other == types);
+                        let expected = match (same.map(|(existing, _)| *existing), index) {
+                            (Some(existing), Some(index)) if index != existing => {
+                                Err(IndistinguishableMethod { index, existing })
                             }
-                            reg.register_method(
-                                module,
-                                name,
-                                Some(*idx),
-                                vec!["x".to_string()],
-                                vec![vec![]],
-                                None,
-                                vec![],
-                            );
+                            (Some(existing), _) => Ok(existing),
+                            (None, index) => Ok(index.unwrap_or(*highest + 1)),
+                        };
+                        if let Ok(index) = expected {
+                            methods.insert(index, types);
+                            *highest = (*highest).max(index);
                         }
-                    }
-                    GenericOp::RegisterMethodAuto(mi, ni) => {
-                        let module = modules[*mi];
-                        let name = names[*ni];
-                        let key = (*mi, *ni);
-                        // Compute the auto-index from our shadow tracker.
-                        let na = next_auto.entry(key).or_insert(1);
-                        let auto_idx = *na;
-                        *na += 1;
-                        shadow.entry(key).or_default().insert(auto_idx);
-                        reg.register_method(
-                            module,
-                            name,
-                            None,
-                            vec!["x".to_string()],
-                            vec![vec![]],
-                            None,
-                            vec![],
+                        let method = typed_method(METHOD_TYPES[types]);
+                        prop_assert_eq!(
+                            reg.define_method(modules[mi], names[ni], index, method),
+                            expected
                         );
                     }
                 }
 
-                // After every operation, verify invariants against the shadow model.
-
-                // Structural consistency (sorted methods, name bookkeeping).
                 reg.debug_assert_consistency();
-
-                // Verify every entry in the shadow model is reflected in the registry.
-                for ((mi, ni), expected_indices) in &shadow {
-                    let module = modules[*mi];
-                    let name = names[*ni];
-
-                    // The generic must exist since we registered it.
-                    prop_assert!(
-                        reg.contains(module, name),
-                        "registry missing generic ({}, {})",
-                        *mi, *ni
-                    );
-
-                    // get() must return the same generic.
-                    let gf = reg.get(module, name).unwrap();
-                    prop_assert_eq!(
-                        &gf.name, name,
-                        "generic name mismatch for ({}, {})",
-                        *mi, *ni
-                    );
-
-                    // has_method_index must agree with shadow for known indices.
-                    for &idx in expected_indices {
-                        prop_assert!(
-                            reg.has_method_index(module, name, idx),
-                            "has_method_index returned false for known index {} in ({}, {})",
-                            idx, *mi, *ni
+                for (&(mi, ni), (methods, highest)) in &shadow {
+                    let generic = reg.get(modules[mi], names[ni]).unwrap();
+                    prop_assert_eq!(&generic.name, names[ni]);
+                    prop_assert_eq!(generic.methods.len(), methods.len());
+                    for index in 1..=*highest {
+                        prop_assert_eq!(
+                            reg.has_method_index(modules[mi], names[ni], index),
+                            methods.contains_key(&index)
                         );
                     }
                 }

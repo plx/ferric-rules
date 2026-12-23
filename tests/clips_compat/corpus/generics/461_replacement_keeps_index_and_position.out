@@ -1,0 +1,7 @@
+new-int 1/new-rest 0
+new-big 11/new-int 11/new-rest 0
+num 1.5
+new-rest 2
+new-int 1/new-rest 0
+new-big 12/new-int 12/new-rest 0
+new-rest 1

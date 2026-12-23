@@ -30,7 +30,7 @@ use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
 use crate::engine::{Engine, EngineError};
 use crate::field_scanner::ScanNotice;
 use crate::forward_references::ForwardReferences;
-use crate::functions::{insert_module_entry, remove_module_entry, UserFunction};
+use crate::functions::{insert_module_entry, remove_module_entry, RegisteredMethod, UserFunction};
 use crate::pattern_path::PatternSlot;
 use crate::templates::RegisteredTemplate;
 use crate::tracing_support::{ferric_event, ferric_span};
@@ -473,32 +473,43 @@ impl Engine {
         method: &MethodConstruct,
         module: crate::modules::ModuleId,
     ) -> Result<(), LoadError> {
-        if let Some(index) = method.index {
-            if self.generics.has_method_index(module, &method.name, index) {
-                return Err(Self::duplicate_method_index_error(
-                    &method.name,
-                    index,
-                    &method.span,
-                ));
-            }
-        }
-        self.generics.register_restricted_method(
-            module,
-            &method.name,
-            method.index,
-            method.parameters.iter().map(|p| p.name.clone()).collect(),
-            method
+        self.generics
+            .define_method(
+                module,
+                &method.name,
+                method.index,
+                Self::registered_method(method),
+            )
+            .map(|_| ())
+            .map_err(|error| Self::compile_error_at(&method.span, &error.to_string()))
+    }
+
+    fn registered_method(method: &MethodConstruct) -> RegisteredMethod {
+        RegisteredMethod {
+            index: method.index.unwrap_or_default(),
+            parameters: method.parameters.iter().map(|p| p.name.clone()).collect(),
+            type_restrictions: method
                 .parameters
                 .iter()
                 .map(|p| p.type_restrictions.clone())
                 .collect(),
-            method.parameters.iter().map(|p| p.query.clone()).collect(),
-            method.wildcard_parameter.clone(),
-            method.wildcard_type_restrictions.clone(),
-            method.wildcard_query.clone(),
-            method.body.clone(),
-        );
-        Ok(())
+            parameter_queries: method.parameters.iter().map(|p| p.query.clone()).collect(),
+            wildcard_parameter: method.wildcard_parameter.clone(),
+            wildcard_type_restrictions: method.wildcard_type_restrictions.clone(),
+            wildcard_query: method.wildcard_query.clone(),
+            body: method.body.clone(),
+        }
+    }
+
+    /// The index of the method that defining `method` in `module` replaces.
+    pub(crate) fn method_to_replace(
+        &self,
+        method: &MethodConstruct,
+        module: crate::modules::ModuleId,
+    ) -> Option<i32> {
+        self.generics
+            .get(module, &method.name)?
+            .method_to_replace(method.index, &Self::registered_method(method))
     }
 
     /// Publish a deffunction, or the generic of a defmethod, so that its own
@@ -1142,13 +1153,7 @@ impl Engine {
                 &generic.span,
             ));
         }
-        if self.generics.contains(module, &name) {
-            return Err(Self::duplicate_definition_error(
-                "defgeneric",
-                &name,
-                &generic.span,
-            ));
-        }
+        // Declaring a generic again keeps its methods.
         self.register_generic(module, &name);
         load.result.generics.push(generic);
         Ok(())
@@ -5459,17 +5464,6 @@ impl Engine {
         FerricString::new(value, self.config.string_encoding).map_err(Self::compile_encoding_error)
     }
 
-    fn duplicate_definition_error(
-        construct: &str,
-        name: &str,
-        span: &ferric_rules_parser::Span,
-    ) -> LoadError {
-        LoadError::Compile(format!(
-            "duplicate {construct} `{name}` at line {}, column {}",
-            span.start.line, span.start.column
-        ))
-    }
-
     fn construct_conflict_error(
         new_construct: &str,
         existing_construct: &str,
@@ -5478,17 +5472,6 @@ impl Engine {
     ) -> LoadError {
         LoadError::Compile(format!(
             "cannot define {new_construct} `{name}`: a {existing_construct} with the same name already exists at line {}, column {}",
-            span.start.line, span.start.column
-        ))
-    }
-
-    fn duplicate_method_index_error(
-        generic_name: &str,
-        index: i32,
-        span: &ferric_rules_parser::Span,
-    ) -> LoadError {
-        LoadError::Compile(format!(
-            "duplicate defmethod index {index} for `{generic_name}` at line {}, column {}",
             span.start.line, span.start.column
         ))
     }
@@ -7655,46 +7638,36 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_defgeneric_reports_source_location() {
+    fn repeated_defgeneric_keeps_the_methods() {
         let mut engine = new_utf8_engine();
-        let errors = engine
+        let result = engine
             .load_str(
-                r"
-            (defgeneric display)
-            (defgeneric display)
-        ",
+                "(defgeneric display)
+                 (defmethod display ((?x INTEGER)) ?x)
+                 (defgeneric display)",
             )
-            .unwrap_err();
-
-        let has_duplicate_error = errors.iter().any(|e| {
-            matches!(e, LoadError::Compile(msg) if msg.contains("duplicate defgeneric `display`") && msg.contains("line"))
-        });
-        assert!(
-            has_duplicate_error,
-            "expected duplicate defgeneric error with location, got: {errors:?}"
-        );
+            .unwrap();
+        assert_eq!(result.generics.len(), 2);
+        assert_eq!(result.methods.len(), 1);
+        let main = engine.module_registry.main_module_id();
+        assert!(engine.generics.has_method_index(main, "display", 1));
     }
 
     #[test]
-    fn duplicate_defmethod_explicit_index_reports_source_location() {
+    fn indistinguishable_defmethod_reports_source_location() {
         let mut engine = new_utf8_engine();
         let errors = engine
             .load_str(
-                r"
-            (defgeneric describe)
-            (defmethod describe 1 ((?x INTEGER)) ?x)
-            (defmethod describe 1 ((?x FLOAT)) ?x)
-        ",
+                "(defmethod describe 1 ((?x INTEGER)) ?x)
+                 (defmethod describe 2 ((?y INTEGER)) ?y)",
             )
             .unwrap_err();
-
-        let has_duplicate_error = errors.iter().any(|e| {
-            matches!(e, LoadError::Compile(msg) if msg.contains("duplicate defmethod index 1 for `describe`") && msg.contains("line"))
-        });
-        assert!(
-            has_duplicate_error,
-            "expected duplicate defmethod index error with location, got: {errors:?}"
-        );
+        let [LoadError::Compile(message)] = &errors[..] else {
+            panic!("expected one compile error, got: {errors:?}");
+        };
+        assert!(message
+            .contains("[GENRCPSR2] New method #2 would be indistinguishable from method #1."));
+        assert!(message.contains("line 2"), "{message}");
     }
 }
 

@@ -1,0 +1,6 @@
+[GENRCPSR2] New method #2 would be indistinguishable from method #1.
+
+ERROR:
+(defmethod MAIN::g 2
+   ((?y INTEGER))
+   

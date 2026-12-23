@@ -16150,6 +16150,95 @@
         "comment",
         "explicit-method-indices"
       ]
+    },
+    {
+      "path": "generics/461_identical_method_replaced.clp",
+      "level": "basic",
+      "covers": [
+        "generics",
+        "defmethod",
+        "method-redefinition"
+      ]
+    },
+    {
+      "path": "generics/461_replacement_keeps_index_and_position.clp",
+      "level": "interaction",
+      "covers": [
+        "generics",
+        "defmethod",
+        "method-redefinition",
+        "parameter-query",
+        "call-next-method",
+        "call-specific-method"
+      ]
+    },
+    {
+      "path": "generics/461_same_index_replaced.clp",
+      "level": "boundary",
+      "covers": [
+        "generics",
+        "defmethod",
+        "method-redefinition",
+        "explicit-method-indices"
+      ]
+    },
+    {
+      "path": "generics/461_index_replacement_moves_method.clp",
+      "level": "interaction",
+      "covers": [
+        "generics",
+        "defmethod",
+        "method-redefinition",
+        "explicit-method-indices",
+        "specificity"
+      ]
+    },
+    {
+      "path": "generics/461_repeated_defgeneric.clp",
+      "level": "basic",
+      "covers": [
+        "generics",
+        "defgeneric"
+      ]
+    },
+    {
+      "path": "generics/461_indistinguishable_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "generics",
+        "defmethod",
+        "explicit-method-indices"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/461_placement_across_arities.clp",
+      "level": "boundary",
+      "covers": [
+        "generics",
+        "defmethod",
+        "specificity"
+      ]
+    },
+    {
+      "path": "generics/461_same_query_other_names.clp",
+      "level": "boundary",
+      "covers": [
+        "generics",
+        "defmethod",
+        "method-redefinition",
+        "parameter-query"
+      ]
+    },
+    {
+      "path": "generics/461_identical_method_not_reached.clp",
+      "level": "boundary",
+      "covers": [
+        "generics",
+        "defmethod",
+        "method-redefinition",
+        "specificity"
+      ]
     }
   ]
 }

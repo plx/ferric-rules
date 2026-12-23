@@ -417,15 +417,15 @@ impl Engine {
                     "generic missing from owner index",
                 )?;
                 ensure(generic.next_index > 0, "invalid next method index")?;
-                let mut previous = 0;
+                let mut indices = rustc_hash::FxHashSet::default();
                 for method in &generic.methods {
                     ensure(
-                        method.index > previous
+                        method.index >= 1
+                            && indices.insert(method.index)
                             && (method.index < generic.next_index
                                 || generic.next_index == i32::MAX),
-                        "inconsistent method order/index",
+                        "inconsistent method index",
                     )?;
-                    previous = method.index;
                     ensure(
                         method.parameters.len() == method.type_restrictions.len(),
                         "inconsistent method restrictions",

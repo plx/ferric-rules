@@ -318,9 +318,15 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
   `negative_nodes_for_alpha` and `exists_nodes_for_alpha`.
 - `MatchHost::test_identity` returns an `ExpressionKey` instead of a hash.
 
+## Pre-1.0 snapshot schema 18
+
+Snapshots are written with schema 18. Schema 17 snapshots are rejected with
+`UnsupportedVersion(17)` because a generic's methods are now stored in
+dispatch order instead of index order.
+
 ## Pre-1.0 snapshot schema 17
 
-Snapshots are written with schema 17. Schema 16 snapshots are rejected with
+Schema 16 snapshots are rejected with
 `UnsupportedVersion(16)` because defglobals now store their initializer
 expressions, which every reset evaluates, instead of the values computed at
 load. Restoring a snapshot does not evaluate them.
@@ -621,12 +627,24 @@ previously treated it as false.
 
 ## Pre-1.0 method definitions
 
+- A `defmethod` whose restrictions are identical to an existing method's now
+  replaces it, as in CLIPS. It previously added a second method, normally only
+  reached through `call-next-method`. An explicit index that is in use now
+  replaces the method that has it, and a repeated `defgeneric` is accepted; both
+  were load errors.
+- Methods that do not outrank each other now run in definition order even when
+  their explicit indices are out of order.
 - An explicit `defmethod` index below 1 or above 2147483647 is a load error
   (`[GENRCPSR6]`), as in CLIPS. Such an index was previously accepted or
   truncated.
 - `ferric_rules_parser::MethodConstruct` has a new field, `comment`, for the
   optional comment string that `defmethod` now accepts. Struct literals must add
   it.
+- In `ferric_rules_runtime::functions`, `GenericRegistry::define_method`
+  replaces `register_method` and `register_restricted_method`, and
+  `GenericFunction::define_method` replaces `add_method` and `next_auto_index`.
+  Both return an error for an indistinguishable method. `GenericFunction::methods`
+  is now in dispatch order, so `methods_by_precedence` is gone.
 
 ## Pre-1.0 output channel names
 
@@ -1040,13 +1058,13 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 17); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 18); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
   schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13,
-  schema-14, schema-15 and schema-16 snapshots are rejected explicitly. Export
-  durable application data through the producing version before upgrading; see
-  [snapshots.md](snapshots.md).
+  schema-14, schema-15, schema-16 and schema-17 snapshots are rejected
+  explicitly. Export durable application data through the producing version
+  before upgrading; see [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.
   Python `None`, Node `null`, and Swift `.void` cannot be stored in facts.

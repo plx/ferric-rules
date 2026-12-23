@@ -147,11 +147,13 @@ fn bounded_native_evaluation_child() {
             engine.rules().iter().all(|(name, _)| *name != "x")
         });
 
+        // Different queries keep the methods apart. They never run, because
+        // the wildcard matches no arguments.
         let mut chain = "(defgeneric chain)".to_owned();
         for index in 1..35 {
-            write!(chain, "(defmethod chain {index} () (call-next-method))").unwrap();
+            write!(chain, "(defmethod chain (($?rest (neq {index} 0))) (call-next-method))").unwrap();
         }
-        chain.push_str("(defmethod chain 35 () 42) (defrule run => (chain))");
+        chain.push_str("(defmethod chain ($?rest) 42) (defrule run => (chain))");
         let mut engine = recursive_engine(&chain, 100_000);
         assert_eq!(engine.run(RunLimit::Unlimited).unwrap().halt_reason, HaltReason::ActionError);
         assert!(engine.action_diagnostics()[0].to_string().contains("call-next-method"));
