@@ -19,12 +19,12 @@
     "validate": "npm run lint && npm run build && npm run test"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.42.0",
-    "astro": "^7.5.0"
+    "@astrojs/starlight": "^0.43.4",
+    "astro": "^7.5.3"
   },
   "devDependencies": {
-    "@axe-core/playwright": "^4.12.1",
     "@astrojs/check": "^0.9.9",
+    "@axe-core/playwright": "^4.12.1",
     "@playwright/test": "^1.61.1",
     "@typescript/native-preview": "7.0.0-dev.20260707.2",
     "cspell": "^10.0.1",
