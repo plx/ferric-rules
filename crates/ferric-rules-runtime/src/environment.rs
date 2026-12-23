@@ -239,7 +239,7 @@ fn dynamic_source(
     let mut parsed = parse_first_sexpr(source, FileId(0));
     // CLIPS writes these while it reads the form, before any other effect.
     let notices = if name == "build" {
-        build_notice_count(&parsed)
+        build_notice_count(source, &parsed)
     } else {
         parsed.integer_overflows.len()
     };
@@ -349,12 +349,22 @@ fn is_construct(form: &SExpr) -> bool {
 ///
 /// `load_str` writes those of a construct that parses. Of other text CLIPS
 /// reads one token, or two when the first is `(`.
-fn build_notice_count(parsed: &ParseResult) -> usize {
-    match parsed.exprs.first() {
+fn build_notice_count(source: &str, parsed: &ParseResult) -> usize {
+    let Some(first) = parsed.integer_overflows.first() else {
+        return 0;
+    };
+    // A lexical error discards the form, so recover what precedes the error.
+    let prefix = match parsed.errors.first() {
+        Some(error) if parsed.exprs.is_empty() => {
+            let before = source.get(..error.span.start.offset).unwrap_or("");
+            Some(parse_first_sexpr(before, FileId(0)))
+        }
+        _ => None,
+    };
+    match prefix.as_ref().unwrap_or(parsed).exprs.first() {
         Some(form) if !is_construct(form) => {
             let token = form.as_list().map_or(Some(form), <[_]>::first);
-            let first = parsed.integer_overflows.first().copied();
-            usize::from(first.is_some() && first == token.map(SExpr::span))
+            usize::from(token.is_some_and(|token| token.span() == *first))
         }
         Some(_) if parsed.errors.is_empty() => 0,
         _ => parsed.integer_overflows.len(),

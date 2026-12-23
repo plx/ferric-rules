@@ -4,7 +4,8 @@ use std::collections::HashSet;
 
 use ferric_rules_core::{Fact, OrderedFact, Symbol, TemplateFact, TemplateId, Value};
 use ferric_rules_parser::{
-    interpret_action_exprs, ActionExpr, FactBody, FactValue, FunctionCall, SExpr, SlotType, Span,
+    interpret_action_exprs, ActionExpr, Atom, Connective, FactBody, FactValue, FunctionCall, SExpr,
+    SlotType, Span,
 };
 
 use crate::engine::{Engine, FactIdentity};
@@ -186,6 +187,23 @@ fn fact_expression(value: &FactValue, literal_only: bool) -> Result<ActionExpr, 
     }
 }
 
+/// Whether CLIPS takes a field of a `load-facts` file as a value. It reads `:`
+/// and `<-` there as symbols.
+fn is_literal(field: &SExpr) -> bool {
+    match field.as_atom() {
+        Some(
+            Atom::Integer(_)
+            | Atom::Float(_)
+            | Atom::String(_)
+            | Atom::Symbol(_)
+            | Atom::InstanceName(_)
+            | Atom::Connective(Connective::Colon | Connective::Assign),
+        ) => true,
+        Some(Atom::SingleVar(_) | Atom::MultiVar(_) | Atom::GlobalVar(_) | Atom::Connective(_))
+        | None => false,
+    }
+}
+
 impl Engine {
     pub(crate) fn prepare_fact_body(
         &mut self,
@@ -249,6 +267,62 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// The offset just past the start of the last token that CLIPS reads of a
+    /// fact `load-facts` rejects, or `None` if it reads all of `fact`.
+    ///
+    /// CLIPS checks a fact as it reads it, while Ferric has the whole fact
+    /// first. `fact` may also be cut short by the end of the file.
+    pub(crate) fn rejected_fact_end(&self, fact: &SExpr) -> Option<usize> {
+        let stop_at = |token: &SExpr| Some(token.span().start.offset + 1);
+        let (relation, fields) = fact.as_list()?.split_first()?;
+        let Some(name) = relation.as_symbol() else {
+            return stop_at(relation);
+        };
+        let Ok(template) = self.initializer_template(name, self.module_registry.current_module())
+        else {
+            return stop_at(relation);
+        };
+        let Some(template) = template.map(|id| &self.template_defs[id]) else {
+            return fields
+                .iter()
+                .find(|field| !is_literal(field))
+                .and_then(stop_at);
+        };
+        let mut seen = HashSet::new();
+        for slot in fields {
+            let Some((label, values)) = slot.as_list().and_then(<[_]>::split_first) else {
+                return stop_at(slot);
+            };
+            let index = label
+                .as_symbol()
+                .and_then(|name| template.slot_index(name))
+                .filter(|index| seen.insert(*index));
+            let Some(index) = index else {
+                return stop_at(label);
+            };
+            let single = template.slot_types[index] == SlotType::Single;
+            let unusable = values
+                .iter()
+                .enumerate()
+                .find(|(position, value)| (single && *position > 0) || !is_literal(value));
+            if let Some((_, token)) = unusable {
+                return stop_at(token);
+            }
+            // Only the end of a slot shows that it is empty or holds a value
+            // its constraints refuse.
+            let refused = (single && values.is_empty())
+                || interpret_action_exprs(values).is_ok_and(|values| {
+                    template
+                        .validate_literal_expressions(index, &values, &self.symbol_table)
+                        .is_err()
+                });
+            if refused {
+                return Some(slot.span().end.offset);
+            }
+        }
+        None
     }
 
     /// Source assertions retain raw slot wrappers so slots named `if`, for

@@ -1843,8 +1843,14 @@ impl Engine {
         // CLIPS writes its notices as it reads each fact, before asserting it,
         // and reads nothing after the token or fact that ends the file.
         let mut unread = parsed.integer_overflows.as_slice();
-        let mut read_to = |engine: &mut Self, offset: usize| {
-            let count = unread.partition_point(|span| span.start.offset < offset);
+        let mut read = |engine: &mut Self, fact: Option<&SExpr>, end: usize| {
+            if !unread.first().is_some_and(|span| span.start.offset < end) {
+                return;
+            }
+            let end = fact
+                .and_then(|fact| engine.rejected_fact_end(fact))
+                .unwrap_or(end);
+            let count = unread.partition_point(|span| span.start.offset < end);
             unread = &unread[count..];
             engine.queue_integer_range_notices(count);
         };
@@ -1858,6 +1864,7 @@ impl Engine {
         // fact cut short) only bound the prefix.
         let (expressions, cutoff) = match &mut first_error {
             None => (parsed.exprs, usize::MAX),
+            Some(first) if !parsed.exprs.is_empty() => (parsed.exprs, first.span.start.offset),
             Some(first) => {
                 let offset = first.span.start.offset;
                 let prefix = parse_sexprs(contents.get(..offset).unwrap_or(""), FileId(0));
@@ -1877,11 +1884,13 @@ impl Engine {
             }
         };
         let mut count = 0;
+        let mut cut_short = None;
         for expression in expressions {
             if expression.span().end.offset > cutoff {
+                cut_short = Some(expression);
                 break;
             }
-            read_to(self, expression.span().end.offset);
+            read(self, Some(&expression), expression.span().end.offset);
             // As in CLIPS, the first token that does not open a fact ends the
             // file quietly: earlier facts stay and everything after it,
             // including a later syntax error, is ignored.
@@ -1922,16 +1931,14 @@ impl Engine {
         match first_error {
             // A stray closing parenthesis is another token that ends the file.
             Some(error) if error.kind != ParseErrorKind::UnexpectedCloseParen => {
-                // The failing fact is read up to the error, or to the end of
-                // the file when it is never closed.
-                read_to(
-                    self,
-                    if error.kind == ParseErrorKind::UnclosedParen {
-                        usize::MAX
-                    } else {
-                        error.span.start.offset
-                    },
-                );
+                // CLIPS reads the fact that has the error up to there, or to
+                // the end of the file when it is never closed.
+                let end = if error.kind == ParseErrorKind::UnclosedParen {
+                    usize::MAX
+                } else {
+                    error.span.start.offset
+                };
+                read(self, cut_short.as_ref(), end);
                 Err(LoadError::Parse(error))
             }
             _ => Ok(count),

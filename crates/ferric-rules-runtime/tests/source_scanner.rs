@@ -165,6 +165,60 @@ fn load_facts_writes_a_notice_for_each_saturated_integer_it_reads() {
     }
 }
 
+/// CLIPS checks a fact as it reads it and reads nothing after the token it
+/// refuses, or after the slot whose value it refuses. All counts are those of
+/// CLIPS 6.30, which keeps `(a 1)` and fails for every file.
+#[test]
+fn load_facts_writes_no_notice_past_the_error_in_a_rejected_fact() {
+    let big = "99999999999999999999";
+    for (rejected, notices) in [
+        (format!("(b 2\n{}", format!("(c {big})\n").repeat(50)), 0),
+        (format!("(b {big}\n(c {big}) \"open"), 1),
+        (format!("(b {big} ?x {big}) (c {big})"), 1),
+        (format!("(b {big} (+ {big}) {big})"), 1),
+        (format!("(b {big} & {big})"), 1),
+        (format!("(b {big} {}{big}", "(".repeat(70)), 1),
+        (format!("({big} {big})"), 1),
+        (format!("(undefined (x {big}))"), 0),
+        (format!("(p {big} {big})"), 1),
+        (format!("(p ({big} {big}))"), 1),
+        (format!("(p () {big})"), 0),
+        (format!("(p (x 1) (z 1) {big}) (b {big})"), 0),
+        (format!("(p (x 1) (x {big}))"), 0),
+        (format!("(p (x) (y {big}))"), 0),
+        (format!("(p (x {big} 2 {big}) (y {big}))"), 1),
+        (format!("(p (x 1 {big} {big}) (y {big}))"), 1),
+        (format!("(p (x ?v {big}))"), 0),
+        (format!("(p (m {big} 2 ?v {big}) (y {big}))"), 1),
+        (format!("(p (i a) (y {big}))"), 0),
+        (format!("(p (i a) (y {big}"), 0),
+        (format!("(p (m) (x {big} ) (i {big}.0) (y {big}))"), 1),
+        (format!("(p (x 1) (y {big}\n(p (x {big}))"), 1),
+        (format!("(p (m {big} {big}) (y {big}"), 3),
+        (format!("(q (m {big}))"), 1),
+    ] {
+        let (engine, _) = run_load_facts(
+            &format!("(a 1) {rejected}"),
+            "(deftemplate p (slot x) (slot y) (slot i (type INTEGER)) (multislot m))
+             (deftemplate q (slot n (default ?NONE)) (multislot m))",
+        );
+        assert_eq!(
+            engine.get_output("wwarning").unwrap_or_default(),
+            RANGE_NOTICE.repeat(notices),
+            "{rejected:?}"
+        );
+        assert!(!engine.action_diagnostics().is_empty(), "{rejected:?}");
+        assert_eq!(engine.find_facts("a").unwrap().len(), 1, "{rejected:?}");
+        for relation in ["b", "c", "p", "q"] {
+            assert_eq!(
+                engine.find_facts(relation).map_or(0, |facts| facts.len()),
+                0,
+                "{relation} in {rejected:?}"
+            );
+        }
+    }
+}
+
 /// The notice precedes everything else the form writes, and text that the
 /// function does not read has none. All counts are those of CLIPS 6.30.
 #[test]
@@ -188,6 +242,12 @@ fn dynamic_source_writes_a_notice_for_each_saturated_integer_it_reads() {
         (format!("(build \"(defrule bad (x {big})\")"), 1),
         (format!("(build \"(foo {big})\")"), 0),
         (format!("(build \"(foo {big}\")"), 0),
+        (format!(r#"(build "(foo {big} \"open {big}")"#), 0),
+        (format!(r#"(build "({big} \"open {big}")"#), 1),
+        (
+            format!(r#"(build "(defrule bad (x {big} \"open {big}")"#),
+            1,
+        ),
         (format!("(build \"({big} foo {big})\")"), 1),
         (format!("(build \"{big}\")"), 1),
     ] {

@@ -1632,9 +1632,10 @@ exponents such as `5e` are single symbols. Source integers outside the signed
 64-bit range saturate too, and each writes the same `[SCANNER1]` notice to
 `wwarning`, whether it is read by a load, a top-level command, `load-facts`,
 `eval`, `build` or `assert-string`. Ferric reads all the source of a load, or a
-whole dynamic form or fact, before acting on it, so those notices come before
-any other output of the load, and a rejected form can also have notices for
-integers after its error, where CLIPS stops reading.
+whole dynamic form, before acting on it, so those notices come before any other
+output of the load, and a form that is rejected there can also have notices for
+integers after its error, where CLIPS stops reading. A fact that `load-facts`
+rejects has none past its error.
 
 Comments end at CR or LF, including files that use CR-only line endings. A form
 feed is whitespace within a line. A NUL or ETX (U+0003) between tokens ends the
