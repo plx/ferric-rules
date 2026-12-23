@@ -141,12 +141,7 @@ fn load(
         }
         Err(error) => return Err(failure(&error)),
     };
-    let module = ctx.engine.module_registry.current_module();
-    let target = crate::effects::dynamic_module(ctx);
-    ctx.engine.module_registry.set_current_module(target);
-    let result = ctx.engine.load_facts_str(&source);
-    ctx.engine.module_registry.set_current_module(module);
-    match result {
+    match ctx.engine.load_facts_str(&source) {
         Ok(_) => Ok(boolean(ctx, true)),
         Err(error) => Err(failure(&error)),
     }

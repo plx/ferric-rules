@@ -294,7 +294,6 @@ fn eval_detached(
     let variables = ferric_rules_core::binding::VarMap::new();
     let mut locals = evaluator::CallableLocals::default();
     let (call_depth, expression_depth) = (ctx.call_depth, ctx.expression_depth);
-    let global_module = ctx.global_module;
     let allow_engine_effects = ctx.allow_engine_effects;
     // As in CLIPS, the parsed expression keeps the templates and ordered
     // relations it names in use while it runs, so its own `build` cannot
@@ -311,7 +310,7 @@ fn eval_detached(
                 call_depth,
                 expression_depth,
                 current_module,
-                global_module,
+                global_module: None,
                 method_chain: None,
                 compact_fact_bindings: None,
                 allow_engine_effects,
@@ -404,20 +403,12 @@ fn build(
 /// Load constructs where dynamic source runs, reporting each error as output,
 /// and return whether all of them loaded.
 ///
-/// The module that the source selects stays current for the rest of a root
-/// expression, as after a CLIPS command. A rule, callable or initializer
-/// restores the current module of its caller, so the load must not change it.
+/// As in CLIPS, the module that the source selects stays current for the rest
+/// of the calling body or root expression.
 pub(crate) fn load_source(ctx: &mut EvalContext<'_>, source: &str) -> bool {
-    let caller = ctx.engine.module_registry.current_module();
-    let restore = !crate::effects::is_root_context(ctx);
-    let module = dynamic_module(ctx);
-    ctx.engine.module_registry.set_current_module(module);
     // Defglobal initializers, rule-priming conditions, template defaults and
     // fact initializers evaluated by this load continue the caller's depth.
     let result = crate::effects::with_depth_floor(ctx, |ctx| ctx.engine.load_str(source));
-    if restore {
-        ctx.engine.module_registry.set_current_module(caller);
-    }
     let Err(errors) = result else {
         return true;
     };

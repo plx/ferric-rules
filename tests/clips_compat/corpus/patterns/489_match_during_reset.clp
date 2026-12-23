@@ -1,0 +1,21 @@
+; While a reset asserts deffacts, a condition resolves a computed name in the
+; module of the deffacts. Its global stays the one its rule can see.
+(defmodule MAIN (export ?ALL))
+(deftemplate trig (slot by))
+(deftemplate item (slot v))
+(defrule start => (focus A))
+(defmodule A (import MAIN ?ALL))
+(deftemplate A::tgt (slot v))
+(defglobal ?*seen* = (create$))
+(deffunction pick () picked-in-a)
+(deffacts da (tgt (v a)) (trig (by facts-a)))
+(defmodule B (import MAIN ?ALL))
+(deftemplate B::tgt (slot v))
+(defglobal ?*seen* = other)
+(deffunction pick () picked-in-b)
+(deffacts db (tgt (v b)) (trig (by facts-b)))
+(defrule A::r (trig (by ?by))
+  (test (do-for-fact ((?f (sym-cat tgt))) TRUE
+    (bind ?*seen* (create$ ?*seen* ?by ?f:v (funcall (sym-cat pick))))))
+  => (printout t "fired for " ?by crlf))
+(defrule A::report (declare (salience -1)) => (printout t ?*seen* crlf))

@@ -369,27 +369,11 @@ impl Agenda {
     /// a derived per-rule index so later calls inspect rule heads, not every
     /// activation belonging to a dormant rule.
     pub fn pop_matching_rule(&mut self, predicate: impl Fn(RuleId) -> bool) -> Option<Activation> {
-        let (_, &first) = self.ordering.first_key_value()?;
-        if self
-            .activations
-            .get(first)
-            .is_some_and(|activation| predicate(activation.rule))
-        {
+        if self.first_matches(&predicate)? {
             return self.pop();
         }
-        let index = self.rule_ordering.get_or_insert_with(|| {
-            let mut index = RuleOrdering::default();
-            for (key, &id) in &self.ordering {
-                if let Some(activation) = self.activations.get(id) {
-                    index
-                        .entry(activation.rule)
-                        .or_default()
-                        .insert(key.clone(), id);
-                }
-            }
-            index
-        });
-        let (key, id) = index
+        let (key, id) = self
+            .rule_index()
             .iter()
             .filter(|(rule, _)| predicate(**rule))
             .filter_map(|(_, entries)| entries.first_key_value())
@@ -401,6 +385,42 @@ impl Agenda {
         remove_rule_key(self.rule_ordering.as_mut().unwrap(), activation.rule, &key);
         remove_from_token_index(&mut self.token_to_activations, activation.token, id);
         Some(activation)
+    }
+
+    /// Whether [`Self::pop_matching_rule`] would return an activation. The same
+    /// conditions apply to the predicate, and the same index bounds the search.
+    pub fn has_matching_rule(&mut self, predicate: impl Fn(RuleId) -> bool) -> bool {
+        self.first_matches(&predicate).is_some_and(|first| {
+            first
+                || self
+                    .rule_index()
+                    .iter()
+                    .any(|(rule, entries)| !entries.is_empty() && predicate(*rule))
+        })
+    }
+
+    /// Whether the rule of the first activation is eligible, or `None` if the
+    /// agenda is empty.
+    fn first_matches(&self, predicate: impl Fn(RuleId) -> bool) -> Option<bool> {
+        let (_, &first) = self.ordering.first_key_value()?;
+        let activation = self.activations.get(first);
+        Some(activation.is_some_and(|activation| predicate(activation.rule)))
+    }
+
+    /// The derived per-rule index, built when it is first needed.
+    fn rule_index(&mut self) -> &RuleOrdering {
+        self.rule_ordering.get_or_insert_with(|| {
+            let mut index = RuleOrdering::default();
+            for (key, &id) in &self.ordering {
+                if let Some(activation) = self.activations.get(id) {
+                    index
+                        .entry(activation.rule)
+                        .or_default()
+                        .insert(key.clone(), id);
+                }
+            }
+            index
+        })
     }
 
     /// Check whether any activation matches the given predicate.
@@ -2074,6 +2094,7 @@ mod proptests {
                         }
                         3 => {
                             let eligible = |rule: RuleId| mask & (1 << rule.0) != 0;
+                            prop_assert_eq!(indexed.has_matching_rule(eligible), scanned.has_matching(|a| eligible(a.rule)));
                             prop_assert_eq!(indexed.pop_matching_rule(eligible).map(|a| a.id), scanned.pop_matching(|a| eligible(a.rule)).map(|a| a.id));
                         }
                         4 => prop_assert_eq!(indexed.pop().map(|a| a.id), scanned.pop().map(|a| a.id)),

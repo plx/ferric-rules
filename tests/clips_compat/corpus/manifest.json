@@ -14311,6 +14311,196 @@
         "load-error"
       ],
       "error": "load"
+    },
+    {
+      "path": "modules/467_removal_follows_current_module.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "undefrule",
+        "rules",
+        "agenda",
+        "focus",
+        "auto-focus",
+        "build",
+        "defmodule",
+        "deffunction",
+        "argument-error"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "modules/482_focus_then_build.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "focus",
+        "build",
+        "deffunction",
+        "salience"
+      ]
+    },
+    {
+      "path": "modules/482_auto_focus_then_build.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "auto-focus",
+        "assert",
+        "build"
+      ]
+    },
+    {
+      "path": "modules/482_callables_restore_the_module.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "focus",
+        "build",
+        "defmodule",
+        "deffunction",
+        "defmethod"
+      ]
+    },
+    {
+      "path": "modules/482_build_defmodule_in_rhs.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "build",
+        "defmodule",
+        "reset",
+        "undeffacts"
+      ]
+    },
+    {
+      "path": "modules/482_listings_after_focus.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "focus",
+        "agenda",
+        "rules",
+        "facts",
+        "visibility"
+      ]
+    },
+    {
+      "path": "modules/482_assert_string_after_focus.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "focus",
+        "assert-string",
+        "eval",
+        "funcall",
+        "defglobal",
+        "bind",
+        "deffunction"
+      ]
+    },
+    {
+      "path": "modules/482_dynamic_defaults_after_focus.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "focus",
+        "default-dynamic",
+        "eval",
+        "defglobal",
+        "defmethod",
+        "queries"
+      ]
+    },
+    {
+      "path": "modules/482_auto_focus_during_reset.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "auto-focus",
+        "reset",
+        "deffacts",
+        "defglobal"
+      ]
+    },
+    {
+      "path": "modules/482_commands_after_focus.clp",
+      "level": "interaction",
+      "covers": [
+        "root-expression",
+        "modules",
+        "focus",
+        "run",
+        "halt",
+        "rules",
+        "undefrule",
+        "reset"
+      ],
+      "commands": [
+        "(printout t \"finished \" (get-defrule-list) (get-focus-stack) crlf)",
+        "(reset)",
+        "(focus A)",
+        "(defrule typed =>)",
+        "(undefrule typed)",
+        "(undefrule m2)",
+        "(rules)",
+        "(reset)",
+        "(rules)",
+        "(run 1)",
+        "(printout t \"one \" (get-defrule-list) (get-focus-stack) crlf)",
+        "(run 2)",
+        "(printout t \"three \" (get-defrule-list) (get-focus-stack) crlf)",
+        "(run 1)",
+        "(printout t \"four \" (get-defrule-list) (get-focus-stack) crlf)",
+        "(focus A)",
+        "(run)",
+        "(printout t \"drained \" (get-defrule-list) (get-focus-stack) crlf)",
+        "(reset)",
+        "(progn (run 1) (printout t \"within \" (get-defrule-list) crlf) (build \"(defrule within =>)\"))",
+        "(printout t (get-defrule-list *) crlf)"
+      ]
+    },
+    {
+      "path": "patterns/489_match_time_module.clp",
+      "level": "interaction",
+      "covers": [
+        "test",
+        "queries",
+        "funcall",
+        "modules",
+        "focus",
+        "deffacts",
+        "deffunction",
+        "not",
+        "retract"
+      ]
+    },
+    {
+      "path": "patterns/489_match_during_reset.clp",
+      "level": "boundary",
+      "covers": [
+        "test",
+        "queries",
+        "funcall",
+        "modules",
+        "deffacts",
+        "reset",
+        "defglobal",
+        "bind"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "patterns/489_condition_globals.clp",
+      "level": "interaction",
+      "covers": [
+        "test",
+        "predicate-constraint",
+        "defglobal",
+        "modules",
+        "focus",
+        "reset"
+      ]
     }
   ]
 }

@@ -1829,7 +1829,7 @@ impl Engine {
             let mut context = crate::evaluator::EvalContext {
                 engine: self,
                 current_module: module,
-                global_module: None,
+                global_module: Some(module),
                 bindings: &bindings,
                 var_map: &var_map,
                 callable_locals: Some(&mut locals),

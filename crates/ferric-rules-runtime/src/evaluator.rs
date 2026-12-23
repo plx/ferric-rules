@@ -527,12 +527,17 @@ fn sorted_dedup_modules(
     modules
 }
 
-/// The module a defglobal read resolves in. As in CLIPS, a root expression
-/// looks a global up when it reads it, from the module its earlier `reset`,
-/// `clear` or `defmodule` build selected.
+/// The module a defglobal read resolves in. As in CLIPS, rules and callables
+/// bind their globals when they are defined, while any other expression looks a
+/// global up when it reads it, from the module current by then.
 pub(crate) fn global_lookup_module(ctx: &EvalContext<'_>) -> crate::modules::ModuleId {
-    ctx.global_module
-        .unwrap_or_else(|| crate::effects::dynamic_module(ctx))
+    ctx.global_module.unwrap_or_else(|| {
+        if ctx.call_depth == 0 && ctx.engine.active_rules.is_empty() {
+            crate::effects::dynamic_module(ctx)
+        } else {
+            ctx.current_module
+        }
+    })
 }
 
 /// The module `bind` resolves a defglobal in: the one the expression was
@@ -1736,11 +1741,16 @@ fn execute_callable_body(
         allow_engine_effects: ctx.allow_engine_effects,
     };
 
-    // As in CLIPS, a deffunction or method restores the current module when
-    // it returns: a `reset` or `defmodule` build in its body does not move
-    // the caller's dynamic source. A clear that deletes modules refuses while
-    // a callable runs, so the saved module still exists.
+    // As in CLIPS, a deffunction or method runs in its own module and restores
+    // the current module when it returns: a `focus`, `reset` or `defmodule`
+    // build in its body does not move the caller's dynamic source. A clear that
+    // deletes modules refuses while a callable runs, so the saved module still
+    // exists.
     let saved_module = inner_ctx.engine.module_registry.current_module();
+    inner_ctx
+        .engine
+        .module_registry
+        .set_current_module(current_module);
     let result = execute_callable_exprs(&mut inner_ctx, &body_exprs);
     inner_ctx
         .engine
@@ -5550,11 +5560,6 @@ fn watch_construct_exists(ctx: &EvalContext<'_>, construct: &str, raw: &str) -> 
     if let Some(module) = module {
         return modules.contains(&module);
     }
-    let lookup_module = if construct_type == "defglobal" {
-        global_lookup_module(ctx)
-    } else {
-        lookup_module
-    };
     !visible_modules_for_construct(ctx, lookup_module, &modules, construct_type, local).is_empty()
 }
 

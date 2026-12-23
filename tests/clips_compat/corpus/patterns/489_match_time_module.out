@@ -1,0 +1,13 @@
+rule-a sees a
+A picks
+fired for rule-a
+rule-b sees b
+B picks
+function-a sees a
+A picks
+focused-a sees a
+A picks
+fired for focused-a
+fired for function-a
+fired for rule-b
+unblocked sees b

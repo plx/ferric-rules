@@ -319,6 +319,30 @@ fn load_reads_a_file_from_a_callable_and_an_expression() {
     assert!(matches!(eval(&mut engine, "(own)"), Value::Symbol(_)));
 }
 
+/// The module that a loaded file selects is current for the rest of the rule.
+#[test]
+fn load_selects_its_last_module_for_the_rest_of_the_rule() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("modules.clp");
+    std::fs::write(
+        &path,
+        r#"(defmodule NEW (export ?ALL))
+           (defrule dropped => (printout t "dropped" crlf))
+           (defrule kept => (printout t "kept" crlf))"#,
+    )
+    .unwrap();
+    let path = path.to_string_lossy().replace('\\', "\\\\");
+    let mut engine = engine(&format!(
+        r#"(defrule r => (load "{path}") (undefrule dropped) (undefrule r) (rules) (focus NEW))"#
+    ));
+    let result = engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(result.halt_reason, HaltReason::AgendaEmpty);
+    assert_eq!(
+        drain(&mut engine),
+        "[PRNTUTIL1] Unable to find defrule r.\nkept\nFor a total of 1 defrule.\nkept\n"
+    );
+}
+
 /// A rule or callable restores its caller's current module, whatever it
 /// builds or loads, while a root expression keeps the module it selected.
 #[test]

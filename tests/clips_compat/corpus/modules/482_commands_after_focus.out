@@ -1,0 +1,22 @@
+m1
+a1
+a2
+a3
+finished (m1 m2)(MAIN)
+a1
+a2
+a3
+For a total of 3 defrules.
+m1
+For a total of 1 defrule.
+m1
+one (a1 a2 a3)(A MAIN)
+a1
+a2
+three (a1 a2 a3)(A MAIN)
+a3
+four (m1)()
+drained (a1 a2 a3)()
+m1
+within (a1 a2 a3)
+(MAIN::m1 A::a1 A::a2 A::a3 A::within)

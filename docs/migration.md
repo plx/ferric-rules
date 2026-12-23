@@ -517,6 +517,27 @@ expressions, as in CLIPS (see
 - A module that a rule's `build` or `load` defines or selects is no longer
   current after the rule.
 
+## Pre-1.0 current module
+
+`focus`, an auto-focus push and the host `set_focus`/`push_focus` calls now make
+the focused module current, as in CLIPS (see
+[Current Module](compatibility.md#current-module)):
+
+- After a `focus` in a rule or callable, `build`, `assert-string`, `eval`,
+  computed names, construct lists and the prompt commands use the focused
+  module. They previously used the rule's or callable's own module.
+- `Engine::current_module()` follows the focus after `run`, `step`, `set_focus`,
+  `push_focus` and a host assertion that activates an auto-focus rule. So do the
+  calls that use it: `load_str` without a `defmodule`, `get_global`, template
+  names in host assertions, and `eval_str`. Use module-qualified names, or focus
+  MAIN first, to work in MAIN.
+- A run that stops early, `step` included, pops the focuses that have nothing
+  left to fire, so `get_focus_stack()` may be shorter, or empty, afterwards.
+- A test CE resolves a computed template or function name in the module of the
+  rule, callable or `deffacts` that changed the fact, instead of its rule's
+  module. Its globals are its rule's, which `ferric run` previously looked up in
+  MAIN during a reset.
+
 ## Pre-1.0 loops over single values
 
 `progn$` and `foreach` over a value that is not a multifield stop the rule, as in

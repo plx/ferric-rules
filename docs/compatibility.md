@@ -607,14 +607,10 @@ value, `FALSE` if no body ran, or no value after `break`.
 
 Literal names follow source declaration order, including within one rule or
 function. An ordered assertion declares its relation before its initializer
-expressions. In RHS actions, deffunctions and methods, dynamic names use the
-current callable's definition module and remain fixed for that query
-invocation. In LHS expressions Ferric resolves dynamic names in the rule's
-module, while CLIPS uses the module current when the match runs (typically the
-module of the rule whose action asserted the fact)
-([#489](https://github.com/plx/ferric-rules/issues/489)). Resolved targets
-remain in use until the query finishes, even if its body retracts every
-matching fact.
+expressions. Dynamic names use the [current module](#current-module), in LHS
+expressions the one that is current when the match runs, and remain fixed for
+that query invocation. Resolved targets remain in use until the query finishes,
+even if its body retracts every matching fact.
 
 Query members are scoped to their predicate and body. Restriction expressions
 can read caller locals and bind locals; nested query and iterator bindings can
@@ -750,19 +746,12 @@ outside any rule, it refuses before removing facts. Later actions and eligible
 activations continue. At an ordinary expression root with no constructs in
 use, clear removes constructs, restores `initial-fact` as f-0, and selects
 MAIN; the next user assertion is f-1. As in CLIPS, a top-level expression
-follows the current module while it runs: a root clear or reset, including
-one inside `eval` source or a loop body, selects MAIN, and a built
-`defmodule` or construct with a qualified name selects its module. Dynamic source that the expression evaluates
-afterwards (`build`, `eval`, `assert-string`, fact files, `save-facts`
-selectors), construct lookups by name (`funcall`, `sort`, construct lists,
-computed fact-query restrictions) and defglobal reads resolve in that module,
-so a later `build` defines into it. The expression's own function and
-template references, literal query restrictions and `bind` targets stay bound
-to the module it was parsed in; after a root clear deletes that module, `bind`
-also uses the new MAIN. A deffunction or method restores the current module
-when it returns, so a reset or `defmodule` build in its body does not move its
-caller. Inside a rule, later dynamic source still resolves in the rule's
-module, where CLIPS uses MAIN after the reset. Source
+follows the [current module](#current-module) while it runs, also for its
+defglobal reads: after a root clear or reset, including one inside `eval` source
+or a loop body, a later `build` defines into MAIN. The expression's own function
+and template references, literal query restrictions and `bind` targets stay
+bound to the module it was parsed in; after a root clear deletes that module,
+`bind` also uses the new MAIN. Source
 clear preserves queued input, printed output, and watch settings. Unlike CLIPS, a fact asserted earlier by
 the same expression through `assert-string` does not keep its relation in use.
 
@@ -792,12 +781,11 @@ expressions, `eval` source and `funcall`. Except for `load` they return no value
 | `undefrule rule`, `undeffacts name` | Remove a construct, or all of the current module's with `*` |
 | `ppdefrule rule` | Print the rule's source text |
 
-The module defaults to the current one: in a rule or callable, the module that
-defines it. `*` as the module prints every module's items, for all but `facts`
-under a heading per module, including modules without any. An empty listing of
-one module prints nothing. The name of a rule or deffacts is looked up in the
-current module and then in the modules it imports; `MODULE::name` looks only
-there.
+The module defaults to the [current one](#current-module). `*` as the module
+prints every module's items, for all but `facts` under a heading per module,
+including modules without any. An empty listing of one module prints nothing.
+The name of a rule or deffacts is looked up in the current module and then in
+the modules it imports; `MODULE::name` looks only there.
 
 As in CLIPS, a missing construct, an argument that names no module or construct,
 and a file that cannot be opened print a notice and evaluation continues, except
@@ -894,8 +882,9 @@ bound restriction, while duplicate and overlapping attributes remain invalid.
 slot. Supplying a slot suppresses its dynamic default; `modify` and `duplicate`
 preserve unmodified source values. Function calls in a dynamic default resolve
 in the template's definition module, while a direct global reference uses the
-assertion's current module. A global read inside a called function follows that
-function's module. Ordinary local variable reads are invalid in defaults;
+module of the rule or callable that asserts the fact, or else the
+[current module](#current-module). A global read inside a called function
+follows that function's module. Ordinary local variable reads are invalid in defaults;
 lexical loop and fact-query bindings are supported. Direct `return` expressions
 in defaults are rejected; a called function may return normally. A static void
 default is invalid, including a void element of a static multislot default
@@ -1541,7 +1530,28 @@ LIB calls `(twice 3)` or `(LIB::twice 3)`.
   already at the top leaves the stack unchanged; a module deeper in the stack
   may be pushed again. The host `push_focus`/`pushFocus` APIs behave the same.
 - Only rules in the current focus-stack module are eligible to fire.
-- When a module's agenda is empty, it is popped and the next module resumes.
+- When a module's agenda is empty, it is popped and the next module resumes. A
+  run that stops early, `step` included, has popped such modules too.
+
+### Current Module
+
+As in CLIPS, one module is current at any time (`Engine::current_module()`).
+Constructs loaded without a module, dynamic source (`build`, `eval`,
+`assert-string`, source and fact files), construct lookups by a computed name
+(`funcall`, `sort`, fact-query restrictions), construct lists and the
+[prompt commands](#prompt-commands) use it. What a rule or callable names itself,
+its defglobals included, stays bound to the module that defines it.
+
+- `defmodule` selects its module, and so does a construct with a module-qualified
+  name; `reset` and `clear` select `MAIN`.
+- `focus`, an auto-focus push and the host focus APIs select the focused module,
+  even if it is already on top. Popping a focus selects the one below it, and a
+  run that stops with modules left in the focus stack selects the top one.
+- A rule, deffunction or method body starts in its own module and restores its
+  caller's when it ends, whatever it focused, built, loaded or reset.
+- `reset` makes each module current while it asserts that module's `deffacts`.
+- A condition does not change the current module. While it is matched, that is
+  the module of the rule, callable or `deffacts` that changed the fact.
 
 ### Template declaration spellings across modules
 
@@ -2147,11 +2157,7 @@ Globals, engine changes, and output persist, including changes before a runtime
 error. `(bind ?x 3)` returns `3`, but a later call cannot read `?x`; bind and read
 within one `progn` to share a local. This differs from CLIPS's persistent prompt
 locals. The Ferric REPL also accepts multiple forms on one input line.
-`Engine::load_str` remains the construct-loading API. A root `(reset)` selects
-`MAIN` for subsequent shell commands and remaining root-expression operands.
-Nested callable evaluation retains its lexical module for dynamic `build` and
-query target resolution; it does not reproduce CLIPS's temporary ambient-module
-switch after a reset inside a callable.
+`Engine::load_str` remains the construct-loading API.
 
 For hosts that need cross-channel order, call `enable_output_events()` before
 evaluation and consume `(channel, text)` chunks with `drain_output_events()`.

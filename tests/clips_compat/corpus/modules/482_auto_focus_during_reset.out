@@ -1,0 +1,10 @@
+focus (B MAIN)
+f-0     (initial-fact)
+f-1     (before main)
+f-2     (go)
+f-3     (after b pushed)
+f-4     (next b)
+f-5     (in-b b)
+f-6     (b-rules pushed)
+For a total of 7 facts.
+done (done)

@@ -130,7 +130,9 @@ impl ActionEvalEnv {
         let engine = &mut *context.engine;
         let (call_depth, expression_depth) = engine.eval_depth_floor;
         crate::evaluator::EvalContext {
-            global_module: None,
+            // A condition is bound to its rule's globals even when a root
+            // `reset` matches it.
+            global_module: (!allow_engine_effects).then_some(context.current_module),
             engine,
             bindings: &token.bindings,
             var_map: &rule_info.var_map,

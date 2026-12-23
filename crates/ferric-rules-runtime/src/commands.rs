@@ -406,7 +406,9 @@ fn run(
             span,
         ));
     }
-    let fired = with_depth_floor(ctx, |ctx| fire_rules(ctx, limit, span))?;
+    let fired = with_depth_floor(ctx, |ctx| fire_rules(ctx, limit, span));
+    ctx.engine.finish_run();
+    let fired = fired?;
     // CLIPS counts its limit down and then compares what is left with the
     // number of rules fired, so a run of half its limit is reported too.
     if limit.and_then(|limit| limit.checked_sub(fired)) == Some(fired) {
