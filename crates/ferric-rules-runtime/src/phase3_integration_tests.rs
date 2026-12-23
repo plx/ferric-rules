@@ -1625,7 +1625,7 @@ mod tests {
         load_ok(
             &mut engine,
             r#"
-            (defglobal ?*out* = T)
+            (defglobal ?*out* = T ?*none* = nil)
             (defrule show (channel ?ch) =>
               (printout ?ch "field ")
               (printout ?*out* "global ")
@@ -1636,7 +1636,6 @@ mod tests {
               (printout nil "unevaluated " (/ 1 0))
               (printout T " literal"))
             (deffacts startup (channel t))
-            (defglobal ?*none* = nil)
         "#,
         );
         engine.reset().unwrap();
