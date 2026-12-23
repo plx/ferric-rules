@@ -72,8 +72,9 @@ BUILD_NOTICE = re.compile(
     r"\nERROR:\n\(deftemplate [A-Za-z0-9_-]+::\1\n"
 )
 # A missing deftemplate, a first argument to template or construct
-# introspection that does not name a deftemplate or defmodule, or a funcall
-# name that reaches no visible function or one that CLIPS parses specially.
+# introspection that does not name a deftemplate or defmodule, a funcall name
+# that reaches no visible function or one that CLIPS parses specially, or a sort
+# predicate that reaches no function or cannot take two arguments.
 INTROSPECTION_NOTICE = re.compile(
     r"\[PRNTUTIL1\] Unable to find deftemplate [A-Za-z0-9_:-]+\.\n"
     r"|\[ARGACCES5\] Function deftemplate-slot-(?:names|allowed-values|types|default-value"
@@ -84,6 +85,9 @@ INTROSPECTION_NOTICE = re.compile(
     r"|\[ARGACCES5\] Function funcall expected argument #1 to be of type "
     r"(?:function, deffunction, or generic function name"
     r"|function without specialized parser)\n"
+    r"|\[ARGACCES5\] Function sort expected argument #1 to be of type "
+    r"(?:function name, deffunction name, or defgeneric name"
+    r"|(?:def)?function name expecting two arguments)\n"
 )
 
 

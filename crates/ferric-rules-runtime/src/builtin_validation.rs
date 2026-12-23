@@ -188,9 +188,20 @@ pub(crate) fn validate_runtime_arity(name: &str, count: usize) -> Result<(), Str
     validate_arity(name, count, restrictions)
 }
 
-fn validate_arity(name: &str, count: usize, restrictions: &[u8]) -> Result<(), String> {
+/// The minimum and maximum argument counts CLIPS registers for a built-in, or
+/// `None` for a built-in whose count it does not restrict.
+pub(crate) fn arity_range(name: &str) -> Option<(usize, Option<usize>)> {
+    restrictions(name).map(count_range)
+}
+
+fn count_range(restrictions: &[u8]) -> (usize, Option<usize>) {
     let minimum = usize::from(restrictions[0] - b'0');
     let maximum = (restrictions[1] != b'*').then(|| usize::from(restrictions[1] - b'0'));
+    (minimum, maximum)
+}
+
+fn validate_arity(name: &str, count: usize, restrictions: &[u8]) -> Result<(), String> {
+    let (minimum, maximum) = count_range(restrictions);
     if count < minimum || maximum.is_some_and(|maximum| count > maximum) {
         let expected = match maximum {
             Some(maximum) if minimum == maximum => format!("exactly {minimum}"),

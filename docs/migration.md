@@ -371,6 +371,11 @@ silent before and still return the same values:
   `FALSE` without evaluating its operands. `return` and `break` previously acted
   on the enclosing function or loop, `progn` ran its operands, and `bind` and
   `assert` stopped the rule. Write the call directly instead.
+- `sort` with a predicate name that reaches no function, is module-qualified, or
+  names a function that cannot take two arguments prints `[ARGACCES5]` and
+  returns `FALSE` without evaluating the values to sort. These calls previously
+  stopped the rule, except that a qualified name could sort and a predicate with
+  the wrong parameter count returned `()` when there was nothing to compare.
 
 ## Pre-1.0 shell and inspection changes
 

@@ -1699,8 +1699,12 @@ is `(2 3)`.
 named by a SYMBOL (a builtin, deffunction or defgeneric). As in CLIPS, the
 predicate answers "should these two be exchanged?", so `(sort > (create$ 3 1
 2))` returns `(1 2 3)`. It is a stable merge sort that calls the predicate in
-the same order as CLIPS 6.30. A predicate error or an unknown name is an action
-error; CLIPS instead reports an unknown name and continues with `FALSE`.
+the same order as CLIPS 6.30. The predicate is checked before any value is
+evaluated: a name that reaches no visible function, any module-qualified name,
+and a builtin or deffunction that cannot take two arguments print CLIPS's
+`[ARGACCES5]` notice, and `sort` returns `FALSE`. An error inside the predicate
+is an action error. So is a syntax form such as `if`, which CLIPS accepts as a
+predicate with meaningless results.
 
 Explicit `expand$` operands are evaluated first, in source order; remaining
 operands keep their ordinary evaluation order and short-circuit behavior.

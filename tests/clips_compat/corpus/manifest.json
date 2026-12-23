@@ -13302,6 +13302,19 @@
         "recoverable-notice"
       ],
       "recoverable_introspection_notices": true
+    },
+    {
+      "path": "stdlib/495_sort_predicate_notices.clp",
+      "level": "boundary",
+      "covers": [
+        "stdlib",
+        "sort",
+        "deffunction",
+        "defgeneric",
+        "module-visibility",
+        "recoverable-notice"
+      ],
+      "recoverable_introspection_notices": true
     }
   ]
 }

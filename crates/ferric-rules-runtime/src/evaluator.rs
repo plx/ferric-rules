@@ -6616,6 +6616,10 @@ fn builtin_rest_mf(
 /// is merge-sorted in CLIPS 6.30's comparison order. The predicate is called
 /// with the current left and right fields; any result other than the symbol
 /// `FALSE` puts the right field first, so `>` sorts ascending.
+///
+/// The predicate is checked before any value is evaluated: a name that reaches
+/// no function, or a function that cannot take two arguments, prints a
+/// recoverable notice and the call returns `FALSE`.
 fn builtin_sort(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -6637,7 +6641,16 @@ fn builtin_sort(
         .resolve_symbol_str(symbol)
         .unwrap_or("")
         .to_string();
-    let predicate = resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), &name, span)?;
+    let predicate = match sort_predicate(ctx, &name, span)? {
+        Ok(predicate) => predicate,
+        Err(expected) => {
+            argument_type_notice(ctx, "sort", 1, expected);
+            return Ok(clips_false(
+                &mut ctx.engine.symbol_table,
+                ctx.engine.config.string_encoding,
+            ));
+        }
+    };
     let mut fields = Vec::new();
     for arg in &args[1..] {
         match eval_inner(ctx, arg)? {
@@ -6648,6 +6661,56 @@ fn builtin_sort(
     let mut scratch = vec![Value::Void; fields.len()];
     merge_sort_fields(ctx, &predicate, &name, &mut fields, &mut scratch, span)?;
     Ok(Value::Multifield(Box::new(fields.into_iter().collect())))
+}
+
+/// Resolve a `sort` predicate as CLIPS 6.30 does, or name what its notice
+/// expects. A module-qualified name never names a predicate, and the parameter
+/// count of a generic function is not checked.
+fn sort_predicate(
+    ctx: &EvalContext<'_>,
+    name: &str,
+    span: Option<&SourceSpan>,
+) -> Result<Result<NamedCallable, &'static str>, EvalError> {
+    const NAME: &str = "function name, deffunction name, or defgeneric name";
+    if is_module_qualified(name) {
+        return Ok(Err(NAME));
+    }
+    let predicate =
+        match resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), name, span) {
+            // CLIPS accepts `if` and other syntax forms and calls them with
+            // meaningless results. Ferric cannot, so the name stays an error.
+            Err(EvalError::UnknownFunction { .. } | EvalError::NotVisible { .. })
+                if !has_specialized_parser(name) =>
+            {
+                return Ok(Err(NAME))
+            }
+            result => result?,
+        };
+    let (range, expected) = match &predicate {
+        NamedCallable::Builtin => (
+            crate::builtin_validation::arity_range(name),
+            "function name expecting two arguments",
+        ),
+        NamedCallable::Function(function, _) => {
+            let count = function.parameters.len();
+            (
+                Some((
+                    count,
+                    function.wildcard_parameter.is_none().then_some(count),
+                )),
+                "deffunction name expecting two arguments",
+            )
+        }
+        NamedCallable::Generic(..) => (None, ""),
+    };
+    let takes_two = range.map_or(true, |(minimum, maximum)| {
+        minimum <= 2 && maximum.map_or(true, |maximum| maximum >= 2)
+    });
+    Ok(if takes_two {
+        Ok(predicate)
+    } else {
+        Err(expected)
+    })
 }
 
 /// Top-down merge sort with the left half rounded up, comparing each pair of
