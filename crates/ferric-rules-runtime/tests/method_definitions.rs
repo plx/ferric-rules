@@ -24,14 +24,13 @@ fn call(engine: &mut Engine, expressions: &[&str]) -> String {
 /// `engine` itself, and a copy restored from each snapshot format.
 fn with_restored(engine: Engine) -> Vec<Engine> {
     #[cfg(feature = "serde")]
-    let mut engines: Vec<_> = ferric_rules_runtime::SerializationFormat::ALL
+    let restored: Vec<_> = ferric_rules_runtime::SerializationFormat::ALL
         .iter()
         .map(|&format| Engine::deserialize(&engine.serialize(format).unwrap(), format).unwrap())
         .collect();
     #[cfg(not(feature = "serde"))]
-    let mut engines = Vec::new();
-    engines.push(engine);
-    engines
+    let restored = Vec::new();
+    restored.into_iter().chain([engine]).collect()
 }
 
 #[test]
