@@ -116,7 +116,8 @@ impl Engine {
             .validate_snapshot_binding_values_checked(|value| {
                 self.validate_snapshot_value(value)
             })?;
-        self.compiler.validate_snapshot_checked(&self.rete)?;
+        self.compiler
+            .validate_snapshot_checked(&self.rete, &self.symbol_table)?;
         // Installation allocates sequential IDs and reuses removed slots. The
         // index retains its capacity after removal; only a new engine is empty.
         // A forged counter must not make the next load allocate a sparse Vec.
@@ -283,10 +284,11 @@ impl Engine {
                 }
             }
         }
-        for id in self.rete.snapshot_template_ids() {
+        let queried = self.compiler.snapshot_template_ids();
+        for id in self.rete.snapshot_template_ids().chain(queried) {
             ensure(
                 self.template_defs.contains_key(id),
-                "alpha graph has dangling template",
+                "network has dangling template",
             )?;
         }
         for (template_id, plan) in self.rete.snapshot_template_sequence_patterns_checked()? {

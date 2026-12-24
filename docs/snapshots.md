@@ -268,10 +268,12 @@ Restoration checks symbol pools and value references; fact identities,
 timestamps and indexes; template slot types, allowed values, ranges,
 cardinalities, defaults and indexes; module and construct ownership; runtime
 rule metadata; graph ancestry and memory ownership; exact positive joins and
-their bindings; the rules, variables and tests of shared joins; complete
-negative/exists support and NCC ownership; the numbers,
-branches and subscribers of pattern nodes; token reverse indexes; activation
-identity, chronology, recency and strategy keys; and compiler-cache references.
+their bindings; the variables and tests of shared joins, and that each rule owns
+the tests that it uses and no others; complete negative/exists support and NCC
+ownership; the numbers, branches and subscribers of pattern nodes, and which of
+them came after some facts; token reverse indexes; activation identity,
+chronology, recency and strategy keys; and compiler-cache references, with the
+symbols and templates that the tests there name.
 The splits retained for a constraint must divide their fact, pass the constant
 tests and be in the order in which they were found. It rejects unfinished
 predicate work. Historical predicate outcomes are retained, since re-evaluating

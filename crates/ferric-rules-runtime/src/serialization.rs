@@ -3543,6 +3543,132 @@ mod tests {
         }
     }
 
+    /// What tells which rules share a test, and who runs it, decides about matches only
+    /// when rules or facts come and go. A snapshot has to be right about it all the same.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn snapshots_reject_tests_and_patterns_that_do_not_belong_to_their_rules() {
+        type Change = fn(&mut serde_json::Value);
+
+        /// The rules that own a test at the first node or memory that has one.
+        fn owners(entries: &mut serde_json::Value) -> Option<&mut Vec<serde_json::Value>> {
+            match entries {
+                serde_json::Value::Object(fields) => {
+                    if fields.contains_key("owners") {
+                        return fields["owners"].as_array_mut();
+                    }
+                    fields.values_mut().find_map(owners)
+                }
+                serde_json::Value::Array(entries) => entries.iter_mut().find_map(owners),
+                _ => None,
+            }
+        }
+        fn test_owners(state: &mut serde_json::Value) -> &mut Vec<serde_json::Value> {
+            owners(&mut state["rete"]["beta"]["nodes"]).unwrap()
+        }
+        fn walk_owners(state: &mut serde_json::Value) -> &mut Vec<serde_json::Value> {
+            owners(&mut state["rete"]["alpha"]["memories"]).unwrap()
+        }
+        /// What a pattern node keeps about the facts before it.
+        fn late(state: &mut serde_json::Value) -> &mut serde_json::Value {
+            let nodes = state["rete"]["beta"]["patterns"]["nodes"].as_array_mut();
+            let mut nodes = nodes.unwrap().iter_mut().map(|node| &mut node[1]["late"]);
+            nodes.find(|late| !late.is_null()).unwrap()
+        }
+        /// Change the first value under a name in the keys of tests.
+        fn change(keys: &mut serde_json::Value, name: &str, new: &serde_json::Value) -> bool {
+            match keys {
+                serde_json::Value::Object(fields) => {
+                    if let Some(value) = fields.get_mut(name) {
+                        *value = new.clone();
+                        return true;
+                    }
+                    fields.values_mut().any(|field| change(field, name, new))
+                }
+                serde_json::Value::Array(items) => {
+                    items.iter_mut().any(|item| change(item, name, new))
+                }
+                _ => false,
+            }
+        }
+
+        let mut engine = Engine::with_rules(
+            "(deftemplate t (slot s))
+             (defrule one (a ?x) (test (or (neq ?x foo) (any-factp ((?f t)) (eq ?f:s ?x)))) =>)
+             (defrule two (a ?y) (test (or (neq ?y foo) (any-factp ((?f t)) (eq ?f:s ?y)))) =>)
+             (defrule split-one (l $? ?x&:(any-factp ((?f t)) (eq ?f:s ?x)) $?) =>)
+             (defrule split-two (l $? ?y&:(any-factp ((?f t)) (eq ?f:s ?y)) $?) (a ?) =>)
+             (defrule plain (a ?) (c) =>)",
+        )
+        .unwrap();
+        engine.load_str("(assert (a 1))").unwrap();
+        engine.load_str("(defrule late (a ?x) (b ?x) =>)").unwrap();
+        engine.debug_assert_consistency();
+        assert!(alter_state(&engine, |_| ()).is_ok());
+
+        let changes: &[(&str, Change)] = &[
+            ("a rule that does not own its test", |state| {
+                assert_eq!(test_owners(state).len(), 2);
+                test_owners(state).pop();
+            }),
+            ("a rule that owns the test of others", |state| {
+                let mut foreign = test_owners(state)[0].clone();
+                foreign["rule"] = serde_json::json!(5);
+                foreign["variables"]["count"] = serde_json::json!(0);
+                test_owners(state).push(foreign);
+            }),
+            ("a rule that owns a test twice", |state| {
+                let again = test_owners(state)[1].clone();
+                test_owners(state).push(again);
+            }),
+            ("a rule that does not own its pattern", |state| {
+                assert_eq!(walk_owners(state).len(), 2);
+                walk_owners(state).pop();
+            }),
+            ("a rule that owns the pattern of others", |state| {
+                let mut foreign = walk_owners(state)[0].clone();
+                foreign["rule"] = serde_json::json!(5);
+                walk_owners(state).push(foreign);
+            }),
+            ("a pattern that waits for later facts", |state| {
+                late(state)["before"] = serde_json::json!(3);
+            }),
+            ("a late pattern without earlier facts", |state| {
+                late(state)["before"] = serde_json::json!(0);
+            }),
+            ("a pattern that came after its rule", |state| {
+                late(state)["installation"] = serde_json::json!(u32::MAX);
+            }),
+            ("a pattern that came before all rules", |state| {
+                late(state)["installation"] = serde_json::json!(0);
+            }),
+            ("a join test with an unknown symbol", |state| {
+                let keys = &mut state["compiler"]["shared_nodes"];
+                assert!(change(keys, "Symbol", &serde_json::json!({"Utf8": 999})));
+            }),
+            ("a join test with an unknown template", |state| {
+                let keys = &mut state["compiler"]["shared_nodes"];
+                let unknown = serde_json::json!({"idx": 9, "version": 1});
+                assert!(change(keys, "Template", &unknown));
+            }),
+            ("a pattern test with an unknown template", |state| {
+                let keys = &mut state["rete"]["beta"]["patterns"]["tree"];
+                let unknown = serde_json::json!({"idx": 9, "version": 1});
+                let keys = keys.as_array_mut().unwrap().iter_mut();
+                let mut tests = keys.map(|edge| &mut edge[0]["key"]["tests"]);
+                assert!(tests.any(|tests| change(tests, "Template", &unknown)));
+            }),
+        ];
+        for (change, alter) in changes {
+            let result = alter_state(&engine, alter);
+            assert!(
+                matches!(result, Err(SerializationError::InvalidState(_))),
+                "{change}: {:?}",
+                result.err()
+            );
+        }
+    }
+
     /// A rule that is added behind a shared join keeps the order in which it saw the
     /// matches there. That must not repeat what the rules before it keep.
     #[test]

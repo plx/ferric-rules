@@ -863,8 +863,7 @@ impl BetaNetwork {
         self.nodes.iter().map(|(node_id, node)| (*node_id, node))
     }
 
-    /// Find the graph still needed by surviving terminals, including NCC
-    /// partner subnetworks which are not ordinary ancestors of the terminal.
+    /// Find the graph still needed by surviving terminals.
     pub(crate) fn retained_nodes(&self, removed_rules: &HashSet<RuleId>) -> HashSet<NodeId> {
         let mut pending: Vec<_> = self
             .terminals
@@ -873,9 +872,15 @@ impl BetaNetwork {
             .map(|(_, &terminal)| terminal)
             .collect();
         pending.push(self.root_id);
-        let mut retained = HashSet::default();
+        self.nodes_behind(pending)
+    }
+
+    /// Some nodes with all that they get their matches from, including NCC
+    /// partner subnetworks which are not ordinary ancestors.
+    pub(crate) fn nodes_behind(&self, mut pending: Vec<NodeId>) -> HashSet<NodeId> {
+        let mut found = HashSet::default();
         while let Some(id) = pending.pop() {
-            if !retained.insert(id) {
+            if !found.insert(id) {
                 continue;
             }
             match &self.nodes[&id] {
@@ -894,7 +899,7 @@ impl BetaNetwork {
                 | BetaNode::Exists { parent, .. } => pending.push(*parent),
             }
         }
-        retained
+        found
     }
 
     /// Retain live nodes and compact only memory IDs. Node and token identities

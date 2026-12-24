@@ -194,6 +194,14 @@ impl ExpressionKey {
             _ => None,
         })
     }
+
+    /// The templates that queries in the expression name.
+    pub(crate) fn templates(&self) -> impl Iterator<Item = TemplateId> + '_ {
+        self.0.iter().filter_map(|token| match token {
+            ExpressionToken::Template(template) => Some(*template),
+            _ => None,
+        })
+    }
 }
 
 /// What makes two pattern nodes under one parent the same in CLIPS.

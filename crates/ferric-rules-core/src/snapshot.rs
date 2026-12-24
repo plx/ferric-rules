@@ -1021,7 +1021,8 @@ impl ReteNetwork {
             self.beta.next_exists_memory_id as usize,
             self.beta.exists_memories.len()
         );
-        self.validate_pattern_nodes(&alpha_entries, symbols, &mut work)?;
+        self.validate_test_owners(&mut work)?;
+        self.validate_pattern_nodes(facts, &alpha_entries, symbols, &mut work)?;
         self.validate_walks(&alpha_entries, symbols, &mut work)?;
         for (id, lengths) in &self.token_store.sequence_matches {
             work.spend(lengths.len() + 1)?;
@@ -1247,7 +1248,6 @@ impl ReteNetwork {
         }
         for tests in node.host_tests() {
             require!(!tests.owners.is_empty(), "host tests without a rule");
-            let mut rules = rustc_hash::FxHashSet::default();
             let passing = node.search().and_then(|search| search.passing.as_ref());
             let bound = if passing.is_some_and(|passing| std::ptr::eq(passing, tests)) {
                 &before
@@ -1257,17 +1257,58 @@ impl ReteNetwork {
             for owner in &tests.owners {
                 let renumbered = owner.variables.renumbered.as_deref();
                 work.spend(1 + owner.conditions.len() + renumbered.map_or(0, <[_]>::len))?;
-                rules.insert((owner.rule, &owner.conditions));
                 require!(
                     !owner.conditions.is_empty() && finds(&owner.variables, bound),
                     "invalid host tests"
                 );
             }
-            require!(
-                rules.len() == tests.owners.len(),
-                "rule has the same host tests twice"
-            );
         }
+        Ok(())
+    }
+
+    /// Check that each rule owns the tests of the nodes that it uses, and no others.
+    /// Otherwise a test could go with other rules that have it.
+    fn validate_test_owners(&self, work: &mut Work) -> Result<(), SnapshotValidationError> {
+        let mut owners = rustc_hash::FxHashSet::default();
+        for (&id, node) in &self.beta.nodes {
+            for (place, tests) in node.host_tests().enumerate() {
+                work.spend(tests.owners.len())?;
+                for owner in &tests.owners {
+                    require!(
+                        owners.insert((owner.rule, id, place)),
+                        "rule has the same host tests twice"
+                    );
+                }
+            }
+        }
+        let mut walk_owners = rustc_hash::FxHashSet::default();
+        for memory in &self.alpha.memories {
+            let walk_rules = memory.walk.iter().flat_map(|walk| &walk.owners);
+            walk_owners.extend(walk_rules.map(|owner| (owner.rule, memory.id)));
+        }
+        let mut walks = rustc_hash::FxHashSet::default();
+        for (&rule, &terminal) in &self.beta.terminals {
+            let nodes = self.beta.nodes_behind(vec![terminal]);
+            work.spend(nodes.len())?;
+            for id in nodes {
+                let node = self.beta.nodes.get(&id);
+                for (place, _) in node.into_iter().flat_map(BetaNode::host_tests).enumerate() {
+                    require!(
+                        owners.remove(&(rule, id, place)),
+                        "rule uses host tests that it does not own"
+                    );
+                }
+                let memory = self.beta.pattern_entry(id).map(|(_, memory)| memory);
+                let memory = memory.and_then(|memory| self.alpha.get_memory(memory));
+                if let Some(memory) = memory.filter(|memory| memory.walk.is_some()) {
+                    walks.insert((rule, memory.id));
+                }
+            }
+        }
+        require!(
+            owners.is_empty() && walks == walk_owners,
+            "rule does not use the tests that it owns"
+        );
         Ok(())
     }
 
@@ -1445,6 +1486,7 @@ impl ReteNetwork {
     /// subscribers. Check them against the facts and the captures they order.
     fn validate_pattern_nodes(
         &self,
+        facts: &FactBase,
         alpha_entries: &rustc_hash::FxHashMap<AlphaMemoryId, AlphaEntryType>,
         symbols: &SymbolTable,
         work: &mut Work,
@@ -1464,6 +1506,18 @@ impl ReteNetwork {
         }
         for pattern in patterns.nodes.values() {
             work.spend(pattern.path.len() + pattern.memories.len())?;
+            // The rule that made the node came after some facts. Others may have
+            // joined it since, and that one may have gone.
+            let oldest = pattern.subscribers.first();
+            require!(
+                pattern.late.map_or(true, |late| {
+                    late.before > crate::fact::Timestamp::ZERO
+                        && late.before <= facts.next_timestamp
+                        && late.installation > self.beta.root_id.0
+                        && oldest.is_some_and(|node| late.installation <= node.0)
+                }),
+                "pattern node came later than its rules or facts"
+            );
             let relation = relations.get(&pattern.path[0].number);
             for memory in &pattern.memories {
                 let entry = alpha_entries
@@ -2608,15 +2662,16 @@ impl ReteNetwork {
         Ok(memories)
     }
 
+    /// The templates of the patterns, and those that their constraints query.
     #[doc(hidden)]
     pub fn snapshot_template_ids(&self) -> impl Iterator<Item = crate::fact::TemplateId> + '_ {
-        self.alpha
-            .entry_nodes
-            .keys()
-            .filter_map(|entry| match entry {
-                AlphaEntryType::Template(id) => Some(*id),
-                AlphaEntryType::OrderedRelation(_) => None,
-            })
+        let entries = self.alpha.entry_nodes.keys();
+        let entries = entries.filter_map(|entry| match entry {
+            AlphaEntryType::Template(id) => Some(*id),
+            AlphaEntryType::OrderedRelation(_) => None,
+        });
+        let tests = self.beta.patterns.tree.keys().flat_map(|it| &it.key.tests);
+        entries.chain(tests.flat_map(crate::pattern_network::ExpressionKey::templates))
     }
 
     #[doc(hidden)]
@@ -2749,9 +2804,23 @@ impl crate::compiler::ReteCompiler {
         self.next_rule_id
     }
 
+    /// The templates that the tests of shared nodes query.
     #[doc(hidden)]
-    pub fn validate_snapshot(&self, rete: &ReteNetwork) -> Result<(), String> {
-        self.validate_snapshot_checked(rete)
+    pub fn snapshot_template_ids(&self) -> impl Iterator<Item = crate::fact::TemplateId> + '_ {
+        self.shared_nodes
+            .keys()
+            .flat_map(|key| [&key.matching, &key.passing])
+            .filter_map(|tests| tests.as_ref()?.expression())
+            .flat_map(crate::pattern_network::ExpressionKey::templates)
+    }
+
+    #[doc(hidden)]
+    pub fn validate_snapshot(
+        &self,
+        rete: &ReteNetwork,
+        symbols: &SymbolTable,
+    ) -> Result<(), String> {
+        self.validate_snapshot_checked(rete, symbols)
             .map_err(|error| error.to_string())
     }
 
@@ -2760,6 +2829,7 @@ impl crate::compiler::ReteCompiler {
     pub fn validate_snapshot_checked(
         &self,
         rete: &ReteNetwork,
+        symbols: &SymbolTable,
     ) -> Result<(), SnapshotValidationError> {
         let mut work = Work(MAX_VALIDATION_WORK);
         require!(
@@ -2836,21 +2906,29 @@ impl crate::compiler::ReteCompiler {
                 "cached alpha entry mismatch"
             );
         }
-        self.validate_shared_nodes(rete, &mut work)
+        self.validate_shared_nodes(rete, symbols, &mut work)
     }
 
     /// Check that rules can find each node by what identifies it.
     fn validate_shared_nodes(
         &self,
         rete: &ReteNetwork,
+        symbols: &SymbolTable,
         work: &mut Work,
     ) -> Result<(), SnapshotValidationError> {
-        use crate::compiler::{NodeKey, NodeKind, PatternInput, TestKey};
+        use crate::compiler::{NodeKey, NodeKind, PatternInput};
+        use crate::pattern_network::ExpressionKey;
 
         let mut keys = rustc_hash::FxHashMap::default();
         for (key, nodes) in &self.shared_nodes {
-            let expressions = [&key.matching, &key.passing].into_iter().flatten();
-            work.spend(expressions.map(TestKey::len).sum::<usize>() + nodes.len())?;
+            work.spend(nodes.len())?;
+            for tests in [&key.matching, &key.passing].into_iter().flatten() {
+                work.spend(tests.len())?;
+                let constants = tests.expression().into_iter();
+                for constant in constants.flat_map(ExpressionKey::constants) {
+                    symbols.validate_snapshot_value_checked(&constant.to_value())?;
+                }
+            }
             let of_pattern = matches!(
                 key.kind,
                 NodeKind::Join(_) | NodeKind::Negative(_) | NodeKind::Exists(_)

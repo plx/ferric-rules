@@ -263,6 +263,14 @@ pub(crate) enum TestKey {
 }
 
 impl TestKey {
+    /// What another rule must have too, if there can be one.
+    pub(crate) fn expression(&self) -> Option<&ExpressionKey> {
+        match self {
+            Self::Expression(key) => Some(key),
+            Self::Own(..) => None,
+        }
+    }
+
     /// A measure of the effort to compare it.
     pub(crate) fn len(&self) -> usize {
         match self {
@@ -2378,7 +2386,7 @@ mod tests {
         let names: Vec<Symbol> = (0..MANY)
             .map(|name| intern(&mut table, &format!("v{name}")))
             .collect();
-        let mut compile = |compiler: &mut ReteCompiler, rete: &mut ReteNetwork, variables| {
+        let compile = |compiler: &mut ReteCompiler, rete: &mut ReteNetwork, variables| {
             let shared = CompilablePattern {
                 fact_variable: None,
                 sequence: None,
@@ -2408,7 +2416,7 @@ mod tests {
                 patterns: vec![shared, other],
             };
             let result = compiler.compile_rule(rete, &facts, &rule).unwrap();
-            compiler.validate_snapshot(rete).unwrap();
+            compiler.validate_snapshot(rete, &table).unwrap();
             let negative = terminal_parent(rete, result.terminal_node);
             let join = rete.beta.get_node(negative).and_then(BetaNode::parent_node);
             (rule.rule_id, join.unwrap())
@@ -2421,7 +2429,7 @@ mod tests {
         assert_eq!(shared, join);
 
         compiler.remove_rules(&mut rete, &[first, second]);
-        compiler.validate_snapshot(&rete).unwrap();
+        compiler.validate_snapshot(&rete, &table).unwrap();
         let (_, shared) = compile(&mut compiler, &mut rete, 1);
         assert_eq!(shared, own);
     }

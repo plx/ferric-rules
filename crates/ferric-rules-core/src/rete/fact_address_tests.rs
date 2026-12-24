@@ -100,7 +100,7 @@ impl Network {
             .validate_snapshot_checked(&self.host.facts, self.host.epoch, &self.symbols)
             .unwrap();
         self.compiler
-            .validate_snapshot_checked(&self.host.rete)
+            .validate_snapshot_checked(&self.host.rete, &self.symbols)
             .unwrap();
     }
 }
