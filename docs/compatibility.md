@@ -500,13 +500,15 @@ or a division by zero, has the effects that it has in CLIPS (`patterns/445_*`,
   evaluated, but a call to a deffunction or generic function in a condition gives
   FALSE without running it.
 
-The error is added to `action_diagnostics()` as `ActionError::Condition`, with the
-rules whose condition it is, for example ``condition of rule `r`: expression
+The error is added to `action_diagnostics()` as `ActionError::Condition`, with
+the rules whose condition it is, for example ``condition of rule `r`: expression
 evaluation error: type error in `>`: expected INTEGER or FLOAT, got SYMBOL``.
-CLIPS prints its message with the location in the pattern or join network
-instead. A host's `assert`, `retract`, `load_str` or `reset` does not fail for it:
-the diagnostics are the only sign. The next `run()` or `step()` keeps them, so
-they can also be read after it.
+The error of a call that is evaluated also has its location in the source; that
+of a comparison that runs as a native test does not, whether it stands in a
+constraint or in a test CE. CLIPS prints its message with the location in the
+pattern or join network instead. A host's `assert`, `retract`, `load_str` or
+`reset` does not fail for it: the diagnostics are the only sign. The next `run()`
+or `step()` keeps them, so they can also be read after it.
 
 A condition that Ferric gives up on where CLIPS has no error, because it calls for
 a change of the engine such as `(assert ...)` or reaches the limit of recursion,

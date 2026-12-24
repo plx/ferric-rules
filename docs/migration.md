@@ -492,6 +492,11 @@ auto-focus rule added at run time can push its module where it did not before. T
 describes the order. An error in a condition that several rules share now names
 all of them.
 
+A test CE that compares a field of the pattern before it with a variable of an
+earlier pattern, such as `(a ?x) (b ?y) (test (> ?y ?x))`, now runs as a native
+comparison, like the constraint `?y&:(> ?y ?x)`. The diagnostic of an error in it
+therefore no longer ends in a location such as `at line 1:33`.
+
 Hosts that build `ferric_rules_core` rules themselves need these changes:
 
 - `CompilablePattern::conditions` holds `MatchCondition`s: the index of the
