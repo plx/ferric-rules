@@ -28,7 +28,9 @@ use ferric_rules_parser::{
 
 use crate::asserted_facts::misplaced_equals;
 use crate::builtin_validation::{supplied_fields, SuppliedFields};
+use crate::callable_names::validate_defmethod_name;
 use crate::effects::{evaluated_arguments, is_effect};
+use crate::evaluator::validate_restriction_classes;
 use crate::fact_initializer::{expression_span, fact_expression};
 use crate::loader::{
     method_parameter_names, method_queries, operands_and_body, CallableDefinition, LoadError,
@@ -386,8 +388,24 @@ impl<'a> Reader<'a> {
         let body = match callable {
             CallableDefinition::Function(function) => &function.body,
             CallableDefinition::Method(method) => {
-                for restriction in method_queries(method) {
-                    self.expression(restriction, query(restriction));
+                if validate_defmethod_name(&method.name, &method.span).is_err() {
+                    return self.refuse_unworded_at(0);
+                }
+                let parameters = method.parameters.iter();
+                let restrictions = parameters
+                    .map(|parameter| (&parameter.type_restrictions, &parameter.query))
+                    .chain([(&method.wildcard_type_restrictions, &method.wildcard_query)]);
+                let mut read = method.span.start.offset;
+                for (classes, restriction) in restrictions {
+                    if validate_restriction_classes(classes).is_err() {
+                        // The place of the class is not known, but what comes after
+                        // the last query names no relation up to there.
+                        return self.refuse_unworded_at(read);
+                    }
+                    if let Some(restriction) = restriction {
+                        self.expression(restriction, query(restriction));
+                        read = expression_span(restriction).end.offset;
+                    }
                 }
                 if let Some(action) = method.body.first() {
                     if self.is_refused_before_body(method) {

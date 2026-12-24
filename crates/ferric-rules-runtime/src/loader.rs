@@ -1425,9 +1425,10 @@ impl Engine {
             }
             Construct::Method(mut method) => {
                 method.name = Self::construct_local_name(&method.name);
-                Self::validate_method_head(&method)?;
+                let head = Self::validate_method_head(&method);
                 let method = CallableDefinition::Method(Box::new(method));
                 self.declare_part(Source::Callable(&method), module, end);
+                head?;
             }
             Construct::Global(mut global) => {
                 let read = global
@@ -1621,8 +1622,13 @@ impl Engine {
         let module = self.module_registry.current_module();
         let written = method.clone();
         method.name = Self::construct_local_name(&method.name);
-        Self::validate_method_head(&method)?;
+        let head = Self::validate_method_head(&method);
         let callable = CallableDefinition::Method(Box::new(method));
+        if let Err(error) = head {
+            // The queries before a class that CLIPS refuses have been read.
+            self.declare_part(Source::Callable(&callable), module, usize::MAX);
+            return Err(error);
+        }
         let declared = self.template_declarations.len();
         self.reading(Source::Callable(&callable), module, |engine| {
             let expressions: Vec<_> = method_queries(&written).chain(&written.body).collect();

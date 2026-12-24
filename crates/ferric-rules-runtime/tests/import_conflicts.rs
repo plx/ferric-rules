@@ -496,6 +496,8 @@ fn a_construct_with_a_syntax_error_declares_the_relations_before_it() {
         ("(deffunction f (?x ?x) (assert (a 1)))", ""),
         ("(defmethod m ((?x INTEGER (assert (a 1))) (?y (assert (b 1)) INTEGER)) (assert (c 1)))", "a b"),
         ("(defmethod m ((?x INTEGER (assert (a 1)))) (assert (b 1)) (if) (assert (c 1)))", "a b"),
+        ("(defmethod m ((?x INTEGER (assert (a 1))) (?y NOCLASS (assert (b 1)))) (if))", "a"),
+        ("(defmethod m ((?x NOCLASS (assert (a 1)))) (if))", ""),
         ("(defglobal ?*g* = (assert (a 1)) ?*h* = (progn (assert (b 1)) ()) ?*i* = (assert (c 1)))", "a b"),
         ("(deftemplate t (slot s (default-dynamic (assert (a 1)))) (slot u (default-dynamic (progn (assert (b 1)) ()))))", "a b"),
         ("(deftemplate t (slot s (default-dynamic (nofun))) (slot u (default-dynamic (progn (assert (b 1)) ()))))", ""),
@@ -527,6 +529,33 @@ fn globals_before_a_syntax_error_are_defined() {
         "23(a b)"
     );
     assert_eq!(print(&mut engine, "(any-factp ((?f r)) TRUE)"), "FALSE");
+}
+
+/// CLIPS checks the classes of a parameter where it reads them.
+#[test]
+fn a_refused_class_leaves_the_relations_of_earlier_queries() {
+    for (source, relations) in [
+        (
+            "(defmethod m ((?x INTEGER (assert (a 1))) (?y NOCLASS (assert (b 1)))) (assert (c 1)))",
+            "a",
+        ),
+        (
+            "(defmethod m ((?x INTEGER (assert (a 1))) (?y (assert (b 1))) (?z INTEGER INTEGER)) 1)",
+            "a b",
+        ),
+        (
+            "(defmethod m ((?x INTEGER (assert (a 1))) ($?y NUMBER INTEGER (assert (b 1)))) 1)",
+            "a",
+        ),
+        (
+            "(defmethod m ((?x (progn (nofun) (assert (a 1)))) (?y NOCLASS)) 1)",
+            "",
+        ),
+        ("(defmethod if ((?x (assert (a 1))) (?y NOCLASS)) 1)", ""),
+        ("(defmethod HID::hf ((?x (assert (a 1))) (?y NOCLASS)) 1)", ""),
+    ] {
+        check_declared(source, relations);
+    }
 }
 
 #[test]

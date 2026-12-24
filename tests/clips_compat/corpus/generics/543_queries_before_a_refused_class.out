@@ -1,0 +1,38 @@
+[GENRCPSR14] Unknown class in method.
+
+ERROR:
+(defmethod MAIN::area
+   ((?s SYMBOL (> (length$ (create$ (assert (shape 1)))) 0))
+    (?k CIRCLE
+fine
+[GENRCPSR14] Unknown class in method.
+
+ERROR:
+(defmethod MAIN::bad
+   ((?x INTEGER (assert (r1 1)))
+    (?y NOCLASS
+[GENRCPSR11] Duplicate classes not allowed in parameter restriction.
+
+ERROR:
+(defmethod MAIN::bad
+   ((?x INTEGER (assert (s1 1)))
+    (?y INTEGER INTEGER
+[GENRCPSR15] INTEGER class is redundant.
+
+ERROR:
+(defmethod MAIN::bad
+   ((?x INTEGER (assert (t1 1)))
+    (?y NUMBER INTEGER
+[GENRCPSR14] Unknown class in method.
+
+ERROR:
+(defmethod MAIN::bad
+   (?x
+    (?y (assert (u1 1)))
+    ($?z NOCLASS
+[GENRCPSR14] Unknown class in method.
+
+ERROR:
+(defmethod MAIN::bad
+   ((?x NOCLASS
+(initial-fact item shape r1 s1 t1 u1)

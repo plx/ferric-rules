@@ -19327,6 +19327,31 @@
         "(deftemplate bad (multislot b (default-dynamic (say 9)) (default (say 10))))",
         "(facts)"
       ]
+    },
+    {
+      "path": "generics/543_queries_before_a_refused_class.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "deftemplate",
+        "fact-query",
+        "ordered-fact",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(defmethod area ((?s SYMBOL (> (length$ (create$ (assert (shape 1)))) 0)) (?k CIRCLE)) (if))",
+        "(defrule use => (do-for-all-facts ((?f shape)) TRUE (printout t never)) (printout t fine crlf))",
+        "(reset)",
+        "(run)",
+        "(defmethod bad ((?x INTEGER (assert (r1 1))) (?y NOCLASS (assert (r2 1)))) (assert (r3 1)))",
+        "(defmethod bad ((?x INTEGER (assert (s1 1))) (?y INTEGER INTEGER (assert (s2 1)))) (assert (s3 1)))",
+        "(defmethod bad ((?x INTEGER (assert (t1 1))) (?y NUMBER INTEGER (assert (t2 1)))) (assert (t3 1)))",
+        "(defmethod bad (?x (?y (assert (u1 1))) ($?z NOCLASS (assert (u2 1)))) (assert (u3 1)))",
+        "(defmethod bad ((?x NOCLASS (assert (v1 1))) (?y INTEGER (assert (v2 1)))) (if))",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
     }
   ]
 }
