@@ -22,7 +22,7 @@ regressions, and they rarely show up in a small test.
   (`TransitionKey`).
 
 - **Indexed and scan paths agree.** `collect_candidate_facts` and
-  `collect_candidate_parent_tokens` (`rete.rs`) switch to a hash index at
+  `indexed_parent_tokens` (`rete.rs`) switch to a hash index at
   `INDEX_SCAN_THRESHOLD` (16). Both paths must return the same candidates in the
   same order: alpha oldest-first, beta newest-first or in the node's
   `LateOrder`. A change to
@@ -35,11 +35,18 @@ regressions, and they rarely show up in a small test.
   - calling `request_index_empty` / `request_var_index_empty` on a memory that
     may already be populated (online rule installation reuses populated
     memories);
-  - a new matching path that bypasses `indexable_tests` and
-    `collect_candidate_*`, which silently becomes Θ(N²).
+  - a new matching path that bypasses `indexable_tests` and the indexes, which silently
+    becomes Θ(N²).
 
   The compiler (`compiler.rs`) and activation (`rete.rs`) must pick tests
   through the same `indexable_tests` selection.
+
+- **Nodes that compare alike share the result.** Rules that differ only in a test CE have
+  nodes of their own, but the same comparisons. `rete/compare.rs` makes these once for all
+  nodes that a match enters in one turn, that a partial match enters, or that look for a
+  replacement of a retracted match. A path that compares for each node on its own takes
+  facts x rules. The results are only good as long as neither the facts nor the memory
+  before the nodes change, which depends on the order in which nodes are entered.
 
 - **Native comparisons.** A `Comparison` (`comparison.rs`) must give the result of
   the CLIPS call it replaces, in the alpha form (`ConstantTestType::Compare` and

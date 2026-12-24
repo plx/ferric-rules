@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 use super::{
     check_join_fields, check_split_join_test, get_slot_value, BetaNode, BindingSet, FactId,
     HeldValues, JoinTest, JoinTestType, MatchHost, NetworkDrive, NodeId, PatternNodeId, Place,
-    PredicateMatch, SplitLengths, TestOutcome, TokenId, ValueRef,
+    PredicateMatch, SplitLengths, TestOutcome, TokenId, Turned, ValueRef,
 };
 use crate::alpha::{check_field_test, field_test_error, AlphaMemoryId, AlphaNode};
 use crate::comparison::non_number;
@@ -213,18 +213,16 @@ impl<H: MatchHost> NetworkDrive<H> {
         let pattern = end.pattern;
         let turn = self.take_turn(pattern, place);
         let mut index = self.beta.patterns.node(pattern).subscribers.len();
+        let mut turned = (index > 1).then(Turned::default);
         while index > 0 {
             index -= 1;
             let node = self.beta.patterns.node(pattern).subscribers[index];
             let memory = self.beta.pattern_entry(node).map(|(_, memory)| memory);
             if let Some((_, lengths)) = accepted.iter().find(|it| Some(it.0) == memory) {
-                match lengths {
-                    Some(lengths) => self.right_activate_split(node, fact_id, lengths),
-                    None => self.right_activate(node, fact_id),
-                }
+                self.right_activate(node, fact_id, lengths.as_ref(), turned.as_mut());
             } else if turn {
                 if let Some(node) = self.pattern_subscriber(pattern, index, fact_id) {
-                    self.right_activate(node, fact_id);
+                    self.right_activate(node, fact_id, None, turned.as_mut());
                 }
             } else {
                 while let Some(split) =
@@ -253,27 +251,6 @@ impl<H: MatchHost> NetworkDrive<H> {
         true
     }
 
-    /// Offer one split of a new fact to the partial matches on the left of a
-    /// pattern node, newest first.
-    fn right_activate_split(&mut self, node: NodeId, fact_id: FactId, lengths: &SplitLengths) {
-        let (rete, facts) = self.host.split();
-        let Some(entry) = facts.get(fact_id) else {
-            return;
-        };
-        let parents = rete.right_parent_candidates(node, &entry.fact);
-        match rete.beta.get_node(node) {
-            Some(BetaNode::Join { .. }) => {
-                for parent in parents {
-                    self.join_split(node, parent, fact_id, lengths);
-                }
-            }
-            Some(searching) if searching.search().is_some() => {
-                self.search_right(node, &parents, fact_id, Some(lengths));
-            }
-            _ => {}
-        }
-    }
-
     /// Join one accepted split of a fact with a partial match.
     pub(super) fn join_split(
         &mut self,
@@ -283,13 +260,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         lengths: &SplitLengths,
     ) {
         // An earlier split's propagation can remove the partial match.
-        match self.check_match(node, parent, fact_id, Some(lengths)) {
-            TestOutcome::Pass => {
-                self.emit_join_match(node, parent, fact_id, Some(lengths.clone()));
-            }
-            TestOutcome::Fail => {}
-            TestOutcome::Error => self.report_join_error(node, parent, fact_id, Some(lengths)),
-        }
+        let outcome = self.check_match(node, parent, fact_id, Some(lengths));
+        self.join_compared(node, parent, fact_id, Some(lengths), outcome);
     }
 
     /// Read a fact, or one split of it, as the tests of a pattern node number

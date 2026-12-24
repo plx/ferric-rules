@@ -300,12 +300,12 @@ impl BetaMemory {
     /// Put tokens of this memory, sorted from newest to oldest, in the order in which
     /// a node below it sees them. The node comes with whether it gets them from the
     /// right.
-    pub(crate) fn arrange(
+    pub(crate) fn arrange<T: Copy>(
         &self,
         (node, from_right): (NodeId, bool),
-        mut tokens: SmallVec<[TokenId; 8]>,
-        birth: impl Fn(TokenId) -> u64,
-    ) -> SmallVec<[TokenId; 8]> {
+        mut tokens: SmallVec<[T; 8]>,
+        birth: impl Fn(T) -> u64,
+    ) -> SmallVec<[T; 8]> {
         let Some(order) = self.late_orders.get(&node) else {
             if from_right {
                 tokens.reverse();
@@ -316,7 +316,7 @@ impl BetaMemory {
         if tokens.len() < 2 {
             return tokens;
         }
-        let mut last = SmallVec::<[TokenId; 8]>::new();
+        let mut last = SmallVec::<[T; 8]>::new();
         let mut holder = Some(order);
         tokens.retain(|token| {
             holder = self.holder(holder, birth(*token));

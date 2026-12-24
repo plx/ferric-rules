@@ -20643,6 +20643,20 @@
         "shared-beta",
         "activation-order"
       ]
+    },
+    {
+      "path": "patterns/479_many_facts_for_rules_with_other_tests.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "test-ce",
+        "join",
+        "not",
+        "exists",
+        "multifield",
+        "activation-order",
+        "shared-beta"
+      ]
     }
   ]
 }

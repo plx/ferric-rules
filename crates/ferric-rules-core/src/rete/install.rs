@@ -310,7 +310,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
         for token in self.take_over_matches(parent, node, first_new_node) {
             if self.token_store.get(token).is_some() {
-                self.propagate_to_child(token, node);
+                self.propagate_to_child(token, node, None);
             }
         }
     }
