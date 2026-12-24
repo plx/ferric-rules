@@ -4819,6 +4819,15 @@ impl Engine {
                         span: None,
                     });
                 }
+                // Only `=(` starts a return-value constraint in CLIPS, which reads
+                // `~=?x` as `~` before the symbol `=?x`.
+                Constraint::ReturnValue(expr, span) if expr.as_list().is_none() => {
+                    return Err(Self::unsupported_constraint(
+                        "not",
+                        span,
+                        "`~=` requires a function call in parentheses",
+                    ));
+                }
                 Constraint::ReturnValue(expr, _) => self.translate_return_value_constraint(
                     constraint,
                     expr,

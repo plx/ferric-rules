@@ -257,6 +257,26 @@ fn a_negated_predicate_or_return_value_works_alone_and_in_an_alternative() {
     }
 }
 
+/// CLIPS starts a return-value constraint only at `=(`. It reads `~=?k` as any
+/// value but the symbol `=?k`, so comparing with `?k` would lose matches.
+#[test]
+fn a_negated_return_value_needs_a_function_call() {
+    for condition in [
+        "(item ~=?k)",
+        "(item 1|~=?k)",
+        "(item ?x&~=?k)",
+        "(not (item ~=?k))",
+        "(exists (item ~=?k))",
+    ] {
+        let rule = format!("(defrule select (key ?k) {condition} =>)");
+        let Err(error) = Engine::with_rules(&rule) else {
+            panic!("{condition} loaded");
+        };
+        let error = error.to_string();
+        assert!(error.contains("requires a function call"), "{error}");
+    }
+}
+
 #[test]
 fn a_field_wider_than_the_alpha_budget_still_loads_as_one_rule() {
     // `~0` plus 64 literals needs 66 alpha test nodes as one compound test.
