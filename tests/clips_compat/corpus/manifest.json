@@ -18881,6 +18881,62 @@
         "compile-time-validation"
       ],
       "error": "load"
+    },
+    {
+      "path": "patterns/537_multifield_variable_in_single_slot.clp",
+      "level": "boundary",
+      "covers": [
+        "template-pattern",
+        "multifield-variable",
+        "connected-constraints",
+        "not",
+        "exists",
+        "forall"
+      ]
+    },
+    {
+      "path": "patterns/537_multifield_variable_after_first_term.clp",
+      "level": "boundary",
+      "covers": [
+        "ordered-pattern",
+        "template-pattern",
+        "multifield-variable",
+        "connected-constraints",
+        "not",
+        "exists"
+      ]
+    },
+    {
+      "path": "patterns/537_single_slot_equals_multifield_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "template-pattern",
+        "multifield-variable",
+        "connected-constraints",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/537_single_slot_equals_ordered_multifield.clp",
+      "level": "boundary",
+      "covers": [
+        "template-pattern",
+        "ordered-pattern",
+        "multifield-variable",
+        "connected-constraints"
+      ]
+    },
+    {
+      "path": "patterns/537_single_slot_starts_with_multifield_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "template-pattern",
+        "multifield-variable",
+        "connected-constraints",
+        "compile-time-validation"
+      ],
+      "error": "load"
     }
   ]
 }

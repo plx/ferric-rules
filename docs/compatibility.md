@@ -230,7 +230,9 @@ slot's `cardinality` rejects the rule (`[CSTRNCHK1]`). As in CLIPS 6.30, an
 empty `(tags)` still loads when the minimum cardinality is above zero; it can
 never match a valid fact, so its `(not ...)` form is always satisfied. Ambiguous splits in multiple multislots produce every valid
 combination, in written slot-constraint order. Single-valued slots require one
-field constraint and cannot bind a named multifield capture.
+field constraint, which cannot start with a `$?` variable (`[TMPLTDEF2]` in
+CLIPS), but can compare with one, as described
+[below](#constraint-connectives).
 
 RHS assertions resolve declared templates in the rule's module, evaluate supplied
 values and missing dynamic defaults in template slot declaration order, and
@@ -404,6 +406,16 @@ such as `nth$` or `if`, and every deffunction and generic agree with both. A fie
 whose literals leave it no value is rejected too, in every kind of condition
 (`[RULECSTR1]`): `1&2`, `1&1.0`, `?x&a&~a`, or `~a&~b` in a slot that allows only
 `a` and `b`. With alternatives, as in `a&b|c`, every one has to conflict.
+
+The first term of a field decides which of the two it is. As in CLIPS, a field that
+starts with a test or a `~` may compare with a `$?` variable of an earlier pattern,
+as in `:(> ?n 1)&~$?y`:
+
+- In a multislot or an ordered pattern that has no multifield, the value equals a
+  multifield that holds just this value.
+- In a single-valued slot, or next to a multifield, no value equals a multifield,
+  so that `~$?y` always holds. A single-valued slot that would have to equal a
+  multifield is rejected (`[RULECSTR1]`) if a multislot binds the variable.
 
 ### Predicate and return-value constraints
 

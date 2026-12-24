@@ -293,6 +293,11 @@ struct PatternTests {
     slot_runtime_vars: HashMap<SlotIndex, String>,
     /// The nodes of the pattern's path that test its fields.
     nodes: HashMap<SlotIndex, usize>,
+    /// Whether the field that is being translated belongs to an ordered pattern
+    /// or a multislot without any multifield. CLIPS then compares it with a `$?`
+    /// variable as a multifield of one value. Any other single value equals no
+    /// multifield.
+    in_fixed_fields: bool,
 }
 
 /// A construct that CLIPS rejects unless every function it calls is declared.
@@ -4579,6 +4584,7 @@ impl Engine {
                 let (path, placements) =
                     self.pattern_path(ordered_fields.as_slice(), ordered_fields.is_some())?;
                 let mut tests = PatternTests::default();
+                let fixed_fields = Self::are_single_fields(&ordered.constraints);
                 for (i, (constraint, placement)) in ordered
                     .constraints
                     .iter()
@@ -4589,25 +4595,22 @@ impl Engine {
                         constraint,
                         placement,
                         SlotIndex::Ordered(i),
+                        fixed_fields,
                         &mut tests,
                         rule_variables,
                     )?;
                 }
 
-                let segments = ordered
-                    .constraints
-                    .iter()
-                    .any(Self::constraint_is_multifield)
-                    .then(|| {
-                        vec![SequenceSegment {
-                            source: SequenceSource::Ordered,
-                            fields: ordered
-                                .constraints
-                                .iter()
-                                .map(Self::sequence_field)
-                                .collect(),
-                        }]
-                    });
+                let segments = (!fixed_fields).then(|| {
+                    vec![SequenceSegment {
+                        source: SequenceSource::Ordered,
+                        fields: ordered
+                            .constraints
+                            .iter()
+                            .map(Self::sequence_field)
+                            .collect(),
+                    }]
+                });
                 let (mut compiled, expressions) = self.finish_pattern(
                     entry_type,
                     path,
@@ -4788,9 +4791,9 @@ impl Engine {
                             }
                         });
                     }
-                    for (constraint, placement) in
-                        slot_constraint.constraints.iter().zip(placements)
-                    {
+                    let constraints = &slot_constraint.constraints;
+                    let fixed_fields = is_multi && Self::are_single_fields(constraints);
+                    for (constraint, placement) in constraints.iter().zip(placements) {
                         let slot = SlotIndex::Template(if needs_sequence {
                             logical_offset
                         } else {
@@ -4800,6 +4803,7 @@ impl Engine {
                             constraint,
                             placement,
                             slot,
+                            fixed_fields,
                             &mut tests,
                             rule_variables,
                         )?;
@@ -4944,10 +4948,8 @@ impl Engine {
     /// Check that a pattern constrains a single-field slot by one field.
     pub(crate) fn validate_single_field(constraints: &[Constraint]) -> Result<(), &'static str> {
         match constraints {
-            [Constraint::MultiWildcard(_)] => Ok(()),
-            [constraint] if Self::constraint_is_multifield(constraint) => {
-                Err("cannot bind a multifield variable")
-            }
+            [Constraint::And(parts, _)] => Self::validate_single_field(&parts[..1]),
+            [Constraint::MultiVariable(..)] => Err("cannot bind a multifield variable"),
             [_] => Ok(()),
             _ => Err("requires exactly one field constraint"),
         }
@@ -5014,11 +5016,15 @@ impl Engine {
         sequence
     }
 
+    fn are_single_fields(constraints: &[Constraint]) -> bool {
+        !constraints.iter().any(Self::constraint_is_multifield)
+    }
+
     pub(crate) fn constraint_is_multifield(constraint: &Constraint) -> bool {
         match constraint {
             Constraint::MultiVariable(_, _) | Constraint::MultiWildcard(_) => true,
             Constraint::And(parts, _) | Constraint::Or(parts, _) => {
-                parts.iter().any(Self::constraint_is_multifield)
+                parts.first().is_some_and(Self::constraint_is_multifield)
             }
             Constraint::Not(inner, _) => Self::constraint_is_multifield(inner),
             Constraint::Literal(_)
@@ -5035,9 +5041,11 @@ impl Engine {
         constraint: &Constraint,
         placement: &FieldPlacement,
         slot: SlotIndex,
+        in_fixed_fields: bool,
         tests: &mut PatternTests,
         rule_variables: &mut RuleVariables,
     ) -> Result<(), LoadError> {
+        tests.in_fixed_fields = in_fixed_fields;
         if let Some(node) = placement.node {
             tests.nodes.insert(slot, node);
         }
@@ -5087,6 +5095,11 @@ impl Engine {
                     _ if rule_variables.own_address == Some(variable) => {
                         constant(ConstantTestType::NotEqualSlot(slot));
                     }
+                    _ if tests.in_fixed_fields
+                        && matches!(constraint, Constraint::MultiVariable(..)) =>
+                    {
+                        self.evaluate_constraint(constraint, key, slot, tests, rule_variables)?;
+                    }
                     Some(previous) if previous != slot => {
                         constant(ConstantTestType::EqualSlot(previous));
                     }
@@ -5117,6 +5130,10 @@ impl Engine {
                         // in CLIPS, the pattern still differs from one without the
                         // test and shares no join with it, which decides ties.
                         constant(ConstantTestType::EqualSlot(slot));
+                    } else if tests.in_fixed_fields
+                        && matches!(inner.as_ref(), Constraint::MultiVariable(..))
+                    {
+                        self.evaluate_constraint(constraint, key, slot, tests, rule_variables)?;
                     } else if let Some(previous_slot) =
                         tests.seen_variable_slots.get(&variable).copied()
                     {
@@ -5248,6 +5265,7 @@ impl Engine {
         for sub in alternatives {
             let mut branch = PatternTests {
                 seen_variable_slots: tests.seen_variable_slots.clone(),
+                in_fixed_fields: tests.in_fixed_fields,
                 ..PatternTests::default()
             };
             self.translate_constraint(sub, false, None, slot, &mut branch, rule_variables)?;
@@ -5315,7 +5333,7 @@ impl Engine {
             let name = self.ensure_slot_runtime_variable(slot, tests, rule_variables)?;
             (name, None)
         };
-        let test = self.constraint_runtime_expr(constraint, &name)?;
+        let test = self.constraint_runtime_expr(constraint, &name, tests.in_fixed_fields)?;
         Self::add_expression(test, field, key, slot, tests);
         Ok(())
     }
@@ -5418,7 +5436,8 @@ impl Engine {
             } = disjunction;
             tests.constant_tests.remove(index);
             let field = self.compile_symbol(FIELD_VARIABLE)?;
-            let expression = self.constraint_runtime_expr(&constraint, FIELD_VARIABLE)?;
+            // No alpha test compares one value of a multifield with a `$?` variable.
+            let expression = self.constraint_runtime_expr(&constraint, FIELD_VARIABLE, false)?;
             let before = tests.expressions.partition_point(|it| it.after <= index);
             for later in &mut tests.expressions[before..] {
                 later.after -= 1;
@@ -5444,6 +5463,7 @@ impl Engine {
         &mut self,
         constraint: &Constraint,
         slot_var: &str,
+        in_fixed_fields: bool,
     ) -> Result<crate::evaluator::RuntimeExpr, LoadError> {
         use crate::evaluator::RuntimeExpr;
         let call = |name: &str, args| RuntimeExpr::Call {
@@ -5465,26 +5485,31 @@ impl Engine {
                 .map_err(|error| LoadError::Compile(format!("field constraint: {error}")))?;
                 call("eq", vec![field(), value])
             }
-            Constraint::Variable(name, _) | Constraint::MultiVariable(name, _) => call(
-                "eq",
-                vec![
-                    field(),
-                    RuntimeExpr::BoundVar {
-                        name: name.clone(),
-                        span: None,
-                    },
-                ],
-            ),
+            Constraint::Variable(name, _) | Constraint::MultiVariable(name, _) => {
+                let variable = RuntimeExpr::BoundVar {
+                    name: name.clone(),
+                    span: None,
+                };
+                let as_multifield =
+                    in_fixed_fields && matches!(constraint, Constraint::MultiVariable(..));
+                let field = if as_multifield {
+                    call("create$", vec![field()])
+                } else {
+                    field()
+                };
+                call("eq", vec![field, variable])
+            }
             Constraint::Wildcard(_) | Constraint::MultiWildcard(_) => {
                 RuntimeExpr::Literal(Value::Symbol(self.compile_symbol("TRUE")?))
             }
             Constraint::Not(inner, _) => {
-                call("not", vec![self.constraint_runtime_expr(inner, slot_var)?])
+                let inner = self.constraint_runtime_expr(inner, slot_var, in_fixed_fields)?;
+                call("not", vec![inner])
             }
             Constraint::And(parts, _) | Constraint::Or(parts, _) => {
                 let args = parts
                     .iter()
-                    .map(|part| self.constraint_runtime_expr(part, slot_var))
+                    .map(|part| self.constraint_runtime_expr(part, slot_var, in_fixed_fields))
                     .collect::<Result<Vec<_>, _>>()?;
                 call(
                     if matches!(constraint, Constraint::And(..)) {

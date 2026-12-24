@@ -1,6 +1,8 @@
 //! What CLIPS checks of each pattern of a rule by itself when it loads the rule:
 //! the name of its relation, and whether the constraints of a field agree.
 
+use std::collections::HashSet;
+
 use ferric_rules_core::Value;
 use ferric_rules_parser::{
     Constraint, LiteralKind, Pattern, RuleConstruct, SlotType, SlotValueType,
@@ -20,13 +22,15 @@ pub(crate) fn validate_patterns(
     rule: &RuleConstruct,
 ) -> Result<(), LoadError> {
     let mut pending: Vec<_> = rule.patterns.iter().rev().collect();
+    // The `$?` variables that a multislot has bound so far.
+    let mut multifields = HashSet::new();
     while let Some(pattern) = pending.pop() {
         match pattern {
             Pattern::Ordered(pattern) => {
                 let has_fields = !pattern.constraints.is_empty();
                 engine.check_relation(&pattern.relation, has_fields, module, &pattern.span)?;
                 for field in &pattern.constraints {
-                    validate_field(engine, module, field, None)?;
+                    validate_field(engine, module, field, None, &multifields)?;
                 }
             }
             Pattern::Template(pattern) => {
@@ -38,7 +42,8 @@ pub(crate) fn validate_patterns(
                         Some((template, template.slot_index(&slot.slot_name)?))
                     });
                     for field in &slot.constraints {
-                        validate_field(engine, module, field, declared)?;
+                        validate_field(engine, module, field, declared, &multifields)?;
+                        multifields.extend(bound_multifield(field));
                     }
                 }
             }
@@ -61,6 +66,7 @@ fn validate_field(
     module: ModuleId,
     field: &Constraint,
     slot: Option<(&RegisteredTemplate, usize)>,
+    multifields: &HashSet<&str>,
 ) -> Result<(), LoadError> {
     let reject = |message| Err(Engine::compile_error_at(&field.span(), message));
     if mixes_single_and_multifield(engine, module, field)? {
@@ -73,9 +79,16 @@ fn validate_field(
         template,
         index,
     });
-    let conflict = alternatives(field)
-        .iter()
-        .all(|terms| literals_conflict(terms, declared.as_ref()));
+    // A single-field slot never holds a multifield.
+    let single =
+        slot.is_some_and(|(template, index)| template.slot_types[index] == SlotType::Single);
+    let conflict = alternatives(field).iter().all(|terms| {
+        literals_conflict(terms, declared.as_ref())
+            || single
+                && terms
+                    .iter()
+                    .any(|term| equals_multifield(engine, module, term, multifields))
+    });
     if conflict {
         return reject(
             "[RULECSTR1] The field has constraint conflicts which make the pattern unmatchable",
@@ -205,6 +218,33 @@ const CONSTANT_KINDS: [SlotValueType; 5] = [
     SlotValueType::Float,
     SlotValueType::InstanceName,
 ];
+
+/// The `$?` variable that a field starts with.
+fn bound_multifield(field: &Constraint) -> Option<&str> {
+    match field {
+        Constraint::MultiVariable(name, _) => Some(name),
+        Constraint::And(terms, _) => bound_multifield(terms.first()?),
+        _ => None,
+    }
+}
+
+/// Whether CLIPS knows that a term is a multifield: the value of a variable that
+/// a multislot binds, but not one that only an ordered pattern does, or of a
+/// function that is declared as returning one.
+fn equals_multifield(
+    engine: &Engine,
+    module: ModuleId,
+    term: &Constraint,
+    multifields: &HashSet<&str>,
+) -> bool {
+    match term {
+        Constraint::MultiVariable(name, _) => multifields.contains(name.as_str()),
+        Constraint::ReturnValue(call, _) => engine
+            .interpret_expression(call, module)
+            .is_ok_and(|call| expression_types(&call) == Some(ValueTypes::MULTIFIELD)),
+        _ => false,
+    }
+}
 
 /// Whether the literals among connected terms leave the field no value. As in
 /// CLIPS, what a predicate or variable would exclude does not count.

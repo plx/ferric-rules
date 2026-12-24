@@ -268,6 +268,8 @@ These used to load, and such rules could fire. CLIPS rejects them too:
   member of a surrounding fact query (`[FACTQPSR3]`).
 - A pattern or fact `initial-fact` with a field. It used to declare an ordered
   relation.
+- A pattern in which a single-valued slot has to equal a `$?` variable of a
+  multislot (`[RULECSTR1]`). It never matched.
 - A module qualifier on the relation of an ordered fact or pattern (`[MODULDEF1]`).
   `(assert (MAIN::item 9))` used to assert a fact that was named `MAIN::item` and that
   a pattern `(item ?)` did not match. Drop the qualifier; ordered facts are global.
@@ -853,6 +855,10 @@ silent before and still return the same values:
   `(progn (assert (a)) (bind ?*none* 1))`, does nothing. It used to run up to the
   `bind`. In Rust, `eval_str` then returns a load error instead of an evaluation
   error.
+- In a multislot or ordered pattern without a multifield, a field such as
+  `:(> ?n 1)&$?y` equals a `$?y` that holds just this value. It used to match
+  nothing, and `~$?y` every value. In a single-valued slot, a field that starts
+  with a test or a `~` may now name a `$?` variable; it used to be rejected.
 - An ordered fact may have the name of a deftemplate that its module does not see.
   It used to be rejected.
 

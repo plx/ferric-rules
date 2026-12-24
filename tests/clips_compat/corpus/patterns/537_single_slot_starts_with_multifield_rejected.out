@@ -1,0 +1,7 @@
+
+[TMPLTDEF2] The single field slot s can only contain a single field value.
+
+ERROR:
+(defrule MAIN::r
+   (t (m $?y))
+   (t (s $?y&:(eq 1 1))
