@@ -20630,6 +20630,19 @@
         "(printout t \"item 1 is gone\" crlf)",
         "(run)"
       ]
+    },
+    {
+      "path": "patterns/479_group_with_leading_test_is_not_shared.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "ncc",
+        "or",
+        "test-ce",
+        "shared-beta",
+        "activation-order"
+      ]
     }
   ]
 }

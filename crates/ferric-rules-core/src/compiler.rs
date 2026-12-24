@@ -1702,11 +1702,16 @@ impl ReteCompiler {
         } else {
             NodeKind::Ncc
         };
+        let matching = if parent == build.rete.beta.root_id() && starts_with_test(conditions) {
+            Some(build.own_key(&[]))
+        } else {
+            (!tied.is_empty()).then(|| TestKey::Expression(ExpressionKey::list(tied)))
+        };
         let key = NodeKey {
             parent,
             kind: kind(bottom),
             tests: Vec::new(),
-            matching: (!tied.is_empty()).then(|| TestKey::Expression(ExpressionKey::list(tied))),
+            matching,
             passing: build.test_key(after, scope),
         };
         let passing = build.host_tests(after, scope);
@@ -1719,6 +1724,21 @@ impl ReteCompiler {
         let (node, _, _) = beta.create_ncc_node(parent, bottom, exists, correlated, passing);
         nodes.push(node);
         node
+    }
+}
+
+/// Whether a test CE comes first in a group. At the start of a rule, CLIPS looks for the
+/// join of such a group among those that need no pattern, where it cannot be
+/// (`ConstructJoins` in `rulebld.c`), so rules never share it.
+fn starts_with_test(mut conditions: &[CompilableCondition]) -> bool {
+    loop {
+        match conditions.first() {
+            Some(CompilableCondition::Ncc(group) | CompilableCondition::Exists(group)) => {
+                conditions = group;
+            }
+            Some(CompilableCondition::Predicate { .. }) => return true,
+            Some(CompilableCondition::Pattern(_)) | None => return false,
+        }
     }
 }
 

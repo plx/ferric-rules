@@ -103,6 +103,19 @@ const SAME: &[[&str; 2]] = &[
         "(l ?x) (not (and (k) (not (m ?y ?y&:(> (abs ?y) ?x)))))",
         "(l ?x) (not (and (k) (not (m ?a ?b&?a&:(> (abs ?b) ?x)))))",
     ],
+    // A test CE inside a group, unless it comes first in a rule.
+    [
+        "(l ?x) (not (and (test (> 2 1)) (m ?y)))",
+        "(l ?x) (not (and (test (> 2 1)) (m ?z)))",
+    ],
+    [
+        "(test (> 2 1)) (exists (test (> 2 1)) (m ?y))",
+        "(test (> 2 1)) (exists (test (> 2 1)) (m ?z))",
+    ],
+    [
+        "(not (and (not (l ?)) (test (> 2 1)) (m ?y)))",
+        "(not (and (not (l ?)) (test (> 2 1)) (m ?z)))",
+    ],
     // `~?x` is a call of `neq` except between single fields at a fixed place.
     [
         "(l ?x) (m $? ?y&~?x $?)",
@@ -141,6 +154,23 @@ const SAME: &[[&str; 2]] = &[
 
 /// Conditions of two rules that differ in the last node.
 const DIFFERENT: &[[&str; 2]] = &[
+    // CLIPS never finds the join of a group that starts a rule with a test CE.
+    [
+        "(not (and (test (> 2 1)) (m ?y)))",
+        "(not (and (test (> 2 1)) (m ?z)))",
+    ],
+    [
+        "(exists (test (> 2 1)) (m ?y))",
+        "(exists (test (> 2 1)) (m ?z))",
+    ],
+    [
+        "(forall (test (> 2 1)) (m ?y))",
+        "(forall (test (> 2 1)) (m ?z))",
+    ],
+    [
+        "(not (and (not (and (test (> 2 1)) (m ?y))) (l ?x)))",
+        "(not (and (not (and (test (> 2 1)) (m ?z))) (l ?x)))",
+    ],
     ["(l ?x) (m ?y&:(> ?y ?x))", "(l ?x) (m ?y&:(< ?x ?y))"],
     ["(l ?x) (m ?y&~?x)", "(l ?x) (m ?y&:(neq ?y ?x))"],
     ["(l ?x) (m $? ?y&~?x)", "(l ?x) (m $? ?y&:(neq ?y ?x))"],
@@ -253,7 +283,7 @@ fn a_rule_finds_its_variables_without_the_rules_that_it_shares_with() {
         engine.load_str(TEMPLATES).unwrap();
         for (name, conditions) in rules {
             let rule = format!("(defrule {name} {conditions} => (assert (fired {name} ?x)))");
-            let rule = if conditions.contains("(l ?x") {
+            let rule = if conditions.starts_with("(l ?x") {
                 rule
             } else {
                 rule.replace("?x)))", "0)))")

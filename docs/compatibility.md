@@ -786,7 +786,12 @@ same order (`patterns/479_*`):
   the last variable to the first. `(exists (k) (m ?y&:(> ?y ?x)&:(> ?y ?w)))` therefore
   differs from the same with `:(and (> ?y ?x) (> ?y ?w))`.
 
-There is one exception. If a slot has a single `$?` or `$?x`, CLIPS does not see
+A group that starts a rule is not shared if its own first condition is a test CE, as in
+`(not (and (test ...) (a)))`, `(exists (test ...) (a))` or `(forall (test ...) (a))`, or
+a group of this kind. CLIPS shares the conditions in it, but looks for the group itself
+in the wrong place, so each rule has a group of its own and what follows.
+
+There is one exception to all this. If a slot has a single `$?` or `$?x`, CLIPS does not see
 where it stands among fields without a constraint, so `(a ? $?)` and `(a $? ?x)`
 are one pattern. Rules that place it differently share a join in Ferric only if the
 later one binds no variable in the pattern, unless it only says `not` or `exists` of
