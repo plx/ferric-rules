@@ -18973,6 +18973,34 @@
         "slot",
         "loop-for-count"
       ]
+    },
+    {
+      "path": "patterns/537_multifield_variable_scopes.clp",
+      "level": "boundary",
+      "covers": [
+        "template-pattern",
+        "ordered-pattern",
+        "multifield-variable",
+        "connected-constraints",
+        "or",
+        "not",
+        "exists",
+        "forall"
+      ]
+    },
+    {
+      "path": "patterns/537_multifield_variable_in_one_branch_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "template-pattern",
+        "ordered-pattern",
+        "multifield-variable",
+        "connected-constraints",
+        "or",
+        "not",
+        "compile-time-validation"
+      ],
+      "error": "load"
     }
   ]
 }

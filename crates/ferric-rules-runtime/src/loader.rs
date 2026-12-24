@@ -2355,6 +2355,9 @@ impl Engine {
         if expanded_rules.is_empty() {
             return Err(LoadError::Compile("empty or-expansion".to_string()));
         }
+        for variant in &expanded_rules {
+            crate::pattern_checks::validate_constraints(self, module, variant)?;
+        }
 
         // Translation interns symbols, so include that table in the detached
         // planning transaction. No compiler, Rete, rule ID, or metadata state is

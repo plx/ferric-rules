@@ -21,31 +21,29 @@ pub(crate) fn validate_patterns(
     module: ModuleId,
     rule: &RuleConstruct,
 ) -> Result<(), LoadError> {
+    let check_field = |field: &Constraint| {
+        if mixes_single_and_multifield(engine, module, field)? {
+            return Err(Engine::compile_error_at(
+                &field.span(),
+                "[PATTERN2] Single and multifield constraints cannot be mixed in a field constraint",
+            ));
+        }
+        Ok(())
+    };
     let mut pending: Vec<_> = rule.patterns.iter().rev().collect();
-    // The `$?` variables that a multislot has bound so far.
-    let mut multifields = HashSet::new();
     while let Some(pattern) = pending.pop() {
         match pattern {
             Pattern::Ordered(pattern) => {
                 let has_fields = !pattern.constraints.is_empty();
                 engine.check_relation(&pattern.relation, has_fields, module, &pattern.span)?;
-                for field in &pattern.constraints {
-                    validate_field(engine, module, field, None, &multifields)?;
-                }
+                pattern.constraints.iter().try_for_each(check_field)?;
             }
             Pattern::Template(pattern) => {
                 engine.check_relation(&pattern.template, true, module, &pattern.span)?;
-                let template = engine.resolve_template_id(&pattern.template, module).ok();
-                let template = template.map(|id| engine.template_defs[id].as_ref());
-                for slot in &pattern.slot_constraints {
-                    let declared = template.and_then(|template| {
-                        Some((template, template.slot_index(&slot.slot_name)?))
-                    });
-                    for field in &slot.constraints {
-                        validate_field(engine, module, field, declared, &multifields)?;
-                        multifields.extend(bound_multifield(field));
-                    }
-                }
+                let slots = pattern.slot_constraints.iter();
+                slots
+                    .flat_map(|slot| &slot.constraints)
+                    .try_for_each(check_field)?;
             }
             Pattern::Test(..) => {}
             Pattern::Not(inner, _) | Pattern::Assigned { pattern: inner, .. } => {
@@ -61,40 +59,126 @@ pub(crate) fn validate_patterns(
     Ok(())
 }
 
-fn validate_field(
+/// Refuse `rule` if the constraints of a field leave it no value. `rule` is one of
+/// the rules that the branches of its `or` conditions make, because CLIPS looks at
+/// each of them by itself.
+pub(crate) fn validate_constraints(
     engine: &Engine,
     module: ModuleId,
-    field: &Constraint,
-    slot: Option<(&RegisteredTemplate, usize)>,
-    multifields: &HashSet<&str>,
+    rule: &RuleConstruct,
 ) -> Result<(), LoadError> {
-    let reject = |message| Err(Engine::compile_error_at(&field.span(), message));
-    if mixes_single_and_multifield(engine, module, field)? {
-        return reject(
-            "[PATTERN2] Single and multifield constraints cannot be mixed in a field constraint",
-        );
-    }
-    let declared = slot.map(|(template, index)| DeclaredValues {
+    ConstraintChecks {
         engine,
-        template,
-        index,
-    });
-    // A single-field slot never holds a multifield.
-    let single =
-        slot.is_some_and(|(template, index)| template.slot_types[index] == SlotType::Single);
-    let conflict = alternatives(field).iter().all(|terms| {
-        literals_conflict(terms, declared.as_ref())
-            || single
-                && terms
-                    .iter()
-                    .any(|term| equals_multifield(engine, module, term, multifields))
-    });
-    if conflict {
-        return reject(
-            "[RULECSTR1] The field has constraint conflicts which make the pattern unmatchable",
-        );
+        module,
+        multifields: HashSet::new(),
+        bound: Vec::new(),
     }
-    Ok(())
+    .patterns(&rule.patterns)
+}
+
+struct ConstraintChecks<'a> {
+    engine: &'a Engine,
+    module: ModuleId,
+    /// The `$?` variables in scope that a multislot has bound.
+    multifields: HashSet<&'a str>,
+    /// The same variables, in the order in which they were bound.
+    bound: Vec<&'a str>,
+}
+
+impl<'a> ConstraintChecks<'a> {
+    fn patterns(&mut self, patterns: &'a [Pattern]) -> Result<(), LoadError> {
+        patterns
+            .iter()
+            .try_for_each(|pattern| self.pattern(pattern))
+    }
+
+    /// Check conditions whose variables no other condition sees.
+    fn local_patterns(&mut self, patterns: &'a [Pattern]) -> Result<(), LoadError> {
+        let outer = self.bound.len();
+        self.patterns(patterns)?;
+        for name in self.bound.drain(outer..) {
+            self.multifields.remove(name);
+        }
+        Ok(())
+    }
+
+    fn pattern(&mut self, pattern: &'a Pattern) -> Result<(), LoadError> {
+        match pattern {
+            Pattern::Ordered(pattern) => pattern
+                .constraints
+                .iter()
+                .try_for_each(|field| self.field(field, None)),
+            Pattern::Template(pattern) => {
+                let engine = self.engine;
+                let template = engine.resolve_template_id(&pattern.template, self.module);
+                let template = template.ok().map(|id| engine.template_defs[id].as_ref());
+                for slot in &pattern.slot_constraints {
+                    let declared = template.and_then(|template| {
+                        Some((template, template.slot_index(&slot.slot_name)?))
+                    });
+                    for field in &slot.constraints {
+                        self.field(field, declared)?;
+                        if let Some(name) = bound_multifield(field) {
+                            if self.multifields.insert(name) {
+                                self.bound.push(name);
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Pattern::Test(..) => Ok(()),
+            Pattern::Assigned { pattern, .. } => self.pattern(pattern),
+            Pattern::And(children, _) | Pattern::Logical(children, _) => self.patterns(children),
+            Pattern::Not(inner, _) => self.local_patterns(std::slice::from_ref(inner)),
+            Pattern::Exists(children, _) | Pattern::Forall(children, _) => {
+                self.local_patterns(children)
+            }
+            Pattern::Or(branches, _) => branches
+                .iter()
+                .try_for_each(|branch| self.local_patterns(std::slice::from_ref(branch))),
+        }
+    }
+
+    fn field(
+        &self,
+        field: &Constraint,
+        slot: Option<(&RegisteredTemplate, usize)>,
+    ) -> Result<(), LoadError> {
+        let declared = slot.map(|(template, index)| DeclaredValues {
+            engine: self.engine,
+            template,
+            index,
+        });
+        // A single-field slot never holds a multifield.
+        let single =
+            slot.is_some_and(|(template, index)| template.slot_types[index] == SlotType::Single);
+        let conflict = alternatives(field).iter().all(|terms| {
+            literals_conflict(terms, declared.as_ref())
+                || single && terms.iter().any(|term| self.equals_multifield(term))
+        });
+        if conflict {
+            return Err(Engine::compile_error_at(
+                &field.span(),
+                "[RULECSTR1] The field has constraint conflicts which make the pattern unmatchable",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether CLIPS knows that a term is a multifield: the value of a variable
+    /// that a multislot binds, but not one that only an ordered pattern does, or
+    /// of a function that is declared as returning one.
+    fn equals_multifield(&self, term: &Constraint) -> bool {
+        match term {
+            Constraint::MultiVariable(name, _) => self.multifields.contains(name.as_str()),
+            Constraint::ReturnValue(call, _) => self
+                .engine
+                .interpret_expression(call, self.module)
+                .is_ok_and(|call| expression_types(&call) == Some(ValueTypes::MULTIFIELD)),
+            _ => false,
+        }
+    }
 }
 
 /// Whether a field needs both one field and a multifield, negated or not. A
@@ -225,24 +309,6 @@ fn bound_multifield(field: &Constraint) -> Option<&str> {
         Constraint::MultiVariable(name, _) => Some(name),
         Constraint::And(terms, _) => bound_multifield(terms.first()?),
         _ => None,
-    }
-}
-
-/// Whether CLIPS knows that a term is a multifield: the value of a variable that
-/// a multislot binds, but not one that only an ordered pattern does, or of a
-/// function that is declared as returning one.
-fn equals_multifield(
-    engine: &Engine,
-    module: ModuleId,
-    term: &Constraint,
-    multifields: &HashSet<&str>,
-) -> bool {
-    match term {
-        Constraint::MultiVariable(name, _) => multifields.contains(name.as_str()),
-        Constraint::ReturnValue(call, _) => engine
-            .interpret_expression(call, module)
-            .is_ok_and(|call| expression_types(&call) == Some(ValueTypes::MULTIFIELD)),
-        _ => false,
     }
 }
 
@@ -429,6 +495,55 @@ mod tests {
                 assert_code(slot, &format!("(t (m $? {field}))"), code);
                 assert_code(slot, &format!("(forall (r) (r {field}))"), code);
             }
+        }
+    }
+
+    /// A multislot binds `$?m` in `BIND`, and a single-valued slot has to equal it in
+    /// `USE`, which is a conflict only if it sees that `$?m`. CLIPS 6.30 agrees with
+    /// every verdict.
+    #[test]
+    fn a_multifield_is_known_only_where_its_variable_is_in_scope() {
+        const BIND: &str = "(t (m $?m))";
+        const USE: &str = "(t (s :(eq 1 1)&$?m))";
+        for (conditions, conflict) in [
+            ("BIND USE", true),
+            ("USE BIND", false),
+            ("BIND (not USE)", true),
+            ("BIND (or (r 1) (not (and (r 2) USE)))", true),
+            ("(and (r 1) (and BIND (r 2))) USE", true),
+            // Each branch of an `or` makes a rule of its own.
+            ("(or BIND USE)", false),
+            ("(or USE BIND)", false),
+            ("(or BIND (r 1)) USE", true),
+            ("(or (r 1) BIND) USE", true),
+            ("(or BIND (and (r $?m) USE))", false),
+            ("(exists (or BIND USE))", false),
+            ("(or (r 1) (not (or BIND (r 2)))) USE", false),
+            (
+                "(r $?z) (or BIND (t (m $?z))) (t (s :(eq 1 1)&$?m|:(eq 1 1)&$?z))",
+                false,
+            ),
+            (
+                "(r $?z) BIND (or (r 1) (t (m $?z))) (t (s :(eq 1 1)&$?m|:(eq 1 1)&$?z))",
+                true,
+            ),
+            // The variables of these are local to them.
+            ("(not BIND) USE", false),
+            ("(not (not BIND)) USE", false),
+            ("(exists BIND) USE", false),
+            ("(exists BIND (r 1)) USE", false),
+            ("(forall (r $?m) BIND) USE", false),
+            ("(not (and BIND (r 1))) USE", false),
+            ("(not (and (r 1) (exists BIND) USE))", false),
+            ("(not (and BIND USE))", true),
+            ("(exists BIND USE)", true),
+            ("(forall BIND USE)", true),
+            ("(forall (r $?m) BIND USE)", true),
+            ("(not (and (or (r 1) BIND) (r 2 $?m) USE))", true),
+            ("(not (t (m $?m) (s :(eq 1 1)&$?m)))", true),
+        ] {
+            let conditions = conditions.replace("BIND", BIND).replace("USE", USE);
+            assert_code("(slot s)", &conditions, conflict.then_some("[RULECSTR1]"));
         }
     }
 }

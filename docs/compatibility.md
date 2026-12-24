@@ -407,15 +407,22 @@ whose literals leave it no value is rejected too, in every kind of condition
 (`[RULECSTR1]`): `1&2`, `1&1.0`, `?x&a&~a`, or `~a&~b` in a slot that allows only
 `a` and `b`. With alternatives, as in `a&b|c`, every one has to conflict.
 
-The first term of a field decides which of the two it is. As in CLIPS, a field that
-starts with a test or a `~` may compare with a `$?` variable of an earlier pattern,
-as in `:(> ?n 1)&~$?y`:
+As in CLIPS, the first term of a field decides which of the two it is. A field that
+starts with `$?y` or `~$?y` is a multifield: `(o ~$?y)` matches any number of values
+that are not those of `$?y`. A field that starts with a test, also after a `~`, is one
+value, but may compare it with a `$?` variable of an earlier pattern, as in
+`:(> ?n 1)&~$?y`:
 
 - In a multislot or an ordered pattern that has no multifield, the value equals a
   multifield that holds just this value.
-- In a single-valued slot, or next to a multifield, no value equals a multifield,
-  so that `~$?y` always holds. A single-valued slot that would have to equal a
-  multifield is rejected (`[RULECSTR1]`) if a multislot binds the variable.
+- Next to a multifield, no value equals a multifield, so that this `~$?y` always
+  holds.
+
+In a single-valued slot, every field is one value and equals no multifield. There
+`~$?y` always holds, and a field that starts with `$?y` is rejected. One that would
+have to equal a multifield, as in `:(> ?n 1)&$?y`, is rejected too (`[RULECSTR1]`)
+where a multislot has bound the variable: not if the multislot is only in another
+branch of an `or`, or inside an earlier `not`, `exists` or `forall`.
 
 ### Predicate and return-value constraints
 
