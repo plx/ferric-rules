@@ -140,10 +140,6 @@ impl Engine {
             "inconsistent rule/module index length",
         )?;
         let terminal_rules: rustc_hash::FxHashSet<_> = self.rete.snapshot_rule_ids().collect();
-        ensure(
-            terminal_rules.len() == self.rete.snapshot_rule_ids().count(),
-            "multiple terminals share an executable rule ID",
-        )?;
         let mut live_rules = 0;
         let mut live_rule_names = rustc_hash::FxHashSet::default();
         for (index, info) in self.rule_info.iter().enumerate() {

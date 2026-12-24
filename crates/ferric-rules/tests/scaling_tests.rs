@@ -750,6 +750,32 @@ fn test_scaling_shared_parent_ncc_fanout() {
     );
 }
 
+/// N rules with the same conditions end at one join. Firing one of them must not look
+/// for it among the others.
+#[test]
+#[ignore = "requires release mode; run via just scaling-check"]
+fn test_scaling_shared_join_firing() {
+    assert_scaling(
+        "shared_join_firing",
+        (1000, 4000),
+        |n| {
+            let mut source = String::new();
+            for rule in 0..n {
+                writeln!(source, "(defrule same-{rule} (item ?x) =>)").unwrap();
+            }
+            Engine::with_rules(&source).unwrap()
+        },
+        |n, mut engine| {
+            for item in 0..4 {
+                engine.assert_ordered("item", item).unwrap();
+                assert_run(&mut engine, n);
+            }
+            engine
+        },
+        8.0,
+    );
+}
+
 /// A rule that is added over existing facts sees the older matches of a join that it
 /// shares in an order of its own, which refers to that of the rule before it. With an
 /// item after each of N rules, the last order is N steps away from the first. A key

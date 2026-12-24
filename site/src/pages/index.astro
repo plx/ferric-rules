@@ -324,7 +324,7 @@ assert_eq!(engine.find_facts("alert")?.len(), 1);`;
                 joins across positive patterns, simple negations,
                 <code>exists</code> conditions, and negated conjunctions, backed by
                 <code>slotmap</code> arenas and inline small vectors. Criterion benchmarks
-                and sixteen release-mode scaling checks help catch accidental complexity
+                and seventeen release-mode scaling checks help catch accidental complexity
                 regressions—such as linear propagation turning quadratic—as semantics
                 evolve.
               </p>

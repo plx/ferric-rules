@@ -1978,7 +1978,7 @@ mod tests {
             terminals.next().unwrap()["rule"] = first_rule;
         });
         assert!(
-            matches!(result, Err(SerializationError::InvalidState(message)) if message.contains("executable rule ID"))
+            matches!(result, Err(SerializationError::InvalidState(message)) if message.contains("terminal"))
         );
     }
 
@@ -3467,6 +3467,16 @@ mod tests {
             ("a rule with one variable twice", |state| {
                 let variables = renumbered(state).as_array_mut().unwrap();
                 variables.push(variables[0].clone());
+            }),
+            ("a rule without its terminal", |state| {
+                let terminals = &mut state["rete"]["beta"]["terminals"];
+                terminals.as_array_mut().unwrap().pop();
+            }),
+            ("a rule with the terminal of another", |state| {
+                let terminals = &mut state["rete"]["beta"]["terminals"];
+                let other = terminals[0][1].clone();
+                terminals[0][1] = terminals[1][1].clone();
+                terminals[1][1] = other;
             }),
             ("a birth that repeats", |state| {
                 let births = &mut state["rete"]["token_store"]["births"];

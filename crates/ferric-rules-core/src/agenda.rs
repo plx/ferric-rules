@@ -92,7 +92,19 @@ fn remove_from_token_index(
 ) {
     let mut remove_entry = false;
     if let Some(acts) = token_index.get_mut(&token_id) {
-        acts.retain(|aid| *aid != activation_id);
+        // Rules mostly fire in the order of their activations or in the opposite one.
+        let both_ends = acts.iter().zip(acts.iter().rev());
+        let found =
+            both_ends
+                .enumerate()
+                .find_map(|(position, (&first, &last))| match activation_id {
+                    id if id == first => Some(position),
+                    id if id == last => Some(acts.len() - 1 - position),
+                    _ => None,
+                });
+        if let Some(position) = found {
+            acts.remove(position);
+        }
         remove_entry = acts.is_empty();
     }
 

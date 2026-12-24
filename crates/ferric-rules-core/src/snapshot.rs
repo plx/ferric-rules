@@ -2532,10 +2532,7 @@ impl ReteNetwork {
 
     #[doc(hidden)]
     pub fn snapshot_rule_ids(&self) -> impl Iterator<Item = RuleId> + '_ {
-        self.beta.nodes.values().filter_map(|node| match node {
-            BetaNode::Terminal { rule, .. } => Some(*rule),
-            _ => None,
-        })
+        self.beta.terminals.keys().copied()
     }
 
     /// Template sequence plans paired with their original template identities.

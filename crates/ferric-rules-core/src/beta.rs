@@ -771,6 +771,9 @@ impl BetaNode {
 pub struct BetaNetwork {
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
     pub(crate) nodes: HashMap<NodeId, BetaNode>,
+    /// The terminal node of each rule.
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
+    pub(crate) terminals: HashMap<RuleId, NodeId>,
     pub(crate) memories: Vec<BetaMemory>,
     pub(crate) neg_memories: Vec<NegativeMemory>,
     pub(crate) ncc_memories: Vec<NccMemory>,
@@ -828,6 +831,7 @@ impl BetaNetwork {
 
         Self {
             nodes,
+            terminals: HashMap::default(),
             memories: vec![BetaMemory::new(root_memory_id)],
             neg_memories: Vec::new(),
             ncc_memories: Vec::new(),
@@ -863,12 +867,10 @@ impl BetaNetwork {
     /// partner subnetworks which are not ordinary ancestors of the terminal.
     pub(crate) fn retained_nodes(&self, removed_rules: &HashSet<RuleId>) -> HashSet<NodeId> {
         let mut pending: Vec<_> = self
-            .nodes
+            .terminals
             .iter()
-            .filter_map(|(&id, node)| {
-                matches!(node, BetaNode::Terminal { rule, .. } if !removed_rules.contains(rule))
-                    .then_some(id)
-            })
+            .filter(|(rule, _)| !removed_rules.contains(rule))
+            .map(|(_, &terminal)| terminal)
             .collect();
         pending.push(self.root_id);
         let mut retained = HashSet::default();
@@ -906,6 +908,7 @@ impl BetaNetwork {
         token_store: &TokenStore,
     ) -> HashSet<AlphaMemoryId> {
         self.nodes.retain(|id, _| retained.contains(id));
+        self.terminals.retain(|_, id| retained.contains(id));
         for node in self.nodes.values_mut() {
             node.for_each_host_tests(|tests| {
                 tests
@@ -1289,7 +1292,8 @@ impl BetaNetwork {
         (node_id, memory_id)
     }
 
-    /// Create a terminal node as a child of the given parent.
+    /// Create the terminal node of a rule as a child of the given parent. A rule has
+    /// only one.
     ///
     /// Returns the new terminal node's ID.
     pub fn create_terminal_node(
@@ -1320,10 +1324,19 @@ impl BetaNetwork {
         };
 
         self.nodes.insert(node_id, node);
+        self.terminals.insert(rule, node_id);
 
         self.attach_child_to_parent(parent, node_id);
 
         node_id
+    }
+
+    /// Where a rule finds its variables in its matches.
+    pub(crate) fn rule_variables(&self, rule: RuleId) -> Option<&RuleVariables> {
+        match self.nodes.get(self.terminals.get(&rule)?)? {
+            BetaNode::Terminal { variables, .. } => Some(variables),
+            _ => None,
+        }
     }
 
     /// Create a negative node as a child of the given parent.
@@ -1847,7 +1860,20 @@ impl BetaNetwork {
             }
         }
 
-        // Check 4: Pattern nodes list exactly the nodes that facts enter
+        // Check 4: Every terminal is that of its rule
+        let mut terminals = 0;
+        for (&node_id, node) in &self.nodes {
+            if let BetaNode::Terminal { rule, .. } = node {
+                terminals += 1;
+                crate::snapshot::require!(
+                    self.terminals.get(rule) == Some(&node_id),
+                    "{rule:?} does not know its terminal {node_id:?}"
+                );
+            }
+        }
+        crate::snapshot::require_eq!(terminals, self.terminals.len());
+
+        // Check 5: Pattern nodes list exactly the nodes that facts enter
         let mut entered: Vec<_> = self
             .nodes
             .keys()
@@ -1859,7 +1885,7 @@ impl BetaNetwork {
         entered.sort_unstable_by_key(|(id, _, _)| id.0);
         self.patterns.validate(&entered)?;
 
-        // Check 5: Root node exists and is actually a Root variant
+        // Check 6: Root node exists and is actually a Root variant
         crate::snapshot::require!(
             self.nodes.contains_key(&self.root_id),
             "Root node {:?} does not exist in nodes map",
@@ -1878,17 +1904,17 @@ impl BetaNetwork {
             self.root_id
         );
 
-        // Check 6: All negative memories are internally consistent
+        // Check 7: All negative memories are internally consistent
         for neg_mem in &self.neg_memories {
             neg_mem.validate_consistency()?;
         }
 
-        // Check 7: All NCC memories are internally consistent
+        // Check 8: All NCC memories are internally consistent
         for ncc_mem in &self.ncc_memories {
             ncc_mem.validate_consistency()?;
         }
 
-        // Check 8: All exists memories are internally consistent
+        // Check 9: All exists memories are internally consistent
         for exists_mem in &self.exists_memories {
             exists_mem.validate_consistency()?;
         }
@@ -2577,7 +2603,7 @@ mod proptests {
             parent_slot: usize,
         },
         /// Create a terminal node attached to the parent at `parent_slot`.
-        MakeTerminal { parent_slot: usize, rule_id: u32 },
+        MakeTerminal { parent_slot: usize },
         /// Create a negative node attached to parent at `parent_slot`.
         MakeNegative {
             alpha_idx: usize,
@@ -2593,7 +2619,7 @@ mod proptests {
     fn net_op_strategy() -> impl Strategy<Value = NetOp> {
         prop_oneof![
             3 => (0..4_usize, 0..8_usize).prop_map(|(a, p)| NetOp::MakeJoin { alpha_idx: a, parent_slot: p }),
-            2 => (0..8_usize, 0..100_u32).prop_map(|(p, r)| NetOp::MakeTerminal { parent_slot: p, rule_id: r }),
+            2 => (0..8_usize).prop_map(|p| NetOp::MakeTerminal { parent_slot: p }),
             2 => (0..4_usize, 0..8_usize).prop_map(|(a, p)| NetOp::MakeNegative { alpha_idx: a, parent_slot: p }),
             2 => (0..4_usize, 0..8_usize).prop_map(|(a, p)| NetOp::MakeExists { alpha_idx: a, parent_slot: p }),
         ]
@@ -2647,10 +2673,11 @@ mod proptests {
                         );
                         created_nodes.push(node_id);
                     }
-                    NetOp::MakeTerminal { parent_slot, rule_id } => {
+                    NetOp::MakeTerminal { parent_slot } => {
                         let parent = created_nodes[parent_slot % num_nodes];
-                        let node_id =
-                            net.create_terminal_node(parent, RuleId(rule_id), Salience::DEFAULT);
+                        // Each rule has one terminal.
+                        let rule = RuleId(net.next_node_id);
+                        let node_id = net.create_terminal_node(parent, rule, Salience::DEFAULT);
                         prop_assert!(net.get_node(node_id).is_some(),
                             "newly created terminal node must exist");
                         // Terminal nodes are not added to created_nodes as parents
@@ -2752,10 +2779,11 @@ mod proptests {
                         created_nodes.push(node_id);
                         (Some(node_id), parent)
                     }
-                    NetOp::MakeTerminal { parent_slot, rule_id } => {
+                    NetOp::MakeTerminal { parent_slot } => {
                         let parent = created_nodes[parent_slot % num_nodes];
-                        let node_id =
-                            net.create_terminal_node(parent, RuleId(rule_id), Salience::DEFAULT);
+                        // Each rule has one terminal.
+                        let rule = RuleId(net.next_node_id);
+                        let node_id = net.create_terminal_node(parent, rule, Salience::DEFAULT);
                         (Some(node_id), parent)
                     }
                     NetOp::MakeNegative { alpha_idx, parent_slot } => {

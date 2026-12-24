@@ -91,7 +91,8 @@ regressions, and they rarely show up in a small test.
   `NodeId` or `RuleId` must be cleaned up in all three of `retract_fact`,
   `remove_rules` (including alpha-memory remapping) and `clear_working_memory`.
   It must also be covered by `validate_consistency`. Existing holders show the
-  scale: agenda indexes, beta variable indexes, `late_orders`, token births,
+  scale: agenda indexes, the terminals of the rules, beta variable indexes,
+  `late_orders`, token births,
   negative/exists maps (with `block_order`) and the parents, groups and holding
   results of NCC memories.
 - **Snapshot state is untrusted input** (`snapshot.rs`).

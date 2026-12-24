@@ -639,26 +639,17 @@ impl ReteNetwork {
         }
     }
 
-    /// The match of an activation with its bindings numbered as its rule does.
+    /// The match of an activation with its bindings numbered as its rule does. Any
+    /// number of rules can end at the node of the match.
     #[must_use]
     #[doc(hidden)]
     pub fn rule_match(&self, rule: RuleId, token: TokenId) -> Option<Token> {
-        let mut found = self.token_store.get(token)?.clone();
-        let children = self.beta.get_node(found.owner_node)?.child_nodes()?;
-        let terminal = children
-            .iter()
-            .find_map(|&child| match self.beta.get_node(child) {
-                Some(BetaNode::Terminal {
-                    rule: other,
-                    variables,
-                    ..
-                }) if *other == rule => Some(variables),
-                _ => None,
-            });
-        if let Some(Cow::Owned(bindings)) = terminal.map(|it| it.view(&found.bindings)) {
-            found.bindings = bindings;
-        }
-        Some(found)
+        let found = self.token_store.get(token)?;
+        let variables = self.beta.rule_variables(rule)?;
+        Some(Token {
+            bindings: variables.view(&found.bindings).into_owned(),
+            ..*found
+        })
     }
 
     /// Return whether a rule's retained network nodes have been disabled.
