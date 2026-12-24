@@ -859,8 +859,9 @@ silent before and still return the same values:
   `:(> ?n 1)&$?y` equals a `$?y` that holds just this value. It used to match
   nothing, and `~$?y` every value. In a single-valued slot, a field that starts
   with a test or a `~` may now name a `$?` variable; it used to be rejected.
-- An ordered fact may have the name of a deftemplate that its module does not see.
-  It used to be rejected.
+- An ordered fact may have the name of a deftemplate that its module does not see,
+  also one that the host asserts, for which the current module counts. It used to be
+  rejected.
 
 ## Pre-1.0 retract targets
 

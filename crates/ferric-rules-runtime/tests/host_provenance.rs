@@ -372,15 +372,84 @@ fn owned_template_facts_cannot_escape_changed_primitive_constraints() {
 }
 
 #[test]
-fn ordered_host_names_cannot_bypass_private_or_qualified_templates() {
+fn ordered_host_names_cannot_bypass_visible_or_qualified_templates() {
     let mut engine =
         Engine::with_rules("(defmodule PRIVATE) (deftemplate PRIVATE::item (slot value))").unwrap();
+    engine.eval_str("(set-current-module PRIVATE)").unwrap();
     for relation in ["item", "PRIVATE::item", "MAIN::item"] {
         assert!(matches!(
             engine.assert_ordered(relation, 7_i64),
             Err(EngineError::InvalidHostValue(_))
         ));
     }
+    engine.eval_str("(set-current-module MAIN)").unwrap();
+    for relation in ["PRIVATE::item", "MAIN::item"] {
+        assert!(matches!(
+            engine.assert_ordered(relation, 7_i64),
+            Err(EngineError::InvalidHostValue(_))
+        ));
+    }
+    assert_eq!(engine.fact_count(), 0);
+}
+
+#[test]
+fn ordered_host_facts_share_a_name_with_a_hidden_template_as_source_facts_do() {
+    let mut engine = Engine::with_rules(
+        "(defmodule A) (deftemplate A::t (slot v))
+         (defmodule B) (defrule B::r (t $?x) => (assert (seen $?x)))",
+    )
+    .unwrap();
+    engine.eval_str("(set-current-module B)").unwrap();
+    engine.load_str("(assert (t 1))").unwrap();
+    engine.eval_str("(assert (t 2))").unwrap();
+    engine.assert_ordered("t", 3_i64).unwrap();
+
+    // The facts can come back, also while a module is current that sees the
+    // deftemplate.
+    engine.eval_str("(set-current-module A)").unwrap();
+    let handles: Vec<_> = engine.find_facts("t").unwrap();
+    let handles: Vec<_> = handles.into_iter().map(|(handle, _)| handle).collect();
+    assert_eq!(handles.len(), 3);
+    for handle in handles {
+        let captured = engine.get_fact_owned(handle).unwrap().unwrap();
+        engine.retract(handle).unwrap();
+        engine.assert(captured).unwrap();
+    }
+    assert!(matches!(
+        engine.assert_ordered("t", 4_i64),
+        Err(EngineError::InvalidHostValue(_))
+    ));
+    engine.eval_str("(focus B)").unwrap();
+    engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(engine.find_facts("seen").unwrap().len(), 3);
+}
+
+#[test]
+fn an_ordered_host_fact_gives_the_current_module_the_relation_of_a_hidden_template() {
+    let mut engine =
+        Engine::with_rules("(defmodule A) (deftemplate A::t (slot v)) (defmodule B)").unwrap();
+    engine.eval_str("(set-current-module B)").unwrap();
+    engine.assert_ordered("t", 1_i64).unwrap();
+    let error = engine
+        .load_str("(deftemplate B::t (slot v))")
+        .unwrap_err()
+        .remove(0);
+    assert!(
+        error.to_string().contains("ordered relation is in use"),
+        "{error}"
+    );
+
+    // Y would see the relation of X beside its own deftemplate.
+    let mut engine = Engine::with_rules(
+        "(defmodule X (export ?ALL))
+         (defmodule Y (import X ?ALL))
+         (deftemplate Y::t (slot v))",
+    )
+    .unwrap();
+    engine.eval_str("(set-current-module X)").unwrap();
+    let error = engine.assert_ordered("t", 1_i64).unwrap_err();
+    assert!(matches!(error, EngineError::InvalidHostValue(_)));
+    assert!(error.to_string().contains("[CSTRCPSR3]"), "{error}");
     assert_eq!(engine.fact_count(), 0);
 }
 
