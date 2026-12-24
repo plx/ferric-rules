@@ -147,7 +147,7 @@ fn invalid_at(span: Span, message: &str) -> LoadError {
     ))
 }
 
-fn expression_span(expression: &ActionExpr) -> Span {
+pub(crate) fn expression_span(expression: &ActionExpr) -> Span {
     match expression {
         ActionExpr::Literal(literal) => literal.span,
         ActionExpr::FunctionCall(call) => call.span,

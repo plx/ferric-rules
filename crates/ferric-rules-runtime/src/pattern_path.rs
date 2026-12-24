@@ -69,14 +69,31 @@ struct Field {
     access: FieldAccess,
 }
 
+/// A variable that a query or loop binds.
+struct Local {
+    /// A loop may have an unnamed one.
+    name: Option<String>,
+    /// Whether it is a member of a query, so that `?name:slot` reads a slot of it.
+    is_member: bool,
+}
+
+impl Local {
+    fn of_loop(name: Option<String>) -> Self {
+        Self {
+            name,
+            is_member: false,
+        }
+    }
+}
+
 struct PathBuilder<'e> {
     engine: &'e mut Engine,
     module: ModuleId,
     /// The latest field to bind each variable of the pattern.
     bound: HashMap<String, FieldAccess>,
     /// The variables of the queries and loops around the current part of an
-    /// expression, outermost first. A loop may have an unnamed one.
-    locals: Vec<Option<String>>,
+    /// expression, outermost first.
+    locals: Vec<Local>,
     /// Whether the current expression refers to a variable that neither the
     /// pattern nor the expression binds, so an earlier pattern must.
     joined: bool,
@@ -486,7 +503,10 @@ impl PathBuilder<'_> {
                 let mut templates = Vec::with_capacity(members.len());
                 for member in members {
                     let member = member.as_list().unwrap_or_default();
-                    locals.push(member.first().and_then(variable).map(str::to_owned));
+                    locals.push(Local {
+                        name: member.first().and_then(variable).map(str::to_owned),
+                        is_member: true,
+                    });
                     let restrictions = member.iter().skip(1).map(|it| self.restriction(it));
                     templates.push(ExpressionKey::list(restrictions.collect::<Result<_, _>>()?));
                 }
@@ -508,7 +528,7 @@ impl PathBuilder<'_> {
                     Some((first, bounds)) if variable(first).is_some() => (variable(first), bounds),
                     _ => (None, std::slice::from_ref(range)),
                 };
-                locals.push(counter.map(str::to_owned));
+                locals.push(Local::of_loop(counter.map(str::to_owned)));
                 if let [_] = bounds {
                     let start = ExpressionToken::Constant(AtomKey::Integer(1));
                     keys.push(ExpressionKey::new(start));
@@ -556,11 +576,12 @@ impl PathBuilder<'_> {
         let Some((member, slot)) = name.split_once(':') else {
             return Ok(None);
         };
-        let innermost = |name| {
+        let innermost = |name, is_member| {
             let mut locals = self.locals.iter();
-            locals.rposition(|local| local.as_deref() == Some(name))
+            locals.rposition(|it| it.is_member == is_member && it.name.as_deref() == Some(name))
         };
-        let Some(index) = innermost(member).filter(|&index| innermost(name) < Some(index)) else {
+        let index = innermost(member, true).filter(|&index| innermost(name, false) < Some(index));
+        let Some(index) = index else {
             return Ok(None);
         };
         let slot = self.constant(&LiteralKind::Symbol(slot.to_owned()))?;
@@ -577,7 +598,7 @@ impl PathBuilder<'_> {
     fn atom(&mut self, atom: &Atom) -> Result<ExpressionToken, LoadError> {
         let literal = match atom {
             Atom::SingleVar(name) | Atom::MultiVar(name) => {
-                let local = |local: &Option<String>| local.as_ref() == Some(name);
+                let local = |local: &Local| local.name.as_ref() == Some(name);
                 if let Some(index) = self.locals.iter().rposition(local) {
                     return Ok(ExpressionToken::Local(index));
                 }
@@ -643,12 +664,13 @@ fn variable(expression: &SExpr) -> Option<&str> {
 
 /// The variables for the elements that `progn$` and `foreach` visit and for
 /// their positions.
-fn element_locals(element: Option<&SExpr>) -> [Option<String>; 2] {
+fn element_locals(element: Option<&SExpr>) -> [Local; 2] {
     let name = element.and_then(variable);
     [
         name.map(str::to_owned),
         name.map(|name| format!("{name}-index")),
     ]
+    .map(Local::of_loop)
 }
 
 fn without_do(body: &[SExpr]) -> &[SExpr] {

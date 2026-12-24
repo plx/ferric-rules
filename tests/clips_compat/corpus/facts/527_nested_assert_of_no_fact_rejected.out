@@ -1,0 +1,7 @@
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for RHS patterns.
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (assert (o (assert 1

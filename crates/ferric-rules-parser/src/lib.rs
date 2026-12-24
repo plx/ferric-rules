@@ -52,10 +52,10 @@ pub use sexpr::{
 };
 pub use span::{FileId, Position, Span};
 pub use stage2::{
-    asserted_relation, field_loop_name, interpret_action_expr, interpret_action_exprs,
-    interpret_asserted_fields, interpret_constructs, Action, ActionExpr, AllowedValueSet,
-    Cardinality, Constraint, Construct, DefaultValue, FactBody, FactSlotValue, FactValue,
-    FactsConstruct, FunctionCall, FunctionConstruct, GenericConstruct, GlobalConstruct,
+    asserted_relation, check_asserted_relation, field_loop_name, interpret_action_expr,
+    interpret_action_exprs, interpret_asserted_fields, interpret_constructs, Action, ActionExpr,
+    AllowedValueSet, Cardinality, Constraint, Construct, DefaultValue, FactBody, FactSlotValue,
+    FactValue, FactsConstruct, FunctionCall, FunctionConstruct, GenericConstruct, GlobalConstruct,
     GlobalDefinition, ImportSpec, InterpretError, InterpretErrorKind, InterpretResult,
     InterpreterConfig, LiteralKind, LiteralValue, MethodConstruct, MethodParameter,
     ModuleConstruct, ModuleSpec, NumericBound, NumericRange, OrderedFactBody, OrderedPattern,

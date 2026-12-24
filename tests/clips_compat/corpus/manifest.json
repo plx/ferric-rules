@@ -17604,6 +17604,34 @@
         "recoverable-notice"
       ],
       "recoverable_relation_notices": true
+    },
+    {
+      "path": "facts/527_slot_named_assert.clp",
+      "level": "boundary",
+      "covers": [
+        "assert",
+        "modify",
+        "deftemplate",
+        "facts"
+      ]
+    },
+    {
+      "path": "facts/527_nested_assert_of_no_fact_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "assert",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/526_nested_loops_read_their_own_variables.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "progn$",
+        "any-factp"
+      ]
     }
   ]
 }

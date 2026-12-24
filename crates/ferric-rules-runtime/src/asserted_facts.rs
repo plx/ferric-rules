@@ -13,12 +13,24 @@
 
 use std::borrow::Cow;
 
-use ferric_rules_parser::{ActionExpr, FunctionCall, LiteralKind, Span};
+use ferric_rules_parser::{
+    check_asserted_relation, ActionExpr, FunctionCall, InterpretError, LiteralKind, Span,
+};
 
+use crate::effects::evaluated_arguments;
 use crate::engine::Engine;
 use crate::evaluator::COMPACT_FACT_SLOT_REF;
+use crate::fact_initializer::expression_span;
 use crate::loader::{LoadError, TemplateLookupError};
 use crate::modules::ModuleId;
+
+/// Why CLIPS refuses the relation of an asserted fact.
+pub(crate) enum RefusedRelation {
+    /// It has a module qualifier.
+    Qualified,
+    /// It is the name of a conditional element.
+    Reserved(InterpretError),
+}
 
 impl Engine {
     /// Check the facts that `expression` asserts, and drop the `=` before each
@@ -34,8 +46,10 @@ impl Engine {
             has_equals |= equals_sign(next).is_some();
             if let ActionExpr::FunctionCall(call) = next {
                 self.check_asserted_relations(call, module)?;
+                pending.extend(evaluated_arguments(self, module, call));
+            } else {
+                next.push_children(&mut pending);
             }
-            next.push_children(&mut pending);
         }
         if !has_equals {
             return Ok(Cow::Borrowed(expression));
@@ -55,10 +69,51 @@ impl Engine {
         while let Some(expression) = pending.pop() {
             if let ActionExpr::FunctionCall(call) = expression {
                 self.read_facts_of_call(call, module)?;
+                self.push_evaluated_arguments(call, module, &mut pending);
+            } else {
+                expression.push_children_mut(&mut pending);
             }
-            expression.push_children_mut(&mut pending);
         }
         Ok(())
+    }
+
+    /// Append what [`evaluated_arguments`] finds, to change it.
+    fn push_evaluated_arguments<'a>(
+        &self,
+        call: &'a mut FunctionCall,
+        module: ModuleId,
+        pending: &mut Vec<&'a mut ActionExpr>,
+    ) {
+        fn push_slots<'a>(slots: &'a mut [ActionExpr], pending: &mut Vec<&'a mut ActionExpr>) {
+            for slot in slots {
+                match slot {
+                    ActionExpr::FunctionCall(slot) => pending.extend(&mut slot.args),
+                    other => pending.push(other),
+                }
+            }
+        }
+        match call.name.as_str() {
+            "assert" => {
+                for fact in &mut call.args {
+                    let ActionExpr::FunctionCall(fact) = fact else {
+                        pending.push(fact);
+                        continue;
+                    };
+                    if self.resolve_template_id(&fact.name, module).is_ok() {
+                        push_slots(&mut fact.args, pending);
+                    } else {
+                        pending.extend(&mut fact.args);
+                    }
+                }
+            }
+            "modify" | "duplicate" => {
+                if let Some((target, slots)) = call.args.split_first_mut() {
+                    pending.push(target);
+                    push_slots(slots, pending);
+                }
+            }
+            _ => pending.extend(&mut call.args),
+        }
     }
 
     /// [`Self::read_asserted_facts`] for an action of a rule.
@@ -68,7 +123,9 @@ impl Engine {
         module: ModuleId,
     ) -> Result<(), LoadError> {
         self.read_facts_of_call(call, module)?;
-        self.read_facts_of_body(call.args.iter_mut(), module)
+        let mut arguments = Vec::new();
+        self.push_evaluated_arguments(call, module, &mut arguments);
+        self.read_facts_of_body(arguments.into_iter(), module)
     }
 
     /// Whether `name` has a module qualifier and names no visible template.
@@ -76,23 +133,29 @@ impl Engine {
         name.contains("::") && self.resolve_template_id(name, module).is_err()
     }
 
-    /// Whether `expression` asserts a fact of a relation that
-    /// [`Self::refuses_qualifier`] refuses.
-    pub(crate) fn asserts_refused_qualifier(
+    /// A relation of a fact that `expression` asserts and CLIPS refuses, if any.
+    pub(crate) fn refused_relation(
         &self,
         expression: &ActionExpr,
         module: ModuleId,
-    ) -> bool {
+    ) -> Option<RefusedRelation> {
         let mut pending = vec![expression];
         while let Some(next) = pending.pop() {
-            if let ActionExpr::FunctionCall(call) = next {
-                if asserted_facts(call).any(|fact| self.refuses_qualifier(&fact.name, module)) {
-                    return true;
+            let ActionExpr::FunctionCall(call) = next else {
+                next.push_children(&mut pending);
+                continue;
+            };
+            for fact in asserted_facts(call) {
+                if let Err(error) = check_asserted_relation(&fact.name, fact.span) {
+                    return Some(RefusedRelation::Reserved(error));
+                }
+                if self.refuses_qualifier(&fact.name, module) {
+                    return Some(RefusedRelation::Qualified);
                 }
             }
-            next.push_children(&mut pending);
+            pending.extend(evaluated_arguments(self, module, call));
         }
-        false
+        None
     }
 
     /// Refuse a module qualifier on a relation that names no visible template.
@@ -123,8 +186,21 @@ impl Engine {
         call: &FunctionCall,
         module: ModuleId,
     ) -> Result<(), LoadError> {
-        asserted_facts(call)
-            .try_for_each(|fact| self.check_relation_qualifier(&fact.name, module, &fact.span))
+        if call.name != "assert" {
+            return Ok(());
+        }
+        // The parser leaves an `assert` in the fields of a fact unchecked if it can
+        // only be a slot. Here it is known to be a call.
+        call.args.iter().try_for_each(|fact| match fact {
+            ActionExpr::FunctionCall(fact) if fact.name != COMPACT_FACT_SLOT_REF => {
+                check_asserted_relation(&fact.name, fact.span).map_err(LoadError::Interpret)?;
+                self.check_relation_qualifier(&fact.name, module, &fact.span)
+            }
+            other => Err(Self::compile_error_at(
+                &expression_span(other),
+                "[PRNTUTIL2] Syntax Error: Check appropriate syntax for RHS patterns: expected fact (list)",
+            )),
+        })
     }
 
     fn read_facts_of_call(

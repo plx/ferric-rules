@@ -6,6 +6,7 @@ use ferric_rules_parser::{
     InterpretErrorKind, ParseResult, SExpr,
 };
 
+use crate::asserted_facts::RefusedRelation;
 use crate::effects::dynamic_module;
 use crate::engine::Engine;
 use crate::evaluator::{self, boolean, EvalContext, EvalError, RuntimeExpr, SourceSpan};
@@ -300,6 +301,11 @@ fn read_fact(engine: &Engine, fact: SExpr, module: ModuleId) -> Result<ActionExp
     let qualified = || {
         RejectedFact::Relation("\n[MODULDEF1] Illegal use of the module specifier.\n".to_owned())
     };
+    let reserved = |error: &InterpretError| {
+        // CLIPS breaks this line.
+        let text = error.message.replace(" meaning and ", " meaning\nand ");
+        RejectedFact::Relation(format!("\n{text}\n"))
+    };
     let span = fact.span();
     let relation = fact
         .as_list()
@@ -311,18 +317,17 @@ fn read_fact(engine: &Engine, fact: SExpr, module: ModuleId) -> Result<ActionExp
     let expression =
         interpret_action_expr(&SExpr::List(vec![assert, fact], span)).map_err(|error| {
             if error.kind == InterpretErrorKind::ReservedName {
-                // CLIPS breaks this line.
-                let text = error.message.replace(" meaning and ", " meaning\nand ");
-                RejectedFact::Relation(format!("\n{text}\n"))
+                reserved(&error)
             } else {
                 RejectedFact::Syntax(error)
             }
         })?;
     // The fields may assert facts of their own.
-    if engine.asserts_refused_qualifier(&expression, module) {
-        return Err(qualified());
+    match engine.refused_relation(&expression, module) {
+        Some(RefusedRelation::Qualified) => Err(qualified()),
+        Some(RefusedRelation::Reserved(error)) => Err(reserved(&error)),
+        None => Ok(expression),
     }
-    Ok(expression)
 }
 
 /// Evaluate prepared `eval`/`assert-string` source in a fresh local scope.

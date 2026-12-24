@@ -1941,8 +1941,16 @@ fn reject_reserved_name(name: &str, role: &str, span: Span) -> Result<(), Interp
 /// of a conditional element.
 pub fn asserted_relation(expr: &SExpr) -> Result<&str, InterpretError> {
     let name = relation_name(expr, "fact relation or template name (symbol)")?;
-    reject_reserved_name(name, "a relation name", expr.span())?;
+    check_asserted_relation(name, expr.span())?;
     Ok(name)
+}
+
+/// Refuse the name of a conditional element as that of an asserted relation.
+///
+/// # Errors
+/// Returns an error of kind [`InterpretErrorKind::ReservedName`] for such a name.
+pub fn check_asserted_relation(name: &str, span: Span) -> Result<(), InterpretError> {
+    reject_reserved_name(name, "a relation name", span)
 }
 
 /// The first field of a pattern or fact: any symbol but `=` and `:`, which
@@ -2460,11 +2468,35 @@ fn interpret_asserted_fact(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
     let Some([relation, fields @ ..]) = expr.as_list() else {
         return Err(InterpretError::expected("fact (list)", expr.span()));
     };
+    let fields = asserted_values(fields)?;
     Ok(ActionExpr::FunctionCall(FunctionCall {
         name: asserted_relation(relation)?.to_owned(),
-        args: interpret_asserted_values(fields)?,
+        args: fields
+            .into_iter()
+            .map(interpret_asserted_field)
+            .collect::<Result<_, _>>()?,
         span: expr.span(),
     }))
+}
+
+/// Parse a field of an asserted fact, which is a slot if the fact is of a
+/// template. A list that starts with `assert` but holds no facts can only be a
+/// slot of that name. The loader refuses it in an ordered fact.
+fn interpret_asserted_field(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
+    let is_fact = |expr: &SExpr| match expr.as_list() {
+        Some([relation, fields @ ..]) => {
+            asserted_relation(relation).is_ok() && asserted_values(fields).is_ok()
+        }
+        _ => false,
+    };
+    match expr.as_list() {
+        Some([name, values @ ..])
+            if name.as_symbol() == Some("assert") && !values.iter().all(is_fact) =>
+        {
+            interpret_slot_override(expr)
+        }
+        _ => interpret_action_expr_inner(expr),
+    }
 }
 
 /// Interpret the fields of an asserted fact or slot.
@@ -6406,6 +6438,11 @@ mod tests {
         let assertion = call("(assert (t (v =(f)) =(g)))");
         assert_eq!(slot(&assertion, &[0]), ("t".to_owned(), 2));
         assert_eq!(slot(&assertion, &[0, 0]), ("v".to_owned(), 2));
+        // An `assert` that holds no facts can only be a slot of that name.
+        for values in ["1", "=(f)", "(and TRUE FALSE)"] {
+            let assertion = call(&format!("(assert (t (assert {values})))"));
+            assert_eq!(slot(&assertion, &[0, 0]), ("assert".to_owned(), 1));
+        }
         for source in [
             "(modify ?f (if =(f) x))",
             "(printout t (duplicate ?f (if =(f) x)))",
