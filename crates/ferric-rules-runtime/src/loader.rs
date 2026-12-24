@@ -3573,6 +3573,8 @@ impl Engine {
     /// - `exists(A, or(B, C))` → `not(and(not(and(A, B)), not(and(A, C))))`:
     ///   `exists` is one boolean condition, so it is rewritten as its double
     ///   negation instead of being split into separately firing rule variants.
+    /// - `forall(P, Q ...)` → `not(and(P, not(and(Q ...))))`, as the CLIPS
+    ///   parser reads it.
     fn normalize_nested_or_ces(rule: &RuleConstruct) -> RuleConstruct {
         let patterns = Self::normalize_conjunction(&rule.patterns);
 
@@ -3748,6 +3750,9 @@ impl Engine {
                 }
                 vec![Pattern::Exists(body, *span)]
             }
+            Pattern::Forall(children, span) => {
+                Self::normalize_pattern(&Self::forall_negation(children, *span))
+            }
             Pattern::Assigned {
                 variable,
                 pattern: inner,
@@ -3763,6 +3768,17 @@ impl Engine {
             // All other patterns pass through unchanged
             _ => vec![pattern.clone()],
         }
+    }
+
+    /// The negation that CLIPS parses `(forall condition requirement ...)` into.
+    fn forall_negation(children: &[Pattern], span: Span) -> Pattern {
+        let (condition, requirements) = children.split_at(1.min(children.len()));
+        let requirement_span = requirements.iter().map(pattern_source_span).copied();
+        let requirement_span = requirement_span.reduce(Span::merge).unwrap_or(span);
+        let requirement = Pattern::And(requirements.to_vec(), requirement_span);
+        let mut counterexample = condition.to_vec();
+        counterexample.push(Pattern::Not(Box::new(requirement), requirement_span));
+        Pattern::Not(Box::new(Pattern::And(counterexample, span)), span)
     }
 
     /// Turn a fact-free quantified CE into its boolean test. This helper is
@@ -3782,6 +3798,9 @@ impl Engine {
                 let conjunction = Pattern::And(children.clone(), *span);
                 let negated = Pattern::Not(Box::new(conjunction), *span);
                 return Self::test_only_pattern_expression(&Pattern::Not(Box::new(negated), *span));
+            }
+            Pattern::Forall(children, span) => {
+                return Self::test_only_pattern_expression(&Self::forall_negation(children, *span));
             }
             Pattern::And(children, span) => (
                 "and",
@@ -4202,109 +4221,9 @@ impl Engine {
                 generated_tests.push(runtime_expr);
                 Ok(CompilableCondition::Predicate { condition_index })
             }
-            Pattern::Forall(sub_patterns, span) => {
-                // forall takes exactly 2 sub-patterns (condition + then-clause).
-                if sub_patterns.len() != 2 {
-                    return Err(Self::unsupported_pattern(
-                        "forall",
-                        span,
-                        &format!(
-                            "forall supports exactly one condition and one then-clause, got {} sub-patterns",
-                            sub_patterns.len()
-                        ),
-                    ));
-                }
-
-                let consequent_test = Self::test_only_pattern_expression(&sub_patterns[1]);
-                // The antecedent and fact consequent remain single patterns;
-                // a fact-free consequent is evaluated for each antecedent tuple.
-                for (index, sub) in sub_patterns.iter().enumerate() {
-                    if index == 1 && consequent_test.is_some() {
-                        continue;
-                    }
-                    match sub {
-                        Pattern::Ordered(_) | Pattern::Template(_) => {}
-                        Pattern::Forall(_, inner_span) => {
-                            return Err(Self::unsupported_pattern(
-                                "forall",
-                                inner_span,
-                                "nested forall is not supported",
-                            ));
-                        }
-                        _ => {
-                            return Err(Self::unsupported_pattern(
-                                "forall",
-                                span,
-                                "forall sub-patterns must be simple fact patterns (ordered or template)",
-                            ));
-                        }
-                    }
-                }
-
-                // forall(P, Q) holds while no P lacks a matching Q.
-                let mut conditions = self.translate_quantified_pattern(
-                    &sub_patterns[0],
-                    false,
-                    false,
-                    generated_tests,
-                    rule_variables,
-                    test_condition_base,
-                    embedded_generated_tests,
-                )?;
-                if let Some(expression) = consequent_test {
-                    let expression_ast = ferric_rules_parser::interpret_action_expr(&expression)
-                        .map_err(LoadError::Interpret)?;
-                    let test = crate::evaluator::from_action_expr(
-                        &expression_ast,
-                        &mut self.symbol_table,
-                        &self.config,
-                    )
-                    .map_err(|error| Self::compile_error_at(span, &error.to_string()))?;
-                    let local_index = generated_tests.len();
-                    let condition_index = test_condition_base
-                        .checked_add(local_index)
-                        .and_then(|index| u32::try_from(index).ok())
-                        .ok_or_else(|| {
-                            Self::compile_error_at(span, "too many test CEs in one rule")
-                        })?;
-                    generated_tests.push(crate::evaluator::RuntimeExpr::Call {
-                        name: "not".to_owned(),
-                        args: vec![test],
-                        span: Some(crate::evaluator::SourceSpan {
-                            line: expression.span().start.line,
-                            column: expression.span().start.column,
-                        }),
-                    });
-                    embedded_generated_tests.insert(local_index);
-                    conditions.push(CompilableCondition::Predicate { condition_index });
-                } else {
-                    conditions.extend(self.translate_quantified_pattern(
-                        &sub_patterns[1],
-                        true,
-                        false,
-                        generated_tests,
-                        rule_variables,
-                        test_condition_base,
-                        embedded_generated_tests,
-                    )?);
-                }
-                Ok(CompilableCondition::Ncc(conditions))
+            Pattern::Forall(_, span) | Pattern::And(_, span) | Pattern::Or(_, span) => {
+                Err(Self::unnormalized_condition(span))
             }
-            Pattern::And(_, span) => Err(Self::unsupported_pattern(
-                "and",
-                span,
-                "internal invariant violated: and groups are flattened during normalization",
-            )),
-            Pattern::Logical(_, span) => Err(Self::unsupported_pattern(
-                "logical",
-                span,
-                "truth maintenance is not implemented",
-            )),
-            Pattern::Or(_, span) => Err(Self::unsupported_pattern(
-                "or",
-                span,
-                "internal invariant violated: or CEs are expanded into rule variants during normalization",
-            )),
             _ => Ok(CompilableCondition::Pattern(self.translate_pattern(
                 pattern,
                 generated_tests,
@@ -4513,51 +4432,7 @@ impl Engine {
             }
             Pattern::Assigned { pattern, .. } => {
                 // Unwrap the assignment and compile the inner pattern
-                self.translate_pattern(
-                    pattern,
-                    generated_tests,
-                    rule_variables,
-                )
-            }
-            Pattern::Not(inner, _span) => {
-                // Unwrap the inner pattern and set negated flag
-                let mut compilable = self.translate_pattern(
-                    inner,
-                    generated_tests,
-                    rule_variables,
-                )?;
-                compilable.negated = true;
-                Ok(compilable)
-            }
-            Pattern::Exists(patterns, span) => {
-                // For single-pattern exists, compile as an exists pattern
-                if patterns.len() == 1 {
-                    let mut compilable = self.translate_pattern(
-                        &patterns[0],
-                        generated_tests,
-                        rule_variables,
-                    )?;
-                    compilable.exists = true;
-                    Ok(compilable)
-                } else {
-                    Err(Self::unsupported_pattern(
-                        "exists",
-                        span,
-                        &format!(
-                            "multi-pattern exists is not supported yet (received {} patterns)",
-                            patterns.len()
-                        ),
-                    ))
-                }
-            }
-            Pattern::Test(_, span) => {
-                // Safety net: test CEs should be intercepted in translate_rule_construct
-                // before reaching translate_pattern.  If we get here something has gone wrong.
-                Err(Self::unsupported_pattern(
-                    "test",
-                    span,
-                    "test cannot be used in this nested pattern position",
-                ))
+                self.translate_pattern(pattern, generated_tests, rule_variables)
             }
             Pattern::Template(template) => {
                 let current_module = self.module_registry.current_module();
@@ -4742,27 +4617,27 @@ impl Engine {
                 })
             }
 
-            Pattern::Forall(_, span) => Err(Self::unsupported_pattern(
-                "forall",
-                span,
-                "forall is not supported in this nested pattern position",
-            )),
-            Pattern::And(_, span) => Err(Self::unsupported_pattern(
-                "and",
-                span,
-                "internal invariant violated: and groups are flattened during normalization",
-            )),
             Pattern::Logical(_, span) => Err(Self::unsupported_pattern(
                 "logical",
                 span,
                 "truth maintenance is not implemented",
             )),
-            Pattern::Or(_, span) => Err(Self::unsupported_pattern(
-                "or",
-                span,
-                "internal invariant violated: or CEs are expanded into rule variants during normalization",
-            )),
+            Pattern::Not(_, span)
+            | Pattern::Exists(_, span)
+            | Pattern::Forall(_, span)
+            | Pattern::Test(_, span)
+            | Pattern::And(_, span)
+            | Pattern::Or(_, span) => Err(Self::unnormalized_condition(span)),
         }
+    }
+
+    /// Normalization leaves no such conditional element in this position.
+    fn unnormalized_condition(span: &Span) -> LoadError {
+        Self::unsupported_pattern(
+            "conditional element",
+            span,
+            "internal invariant violated: normalization did not rewrite this condition",
+        )
     }
 
     /// Literal constraints must be valid even when negated or part of an OR.
@@ -5631,16 +5506,17 @@ impl Engine {
 
 /// Validate source conditional elements before normalization and Rete compilation.
 ///
-/// `not`, `exists`, and `forall` each consume one nesting level. Grouping CEs
-/// and fact-address assignments are transparent. Retained nesting/operand limits
-/// report the source construct that violates them, before lowering loses spans.
+/// `not`, `exists`, and `forall` each consume one nesting level, but two of
+/// three directly nested `not`s cancel, as in CLIPS. Grouping CEs and
+/// fact-address assignments are transparent. An error is located at the source
+/// construct that exceeds the limit, before lowering loses spans.
 fn validate_rule_patterns(
     patterns: &[Pattern],
     max_nesting_depth: usize,
 ) -> Vec<ferric_rules_core::PatternValidationError> {
     let mut errors = Vec::new();
     for pattern in patterns {
-        validate_pattern_recursive(pattern, 0, max_nesting_depth, false, false, &mut errors);
+        validate_pattern_recursive(pattern, 0, max_nesting_depth, &mut errors);
     }
     errors
 }
@@ -5649,10 +5525,9 @@ fn validate_pattern_recursive(
     pattern: &Pattern,
     depth: usize,
     max_depth: usize,
-    inside_forall: bool,
-    inside_not_or_exists: bool,
     errors: &mut Vec<ferric_rules_core::PatternValidationError>,
 ) {
+    let pattern = without_cancelled_negations(pattern);
     let quantified = matches!(
         pattern,
         Pattern::Not(..) | Pattern::Exists(..) | Pattern::Forall(..)
@@ -5668,133 +5543,34 @@ fn validate_pattern_recursive(
         );
     }
     match pattern {
-        Pattern::Not(inner, _) => {
-            validate_pattern_recursive(inner, child_depth, max_depth, inside_forall, true, errors);
+        Pattern::Not(inner, _) | Pattern::Assigned { pattern: inner, .. } => {
+            validate_pattern_recursive(inner, child_depth, max_depth, errors);
         }
-        Pattern::Exists(children, _) => {
+        Pattern::Exists(children, _)
+        | Pattern::Forall(children, _)
+        | Pattern::And(children, _)
+        | Pattern::Logical(children, _)
+        | Pattern::Or(children, _) => {
             for child in children {
-                validate_pattern_recursive(
-                    child,
-                    child_depth,
-                    max_depth,
-                    inside_forall,
-                    true,
-                    errors,
-                );
-            }
-        }
-        Pattern::Forall(children, span) => {
-            if inside_forall {
-                push_pattern_restriction(
-                    errors,
-                    span,
-                    ferric_rules_core::PatternViolation::NestedForall,
-                );
-            }
-            if inside_not_or_exists {
-                push_pattern_restriction(
-                    errors,
-                    span,
-                    ferric_rules_core::PatternViolation::UnsupportedNestingCombination {
-                        description: "forall inside not or exists is not supported; place forall in a positive rule condition".to_owned(),
-                    },
-                );
-            }
-            validate_forall_operands(children, span, errors);
-            for child in children {
-                validate_pattern_recursive(
-                    child,
-                    child_depth,
-                    max_depth,
-                    true,
-                    inside_not_or_exists,
-                    errors,
-                );
-            }
-        }
-        Pattern::Assigned { pattern: inner, .. } => {
-            validate_pattern_recursive(
-                inner,
-                depth,
-                max_depth,
-                inside_forall,
-                inside_not_or_exists,
-                errors,
-            );
-        }
-        Pattern::And(children, _) | Pattern::Logical(children, _) | Pattern::Or(children, _) => {
-            for child in children {
-                validate_pattern_recursive(
-                    child,
-                    depth,
-                    max_depth,
-                    inside_forall,
-                    inside_not_or_exists,
-                    errors,
-                );
+                validate_pattern_recursive(child, child_depth, max_depth, errors);
             }
         }
         Pattern::Ordered(..) | Pattern::Template(..) | Pattern::Test(..) => {}
     }
 }
 
-fn validate_forall_operands(
-    children: &[Pattern],
-    span: &ferric_rules_parser::Span,
-    errors: &mut Vec<ferric_rules_core::PatternValidationError>,
-) {
-    if children.len() != 2 {
-        push_pattern_restriction(
-            errors,
-            span,
-            ferric_rules_core::PatternViolation::UnsupportedNestingCombination {
-                description: format!("forall requires exactly one fact condition and one fact-or-test then-clause; received {} conditional elements", children.len()),
-            },
-        );
-        return;
+/// `(not (not (not X)))` is `(not X)`.
+fn without_cancelled_negations(mut pattern: &Pattern) -> &Pattern {
+    while let Pattern::Not(second, _) = pattern {
+        let Pattern::Not(third, _) = second.as_ref() else {
+            break;
+        };
+        if !matches!(third.as_ref(), Pattern::Not(..)) {
+            break;
+        }
+        pattern = third;
     }
-    if !matches!(
-        children[0],
-        Pattern::Ordered(..) | Pattern::Template(..) | Pattern::Forall(..)
-    ) {
-        push_pattern_restriction(
-            errors,
-            pattern_source_span(&children[0]),
-            ferric_rules_core::PatternViolation::ForallConditionNotSinglePattern,
-        );
-    }
-    if !matches!(
-        children[1],
-        Pattern::Ordered(..) | Pattern::Template(..) | Pattern::Forall(..)
-    ) && !is_pure_test_condition(&children[1])
-    {
-        push_pattern_restriction(
-            errors,
-            pattern_source_span(&children[1]),
-            ferric_rules_core::PatternViolation::UnsupportedNestingCombination {
-                description: "forall then-clause must be a single fact pattern or a test-only condition; fact conditions inside not, or, and, or exists are not supported here".to_owned(),
-            },
-        );
-    }
-}
-
-/// Test-only quantified trees lower to a predicate. Logical CEs never qualify:
-/// they remain unsupported and must not disappear during normalization.
-/// Derived from the lowering itself so validation and normalization agree.
-fn is_pure_test_condition(pattern: &Pattern) -> bool {
-    Engine::test_only_pattern_expression(pattern).is_some()
-}
-
-fn push_pattern_restriction(
-    errors: &mut Vec<ferric_rules_core::PatternValidationError>,
-    span: &ferric_rules_parser::Span,
-    kind: ferric_rules_core::PatternViolation,
-) {
-    errors.push(ferric_rules_core::PatternValidationError::new(
-        kind,
-        Some(span_to_source_location(span)),
-        ferric_rules_core::ValidationStage::ReteCompilation,
-    ));
+    pattern
 }
 
 fn pattern_source_span(pattern: &Pattern) -> &ferric_rules_parser::Span {
@@ -7939,9 +7715,10 @@ mod proptests {
 
 #[cfg(test)]
 mod pattern_restriction_tests {
-    use super::{is_pure_test_condition, validate_rule_patterns};
+    use super::{validate_rule_patterns, Engine};
     use ferric_rules_parser::{
-        interpret_constructs, parse_sexprs, Construct, FileId, InterpreterConfig, RuleConstruct,
+        interpret_constructs, parse_sexprs, Construct, FileId, InterpreterConfig, Pattern,
+        RuleConstruct,
     };
 
     fn rule(lhs: &str) -> RuleConstruct {
@@ -7954,52 +7731,6 @@ mod pattern_restriction_tests {
             panic!("expected rule");
         };
         rule
-    }
-
-    #[test]
-    fn retained_conditional_element_limits_are_located_through_grouping_wrappers() {
-        for (lhs, code, detail) in [
-            ("(forall (a) (forall (b) (c)))", "E0003", "cannot be nested"),
-            (
-                "(forall (a) (and (forall (b) (c))))",
-                "E0003",
-                "cannot be nested",
-            ),
-            (
-                "(not (and (a) (forall (b) (c))))",
-                "E0005",
-                "inside not or exists",
-            ),
-            (
-                "(exists (a) (and (forall (b) (c))))",
-                "E0005",
-                "inside not or exists",
-            ),
-            (
-                "(forall (a) (b) (c))",
-                "E0005",
-                "exactly one fact condition",
-            ),
-            ("(forall (exists (a)) (b))", "E0002", "single fact pattern"),
-            ("(forall (a) (not (b)))", "E0005", "then-clause must be"),
-            ("(forall (and (a)) (b))", "E0002", "single fact pattern"),
-        ] {
-            let parsed = rule(lhs);
-            let errors = validate_rule_patterns(&parsed.patterns, 4);
-            let error = errors
-                .iter()
-                .find(|error| error.code == code && error.to_string().contains(detail))
-                .unwrap_or_else(|| panic!("{lhs}: {errors:?}"));
-            let location = error
-                .location
-                .expect("source validation retains a location");
-            assert_eq!(location.line, 2, "{lhs}");
-            assert!(location.column >= 3, "{lhs}");
-            assert!(error
-                .suggestion
-                .as_ref()
-                .is_some_and(|suggestion| !suggestion.is_empty()));
-        }
     }
 
     #[test]
@@ -8028,11 +7759,27 @@ mod pattern_restriction_tests {
             errors.iter().any(|error| error.code == "E0001"),
             "forall counts in source depth"
         );
+        // Directly nested negations cancel in pairs, so any number of them has
+        // at most two levels.
+        for (negations, depth) in [(3, 1), (4, 2), (9, 1), (10, 2)] {
+            let lhs = format!("{}(a){}", "(not ".repeat(negations), ")".repeat(negations));
+            let parsed = rule(&lhs);
+            assert!(validate_rule_patterns(&parsed.patterns, depth).is_empty());
+            assert_eq!(validate_rule_patterns(&parsed.patterns, depth - 1).len(), 1);
+        }
     }
 
     #[test]
-    fn supported_test_wrappers_and_negated_exists_operands_pass_validation() {
+    fn every_operand_and_position_of_a_quantifier_passes_validation() {
         for lhs in [
+            "(forall (a) (forall (b) (c)))",
+            "(forall (a) (and (forall (b) (c))))",
+            "(not (and (a) (forall (b) (c))))",
+            "(exists (a) (and (forall (b) (c))))",
+            "(forall (a) (b) (c))",
+            "(forall (exists (a)) (b))",
+            "(forall (a) (not (b)))",
+            "(forall (and (a)) (b))",
             "(forall (a ?x) (test (> ?x 0)))",
             "(forall (a ?x) (not (test (< ?x 0))))",
             "(forall (a ?x) (exists (and (test (> ?x 0)) (test (< ?x 5)))))",
@@ -8052,8 +7799,19 @@ mod pattern_restriction_tests {
     }
 
     #[test]
+    fn a_forall_over_tests_is_a_test_in_any_position() {
+        let parsed =
+            rule("(exists (not (and (test (> 1 0)) (forall (test (> 1 0)) (test (> 2 0))))))");
+        let normalized = Engine::normalize_nested_or_ces(&parsed);
+        assert!(matches!(
+            normalized.patterns.as_slice(),
+            [Pattern::Test(..)]
+        ));
+    }
+
+    #[test]
     fn logical_wrappers_are_never_classified_as_pure_tests() {
         let parsed = rule("(exists (logical (test (eq 1 1))))");
-        assert!(!is_pure_test_condition(&parsed.patterns[0]));
+        assert!(Engine::test_only_pattern_expression(&parsed.patterns[0]).is_none());
     }
 }

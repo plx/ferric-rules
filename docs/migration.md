@@ -686,14 +686,8 @@ Review your CLIPS codebase for features that Ferric does not support:
 
 **Partially supported:**
 - Pattern nesting: up to four combined `not`/`exists`/`forall` levels are
-  supported, subject to compiled-condition limits. Triple and four-deep
-  negation work, and `and`/`or` groups nest freely inside each other, `not`,
-  and `exists`. Nested `forall` and `forall` under `not` or `exists` remain
-  unsupported. `forall` takes exactly one fact
-  condition and one fact or test-only requirement; other operands are rejected
-  with a source location. Positive `and`/`or` groups accept fact-address
-  bindings, and `(not (or ...))`, `(exists (not ...))` and `(exists (or ...))`
-  are supported.
+  supported, subject to compiled-condition limits. Directly nested negations
+  cancel first, and `and`/`or` groups do not count.
   Snapshot validation allows eight compiled NCC dependency levels, enough for
   every rule within the four-level source limit (each `exists` compiles to a
   double negation). See
@@ -723,15 +717,16 @@ Fix any reported parse or compilation errors before proceeding.
 
 ### Reduce excessive nesting
 
-For a boolean condition without new variable bindings, redundant negations
-can be simplified:
+A condition with more than four nested `not`, `exists` or `forall` levels does not
+load. Directly nested negations cancel and need no change. Move the inner levels
+of any other condition into a helper rule that maintains a fact:
 
 ```clp
 ;; Exceeds Ferric's four-level source limit
-(not (not (not (not (not (condition))))))
+(not (and (a) (not (and (b) (not (and (c) (not (and (d) (not (e))))))))))
 
-;; Same boolean condition within the limit
-(not (condition))
+;; Within the limit, with a helper fact for `(and (d) (not (e)))`
+(not (and (a) (not (and (b) (not (and (c) (not (d-without-e))))))))
 ```
 
 ### Use if/then/else in actions and callable bodies
@@ -907,7 +902,7 @@ was never populated.
 | `defgeneric` / `defmethod` | Supported (bodies may assert, retract, modify, duplicate, halt, focus, reset and clear, and run action queries) |
 | `assert` / `retract` / `modify` / `duplicate` | Supported |
 | `printout` / `format` / `read` / `readline` | Supported |
-| `not` / `exists` / `forall` / `test` | Supported within the four-level source nesting and quantified-operand limits above |
+| `not` / `exists` / `forall` / `test` | Supported within the four-level source nesting limit above |
 | Salience | Supported |
 | Focus stack | Supported |
 | Depth / Breadth | Supported |

@@ -67,12 +67,10 @@ auto-focus histories from late installation tracked in
 | Late-installed blocked NCC with auto-focus | Building an auto-focus rule whose NCC is blocked when it is installed can miss the transient focus push CLIPS performs during installation, because a fresh subnetwork does not replay historical fact order. | `modules/398_gap_late_ncc_fresh_parent_first` |
 | Late-installed `(exists (and ...))` holding a negation | Building an auto-focus rule whose `(exists (and ...))` conjunction contains a `not` and does not hold when it is installed can make a transient focus push that CLIPS does not make. | `modules/398_gap_late_exists_conjunction_negation` |
 
-Some CLIPS-valid programs are rejected at load instead of running
-differently. Nine `gap` cases from
-[#405](https://github.com/plx/ferric-rules/issues/405) hold Ferric's exact,
-located load errors for the explicit conditional-element nesting and operand
-limits listed under
-[Pattern Nesting Restrictions](#pattern-nesting-restrictions).
+One CLIPS-valid form is rejected at load instead of running differently: more
+than four nested quantifiers (see
+[Pattern Nesting Restrictions](#pattern-nesting-restrictions)). The `gap` case
+`patterns/483_gap_five_nested_groups` holds Ferric's exact, located load error.
 
 ### Accepted UTF-8 and format divergences
 
@@ -959,7 +957,8 @@ All of the following are supported:
 - **exists CE**: `(exists (pattern) ...)`, including negated operands such as
   `(exists (not (P)))`. A body containing `or` is one condition, as in CLIPS:
   `(exists (or (P) (Q)))` fires once however many branches hold.
-- **forall CE**: `(forall (P) (Q))` or `(forall (P) (test expression))`
+- **forall CE**: `(forall (P) (Q) ...)`, with any conditional elements as
+  operands and in any position (see [forall Semantics](#forall-semantics))
 - **Negated conjunction**: `(not (and (P) (Q)))`, and its double negation
   `(not (not (and (P) (Q))))`
 - **Negated disjunction**: `(not (or (P) (Q)))`
@@ -1019,16 +1018,11 @@ cyclic NCC callback dependencies.
 ### Pattern Nesting Restrictions
 
 Ferric accepts up to four nested `not`, `exists`, and `forall` operators along
-each source pattern path. `and` and `or` do not add a level; triple and
-four-deep `not` are supported. Compiled condition limits still apply after
-normalization. The following forms are **not** supported:
-
-| Unsupported Pattern | Rationale |
-|---------------------|-----------|
-| Five or more nested quantifiers | Reduce combined `not`/`exists`/`forall` depth to four |
-| Nested `(forall ...)` | Decompose into multiple rules with phase facts |
-| `forall` under `not` or `exists`, including through `and`/`or` wrappers | Universal quantification is supported only in positive rule conditions |
-| `forall` with more than two operands, a non-fact first operand, or a second operand other than a fact pattern or test-only expression | Use one fact condition and one fact/test requirement |
+each source pattern path, and rejects a deeper one with `E0001` at its position.
+`and` and `or` do not add a level. Two of three directly nested `not`s cancel, as
+in CLIPS, so a chain of them counts as at most two levels. Compiled condition
+limits still apply after normalization. CLIPS has no such limit
+(`patterns/483_gap_five_nested_groups`).
 
 Fact-address bindings must target fact patterns. They may occur inside positive
 `and`/`or` groups, but not inside `not`, `exists`, or `forall`, or around an
@@ -1063,12 +1057,13 @@ when the application owns that lifecycle.
 
 ### forall Semantics
 
-`forall` requires exactly two operands. The first is one ordered or template
-fact pattern; the second is one fact pattern or a test-only expression. The
-latter may combine `test` CEs with `and`, `or`, `not`, and `exists`. With a fact requirement,
-it means "for every fact matching P, there also exists a matching Q." With a
-test requirement, the expression must hold for every matching P. Variables
-bound by P are available to its requirement and do not escape the `forall`.
+`(forall P Q ...)` is read as CLIPS 6.30 reads it, as
+`(not (and P (not (and Q ...))))`: for every match of the condition P, all the
+requirements Q hold together. It needs at least two operands. Each one may be any
+conditional element, including `and`, `or`, `not`, `exists`, `test` and another
+`forall`, and a `forall` may stand wherever a condition may, also below `not`,
+`exists` and `or` (`patterns/483_*`). Variables bound by P are available to the
+requirements and do not escape the `forall`.
 
 Vacuous truth: when no facts match P, the forall condition holds:
 
@@ -2190,8 +2185,6 @@ The following features are explicitly out of scope.
 | General cross-engine tie equivalence | Partial | Depth/breadth traversal and blocker history match the covered cases; identical negative/NCC node sharing remains a documented boundary, shared by LEX/MEA ties whose recency and specificity are also equal |
 | Truth maintenance (`logical` CE) | Explicitly rejected | Logical support is outside the current supported subset; no performance claim is implied |
 | More than four nested `not`/`exists`/`forall` operators | Not supported | Reduce combined source nesting depth |
-| Nested `(forall ...)` | Not supported | Decompose with phase facts |
-| `forall` under `not`/`exists`, or with unsupported operands | Not supported | Use one fact condition and one fact/test requirement in a positive rule condition |
 | File routers (`open` and file-backed logical-name I/O) | Not supported | `close` is a compatibility stub; use host I/O, captured output, `load-facts`, or `save-facts` |
 | Environment commands `load*`, `batch*`, `ppfact`, and `exit` outside the command line | Not supported | Drive loading, batching, and process lifetime from the host |
 | Remaining `ppdef*`, `list-def*`, and `undef*` commands | Not supported | See [Prompt commands](#prompt-commands) for the implemented ones; construct-list getters are listed in §16.10 |

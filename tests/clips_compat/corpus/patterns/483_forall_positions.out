@@ -1,0 +1,47 @@
+step 0
+  exists-forall
+  not-not-forall
+  in-or
+  required
++p1
+step 1
+  not-forall
+  condition
++q1
+step 2
+  exists-forall
+  not-not-forall
+  in-or
++p2
+step 3
+  not-forall
+  condition
++r1 +r2
+step 4
+  in-or
+  required
++q2
+step 5
+  exists-forall
+  not-not-forall
+  in-exists
+  in-or
+-q1
+step 6
+  not-forall
+-p1
+step 7
+  exists-forall
+  not-not-forall
+  in-exists
+  in-or
+-q2
+step 8
+  not-forall
+-p2
+step 9
+  exists-forall
+  not-not-forall
+  in-exists
+  in-or
+done

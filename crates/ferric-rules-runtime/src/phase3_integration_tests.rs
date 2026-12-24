@@ -2932,34 +2932,43 @@ mod tests {
     }
 
     #[test]
-    fn forall_unsupported_nested_forall_errors() {
+    fn forall_requirement_can_be_another_forall() {
         let mut engine = new_utf8_engine();
-        let result = engine.load_str(
+        load_ok(
+            &mut engine,
             r"
             (defrule nested-forall
-                (forall (item ?id) (forall (sub ?s) (done ?s)))
+                (forall (item ?id) (forall (sub ?id ?s) (done ?s)))
                 =>
-                (assert (done)))
+                (assert (complete)))
+            (deffacts startup (item 1) (item 2) (sub 1 a) (sub 1 b) (sub 2 b) (done a))
         ",
         );
-        assert!(result.is_err(), "nested forall should produce a load error");
+        engine.reset().unwrap();
+        assert_eq!(engine.agenda_len(), 0, "sub b is not done");
+        load_ok(&mut engine, "(assert (done b))");
+        assert_eq!(run_to_completion(&mut engine).rules_fired, 1);
+        assert_has_fact_with_relation(&engine, "complete");
     }
 
     #[test]
-    fn forall_unsupported_three_patterns_errors() {
+    fn forall_can_have_several_requirements() {
         let mut engine = new_utf8_engine();
-        let result = engine.load_str(
+        load_ok(
+            &mut engine,
             r"
             (defrule three-pattern-forall
                 (forall (item ?id) (checked ?id) (verified ?id))
                 =>
-                (assert (done)))
+                (assert (complete)))
+            (deffacts startup (item 1) (checked 1) (verified 2))
         ",
         );
-        assert!(
-            result.is_err(),
-            "forall with 3 sub-patterns should produce a load error in Phase 3"
-        );
+        engine.reset().unwrap();
+        assert_eq!(engine.agenda_len(), 0, "item 1 is checked but not verified");
+        engine.assert_ordered("verified", 1_i64).unwrap();
+        assert_eq!(run_to_completion(&mut engine).rules_fired, 1);
+        assert_has_fact_with_relation(&engine, "complete");
     }
 
     // =======================================================================

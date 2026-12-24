@@ -2,10 +2,10 @@
 //!
 //! Validates pattern restrictions at compile time according to Section 7.7
 //! of the CLIPS specification. Reports stable error codes `E0001`–`E0005`
-//! with source spans for diagnostics. `E0004` is reserved: no validator
-//! currently produces it, because the runtime loader reports an unbound
-//! variable in a `forall` then-clause through its general unbound-variable
-//! diagnostic instead.
+//! with source spans for diagnostics. `E0002`, `E0003` and `E0004` are
+//! reserved: no validator produces them. `forall` takes any operands, and the
+//! runtime loader reports an unbound variable in its requirements through its
+//! general unbound-variable diagnostic.
 
 use std::fmt;
 
@@ -96,9 +96,10 @@ pub enum PatternViolation {
         /// Maximum allowed depth
         max: usize,
     },
-    /// E0002: Forall condition is not a single fact pattern
+    /// E0002: Forall condition is not a single fact pattern. Reserved: any
+    /// condition is supported.
     ForallConditionNotSinglePattern,
-    /// E0003: Nested forall
+    /// E0003: Nested forall. Reserved: nesting is supported.
     NestedForall,
     /// E0004: Unbound variable in forall <then> clause.
     ///
@@ -108,7 +109,7 @@ pub enum PatternViolation {
         /// Name of the unbound variable
         var_name: String,
     },
-    /// E0005: Unsupported nesting combination (e.g., `(not (forall ...))`)
+    /// E0005: Unsupported structure (e.g., an empty negated conjunction)
     UnsupportedNestingCombination {
         /// Human-readable description of the violation
         description: String,

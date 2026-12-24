@@ -346,11 +346,10 @@ A few rules of thumb:
   vacuously true. That usually matches what you want for "all tasks
   complete," but read the logic carefully before wiring it up.
 - Up to four combined `not`/`exists`/`forall` levels are supported along
-  each pattern path, and `and`/`or` groups nest freely inside each other,
-  `not`, and `exists`. `(exists (not ...))`, `(exists (or ...))`, and
-  `(not (or ...))` work, and a `(not (and ...))` may mix fact patterns with
-  `test` CEs. Nested `forall` and `forall` under `not` or `exists` are
-  rejected; the typical workaround is a helper rule that asserts an
+  each pattern path, and `and`/`or` groups nest freely inside each other and
+  inside all three. A `(not (and ...))` may mix fact patterns with `test` CEs, and
+  `forall` takes several requirements: `(forall (P) (Q) (R))` is "for every P,
+  both Q and R." For deeper nesting, use a helper rule that asserts an
   intermediate "flag" fact. See
   [the nesting restrictions](compatibility.md#pattern-nesting-restrictions)
   and [reducing excessive nesting](migration.md#reduce-excessive-nesting).
