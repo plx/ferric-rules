@@ -20166,6 +20166,53 @@
         "any-factp",
         "progn$"
       ]
+    },
+    {
+      "path": "patterns/479_test_after_not_changes_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "breadth",
+        "not",
+        "test-ce",
+        "defglobal",
+        "retract"
+      ]
+    },
+    {
+      "path": "patterns/479_test_after_group_changes_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "breadth",
+        "ncc",
+        "exists",
+        "test-ce",
+        "defglobal",
+        "retract"
+      ]
+    },
+    {
+      "path": "patterns/479_test_after_group_is_repeated.clp",
+      "level": "interaction",
+      "covers": [
+        "ncc",
+        "exists",
+        "test-ce",
+        "deffunction",
+        "retract"
+      ]
+    },
+    {
+      "path": "patterns/479_group_hands_its_matches_on_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "breadth",
+        "ncc",
+        "exists",
+        "retract"
+      ]
     }
   ]
 }

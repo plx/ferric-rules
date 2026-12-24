@@ -34,6 +34,8 @@ pub(crate) struct TestHost {
     pub(crate) facts: FactBase,
     pub(crate) failing: Vec<(RuleId, u32)>,
     pub(crate) erring: Vec<(RuleId, u32)>,
+    /// Conditions whose outcome never changes.
+    pub(crate) fixed: Vec<(RuleId, u32)>,
     /// Conditions in evaluation order.
     pub(crate) tested: Vec<(RuleId, u32)>,
     /// The first variable that each of them was evaluated with.
@@ -128,6 +130,10 @@ impl MatchHost for TestHost {
         } else {
             (!self.failing.contains(&condition)).into()
         }
+    }
+
+    fn is_fixed(&self, rule: RuleId, condition_index: u32) -> bool {
+        self.fixed.contains(&(rule, condition_index))
     }
 
     fn comparison_error(&mut self, error: ComparisonError, rules: &[RuleId]) {

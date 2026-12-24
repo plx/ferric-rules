@@ -15,7 +15,7 @@ use ferric_rules_core::{RuleId, Token};
 
 use crate::actions::{self, ActionError};
 use crate::engine::{rule_index_get, Engine};
-use crate::evaluator::{has_specialized_parser, is_builtin_callable, EvalError};
+use crate::evaluator::{has_specialized_parser, is_builtin_callable, is_fixed, EvalError};
 use crate::fact_address::make_fact_address;
 use crate::modules::ModuleId;
 use crate::qualified_name::parse_qualified_name;
@@ -61,6 +61,12 @@ impl MatchHost for EngineHost<'_> {
                 self.0.report_condition_error(&rules, error)
             }
         }
+    }
+
+    fn is_fixed(&self, rule: RuleId, condition_index: u32) -> bool {
+        rule_index_get(&self.0.rule_info, rule)
+            .and_then(|info| info.test_conditions.get(condition_index as usize))
+            .is_some_and(|actions::CompiledTestCondition::Expr(test)| is_fixed(test))
     }
 
     fn comparison_error(&mut self, error: ComparisonError, rules: &[RuleId]) {
@@ -269,5 +275,36 @@ impl Engine {
             condition,
             &mut context,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_conditions_that_compute_from_their_variables_are_fixed() {
+        for (test, fixed) in [
+            ("(> (+ ?x 1) 2)", true),
+            ("(and (numberp ?x) (not (eq ?x 3)))", true),
+            ("(> ?x ?*limit*)", false),
+            ("(> ?x (random))", false),
+            ("(or (> ?x 1) (big ?x))", false),
+            ("(any-factp ((?f b)) (> ?x 1))", false),
+            ("(printout t ?x)", false),
+        ] {
+            let mut engine = Engine::with_rules(&format!(
+                "(defglobal ?*limit* = 1)
+                 (deffunction big (?x) (> ?x 1))
+                 (defrule r (a ?x) (not (and (b) (c))) (test {test}) =>)"
+            ))
+            .unwrap();
+            let has_test = |it: &Option<_>| it.is_some();
+            let rule = engine.rule_info.iter().position(has_test).unwrap();
+            let rule = RuleId(rule.try_into().unwrap());
+            let host = EngineHost(&mut engine);
+            assert_eq!(host.is_fixed(rule, 0), fixed, "{test}");
+            assert!(!host.is_fixed(rule, 1), "no such condition");
+        }
     }
 }

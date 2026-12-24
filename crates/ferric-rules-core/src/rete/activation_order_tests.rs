@@ -880,3 +880,132 @@ fn late_group_over_a_shared_subnetwork_is_blocked() {
         );
     }
 }
+
+/// CLIPS repeats the test CEs after a group for each result that it offers to a
+/// partial match. A test that can only fail again is not worth it.
+#[test]
+fn a_test_after_a_group_is_repeated_unless_its_outcome_is_fixed() {
+    use CompilableCondition::{Exists, Ncc};
+    const TEST: (RuleId, u32) = (RuleId(1), 0);
+    for (group, exists) in [
+        (Ncc as fn(Vec<CompilableCondition>) -> _, false),
+        (Exists, true),
+    ] {
+        for (fixed, erring) in [(false, false), (true, false), (true, true)] {
+            let mut network = Network::new(ConflictResolutionStrategy::Depth);
+            let [a, b, c] = ["a", "b", "c"].map(|relation| network.pattern(relation, false));
+            let test = CompilableCondition::Predicate {
+                condition: condition(0),
+                own_join: false,
+            };
+            let conjunction = vec![positive(&b), positive(&c)];
+            network.install_conditions(1, &[positive(&a), group(conjunction), test]);
+            if erring {
+                network.host.erring.push(TEST);
+            } else {
+                network.host.failing.push(TEST);
+            }
+            network.host.fixed.extend(fixed.then_some(TEST));
+
+            // Two matches of `(a)` and two results for each of them, all in one
+            // group. A third match comes after that.
+            let mut tested = |relation: &str| {
+                let fact = network.assert(relation, &[]);
+                network
+                    .host
+                    .rete
+                    .validate_snapshot(&network.host.facts, &network.symbols)
+                    .unwrap();
+                (fact, network.host.take_tested().len())
+            };
+            // A negated group asks when a match arrives with no result there.
+            let arrival = usize::from(!exists);
+            let first = tested("a");
+            let counts = [first.1, tested("a").1, tested("b").1, tested("c").1];
+            // Matches that are not barred are open to each of the results.
+            let once = fixed && !erring;
+            let offers = match (once, exists) {
+                (true, false) => 0,
+                (true, true) => 2,
+                (false, _) => 4,
+            };
+            assert_eq!(counts, [arrival, arrival, 0, offers], "{fixed} {erring}");
+            let (c, offers) = tested("c");
+            assert_eq!(offers, if once { 0 } else { 4 });
+            let third = tested("a").1;
+            // The subnetwork comes first and adds two results.
+            let third_expected = match (once, exists) {
+                (true, false) => 0,
+                (true, true) => 1,
+                // Two more results are offered to the older matches, and a
+                // negated group holds the new one.
+                (false, false) => 4,
+                (false, true) => 4 + 6,
+            };
+            assert_eq!(third, third_expected, "{fixed} {erring} {exists}");
+
+            for fact in [first.0, c] {
+                network.retract(fact);
+            }
+            assert_eq!(network.rules(), []);
+            // The outcome counts again for a match that is not barred.
+            network.host.failing.clear();
+            network.host.erring.clear();
+            network.assert("c", &[]);
+            assert_eq!(network.rules().len(), if exists && !once { 2 } else { 0 });
+        }
+    }
+}
+
+/// A partial match that a test CE kept back takes its place among those that a
+/// new match blocks, although it had not been passed on.
+#[test]
+fn a_match_that_a_test_kept_back_is_blocked_in_order() {
+    let mut network = Network::new(ConflictResolutionStrategy::Breadth);
+    let [a, b] = ["a", "b"].map(|relation| network.pattern(relation, false));
+    let test = CompilableCondition::Predicate {
+        condition: condition(0),
+        own_join: false,
+    };
+    network.install_conditions(1, &[positive(&a), negated(&b), test]);
+    network.host.failing.push((RuleId(1), 0));
+    for value in 1..=2 {
+        network.assert("a", &[value]);
+    }
+    network.host.failing.clear();
+    for value in 3..=4 {
+        network.assert("a", &[value]);
+    }
+    let blocker = network.assert("b", &[]);
+    network
+        .host
+        .rete
+        .validate_snapshot(&network.host.facts, &network.symbols)
+        .unwrap();
+    network.retract(blocker);
+    let order: Vec<_> = network.drain().into_iter().map(|it| it.1).collect();
+    assert_eq!(order, [[1], [2], [3], [4]]);
+}
+
+/// Facts that a reset asserts before it primes the leading negations block those
+/// in the order of assertion.
+#[test]
+fn leading_negations_are_blocked_in_order_before_priming() {
+    let mut network = Network::new(ConflictResolutionStrategy::Breadth);
+    let [a, b] = ["a", "b"].map(|relation| network.pattern(relation, false));
+    network.install_conditions(1, &[negated(&a)]);
+    network.install_conditions(2, &[negated(&b)]);
+    network.host.facts = crate::FactBase::new();
+    network.host.drive().clear_matches();
+    let facts = [network.assert("b", &[]), network.assert("a", &[])];
+    network.host.drive().prime_cleared();
+    network
+        .host
+        .rete
+        .validate_snapshot(&network.host.facts, &network.symbols)
+        .unwrap();
+    for (fact, rule) in facts.into_iter().zip([2, 1]) {
+        network.retract(fact);
+        assert_eq!(network.rules(), [rule]);
+    }
+}

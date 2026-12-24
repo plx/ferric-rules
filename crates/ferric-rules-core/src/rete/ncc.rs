@@ -5,9 +5,9 @@
 //! which partial match. A held partial match does not go on if the group is
 //! negated, and goes on if it is existential.
 
-use smallvec::SmallVec;
+use std::sync::Arc;
 
-use super::{BetaNode, BindingSet, MatchHost, NetworkDrive, NodeId, TokenId, VarId};
+use super::{BetaNode, BindingSet, MatchHost, NetworkDrive, NodeId, TestOutcome, TokenId, VarId};
 use crate::ncc::{NccGroupKey, NccGroupValue, NccMemoryId};
 
 /// What a partial match or a result has to agree on to concern one another.
@@ -21,12 +21,11 @@ pub(crate) fn group_key(bindings: &BindingSet, correlated: &[VarId]) -> NccGroup
         .collect()
 }
 
-/// Partial matches that have lost the result that held them.
+/// A result that is gone and has left the partial matches it held.
 pub(super) struct NccRelease {
     node: NodeId,
     key: NccGroupKey,
-    /// In the order in which to settle them.
-    parents: SmallVec<[TokenId; 4]>,
+    result: TokenId,
 }
 
 impl<H: MatchHost> NetworkDrive<H> {
@@ -59,25 +58,54 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) else {
             return;
         };
-        let results = memory.enter(key.clone(), parent);
+        let mut offered = memory.enter(key.clone(), parent);
         if !exists {
-            if results > 0 {
-                memory.hold(&key, parent);
-            } else if self.may_pass(node, parent) {
+            if let Some(result) = offered {
+                memory.hold(&key, parent, result);
+            } else if self.group_passes(node, &key, parent) {
                 self.pass_on(node, parent);
             }
             return;
         }
         // CLIPS repeats the test CEs after an existential group for each result.
-        for _ in 0..results {
-            if self.may_pass(node, parent) {
-                if let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) {
-                    memory.hold(&key, parent);
-                }
+        while let Some(result) = offered {
+            let passes = self.group_passes(node, &key, parent);
+            let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) else {
+                return;
+            };
+            if passes {
+                memory.hold(&key, parent, result);
                 self.pass_on(node, parent);
                 return;
             }
+            offered = memory
+                .next_result(&key, result)
+                .filter(|_| memory.is_open(&key, parent));
         }
+    }
+
+    /// Whether the test CEs after a group let it pass an open partial match on.
+    ///
+    /// CLIPS evaluates them again for every result that it offers to a partial
+    /// match. That can be seen only if they have an effect, are an error or can
+    /// change. If they do nothing but fail, no result is offered any more.
+    fn group_passes(&mut self, node: NodeId, key: &NccGroupKey, parent: TokenId) -> bool {
+        let Some(BetaNode::Ncc {
+            passing: Some(tests),
+            ncc_memory,
+            ..
+        }) = self.beta.get_node(node)
+        else {
+            return true;
+        };
+        let (tests, memory) = (Arc::clone(tests), *ncc_memory);
+        let outcome = self.test_passing(&tests, node, parent);
+        if outcome == TestOutcome::Fail && self.are_fixed(&tests) {
+            if let Some(memory) = self.beta.get_ncc_memory_mut(memory) {
+                memory.bar(key, parent);
+            }
+        }
+        outcome.passed()
     }
 
     /// The subnetwork of an NCC node has a new result.
@@ -99,13 +127,13 @@ impl<H: MatchHost> NetworkDrive<H> {
                 let memory = drive.beta.get_ncc_memory(memory_id);
                 memory.is_some_and(|memory| memory.is_open(&key, parent))
             };
-            if !open(self) || !self.may_pass(node, parent) {
+            if !open(self) || !self.group_passes(node, &key, parent) {
                 continue;
             }
             let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) else {
                 return;
             };
-            memory.hold(&key, parent);
+            memory.hold(&key, parent, result);
             if exists {
                 self.pass_on(node, parent);
             } else if let Some(passed) = memory.take_passed(parent) {
@@ -115,41 +143,38 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     /// Take a result that is about to be removed from the memory of an NCC node.
-    /// Returns the partial matches it held, if there are any.
+    /// Returns what it releases if it held partial matches.
     pub(super) fn withdraw_result(&mut self, node: NodeId, result: TokenId) -> Option<NccRelease> {
         let (memory, _, key) = self.ncc_entry(node, result)?;
         let limited = self.partial_match_limit.is_some();
         let memory = self.beta.get_ncc_memory_mut(memory)?;
         // A late node may not have seen it yet.
         let listed = limited && memory.has_result(&key, result);
-        let parents = memory.remove_result(&key, result);
+        let held = memory.remove_result(&key, result);
         self.release_listed_facts(usize::from(listed));
-        (!parents.is_empty()).then_some(NccRelease { node, key, parents })
+        held.then_some(NccRelease { node, key, result })
     }
 
-    /// Let the next result of the group hold the partial matches that a removed
-    /// one held, or settle them for good if there is none left.
+    /// Let the next younger result of the group hold the partial matches that a
+    /// removed one held, or settle them for good if there is none.
     pub(super) fn settle_release(&mut self, release: NccRelease) {
-        let NccRelease { node, key, parents } = release;
-        for parent in parents {
-            let Some(BetaNode::Ncc {
-                exists, ncc_memory, ..
-            }) = self.beta.get_node(node)
-            else {
+        let NccRelease { node, key, result } = release;
+        let Some(BetaNode::Ncc {
+            exists, ncc_memory, ..
+        }) = self.beta.get_node(node)
+        else {
+            return;
+        };
+        let (exists, memory_id) = (*exists, *ncc_memory);
+        while let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) {
+            let Some(parent) = memory.release_next(&key, result) else {
                 return;
             };
-            let (exists, memory) = (*exists, *ncc_memory);
-            let Some(memory) = self.beta.get_ncc_memory_mut(memory) else {
-                return;
-            };
-            if !memory.has_entered(parent) || memory.release(key.clone(), parent) {
-                continue;
-            }
             if exists {
                 if let Some(passed) = memory.take_passed(parent) {
                     self.retract_token_cascade(passed);
                 }
-            } else if self.may_pass(node, parent) {
+            } else if self.group_passes(node, &key, parent) {
                 self.pass_on(node, parent);
             }
         }

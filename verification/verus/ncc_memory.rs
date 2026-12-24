@@ -6,15 +6,17 @@
 //!
 //! 1. `new` and `clear` establish `validate_consistency`. `enter`, `add_result`,
 //!    `hold`, `set_passed`, `take_passed` and `remove_parent` preserve it. So does
-//!    `remove_result` followed by a `release` or `remove_parent` of every parent
-//!    token that it returns, in any order and with any number of removed results
-//!    in between: `inv(m, key, pending)` describes the states in between, where the
-//!    `pending` parent tokens are in no group.
+//!    `remove_result` once `release_next` or `remove_parent` has settled every
+//!    parent token that the result held, in any order and with any number of
+//!    removed results in between: `inv(m, key, pending)` describes the states in
+//!    between, where the `pending` parent tokens are neither open nor held by a
+//!    result that counts.
 //! 2. Who holds whom: a parent token is held only while its group has a result.
 //!    Removing a result releases parent tokens exactly if it is the oldest of its
-//!    group and holds some, and then all of them, the last one held first.
-//!    `release` lets the next result hold a parent token if there is one, and
-//!    otherwise opens it.
+//!    group and holds some, and then all of them, the last one held first. The
+//!    next result holds them if there is one, and otherwise they are open. The next
+//!    result takes over all of them at once in `release_next`, which is the same as
+//!    one after the other (`lemma_hand_over`).
 //! 3. Chronology: ranks are unique and grow with every `enter`, so that the order
 //!    in which `add_result` offers open parent tokens is the reverse of their
 //!    arrival.
@@ -24,7 +26,15 @@
 //!    if its test CEs hold and its group has no result (`not`), or has one
 //!    (`exists`). Each operation emits `Propagate` exactly for the parent tokens
 //!    that begin to pass, and `Retract` with the recorded pass-through exactly for
-//!    those that stay and no longer pass.
+//!    those that stay and no longer pass. The node lets no result but the oldest
+//!    one of a group hold a parent token (`lemma_oldest_holds`).
+//! 6. `HeldTokens` keeps one sequence in two sets: `push`, `remove`, `pop` and
+//!    `take_over` do on the sequence what the rest of the model says
+//!    (`lemma_held_*`).
+//! 7. The limit on partial matches (`theorem_counted`): what the node adds to and
+//!    takes from `ReteNetwork::listed_facts` is one for each parent token and each
+//!    result in its memory. A parent token counts once, also after results have
+//!    handed it over.
 //!
 //! Model / abstractions (the trusted base besides Verus, vstd and Z3):
 //!
@@ -40,9 +50,20 @@
 //!   `next_rank` is a `u64` whose `+ 1` is proved not to overflow below the bound
 //!   that `validate_consistency` checks. The `id` field and error strings are
 //!   omitted.
-//! * A test CE behind the condition is a fixed predicate `pass` on parent tokens.
-//!   In production, `may_pass` asks the host, whose answer can change with a
-//!   global or a queried fact, and which can stop the drive because of an error.
+//! * The test CEs behind the condition are a fixed predicate `pass` on parent
+//!   tokens. In production, `group_passes` asks the host, whose answer can change
+//!   with a global or a queried fact, and which can stop the drive because of an
+//!   error. While it does not change, only the oldest result of a group holds
+//!   parent tokens. So the `held` of a group here stands for the entry of its
+//!   oldest result in `NccMemory::held`, and there is no other entry.
+//! * What a removed result held is here the sequence that `remove_result` returns.
+//!   In production it stays in `NccMemory::held` under that result, which stays in
+//!   `NccGroup::results` and is listed in `gone`; `next_result` skips it. Where
+//!   `remove_parent` takes a parent token out of that entry, `settle` skips it.
+//! * A parent token that `bar` has taken out of its group is an `open` one here.
+//!   Its test CEs fail, and to offer a result to such a token changes nothing
+//!   (`settle_offered`).
+//! * Loops over `OrderedSet::insert` are modelled by `os_insert_all`.
 //! * Signals stand for `pass_on` and `retract_token_cascade`, whose downstream
 //!   effects are assumed not to touch the same node within one operation (true for
 //!   an acyclic network). `right_activate` nevertheless asks again whether a token
@@ -58,8 +79,11 @@
 //!   tokens that go, and settle what the results held.
 //!
 //! Known gaps: model fidelity is checked by review (each spec function cites its
-//! production function and mirrors its branches), not mechanically. The order in
-//! which `retract` settles the releases of several results, across nodes
+//! production function and mirrors its branches), not mechanically. Nothing is
+//! proved for test CEs whose answer changes, where a younger result can hold parent
+//! tokens beside an older one; the property test
+//! `results_hold_the_tokens_that_they_block_in_clips` (ncc.rs) covers this for the
+//! memory. The order in which `retract` settles the releases of several results, across nodes
 //! (`TransitionKey`, rete/retract.rs), is an input here. The bounded Kani harnesses
 //! in crates/ferric-rules-core/src/ncc/kani_proofs.rs exercise the production code
 //! itself.
@@ -70,7 +94,7 @@ verus! {
 /// Models `TokenId` (crates/ferric-rules-core/src/token.rs:20).
 pub type Tok = u64;
 
-/// Models `NccGroupKey` (crates/ferric-rules-core/src/ncc.rs:45).
+/// Models `NccGroupKey` (crates/ferric-rules-core/src/ncc.rs:52).
 pub type Key = int;
 
 /// `MAX_TOKEN_COUNTER` (crates/ferric-rules-core/src/snapshot.rs:51).
@@ -199,13 +223,13 @@ pub proof fn lemma_reverse<K>(s: Seq<K>)
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-/// Models `struct NccParent` (ncc.rs:69).
+/// Models `struct NccParent` (ncc.rs:76).
 pub struct Parent {
     pub rank: u64,
     pub passed: Option<Tok>,
 }
 
-/// Models `struct NccGroup` (ncc.rs:79).
+/// Models `struct NccGroup` (ncc.rs:162).
 pub struct Group {
     /// Oldest first.
     pub results: Seq<Tok>,
@@ -214,7 +238,7 @@ pub struct Group {
     pub open: Seq<Tok>,
 }
 
-/// Models `struct NccMemory` (ncc.rs:99), without the `id` field.
+/// Models `struct NccMemory` (ncc.rs:196), without the `id` field.
 pub struct NccMem {
     pub parents: Map<Tok, Parent>,
     pub groups: Map<Key, Group>,
@@ -225,7 +249,7 @@ pub open spec fn no_group() -> Group {
     Group { results: Seq::empty(), held: Seq::empty(), open: Seq::empty() }
 }
 
-/// Models `NccGroup::is_empty` (ncc.rs:89).
+/// Models `NccGroup::is_empty` (ncc.rs:174).
 pub open spec fn group_is_empty(g: Group) -> bool {
     g.results.len() == 0 && g.held.len() == 0 && g.open.len() == 0
 }
@@ -292,7 +316,9 @@ pub open spec fn placed_parents(m: NccMem) -> Set<Tok> {
     )
 }
 
-/// Models `NccMemory::validate_consistency` (ncc.rs:252); one conjunct per check.
+/// Models `NccMemory::validate_consistency` (ncc.rs:407); one conjunct per check.
+/// The checks of `gone`, which is empty between two operations, and of `barred`
+/// have none, as neither is part of the model.
 pub open spec fn validate_consistency(m: NccMem) -> bool {
     &&& m.next_rank <= MAX_TOKEN_COUNTER
     &&& forall|p: Tok| #[trigger] m.parents.contains_key(p) ==> m.parents[p].rank < m.next_rank
@@ -309,7 +335,8 @@ pub open spec fn validate_consistency(m: NccMem) -> bool {
         m.groups.contains_key(k) && m.groups.contains_key(l) && #[trigger] m.groups[k].results.contains(
             r,
         ) && #[trigger] m.groups[l].results.contains(r) ==> k == l
-    // `self.parents.contains_key(parent) && placed.insert(*parent)`
+    // `self.parents.contains_key(parent) && placed.insert(*parent)`, for held and
+    // then for open ones
     &&& forall|k: Key, p: Tok|
         m.groups.contains_key(k) && #[trigger] m.groups[k].held.contains(p)
             ==> m.parents.contains_key(p) && !m.groups[k].open.contains(p)
@@ -392,28 +419,37 @@ pub proof fn lemma_put(m: NccMem, k: Key, g: Group)
 // ---------------------------------------------------------------------------
 // Operations
 // ---------------------------------------------------------------------------
-/// Models `NccMemory::new` (ncc.rs:111).
+/// Models `NccMemory::new` (ncc.rs:214).
 pub open spec fn new_mem() -> NccMem {
     NccMem { parents: Map::empty(), groups: Map::empty(), next_rank: 0 }
 }
 
-/// Models `NccMemory::clear` (ncc.rs:232).
+/// Models `NccMemory::clear` (ncc.rs:385).
 pub open spec fn clear(m: NccMem) -> NccMem {
     NccMem { parents: Map::empty(), groups: Map::empty(), next_rank: 0 }
 }
 
-/// Models `NccMemory::enter` (ncc.rs:122): the memory and the number of results.
-pub open spec fn enter(m: NccMem, k: Key, p: Tok) -> (NccMem, nat) {
+/// The oldest result of a group (`next_result`).
+pub open spec fn oldest(g: Group) -> Option<Tok> {
+    if g.results.len() > 0 {
+        Some(g.results[0])
+    } else {
+        None
+    }
+}
+
+/// Models `NccMemory::enter` (ncc.rs:227): the memory and the oldest result.
+pub open spec fn enter(m: NccMem, k: Key, p: Tok) -> (NccMem, Option<Tok>) {
     let m1 = NccMem {
         parents: m.parents.insert(p, Parent { rank: m.next_rank, passed: None }),
         next_rank: (m.next_rank + 1) as u64,
         ..m
     };
     let g = group(m, k);
-    (put(m1, k, Group { open: os_insert(g.open, p), ..g }), g.results.len())
+    (put(m1, k, Group { open: os_insert(g.open, p), ..g }), oldest(g))
 }
 
-/// Models `NccMemory::add_result` (ncc.rs:139); [`newest_first`] is what it returns.
+/// Models `NccMemory::add_result` (ncc.rs:250); [`newest_first`] is what it returns.
 pub open spec fn add_result(m: NccMem, k: Key, r: Tok) -> NccMem {
     let g = group(m, k);
     put(m, k, Group { results: os_insert(g.results, r), ..g })
@@ -429,12 +465,12 @@ pub open spec fn newest_first(m: NccMem, k: Key, offered: Seq<Tok>) -> bool {
             > m.parents[#[trigger] offered[j]].rank
 }
 
-/// Models `NccMemory::is_open` (ncc.rs:151).
+/// Models `NccMemory::is_open` (ncc.rs:262).
 pub open spec fn is_open(m: NccMem, k: Key, p: Tok) -> bool {
     m.groups.contains_key(k) && m.groups[k].open.contains(p)
 }
 
-/// Models `NccMemory::hold` (ncc.rs:158).
+/// Models `NccMemory::hold` (ncc.rs:269) by the oldest result of the group.
 pub open spec fn hold(m: NccMem, k: Key, p: Tok) -> NccMem {
     if m.groups.contains_key(k) && m.groups[k].results.len() > 0 && m.groups[k].open.contains(p) {
         let g = m.groups[k];
@@ -444,7 +480,8 @@ pub open spec fn hold(m: NccMem, k: Key, p: Tok) -> NccMem {
     }
 }
 
-/// Models `NccMemory::remove_result` (ncc.rs:169).
+/// Models `NccMemory::remove_result` (ncc.rs:295): the memory, and the parent tokens
+/// that `release_next` has to settle, in this order.
 pub open spec fn remove_result(m: NccMem, k: Key, r: Tok) -> (NccMem, Seq<Tok>) {
     if m.groups.contains_key(k) {
         let g = m.groups[k];
@@ -459,7 +496,9 @@ pub open spec fn remove_result(m: NccMem, k: Key, r: Tok) -> (NccMem, Seq<Tok>) 
     }
 }
 
-/// Models `NccMemory::release` (ncc.rs:188).
+/// Settles one parent token that a removed result held. Without another result,
+/// that is a call of `NccMemory::release_next` (ncc.rs:314), which opens the token
+/// that was held last; with one, see [`hand_over`].
 pub open spec fn release(m: NccMem, k: Key, p: Tok) -> (NccMem, bool) {
     let g = group(m, k);
     if g.results.len() > 0 {
@@ -469,7 +508,18 @@ pub open spec fn release(m: NccMem, k: Key, p: Tok) -> (NccMem, bool) {
     }
 }
 
-/// Models `NccMemory::set_passed` (ncc.rs:200).
+/// Models `NccMemory::release_next` (ncc.rs:314) if the group has another result: that
+/// one holds all parent tokens of the removed one, the last one held first.
+pub open spec fn hand_over(m: NccMem, k: Key, released: Seq<Tok>) -> NccMem {
+    if released.len() == 0 {
+        m
+    } else {
+        let g = group(m, k);
+        put(m, k, Group { held: g.held + released, ..g })
+    }
+}
+
+/// Models `NccMemory::set_passed` (ncc.rs:340).
 pub open spec fn set_passed(m: NccMem, p: Tok, passed: Tok) -> NccMem {
     if m.parents.contains_key(p) {
         let parent = Parent { passed: Some(passed), ..m.parents[p] };
@@ -479,7 +529,7 @@ pub open spec fn set_passed(m: NccMem, p: Tok, passed: Tok) -> NccMem {
     }
 }
 
-/// Models `NccMemory::passed` (ncc.rs:208).
+/// Models `NccMemory::passed` (ncc.rs:348).
 pub open spec fn passed(m: NccMem, p: Tok) -> Option<Tok> {
     if m.parents.contains_key(p) {
         m.parents[p].passed
@@ -488,7 +538,7 @@ pub open spec fn passed(m: NccMem, p: Tok) -> Option<Tok> {
     }
 }
 
-/// Models `NccMemory::take_passed` (ncc.rs:213), whose result is [`passed`].
+/// Models `NccMemory::take_passed` (ncc.rs:353), whose result is [`passed`].
 pub open spec fn take_passed(m: NccMem, p: Tok) -> NccMem {
     if m.parents.contains_key(p) {
         NccMem {
@@ -500,7 +550,7 @@ pub open spec fn take_passed(m: NccMem, p: Tok) -> NccMem {
     }
 }
 
-/// Models `NccMemory::remove_parent` (ncc.rs:218).
+/// Models `NccMemory::remove_parent` (ncc.rs:358).
 pub open spec fn remove_parent(m: NccMem, k: Key, p: Tok) -> NccMem {
     if !m.parents.contains_key(p) {
         m
@@ -961,6 +1011,228 @@ pub proof fn lemma_remove_parent(m: NccMem, key: spec_fn(Tok) -> Key, pending: S
 }
 
 // ---------------------------------------------------------------------------
+// The parent tokens that one result holds
+// ---------------------------------------------------------------------------
+/// Models `struct HeldTokens` (ncc.rs:90).
+pub struct Held {
+    pub earlier: Seq<Tok>,
+    pub later: Seq<Tok>,
+}
+
+/// Models `HeldTokens::iter` (ncc.rs:105): the sequence that the rest of this file
+/// has for them, the first held first.
+pub open spec fn held_seq(h: Held) -> Seq<Tok> {
+    h.earlier.reverse() + h.later
+}
+
+/// A loop that inserts each of `t`.
+pub open spec fn os_insert_all<K>(s: Seq<K>, t: Seq<K>) -> Seq<K>
+    decreases t.len(),
+{
+    if t.len() == 0 {
+        s
+    } else {
+        os_insert(os_insert_all(s, t.drop_last()), t.last())
+    }
+}
+
+/// Models `HeldTokens::push` (ncc.rs:109).
+pub open spec fn held_push(h: Held, p: Tok) -> Held {
+    Held { later: os_insert(h.later, p), ..h }
+}
+
+/// Models `HeldTokens::remove` (ncc.rs:113).
+pub open spec fn held_remove(h: Held, p: Tok) -> Held {
+    if h.later.contains(p) {
+        Held { later: os_remove(h.later, p), ..h }
+    } else {
+        Held { earlier: os_remove(h.earlier, p), ..h }
+    }
+}
+
+/// The token that `HeldTokens::pop` (ncc.rs:118) removes: `iter().next_back()`.
+pub open spec fn held_last(h: Held) -> Tok {
+    if h.later.len() > 0 {
+        h.later.last()
+    } else {
+        h.earlier[0]
+    }
+}
+
+/// Models `HeldTokens::take_over` (ncc.rs:126).
+pub open spec fn take_over(h: Held, other: Held) -> Held {
+    if h.earlier.len() + h.later.len() < other.earlier.len() + other.later.len() {
+        Held {
+            earlier: os_insert_all(other.later, held_seq(h).reverse()),
+            later: other.earlier,
+        }
+    } else {
+        Held { later: os_insert_all(h.later, held_seq(other).reverse()), ..h }
+    }
+}
+
+pub proof fn lemma_concat<K>(s: Seq<K>, t: Seq<K>)
+    ensures
+        forall|x: K| #[trigger] (s + t).contains(x) <==> s.contains(x) || t.contains(x),
+{
+    assert forall|x: K| #[trigger] (s + t).contains(x) <==> s.contains(x) || t.contains(x) by {
+        if s.contains(x) {
+            let i = choose|i: int| 0 <= i < s.len() && s[i] == x;
+            assert((s + t)[i] == x);
+        }
+        if t.contains(x) {
+            let i = choose|i: int| 0 <= i < t.len() && t[i] == x;
+            assert((s + t)[s.len() + i] == x);
+        }
+        if (s + t).contains(x) {
+            let i = choose|i: int| 0 <= i < (s + t).len() && (s + t)[i] == x;
+            if i < s.len() {
+                assert(s[i] == x);
+            } else {
+                assert(t[i - s.len()] == x);
+            }
+        }
+    }
+}
+
+pub proof fn lemma_os_insert_all<K>(s: Seq<K>, t: Seq<K>)
+    requires
+        t.no_duplicates(),
+        forall|x: K| #[trigger] t.contains(x) ==> !s.contains(x),
+    ensures
+        os_insert_all(s, t) == s + t,
+    decreases t.len(),
+{
+    if t.len() == 0 {
+        assert(s + t =~= s);
+    } else {
+        let front = t.drop_last();
+        let x = t.last();
+        assert forall|y: K| #[trigger] front.contains(y) implies t.contains(y) && y != x by {
+            let i = choose|i: int| 0 <= i < front.len() && front[i] == y;
+            assert(t[i] == y);
+        }
+        lemma_os_insert_all(s, front);
+        lemma_concat(s, front);
+        assert(t.contains(x));
+        assert(!(s + front).contains(x));
+        assert((s + front).push(x) =~= s + t);
+    }
+}
+
+/// `push` appends a token that is not held yet.
+pub proof fn lemma_held_push(h: Held, p: Tok)
+    requires
+        !held_seq(h).contains(p),
+    ensures
+        held_seq(held_push(h, p)) == held_seq(h).push(p),
+{
+    lemma_concat(h.earlier.reverse(), h.later);
+    assert(held_seq(held_push(h, p)) =~= held_seq(h).push(p));
+}
+
+/// `remove` takes a token out of the sequence.
+pub proof fn lemma_held_remove(h: Held, p: Tok)
+    requires
+        held_seq(h).no_duplicates(),
+    ensures
+        held_seq(held_remove(h, p)) == os_remove(held_seq(h), p),
+{
+    let s = held_seq(h);
+    let a = h.earlier.reverse();
+    lemma_concat(a, h.later);
+    lemma_reverse(h.earlier);
+    if h.later.contains(p) {
+        let i = h.later.index_of(p);
+        assert(s[a.len() + i] == p);
+        assert(s.index_of(p) == a.len() + i);
+        assert(held_seq(held_remove(h, p)) =~= s.remove(a.len() + i));
+    } else if h.earlier.contains(p) {
+        let i = h.earlier.index_of(p);
+        let j = h.earlier.len() - 1 - i;
+        assert(a[j] == p);
+        assert(s[j] == p);
+        assert(s.index_of(p) == j);
+        assert(h.earlier.remove(i).reverse() =~= a.remove(j));
+        assert(held_seq(held_remove(h, p)) =~= s.remove(j));
+    } else {
+        assert(!s.contains(p));
+    }
+}
+
+/// `pop` removes the last token.
+pub proof fn lemma_held_pop(h: Held)
+    requires
+        held_seq(h).len() > 0,
+        held_seq(h).no_duplicates(),
+    ensures
+        held_last(h) == held_seq(h).last(),
+        held_seq(held_remove(h, held_last(h))) == held_seq(h).drop_last(),
+{
+    let s = held_seq(h);
+    let last = held_last(h);
+    assert(s.last() == last);
+    lemma_held_remove(h, last);
+    assert(s.contains(last));
+    assert(s.index_of(last) == s.len() - 1);
+    assert(s.remove(s.len() - 1) =~= s.drop_last());
+}
+
+/// `take_over` pushes all tokens of the other sequence, the last one first, as
+/// [`hand_over`] says.
+pub proof fn lemma_held_take_over(h: Held, other: Held)
+    requires
+        held_seq(h).no_duplicates(),
+        held_seq(other).no_duplicates(),
+        forall|p: Tok| #[trigger] held_seq(h).contains(p) ==> !held_seq(other).contains(p),
+    ensures
+        held_seq(take_over(h, other)) == held_seq(h) + held_seq(other).reverse(),
+{
+    let a = held_seq(h);
+    let b = held_seq(other);
+    lemma_reverse(a);
+    lemma_reverse(b);
+    lemma_concat(h.earlier.reverse(), h.later);
+    lemma_concat(other.earlier.reverse(), other.later);
+    if h.earlier.len() + h.later.len() < other.earlier.len() + other.later.len() {
+        assert forall|p: Tok| #[trigger] a.reverse().contains(p) implies !other.later.contains(p) by {
+            assert(a.contains(p));
+        }
+        lemma_os_insert_all(other.later, a.reverse());
+        assert(held_seq(take_over(h, other)) =~= a + b.reverse());
+    } else {
+        assert forall|p: Tok| #[trigger] b.reverse().contains(p) implies !h.later.contains(p) by {
+            assert(b.contains(p));
+            assert(!a.contains(p));
+        }
+        lemma_os_insert_all(h.later, b.reverse());
+        assert(held_seq(take_over(h, other)) =~= a + b.reverse());
+    }
+}
+
+/// Two tokens go over in the opposite order, whichever sequence is shorter, and
+/// come back in the first one.
+pub proof fn example_held_take_over()
+{
+    let first = Held { earlier: Seq::empty(), later: seq![1u64, 2] };
+    let next = take_over(Held { earlier: Seq::empty(), later: Seq::empty() }, first);
+    assert(held_seq(first) =~= seq![1u64, 2]);
+    assert(next.earlier =~= seq![1u64, 2]) by {
+        assert(held_seq(Held { earlier: Seq::empty(), later: Seq::empty() }).reverse() =~= Seq::<
+            Tok,
+        >::empty());
+    }
+    assert(held_seq(next) =~= seq![2u64, 1]);
+    assert(held_last(next) == 1);
+    let third = Held { earlier: Seq::empty(), later: seq![3u64, 4, 5] };
+    assert(held_seq(third) =~= seq![3u64, 4, 5]);
+    lemma_held_take_over(third, next);
+    assert(held_seq(take_over(third, next)) =~= seq![3u64, 4, 5, 1, 2]);
+    lemma_held_take_over(next, third);
+    assert(held_seq(take_over(next, third)) =~= seq![2u64, 1, 5, 4, 3]);
+}
+
+// ---------------------------------------------------------------------------
 // The node
 // ---------------------------------------------------------------------------
 pub enum Signal {
@@ -976,7 +1248,7 @@ pub struct Node {
     pub exists: bool,
     /// The group key of each token (`group_key`, rete/ncc.rs:14).
     pub key: spec_fn(Tok) -> Key,
-    /// Whether the test CEs behind the condition hold (`may_pass`).
+    /// Whether the test CEs behind the condition hold (`group_passes`).
     pub pass: spec_fn(Tok) -> bool,
 }
 
@@ -1055,20 +1327,20 @@ pub open spec fn pass_on(m: NccMem, p: Tok, pt: Tok) -> (NccMem, Seq<Signal>) {
     (set_passed(m, p, pt), seq![Signal::Propagate(p, pt)])
 }
 
-/// Models `ncc_left_activate` (rete/ncc.rs:50). The loop over the results repeats
+/// Models `ncc_left_activate` (rete/ncc.rs:49). The loop over the results repeats
 /// a test with a fixed answer here, so its first round decides.
 pub open spec fn left_activate(n: Node, m: NccMem, p: Tok, pt: Tok) -> (NccMem, Seq<Signal>) {
     let k = (n.key)(p);
-    let (m1, results) = enter(m, k, p);
+    let (m1, offered) = enter(m, k, p);
     if !n.exists {
-        if results > 0 {
+        if offered is Some {
             (hold(m1, k, p), Seq::empty())
         } else if (n.pass)(p) {
             pass_on(m1, p, pt)
         } else {
             (m1, Seq::empty())
         }
-    } else if results > 0 && (n.pass)(p) {
+    } else if offered is Some && (n.pass)(p) {
         pass_on(hold(m1, k, p), p, pt)
     } else {
         (m1, Seq::empty())
@@ -1092,7 +1364,7 @@ pub proof fn lemma_left_activate(n: Node, m: NccMem, p: Tok, pt: Tok)
 {
     let k = (n.key)(p);
     let none = Set::<Tok>::empty();
-    let (m1, results) = enter(m, k, p);
+    let (m1, offered) = enter(m, k, p);
     let (m2, signals) = left_activate(n, m, p, pt);
     lemma_enter(m, n.key, none, p);
     lemma_hold(m1, n.key, none, p);
@@ -1109,8 +1381,8 @@ pub proof fn lemma_left_activate(n: Node, m: NccMem, p: Tok, pt: Tok)
     lemma_passed(m1, n.key, none, p, pt);
     lemma_passed(h, n.key, none, p, pt);
     assert(m1.parents.dom() =~= m.parents.dom().insert(p));
-    assert(group(m1, k).results.len() == results);
-    if results > 0 {
+    assert(offered == oldest(group(m1, k)));
+    if offered is Some {
         lemma_push_contains(group(m1, k).held, p);
         assert(group(h, k).held.contains(p));
         assert(!group(h, k).open.contains(p));
@@ -1137,7 +1409,7 @@ pub proof fn lemma_left_activate(n: Node, m: NccMem, p: Tok, pt: Tok)
     }
 }
 
-/// Models the loop of `ncc_right_activate` (rete/ncc.rs:84) over the first `i`
+/// Models the loop of `ncc_right_activate` (rete/ncc.rs:112) over the first `i`
 /// parent tokens that `add_result` offered. `pts` names the pass-throughs.
 pub open spec fn settle_offered(
     n: Node,
@@ -1169,7 +1441,7 @@ pub open spec fn settle_offered(
     }
 }
 
-/// Models `ncc_right_activate` (rete/ncc.rs:84), where `add_result` returned
+/// Models `ncc_right_activate` (rete/ncc.rs:112), where `add_result` returned
 /// `offered`.
 pub open spec fn right_activate(
     n: Node,
@@ -1522,7 +1794,8 @@ pub open spec fn drop_parents(n: Node, m: NccMem, gone: Seq<Tok>) -> NccMem
     }
 }
 
-/// Models `settle_release` (rete/ncc.rs:132) for the first `i` of `released`.
+/// Models `settle_release` (rete/ncc.rs:160) for the first `i` of `released`, one after
+/// the other; see [`lemma_hand_over`] for a group with another result.
 pub open spec fn settle(
     n: Node,
     m: NccMem,
@@ -1916,6 +2189,119 @@ pub proof fn lemma_settle(
     }
 }
 
+/// Those of the first `i` released tokens that `remove_parent` has not removed.
+pub open spec fn remaining(m: NccMem, released: Seq<Tok>, i: int) -> Seq<Tok>
+    decreases i,
+{
+    if i <= 0 {
+        Seq::empty()
+    } else if m.parents.contains_key(released[i - 1]) {
+        remaining(m, released, i - 1).push(released[i - 1])
+    } else {
+        remaining(m, released, i - 1)
+    }
+}
+
+/// If the group has another result, to settle the released tokens one after the
+/// other is to hand all of them over at once, without a signal. This is why
+/// `settle_release` (rete/ncc.rs) is done after one call of `release_next` then.
+pub proof fn lemma_hand_over(
+    n: Node,
+    m: NccMem,
+    k: Key,
+    released: Seq<Tok>,
+    pts: spec_fn(Tok) -> Tok,
+    i: int,
+)
+    requires
+        inv(m, n.key, released.to_set().intersect(m.parents.dom())),
+        released.no_duplicates(),
+        forall|p: Tok| #[trigger] released.contains(p) ==> (n.key)(p) == k,
+        group(m, k).results.len() > 0,
+        0 <= i <= released.len(),
+    ensures
+        settle(n, m, released, pts, i) == (hand_over(m, k, remaining(m, released, i)), Seq::<
+            Signal,
+        >::empty()),
+        forall|q: Tok| #[trigger]
+            remaining(m, released, i).contains(q) ==> among(released, i, q) && m.parents.contains_key(q),
+    decreases i,
+{
+    if i > 0 {
+        lemma_hand_over(n, m, k, released, pts, i - 1);
+        let front = remaining(m, released, i - 1);
+        let m1 = hand_over(m, k, front);
+        let p = released[i - 1];
+        let g = group(m, k);
+        assert(released.contains(p));
+        lemma_put(m, k, Group { held: g.held + front, ..g });
+        assert(m1.parents == m.parents);
+        if m.parents.contains_key(p) {
+            let all = front.push(p);
+            assert(remaining(m, released, i) == all);
+            assert(group(m1, k).results == g.results);
+            assert(group(m1, k).held =~= g.held + front);
+            // The token has no place yet.
+            assert(released.to_set().intersect(m.parents.dom()).contains(p));
+            assert(!g.held.contains(p));
+            assert(!front.contains(p)) by {
+                if front.contains(p) {
+                    assert(among(released, i - 1, p));
+                }
+            }
+            assert(!(g.held + front).contains(p)) by {
+                if (g.held + front).contains(p) {
+                    let j = choose|j: int| 0 <= j < (g.held + front).len() && (g.held + front)[j] == p;
+                    if j < g.held.len() {
+                        assert(g.held[j] == p);
+                    } else {
+                        assert(front[j - g.held.len()] == p);
+                    }
+                }
+            }
+            assert(os_insert(g.held + front, p) =~= g.held + all);
+            assert(release(m1, k, p).1);
+            assert(release(m1, k, p).0.groups =~= hand_over(m, k, all).groups);
+            assert forall|q: Tok| #[trigger] all.contains(q) implies among(released, i, q)
+                && m.parents.contains_key(q) by {
+                lemma_push_contains(front, p);
+                if q != p {
+                    assert(among(released, i - 1, q));
+                }
+            }
+        } else {
+            assert forall|q: Tok| #[trigger] remaining(m, released, i).contains(q) implies among(
+                released,
+                i,
+                q,
+            ) by {
+                assert(among(released, i - 1, q));
+            }
+        }
+    }
+}
+
+/// The result that `ncc_right_activate` (rete/ncc.rs:112) and `ncc_left_activate`
+/// (rete/ncc.rs:49) pass to `hold` is the oldest one of its group: a new result
+/// where it finds an open token that passes, and otherwise what `enter` returns.
+pub proof fn lemma_oldest_holds(n: Node, m: NccMem, r: Tok, p: Tok)
+    requires
+        node_inv(n, m, Set::empty()),
+        group(add_result(m, (n.key)(r), r), (n.key)(r)).open.contains(p),
+        (n.pass)(p),
+    ensures
+        oldest(group(add_result(m, (n.key)(r), r), (n.key)(r))) == Some(r),
+        forall|k: Key| #[trigger] enter(m, k, p).1 == oldest(group(m, k)),
+{
+    let k = (n.key)(r);
+    lemma_add_result(m, n.key, Set::empty(), r);
+    assert(group(m, k).open.contains(p));
+    assert(m.parents.contains_key(p));
+    assert(k == (n.key)(p));
+    assert(group(m, k).results.len() == 0);
+    lemma_os_insert(group(m, k).results, r);
+}
+
 /// Whether settling a released token emits a signal.
 pub open spec fn settles(n: Node, m: NccMem, p: Tok, pts: spec_fn(Tok) -> Tok, s: Signal) -> bool {
     m.parents.contains_key(p) && group(m, (n.key)(p)).results.len() == 0 && (if n.exists {
@@ -2217,9 +2603,177 @@ pub proof fn theorem_node_sequences(n: Node, ops: Seq<Op>, pts: spec_fn(Tok) -> 
 }
 
 // ---------------------------------------------------------------------------
+// What counts towards the limit on partial matches
+// ---------------------------------------------------------------------------
+/// Models `NccMemory::has_result` (ncc.rs:466). A result that `gone` lists in
+/// production has left `results` here.
+pub open spec fn has_result(m: NccMem, k: Key, r: Tok) -> bool {
+    m.groups.contains_key(k) && m.groups[k].results.contains(r)
+}
+
+/// What the calls of `withdraw_result` (rete/ncc.rs:147) for `results` release:
+/// one for each that the memory still has at that time.
+pub open spec fn released_for_results(n: Node, m: NccMem, results: Seq<Tok>) -> nat
+    decreases results.len(),
+{
+    if results.len() == 0 {
+        0
+    } else {
+        let front = results.drop_last();
+        let r = results.last();
+        released_for_results(n, m, front) + (if has_result(withdraw(n, m, front).0, (n.key)(r), r) {
+            1nat
+        } else {
+            0nat
+        })
+    }
+}
+
+/// What `cleanup_negative_memories_for_token` (rete.rs:2221) releases for `gone`: one
+/// for each that has entered the node and has not left it.
+pub open spec fn released_for_parents(n: Node, m: NccMem, gone: Seq<Tok>) -> nat
+    decreases gone.len(),
+{
+    if gone.len() == 0 {
+        0
+    } else {
+        let front = gone.drop_last();
+        released_for_parents(n, m, front) + (if drop_parents(n, m, front).parents.contains_key(
+            gone.last(),
+        ) {
+            1nat
+        } else {
+            0nat
+        })
+    }
+}
+
+/// The share of the node in `ReteNetwork::listed_facts`. `ncc_left_activate` and
+/// `ncc_right_activate` add one before the token enters the memory. Nothing is
+/// added or released when a result hands over what it held.
+pub open spec fn counted(n: Node, ops: Seq<Op>, pts: spec_fn(Tok) -> Tok) -> int
+    decreases ops.len(),
+{
+    if ops.len() == 0 {
+        0
+    } else {
+        let before = counted(n, ops.drop_last(), pts);
+        let m = run(n, ops.drop_last(), pts).0;
+        match ops.last() {
+            Op::Left(_) => before + 1,
+            Op::Right(_, _) => before + 1,
+            Op::Retract(results, gone, _) => before - released_for_results(n, m, results)
+                - released_for_parents(n, withdraw(n, m, results).0, gone),
+        }
+    }
+}
+
+/// A result is added only once.
+pub open spec fn results_are_new(n: Node, ops: Seq<Op>, pts: spec_fn(Tok) -> Tok) -> bool
+    decreases ops.len(),
+{
+    ops.len() == 0 || (results_are_new(n, ops.drop_last(), pts) && match ops.last() {
+        Op::Right(r, _) => !run(n, ops.drop_last(), pts).1.results.contains(r),
+        _ => true,
+    })
+}
+
+pub proof fn lemma_released_for_results(n: Node, m: NccMem, all: Set<Tok>, results: Seq<Tok>)
+    requires
+        node_inv(n, m, Set::empty()),
+        forall|r: Tok| #[trigger] all.contains(r) <==> group(m, (n.key)(r)).results.contains(r),
+    ensures
+        all.difference(results.to_set()).len() + released_for_results(n, m, results) == all.len(),
+    decreases results.len(),
+{
+    if results.len() == 0 {
+        assert(all.difference(results.to_set()) =~= all);
+    } else {
+        let front = results.drop_last();
+        let r = results.last();
+        let left = all.difference(front.to_set());
+        lemma_released_for_results(n, m, all, front);
+        lemma_withdraw(n, m, front);
+        let m1 = withdraw(n, m, front).0;
+        assert(left.contains(r) <==> has_result(m1, (n.key)(r), r)) by {
+            assert(group(m1, (n.key)(r)).results.contains(r) <==> (group(
+                m,
+                (n.key)(r),
+            ).results.contains(r) && !front.contains(r)));
+        }
+        assert(results =~= front.push(r));
+        lemma_push_contains(front, r);
+        assert(all.difference(results.to_set()) =~= left.remove(r));
+    }
+}
+
+pub proof fn lemma_released_for_parents(n: Node, m: NccMem, pending: Set<Tok>, gone: Seq<Tok>)
+    requires
+        inv(m, n.key, pending),
+    ensures
+        m.parents.dom().difference(gone.to_set()).len() + released_for_parents(n, m, gone)
+            == m.parents.dom().len(),
+    decreases gone.len(),
+{
+    let all = m.parents.dom();
+    if gone.len() == 0 {
+        assert(all.difference(gone.to_set()) =~= all);
+    } else {
+        let front = gone.drop_last();
+        let p = gone.last();
+        let left = all.difference(front.to_set());
+        lemma_released_for_parents(n, m, pending, front);
+        lemma_drop_parents(n, m, pending, front);
+        assert(left.contains(p) <==> drop_parents(n, m, front).parents.contains_key(p));
+        assert(gone =~= front.push(p));
+        lemma_push_contains(front, p);
+        assert(all.difference(gone.to_set()) =~= left.remove(p));
+    }
+}
+
+/// The count is the number of parent tokens and results in the memory, whichever
+/// result holds a parent token and however often it has changed. That is
+/// `NccMemory::listed_matches` (ncc.rs:474), with which `validate_consistency` of the
+/// network compares the count: `represents` says that the memory has these tokens,
+/// and every result is in one group (`validate_consistency`).
+pub proof fn theorem_counted(n: Node, ops: Seq<Op>, pts: spec_fn(Tok) -> Tok)
+    requires
+        all_admissible(n, ops, pts),
+        results_are_new(n, ops, pts),
+    ensures
+        ({
+            let (m, t) = run(n, ops, pts);
+            &&& represents(n, m, t)
+            &&& counted(n, ops, pts) == t.parents.len() + t.results.len()
+        }),
+    decreases ops.len(),
+{
+    theorem_node_sequences(n, ops, pts);
+    if ops.len() > 0 {
+        theorem_counted(n, ops.drop_last(), pts);
+        theorem_node_sequences(n, ops.drop_last(), pts);
+        let (m, t) = run(n, ops.drop_last(), pts);
+        match ops.last() {
+            Op::Left(p) => {
+                assert(!t.parents.contains(p));
+            },
+            Op::Right(r, _) => {},
+            Op::Retract(results, gone, _) => {
+                lemma_released_for_results(n, m, t.results, results);
+                lemma_withdraw(n, m, results);
+                lemma_withdraw_inv(n, m, results);
+                let (m1, released) = withdraw(n, m, results);
+                assert(m1.parents.dom() =~= t.parents);
+                lemma_released_for_parents(n, m1, released.to_set(), gone);
+            },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Witnesses: the preconditions can be met, and the signals are as expected
 // ---------------------------------------------------------------------------
-/// The unit test `tokens_leave_the_oldest_result_last_held_first` (ncc.rs:354):
+/// The unit test `tokens_leave_the_oldest_result_last_held_first` (ncc.rs:534):
 /// the oldest result holds 1 and 2; without it, the next one holds 2 and then 1;
 /// without that one too, both are open.
 pub proof fn example_release_order()

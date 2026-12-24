@@ -3,7 +3,7 @@
 //! The specification is written independently from the module doc ("the
 //! estimate is deliberately conservative: independent choice counts are
 //! multiplied"), the constants' names, the `ResourceLimit` message
-//! ("{resource} requires at least {required}", loader.rs:564) and the
+//! ("{resource} requires at least {required}", loader.rs:570) and the
 //! comments of `check_expansion`: a rule is accepted iff alternatives <=
 //! 256, nodes * alternatives <= 16384 and bytes * alternatives <= 8 MiB
 //! (bytes: `span.end.offset - span.start.offset`, 0 for an inverted span),

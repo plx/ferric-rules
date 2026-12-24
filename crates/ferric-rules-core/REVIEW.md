@@ -88,8 +88,8 @@ regressions, and they rarely show up in a small test.
   `remove_rules` (including alpha-memory remapping) and `clear_working_memory`.
   It must also be covered by `validate_consistency`. Existing holders show the
   scale: agenda indexes, beta variable indexes, `late_orders`, token births,
-  negative/exists maps (with `block_order`) and the parents and groups of NCC
-  memories.
+  negative/exists maps (with `block_order`) and the parents, groups and holding
+  results of NCC memories.
 - **Snapshot state is untrusted input** (`snapshot.rs`).
   - A new field that is not derived, marked `serde(skip)` or given a silent
     `serde(default)`, loses data on restore.
@@ -118,17 +118,18 @@ regressions, and they rarely show up in a small test.
   enter the network, such as `Arriving::splits`, stays in proportion to the
   tokens.
 - **The limit on partial matches.** Tokens and activations are only created after
-  `admits_partial_match`, in `store_token` and at terminals. Any number of rules
-  can share the parent of a node, so whatever the node keeps for the parent's
-  tokens has to count as well: the facts that a negative or exists memory lists,
-  and the partial matches and results in an `NccMemory`. These are only added
-  after `admits_listed_facts`, and `release_listed_facts` follows every way in
-  which they go; `validate_consistency` compares the count. A `LateOrder` does not
-  count. Only the installation of a rule adds one, with at most a range for each
-  rule that was installed before. When either check refuses, the network drops all
-  its matches, so whatever is still propagating must find its token gone and end:
-  nothing may create or index state for a token it no longer finds. Without a limit
-  the check is one branch.
+  `admits_partial_match`, in `store_token` and at terminals. Any number of rules can
+  share the parent of a node, so whatever the node keeps for the parent's tokens has
+  to count as well: the facts that a negative or exists memory lists, and the
+  partial matches and results in an `NccMemory`. A partial match counts once there,
+  whether it is open, held or barred, so a result that takes over what another one
+  held changes nothing. These are only added after `admits_listed_facts`, and
+  `release_listed_facts` follows every way in which they go; `validate_consistency`
+  compares the count. A `LateOrder` does not count. Only the installation of a rule
+  adds one, with at most a range for each rule that was installed before. When
+  either check refuses, the network drops all its matches, so whatever is still
+  propagating must find its token gone and end: nothing may create or index state
+  for a token it no longer finds. Without a limit the check is one branch.
 - **The beta root token.** The beta root memory holds exactly one permanent
   empty-prefix token (`seed_root_token`), and `validate_consistency` requires
   it, unless the limit on partial matches was exceeded. Nothing may retract or
@@ -169,9 +170,9 @@ regressions, and they rarely show up in a small test.
   `ncc_memory.rs`, and in the abstractions of `beta_memory.rs`. For example:
   `remove_unblocked` before `add_blocker`, a fresh `allocate_block_order` value
   for each new block order, `set_satisfied` only after `add_support`, a token's
-  own group key passed to every operation of `NccMemory`, a `release` or
-  `remove_parent` for every match that `remove_result` returns, and a token's own
-  bindings passed to `insert_indexed` / `remove_indexed`. Only
+  own group key passed to every operation of `NccMemory`, `release_next` for every
+  result that held matches, until it returns none, and a token's own bindings
+  passed to `insert_indexed` / `remove_indexed`. Only
   `bind_late_values` may add a binding to stored tokens, with
   `index_late_binding` for every member of each memory that holds them. A new or
   changed call to a memory operation must keep them, even when no function a

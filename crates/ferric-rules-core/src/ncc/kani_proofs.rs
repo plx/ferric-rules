@@ -2,8 +2,9 @@
 //!
 //! What is proved, on the production code:
 //!
-//! * `ncc_empty_memory_removals_are_noops`: on a fresh memory, `remove_result`
-//!   releases nothing, `hold`, `set_passed` and `remove_parent` are no-ops, no
+//! * `ncc_empty_memory_removals_are_noops`: on a fresh memory, `remove_result` and
+//!   `release_next` release nothing, `hold`, `bar`, `set_passed` and
+//!   `remove_parent` are no-ops, no
 //!   token has entered, is open or has a pass-through, and
 //!   `validate_consistency` holds.
 //!
@@ -29,8 +30,10 @@ fn tok(n: u32) -> TokenId {
 fn ncc_empty_memory_removals_are_noops() {
     let mut mem = NccMemory::new(NccMemoryId(0));
     let key = NccGroupKey::new();
-    assert!(mem.remove_result(&key, tok(1)).is_empty());
-    mem.hold(&key, tok(2));
+    assert!(!mem.remove_result(&key, tok(1)));
+    assert_eq!(mem.release_next(&key, tok(1)), None);
+    mem.hold(&key, tok(2), tok(1));
+    mem.bar(&key, tok(2));
     mem.set_passed(tok(2), tok(3));
     mem.remove_parent(&key, tok(2));
     assert_eq!(mem.take_passed(tok(2)), None);

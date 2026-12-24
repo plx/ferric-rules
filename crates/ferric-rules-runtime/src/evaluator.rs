@@ -3556,6 +3556,63 @@ pub(crate) fn is_builtin_callable(name: &str) -> bool {
     )
 }
 
+/// Whether a condition gives the same result every time for the same match and
+/// has no effect: it only computes a value from literals and bound variables.
+/// Other expressions of which this is true may answer `false`.
+pub(crate) fn is_fixed(expression: &RuntimeExpr) -> bool {
+    match expression {
+        RuntimeExpr::Literal(_) | RuntimeExpr::BoundVar { .. } => true,
+        RuntimeExpr::Call { name, args, .. } => {
+            let computes = matches!(
+                name.as_str(),
+                "+" | "-"
+                    | "*"
+                    | "/"
+                    | "div"
+                    | "mod"
+                    | "abs"
+                    | "min"
+                    | "max"
+                    | ">"
+                    | "<"
+                    | ">="
+                    | "<="
+                    | "="
+                    | "!="
+                    | "<>"
+                    | "eq"
+                    | "neq"
+                    | "and"
+                    | "or"
+                    | "not"
+                    | "integerp"
+                    | "floatp"
+                    | "numberp"
+                    | "symbolp"
+                    | "stringp"
+                    | "lexemep"
+                    | "multifieldp"
+                    | "evenp"
+                    | "oddp"
+                    | "integer"
+                    | "float"
+                    | "create$"
+                    | "length$"
+                    | "nth$"
+                    | "member$"
+                    | "subsetp"
+                    | "str-cat"
+                    | "str-compare"
+                    | "str-index"
+                    | "str-length"
+                    | "sub-string"
+            );
+            computes && args.iter().all(is_fixed)
+        }
+        _ => false,
+    }
+}
+
 /// Whether CLIPS 6.30 parses calls of this system function specially, so that
 /// `funcall` refuses it. COOL functions are included although Ferric does not
 /// implement them.

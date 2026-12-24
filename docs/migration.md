@@ -527,6 +527,8 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
   `HostTests`.
 - `NccMemory` tracks which result holds which partial match, by the variables that
   they agree on, and has other methods.
+- `MatchHost::is_fixed` is a new method that tells whether the outcome of a
+  condition can change. The default, `false`, is always right.
 
 ## Pre-1.0 snapshot schema 23
 

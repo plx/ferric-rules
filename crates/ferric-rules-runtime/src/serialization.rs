@@ -2557,6 +2557,80 @@ mod tests {
         }
     }
 
+    /// Every state of these programs can be saved, and the restored engine goes on
+    /// as CLIPS 6.30 does, whose output they expect.
+    #[test]
+    fn matches_kept_back_by_test_ces_survive_restore() {
+        // Rules, the commands after them, and the output.
+        let programs = [
+            // A fact blocks matches that a test CE has kept back until then.
+            [
+                "(defglobal ?*limit* = 0)
+                 (defrule r (a ?x) (not (b)) (test (< ?x ?*limit*)) =>
+                   (printout t \"r \" ?x \",\"))",
+                "(assert (a 1) (a 2) (a 3)); (bind ?*limit* 3); (assert (a 1.5));
+                 (bind ?*limit* 10); (assert (b)); (assert (a 4)); (retract 5); (run)",
+                "r 1.5,r 3,r 2,r 1,r 4,",
+            ],
+            // A result does not hold a match while the test CE after the group
+            // fails, and a younger one does later.
+            [
+                "(defglobal ?*g* = 2)
+                 (defrule r (a ?x) (not (and (d ?) (e))) (test (> ?*g* 1)) =>
+                   (printout t \"r \" ?x \",\"))",
+                "(assert (e)); (assert (a 1)); (bind ?*g* 0); (assert (a 2)); (assert (d 1));
+                 (assert (a 3)); (run); (bind ?*g* 2); (assert (d 2)); (assert (a 4));
+                 (retract 4); (run); (retract 6); (run)",
+                "r 1,r 2,r 1,r 4,r 3,",
+            ],
+            [
+                "(defglobal ?*g* = 0)
+                 (defrule r (a ?x) (exists (d ?) (e)) (test (> ?*g* 1)) =>
+                   (printout t \"r \" ?x \",\"))",
+                "(assert (e)); (assert (a 1)); (assert (d 1)); (assert (a 2)); (run);
+                 (bind ?*g* 2); (assert (d 2)); (assert (a 3)); (bind ?*g* 0); (run);
+                 (assert (a 4)); (retract 3); (retract 5); (run); (bind ?*g* 2);
+                 (assert (d 3)); (run)",
+                "r 3,r 1,r 2,r 1,r 2,r 3,r 4,",
+            ],
+            // The matches of a group go from one result to the next, and matches
+            // that a test CE rules out for good stay out of it.
+            [
+                "(defrule none (a ?x) (not (and (b ?) (c))) (test (<> ?x 0)) =>
+                   (printout t \"none \" ?x \",\"))
+                 (defrule some (a ?x) (exists (b ?) (c)) (test (<> ?x 0)) =>
+                   (printout t \"some \" ?x \",\"))",
+                "(set-strategy breadth); (assert (a 0)); (assert (c)); (assert (b 1));
+                 (assert (a 1) (a 2)); (assert (b 2)); (assert (a 3)); (assert (b 3));
+                 (retract 3); (assert (a 4)); (retract 6); (assert (a 5)); (run);
+                 (retract 8); (run); (assert (b 4)); (run)",
+                "some 1,some 2,some 3,some 4,some 5,none 5,none 3,none 2,none 1,none 4,\
+                 some 5,some 4,some 3,some 2,some 1,",
+            ],
+        ];
+        for [rules, commands, expected] in programs {
+            for format in SerializationFormat::ALL {
+                let mut engine = Engine::with_rules(rules).unwrap();
+                let mut output = String::new();
+                for command in commands.split(';').map(str::trim) {
+                    if command == "(run)" {
+                        engine.run(RunLimit::Unlimited).unwrap();
+                        output += engine.get_output("t").unwrap_or_default();
+                        engine.clear_output_channel("t");
+                    } else {
+                        engine.eval_str(command).unwrap();
+                    }
+                    engine.rete().debug_assert_consistency();
+                    let saved = engine.serialize(*format).unwrap_or_else(|error| {
+                        panic!("{rules} cannot be saved after {command}: {error}")
+                    });
+                    engine = Engine::deserialize(&saved, *format).unwrap();
+                }
+                assert_eq!(output, expected, "{format:?} {rules}");
+            }
+        }
+    }
+
     #[test]
     fn a_run_continued_after_restore_keeps_its_module() {
         let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
@@ -3267,9 +3341,14 @@ mod tests {
         }
         fn group(state: &mut serde_json::Value) -> &mut serde_json::Value {
             let groups = &mut state["rete"]["beta"]["ncc_memories"][0]["groups"];
-            let held = |it: &&mut serde_json::Value| it[1]["held"].as_array().unwrap().len() == 2;
+            let has_results =
+                |it: &&mut serde_json::Value| !it[1]["results"].as_array().unwrap().is_empty();
             let groups = groups.as_array_mut().unwrap();
-            &mut groups.iter_mut().find(held).unwrap()[1]
+            &mut groups.iter_mut().find(has_results).unwrap()[1]
+        }
+        /// The result that holds matches, and those matches.
+        fn held(state: &mut serde_json::Value) -> &mut serde_json::Value {
+            &mut state["rete"]["beta"]["ncc_memories"][0]["held"][0]
         }
         /// The order in which a late rule sees the matches of a shared join.
         fn late(state: &mut serde_json::Value) -> &mut serde_json::Value {
@@ -3317,16 +3396,25 @@ mod tests {
                 group(state)["results"].as_array_mut().unwrap().reverse();
             }),
             ("a match that no result holds", |state| {
-                let group = group(state);
-                let held = group["held"].as_array_mut().unwrap().remove(0);
-                group["open"] = serde_json::json!([held]);
+                let held = held(state)[1].as_array_mut().unwrap().remove(0);
+                group(state)["open"] = serde_json::json!([held]);
             }),
             ("a match that is held and open", |state| {
-                let held = group(state)["held"][0].clone();
+                let held = held(state)[1][0].clone();
                 group(state)["open"] = serde_json::json!([held]);
             }),
             ("a match without its group", |state| {
-                group(state)["held"].as_array_mut().unwrap().remove(0);
+                held(state)[1].as_array_mut().unwrap().remove(0);
+            }),
+            ("a younger result that holds matches", |state| {
+                held(state)[0] = group(state)["results"][1].clone();
+            }),
+            ("a match that holds others", |state| {
+                held(state)[0] = held(state)[1][0].clone();
+            }),
+            ("a match kept back without a test CE", |state| {
+                let held = held(state)[1].as_array_mut().unwrap().remove(0);
+                state["rete"]["beta"]["ncc_memories"][0]["barred"] = serde_json::json!([held]);
             }),
             ("a rank that repeats", |state| {
                 let parents = &mut state["rete"]["beta"]["ncc_memories"][0]["parents"];
@@ -3337,7 +3425,7 @@ mod tests {
                 state["rete"]["beta"]["ncc_memories"][0]["next_rank"] = serde_json::json!(u64::MAX);
             }),
             ("a held match that goes on", |state| {
-                let held = group(state)["held"][0].clone();
+                let held = held(state)[1][0].clone();
                 let parents = &mut state["rete"]["beta"]["ncc_memories"][0]["parents"];
                 let parents = parents.as_array_mut().unwrap();
                 let held_parent = parents.iter_mut().find(|it| it[0] == held);

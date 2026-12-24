@@ -401,6 +401,10 @@ fn test_scaling_exists_support_assertion() {
 
 /// Completing an indexed NCC result must order just its matching parents.
 /// Each key has two parents: sorting a batch must not scan all 2N parents.
+///
+/// A group that reads no variable has all N parents and one result for each of
+/// them. Each result must not go through the parents again, whether it arrives,
+/// goes away or takes over from an older one.
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_indexed_ncc_completion() {
@@ -432,6 +436,43 @@ fn test_scaling_indexed_ncc_completion() {
             }
             assert_run(&mut engine, 0);
             assert_eq!(engine.fact_count(), n * 4);
+            engine
+        },
+        8.0,
+    );
+    assert_scaling(
+        "uncorrelated_ncc_retraction",
+        (1024, 4096),
+        |_| {
+            let mut engine = Engine::with_rules(
+                "(defrule none (item ?key) (not (and (blocker) (other))) =>)
+                 (defrule kept (item ?key) (not (and (blocker) (other)))
+                   (test (< ?key 0)) =>)
+                 (defrule some (item ?key) (exists (blocker) (other)) =>)
+                 (defrule out (item ?key) (exists (blocker) (other)) (test (< ?key 0)) =>)",
+            )
+            .unwrap();
+            engine.assert_ordered("blocker", ()).unwrap();
+            engine
+        },
+        |n, mut engine| {
+            let other = engine.assert_ordered("other", ()).unwrap();
+            let mut items: Vec<_> = (0..n)
+                .map(|key| engine.assert_ordered("item", integer(key)).unwrap())
+                .collect();
+            // The oldest item goes with the oldest result, which holds all others.
+            for item in items.drain(..n / 2) {
+                engine.retract(item).unwrap();
+            }
+            assert_eq!(engine.agenda_len(), n / 2);
+            // Every result is offered to the items that their test rules out.
+            engine.retract(other).unwrap();
+            engine.assert_ordered("other", ()).unwrap();
+            assert_eq!(engine.agenda_len(), n / 2);
+            for item in items {
+                engine.retract(item).unwrap();
+            }
+            assert_eq!(engine.agenda_len(), 0);
             engine
         },
         8.0,

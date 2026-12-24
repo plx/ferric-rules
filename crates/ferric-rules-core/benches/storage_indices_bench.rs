@@ -880,9 +880,11 @@ fn bench_beta_ncc_memory_store_cycle(c: &mut Criterion) {
                             memory.set_passed(parent_token_id, passthrough_token_id);
                             black_box(memory.add_result(key(), result_token_id));
                             black_box(memory.take_passed(parent_token_id));
-                            memory.hold(&key(), parent_token_id);
+                            memory.hold(&key(), parent_token_id, result_token_id);
                             black_box(memory.remove_result(&key(), result_token_id));
-                            touched += usize::from(memory.release(key(), parent_token_id));
+                            while memory.release_next(&key(), result_token_id).is_some() {
+                                touched += 1;
+                            }
                             memory.remove_parent(&key(), parent_token_id);
                         }
 
@@ -1051,16 +1053,16 @@ fn bench_ncc_memory_outer_index_cycle(c: &mut Criterion) {
             || NccMemory::new(NccMemoryId(0)),
             |mut memory| {
                 for idx in 0..256 {
-                    let results = memory.enter(ncc_group(idx), token_pool[idx]);
+                    black_box(memory.enter(ncc_group(idx), token_pool[idx]));
                     memory.set_passed(token_pool[idx], token_pool[(idx + 128) % 256]);
-                    black_box(results);
                 }
 
                 let mut total = 0usize;
                 for idx in 0..256 {
                     let key = ncc_group(idx);
-                    for parent in memory.add_result(key.clone(), token_pool[idx + 256]) {
-                        memory.hold(&key, parent);
+                    let result = token_pool[idx + 256];
+                    for parent in memory.add_result(key.clone(), result) {
+                        memory.hold(&key, parent, result);
                         total += usize::from(memory.take_passed(parent).is_some());
                     }
                 }
@@ -1068,8 +1070,10 @@ fn bench_ncc_memory_outer_index_cycle(c: &mut Criterion) {
 
                 for idx in 0..256 {
                     let key = ncc_group(idx);
-                    for parent in memory.remove_result(&key, token_pool[idx + 256]) {
-                        black_box(memory.release(key.clone(), parent));
+                    let result = token_pool[idx + 256];
+                    black_box(memory.remove_result(&key, result));
+                    while let Some(parent) = memory.release_next(&key, result) {
+                        black_box(parent);
                     }
                 }
 

@@ -2075,6 +2075,13 @@ impl ReteNetwork {
         if unprimed {
             require!(memory.parents.is_empty(), "unprimed NCC has a match");
         }
+        let mut holders = rustc_hash::FxHashMap::default();
+        for (&result, held) in &memory.held {
+            for match_id in held.iter() {
+                work.step()?;
+                holders.insert(match_id, result);
+            }
+        }
         let upstream = matches(*parent)?;
         let mut passed = 0;
         let mut previous = u64::MAX;
@@ -2092,23 +2099,34 @@ impl ReteNetwork {
                 "NCC matches are not in the order of their arrival"
             );
             previous = state.rank;
+            if memory.barred.contains(&owner) {
+                // Only failed test CEs can keep a match back for good.
+                require!(passing.is_some(), "NCC node has a barred match");
+                continue;
+            }
             let group = memory
                 .groups
                 .get(&group_key(bindings(owner)?, correlated))
                 .ok_or("match without its NCC group")?;
-            let held = group.held.contains(&owner);
+            let holder = holders.get(&owner);
+            let held = holder.is_some();
             require!(
-                held || group.open.contains(&owner),
+                holder.map_or_else(
+                    || group.open.contains(&owner),
+                    |holder| group.results.contains(holder)
+                ),
                 "match is not in its NCC group"
             );
             require!(
-                held != group.results.is_empty() || passing.is_some(),
-                "match is not held by a result of its NCC group"
+                holder == group.results.iter().next() || passing.is_some(),
+                "match is not held by the oldest result of its NCC group"
             );
+            // If the test CEs fail for a new result, a match that a negated group
+            // has passed on before stays passed on, as in CLIPS.
             let goes_on = held == *exists && (held || group.results.is_empty());
             require!(
                 match state.passed {
-                    Some(_) => goes_on,
+                    Some(_) => goes_on || (passing.is_some() && !held && !*exists),
                     None => !goes_on || (passing.is_some() && !held),
                 },
                 "match passes an NCC node against its results"

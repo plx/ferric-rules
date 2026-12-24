@@ -106,6 +106,14 @@ pub trait MatchHost {
     /// error concerns all of [`ReteNetwork::rules_with_condition`].
     fn test(&mut self, candidate: PredicateMatch<'_>) -> TestOutcome;
 
+    /// Whether a match-time condition of a rule depends on nothing but the partial
+    /// match and has no effect that can be seen, so that its outcome for one partial
+    /// match never changes. The network then need not evaluate it again. A host
+    /// that does not know answers `false`.
+    fn is_fixed(&self, _rule: RuleId, _condition_index: u32) -> bool {
+        false
+    }
+
     /// A comparison in a condition of `rules`, which the network evaluates
     /// itself, was an error.
     fn comparison_error(&mut self, error: ComparisonError, rules: &[RuleId]);
@@ -134,6 +142,10 @@ impl<H: MatchHost + ?Sized> MatchHost for &mut H {
 
     fn test(&mut self, candidate: PredicateMatch<'_>) -> TestOutcome {
         (**self).test(candidate)
+    }
+
+    fn is_fixed(&self, rule: RuleId, condition_index: u32) -> bool {
+        (**self).is_fixed(rule, condition_index)
     }
 
     fn comparison_error(&mut self, error: ComparisonError, rules: &[RuleId]) {
@@ -1921,11 +1933,12 @@ impl<H: MatchHost> NetworkDrive<H> {
 
     /// Record a matching fact as a blocker of a parent.
     ///
-    /// An unblocked parent attaches to the fact's block list and loses its
-    /// pass-through token with everything downstream. A blocked parent keeps
+    /// A parent that is not blocked yet attaches to the fact's block list, and
+    /// loses its pass-through token with everything downstream if it has one. It
+    /// has none if a test CE after the condition failed. A blocked parent keeps
     /// its place on the block list of its first blocker, but still needs every
-    /// later matching fact recorded: otherwise retracting that blocker would
-    /// let it through while another one remains in working memory.
+    /// later matching fact recorded: otherwise retracting that blocker would let
+    /// it through while another one remains in working memory.
     fn block_parent(&mut self, neg_node_id: NodeId, parent_token_id: TokenId, fact_id: FactId) {
         // The token has yet to reach this node, which will look for blockers then.
         if self.unprimed.contains(&neg_node_id) {
@@ -1941,23 +1954,24 @@ impl<H: MatchHost> NetworkDrive<H> {
         {
             return;
         }
-        let passthrough_id = self
+        let blocked = self
             .beta
             .get_neg_memory(neg_memory_id)
-            .and_then(|memory| memory.get_passthrough(parent_token_id));
-        let Some(passthrough_id) = passthrough_id else {
-            if let Some(neg_mem) = self.beta.get_neg_memory_mut(neg_memory_id) {
-                neg_mem.add_blocker(parent_token_id, fact_id, 0);
-            }
+            .is_some_and(|memory| memory.is_blocked(parent_token_id));
+        let order = if blocked {
+            0
+        } else {
+            self.allocate_block_order()
+        };
+        let Some(neg_mem) = self.beta.get_neg_memory_mut(neg_memory_id) else {
             return;
         };
-        let order = self.allocate_block_order();
-        if let Some(neg_mem) = self.beta.get_neg_memory_mut(neg_memory_id) {
-            neg_mem.remove_unblocked(parent_token_id);
-            neg_mem.add_blocker(parent_token_id, fact_id, order);
+        let passthrough_id = neg_mem.remove_unblocked(parent_token_id);
+        neg_mem.add_blocker(parent_token_id, fact_id, order);
+        if let Some(passthrough_id) = passthrough_id {
+            // This also settles what the token held as a result of a subnetwork.
+            self.retract_token_cascade(passthrough_id);
         }
-        // This also settles what the token held as a result of a subnetwork.
-        self.retract_token_cascade(passthrough_id);
     }
 
     /// Remove nonprimary blockers immediately and capture the place and the
@@ -2122,34 +2136,34 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
     }
 
-    /// Whether the test CEs after a negated or existential condition let it pass
-    /// a partial match on.
+    /// Whether the test CEs after a negated or existential pattern let it pass a
+    /// partial match on.
     fn may_pass(&mut self, node: NodeId, parent: TokenId) -> bool {
-        let run = |drive: &mut Self, tests: &HostTests| {
-            let Some(token) = drive.token_store.get(parent).cloned() else {
-                return false;
-            };
-            drive
-                .run_host_tests(tests, node, parent, None, &token)
-                .passed()
+        let search = self.beta.get_node(node).and_then(BetaNode::search);
+        let Some(search) = search.filter(|search| search.passing.is_some()) else {
+            return true;
         };
-        match self.beta.get_node(node) {
-            Some(BetaNode::Ncc {
-                passing: Some(tests),
-                ..
-            }) => {
-                let tests = Arc::clone(tests);
-                run(self, &tests)
-            }
-            Some(quantified) => match quantified.search() {
-                Some(search) if search.passing.is_some() => {
-                    let search = Arc::clone(search);
-                    search.passing.as_ref().map_or(true, |it| run(self, it))
-                }
-                _ => true,
-            },
-            None => false,
-        }
+        let search = Arc::clone(search);
+        let tests = search.passing.as_ref();
+        tests.map_or(true, |tests| {
+            self.test_passing(tests, node, parent).passed()
+        })
+    }
+
+    /// Evaluate the test CEs after a negated or existential condition.
+    fn test_passing(&mut self, tests: &HostTests, node: NodeId, parent: TokenId) -> TestOutcome {
+        let Some(token) = self.token_store.get(parent).cloned() else {
+            return TestOutcome::Fail;
+        };
+        self.run_host_tests(tests, node, parent, None, &token)
+    }
+
+    /// Whether tests have the same outcome whenever they are evaluated.
+    fn are_fixed(&self, tests: &HostTests) -> bool {
+        tests.owners.first().is_some_and(|owner| {
+            let mut conditions = owner.conditions.iter();
+            conditions.all(|&condition| self.host.is_fixed(owner.rule, condition))
+        })
     }
 
     /// Pass a partial match on to the conditions after a negated or existential
@@ -4821,7 +4835,7 @@ mod tests {
 
     #[test]
     fn ncc_snapshot_rejects_forged_holders_and_groups() {
-        for corruption in 0..8 {
+        for corruption in 0..11 {
             let mut symbols = SymbolTable::new();
             let (mut rete, item, blocker, reason) =
                 build_ncc_rule_item_not_and_block_reason(&mut symbols);
@@ -4836,9 +4850,12 @@ mod tests {
             let ncc = &mut rete.beta.ncc_memories[0];
             assert_eq!(ncc.groups.len(), 2);
             let keys: Vec<_> = ncc.groups.keys().cloned().collect();
-            let parents: Vec<_> = ncc.groups[&keys[0]].held.iter().copied().collect();
             let group = ncc.groups.get_mut(&keys[0]).unwrap();
-            let result = *group.results.iter().next().unwrap();
+            let mut results = group.results.iter().copied();
+            let [result, younger] = [0, 1].map(|_| results.next().unwrap());
+            drop(results);
+            let held = ncc.held.get_mut(&result).unwrap();
+            let parents: Vec<_> = held.iter().collect();
             match corruption {
                 // Members of one group in another.
                 0 => {
@@ -4848,7 +4865,7 @@ mod tests {
                 }
                 // A match that no result holds.
                 1 => {
-                    group.held.remove(&parents[0]);
+                    held.remove(parents[0]);
                     group.open.insert(parents[0]);
                 }
                 // Another first result.
@@ -4867,11 +4884,27 @@ mod tests {
                 }
                 5 => {
                     ncc.parents.remove(&parents[0]);
-                    group_of(ncc, &keys[0]).held.remove(&parents[0]);
+                    held.remove(parents[0]);
                 }
                 // A held match that is passed on.
                 6 => ncc.set_passed(parents[0], parents[1]),
                 7 => ncc.next_rank = 1,
+                // A match kept back although there are no test CEs.
+                8 => {
+                    held.remove(parents[0]);
+                    ncc.barred.insert(parents[0]);
+                }
+                // A match held by a younger result of its group.
+                9 => {
+                    let held = ncc.held.remove(&result).unwrap();
+                    ncc.held.insert(younger, held);
+                }
+                // A match held by a result of another group.
+                10 => {
+                    held.remove(parents[0]);
+                    let other = ncc.groups[&keys[1]].results.iter().next().unwrap();
+                    ncc.held.get_mut(other).unwrap().push(parents[0]);
+                }
                 _ => unreachable!(),
             }
             assert!(
@@ -4879,13 +4912,6 @@ mod tests {
                 "corruption {corruption}"
             );
         }
-    }
-
-    fn group_of<'a>(
-        ncc: &'a mut crate::ncc::NccMemory,
-        key: &crate::ncc::NccGroupKey,
-    ) -> &'a mut crate::ncc::NccGroup {
-        ncc.groups.get_mut(key).unwrap()
     }
 
     #[test]

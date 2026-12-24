@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1831
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1835
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -527,6 +527,30 @@ These cases differ from CLIPS:
   such call counts as FALSE and makes CLIPS forget the error, so that a `not` is
   not blocked. In Ferric the error ends the field there too.
 
+### Test CEs after a negated or existential condition
+
+A test CE that follows a `not` or `exists` belongs to that condition, as in
+CLIPS. It is evaluated for a partial match whenever
+
+- the partial match arrives and nothing blocks it, or the last fact or result that
+  blocked it goes away, or
+- there is a fact or a result of a group that could block it or support it, and
+  none does yet.
+
+If the test is FALSE or an error at that moment, the fact or result neither
+blocks nor supports the partial match, whose activation stays if it has one. It is
+not offered again when the test changes, but a later fact or result is. If that
+one blocks the partial match and then goes away, the partial match is free,
+although the older one is still there (`patterns/479_test_after_*`).
+
+While the test fails, it is evaluated once for each pair of a partial match and
+a fact or result, so its cost grows with their product. After a group of
+conditions, Ferric leaves out evaluations that cannot make a difference: those
+of a test that has been FALSE and that only computes a value from literals and
+variables, without a global, a fact query or a deffunction. CLIPS can also
+evaluate the test once more for a partial match that the same retraction is
+about to remove; Ferric does not.
+
 ### Conflict Resolution Strategies
 
 The host API supports CLIPS depth, breadth, LEX, and MEA ordering. Salience
@@ -671,7 +695,9 @@ the matching token reaches the test, which is during the `assert`, `retract`,
 `reset` or rule installation that completes the partial match: a fact being
 asserted is already visible and one being retracted is already gone. A later
 change to a queried relation does not independently reevaluate an existing
-token. Queries can compare members with fact addresses bound by
+token. A test CE after a `not` or `exists` can be
+[evaluated several times](#test-ces-after-a-negated-or-existential-condition).
+Queries can compare members with fact addresses bound by
 earlier patterns. Unbound or later-bound variable references in these queries
 are load errors. Match-time expressions cannot mutate the engine, except that
 `undeffacts` can remove a definition (see [Prompt commands](#prompt-commands)).
@@ -727,13 +753,13 @@ consecutive test CEs are the same as one `and` of them, but `(> ?y ?x)` and
 visited first.
 
 `(exists (a) (b))` and the double negation `(not (not (and (a) (b))))` are one
-condition, which the first result of the conjunction satisfies and the loss of the
-last one ends. A group of conditions holds for all partial matches that agree on
-the variables which the group reads: its first result is offered to all of them,
-newest first, and when it goes away they are released in the opposite order. If
-the conditions inside a group start with a join that older rules have too, a
-partial match can reach the group before that join. The group then admits the
-match for a moment.
+condition, which the first result of the conjunction satisfies and the loss of
+the last one ends. A group of conditions holds for all partial matches that
+agree on the variables which the group reads: its first result is offered to all
+of them, newest first, and when it goes away the next result takes them over in
+the opposite order, or they are released in that order. If the conditions inside
+a group start with a join that older rules have too, a partial match can reach
+the group before that join. The group then admits the match for a moment.
 
 A fact reaches the patterns it matches in the order of CLIPS's pattern network.
 The network tells the facts of a relation apart field by field, with template

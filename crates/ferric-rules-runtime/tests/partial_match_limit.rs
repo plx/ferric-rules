@@ -424,6 +424,84 @@ fn what_groups_list_counts_for_each_group() {
     }
 }
 
+/// Groups that read no variable, so that one result can hold every match. The
+/// test CEs keep a match back until a global changes, or for good.
+const HELD_RULES: &str = "
+    (defglobal ?*open* = 1)
+    (defrule none (a ?x) (not (and (b ?) (c))) =>)
+    (defrule none-now (a ?x) (not (and (b ?) (c))) (test (> ?*open* 0)) =>)
+    (defrule none-ever (a ?x) (not (and (b ?) (c))) (test (> ?x 2)) =>)
+    (defrule some (a ?x) (exists (b ?) (c)) =>)
+    (defrule some-now (a ?x) (exists (b ?) (c)) (test (> ?*open* 0)) =>)
+    (defrule some-ever (a ?x) (exists (b ?) (c)) (test (> ?x 2)) =>)";
+
+/// Matches go from the oldest result to the next one, are held by a younger one
+/// because a test CE has failed for the others, or go together with results.
+const HELD_CHANGES: &[&str] = &[
+    "+(c)",
+    "+(a 1)",
+    "+(b 1)",
+    "+(a 2)",
+    "+(a 3)",
+    "+(b 2)",
+    "!(bind ?*open* 0)",
+    "+(a 4)",
+    "+(b 3)",
+    "-(b 1)",
+    "+(a 5)",
+    "!(bind ?*open* 1)",
+    "+(b 4)",
+    "-(b 2)",
+    "-(a 3)",
+    "+(b 1)",
+    "-(b 3)",
+    "-(b 4)",
+    "-(b 1)",
+    "+(b 2)",
+    "!(undefrule some-now)",
+    "+(b 3)",
+    "-(a 1)",
+    "-(c)",
+    "+(c)",
+    "-(a 5)",
+];
+
+/// A group lists the matches that each result holds. A match counts once there,
+/// whether a result holds it or not and however often it goes to another result.
+#[test]
+fn matches_that_results_hand_over_count_once() {
+    let relation = |engine: &Engine, name: &str| engine.find_facts(name).unwrap().len();
+    let play = |limit| {
+        let mut unlimited = Subject::new(Engine::new(EngineConfig::utf8()));
+        unlimited.start(HELD_RULES).unwrap();
+        let mut subject = Subject::new(limited(limit));
+        let mut most = 0;
+        subject.start(HELD_RULES)?;
+        for change in HELD_CHANGES {
+            unlimited.apply(change).unwrap();
+            subject.apply(change)?;
+            assert_consistent(&subject.engine);
+            let engine = &unlimited.engine;
+            let [matches, b, c] = ["a", "b", "c"].map(|it| relation(engine, it));
+            // The conditions of a group go on from each match, so each has results
+            // of its own, which concern all matches.
+            let listed = engine.rules().len() * (matches + matches * b * c);
+            // Without a limit, only tokens and activations count.
+            let expected = engine.rete().partial_matches() + listed;
+            assert_eq!(
+                subject.engine.rete().partial_matches(),
+                expected,
+                "{change}"
+            );
+            most = most.max(expected);
+        }
+        Ok::<_, String>(most)
+    };
+    let needed = play(1000).unwrap();
+    assert_eq!(play(needed), Ok(needed));
+    assert!(play(needed - 1).unwrap_err().contains("partial matches"));
+}
+
 /// A `not` or `exists` that starts a rule is matched last in a reset, but a
 /// fact that an initializer asserts before then reaches it at once.
 #[test]
@@ -843,6 +921,16 @@ fn every_limit_stops_cleanly_where_rules_share_joins() {
     assert!(stopped > 100, "the changes need a limit of only {stopped}");
     assert!(
         stopped_at.len() >= 8,
+        "only the changes {stopped_at:?} reach a limit"
+    );
+}
+
+#[test]
+fn every_limit_stops_cleanly_where_results_hand_over_matches() {
+    let (stopped, stopped_at) = sweep_limits(HELD_RULES, HELD_CHANGES);
+    assert!(stopped > 60, "the changes need a limit of only {stopped}");
+    assert!(
+        stopped_at.len() >= 5,
         "only the changes {stopped_at:?} reach a limit"
     );
 }

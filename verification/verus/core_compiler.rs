@@ -27,7 +27,7 @@
 //!   - the error list is exactly the in-order list of per-node diagnostics
 //!     (`top_errors`), all of kind E0005, and acceptance implies every NCC at
 //!     every depth is non-empty (the `debug_assert!` in `group_node`,
-//!     compiler.rs:1592).
+//!     compiler.rs:1618).
 //! * `validate_pattern_structure` (compiler.rs:1102): the variable-reuse loop
 //!   over a hash map reports a diagnostic exactly when the most recent earlier
 //!   binding of the same variable used a different slot, and reports none at
@@ -57,12 +57,12 @@
 //!     the same memory and leaves the alpha network and the cache unchanged.
 //! * Snapshot acceptance (`theorem_snapshot_accepts_compiled_alpha_paths`):
 //!   the model of the alpha-cache part of
-//!   `ReteCompiler::validate_snapshot_checked` (snapshot.rs:2766-2821:
+//!   `ReteCompiler::validate_snapshot_checked` (snapshot.rs:2784-2839:
 //!   cache size, `parents`/`owners` reconstruction, duplicate cached memory,
 //!   owner lookup, test-by-test walk, entry match) returns `Ok` on every state
 //!   produced by any sequence of `ensure_alpha_path` calls.
 //! * Beta-node sharing (`join_node`, `quantified_node`, `predicate_node` and
-//!   `group_node`, compiler.rs:1400/1519/1601/1627, interleaved with the creation of
+//!   `group_node`, compiler.rs:1426/1545/1627/1653, interleaved with the creation of
 //!   nodes that are never shared): `shared_wf` states that node ids are distinct and
 //!   allocated, cached keys and cached nodes are distinct, each cached node is what
 //!   its key describes, and every node that can be shared is cached; it holds for
@@ -70,7 +70,7 @@
 //!   - `theorem_sharing_exact`: two conditions get the same node if and only if
 //!     their keys are equal;
 //!   - `theorem_snapshot_accepts_compiled_nodes`: the model of
-//!     `ReteCompiler::validate_shared_nodes` (snapshot.rs:2826) returns `Ok` after
+//!     `ReteCompiler::validate_shared_nodes` (snapshot.rs:2844) returns `Ok` after
 //!     any sequence of such steps.
 //!
 //! # Abstractions and simplifications (each also noted at its site)
@@ -798,7 +798,7 @@ pub open spec fn top_member_ok(c: CondM) -> bool {
 }
 
 /// Every NCC at every depth has at least one subcondition (the
-/// `debug_assert!` in `group_node`, compiler.rs:1592).
+/// `debug_assert!` in `group_node`, compiler.rs:1618).
 pub open spec fn nccs_nonempty(c: CondM) -> bool
     decreases c, 1nat,
 {
@@ -1139,7 +1139,7 @@ fn ensure_node_capacity(beta: &BetaM, required: usize) -> (ok: bool)
 }
 
 /// Models the node allocations of `pattern_node` and `predicate_node`
-/// (compiler.rs:1236/1601): one node, unless another rule has it (`hit`).
+/// (compiler.rs:1236/1627): one node, unless another rule has it (`hit`).
 fn single_node(beta: &mut BetaM, hit: bool)
     requires
         old(beta).next_node_id < u32::MAX,
@@ -1151,7 +1151,7 @@ fn single_node(beta: &mut BetaM, hit: bool)
     }
 }
 
-/// Models the node allocations of `group_node` (compiler.rs:1592): those of the
+/// Models the node allocations of `group_node` (compiler.rs:1618): those of the
 /// subnetwork, then the NCC node and its partner, unless another rule has them.
 fn group_node(beta: &mut BetaM, subconditions: &Vec<CondM>, hits: &Vec<bool>, hit: bool)
     requires
@@ -1336,7 +1336,7 @@ pub open spec fn kind_of(nodes: Seq<AlphaNodeM>, i: int) -> AlphaKindM {
 /// Walking from node `o` through the (ghost) parent links spells `tests`
 /// backwards and ends at an entry node for `entry`: exactly what
 /// `ReteCompiler::validate_snapshot_checked` checks for each cached key
-/// (snapshot.rs:2797-2820: "cached alpha test mismatch", "cached alpha path
+/// (snapshot.rs:2815-2838: "cached alpha test mismatch", "cached alpha path
 /// lacks ancestor", "cached alpha entry mismatch").
 pub open spec fn spells(
     nodes: Seq<AlphaNodeM>,
@@ -1381,7 +1381,7 @@ pub open spec fn alpha_wf_parts(
 
 /// Structural invariant of the alpha network built by the compiler. `par`
 /// is a ghost record of the node whose `children` list received each node;
-/// it is what the snapshot check reconstructs as `parents` (snapshot.rs:2767).
+/// it is what the snapshot check reconstructs as `parents` (snapshot.rs:2785).
 pub open spec fn alpha_wf(a: AlphaM, par: Seq<Option<u32>>) -> bool {
     alpha_wf_parts(a.nodes@, a.entry_nodes@, a.memory_count, a.next_node_id as int, par)
 }
@@ -1398,7 +1398,7 @@ pub open spec fn cache_wf(c: Seq<(AlphaKeyM, u32)>, a: AlphaM, par: Seq<Option<u
 }
 
 /// Cached memory `j` has an owner node whose walk spells its key
-/// ("cached alpha memory lacks owner", snapshot.rs:2791-2795).
+/// ("cached alpha memory lacks owner", snapshot.rs:2809-2813).
 pub open spec fn has_owner(c: Seq<(AlphaKeyM, u32)>, a: AlphaM, par: Seq<Option<u32>>, j: int) -> bool {
     exists|o: int|
         0 <= o < a.nodes@.len() && (#[trigger] a.nodes@[o]).memory == Some(c[j].1)
@@ -2231,7 +2231,7 @@ pub open spec fn owners_upto(nodes: Seq<AlphaNodeM>, owners: Seq<Option<u32>>, i
 }
 
 /// Models the alpha-cache part of `ReteCompiler::validate_snapshot_checked`
-/// (snapshot.rs:2766-2821): the cache size check, the `parents`/`owners`
+/// (snapshot.rs:2784-2839): the cache size check, the `parents`/`owners`
 /// reconstruction from children lists and memory fields, and, for every
 /// cached key, the duplicate-memory check and the walk that matches the
 /// key's tests backwards and ends at the key's entry node. The work budget
@@ -2766,7 +2766,7 @@ fn create_other_node(b: &mut BetaNetM, Ghost(c): Ghost<Seq<(NodeKeyM, u32)>>) ->
 }
 
 /// Models what `join_node`, `quantified_node`, `predicate_node` and `group_node`
-/// (compiler.rs:1400/1519/1601/1627) do with the cache: the node that is cached
+/// (compiler.rs:1426/1545/1627/1653) do with the cache: the node that is cached
 /// under the key, or a new one, which the cache then lists. `matching` and
 /// `passing` say whether this rule has tests for the host. The keys that
 /// `test_key` makes exist whenever there are such tests.
@@ -2918,7 +2918,7 @@ fn theorem_sharing_exact(
     (id1, id2)
 }
 
-/// Models `ReteCompiler::validate_shared_nodes` (snapshot.rs:2826), "duplicate
+/// Models `ReteCompiler::validate_shared_nodes` (snapshot.rs:2844), "duplicate
 /// cached beta node", "cached node of another kind", "beta node is not cached",
 /// "cached beta node mismatch" and "dangling cached beta node". Returns `true` for
 /// `Ok`.
