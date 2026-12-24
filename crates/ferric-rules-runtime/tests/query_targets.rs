@@ -1,6 +1,6 @@
 //! Fact-query alternatives preserve source order, lexical scope, and live cursors.
 
-use ferric_rules_runtime::{Engine, EngineConfig, HaltReason, RunLimit};
+use ferric_rules_runtime::{Engine, EngineConfig, HaltReason, RunLimit, Value};
 
 fn run(source: &str) -> Engine {
     let mut engine = Engine::new(EngineConfig::utf8());
@@ -212,4 +212,26 @@ fn queued_deffacts_protect_ordered_query_targets_from_replacement() {
     engine.load_str(deffacts).unwrap();
     let error = engine.load_str(template).unwrap_err();
     assert_conflict(format!("{error:?}"));
+}
+
+#[test]
+fn clear_in_a_query_restriction_leaves_later_queries_intact() {
+    let mut engine = Engine::new(EngineConfig::default());
+    engine
+        .load_str("(deftemplate item (slot id)) (assert (item (id 1)))")
+        .unwrap();
+    // The restriction runs before the query selects or retains anything.
+    let query = "(any-factp ((?f (progn (clear) (sym-cat it em)))) TRUE)";
+    assert!(engine.eval_str(query).is_err());
+    engine
+        .load_str(
+            "(deftemplate item (slot id)) (assert (item (id 2)) (item (id 3)))
+             (deffunction zap (?f) (retract ?f) TRUE)",
+        )
+        .unwrap();
+    let query = "(length$ (find-all-facts ((?f item)) (and (zap ?f) (> ?f:id 2))))";
+    assert!(matches!(engine.eval_str(query), Ok(Value::Integer(1))));
+    assert!(engine
+        .find_facts("item")
+        .is_ok_and(|facts| facts.is_empty()));
 }

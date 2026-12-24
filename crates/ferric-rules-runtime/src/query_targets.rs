@@ -16,7 +16,6 @@ pub(crate) enum QueryTarget {
 }
 
 pub(crate) struct ResolvedQueryMember {
-    pub(crate) variable: String,
     pub(crate) targets: Vec<QueryTarget>,
 }
 
@@ -108,10 +107,7 @@ pub(crate) fn prepare_query_members<E: From<EvalError>>(
         for expression in &binding.restrictions {
             targets.extend(evaluate(expression, binding.span.as_ref())?);
         }
-        members.push(ResolvedQueryMember {
-            variable: binding.variable.clone(),
-            targets,
-        });
+        members.push(ResolvedQueryMember { targets });
     }
     Ok(members)
 }

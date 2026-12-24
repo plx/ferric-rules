@@ -4,7 +4,7 @@ use std::fmt::Write as FmtWrite;
 
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use ferric_rules::core::{Fact, Value};
-use ferric_rules::runtime::{Engine, EngineConfig};
+use ferric_rules::runtime::{Engine, EngineConfig, RunLimit};
 
 /// Host-side template queries over the public fact inspection API. Each category
 /// requires a full scan; the workload reports both a count and a value sum.
@@ -118,5 +118,72 @@ fn bench_rhs_queries(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, bench_api_queries, bench_rhs_queries);
+/// Fact queries that return a value, called from a deffunction: one that
+/// selects 1% of 10,000 facts, one that rejects every pair of a product, and
+/// one over facts with long multislots.
+fn bench_expression_queries(c: &mut Criterion) {
+    let mut items = String::from("(deftemplate item (slot id) (slot group))\n(deffacts seed\n");
+    for i in 0..10_000 {
+        writeln!(items, "(item (id {i}) (group {}))", i % 100).unwrap();
+    }
+    let mut pairs =
+        String::from("(deftemplate p (slot v))\n(deftemplate q (slot v))\n(deffacts seed\n");
+    for i in 0..100 {
+        writeln!(pairs, "(p (v {i})) (q (v {}))", i + 100).unwrap();
+    }
+    let mut wide = String::from("(deftemplate row (slot id) (multislot fields))\n(deffacts seed\n");
+    for i in 0..1_000 {
+        write!(wide, "(row (id {i}) (fields").unwrap();
+        for field in 0..100 {
+            write!(wide, " {field}").unwrap();
+        }
+        wide.push_str("))\n");
+    }
+    for (name, facts, query, expected) in [
+        (
+            "find_all_10k",
+            items,
+            "(length$ (find-all-facts ((?f item)) (= ?f:group ?n)))",
+            100,
+        ),
+        (
+            "any_product_100x100",
+            pairs,
+            "(if (any-factp ((?x p) (?y q)) (= ?x:v ?y:v)) then 1 else 0)",
+            0,
+        ),
+        (
+            "find_all_wide_1k",
+            wide,
+            "(length$ (find-all-facts ((?f row)) (< ?f:id ?n)))",
+            7,
+        ),
+    ] {
+        let source = format!(
+            "{facts})
+            (deffunction query (?n) {query})
+            (defrule ask => (assert (answer (query 7))))"
+        );
+        c.bench_function(&format!("expression_query_{name}"), |b| {
+            let mut engine = prepare(&source);
+            support::verify_run(&mut engine, 1);
+            assert_eq!(support::ordered_integers(&engine, "answer"), [expected]);
+            b.iter_batched(
+                || prepare(&source),
+                |mut engine| {
+                    engine.run(RunLimit::Unlimited).unwrap();
+                    engine
+                },
+                BatchSize::LargeInput,
+            );
+        });
+    }
+}
+
+criterion_group!(
+    benches,
+    bench_api_queries,
+    bench_rhs_queries,
+    bench_expression_queries
+);
 criterion_main!(benches);

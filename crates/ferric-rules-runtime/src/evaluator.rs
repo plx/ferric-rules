@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::fact_address::{live_fact_id, public_fact_index};
 use crate::field_scanner::{FieldScanner, FieldToken};
-use ferric_rules_core::binding::{BindingSet, ValueRef, VarMap};
+use ferric_rules_core::binding::{BindingSet, ValueRef, VarId, VarMap};
 use ferric_rules_core::string::FerricString;
 use ferric_rules_core::symbol::{InstanceName, Symbol, SymbolTable};
 use ferric_rules_core::value::Value;
@@ -337,42 +337,37 @@ pub(crate) struct MethodChain {
 
 /// Fact identities used by compact slot references, independently of mutable
 /// RHS values or same-named loop variables.
-pub(crate) type CompactFactBindings = std::collections::HashMap<String, CompactFactBinding>;
+pub(crate) type CompactFactBindings = rustc_hash::FxHashMap<String, CompactFactBinding>;
 
-/// A lexical fact member. Query bodies may retain the selected immutable record
-/// after retraction; ordinary LHS addresses continue to require a live fact.
+/// A lexical fact member. A query member keeps its fields when its fact is
+/// retracted while the query runs; ordinary LHS addresses require a live fact.
 #[derive(Clone, Debug)]
 pub(crate) struct CompactFactBinding {
     address: FactAddress,
-    retained: Option<Arc<Fact>>,
-    /// Whether this is the address of a rule pattern rather than a query
-    /// member. Only a rule from an older snapshot reads slots of one: CLIPS
+    /// Whether this is a query member rather than the address of a rule pattern.
+    /// Only a rule from an older snapshot reads slots of a pattern address: CLIPS
     /// 6.30 takes `?f:slot` outside a query as a variable of that whole name.
-    pattern: bool,
+    query_member: bool,
 }
 
 impl CompactFactBinding {
-    pub(crate) fn live(address: FactAddress) -> Self {
-        Self {
-            address,
-            retained: None,
-            pattern: false,
-        }
-    }
-
     pub(crate) fn pattern(address: FactAddress) -> Self {
         Self {
-            pattern: true,
-            ..Self::live(address)
+            address,
+            query_member: false,
         }
     }
 
-    pub(crate) fn retained(address: FactAddress, fact: Arc<Fact>) -> Self {
+    pub(crate) fn query_member(address: FactAddress) -> Self {
         Self {
             address,
-            retained: Some(fact),
-            pattern: false,
+            query_member: true,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn address(&self) -> &FactAddress {
+        &self.address
     }
 
     #[cfg(test)]
@@ -382,15 +377,13 @@ impl CompactFactBinding {
             .expect("query members are real facts")
     }
 
-    pub(crate) fn address(&self) -> &FactAddress {
-        &self.address
-    }
-
-    fn record<'a>(&'a self, facts: &'a FactBase, epoch: u64) -> Option<&'a Fact> {
-        live_fact_id(facts, epoch, &self.address)
-            .and_then(|id| facts.get(id))
-            .map(|entry| &entry.fact)
-            .or(self.retained.as_deref())
+    fn record<'a>(&self, engine: &'a crate::Engine) -> Option<&'a Fact> {
+        let facts = &engine.fact_base;
+        match live_fact_id(facts, engine.fact_epoch, &self.address) {
+            Some(id) => facts.get(id).map(|entry| &entry.fact),
+            None if self.query_member => engine.retracted_facts.get(&self.address),
+            None => None,
+        }
     }
 }
 
@@ -1330,50 +1323,93 @@ pub(crate) fn validate_query_predicate(
     Ok(())
 }
 
-fn with_expression_query_candidate<T>(
-    ctx: &mut EvalContext<'_>,
-    candidate: &crate::query_cursor::QueryCandidate,
-    execute: impl FnOnce(&mut EvalContext<'_>) -> Result<T, EvalError>,
-) -> Result<T, EvalError> {
-    let mut var_map = ctx.var_map.clone();
-    let mut bindings = ctx.bindings.clone();
-    let mut compact_facts = ctx.compact_fact_bindings.cloned().unwrap_or_default();
-    for (name, member) in candidate {
-        let symbol = ctx
-            .engine
-            .symbol_table
-            .intern_symbol(name, ctx.engine.config.string_encoding)
-            .map_err(|error| query_error("query", error.to_string(), None))?;
-        let variable = var_map
-            .get_or_create(symbol)
-            .map_err(|error| query_error("query", error.to_string(), None))?;
-        bindings.set(
-            variable,
-            ValueRef::new(Value::FactAddress(member.address().clone())),
-        );
-        compact_facts.insert(name.clone(), member.clone());
+/// The frame that a query's predicate and body run in: the caller's, with the
+/// members bound to the selected facts.
+struct QueryFrame<'a> {
+    /// Each member with the variable that holds its fact address.
+    members: Vec<(&'a str, VarId)>,
+    selected: crate::query_cursor::QueryCandidate,
+    var_map: VarMap,
+    bindings: BindingSet,
+    compact_facts: CompactFactBindings,
+}
+
+impl<'a> QueryFrame<'a> {
+    fn new(
+        ctx: &mut EvalContext<'_>,
+        members: &'a [RuntimeQueryBinding],
+    ) -> Result<Self, EvalError> {
+        let mut var_map = ctx.var_map.clone();
+        let members = members
+            .iter()
+            .map(|member| {
+                let symbol = ctx
+                    .engine
+                    .symbol_table
+                    .intern_symbol(&member.variable, ctx.engine.config.string_encoding)
+                    .map_err(|error| query_error("query", error.to_string(), None))?;
+                let variable = var_map
+                    .get_or_create(symbol)
+                    .map_err(|error| query_error("query", error.to_string(), None))?;
+                Ok((member.variable.as_str(), variable))
+            })
+            .collect::<Result<_, EvalError>>()?;
+        Ok(Self {
+            members,
+            selected: crate::query_cursor::QueryCandidate::new(),
+            var_map,
+            bindings: ctx.bindings.clone(),
+            compact_facts: ctx.compact_fact_bindings.cloned().unwrap_or_default(),
+        })
     }
-    with_callable_local_scope(
-        ctx,
-        candidate.iter().map(|(name, _)| name.as_str()),
-        None,
-        |ctx| {
-            let mut child = EvalContext {
-                global_module: ctx.global_module,
-                engine: ctx.engine,
-                bindings: &bindings,
-                var_map: &var_map,
-                callable_locals: ctx.callable_locals.as_deref_mut(),
-                call_depth: ctx.call_depth,
-                expression_depth: ctx.expression_depth,
-                current_module: ctx.current_module,
-                method_chain: ctx.method_chain.clone(),
-                compact_fact_bindings: Some(&compact_facts),
-                allow_engine_effects: ctx.allow_engine_effects,
-            };
-            execute(&mut child)
-        },
-    )
+
+    fn select(&mut self, candidate: &crate::query_cursor::QueryCandidate) {
+        for (position, address) in candidate.iter().enumerate() {
+            // The outer members mostly stay while the inner ones advance.
+            if self.selected.get(position) == Some(address) {
+                continue;
+            }
+            let (name, variable) = self.members[position];
+            let value = ValueRef::new(Value::FactAddress(address.clone()));
+            self.bindings.set(variable, value);
+            set_compact_member(&mut self.compact_facts, name, address);
+        }
+        self.selected.clone_from(candidate);
+    }
+
+    fn evaluate<T>(
+        &self,
+        ctx: &mut EvalContext<'_>,
+        execute: impl FnOnce(&mut EvalContext<'_>) -> Result<T, EvalError>,
+    ) -> Result<T, EvalError> {
+        execute(&mut EvalContext {
+            global_module: ctx.global_module,
+            engine: ctx.engine,
+            bindings: &self.bindings,
+            var_map: &self.var_map,
+            callable_locals: ctx.callable_locals.as_deref_mut(),
+            call_depth: ctx.call_depth,
+            expression_depth: ctx.expression_depth,
+            current_module: ctx.current_module,
+            method_chain: ctx.method_chain.clone(),
+            compact_fact_bindings: Some(&self.compact_facts),
+            allow_engine_effects: ctx.allow_engine_effects,
+        })
+    }
+}
+
+/// Point the compact references `?name:slot` at a query's selected fact.
+pub(crate) fn set_compact_member(
+    compact_facts: &mut CompactFactBindings,
+    name: &str,
+    address: &FactAddress,
+) {
+    let member = CompactFactBinding::query_member(address.clone());
+    if let Some(current) = compact_facts.get_mut(name) {
+        *current = member;
+    } else {
+        compact_facts.insert(name.to_owned(), member);
+    }
 }
 
 fn eval_fact_query(
@@ -1417,7 +1453,7 @@ fn eval_fact_query_inner(
         ));
     }
     validate_query_predicate(ctx, predicate, name, span, 0)?;
-    let members = crate::query_targets::prepare_query_members(members, |expression, span| {
+    let resolved = crate::query_targets::prepare_query_members(members, |expression, span| {
         let value = eval_inner(ctx, expression)?;
         // A literal restriction names its template where the query was
         // parsed; a computed one is looked up by name when it runs.
@@ -1428,8 +1464,30 @@ fn eval_fact_query_inner(
         };
         ctx.engine.retain_query_targets(&value, module, span)
     })?;
-    let mut cursor = crate::query_cursor::ActionQueryCursor::new(members, ctx.engine)?;
-    let delayed = name == "delayed-do-for-all-facts";
+    let mut cursor = crate::query_cursor::ActionQueryCursor::new(resolved, ctx.engine)?;
+    let mut frame = QueryFrame::new(ctx, members)?;
+    let names = members.iter().map(|member| member.variable.as_str());
+    // From here on the targets are held in use, so that `clear` cannot discard
+    // this state.
+    ctx.engine.retracted_facts.begin_query();
+    let result = with_callable_local_scope(ctx, names, None, |ctx| {
+        run_fact_query(ctx, name, &mut cursor, &mut frame, predicate, body, span)
+    });
+    ctx.engine.retracted_facts.end_query();
+    result
+}
+
+/// Select tuples and run the query's body on them, in the local scope of its
+/// members. A result query has no body.
+fn run_fact_query(
+    ctx: &mut EvalContext<'_>,
+    name: &str,
+    cursor: &mut crate::query_cursor::ActionQueryCursor,
+    frame: &mut QueryFrame<'_>,
+    predicate: &RuntimeExpr,
+    body: &[(ferric_rules_parser::ActionExpr, Option<Box<RuntimeExpr>>)],
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
     let mut selected = Vec::new();
     let mut found = ferric_rules_core::Multifield::new();
     let mut result = clips_false(
@@ -1437,54 +1495,49 @@ fn eval_fact_query_inner(
         ctx.engine.config.string_encoding,
     );
     while let Some(candidate) = cursor.next(ctx.engine, name)? {
-        let matches = with_expression_query_candidate(ctx, &candidate, |ctx| {
+        frame.select(candidate);
+        let matches = frame.evaluate(ctx, |ctx| {
             let value = eval_inner(ctx, predicate)?;
             Ok(is_truthy(&value, &ctx.engine.symbol_table))
         })?;
         if !matches {
             continue;
         }
-        if name == "any-factp" {
-            return Ok(clips_true(
-                &mut ctx.engine.symbol_table,
-                ctx.engine.config.string_encoding,
-            ));
-        }
-        if !action {
-            found.extend(
-                candidate
-                    .iter()
-                    .map(|(_, member)| Value::FactAddress(member.address().clone())),
-            );
-            if name == "find-fact" {
-                break;
+        match name {
+            "any-factp" => {
+                return Ok(clips_true(
+                    &mut ctx.engine.symbol_table,
+                    ctx.engine.config.string_encoding,
+                ));
             }
-        } else if delayed {
-            selected.push(candidate);
-        } else {
-            match with_expression_query_candidate(ctx, &candidate, |ctx| eval_sequence(ctx, body)) {
+            "find-fact" | "find-all-facts" => {
+                found.extend(candidate.iter().cloned().map(Value::FactAddress));
+            }
+            "delayed-do-for-all-facts" => selected.push(candidate.clone()),
+            _ => match frame.evaluate(ctx, |ctx| eval_sequence(ctx, body)) {
                 Ok(value) => result = value,
                 Err(EvalError::BreakControl { .. }) => return Ok(Value::Void),
                 Err(error) => return Err(error),
-            }
-            if name == "do-for-fact" {
-                break;
-            }
+            },
+        }
+        if matches!(name, "find-fact" | "do-for-fact") {
+            break;
         }
     }
-    for candidate in selected {
+    for candidate in &selected {
         // Each delayed body costs one action-loop iteration, as in the RHS form.
         consume_action_loop_iteration(&ctx.engine.config, name, span.cloned())?;
-        match with_expression_query_candidate(ctx, &candidate, |ctx| eval_sequence(ctx, body)) {
+        frame.select(candidate);
+        match frame.evaluate(ctx, |ctx| eval_sequence(ctx, body)) {
             Ok(value) => result = value,
             Err(EvalError::BreakControl { .. }) => return Ok(Value::Void),
             Err(error) => return Err(error),
         }
     }
-    Ok(if action || name == "any-factp" {
-        result
-    } else {
+    Ok(if matches!(name, "find-fact" | "find-all-facts") {
         Value::Multifield(Box::new(found))
+    } else {
+        result
     })
 }
 
@@ -7763,7 +7816,7 @@ fn builtin_compact_fact_slot_ref(
         .compact_fact_bindings
         .and_then(|bindings| bindings.get(name))
     {
-        Some(member) if !member.pattern => member,
+        Some(member) if member.query_member => member,
         // A colon is also legal in an ordinary local name. Only an active
         // lexical fact member takes precedence over that exact full name.
         member => {
@@ -7779,14 +7832,14 @@ fn builtin_compact_fact_slot_ref(
     };
     let slot_name = compact_slot_name(ctx, *slot, span)?;
     let fact = member
-        .record(&ctx.engine.fact_base, ctx.engine.fact_epoch)
+        .record(ctx.engine)
         .ok_or_else(|| EvalError::TypeError {
             function: COMPACT_FACT_SLOT_REF.into(),
             expected: "live or retained query fact".into(),
             actual: format!("fact bound to ?{name} no longer exists"),
             span: span.cloned(),
         })?;
-    if matches!(fact, Fact::Ordered(_)) && member.retained.is_none() {
+    if matches!(fact, Fact::Ordered(_)) && !member.query_member {
         return Err(EvalError::TypeError {
             function: COMPACT_FACT_SLOT_REF.into(),
             expected: "template fact".into(),
@@ -8136,6 +8189,20 @@ mod tests {
             ],
             span: Some(SourceSpan { line: 4, column: 7 }),
         }
+    }
+
+    /// `fact` as the member `?f` of a query that runs until `end_query`.
+    fn select_member(engine: &mut crate::Engine, fact: FactId) -> CompactFactBindings {
+        let address = test_fact_address(engine, fact);
+        let timestamp = address.timestamp().unwrap().get();
+        engine.retracted_facts.begin_query();
+        engine.retracted_facts.visit(engine.fact_epoch, timestamp);
+        CompactFactBindings::from_iter([("f".into(), CompactFactBinding::query_member(address))])
+    }
+
+    fn retract(engine: &mut crate::Engine, fact: FactId) {
+        let entry = engine.fact_base.retract(fact).unwrap();
+        engine.retracted_facts.keep(engine.fact_epoch, entry);
     }
 
     fn with_compact_context<T>(
@@ -8782,9 +8849,9 @@ mod tests {
         let slot = compact_ref(&mut engine, "f", "value");
         for (binding, with_local) in [
             (CompactFactBinding::pattern(address.clone()), 99),
-            (CompactFactBinding::live(address), 10),
+            (CompactFactBinding::query_member(address), 10),
         ] {
-            let scope = CompactFactBindings::from([("f".into(), binding)]);
+            let scope = CompactFactBindings::from_iter([("f".into(), binding)]);
             let mut locals = CallableLocals::default();
             with_compact_local_context(&mut engine, Some(&scope), Some(&mut locals), |ctx| {
                 assert!(eval(ctx, &slot).unwrap().structural_eq(&Value::Integer(10)));
@@ -8960,8 +9027,10 @@ mod tests {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
         add_query_item(&mut engine, 20);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::query_member(address.clone()),
+        )]);
         let slot = compact_ref(&mut engine, "f", "value");
         let inner = expression_query(
             "any-factp",
@@ -9071,8 +9140,10 @@ mod tests {
     fn compact_slot_reads_scalar_and_multifield_from_lexical_fact() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::query_member(address.clone()),
+        )]);
         for slot in ["value", "tags"] {
             let compact = compact_ref(&mut engine, "f", slot);
             let RuntimeExpr::Call { args, .. } = &compact else {
@@ -9108,8 +9179,10 @@ mod tests {
             .fact_base
             .assert_ordered(relation, smallvec::smallvec![Value::Integer(7)]);
         let address = test_fact_address(&engine, fact);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::pattern(address.clone()),
+        )]);
         let compact = compact_ref(&mut engine, "f", "implied");
         let RuntimeExpr::Call { args, .. } = &compact else {
             unreachable!();
@@ -9137,8 +9210,10 @@ mod tests {
     fn compact_slot_rejects_malformed_arguments_without_evaluating_them() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::query_member(address.clone()),
+        )]);
         let compact = compact_ref(&mut engine, "f", "value");
         let RuntimeExpr::Call { args, .. } = compact else {
             unreachable!();
@@ -9181,8 +9256,10 @@ mod tests {
     fn compact_slot_reports_absent_scope_stale_fact_and_missing_slot() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::query_member(address.clone()),
+        )]);
         let compact = compact_ref(&mut engine, "f", "value");
         with_compact_context(&mut engine, None, |ctx| {
             assert!(
@@ -9216,18 +9293,11 @@ mod tests {
     fn retained_compact_record_keeps_old_identity_while_explicit_reads_stay_live() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let record = Arc::new(engine.fact_base.get(fact).unwrap().fact.clone());
-        let member = CompactFactBinding::retained(address.clone(), Arc::clone(&record));
-        let shared = member.clone();
-        assert!(Arc::ptr_eq(
-            member.retained.as_ref().unwrap(),
-            shared.retained.as_ref().unwrap()
-        ));
-        assert_eq!(shared.fact_id(), fact);
-        engine.fact_base.retract(fact).unwrap();
+        let scope = select_member(&mut engine, fact);
+        assert_eq!(scope["f"].fact_id(), fact);
+        retract(&mut engine, fact);
         let replacement = add_query_item(&mut engine, 20);
         assert_ne!(replacement, fact);
-        let scope = CompactFactBindings::from([("f".into(), member)]);
         let compact = compact_ref(&mut engine, "f", "value");
         let tags = compact_ref(&mut engine, "f", "tags");
         let RuntimeExpr::Call { args, .. } = &compact else {
@@ -9287,12 +9357,8 @@ mod tests {
     fn retained_compact_scope_survives_nested_result_queries_and_their_errors() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let record = Arc::new(engine.fact_base.get(fact).unwrap().fact.clone());
-        let scope = CompactFactBindings::from([(
-            "f".into(),
-            CompactFactBinding::retained(address.clone(), Arc::clone(&record)),
-        )]);
-        engine.fact_base.retract(fact).unwrap();
+        let scope = select_member(&mut engine, fact);
+        retract(&mut engine, fact);
         add_query_item(&mut engine, 20);
         let compact = compact_ref(&mut engine, "f", "value");
         let inherited = expression_query(
@@ -9330,23 +9396,19 @@ mod tests {
                 .structural_eq(&Value::Integer(10)));
             assert_eq!(ctx.compact_fact_bindings.unwrap()["f"].fact_id(), fact);
         });
-        assert_eq!(
-            Arc::strong_count(&record),
-            2,
-            "temporary query scopes must release retained records"
+        assert!(engine.retracted_facts.get(&address).is_some());
+        engine.retracted_facts.end_query();
+        assert!(
+            engine.retracted_facts.get(&address).is_none(),
+            "the last query must release the facts retracted meanwhile"
         );
     }
 
     #[test]
     fn retained_compact_record_checks_template_metadata_and_reads_ordered_implied() {
         let (mut engine, fact) = compact_test_engine();
-        let address = test_fact_address(&engine, fact);
-        let record = Arc::new(engine.fact_base.get(fact).unwrap().fact.clone());
-        let scope = CompactFactBindings::from([(
-            "f".into(),
-            CompactFactBinding::retained(address.clone(), record),
-        )]);
-        engine.fact_base.retract(fact).unwrap();
+        let scope = select_member(&mut engine, fact);
+        retract(&mut engine, fact);
         let compact = compact_ref(&mut engine, "f", "value");
         with_compact_context(&mut engine, Some(&scope), |ctx| {
             // The retained record itself supplies fields; the template registry
@@ -9368,12 +9430,8 @@ mod tests {
         let ordered = engine
             .fact_base
             .assert_ordered(relation, smallvec::smallvec![Value::Integer(3)]);
-        let ordered_address = test_fact_address(&engine, ordered);
-        let record = Arc::new(engine.fact_base.retract(ordered).unwrap().fact);
-        let scope = CompactFactBindings::from([(
-            "f".into(),
-            CompactFactBinding::retained(ordered_address, record),
-        )]);
+        let scope = select_member(&mut engine, ordered);
+        retract(&mut engine, ordered);
         let implied = compact_ref(&mut engine, "f", "implied");
         with_compact_context(&mut engine, Some(&scope), |ctx| {
             let Value::Multifield(fields) = eval(ctx, &implied).unwrap() else {
@@ -9415,8 +9473,10 @@ mod tests {
     fn compact_slot_requires_context_while_explicit_accessor_keeps_false_fallback() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::query_member(address.clone()),
+        )]);
         let compact = compact_ref(&mut engine, "f", "value");
         let RuntimeExpr::Call { args, .. } = &compact else {
             unreachable!();
@@ -9449,8 +9509,10 @@ mod tests {
     fn compact_slot_access_stays_lazy_under_boolean_short_circuiting() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::query_member(address.clone()),
+        )]);
         let missing = compact_ref(&mut engine, "f", "missing");
         with_compact_context(&mut engine, Some(&scope), |ctx| {
             let truth = RuntimeExpr::Literal(clips_true(
@@ -9474,8 +9536,10 @@ mod tests {
     fn compact_slot_scope_survives_scalar_loop_and_progn_shadowing() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::query_member(address.clone()),
+        )]);
         let compact = compact_ref(&mut engine, "f", "value");
         let body = vec![(
             ferric_rules_parser::ActionExpr::Variable("unused".into(), dummy_span()),
@@ -9510,12 +9574,8 @@ mod tests {
     #[test]
     fn compact_slot_scope_is_not_inherited_by_callable_or_method_bodies() {
         let (mut engine, fact) = compact_test_engine();
-        let address = test_fact_address(&engine, fact);
-        let record = Arc::new(engine.fact_base.retract(fact).unwrap().fact);
-        let scope = CompactFactBindings::from([(
-            "f".into(),
-            CompactFactBinding::retained(address.clone(), record),
-        )]);
+        let scope = select_member(&mut engine, fact);
+        retract(&mut engine, fact);
         let body = [compact_ref(&mut engine, "f", "value")];
         with_compact_context(&mut engine, Some(&scope), |ctx| {
             let method = MethodChain {
@@ -9606,11 +9666,7 @@ mod tests {
     fn fact_addresses_keep_their_spelling_but_do_not_alias_after_reset() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let record = Arc::new(engine.fact_base.get(fact).unwrap().fact.clone());
-        let scope = CompactFactBindings::from([(
-            "f".into(),
-            CompactFactBinding::retained(address.clone(), record),
-        )]);
+        let scope = select_member(&mut engine, fact);
         engine
             .load_str("(deffacts seed (item (value 20) (tags c)))")
             .unwrap();

@@ -115,6 +115,11 @@ of template facts. `api_query_load_*` includes load/reset; `api_query_scan_*`
 measures repeated host-side scans. The expected categories, counts, and sums are
 checked outside timing.
 
+`rhs_query_product_*` is a `do-for-all-facts` in a rule whose predicate rejects
+every pair of two templates. `expression_query_*` calls result queries from a
+deffunction: `find_all_10k` selects 1% of 10,000 facts, `any_product_100x100`
+rejects every pair, and `find_all_wide_1k` scans facts with 100-field multislots.
+
 ### Comparability after correctness repairs
 
 The September 2026 oracle preparation exposed invalid historical workloads:

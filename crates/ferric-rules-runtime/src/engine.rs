@@ -240,6 +240,8 @@ pub struct Engine {
     pub(crate) active_callables: Vec<(ModuleId, ActiveCallable)>,
     /// Query schemas retained while restrictions, predicates, and bodies execute.
     pub(crate) active_query_targets: Vec<crate::query_targets::QueryTarget>,
+    /// Retracted facts that running fact queries can still read; transient.
+    pub(crate) retracted_facts: crate::query_cursor::RetractedFacts,
     /// Templates whose fact is being assembled or published; transient like
     /// `active_callables`. A slot expression or dynamic default cannot
     /// redefine such a template underneath its own assertion.
@@ -400,6 +402,7 @@ impl Engine {
             active_fact_initializers: 0,
             active_callables: Vec::new(),
             active_query_targets: Vec::new(),
+            retracted_facts: crate::query_cursor::RetractedFacts::default(),
             active_templates: Vec::new(),
             active_ordered_relations: Vec::new(),
             active_expressions: Vec::new(),
@@ -1657,6 +1660,8 @@ impl Engine {
         self.trace_fact_removals();
 
         // Clear all runtime state
+        self.retracted_facts
+            .keep_all(previous_epoch, &self.fact_base);
         let facts = std::mem::take(&mut self.fact_base);
         self.retired_facts.retire_all(previous_epoch, facts);
         self.initial_fact_id = None;
@@ -1874,6 +1879,7 @@ impl Engine {
         // A contained panic can skip the scoped truncation of these markers;
         // clear recreates template keys, so stale entries would alias new ones.
         self.active_query_targets.clear();
+        self.retracted_facts = crate::query_cursor::RetractedFacts::default();
         self.active_callables.clear();
         self.retired_facts = crate::retired_facts::RetiredFacts::default();
         if !preserve_io {

@@ -16249,6 +16249,17 @@
         "duplicate",
         "expression-operands"
       ]
+    },
+    {
+      "path": "queries/469_slots_of_retracted_members.clp",
+      "level": "interaction",
+      "covers": [
+        "queries",
+        "fact-query",
+        "delayed-query",
+        "retract",
+        "reset"
+      ]
     }
   ]
 }
