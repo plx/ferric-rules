@@ -453,3 +453,38 @@ fn an_error_in_a_shared_test_ce_names_all_its_rules() {
     engine.load_str(many).unwrap();
     assert_eq!(errors(&mut engine, "(a t)"), [["many", "other"]]);
 }
+
+/// `(log $? ?)` is `(log ? $?)` in CLIPS. Rules share the join of either form,
+/// whether it is easier to find below the join before it or among the many joins
+/// of the pattern.
+#[test]
+fn patterns_that_name_no_field_share_a_join_in_any_form() {
+    let joins = |engine: &Engine| engine.rete().cardinality().beta_memories;
+    for others in 0..3 {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        for other in 0..others {
+            let before = joins(&engine);
+            engine
+                .load_str(&format!("(defrule o{other} (p{other}) (log $? ?) =>)"))
+                .unwrap();
+            assert_eq!(joins(&engine), before + 2);
+            engine
+                .load_str(&format!("(defrule q{other} (p) (q{other}) =>)"))
+                .unwrap();
+        }
+        engine.load_str("(defrule a (p) (log ? $?) =>)").unwrap();
+        let before = joins(&engine);
+        for (name, pattern) in [("b", "(log $? ?)"), ("c", "(log ? $?)")] {
+            engine
+                .load_str(&format!("(defrule {name} (p) {pattern} =>)"))
+                .unwrap();
+            assert_eq!(joins(&engine), before, "{name} after {others} others");
+        }
+        engine.load_str("(assert (p) (log 1 2))").unwrap();
+        assert_eq!(engine.agenda_len(), 3);
+        engine.debug_assert_consistency();
+        // A rule that reads a field has to find it at its own place.
+        engine.load_str("(defrule d (p) (log $? ?x) =>)").unwrap();
+        assert_eq!(engine.agenda_len(), 4);
+    }
+}

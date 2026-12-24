@@ -1348,23 +1348,49 @@ impl ReteCompiler {
             return None;
         }
         let beta = &build.rete.beta;
+        let children = beta.get_node(key.parent)?.child_nodes()?;
         let subscribers = &beta.patterns.node(input.pattern).subscribers;
-        subscribers.iter().copied().find(|&node| {
+        // Both lists hold the node if there is one.
+        let candidates = if children.len() < subscribers.len() {
+            children
+        } else {
+            &subscribers[..]
+        };
+        let mut plans = SmallVec::<[&SequencePattern; 4]>::new();
+        for &node in candidates {
             let Some(
-                BetaNode::Join { sequence, .. }
-                | BetaNode::Negative { sequence, .. }
-                | BetaNode::Exists { sequence, .. },
+                BetaNode::Join {
+                    parent,
+                    sequence: Some(plan),
+                    ..
+                }
+                | BetaNode::Negative {
+                    parent,
+                    sequence: Some(plan),
+                    ..
+                }
+                | BetaNode::Exists {
+                    parent,
+                    sequence: Some(plan),
+                    ..
+                },
             ) = beta.get_node(node)
             else {
-                return false;
+                continue;
             };
-            let mut key = key.clone();
+            if *parent != key.parent || plans.contains(&&**plan) {
+                continue;
+            }
+            plans.push(plan);
+        }
+        let mut key = key.clone();
+        plans.into_iter().find_map(|plan| {
             if let NodeKind::Join(input) | NodeKind::Negative(input) | NodeKind::Exists(input) =
                 &mut key.kind
             {
-                input.sequence = sequence.as_deref().cloned();
+                input.sequence = Some(plan.clone());
             }
-            self.shared_nodes.get(&key) == Some(&node)
+            self.shared_nodes.get(&key).copied()
         })
     }
 
