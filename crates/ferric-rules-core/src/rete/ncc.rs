@@ -51,6 +51,11 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some((memory_id, exists, key)) = self.ncc_entry(node, parent) else {
             return;
         };
+        // It takes up memory here even if it never goes on, and that for each
+        // group which rules have behind the same conditions.
+        if !self.admits_listed_facts(1, |_| None) {
+            return;
+        }
         let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) else {
             return;
         };
@@ -80,6 +85,11 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some((memory_id, exists, key)) = self.ncc_entry(node, result) else {
             return;
         };
+        // Groups that differ only in what follows them have one subnetwork, but
+        // each lists its results.
+        if !self.admits_listed_facts(1, |_| None) {
+            return;
+        }
         let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) else {
             return;
         };
@@ -108,8 +118,12 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// Returns the partial matches it held, if there are any.
     pub(super) fn withdraw_result(&mut self, node: NodeId, result: TokenId) -> Option<NccRelease> {
         let (memory, _, key) = self.ncc_entry(node, result)?;
+        let limited = self.partial_match_limit.is_some();
         let memory = self.beta.get_ncc_memory_mut(memory)?;
+        // A late node may not have seen it yet.
+        let listed = limited && memory.has_result(&key, result);
         let parents = memory.remove_result(&key, result);
+        self.release_listed_facts(usize::from(listed));
         (!parents.is_empty()).then_some(NccRelease { node, key, parents })
     }
 

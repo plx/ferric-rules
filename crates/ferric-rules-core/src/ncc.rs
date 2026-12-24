@@ -287,6 +287,19 @@ impl NccMemory {
         );
         Ok(())
     }
+
+    /// Whether the memory holds a result.
+    pub(crate) fn has_result(&self, key: &NccGroupKey, result: TokenId) -> bool {
+        self.groups
+            .get(key)
+            .is_some_and(|group| group.results.contains(&result))
+    }
+
+    /// The number of parent tokens and results that the memory holds.
+    pub(crate) fn listed_matches(&self) -> usize {
+        let results = self.groups.values().map(|group| group.results.len());
+        self.parents.len() + results.sum::<usize>()
+    }
 }
 
 #[cfg(test)]
@@ -514,6 +527,12 @@ mod tests {
                 }
                 prop_assert!(memory.validate_consistency().is_ok());
                 prop_assert_eq!(memory.parents.len(), model.parents.len());
+                let listed = model.parents.len() + model.results.len();
+                prop_assert_eq!(memory.listed_matches(), listed);
+                for &(result, group) in &model.results {
+                    prop_assert!(memory.has_result(&key(group), result));
+                    prop_assert!(!memory.has_result(&key(group + 1), result));
+                }
                 for &(parent, group, holder) in &model.parents {
                     prop_assert_eq!(memory.is_open(&key(group), parent), holder.is_none());
                     let group = &memory.groups[&key(group)];

@@ -344,6 +344,86 @@ fn facts_that_block_or_support_a_match_count() {
     }
 }
 
+/// A group lists the partial matches that reach it, also while it lets none of them
+/// through, and the matches of its conditions. Rules can share all that leads to a
+/// group and still have a group each.
+#[test]
+fn what_groups_list_counts_for_each_group() {
+    const RULES: usize = 3;
+    let numbers = |relation: &str, count: usize| {
+        let facts = (0..count).map(|number| format!("({relation} {number})"));
+        format!("(assert {})", facts.collect::<String>())
+    };
+    let waiting = [numbers("a", 10)];
+    let blocked = [numbers("a", 1), numbers("b", 2), numbers("c", 5)];
+    for (conditions, facts, shared, each) in [
+        // Nothing supports the ten matches.
+        ("(a ?x) (exists (b ?x) (c# ?x))", &waiting[..], 10, 10),
+        // Nothing blocks them, but the test CE does not let them pass.
+        (
+            "(a ?x) (not (and (b ?x) (c# ?x))) (test (> ?x #00))",
+            &waiting,
+            10,
+            10,
+        ),
+        // The rules share the subnetwork with its 2 + 10 matches, and each group
+        // has 10 results for one partial match.
+        (
+            "(a ?x) (not (and (b ?) (c ?))) (test (> ?x #00))",
+            &blocked,
+            13,
+            11,
+        ),
+    ] {
+        let rules: Vec<_> = (1..=RULES)
+            .map(|number| {
+                let conditions = conditions.replace('#', &number.to_string());
+                format!("(defrule r{number} {conditions} =>)")
+            })
+            .collect();
+        let first: Vec<_> = rules.iter().chain(facts).cloned().collect();
+        let late: Vec<_> = facts.iter().chain(&rules).cloned().collect();
+        let needed = shared + RULES * each;
+        for changes in [first, late] {
+            let run = |limit| {
+                let mut engine = limited(limit);
+                let mut result = Ok(());
+                for change in &changes {
+                    result = result.and_then(|()| engine.load_str(change).map(drop));
+                    assert_consistent(&engine);
+                }
+                (engine, result)
+            };
+            let (mut stopped, result) = run(needed - 1);
+            let errors = result.unwrap_err();
+            assert!(
+                errors[0].to_string().contains("partial matches"),
+                "{conditions}: {errors:?}"
+            );
+            assert_stopped(&mut stopped, needed - 1);
+            stopped.reset().unwrap();
+            assert_eq!(stopped.rete().partial_matches(), 0, "{conditions}");
+
+            let (mut engine, result) = run(needed);
+            result.unwrap_or_else(|errors| panic!("{conditions}: {errors:?}"));
+            assert_eq!(engine.rete().partial_matches(), needed, "{conditions}");
+            engine.eval_str("(undefrule r2)").unwrap();
+            assert_consistent(&engine);
+            assert_eq!(
+                engine.rete().partial_matches(),
+                needed - each,
+                "{conditions}"
+            );
+            let facts: Vec<_> = engine.facts().unwrap().map(|(fact, _)| fact).collect();
+            for fact in facts {
+                engine.retract(fact).unwrap();
+                assert_consistent(&engine);
+            }
+            assert_eq!(engine.rete().partial_matches(), 0, "{conditions}");
+        }
+    }
+}
+
 /// A `not` or `exists` that starts a rule is matched last in a reset, but a
 /// fact that an initializer asserts before then reaches it at once.
 #[test]

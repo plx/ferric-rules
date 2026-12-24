@@ -1538,11 +1538,13 @@ impl BetaNetwork {
         }
     }
 
-    /// The facts that the negative and exists memories list for their tokens.
+    /// The facts that the negative and exists memories list for their tokens, and
+    /// the partial matches and results that the NCC memories hold.
     pub(crate) fn listed_facts(&self) -> usize {
         let blockers = self.neg_memories.iter().map(NegativeMemory::listed_facts);
         let supports = self.exists_memories.iter().map(ExistsMemory::listed_facts);
-        blockers.chain(supports).sum()
+        let grouped = self.ncc_memories.iter().map(NccMemory::listed_matches);
+        blockers.chain(supports).chain(grouped).sum()
     }
 
     /// Those of [`Self::listed_facts`] at nodes that are not `retained`.
@@ -1557,6 +1559,9 @@ impl BetaNetwork {
                 BetaNode::Exists { exists_memory, .. } => self
                     .get_exists_memory(*exists_memory)
                     .map_or(0, ExistsMemory::listed_facts),
+                BetaNode::Ncc { ncc_memory, .. } => self
+                    .get_ncc_memory(*ncc_memory)
+                    .map_or(0, NccMemory::listed_matches),
                 _ => 0,
             })
             .sum()

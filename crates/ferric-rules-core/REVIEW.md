@@ -118,14 +118,17 @@ regressions, and they rarely show up in a small test.
   enter the network, such as `Arriving::splits`, stays in proportion to the
   tokens.
 - **The limit on partial matches.** Tokens and activations are only created after
-  `admits_partial_match`, in `store_token` and at terminals. The facts that a
-  negative or exists memory lists take as much memory, so they are only added
+  `admits_partial_match`, in `store_token` and at terminals. Any number of rules
+  can share the parent of a node, so whatever the node keeps for the parent's
+  tokens has to count as well: the facts that a negative or exists memory lists,
+  and the partial matches and results in an `NccMemory`. These are only added
   after `admits_listed_facts`, and `release_listed_facts` follows every way in
-  which they go; `validate_consistency` compares the count. An `NccMemory` and a
-  `LateOrder` stay in proportion to the tokens, so they do not count. When either
-  check refuses, the network drops all its matches, so whatever is still
-  propagating must find its token gone and end: nothing may create or index state
-  for a token it no longer finds. Without a limit the check is one branch.
+  which they go; `validate_consistency` compares the count. A `LateOrder` does not
+  count. Only the installation of a rule adds one, with at most a range for each
+  rule that was installed before. When either check refuses, the network drops all
+  its matches, so whatever is still propagating must find its token gone and end:
+  nothing may create or index state for a token it no longer finds. Without a limit
+  the check is one branch.
 - **The beta root token.** The beta root memory holds exactly one permanent
   empty-prefix token (`seed_root_token`), and `validate_consistency` requires
   it, unless the limit on partial matches was exceeded. Nothing may retract or

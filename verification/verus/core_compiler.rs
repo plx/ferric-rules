@@ -40,7 +40,7 @@
 //!   allocates at most that many node IDs whichever nodes other rules have
 //!   already, so after `validate_conditions` and
 //!   `ensure_node_capacity(maximum_new_beta_nodes(..))` succeed the
-//!   `allocate_node_id` `expect` (beta.rs:1605) can never fire: installation
+//!   `allocate_node_id` `expect` (beta.rs:1610) can never fire: installation
 //!   cannot partially fail (`compile_conditions`).
 //! * Alpha-path sharing (`ensure_alpha_path`, compiler.rs:1137, over
 //!   `create_entry_node` / `create_constant_test_node` / `create_memory`,
@@ -1114,7 +1114,7 @@ pub struct BetaM {
     pub next_node_id: u32,
 }
 
-/// Models `BetaNetwork::allocate_node_id` (beta.rs:1605). Production's
+/// Models `BetaNetwork::allocate_node_id` (beta.rs:1610). Production's
 /// `checked_add(1).expect(..)` panics exactly when the counter is
 /// `u32::MAX`; the `requires` makes every modeled caller prove it is not.
 fn allocate_node_id(beta: &mut BetaM) -> (id: u32)
@@ -1129,7 +1129,7 @@ fn allocate_node_id(beta: &mut BetaM) -> (id: u32)
     id
 }
 
-/// Models `BetaNetwork::ensure_node_capacity` (beta.rs:1583).
+/// Models `BetaNetwork::ensure_node_capacity` (beta.rs:1588).
 fn ensure_node_capacity(beta: &BetaM, required: usize) -> (ok: bool)
     ensures
         ok == (required <= u32::MAX - beta.next_node_id),
@@ -2690,7 +2690,7 @@ fn cached(cache: &Vec<(NodeKeyM, u32)>, key: &NodeKeyM) -> (r: Option<u32>)
     None
 }
 
-/// Models `BetaNetwork::allocate_node_id` (beta.rs:1605) plus
+/// Models `BetaNetwork::allocate_node_id` (beta.rs:1610) plus
 /// `self.nodes.insert(node_id, node)`: the id is fresh (every key is below the
 /// counter), so the map gains one entry.
 fn create_node(b: &mut BetaNetM, node: BetaNodeM) -> (id: u32)

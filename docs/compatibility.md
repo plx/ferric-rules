@@ -1241,6 +1241,11 @@ rules or the facts. It counts what the match network holds at a time:
   only the first fact that matches there, but Ferric lists all of them: 1,000 `(a)`
   and 1,000 `(b)` facts take 1,001,000 at `(a ?) (not (b ?))`. A condition that calls
   a function or orders numbers, as in `(not (b ?y&:(> ?y ?x)))`, lists one, like CLIPS;
+- at a `not` or `exists` over several conditions, such as `(not (and (b ?x) (c ?x)))`,
+  one for each partial match that reaches it, whether or not it passes, and one for
+  each combination of facts that matches all these conditions. The conditions also
+  take what they would take elsewhere. Rules whose test CEs after the `not` or
+  `exists` differ share those conditions, but not the rest;
 - one for each way in which a fact matches a pattern with multifields and a
   constraint that calls a function. Ferric keeps these like CLIPS, also while no
   other condition of the rule holds.

@@ -1137,7 +1137,7 @@ pub proof fn lemma_left_activate(n: Node, m: NccMem, p: Tok, pt: Tok)
     }
 }
 
-/// Models the loop of `ncc_right_activate` (rete/ncc.rs:79) over the first `i`
+/// Models the loop of `ncc_right_activate` (rete/ncc.rs:84) over the first `i`
 /// parent tokens that `add_result` offered. `pts` names the pass-throughs.
 pub open spec fn settle_offered(
     n: Node,
@@ -1169,7 +1169,7 @@ pub open spec fn settle_offered(
     }
 }
 
-/// Models `ncc_right_activate` (rete/ncc.rs:79), where `add_result` returned
+/// Models `ncc_right_activate` (rete/ncc.rs:84), where `add_result` returned
 /// `offered`.
 pub open spec fn right_activate(
     n: Node,
@@ -1522,7 +1522,7 @@ pub open spec fn drop_parents(n: Node, m: NccMem, gone: Seq<Tok>) -> NccMem
     }
 }
 
-/// Models `settle_release` (rete/ncc.rs:118) for the first `i` of `released`.
+/// Models `settle_release` (rete/ncc.rs:132) for the first `i` of `released`.
 pub open spec fn settle(
     n: Node,
     m: NccMem,
@@ -2219,7 +2219,7 @@ pub proof fn theorem_node_sequences(n: Node, ops: Seq<Op>, pts: spec_fn(Tok) -> 
 // ---------------------------------------------------------------------------
 // Witnesses: the preconditions can be met, and the signals are as expected
 // ---------------------------------------------------------------------------
-/// The unit test `tokens_leave_the_oldest_result_last_held_first` (ncc.rs:341):
+/// The unit test `tokens_leave_the_oldest_result_last_held_first` (ncc.rs:354):
 /// the oldest result holds 1 and 2; without it, the next one holds 2 and then 1;
 /// without that one too, both are open.
 pub proof fn example_release_order()
