@@ -730,6 +730,9 @@ earlier rules need changes:
 `(n =(+ 1 2))` is now accepted as a field or slot of an asserted fact, for the
 value of the call.
 
+`ActionExpr::Progn` and the runtime's `RuntimeExpr::Progn` have a new field
+`foreach`: whether the loop was written with that name, which its errors now use.
+
 In the parser, `Token` and `Connective` lost `Colon`, `Equals` and `LeftArrow` /
 `Assign`; these tokens are now `Symbol`s. A name such as `?x:n` is one
 `SingleVar` atom instead of three atoms.

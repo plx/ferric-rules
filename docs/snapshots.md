@@ -42,7 +42,9 @@ A join records whether later patterns read the address
 of its fact, and its matches then store that address, which restoration checks
 against the fact and the working-memory epoch. Schema 18 compiled a field that
 reads one into a new variable that matches any value, and is rejected with
-`UnsupportedVersion(18)`.
+`UnsupportedVersion(18)`. A `foreach` in a stored expression has an optional field
+with its name. Schema-19 snapshots without it still load, and errors in such a
+loop name `progn$`.
 
 A generic's methods are stored in dispatch order, which
 depends on the order of their definitions. Schema 17 stored them in index order and is rejected with

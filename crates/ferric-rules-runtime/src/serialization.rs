@@ -1037,6 +1037,37 @@ mod tests {
         }
     }
 
+    /// The name of a `foreach` is the only thing that its field adds to a schema-19
+    /// snapshot. Without it, as in one written before the field existed, the loop
+    /// is a `progn$`.
+    #[test]
+    fn a_foreach_keeps_its_name_in_a_field_that_older_snapshots_lack() {
+        fn remove_names(value: &mut serde_json::Value) -> usize {
+            match value {
+                serde_json::Value::Array(entries) => entries.iter_mut().map(remove_names).sum(),
+                serde_json::Value::Object(entries) => {
+                    let removed = usize::from(entries.remove("foreach").is_some());
+                    removed + entries.values_mut().map(remove_names).sum::<usize>()
+                }
+                _ => 0,
+            }
+        }
+        for (loop_form, names) in [("(foreach ?x ?list ?x)", 1), ("(progn$ (?x ?list) ?x)", 0)] {
+            let engine =
+                Engine::with_rules(&format!("(deffunction each (?list) {loop_form})")).unwrap();
+            let error = |engine: &mut Engine| engine.eval_str("(each 1)").unwrap_err().to_string();
+            let name = if names == 1 { "`foreach`" } else { "`progn$`" };
+            let bytes = engine.serialize(SerializationFormat::Cbor).unwrap();
+            let mut restored = Engine::deserialize(&bytes, SerializationFormat::Cbor).unwrap();
+            assert!(error(&mut restored).contains(name), "{loop_form}");
+            let mut older = alter_state(&engine, |state| {
+                assert_eq!(remove_names(state), names, "{loop_form}");
+            })
+            .unwrap();
+            assert!(error(&mut older).contains("`progn$`"), "{loop_form}");
+        }
+    }
+
     #[test]
     fn snapshot_rejects_nonroot_root_without_panicking() {
         let engine = Engine::with_rules("(defrule ready (ready) =>)").unwrap();

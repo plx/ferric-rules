@@ -202,6 +202,14 @@ pub enum ActionExpr {
         list_expr: Box<ActionExpr>,
         body: Vec<ActionExpr>,
         span: Span,
+        /// Whether the source says `foreach`, for diagnostics (see
+        /// [`field_loop_name`]). Snapshots leave it out if not, as those
+        /// written before it existed always do.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "std::ops::Not::not")
+        )]
+        foreach: bool,
     },
     /// CLIPS fact-query macro forms:
     /// - `(do-for-fact ((?v tmpl)) <query> <action>*)`
@@ -310,6 +318,16 @@ macro_rules! push_children {
             }
         }
     };
+}
+
+/// The name of the function that an [`ActionExpr::Progn`] calls.
+#[must_use]
+pub const fn field_loop_name(foreach: bool) -> &'static str {
+    if foreach {
+        "foreach"
+    } else {
+        "progn$"
+    }
 }
 
 impl ActionExpr {
@@ -2831,6 +2849,7 @@ fn interpret_progn_dollar_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr,
         list_expr: Box::new(list_expr),
         body,
         span,
+        foreach: false,
     })
 }
 
@@ -2862,6 +2881,7 @@ fn interpret_foreach_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, Inte
         list_expr: Box::new(list_expr),
         body,
         span,
+        foreach: true,
     })
 }
 

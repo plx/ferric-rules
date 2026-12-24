@@ -412,3 +412,44 @@ fn callable_body_diagnostics_name_their_construct() {
         );
     }
 }
+
+/// CLIPS 6.30 names the function that the source calls, wherever the loop is.
+#[test]
+fn a_loop_over_a_single_value_is_reported_by_the_name_it_was_written_with() {
+    for (name, call) in [
+        ("foreach", "(foreach ?x ?*one* (printout t ?x))"),
+        ("progn$", "(progn$ (?x ?*one*) (printout t ?x))"),
+        ("progn$", "(progn$ ?*one* (printout t one))"),
+    ] {
+        for source in [
+            format!("(defrule r => {call})"),
+            format!("(defrule r => (if TRUE then {call}))"),
+            format!("(defrule r => (while TRUE do (switch 1 (case 1 then {call}))))"),
+            format!("(defrule r => (printout t (create$ {call})))"),
+            format!("(deffunction f () {call}) (defrule r => (f))"),
+            format!("(deffunction f () (if TRUE then {call})) (defrule r => (printout t (f)))"),
+            format!("(defmethod f () {call}) (defrule r => (f))"),
+        ] {
+            let mut engine =
+                Engine::with_rules(&format!("(defglobal ?*one* = 1) {source}")).unwrap();
+            let result = engine.run(RunLimit::Unlimited).unwrap();
+            assert_eq!(result.halt_reason, HaltReason::ActionError, "{source}");
+            let error = engine.action_diagnostics()[0].to_string();
+            assert!(
+                error.contains(&format!("type error in `{name}`: expected MULTIFIELD")),
+                "{source}: {error}"
+            );
+        }
+        // So does the check at load.
+        let source = format!("(defrule r => {})", call.replace("?*one*", "(+ 1 2)"));
+        let Err(error) = Engine::with_rules(&source) else {
+            panic!("{source} loaded");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("appropriate syntax for {name}, which")),
+            "{error}"
+        );
+    }
+}

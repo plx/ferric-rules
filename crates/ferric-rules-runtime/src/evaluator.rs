@@ -303,6 +303,12 @@ pub enum RuntimeExpr {
         list_expr: Box<RuntimeExpr>,
         body: Vec<(ferric_rules_parser::ActionExpr, Option<Box<RuntimeExpr>>)>,
         span: Option<SourceSpan>,
+        /// As in [`ferric_rules_parser::ActionExpr::Progn`].
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "std::ops::Not::not")
+        )]
+        foreach: bool,
     },
     /// CLIPS fact-query macro forms (`do-for-fact`, `do-for-all-facts`,
     /// `delayed-do-for-all-facts`, `any-factp`, `find-fact`, `find-all-facts`).
@@ -538,16 +544,17 @@ fn with_callable_local_scope<'a, T>(
     result
 }
 
-/// The fields that `progn$` or `foreach` visits. As in CLIPS, a value that is
-/// not a multifield stops the evaluation.
+/// The fields that a `progn$` or `foreach`, named `function`, visits. As in CLIPS,
+/// a value that is not a multifield stops the evaluation.
 pub(crate) fn loop_fields<'a>(
     list: &'a Value,
+    function: &str,
     span: Option<&SourceSpan>,
 ) -> Result<&'a [Value], EvalError> {
     match list {
         Value::Multifield(fields) => Ok(fields.as_slice()),
         other => Err(EvalError::TypeError {
-            function: "progn$".to_owned(),
+            function: function.to_owned(),
             expected: "MULTIFIELD".to_owned(),
             actual: other.type_name().to_owned(),
             span: span.cloned(),
@@ -1059,9 +1066,11 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
             list_expr,
             body,
             span,
+            foreach,
         } => {
+            let function = ferric_rules_parser::field_loop_name(*foreach);
             let list_val = eval_inner(ctx, list_expr)?;
-            let elements = loop_fields(&list_val, span.as_ref())?.to_vec();
+            let elements = loop_fields(&list_val, function, span.as_ref())?.to_vec();
 
             let false_val = clips_false(
                 &mut ctx.engine.symbol_table,
@@ -1081,7 +1090,7 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
                 .symbol_table
                 .intern_symbol(var_name, ctx.engine.config.string_encoding)
                 .map_err(|_| EvalError::TypeError {
-                    function: "progn$".to_string(),
+                    function: function.to_string(),
                     expected: "valid loop variable name".to_string(),
                     actual: var_name.clone(),
                     span: span.clone(),
@@ -1090,7 +1099,7 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
                 iter_var_map
                     .get_or_create(elem_sym)
                     .map_err(|_| EvalError::TypeError {
-                        function: "progn$".to_string(),
+                        function: function.to_string(),
                         expected: "bindable variable".to_string(),
                         actual: var_name.clone(),
                         span: span.clone(),
@@ -1100,7 +1109,7 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
                 .symbol_table
                 .intern_symbol(&index_var_name, ctx.engine.config.string_encoding)
                 .map_err(|_| EvalError::TypeError {
-                    function: "progn$".to_string(),
+                    function: function.to_string(),
                     expected: "valid index variable name".to_string(),
                     actual: index_var_name.clone(),
                     span: span.clone(),
@@ -1109,7 +1118,7 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
                 iter_var_map
                     .get_or_create(idx_sym)
                     .map_err(|_| EvalError::TypeError {
-                        function: "progn$".to_string(),
+                        function: function.to_string(),
                         expected: "bindable index variable".to_string(),
                         actual: index_var_name.clone(),
                         span: span.clone(),
@@ -2904,6 +2913,7 @@ fn from_action_expr_inner(
             list_expr,
             body,
             span,
+            foreach,
         } => {
             let list_rt = from_action_expr_inner(list_expr, symbol_table, config)?;
             let mut body_rt = Vec::with_capacity(body.len());
@@ -2921,6 +2931,7 @@ fn from_action_expr_inner(
                     line: span.start.line,
                     column: span.start.column,
                 }),
+                foreach: *foreach,
             })
         }
         ferric_rules_parser::ActionExpr::QueryAction {
@@ -9466,6 +9477,7 @@ mod tests {
                 list_expr: Box::new(call("create$", vec![int(2)])),
                 body,
                 span: None,
+                foreach: false,
             },
         ];
         let mut locals = CallableLocals::default();

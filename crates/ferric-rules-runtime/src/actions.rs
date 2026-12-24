@@ -1118,12 +1118,17 @@ fn execute_single_action(
                 list_expr,
                 body,
                 span,
+                foreach,
             }) = progn_runtime
             {
                 // Keep the evaluated list owned locally while iterating borrowed fields.
                 let list_value =
                     eval_env.eval_runtime_expr(token, rule_info, list_expr, context)?;
-                let elements = crate::evaluator::loop_fields(&list_value, span.as_ref())?;
+                let elements = crate::evaluator::loop_fields(
+                    &list_value,
+                    ferric_rules_parser::field_loop_name(*foreach),
+                    span.as_ref(),
+                )?;
 
                 let index_var_name = format!("{var_name}-index");
                 eval_env.with_field_scope(var_name, &index_var_name, |eval_env| {
@@ -1369,9 +1374,9 @@ fn execute_loop_body(
                 let rt: Option<&crate::evaluator::RuntimeExpr> = rt_expr.as_deref();
                 (Cow::Owned(synthetic), rt)
             }
-            ActionExpr::Progn { span, .. } => {
+            ActionExpr::Progn { span, foreach, .. } => {
                 let synthetic = ferric_rules_parser::FunctionCall {
-                    name: "progn$".to_string(),
+                    name: ferric_rules_parser::field_loop_name(*foreach).to_string(),
                     args: vec![],
                     span: *span,
                 };
