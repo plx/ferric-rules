@@ -1282,7 +1282,7 @@ impl Engine {
         };
         // Like CLIPS, every fact is parsed before any is evaluated, so a static
         // error in a later fact asserts nothing.
-        let prepared = match ferric_rules_parser::interpret_action_expr(form) {
+        let prepared = match self.interpret_expression(form, module) {
             Ok(command) => self.reading(Source::Command(&command), module, prepare),
             Err(_) => prepare(self),
         }?;

@@ -269,9 +269,15 @@ fn a_rejected_construct_declares_the_relations_before_the_error() {
             "a",
         ),
         ("(assert (a 1) (NO::b 1) (c 1))", "a"),
+        ("(assert (p (if x then y)) (a 1) (p (i x)) (b 1))", "a"),
+        // The new function replaces an extension of Ferric with two arguments.
+        (
+            "(deffunction atan2 (?y) (atan2 1) (assert (a 1)) (nofun) (assert (b 1)))",
+            "a",
+        ),
     ] {
         let mut engine = engine(
-            "(deftemplate p (slot s) (slot i (type INTEGER)) (multislot m))
+            "(deftemplate p (slot s) (slot i (type INTEGER)) (multislot m) (multislot if))
              (deffunction one (?x) ?x)
              (defmethod g 1 ((?x INTEGER)) 1)",
         );

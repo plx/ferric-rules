@@ -443,12 +443,12 @@ impl<'a> Reader<'a> {
                     .called_deffunction(name, self.module)
                     .is_some_and(|function| function.count_mismatch(call.args.len()).is_some()),
             };
-        if wrong_count
-            || self
-                .engine
+        let refused = || {
+            self.engine
                 .validate_builtin_call(call, self.module)
                 .is_err()
-        {
+        };
+        if wrong_count || calls_itself.is_none() && refused() {
             self.stop_at(end.offset);
         }
         let arguments = if name == "progn" {

@@ -287,7 +287,7 @@ pub struct Engine {
     /// the evaluator limits still bound the native stack across them.
     pub(crate) eval_depth_floor: (usize, usize),
     /// The current module that the last run left before `finish_run` selected
-    /// the top focus, for `continue_run`.
+    /// the top focus, for `continue_run`. None if that run left no focus.
     pub(crate) suspended_module: Option<ModuleId>,
     /// Whether a halt has been requested.
     pub(crate) halted: bool,
@@ -1445,15 +1445,21 @@ impl Engine {
     /// End a run as CLIPS does: pop the focuses that have nothing left to fire
     /// and make the module of the remaining top focus current.
     pub(crate) fn finish_run(&mut self) {
+        let main = self.module_registry.main_module_id();
+        let mut popped_main = false;
         while let Some(focus_module) = self.module_registry.current_focus() {
             let eligible = focus_eligibility(&self.rule_info, &self.rule_modules, focus_module);
             if self.rete.agenda.has_matching_rule(eligible) {
                 break;
             }
             self.module_registry.pop_focus();
+            popped_main |= focus_module == main;
         }
-        self.suspended_module = Some(self.module_registry.current_module());
-        if let Some(focus_module) = self.module_registry.current_focus() {
+        let current_module = self.module_registry.current_module();
+        let focus = self.module_registry.current_focus();
+        // If a rule had taken MAIN off the stack too, the run is over.
+        self.suspended_module = (popped_main || focus.is_some()).then_some(current_module);
+        if let Some(focus_module) = focus {
             self.module_registry.set_current_module(focus_module);
         }
     }
@@ -1556,9 +1562,8 @@ impl Engine {
         // The previous chunk ended like a run. Undo what one longer run would
         // not have done: it keeps the current module, and facts that the host
         // asserted in between can still fire MAIN's rules.
-        let suspended = self.suspended_module.take();
-        self.ensure_focus();
-        if let Some(module) = suspended {
+        if let Some(module) = self.suspended_module.take() {
+            self.ensure_focus();
             self.module_registry.set_current_module(module);
         }
         let result = self.run_inner(limit, false);
