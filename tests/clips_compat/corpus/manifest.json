@@ -15816,6 +15816,127 @@
         "activation-order",
         "depth"
       ]
+    },
+    {
+      "path": "lifecycle/451_initializers_reevaluated.clp",
+      "level": "interaction",
+      "covers": [
+        "defglobal",
+        "reset",
+        "gensym*",
+        "assert",
+        "queries",
+        "fact-index",
+        "deffacts"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "lifecycle/451_initializer_output.clp",
+      "level": "basic",
+      "covers": [
+        "defglobal",
+        "reset",
+        "format",
+        "printout",
+        "deffunction"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(run)",
+        "(reset)"
+      ]
+    },
+    {
+      "path": "lifecycle/451_initializer_match_order.clp",
+      "level": "interaction",
+      "covers": [
+        "defglobal",
+        "reset",
+        "assert",
+        "retract",
+        "not",
+        "exists",
+        "forall",
+        "test",
+        "agenda"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "lifecycle/451_defglobal_redefinition.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "reset",
+        "build",
+        "get-defglobal-list"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "modules/451_initializer_module_order.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "modules",
+        "reset",
+        "auto-focus"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "modules/451_reset_in_initializer_moves_module.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "modules",
+        "reset",
+        "get-defglobal-list"
+      ]
+    },
+    {
+      "path": "modules/451_initializer_focus.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "modules",
+        "focus",
+        "reset"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "facts/451_initializer_template_in_use.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "deftemplate",
+        "queries"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/451_initializer_locals.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "bind",
+        "loop-for-count",
+        "reset"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "io/451_initializer_reads_input_again.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "read",
+        "readline",
+        "reset"
+      ]
     }
   ]
 }

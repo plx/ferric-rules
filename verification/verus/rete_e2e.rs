@@ -788,7 +788,7 @@ pub enum Op {
     Assert(nat, FactData),
     /// `Engine::retract`: network first, then the `FactBase`.
     Retract(nat),
-    /// `Engine::reset`: a new `FactBase` and `clear_working_memory`.
+    /// `Engine::reset`: a new `FactBase` and cleared matches.
     Clear,
 }
 
@@ -797,9 +797,10 @@ pub enum Op {
 /// (`FactBase` insertion, then `NetworkDrive::assert_fact`), engine.rs:965
 /// `Engine::retract` (`FactBase::retract`, then `NetworkDrive::retract_fact`
 /// with the removed fact; an unknown handle is an error, here a no-op), and
-/// engine.rs:1527 `Engine::reset` (engine.rs:1555 `reset_state`:
-/// `FactBase::new()` and, at engine.rs:1589, `clear_working_memory`; the
-/// deffacts and initial fact asserted afterwards are not modelled).
+/// engine.rs:1617 `Engine::reset` (engine.rs:1647 `reset_state`:
+/// `FactBase::new()` and, at engine.rs:1675, `clear_matches`, the half of
+/// `clear_working_memory` that matters here, since no modelled shape can
+/// match without a fact; the facts asserted afterwards are not modelled).
 pub open spec fn step(shape: Shape, st: (Net, Wm), op: Op) -> (Net, Wm) {
     match op {
         Op::Assert(f, d) => if st.1.dom().contains(f) {

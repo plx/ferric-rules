@@ -137,15 +137,22 @@ Another dormant rule has a test CE with an absence position of its own, which
 the LEX/MEA order of the restored rules depends on.
 Schema 14 bytes remain unchanged and are explicitly rejected.
 
-`schema-16.cbor` is the current format. Its source adds dormant rules with
+`schema-16.cbor` preserves the previous format. Its source adds dormant rules with
 different patterns over one relation, two of which match a fact in several ways
 and one of which queries another template.
 The resume test asserts such facts, installs a rule that shares a restored
 pattern, and checks that the rules activate in the CLIPS order.
 Schema 15 bytes remain unchanged and are explicitly rejected.
 
-Regenerate schema 16 only after an intentional change to its unreleased layout:
+`schema-17.cbor` is the current format. Its source adds defglobals whose
+initializers use `gensym*`, assert a fact and query it. The resume test checks
+that restoring does not evaluate them, and that each reset does, with a function
+replaced after restoration. The asserted fact precedes the initial fact, so the
+saved fact indices start at zero.
+Schema 16 bytes remain unchanged and are explicitly rejected.
+
+Regenerate schema 17 only after an intentional change to its unreleased layout:
 
 ```sh
-cargo test -p ferric-rules-runtime --features serde regenerate_schema_sixteen_fixture -- --ignored
+cargo test -p ferric-rules-runtime --features serde regenerate_schema_seventeen_fixture -- --ignored
 ```

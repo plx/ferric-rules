@@ -561,7 +561,7 @@ if let Some(Value::Integer(n)) = engine.get_global("session-count") {
 }
 ```
 
-Globals reset to their declared initial values on `(reset)`.
+`(reset)` evaluates each global's initial value expression again.
 
 ---
 

@@ -317,9 +317,16 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
   `negative_nodes_for_alpha` and `exists_nodes_for_alpha`.
 - `MatchHost::test_identity` returns an `ExpressionKey` instead of a hash.
 
+## Pre-1.0 snapshot schema 17
+
+Snapshots are written with schema 17. Schema 16 snapshots are rejected with
+`UnsupportedVersion(16)` because defglobals now store their initializer
+expressions, which every reset evaluates, instead of the values computed at
+load. Restoring a snapshot does not evaluate them.
+
 ## Pre-1.0 snapshot schema 16
 
-Snapshots are written with schema 16. Schema 15 snapshots are rejected with
+Schema 15 snapshots are rejected with
 `UnsupportedVersion(15)` because the compiled network now persists its pattern
 nodes, which decide the order in which a fact enters the patterns it matches.
 
@@ -511,6 +518,22 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
 - On reset, rules with an empty LHS or a leading test CE activate before rules
   that start with a negation, whichever is defined first. Under depth, a rule
   that starts with a negation now fires first.
+- Every reset evaluates the defglobal initializers again instead of restoring
+  the values they produced at load, and it does so before asserting the initial
+  fact and the deffacts (see [Reset Behavior](compatibility.md#reset-behavior)).
+  Initializer output, which a host's `load_str` used to lose, is captured at load
+  and at each reset. `(gensym*)` initializers change on every reset. Fact
+  queries in initializers find only facts that earlier initializers asserted.
+  Facts that initializers assert precede the initial fact, which is then no
+  longer f-0. To compute a value once, bind the global from a rule or the host.
+- An initializer that fails during a reset stops it. `EngineError` has a new
+  `GlobalInitialization { global, reason }` variant for that; exhaustive matches
+  need an arm.
+- A second `defglobal` for an existing global redefines it instead of being
+  rejected as a duplicate. An initializer that calls an unknown function, or a
+  built-in with arguments that cannot be valid, is rejected at load even if the
+  call would not run, and a deftemplate or ordered relation that an initializer
+  names is in use, so it cannot be redefined.
 - The new built-ins (`random`, `seed`, `time`, `eval`, `build`,
   `assert-string`, `str-assert`, `progn`, `expand$`, `delete-member$`,
   `replace-member$`, the `deftemplate-slot-*` functions,
@@ -1001,12 +1024,12 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 16); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 17); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
   schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13,
-  schema-14 and schema-15 snapshots are rejected explicitly. Export durable
-  application data through the producing version before upgrading; see
+  schema-14, schema-15 and schema-16 snapshots are rejected explicitly. Export
+  durable application data through the producing version before upgrading; see
   [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.

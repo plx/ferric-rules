@@ -37,13 +37,15 @@ impl Engine {
                     self.runtime_expressions_use_template(&default.expressions, default.module, id)
                 })
             })
-            || self.active_expressions.iter().any(|(module, expression)| {
-                self.runtime_expressions_use_template(
-                    std::slice::from_ref(expression.as_ref()),
-                    *module,
-                    id,
-                )
-            })
+            || self
+                .initializers_and_active_expressions()
+                .any(|(module, expression)| {
+                    self.runtime_expressions_use_template(
+                        std::slice::from_ref(expression),
+                        module,
+                        id,
+                    )
+                })
             // A rule that removed itself keeps running its actions.
             || self.active_rules.iter().any(|(module, info)| {
                 info.actions

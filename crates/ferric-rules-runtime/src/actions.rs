@@ -507,9 +507,9 @@ pub(crate) fn execute_actions(
     );
     let mut errors = Vec::new();
     let mut eval_env = ActionEvalEnv::default();
-    // Defensive: clear any stale deferred events that might have accumulated
-    // in non-action evaluation contexts.
-    let _ = context.engine.globals.take_printout_events();
+    // Every evaluation boundary writes what it printed; keep the order if one
+    // has not.
+    context.engine.flush_expression_output();
     let layout = rule_info.activation_layout(
         &context.engine.symbol_table,
         context.engine.config.string_encoding,

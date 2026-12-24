@@ -239,7 +239,7 @@ impl GlobalStore {
         std::mem::take(&mut self.printout_events)
     }
 
-    /// Clear all global variables (used during engine reset).
+    /// Clear all global variables and queued output.
     pub fn clear(&mut self) {
         self.values.clear();
         self.printout_events.clear();

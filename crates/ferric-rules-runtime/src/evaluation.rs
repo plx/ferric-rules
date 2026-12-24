@@ -77,7 +77,12 @@ impl Engine {
         let expression =
             interpret_action_expr(&parsed.exprs.remove(0)).map_err(LoadError::Interpret)?;
         let current_module = self.module_registry.current_module();
-        let expression = Arc::new(self.prepare_root_expression(&expression, current_module)?);
+        let expression = Arc::new(self.prepare_root_expression(
+            &expression,
+            current_module,
+            "root expression",
+            true,
+        )?);
         let bindings = BindingSet::new();
         let var_map = VarMap::new();
         let mut locals = CallableLocals::default();

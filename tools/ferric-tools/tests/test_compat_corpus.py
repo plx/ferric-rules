@@ -73,7 +73,13 @@ def test_other_source_scanner_notices_remain_protocol_failures(notice):
 
 @pytest.mark.parametrize(
     "construct",
-    ["deffunction: APP::value", "deftemplate: value", "defrule: value", "defrule: APP::value =j+j"],
+    [
+        "deffunction: APP::value",
+        "defglobal: value",
+        "deftemplate: value",
+        "defrule: value",
+        "defrule: APP::value =j+j",
+    ],
 )
 def test_construct_redefinition_warnings_are_allowed_only_during_load(construct):
     warning = f"[CSTRCPSR1] WARNING: Redefining {construct}\n"
@@ -89,7 +95,8 @@ def test_construct_redefinition_warnings_are_allowed_only_during_load(construct)
     [
         "[CSTRCPSR1] WARNING: Redefining deftemplate: value extra\n",
         "[CSTRCPSR1] WARNING: Redefining defrule: value =j+j extra\n",
-        "[CSTRCPSR1] WARNING: Redefining defglobal: value\n",
+        "[CSTRCPSR1] WARNING: Redefining defglobal: value extra\n",
+        "[CSTRCPSR1] WARNING: Redefining deffacts: value\n",
         "[CSTRCPSR1] WARNING: Redefining deffunction: value extra\n",
         "prefix [CSTRCPSR1] WARNING: Redefining deffunction: value\n",
         "[CSTRCPSR1] WARNING: Redefining deffunction: \n",

@@ -1769,88 +1769,50 @@ impl Engine {
         Ok(())
     }
 
-    /// Process a `GlobalConstruct`: evaluate each initial value expression and
-    /// register it in both the active global store and the snapshot used for reset.
+    /// Define each global of a construct once its initializer succeeds.
+    ///
+    /// As in CLIPS, an initializer is read in the module that is current then
+    /// and its global belongs to the one that is current afterwards, where it
+    /// replaces the value and initializer of an existing global. A failure
+    /// leaves the globals before it defined.
     fn process_global_construct(&mut self, global: &GlobalConstruct) -> Result<(), LoadError> {
-        let current_module = self.module_registry.current_module();
-        let mut seen_in_construct: HashSet<&str> = HashSet::default();
+        let mut locals = crate::evaluator::CallableLocals::default();
         for def in &global.globals {
-            if !seen_in_construct.insert(def.name.as_str())
-                || self.globals.contains(current_module, &def.name)
-            {
-                return Err(Self::duplicate_definition_error(
-                    "defglobal",
-                    &def.name,
-                    &def.span,
-                ));
-            }
-
+            let initializer_module = self.module_registry.current_module();
             // Declare query targets one initializer at a time, as CLIPS
             // parses each definition just before installing it: a bad
             // target in a later initializer must not discard earlier globals.
-            self.declare_expression_query_order(std::iter::once(&def.value), current_module)?;
-            self.declare_expression_templates(&def.value, current_module);
-            crate::callable_validation::validate_breaks_with_templates(
-                std::slice::from_ref(&def.value),
-                &|name| self.resolve_template_id(name, current_module).is_ok(),
-            )
-            .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
-            self.validate_expression_query_declarations(&def.value, current_module, None)?;
-            self.validate_fact_mutations(vec![&def.value], current_module, false)?;
-            self.validate_action_expr_as_expression(
-                &def.value,
-                current_module,
-                &format!("defglobal `{}`", def.name),
-                &HashSet::new(),
-            )?;
+            let context = format!("defglobal `{}`", def.name);
+            let initializer =
+                self.prepare_root_expression(&def.value, initializer_module, &context, false)?;
+            self.validate_global_references(vec![&def.value], initializer_module, false)?;
+            self.declare_expression_templates(&def.value, initializer_module);
+            let value = self
+                .evaluate_global_initializer(&initializer, initializer_module, &mut locals)
+                .map_err(|error| {
+                    LoadError::Compile(format!("global `{}` init: {error}", def.name))
+                })?;
 
-            // Translate the init-value expression.  This must happen before we
-            // construct the EvalContext because from_action_expr also needs
-            // &mut symbol_table.
-            let runtime_expr = crate::evaluator::from_action_expr(
-                &def.value,
-                &mut self.symbol_table,
-                &self.config,
-            )
-            .map_err(|e| LoadError::Compile(format!("global `{}` init: {e}", def.name)))?;
-
-            // Evaluate with empty bindings (globals are initialized at load time
-            // without any rule context).  The block scope ensures the mutable
-            // borrows on symbol_table and globals are released before the
-            // subsequent self.globals.set() / self.registered_globals.push().
-            let value = {
-                let empty_bindings = ferric_rules_core::binding::BindingSet::new();
-                let empty_var_map = ferric_rules_core::binding::VarMap::new();
-                let (call_depth, expression_depth) = self.eval_depth_floor;
-                let mut ctx = crate::evaluator::EvalContext {
-                    global_module: None,
-                    current_module: self.module_registry.current_module(),
-                    engine: self,
-                    bindings: &empty_bindings,
-                    var_map: &empty_var_map,
-                    callable_locals: None,
-                    call_depth,
-                    expression_depth,
-                    method_chain: None,
-                    compact_fact_bindings: None,
-                    allow_engine_effects: true,
-                };
-                crate::evaluator::eval(&mut ctx, &runtime_expr)
-                    .map_err(|e| LoadError::Compile(format!("global `{}` init: {e}", def.name)))?
+            let module = self.module_registry.current_module();
+            let definition = crate::engine::RegisteredGlobal {
+                module,
+                name: def.name.clone(),
+                initializer_module,
+                initializer: Arc::new(initializer),
             };
-
-            // CLIPS commits named globals incrementally, even within one
-            // defglobal group. Publish ownership only after this initializer
-            // succeeds, so failed/later names cannot leave phantom metadata.
-            insert_module_entry(
-                &mut self.global_modules,
-                current_module,
-                def.name.clone(),
-                current_module,
-            );
-            self.globals.set(current_module, &def.name, value.clone());
-            self.registered_globals
-                .push((current_module, def.name.clone(), value));
+            if self.globals.contains(module, &def.name) {
+                let existing = self
+                    .registered_globals
+                    .iter_mut()
+                    .find(|existing| existing.module == module && existing.name == def.name);
+                if let Some(existing) = existing {
+                    *existing = definition;
+                }
+            } else {
+                insert_module_entry(&mut self.global_modules, module, def.name.clone(), module);
+                self.registered_globals.push(definition);
+            }
+            self.globals.set(module, &def.name, value);
         }
         Ok(())
     }
@@ -7023,9 +6985,14 @@ mod tests {
         }
         engine.reset().unwrap();
         assert!(matches!(engine.get_global("kept"), Some(Value::Integer(7))));
+        // The initializers ran again before the deffacts did.
         assert!(matches!(
             engine.get_global("captured-4"),
-            Some(Value::Integer(30))
+            Some(Value::Symbol(symbol)) if engine.resolve_core_symbol(*symbol) == Some("FALSE")
+        ));
+        assert!(matches!(
+            engine.get_global("captured-2"),
+            Some(Value::Multifield(facts)) if facts.is_empty()
         ));
     }
 
@@ -7170,7 +7137,8 @@ mod tests {
                 );
             }
         }
-        for (module, name, _) in &engine.registered_globals {
+        for global in &engine.registered_globals {
+            let (module, name) = (&global.module, &global.name);
             assert!(engine.globals.contains(*module, name));
             assert_eq!(
                 engine
@@ -7503,24 +7471,32 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_defglobal_reports_source_location() {
+    fn defglobal_redefinition_replaces_the_value_and_keeps_the_position() {
         let mut engine = new_utf8_engine();
-        let errors = engine
-            .load_str(
-                r"
-            (defglobal ?*count* = 1)
-            (defglobal ?*count* = 2)
+        load_ok(
+            &mut engine,
+            r"
+            (defglobal ?*count* = 1 ?*next* = (+ ?*count* 1))
+            (defglobal ?*count* = 5 ?*count* = (+ ?*count* 1))
         ",
-            )
-            .unwrap_err();
-
-        let has_duplicate_error = errors.iter().any(|e| {
-            matches!(e, LoadError::Compile(msg) if msg.contains("duplicate defglobal `count`") && msg.contains("line"))
-        });
-        assert!(
-            has_duplicate_error,
-            "expected duplicate defglobal error with location, got: {errors:?}"
         );
+        let integer = |engine: &Engine, name: &str| match engine.get_global(name) {
+            Some(Value::Integer(value)) => *value,
+            other => panic!("expected an integer in {name}: {other:?}"),
+        };
+        assert_eq!(integer(&engine, "count"), 6);
+        assert_eq!(integer(&engine, "next"), 2);
+        // Reset evaluates the last initializer of `count`, then `next`.
+        engine.reset().unwrap();
+        assert_eq!(integer(&engine, "count"), 7);
+        assert_eq!(integer(&engine, "next"), 8);
+        assert_eq!(engine.registered_globals.len(), 2);
+
+        assert!(engine.load_str("(defglobal ?*count* = (/ 1 0))").is_err());
+        assert_eq!(integer(&engine, "count"), 7);
+        engine.reset().unwrap();
+        assert_eq!(integer(&engine, "count"), 8);
+        engine.debug_assert_consistency();
     }
 
     #[test]

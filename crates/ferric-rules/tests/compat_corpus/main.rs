@@ -414,6 +414,12 @@ fn observe(case: &Case, source: &str, input: Option<&str>, mode: Mode) -> Option
         stream: String::new(),
     };
     engine.enable_output_events();
+    // As on CLIPS's stdin, a read during the load or the reset takes a line too.
+    if let Some(input) = input {
+        for line in input_lines(input) {
+            engine.push_input(line);
+        }
+    }
     if let Err(errors) = engine.load_str(early) {
         observation.phase = "load".into();
         observation.diagnostics = errors.iter().map(ToString::to_string).collect();
@@ -447,11 +453,6 @@ fn observe(case: &Case, source: &str, input: Option<&str>, mode: Mode) -> Option
                 index == 0 && mode.late_rules && text.contains("[SCANNER1]");
             if channel != "t" && !clamped_in_late_source {
                 record(&mut observation, &channel, &text);
-            }
-        }
-        if let Some(input) = input {
-            for line in input_lines(input) {
-                engine.push_input(line);
             }
         }
         let mut fired = 0;

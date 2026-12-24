@@ -306,6 +306,32 @@ fn a_rejected_function_cannot_define_a_global() {
     assert!(engine.rules().is_empty());
 }
 
+/// Issue #451: an initializer runs again on every reset, so CLIPS 6.30 counts
+/// it as a caller until the global is redefined.
+#[test]
+fn a_global_initializer_keeps_a_rejected_function_defined() {
+    let mut engine = Engine::new(EngineConfig::default());
+    engine
+        .load_str("(deffunction f (?x) (+ ?x 1)) (defglobal ?*g* = (f 1))")
+        .unwrap();
+    let show = r#"(defrule show => (printout t ?*g* " " (f 1) crlf))"#;
+    let rejected = engine.load_str(&format!("(deffunction f (?x) (missing ?x)) {show}"));
+    assert_eq!(rejected.unwrap_err().len(), 1);
+    engine.reset().unwrap();
+    engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(engine.get_output("t"), Some("FALSE FALSE\n"));
+
+    let mut engine = Engine::new(EngineConfig::default());
+    engine
+        .load_str("(deffunction f (?x) (+ ?x 1)) (defglobal ?*g* = (f 1)) (defglobal ?*g* = 3)")
+        .unwrap();
+    let errors = engine
+        .load_str(&format!("(deffunction f (?x) (missing ?x)) {show}"))
+        .unwrap_err();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors[1].to_string().contains("for f in"), "{errors:?}");
+}
+
 #[test]
 fn callers_remain_valid_when_a_rejected_function_is_replaced_by_a_method() {
     let mut engine = Engine::new(EngineConfig::default());

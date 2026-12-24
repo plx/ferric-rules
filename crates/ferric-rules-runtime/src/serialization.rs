@@ -117,7 +117,7 @@ pub enum SnapshotFileError {
 pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"FERRIC\0S";
 const HEADER_LEN: usize = 52;
-const SCHEMA_VERSION: u16 = 16;
+const SCHEMA_VERSION: u16 = 17;
 
 /// Envelope codec byte. IDs 0 (bincode), 3 (`MessagePack`) and 4 (Postcard)
 /// belonged to removed codecs and must not be reused.
@@ -199,7 +199,7 @@ struct EngineSnapshotRef<'a> {
     router: &'a OutputRouter,
     functions: &'a FunctionEnv,
     globals: &'a GlobalStore,
-    registered_globals: &'a Vec<(ModuleId, String, Value)>,
+    registered_globals: &'a Vec<crate::engine::RegisteredGlobal>,
     generics: &'a GenericRegistry,
     module_registry: &'a ModuleRegistry,
     rule_modules: &'a RuleIndex<ModuleId>,
@@ -238,7 +238,7 @@ struct EngineSnapshotOwned {
     router: OutputRouter,
     functions: FunctionEnv,
     globals: GlobalStore,
-    registered_globals: Vec<(ModuleId, String, Value)>,
+    registered_globals: Vec<crate::engine::RegisteredGlobal>,
     generics: GenericRegistry,
     module_registry: ModuleRegistry,
     rule_modules: RuleIndex<ModuleId>,
@@ -459,7 +459,7 @@ impl Engine {
     }
 
     /// Pre-flight check: ensure no `ExternalAddress` values exist in the
-    /// fact base, registered globals, or registered deffacts.
+    /// fact base, globals and their initializers, or registered deffacts.
     fn validate_serializable(&self) -> Result<(), SerializationError> {
         for values in self.globals.values.values() {
             for value in values.values() {
@@ -479,11 +479,12 @@ impl Engine {
             }
         }
 
-        // Check registered globals
-        for (_module, _name, value) in &self.registered_globals {
-            if values_contain_external_address(std::slice::from_ref(value)) {
-                return Err(SerializationError::ExternalAddressPresent);
-            }
+        if self
+            .registered_globals
+            .iter()
+            .any(|global| expression_contains_external_address(&global.initializer))
+        {
+            return Err(SerializationError::ExternalAddressPresent);
         }
 
         // Check registered deffacts
@@ -2013,11 +2014,11 @@ mod tests {
         }
     }
 
-    /// Source of the committed schema-16 fixture: ordered and template splits,
+    /// Source of the committed schema-17 fixture: ordered and template splits,
     /// one fired, dormant field disjunctions, and executable seed initializers.
     fn split_fixture_engine() -> Engine {
         let mut engine =
-            Engine::with_rules(include_str!("../tests/fixtures/snapshots/schema-16.clp")).unwrap();
+            Engine::with_rules(include_str!("../tests/fixtures/snapshots/schema-17.clp")).unwrap();
         // The limited run suspends in this module and leaves MAIN current.
         engine.load_str("(defmodule FIXTURE-SUSPENDED)").unwrap();
         assert_eq!(engine.run(RunLimit::Count(1)).unwrap().rules_fired, 1);
@@ -2249,8 +2250,17 @@ mod tests {
     }
 
     #[test]
-    fn a_run_continued_after_restore_keeps_its_module() {
+    fn committed_schema_sixteen_snapshot_is_explicitly_rejected() {
         let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
+        assert!(matches!(
+            Engine::deserialize(bytes, SerializationFormat::Cbor),
+            Err(SerializationError::UnsupportedVersion(16))
+        ));
+    }
+
+    #[test]
+    fn a_run_continued_after_restore_keeps_its_module() {
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-17.cbor");
         let mut original = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         for &format in SerializationFormat::ALL {
             let mut restored =
@@ -2276,9 +2286,9 @@ mod tests {
     }
 
     #[test]
-    fn committed_schema_sixteen_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
+    fn committed_schema_seventeen_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
     ) {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-17.cbor");
         let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         assert_eq!(integer_rows(&engine, "seed-number"), [[8]]);
         assert_eq!(integer_rows(&engine, "random-first"), [[71_876_166]]);
@@ -2370,6 +2380,43 @@ mod tests {
     }
 
     #[test]
+    fn committed_snapshot_evaluates_global_initializers_only_on_reset() {
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-17.cbor");
+        let symbol = |engine: &Engine, name: &str| match engine.get_global(name) {
+            Some(Value::Symbol(symbol)) => engine.resolve_core_symbol(*symbol).unwrap().to_owned(),
+            other => panic!("expected a symbol in {name}: {other:?}"),
+        };
+        for &format in SerializationFormat::ALL {
+            let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
+            let bytes = engine.serialize(format).unwrap();
+            let mut engine = Engine::deserialize(&bytes, format).unwrap();
+            // The load and the fixture's reset evaluated the initializer.
+            assert_eq!(symbol(&engine, "fixture-tag"), "gen2");
+            assert_eq!(integer_rows(&engine, "fixture-marker"), [[5]]);
+            engine.load_str("(deffunction fixture-start () 6)").unwrap();
+            for tag in ["gen3", "gen4"] {
+                engine.reset().unwrap();
+                assert_eq!(symbol(&engine, "fixture-tag"), tag);
+                assert_eq!(integer_rows(&engine, "fixture-marker"), [[6]]);
+                assert!(matches!(
+                    engine.get_global("fixture-markers"),
+                    Some(Value::Integer(1))
+                ));
+                let marker = engine.find_facts("fixture-marker").unwrap()[0].0;
+                assert_eq!(engine.public_fact_index(marker), Some(0));
+                assert!(matches!(
+                    engine.get_global("fixture-marker"),
+                    Some(Value::FactAddress(address)) if address.public_index() == Some(0)
+                ));
+                let listing = engine.fact_listing();
+                assert_eq!(listing[1].0, 1);
+                assert!(matches!(listing[1].1, Fact::Ordered(fact)
+                    if engine.resolve_core_symbol(fact.relation) == Some("initial-fact")));
+            }
+        }
+    }
+
+    #[test]
     fn sequence_splits_roundtrip_in_all_snapshot_formats() {
         let engine = split_fixture_engine();
         for &format in SerializationFormat::ALL {
@@ -2446,7 +2493,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_preserves_blocker_migration_order() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-17.cbor");
         for format in SerializationFormat::ALL {
             for (relation, prefix) in [
                 ("fixture-blocker", "negative"),
@@ -2455,10 +2502,16 @@ mod tests {
                 let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
                 // Drain the unrelated split activations retained by the fixture.
                 engine.run(RunLimit::Unlimited).unwrap();
-                let blockers = engine.find_facts(relation).unwrap();
-                let first = blockers[0].0;
+                let mut blockers: Vec<_> = engine
+                    .find_facts(relation)
+                    .unwrap()
+                    .into_iter()
+                    .map(|(handle, _)| handle)
+                    .collect();
                 assert_eq!(blockers.len(), 2);
-                engine.retract(first).unwrap();
+                // Every match is attached to the older blocker.
+                blockers.sort_by_key(|&handle| engine.public_fact_index(handle));
+                engine.retract(blockers[0]).unwrap();
                 let migrated = engine.serialize(*format).unwrap();
                 let mut restored = Engine::deserialize(&migrated, *format).unwrap();
                 let last = restored.find_facts(relation).unwrap()[0].0;
@@ -2481,7 +2534,7 @@ mod tests {
             "newest\nsplit 1\nlater split 1\nsplit 2\nlater split 2\nsplit 3\nlater split 3\n",
         ]
         .concat();
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-17.cbor");
         for &format in SerializationFormat::ALL {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             engine.run(RunLimit::Unlimited).unwrap();
@@ -2638,7 +2691,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_restores_auto_focus_and_resolved_salience() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-17.cbor");
         let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         engine.run(RunLimit::Unlimited).unwrap();
         assert!(engine.get_focus_stack().is_empty());
@@ -2659,7 +2712,7 @@ mod tests {
     fn committed_snapshot_retains_specificity_and_absent_recency_positions() {
         use ferric_rules_core::{Agenda, ConflictResolutionStrategy};
 
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-17.cbor");
         for (strategy, expected) in [
             (
                 ConflictResolutionStrategy::Lex,
@@ -2689,7 +2742,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_retains_the_functions_and_offsets_of_native_comparisons() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-17.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -2733,7 +2786,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_resumes_dynamic_queries_and_typed_lhs_without_evaluation_on_restore() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-17.cbor");
         for &format in SerializationFormat::ALL {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 8);
@@ -2857,11 +2910,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "regenerates the committed schema-16 fixture; run explicitly after a schema change"]
-    fn regenerate_schema_sixteen_fixture() {
+    #[ignore = "regenerates the committed schema-17 fixture; run explicitly after a schema change"]
+    fn regenerate_schema_seventeen_fixture() {
         let engine = split_fixture_engine();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/snapshots/schema-16.cbor");
+            .join("tests/fixtures/snapshots/schema-17.cbor");
         std::fs::write(path, engine.serialize(SerializationFormat::Cbor).unwrap()).unwrap();
     }
 
@@ -2941,8 +2994,13 @@ mod tests {
             )
             .unwrap();
         engine.run(RunLimit::Unlimited).unwrap();
+        // The second initializers keep what the globals hold when a reset
+        // evaluates them.
         engine
-            .load_str("(defglobal ?*saved-live* = ?*live* ?*saved-stale* = ?*stale*)")
+            .load_str(
+                "(defglobal ?*saved-live* = ?*live* ?*saved-stale* = ?*stale*)
+                 (defglobal ?*saved-live* = ?*saved-live* ?*saved-stale* = ?*saved-stale*)",
+            )
             .unwrap();
         engine
             .load_str(
@@ -2961,7 +3019,7 @@ mod tests {
             );
             restored.reset().unwrap();
             restored.run(RunLimit::Unlimited).unwrap();
-            // Registered initial values still retain their old identities even
+            // Addresses that survive the reset retain their old identities even
             // though the new fact base reuses keys, timestamps, and indices.
             assert_eq!(
                 restored.get_output("t"),
@@ -3583,7 +3641,6 @@ mod tests {
             engine.get_global("count"),
             Some(Value::Integer(9))
         ));
-        assert!(engine.load_str("(defglobal ?*count* = 100)").is_err());
         let snapshot = engine.serialize(SerializationFormat::Cbor).unwrap();
         let mut restored = Engine::deserialize(&snapshot, SerializationFormat::Cbor).unwrap();
         restored.reset().unwrap();
@@ -3591,19 +3648,82 @@ mod tests {
             restored.get_global("count"),
             Some(Value::Integer(7))
         ));
+        restored
+            .load_str("(defglobal ?*count* = (+ ?*count* 100))")
+            .unwrap();
+        let snapshot = restored.serialize(SerializationFormat::Cbor).unwrap();
+        let mut restored = Engine::deserialize(&snapshot, SerializationFormat::Cbor).unwrap();
+        assert!(matches!(
+            restored.get_global("count"),
+            Some(Value::Integer(107))
+        ));
+        restored.reset().unwrap();
+        assert!(matches!(
+            restored.get_global("count"),
+            Some(Value::Integer(207))
+        ));
 
-        let duplicate = alter_state(&engine, |state| {
-            let globals = state["registered_globals"].as_array_mut().unwrap();
-            globals.push(globals[0].clone());
+        for (change, expected) in [
+            ("duplicate", "duplicate registered global"),
+            ("name", "registered global missing"),
+            ("module", "dangling module"),
+            ("initializer_module", "dangling module"),
+        ] {
+            let invalid = alter_state(&engine, |state| {
+                let globals = state["registered_globals"].as_array_mut().unwrap();
+                match change {
+                    "duplicate" => globals.push(globals[0].clone()),
+                    "name" => globals[0]["name"] = serde_json::json!("missing"),
+                    field => globals[0][field] = serde_json::json!(999),
+                }
+            });
+            assert!(
+                matches!(invalid, Err(SerializationError::InvalidState(message)) if message.contains(expected)),
+                "{change}"
+            );
+        }
+        let too_deep = alter_state(&engine, |state| {
+            let initializer = &mut state["registered_globals"][0]["initializer"];
+            for _ in 0..17 {
+                *initializer = serde_json::json!({
+                    "Call": { "name": "+", "args": [initializer.clone()], "span": null }
+                });
+            }
+        });
+        assert!(matches!(
+            too_deep,
+            Err(SerializationError::LimitExceeded(
+                "16-level expression-depth"
+            ))
+        ));
+    }
+
+    #[test]
+    fn restore_rejects_an_initial_fact_that_starts_a_zero_based_chronology() {
+        let engine =
+            Engine::with_rules("(defglobal ?*first* = (assert (first))) (deffacts d (last))")
+                .unwrap();
+        let first = engine.find_facts("first").unwrap()[0].0;
+        assert_eq!(engine.public_fact_index(first), Some(0));
+        for &format in SerializationFormat::ALL {
+            let bytes = engine.serialize(format).unwrap();
+            let restored = Engine::deserialize(&bytes, format).unwrap();
+            let last = restored.find_facts("last").unwrap()[0].0;
+            assert_eq!(restored.public_fact_index(last), Some(2));
+        }
+        let renumbered = alter_state(&engine, |state| {
+            state["fact_index_starts_at_zero"] = serde_json::json!(false);
+        });
+        assert!(matches!(
+            renumbered,
+            Err(SerializationError::InvalidState(_))
+        ));
+        let plain = Engine::with_rules("(deffacts d (last))").unwrap();
+        let renumbered = alter_state(&plain, |state| {
+            state["fact_index_starts_at_zero"] = serde_json::json!(true);
         });
         assert!(
-            matches!(duplicate, Err(SerializationError::InvalidState(message)) if message.contains("duplicate registered global"))
-        );
-        let missing = alter_state(&engine, |state| {
-            state["registered_globals"][0][1] = serde_json::json!("missing");
-        });
-        assert!(
-            matches!(missing, Err(SerializationError::InvalidState(message)) if message.contains("registered global missing"))
+            matches!(renumbered, Err(SerializationError::InvalidState(message)) if message.contains("zero-based"))
         );
     }
 

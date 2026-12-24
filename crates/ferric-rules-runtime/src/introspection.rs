@@ -424,7 +424,7 @@ fn list_entries(ctx: &EvalContext<'_>, name: &str) -> Vec<(ModuleId, String)> {
             .engine
             .registered_globals
             .iter()
-            .map(|(module, name, _)| (*module, name.clone()))
+            .map(|global| (global.module, global.name.clone()))
             .collect(),
         "get-defrule-list" => ctx.engine.rule_declarations.clone(),
         _ => unreachable!("unknown construct list"),

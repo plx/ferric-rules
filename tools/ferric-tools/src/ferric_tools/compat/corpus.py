@@ -134,7 +134,7 @@ def extract_output(
     # Redefinition fixtures deliberately replace construct definitions
     # before reset. Only their complete load-warning lines are expected.
     preamble = re.sub(
-        r"(?m)^\[CSTRCPSR1\] WARNING: Redefining (?:deffunction|deftemplate): [^\s]+\n"
+        r"(?m)^\[CSTRCPSR1\] WARNING: Redefining (?:deffunction|defglobal|deftemplate): [^\s]+\n"
         r"|^\[CSTRCPSR1\] WARNING: Redefining defrule: [^\s]+(?: (?:[+=][aj])+)?\n",
         "",
         preamble,

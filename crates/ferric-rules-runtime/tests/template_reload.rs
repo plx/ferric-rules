@@ -99,6 +99,8 @@ fn source_references_without_current_facts_block_template_redefinition() {
         "(defmethod create-record () (assert (record (original 2))))",
         "(deffunction inspect-record () (find-all-facts ((?f record)) TRUE))",
         "(defrule query-record => (do-for-all-facts ((?f record)) TRUE (printout t ?f)))",
+        "(defglobal ?*records* = (find-all-facts ((?f record)) TRUE))",
+        "(defglobal ?*record* = (retract (assert (record (original 2)))))",
     ];
     for source in uses {
         let mut engine = Engine::with_rules("(deftemplate record (slot original))").unwrap();

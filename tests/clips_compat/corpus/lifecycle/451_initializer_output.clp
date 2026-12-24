@@ -1,0 +1,5 @@
+(defglobal ?*x* = (format t "init%n"))
+(deffunction note (?x) (printout t "note " ?x crlf) ?x)
+(defglobal ?*y* = (note 2))
+(defrule r => (printout t "x=[" ?*x* "] y=" ?*y* crlf) (bind ?*y* 0))
+(defrule again (declare (salience -10)) => (printout t "y=" ?*y* crlf) (reset) (halt))

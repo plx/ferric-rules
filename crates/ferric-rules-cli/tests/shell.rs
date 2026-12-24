@@ -84,7 +84,8 @@ fn run_reads_stdin_on_demand_and_preserves_lines_and_eof() {
         (defrule ask =>
           (printout t "first=" ?*first* ";n=" (read) ";line=[" (readline)
             "];last=[" (readline) "];eof=" (read) crlf))"#,
-        "17 discarded\r\n42 discarded\r\n\r\nlast line",
+        // The initializer reads at load and again at the reset.
+        "1 discarded\r\n17 discarded\r\n42 discarded\r\n\r\nlast line",
         false,
     );
     successful(&output);

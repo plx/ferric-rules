@@ -412,16 +412,20 @@ impl Engine {
         self.prepare_field(expression, module, false)
     }
 
-    /// Host root expressions have fresh, mutable locals. Unlike dormant fact
-    /// initializers and dynamic eval, ordinary local reads are resolved at run
-    /// time, so preceding effects survive a later unbound-variable error.
+    /// Host root expressions and defglobal initializers have fresh, mutable
+    /// locals. Unlike dormant fact initializers and dynamic eval, ordinary local
+    /// reads are resolved at run time, so preceding effects survive a later
+    /// unbound-variable error. `context` names the expression in errors, and
+    /// `top_level` says whether it is a command.
     pub(crate) fn prepare_root_expression(
         &mut self,
         expression: &ActionExpr,
         module: ModuleId,
+        context: &str,
+        top_level: bool,
     ) -> Result<RuntimeExpr, LoadError> {
         self.declare_expression_query_order(std::iter::once(expression), module)?;
-        self.validate_source_default_control(expression, module, "root expression")?;
+        self.validate_source_default_control(expression, module, context)?;
         crate::callable_validation::validate_iterator_binds_with_templates(
             std::slice::from_ref(expression),
             &|name| self.resolve_template_id(name, module).is_ok(),
@@ -433,7 +437,7 @@ impl Engine {
         )
         .map_err(|(span, message)| invalid_at(span, &message))?;
         self.validate_expression_query_declarations(expression, module, None)?;
-        self.validate_fact_mutations(vec![expression], module, true)?;
+        self.validate_fact_mutations(vec![expression], module, top_level)?;
         crate::variable_validation::check_body(
             self,
             module,
@@ -441,13 +445,8 @@ impl Engine {
             &HashSet::new(),
             CheckedReads::ResultQueries,
         )
-        .map_err(|undefined| undefined.into_error("root expression"))?;
-        self.validate_action_expr_as_expression(
-            expression,
-            module,
-            "root expression",
-            &HashSet::new(),
-        )?;
+        .map_err(|undefined| undefined.into_error(context))?;
+        self.validate_action_expr_as_expression(expression, module, context, &HashSet::new())?;
         evaluator::from_action_expr(expression, &mut self.symbol_table, &self.config)
             .map_err(|error| invalid_at(expression_span(expression), &error.to_string()))
     }
