@@ -30,13 +30,14 @@
 //!   (`lemma_checked_advance`), a failing ready test excludes every
 //!   completion (`lemma_prune`), and the final check accepts exactly the
 //!   splits passing all tests (`lemma_complete_check`).
-//! * Work bound (`search`, `place`): the search runs at most
+//! * Work bound (`search`, `place_up_to_choice`): the search runs at most
 //!   `(Step events + 1) * (logical width + segments)` iterations of
-//!   `place`'s loop, over all recursive calls. An iteration places one
+//!   `place_up_to_choice`'s loop, over all calls. An iteration places one
 //!   single field, moves to the next segment, or runs the ready tests once
-//!   (at a capture, before trying its lengths, or at a complete split);
-//!   each capture length tried starts a recursive call whose iterations
-//!   are counted, so this bounds all placements and test runs. This is the
+//!   (at a capture, before placing it or trying its lengths, or at a complete
+//!   split), so this bounds all placements and test runs, but for the one
+//!   capture that `next_choice` places per `Step`. Its other passes, which
+//!   are not counted, each drop a choice that one call added. This is the
 //!   premise of callers that bound the search by charging a fixed cost per
 //!   `Step` (snapshot.rs `any_sequence_match` charges `split_cost`, which
 //!   includes `logical_width() + segments.len()`, up front and per step).
@@ -52,20 +53,18 @@
 //! # Fidelity
 //!
 //! Each exec function cites the production function it transcribes and
-//! keeps its control structure (same loop, branches, early exits, `mark` /
-//! `truncate`, push/recurse/pop, longest-length-first capture loop).
+//! keeps its control structure (same loops, branches, early exits, the list
+//! of capture choices, longest length first).
 //! crates/ferric-rules-core/src/sequence/kani_refinement.rs holds a
 //! plain-Rust copy of this exec code and Kani harnesses comparing parts of it
 //! with the production code on bounded inputs: `segment_extra`, `test_extent`
 //! (`Equal`/`EqualSlot`) and production `evaluate_field_test` for `Equal`
 //! over the values `SplitView::get` is documented to return (supplied by an
 //! oracle closure there, not by production `SplitView::get`).
-//! The search itself (`search`/`place`/`ready_tests_pass`) is beyond the
-//! Kani budget there (measurements in that file), so it is linked to
-//! production only by the line-by-line fidelity of this transcription.
-//! `place` is the recursive function that production had: it now keeps the
-//! captures in a list, and only a unit test compares the two (see
-//! core_sequence_split_search.rs). In what follows, `place` is that function.
+//! The search itself (`search`, `place_up_to_choice`, `next_choice`,
+//! `ready_tests_pass`) is beyond the Kani budget there (measurements in that
+//! file), so it is linked to production only by the line-by-line fidelity of
+//! this transcription.
 //!
 //! Abstractions and simplifications:
 //! * Values are integers (`Val::Atom`, for `Value::Integer`) and multifields
@@ -83,23 +82,28 @@
 //!   i.e. this models `search` (and `admits`). Join-level prefix filters
 //!   (rete.rs `sequence_join_prefix_matches`, and the same tests in snapshot.rs
 //!   `any_sequence_match`) are not modelled. By inspection, not by proof, the
-//!   work bound carries over: a filter that rejects ends that call of `place`
-//!   where a failing constant test would.
+//!   work bound carries over: a filter that rejects ends that call of
+//!   `place_up_to_choice` where a failing constant test would.
+//! * `search_after` is modelled only without a split to go on behind;
+//!   core_sequence_split_search.rs covers the rest, with `choose`.
 //! * The `visit` callback is a concrete `Visitor` that records matches and
 //!   step positions, breaking on a match when `stop_on_match` and on a step
 //!   once `step_budget` steps were taken; `ControlFlow<B>` is a `bool`.
-//! * A single lifetime replaces production's `'p`/`'a`; `(shortest..=extra)
-//!   .rev()` is written as a countdown loop; `place`'s mutable parameters are
-//!   copied into locals (`segment0` → `segment`, ...); the facts' relation
-//!   and template id are omitted (the search never reads them).
+//! * A single lifetime replaces production's `'p`/`'a`;
+//!   `untried.checked_sub(1)` is a comparison with zero and a subtraction;
+//!   the facts' relation and template id are omitted (the search never reads
+//!   them).
 //! * Ghost instrumentation with no production counterpart (erased, and
-//!   dropped from the Kani copy): `SplitSearch::work` counts `place`'s loop
-//!   iterations, and `search` returns it as the `Ghost` second component of
-//!   its result, next to production's `is_break()`.
+//!   dropped from the Kani copy): `SplitSearch::work` counts the iterations
+//!   of `place_up_to_choice`'s loop, and `search` returns it as the `Ghost`
+//!   second component of its result, next to production's `is_break()`.
 //! * Precondition `width(..) < usize::MAX`: the logical width
-//!   (`logical_width`, sequence.rs:64) is a sum of in-memory `Vec` lengths;
+//!   (`logical_width`, sequence.rs:65) is a sum of in-memory `Vec` lengths;
 //!   it bounds every placed prefix so a saturated `test_extent` is exact
 //!   whenever a test is evaluated early.
+//! * Precondition `short_sources`: a source has fewer than `usize::MAX`
+//!   values, so that one more than a capture can take does not overflow
+//!   (`untried`). Every Rust slice of a type that is not zero-sized does.
 //!
 //! # Trusted base
 //!
@@ -114,7 +118,7 @@
 //! * This is a model: no theorem here is about the production code. The Kani
 //!   refinement in kani_refinement.rs links only the helpers listed above,
 //!   on bounded inputs; the search loop itself is not machine-linked.
-//! * `validate`, `project` (sequence.rs:329), `physical_selector`/
+//! * `validate`, `project` (sequence.rs:349), `physical_selector`/
 //!   `physical_test` and the copy-on-read capture cache are not modelled.
 //! * `Step` events are specified only through the work bound, not by their
 //!   exact positions; when the visitor breaks, the matches already reported
@@ -430,7 +434,7 @@ impl<'a> SplitView<'a> {
         lvals(self.fields@)
     }
 
-    // Models crates/ferric-rules-core/src/sequence.rs:571 fn get (minus the
+    // Models crates/ferric-rules-core/src/sequence.rs:688 fn get (minus the
     // capture copy: the borrowed field is returned and compared in place).
     pub fn get(&self, slot: &Slot) -> (r: Option<FieldRef<'a>>)
         ensures
@@ -525,8 +529,8 @@ fn values_eq(xs: &[Val], ys: &[Val]) -> (r: bool)
 // Models the `slot_value.structural_eq(other_value)` comparison of the
 // `EqualSlot` arm, crates/ferric-rules-core/src/alpha.rs:881 (in fn
 // evaluate_field_test_inner), on the values crates/ferric-rules-core/src/
-// sequence.rs:571 fn get returns: a capture reads as the multifield of its
-// values (sequence.rs:629 fn capture).
+// sequence.rs:688 fn get returns: a capture reads as the multifield of its
+// values (sequence.rs:746 fn capture).
 fn field_eq(a: FieldRef, b: FieldRef) -> (r: bool)
     ensures
         r == lval_eq(a.lval(), b.lval()),
@@ -652,7 +656,7 @@ fn evaluate_field_test(test: &Test, split: &SplitView) -> (r: bool)
     }
 }
 
-// Models the `index` closure of crates/ferric-rules-core/src/sequence.rs:408
+// Models the `index` closure of crates/ferric-rules-core/src/sequence.rs:428
 // (in fn test_extent).
 fn index(slot: &Slot) -> (r: usize)
     ensures
@@ -664,7 +668,7 @@ fn index(slot: &Slot) -> (r: usize)
     }
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:407 fn test_extent.
+// Models crates/ferric-rules-core/src/sequence.rs:427 fn test_extent.
 fn test_extent(test: &Test) -> (r: usize)
     ensures
         r == sat(extent(*test)),
@@ -731,7 +735,7 @@ fn test_extent(test: &Test) -> (r: usize)
 // Spec: the declarative meaning of a split
 // ===================================================================
 
-// What `segment_values` (sequence.rs:633) yields for a source.
+// What `segment_values` (sequence.rs:750) yields for a source.
 pub open spec fn seg_values(source: Source, fact: Fact) -> Option<Seq<Val>> {
     match source {
         Source::Ordered => match fact {
@@ -856,7 +860,7 @@ pub open spec fn proj_segs_from(segs: Seq<Segment>, fact: Fact, s: int, lens: Se
 
 /// The logical projection of `fact` under the capture lengths `lens`, or
 /// `None` when `lens` is not a split of `fact` (the meaning of
-/// sequence.rs:329 fn project).
+/// sequence.rs:349 fn project).
 pub open spec fn project(pat: Pattern, fact: Fact, lens: Seq<usize>) -> Option<Seq<LVal>> {
     if pat.segments@.len() == 0 {
         None
@@ -927,7 +931,7 @@ pub open spec fn fields_upto(segs: Seq<Segment>, n: int) -> nat
     }
 }
 
-/// `SequencePattern::logical_width` (sequence.rs:64).
+/// `SequencePattern::logical_width` (sequence.rs:65).
 pub open spec fn width(segs: Seq<Segment>) -> nat {
     fields_upto(segs, segs.len() as int)
 }
@@ -1449,7 +1453,7 @@ proof fn lemma_prune(tests: Seq<Test>, needs: Seq<usize>, ordered: bool, p: Seq<
 
 // TRUSTED: vstd has no specification for `core::slice::from_ref`. This
 // wrapper only states its documented std behaviour (a one-element slice
-// aliasing `value`); production uses it at sequence.rs:639 and :616.
+// aliasing `value`); production uses it at sequence.rs:756 and :760.
 #[verifier::external_body]
 fn slice_from_ref<'a>(value: &'a Val) -> (r: &'a [Val])
     ensures
@@ -1458,7 +1462,7 @@ fn slice_from_ref<'a>(value: &'a Val) -> (r: &'a [Val])
     std::slice::from_ref(value)
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:633 fn segment_values.
+// Models crates/ferric-rules-core/src/sequence.rs:750 fn segment_values.
 fn segment_values<'a>(source: &Source, fact: &'a Fact) -> (r: Option<&'a [Val]>)
     ensures
         r matches Some(values) ==> seg_values(*source, *fact) == Some(values@),
@@ -1488,7 +1492,7 @@ fn segment_values<'a>(source: &Source, fact: &'a Fact) -> (r: Option<&'a [Val]>)
     }
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:433 fn segment_extra.
+// Models crates/ferric-rules-core/src/sequence.rs:448 fn segment_extra.
 fn segment_extra(fields: &Vec<Field>, values: &[Val]) -> (r: Option<usize>)
     ensures
         r matches Some(e) ==> e + singles_from(fields@, 0) == values@.len() && (multis_from(
@@ -1528,20 +1532,22 @@ fn segment_extra(fields: &Vec<Field>, values: &[Val]) -> (r: Option<usize>)
     }
 }
 
-// Models the `last` computation of crates/ferric-rules-core/src/sequence.rs:514
-// (in fn place): `fields[start..].iter().all(|field| *field == Single)`.
-fn only_singles_after(fields: &Vec<Field>, start: usize) -> (r: bool)
+// Models crates/ferric-rules-core/src/sequence.rs:459 fn is_last_capture:
+// `fields[field + 1..].iter().all(|field| *field == Single)`.
+fn is_last_capture(fields: &Vec<Field>, field: usize) -> (r: bool)
     requires
-        start <= fields.len(),
+        field < fields@.len(),
     ensures
-        r == (multis_from(fields@, start as int) == 0),
+        r == (multis_from(fields@, field + 1) == 0),
 {
-    let mut k = start;
-    while k < fields.len()
+    let count = fields.len();
+    let mut k = field + 1;
+    while k < count
         invariant
-            start <= k <= fields.len(),
-            multis_from(fields@, start as int) == multis_from(fields@, k as int),
-        decreases fields.len() - k,
+            count == fields@.len(),
+            field < k <= count,
+            multis_from(fields@, field + 1) == multis_from(fields@, k as int),
+        decreases count - k,
     {
         if fields[k] != Field::Single {
             return false;
@@ -1552,7 +1558,7 @@ fn only_singles_after(fields: &Vec<Field>, start: usize) -> (r: bool)
 }
 
 // Models the `split.lengths.clone()` a recording visitor makes (e.g.
-// crates/ferric-rules-core/src/rete.rs:3279, in fn sequence_matches).
+// crates/ferric-rules-core/src/rete.rs:3585, in fn sequence_matches).
 fn copy_lengths(lengths: &Vec<usize>) -> (r: Vec<usize>)
     ensures
         r@ == lengths@,
@@ -1573,7 +1579,7 @@ fn copy_lengths(lengths: &Vec<usize>) -> (r: Vec<usize>)
     out
 }
 
-/// A concrete `visit` callback (the `visit` argument of sequence.rs:292
+/// A concrete `visit` callback (the `visit` argument of sequence.rs:277
 /// fn search_with_prefix): records every match's capture lengths and, at
 /// every `Step`, how many matches preceded it. It breaks on a match when
 /// `stop_on_match` (as `admits` does) and on a step once `step_budget`
@@ -1608,8 +1614,8 @@ pub open spec fn visit_ok(pat: Pattern, fact: Fact, v0: Visitor, v1: Visitor, le
 
 impl Visitor {
     // Models the `SplitEvent::Match` arm of a caller's `visit` closure, e.g.
-    // crates/ferric-rules-core/src/sequence.rs:370 (in fn admits) and
-    // crates/ferric-rules-core/src/rete.rs:3272 (in fn sequence_matches).
+    // crates/ferric-rules-core/src/sequence.rs:390 (in fn admits) and
+    // crates/ferric-rules-core/src/rete.rs:3578 (in fn sequence_matches).
     pub fn on_match(&mut self, lengths: &Vec<usize>) -> (stop: bool)
         ensures
             final(self).matches@.len() == old(self).matches@.len() + 1,
@@ -1629,7 +1635,7 @@ impl Visitor {
     }
 
     // Models the `SplitEvent::Step` arm of a caller's `visit` closure, e.g.
-    // the work budget of crates/ferric-rules-core/src/snapshot.rs:464.
+    // the work budget of crates/ferric-rules-core/src/snapshot.rs:529.
     pub fn on_step(&mut self) -> (stop: bool)
         ensures
             final(self).matches@ == old(self).matches@,
@@ -1660,17 +1666,174 @@ pub open spec fn measure(segs: Seq<Segment>, s: int, f: int) -> int {
     width(segs) - fields_upto(segs, s) - f + segs.len() - s
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:442 struct SplitSearch
+// Models crates/ferric-rules-core/src/sequence.rs:467 struct Position.
+pub struct Position {
+    pub segment: usize,
+    pub field: usize,
+    pub offset: usize,
+    pub extra: usize,
+    pub checked: usize,
+}
+
+// Models crates/ferric-rules-core/src/sequence.rs:481 struct CaptureChoice.
+#[derive(Clone, Copy)]
+pub struct CaptureChoice {
+    pub segment: usize,
+    pub field: usize,
+    pub offset: usize,
+    pub extra: usize,
+    pub untried: usize,
+    pub placed: usize,
+    pub captures: usize,
+}
+
+// Models crates/ferric-rules-core/src/sequence.rs:499 struct SplitSearch
 // (without the `prefix` filter, i.e. as used by `search`). `work` is ghost
 // instrumentation with no production counterpart: it counts the iterations
-// of `place`'s loop, i.e. the search effort that the work-bound theorem
-// relates to the number of `Step` events.
+// of `place_up_to_choice`'s loop, i.e. the search effort that the work-bound
+// theorem relates to the number of `Step` events.
 pub struct SplitSearch<'a> {
     pub plan: &'a Pattern,
     pub sources: Vec<(&'a [Val], usize)>,
     pub needs: Vec<usize>,
     pub split: SplitView<'a>,
+    pub choices: Vec<CaptureChoice>,
     pub work: Ghost<nat>,
+}
+
+/// What the search knows of a position when the fields `p` are placed and the
+/// capture lengths `lens` chosen before it.
+pub open spec fn state_at<'a>(
+    pat: Pattern,
+    fact: Fact,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    p: Seq<LVal>,
+    lens: Seq<usize>,
+    s: int,
+    f: int,
+    o: int,
+    e: int,
+    c: int,
+) -> bool {
+    let segs = pat.segments@;
+    &&& 0 <= s < segs.len()
+    &&& 0 <= f <= segs[s].fields@.len()
+    &&& 0 <= o
+    &&& 0 <= e
+    &&& e + o + singles_from(segs[s].fields@, f) == sources[s].0@.len()
+    &&& (multis_from(segs[s].fields@, f) == 0 ==> e == 0)
+    &&& 0 <= c <= p.len()
+    &&& p.len() == fields_upto(segs, s) + f
+    &&& checked_ok(pat.tests@, needs, fact is Ordered, p, c)
+    &&& linked(pat, fact, lens, p, s, f, o)
+}
+
+/// A choice is a capture before the last one of its segment, and the split still
+/// holds what was placed before it.
+pub open spec fn choice_ok<'a>(
+    pat: Pattern,
+    fact: Fact,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    choice: CaptureChoice,
+    p: Seq<LVal>,
+    lens: Seq<usize>,
+) -> bool {
+    let fields = pat.segments@[choice.segment as int].fields@;
+    &&& choice.placed <= p.len()
+    &&& choice.captures <= lens.len()
+    &&& state_at(
+        pat, fact, sources, needs, p.take(choice.placed as int), lens.take(choice.captures as int),
+        choice.segment as int, choice.field as int, choice.offset as int, choice.extra as int,
+        choice.placed as int,
+    )
+    &&& choice.field < fields.len()
+    &&& fields[choice.field as int] == Field::Multi
+    &&& multis_from(fields, choice.field + 1) > 0
+    &&& choice.untried <= choice.extra + 1
+}
+
+/// Every choice is valid, they are in written order, and each has yet to try only
+/// lengths below the one that the split holds for it.
+pub open spec fn choices_ok<'a>(
+    pat: Pattern,
+    fact: Fact,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    choices: Seq<CaptureChoice>,
+    p: Seq<LVal>,
+    lens: Seq<usize>,
+) -> bool {
+    &&& forall|k: int|
+        0 <= k < choices.len() ==> choice_ok(
+            pat, fact, sources, needs,
+            #[trigger] choices[k],
+            p,
+            lens,
+        )
+    &&& forall|j: int, k: int|
+        0 <= j < k < choices.len() ==> (#[trigger] choices[j]).placed < (#[trigger] choices[k]).placed
+            && choices[j].captures < choices[k].captures
+    &&& forall|k: int|
+        0 <= k < choices.len() && (#[trigger] choices[k]).captures < lens.len()
+            ==> choices[k].untried <= lens[choices[k].captures as int]
+}
+
+/// Whether the split `x` takes a length that `choice` has yet to try.
+pub open spec fn under(choice: CaptureChoice, lens: Seq<usize>, x: Seq<usize>) -> bool {
+    &&& has_prefix(x, lens.take(choice.captures as int))
+    &&& choice.captures < x.len()
+    &&& x[choice.captures as int] < choice.untried
+}
+
+/// Whether the search has yet to look for `x`: behind a choice or, if a position
+/// is `open`, among the splits that go on from the lengths `lens` there.
+pub open spec fn remaining(
+    choices: Seq<CaptureChoice>,
+    lens: Seq<usize>,
+    open: bool,
+    x: Seq<usize>,
+) -> bool {
+    (open && has_prefix(x, lens)) || exists|k: int|
+        0 <= k < choices.len() && under(#[trigger] choices[k], lens, x)
+}
+
+/// The visitor has seen every match that does not remain, in order, and all of
+/// them come before those that do.
+pub open spec fn progress(
+    pat: Pattern,
+    fact: Fact,
+    v0: Visitor,
+    v: Visitor,
+    choices: Seq<CaptureChoice>,
+    lens: Seq<usize>,
+    open: bool,
+) -> bool {
+    let lo = v0.matches@.len() as int;
+    let hi = v.matches@.len() as int;
+    &&& reported(pat, fact, v0, v)
+    &&& (v.stop_on_match ==> lo == hi)
+    &&& forall|x: Seq<usize>| #[trigger]
+        is_match(pat, fact, x) ==> emitted(v.matches@, lo, hi, x) || remaining(choices, lens, open, x)
+    &&& forall|j: int, x: Seq<usize>|
+        lo <= j < hi && #[trigger] remaining(choices, lens, open, x) ==> lex_gt(
+            (#[trigger] v.matches@[j])@,
+            x,
+        )
+}
+
+/// The visitor has only seen matches, in order.
+pub open spec fn reported(pat: Pattern, fact: Fact, v0: Visitor, v: Visitor) -> bool {
+    let lo = v0.matches@.len() as int;
+    let hi = v.matches@.len() as int;
+    &&& lo <= hi
+    &&& forall|j: int| 0 <= j < lo ==> #[trigger] v.matches@[j] == v0.matches@[j]
+    &&& v.stop_on_match == v0.stop_on_match
+    &&& v.step_budget == v0.step_budget
+    &&& forall|j: int| lo <= j < hi ==> is_match(pat, fact, (#[trigger] v.matches@[j])@)
+    &&& sorted_desc(v.matches@, lo, hi)
+    &&& v0.steps@.len() <= v.steps@.len()
 }
 
 impl<'a> SplitSearch<'a> {
@@ -1691,6 +1854,8 @@ impl<'a> SplitSearch<'a> {
                 *self.split.fact,
                 self.sources@[k],
             )
+        &&& forall|k: int|
+            0 <= k < self.sources@.len() ==> (#[trigger] self.sources@[k]).0@.len() < usize::MAX
         &&& needs_ok(self.tests(), self.needs@)
         &&& width(self.segs()) < usize::MAX
     }
@@ -1702,22 +1867,34 @@ impl<'a> SplitSearch<'a> {
         &&& self.split.fact == other.split.fact
     }
 
-    pub open spec fn state_ok(&self, s: int, f: int, o: int, e: int, c: int) -> bool {
-        let segs = self.segs();
-        let p = self.split.view_fields();
-        &&& 0 <= s < segs.len()
-        &&& 0 <= f <= segs[s].fields@.len()
-        &&& 0 <= o
-        &&& 0 <= e
-        &&& e + o + singles_from(segs[s].fields@, f) == self.sources@[s].0@.len()
-        &&& (multis_from(segs[s].fields@, f) == 0 ==> e == 0)
-        &&& 0 <= c <= p.len()
-        &&& p.len() == fields_upto(segs, s) + f
-        &&& checked_ok(self.tests(), self.needs@, self.split.ordered(), p, c)
-        &&& linked(*self.plan, *self.split.fact, self.split.lengths@, p, s, f, o)
+    pub open spec fn position_ok(&self, position: Position) -> bool {
+        &&& state_at(
+            *self.plan, *self.split.fact, self.sources@, self.needs@, self.split.view_fields(),
+            self.split.lengths@, position.segment as int, position.field as int,
+            position.offset as int, position.extra as int, position.checked as int,
+        )
+        // The choices are among the captures before the position.
+        &&& forall|k: int|
+            0 <= k < self.choices@.len() ==> (#[trigger] self.choices@[k]).captures
+                < self.split.lengths@.len() && self.choices@[k].placed
+                < self.split.view_fields().len()
     }
 
-    // Models crates/ferric-rules-core/src/sequence.rs:459 fn ready_tests_pass
+    pub open spec fn choices_wf(&self) -> bool {
+        choices_ok(
+            *self.plan, *self.split.fact, self.sources@, self.needs@, self.choices@,
+            self.split.view_fields(), self.split.lengths@,
+        )
+    }
+
+    /// See `progress`.
+    pub open spec fn has_seen(&self, v0: Visitor, v: Visitor, open: bool) -> bool {
+        progress(
+            *self.plan, *self.split.fact, v0, v, self.choices@, self.split.lengths@, open,
+        )
+    }
+
+    // Models crates/ferric-rules-core/src/sequence.rs:518 fn ready_tests_pass
     // (the `prefix` filter is absent, i.e. always true, as in `search`).
     fn ready_tests_pass(&self, checked: usize, complete: bool) -> (r: bool)
         requires
@@ -1775,201 +1952,751 @@ impl<'a> SplitSearch<'a> {
     }
 }
 
-
 // ===================================================================
-// Visitor bookkeeping lemmas
+// Lemmas about the choices that are left
 // ===================================================================
 
-pub open spec fn above(m: Seq<Vec<usize>>, lo: int, hi: int, k: int, bound: int) -> bool {
-    forall|j: int| #![trigger m[j]] lo <= j < hi ==> m[j]@.len() > k && m[j]@[k] > bound
-}
-
-pub open spec fn complete_above(
+/// Choices see only what was placed before them, which other fields and lengths
+/// can follow.
+proof fn lemma_choices_carry<'a>(
     pat: Pattern,
     fact: Fact,
-    m: Seq<Vec<usize>>,
-    lo: int,
-    hi: int,
-    lens: Seq<usize>,
-    bound: int,
-) -> bool {
-    forall|rest: Seq<usize>|
-        #[trigger] is_match(pat, fact, lens + rest) ==> (rest.len() > 0 && rest[0] > bound
-            ==> emitted(m, lo, hi, lens + rest))
-}
-
-pub open spec fn extends(m1: Seq<Vec<usize>>, m0: Seq<Vec<usize>>) -> bool {
-    &&& m0.len() <= m1.len()
-    &&& forall|j: int| 0 <= j < m0.len() ==> #[trigger] m1[j] == m0[j]
-}
-
-/// Appending the block of matches for capture length `len` after blocks for
-/// longer lengths keeps the run sound and strictly descending.
-proof fn lemma_merge_block(
-    pat: Pattern,
-    fact: Fact,
-    mb: Seq<Vec<usize>>,
-    ma: Seq<Vec<usize>>,
-    lo: int,
-    lens: Seq<usize>,
-    len: usize,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    choices: Seq<CaptureChoice>,
+    p1: Seq<LVal>,
+    lens1: Seq<usize>,
+    p2: Seq<LVal>,
+    lens2: Seq<usize>,
+    placed: int,
+    captures: int,
 )
     requires
-        0 <= lo <= mb.len(),
-        extends(ma, mb),
-        sound_from(pat, fact, mb, lo, mb.len() as int, lens),
-        sorted_desc(mb, lo, mb.len() as int),
-        above(mb, lo, mb.len() as int, lens.len() as int, len as int),
-        sound_from(pat, fact, ma, mb.len() as int, ma.len() as int, lens.push(len)),
-        sorted_desc(ma, mb.len() as int, ma.len() as int),
+        choices_ok(pat, fact, sources, needs, choices, p1, lens1),
+        forall|k: int|
+            0 <= k < choices.len() ==> (#[trigger] choices[k]).placed <= placed
+                && choices[k].captures < captures,
+        0 <= placed <= p1.len(),
+        placed <= p2.len(),
+        0 <= captures <= lens1.len(),
+        captures <= lens2.len(),
+        p1.take(placed) == p2.take(placed),
+        lens1.take(captures) == lens2.take(captures),
     ensures
-        sound_from(pat, fact, ma, lo, ma.len() as int, lens),
-        sorted_desc(ma, lo, ma.len() as int),
-        above(ma, lo, ma.len() as int, lens.len() as int, len as int - 1),
+        choices_ok(pat, fact, sources, needs, choices, p2, lens2),
+        forall|x: Seq<usize>| #[trigger]
+            remaining(choices, lens1, false, x) == remaining(choices, lens2, false, x),
 {
-    let k = lens.len() as int;
-    let mid = mb.len() as int;
-    let hi = ma.len() as int;
-    assert forall|j: int| #![trigger ma[j]] lo <= j < hi implies has_prefix(ma[j]@, lens) && is_match(
-        pat,
-        fact,
-        ma[j]@,
-    ) && ma[j]@.len() > k && ma[j]@[k] > len as int - 1 by {
-        if j < mid {
-            assert(ma[j] == mb[j]);
-            assert(mb[j]@.len() > k && mb[j]@[k] > len);
-        } else {
-            let x = ma[j]@;
-            assert(has_prefix(x, lens.push(len)));
-            assert(x.take(k + 1)[k] == len);
-            assert(x.take(k) =~= x.take(k + 1).take(k));
-            assert(lens.push(len).take(k) =~= lens);
-        }
+    assert forall|k: int| 0 <= k < choices.len() implies {
+        &&& choice_ok(pat, fact, sources, needs, #[trigger] choices[k], p2, lens2)
+        &&& lens1.take(choices[k].captures as int) == lens2.take(choices[k].captures as int)
+        &&& choices[k].untried <= lens2[choices[k].captures as int]
+    } by {
+        let choice = choices[k];
+        let (n, m) = (choice.placed as int, choice.captures as int);
+        assert(choice_ok(pat, fact, sources, needs, choice, p1, lens1));
+        assert(p1.take(n) =~= p1.take(placed).take(n));
+        assert(p2.take(n) =~= p2.take(placed).take(n));
+        assert(lens1.take(m) =~= lens1.take(captures).take(m));
+        assert(lens2.take(m) =~= lens2.take(captures).take(m));
+        assert(lens1[m] == lens1.take(captures)[m]);
+        assert(lens2[m] == lens2.take(captures)[m]);
     }
-    assert forall|j1: int, j2: int| lo <= j1 < j2 < hi implies #[trigger] lex_gt(ma[j1]@, ma[j2]@) by {
-        if j2 < mid {
-            assert(ma[j1] == mb[j1]);
-            assert(ma[j2] == mb[j2]);
-            assert(lex_gt(mb[j1]@, mb[j2]@));
-        } else if j1 >= mid {
-            assert(lex_gt(ma[j1]@, ma[j2]@));
-        } else {
-            assert(ma[j1] == mb[j1]);
-            let x = ma[j1]@;
-            let y = ma[j2]@;
-            assert(x.len() > k && x[k] > len);
-            assert(has_prefix(x, lens));
-            assert(has_prefix(y, lens.push(len)));
-            assert(y.take(k + 1)[k] == len);
-            assert(y.take(k) =~= y.take(k + 1).take(k));
-            assert(lens.push(len).take(k) =~= lens);
-            assert(lex_at(x, y, k));
+    assert forall|x: Seq<usize>| #[trigger]
+        remaining(choices, lens1, false, x) == remaining(choices, lens2, false, x) by {
+        if remaining(choices, lens1, false, x) {
+            let k = choose|k: int| 0 <= k < choices.len() && under(#[trigger] choices[k], lens1, x);
+            assert(under(choices[k], lens2, x));
+        }
+        if remaining(choices, lens2, false, x) {
+            let k = choose|k: int| 0 <= k < choices.len() && under(#[trigger] choices[k], lens2, x);
+            assert(under(choices[k], lens1, x));
         }
     }
 }
 
-/// Completeness for lengths above `len` plus the block for `len` gives
-/// completeness for lengths from `len` up.
-proof fn lemma_merge_complete(
+/// A choice without a length left stands for nothing.
+proof fn lemma_drop_finished<'a>(
     pat: Pattern,
     fact: Fact,
-    mb: Seq<Vec<usize>>,
-    ma: Seq<Vec<usize>>,
-    lo: int,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    before: Seq<CaptureChoice>,
+    p: Seq<LVal>,
     lens: Seq<usize>,
-    len: usize,
 )
     requires
-        0 <= lo <= mb.len(),
-        extends(ma, mb),
-        complete_above(pat, fact, mb, lo, mb.len() as int, lens, len as int),
-        complete_from(pat, fact, ma, mb.len() as int, ma.len() as int, lens.push(len)),
+        before.len() > 0,
+        before.last().untried == 0,
+        choices_ok(pat, fact, sources, needs, before, p, lens),
     ensures
-        complete_above(pat, fact, ma, lo, ma.len() as int, lens, len as int - 1),
+        choices_ok(pat, fact, sources, needs, before.drop_last(), p, lens),
+        forall|x: Seq<usize>| #[trigger]
+            remaining(before.drop_last(), lens, false, x) == remaining(before, lens, false, x),
 {
-    let mid = mb.len() as int;
-    let hi = ma.len() as int;
-    assert forall|rest: Seq<usize>| #[trigger]
-        is_match(pat, fact, lens + rest) && rest.len() > 0 && rest[0] > len as int - 1 implies emitted(
-        ma,
-        lo,
-        hi,
-        lens + rest,
-    ) by {
-        if rest[0] > len {
-            assert(emitted(mb, lo, mid, lens + rest));
-            let j = choose|j: int| lo <= j < mid && #[trigger] mb[j]@ == lens + rest;
-            assert(ma[j] == mb[j]);
-        } else {
-            let tail = rest.drop_first();
-            assert(lens.push(len) + tail =~= lens + rest);
-            assert(is_match(pat, fact, lens.push(len) + tail));
-            assert(emitted(ma, mid, hi, lens.push(len) + tail));
-            let j = choose|j: int| mid <= j < hi && #[trigger] ma[j]@ == lens.push(len) + tail;
-            assert(ma[j]@ == lens + rest);
+    let outer = before.drop_last();
+    assert forall|k: int| 0 <= k < outer.len() implies #[trigger] outer[k] == before[k] by {}
+    assert forall|x: Seq<usize>| #[trigger]
+        remaining(outer, lens, false, x) == remaining(before, lens, false, x) by {
+        if remaining(outer, lens, false, x) {
+            let k = choose|k: int| 0 <= k < outer.len() && under(#[trigger] outer[k], lens, x);
+            assert(under(before[k], lens, x));
+        }
+        if remaining(before, lens, false, x) {
+            let k = choose|k: int| 0 <= k < before.len() && under(#[trigger] before[k], lens, x);
+            assert(k < outer.len());
+            assert(under(outer[k], lens, x));
         }
     }
 }
 
-proof fn lemma_extends_keeps(
+/// The splits that remain are the same when the innermost choice takes its next
+/// length: those with this length go on from there.
+proof fn lemma_try_shorter<'a>(
     pat: Pattern,
     fact: Fact,
-    mb: Seq<Vec<usize>>,
-    ma: Seq<Vec<usize>>,
-    lo: int,
-    lens: Seq<usize>,
-    bound: int,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    before: Seq<CaptureChoice>,
+    choice: CaptureChoice,
+    p0: Seq<LVal>,
+    lens0: Seq<usize>,
+    field: LVal,
 )
     requires
-        0 <= lo <= mb.len(),
-        extends(ma, mb),
-        ma.len() == mb.len(),
-        sound_from(pat, fact, mb, lo, mb.len() as int, lens),
-        sorted_desc(mb, lo, mb.len() as int),
-        above(mb, lo, mb.len() as int, lens.len() as int, bound),
+        before.len() > 0,
+        choices_ok(pat, fact, sources, needs, before, p0, lens0),
+        before.last().untried > 0,
+        choice == (CaptureChoice { untried: (before.last().untried - 1) as usize, ..before.last() }),
     ensures
-        sound_from(pat, fact, ma, lo, ma.len() as int, lens),
-        sorted_desc(ma, lo, ma.len() as int),
-        above(ma, lo, ma.len() as int, lens.len() as int, bound),
+        ({
+            let choices = before.drop_last().push(choice);
+            let p2 = p0.take(choice.placed as int).push(field);
+            let lens2 = lens0.take(choice.captures as int).push(choice.untried);
+            &&& choices_ok(pat, fact, sources, needs, choices, p2, lens2)
+            &&& forall|k: int|
+                0 <= k < choices.len() ==> (#[trigger] choices[k]).captures < lens2.len()
+                    && choices[k].placed < p2.len()
+            &&& forall|x: Seq<usize>| #[trigger]
+                remaining(choices, lens2, true, x) == remaining(before, lens0, false, x)
+        }),
 {
-    assert(ma =~= mb);
+    let outer = before.drop_last();
+    let choices = outer.push(choice);
+    let last = outer.len() as int;
+    let length = choice.untried;
+    let n = choice.placed as int;
+    let m = choice.captures as int;
+    let p1 = p0.take(n);
+    let lens1 = lens0.take(m);
+    let p2 = p1.push(field);
+    let lens2 = lens1.push(length);
+    assert(choice_ok(pat, fact, sources, needs, before[last], p0, lens0));
+    assert(p2.take(n) =~= p1);
+    assert(lens2.take(m) =~= lens1);
+    assert(lens2[m] == length);
+    assert forall|k: int| 0 <= k < outer.len() implies #[trigger] outer[k] == before[k]
+        && outer[k].placed < n && outer[k].captures < m by {
+        assert(before[k].placed < before[last].placed);
+    }
+    assert(choices_ok(pat, fact, sources, needs, outer, p0, lens0));
+    lemma_choices_carry(pat, fact, sources, needs, outer, p0, lens0, p2, lens2, n, m);
+    assert(choice_ok(pat, fact, sources, needs, choice, p2, lens2));
+    assert forall|k: int| 0 <= k < choices.len() implies (#[trigger] choices[k]) == if k < last {
+        outer[k]
+    } else {
+        choice
+    } by {}
+    assert forall|j: int, k: int| 0 <= j < k < choices.len() implies (#[trigger] choices[j]).placed
+        < (#[trigger] choices[k]).placed && choices[j].captures < choices[k].captures by {
+        assert(before[j].placed < before[k].placed);
+        assert(before[j].captures < before[k].captures);
+    }
+    assert forall|x: Seq<usize>| #[trigger]
+        remaining(choices, lens2, true, x) == remaining(before, lens0, false, x) by {
+        if has_prefix(x, lens2) {
+            assert(x.take(m) =~= x.take(m + 1).take(m));
+            assert(x[m] == x.take(m + 1)[m]);
+            assert(under(before[last], lens0, x));
+        } else if remaining(choices, lens2, true, x) {
+            let k = choose|k: int| 0 <= k < choices.len() && under(#[trigger] choices[k], lens2, x);
+            if k < last {
+                assert(under(outer[k], lens2, x));
+                assert(remaining(outer, lens2, false, x));
+                assert(remaining(outer, lens0, false, x));
+                let k = choose|k: int| 0 <= k < outer.len() && under(#[trigger] outer[k], lens0, x);
+                assert(under(before[k], lens0, x));
+            } else {
+                assert(under(before[last], lens0, x));
+            }
+        }
+        if remaining(before, lens0, false, x) {
+            let k = choose|k: int| 0 <= k < before.len() && under(#[trigger] before[k], lens0, x);
+            if k < last {
+                assert(under(outer[k], lens0, x));
+                assert(remaining(outer, lens0, false, x));
+                assert(remaining(outer, lens2, false, x));
+                let k = choose|k: int| 0 <= k < outer.len() && under(#[trigger] outer[k], lens2, x);
+                assert(under(choices[k], lens2, x));
+            } else if x[m] == length {
+                assert(x.take(m + 1) =~= x.take(m).push(length));
+                assert(has_prefix(x, lens2));
+            } else {
+                assert(under(choices[last], lens2, x));
+            }
+        }
+    }
 }
 
-// ===================================================================
-// Work-bound arithmetic
-// ===================================================================
-
-/// Adding the iterations `wi <= (si + 1) * (mp - 1)` of one capture
-/// length's recursive call (`si` steps inside it) to `w <= wc + d0 * (mp -
-/// 1)` (`d0` steps before it) gives the bound with `d0 + si + 1` steps: the
-/// step count after the call when the capture emitted a `Step` for this
-/// length, one more than it otherwise.
-proof fn lemma_work_add(w: int, wc: int, d0: int, wi: int, si: int, mp: int)
+/// `lens` comes before everything behind the choices.
+proof fn lemma_choices_follow<'a>(
+    pat: Pattern,
+    fact: Fact,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    choices: Seq<CaptureChoice>,
+    p: Seq<LVal>,
+    lens: Seq<usize>,
+    x: Seq<usize>,
+)
     requires
-        w <= wc + d0 * (mp - 1),
-        wi <= (si + 1) * (mp - 1),
+        choices_ok(pat, fact, sources, needs, choices, p, lens),
+        forall|k: int| 0 <= k < choices.len() ==> (#[trigger] choices[k]).captures < lens.len(),
+        remaining(choices, lens, false, x),
     ensures
-        w + wi <= wc + (d0 + si + 1) * (mp - 1),
+        lex_gt(lens, x),
 {
-    assert((d0 + si + 1) * (mp - 1) == d0 * (mp - 1) + (si + 1) * (mp - 1)) by (nonlinear_arith);
+    let k = choose|k: int| 0 <= k < choices.len() && under(#[trigger] choices[k], lens, x);
+    let n = choices[k].captures as int;
+    assert(lens.take(n).len() == n);
+    assert(lex_at(lens, x, n));
 }
 
-/// `wc + (ds + 1) * (mp - 1) <= (ds + 1) * (wc + mp - 1)`: closing a call
-/// that spent `wc` iterations reaching a capture with measure `mp`.
-proof fn lemma_work_close(w: int, wc: int, ds: int, mp: int)
-    requires
-        0 <= wc,
-        0 <= ds,
-        w <= wc + (ds + 1) * (mp - 1),
-    ensures
-        w <= (ds + 1) * (wc + mp - 1),
+/// `rank` decreases with every length that the search tries, whatever choices it
+/// adds behind it: those count as the lower digits of a number.
+pub open spec fn digit(n: nat) -> nat
+    decreases n,
 {
-    assert((ds + 1) * (wc + mp - 1) == (ds + 1) * wc + (ds + 1) * (mp - 1)) by (nonlinear_arith);
-    assert(wc <= (ds + 1) * wc) by (nonlinear_arith)
+    if n == 0 {
+        1
+    } else {
+        (usize::MAX as nat + 1) * digit((n - 1) as nat)
+    }
+}
+
+pub open spec fn rank(choices: Seq<CaptureChoice>, room: nat) -> nat
+    decreases choices.len(),
+{
+    if choices.len() == 0 {
+        0
+    } else {
+        rank(choices.drop_last(), room) + choices.last().untried as nat * digit(
+            (room - choices.len()) as nat,
+        )
+    }
+}
+
+proof fn lemma_digit_pos(n: nat)
+    ensures
+        digit(n) >= 1,
+    decreases n,
+{
+    if n > 0 {
+        lemma_digit_pos((n - 1) as nat);
+        assert((usize::MAX as nat + 1) * digit((n - 1) as nat) >= 1) by (nonlinear_arith)
+            requires
+                digit((n - 1) as nat) >= 1,
+        ;
+    }
+}
+
+/// One more choice adds less than the digit before it.
+proof fn lemma_rank_push(choices: Seq<CaptureChoice>, choice: CaptureChoice, room: nat)
+    requires
+        choices.len() < room,
+    ensures
+        rank(choices.push(choice), room) < rank(choices, room) + digit(
+            (room - choices.len()) as nat,
+        ),
+{
+    let n = (room - choices.len()) as nat;
+    let d = digit((n - 1) as nat);
+    lemma_digit_pos((n - 1) as nat);
+    assert(choices.push(choice).drop_last() =~= choices);
+    assert(choice.untried * d < (usize::MAX + 1) * d) by (nonlinear_arith)
         requires
-            0 <= wc,
-            0 <= ds,
+            choice.untried <= usize::MAX,
+            d >= 1,
     ;
+}
+
+/// A shorter length takes one from the digit of its choice.
+proof fn lemma_rank_try(choices: Seq<CaptureChoice>, shorter: CaptureChoice, room: nat)
+    requires
+        0 < choices.len() <= room,
+        shorter.untried + 1 == choices.last().untried,
+    ensures
+        rank(choices.drop_last().push(shorter), room) + digit((room - choices.len()) as nat)
+            == rank(choices, room),
+{
+    let d = digit((room - choices.len()) as nat);
+    assert(choices.drop_last().push(shorter).drop_last() =~= choices.drop_last());
+    assert((shorter.untried + 1) * d == shorter.untried * d + d) by (nonlinear_arith);
+}
+
+/// There is a field for each choice.
+proof fn lemma_choices_fit<'a>(
+    pat: Pattern,
+    fact: Fact,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    choices: Seq<CaptureChoice>,
+    p: Seq<LVal>,
+    lens: Seq<usize>,
+    k: int,
+)
+    requires
+        choices_ok(pat, fact, sources, needs, choices, p, lens),
+        0 <= k < choices.len(),
+    ensures
+        k <= choices[k].placed < width(pat.segments@),
+    decreases k,
+{
+    let choice = choices[k];
+    let segs = pat.segments@;
+    assert(choice_ok(pat, fact, sources, needs, choice, p, lens));
+    lemma_fields_upto_mono(segs, choice.segment + 1, segs.len() as int);
+    assert(fields_upto(segs, choice.segment + 1) == fields_upto(segs, choice.segment as int)
+        + segs[choice.segment as int].fields@.len());
+    if k > 0 {
+        lemma_choices_fit(pat, fact, sources, needs, choices, p, lens, k - 1);
+        assert(choices[k - 1].placed < choices[k].placed);
+    }
+}
+
+/// Splits that remain can be described in another way, which may leave out some
+/// that are no matches.
+proof fn lemma_progress_narrow(
+    pat: Pattern,
+    fact: Fact,
+    v0: Visitor,
+    v: Visitor,
+    choices1: Seq<CaptureChoice>,
+    lens1: Seq<usize>,
+    choices2: Seq<CaptureChoice>,
+    lens2: Seq<usize>,
+    open2: bool,
+)
+    requires
+        progress(pat, fact, v0, v, choices1, lens1, true),
+        forall|x: Seq<usize>| #[trigger]
+            remaining(choices2, lens2, open2, x) ==> remaining(choices1, lens1, true, x),
+        forall|x: Seq<usize>| #[trigger]
+            is_match(pat, fact, x) && remaining(choices1, lens1, true, x) ==> remaining(
+                choices2, lens2, open2, x,
+            ),
+    ensures
+        progress(pat, fact, v0, v, choices2, lens2, open2),
+{
+}
+
+/// A complete split that passes its tests is reported behind the matches before
+/// it and before those behind the choices.
+proof fn lemma_report<'a>(
+    pat: Pattern,
+    fact: Fact,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    choices: Seq<CaptureChoice>,
+    p: Seq<LVal>,
+    lens: Seq<usize>,
+    v0: Visitor,
+    before: Visitor,
+    after: Visitor,
+)
+    requires
+        progress(pat, fact, v0, before, choices, lens, true),
+        choices_ok(pat, fact, sources, needs, choices, p, lens),
+        forall|k: int| 0 <= k < choices.len() ==> (#[trigger] choices[k]).captures < lens.len(),
+        is_match(pat, fact, lens),
+        forall|x: Seq<usize>| #[trigger] is_match(pat, fact, x) && has_prefix(x, lens) ==> x == lens,
+        after.matches@.len() == before.matches@.len() + 1,
+        forall|j: int|
+            0 <= j < before.matches@.len() ==> #[trigger] after.matches@[j] == before.matches@[j],
+        after.matches@[before.matches@.len() as int]@ == lens,
+        after.stop_on_match == before.stop_on_match,
+        after.step_budget == before.step_budget,
+        after.steps@ == before.steps@,
+    ensures
+        reported(pat, fact, v0, after),
+        !after.stop_on_match ==> progress(pat, fact, v0, after, choices, lens, false),
+{
+    let lo = v0.matches@.len() as int;
+    let hi = before.matches@.len() as int;
+    let m = after.matches@;
+    assert(lens.take(lens.len() as int) =~= lens);
+    assert(remaining(choices, lens, true, lens));
+    assert forall|j1: int, j2: int| lo <= j1 < j2 < hi + 1 implies #[trigger] lex_gt(
+        m[j1]@,
+        m[j2]@,
+    ) by {
+        assert(m[j1] == before.matches@[j1]);
+        if j2 < hi {
+            assert(m[j2] == before.matches@[j2]);
+        }
+    }
+    assert forall|j: int, x: Seq<usize>|
+        lo <= j < hi + 1 && #[trigger] remaining(choices, lens, false, x) implies lex_gt(
+        (#[trigger] m[j])@,
+        x,
+    ) by {
+        if j == hi {
+            lemma_choices_follow(pat, fact, sources, needs, choices, p, lens, x);
+        } else {
+            assert(remaining(choices, lens, true, x));
+            assert(m[j] == before.matches@[j]);
+        }
+    }
+    assert forall|x: Seq<usize>| #[trigger] is_match(pat, fact, x) implies emitted(m, lo, hi + 1, x)
+        || remaining(choices, lens, false, x) by {
+        if emitted(before.matches@, lo, hi, x) {
+            let j = choose|j: int| lo <= j < hi && #[trigger] before.matches@[j]@ == x;
+            assert(m[j]@ == x);
+        } else if has_prefix(x, lens) {
+            assert(m[hi]@ == x);
+        }
+    }
+}
+
+/// A capture that has a choice joins the list with all of its lengths.
+proof fn lemma_push_choice<'a>(
+    pat: Pattern,
+    fact: Fact,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    choices: Seq<CaptureChoice>,
+    choice: CaptureChoice,
+    p: Seq<LVal>,
+    lens: Seq<usize>,
+)
+    requires
+        choices_ok(pat, fact, sources, needs, choices, p, lens),
+        forall|k: int|
+            0 <= k < choices.len() ==> (#[trigger] choices[k]).captures < lens.len()
+                && choices[k].placed < p.len(),
+        choice_ok(pat, fact, sources, needs, choice, p, lens),
+        choice.placed == p.len(),
+        choice.captures == lens.len(),
+        choice.untried == choice.extra + 1,
+        forall|x: Seq<usize>| #[trigger]
+            is_match(pat, fact, x) && has_prefix(x, lens) ==> lens.len() < x.len()
+                && x[lens.len() as int] <= choice.extra,
+    ensures
+        ({
+            let after = choices.push(choice);
+            let room = width(pat.segments@);
+            &&& choices_ok(pat, fact, sources, needs, after, p, lens)
+            &&& rank(after, room) < rank(choices, room) + digit((room - choices.len()) as nat)
+            &&& forall|x: Seq<usize>| #[trigger]
+                remaining(after, lens, false, x) ==> remaining(choices, lens, true, x)
+            &&& forall|x: Seq<usize>| #[trigger]
+                is_match(pat, fact, x) && remaining(choices, lens, true, x) ==> remaining(
+                    after, lens, false, x,
+                )
+        }),
+{
+    let after = choices.push(choice);
+    let last = choices.len() as int;
+    assert(lens.take(lens.len() as int) =~= lens);
+    assert forall|k: int| 0 <= k < after.len() implies (#[trigger] after[k]) == if k < last {
+        choices[k]
+    } else {
+        choice
+    } by {}
+    assert(choices_ok(pat, fact, sources, needs, after, p, lens));
+    lemma_choices_fit(pat, fact, sources, needs, after, p, lens, last);
+    lemma_rank_push(choices, choice, width(pat.segments@));
+    assert forall|x: Seq<usize>| #[trigger] remaining(after, lens, false, x) implies remaining(
+        choices, lens, true, x,
+    ) by {
+        let k = choose|k: int| 0 <= k < after.len() && under(#[trigger] after[k], lens, x);
+        if k < last {
+            assert(under(choices[k], lens, x));
+        }
+    }
+    assert forall|x: Seq<usize>| #[trigger]
+        is_match(pat, fact, x) && remaining(choices, lens, true, x) implies remaining(
+        after, lens, false, x,
+    ) by {
+        if has_prefix(x, lens) {
+            assert(under(after[last], lens, x));
+        } else {
+            let k = choose|k: int| 0 <= k < choices.len() && under(#[trigger] choices[k], lens, x);
+            assert(under(after[k], lens, x));
+        }
+    }
+}
+
+/// The last capture of a segment goes on with the only length it can take.
+proof fn lemma_only_length(
+    pat: Pattern,
+    fact: Fact,
+    choices: Seq<CaptureChoice>,
+    lens: Seq<usize>,
+    length: usize,
+)
+    requires
+        forall|x: Seq<usize>| #[trigger]
+            remaining(choices, lens, false, x) == remaining(choices, lens.push(length), false, x),
+        forall|x: Seq<usize>| #[trigger]
+            is_match(pat, fact, x) && has_prefix(x, lens) ==> lens.len() < x.len()
+                && x[lens.len() as int] == length,
+    ensures
+        forall|x: Seq<usize>| #[trigger]
+            remaining(choices, lens.push(length), true, x) ==> remaining(choices, lens, true, x),
+        forall|x: Seq<usize>| #[trigger]
+            is_match(pat, fact, x) && remaining(choices, lens, true, x) ==> remaining(
+                choices, lens.push(length), true, x,
+            ),
+{
+    let lens2 = lens.push(length);
+    let m = lens.len() as int;
+    assert forall|x: Seq<usize>| #[trigger] remaining(choices, lens2, true, x) implies remaining(
+        choices, lens, true, x,
+    ) by {
+        if has_prefix(x, lens2) {
+            assert(x.take(m) =~= x.take(m + 1).take(m));
+            assert(lens2.take(m) =~= lens);
+        } else {
+            assert(remaining(choices, lens2, false, x));
+            assert(remaining(choices, lens, false, x));
+        }
+    }
+    assert forall|x: Seq<usize>| #[trigger]
+        is_match(pat, fact, x) && remaining(choices, lens, true, x) implies remaining(
+        choices, lens2, true, x,
+    ) by {
+        if has_prefix(x, lens) {
+            assert(x.take(m + 1) =~= x.take(m).push(length));
+        } else {
+            assert(remaining(choices, lens, false, x));
+            assert(remaining(choices, lens2, false, x));
+        }
+    }
+}
+
+/// Behind the last segment, the only split that goes on is the one placed, and it
+/// matches when every test passes.
+proof fn lemma_at_end<'a>(
+    pat: Pattern,
+    fact: Fact,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    p: Seq<LVal>,
+    lens: Seq<usize>,
+    s: int,
+    o: int,
+    e: int,
+    c: int,
+)
+    requires
+        s + 1 == pat.segments@.len(),
+        source_ok(pat.segments@[s], fact, sources[s]),
+        needs_ok(pat.tests@, needs),
+        p.len() < usize::MAX,
+        state_at(
+            pat, fact, sources, needs, p, lens, s, pat.segments@[s].fields@.len() as int, o, e, c,
+        ),
+    ensures
+        is_match(pat, fact, lens) == all_ready(pat.tests@, needs, c, true, fact is Ordered, p),
+        forall|x: Seq<usize>| #[trigger] is_match(pat, fact, x) && has_prefix(x, lens) ==> x == lens,
+{
+    lemma_link_end(pat, fact, lens, p, s);
+    lemma_complete_check(pat.tests@, needs, fact is Ordered, p, c);
+    assert(lens + Seq::<usize>::empty() =~= lens);
+    assert(project(pat, fact, lens + Seq::<usize>::empty()) == Some(p));
+    assert forall|x: Seq<usize>| #[trigger]
+        is_match(pat, fact, x) && has_prefix(x, lens) implies x == lens by {
+        let rest = x.skip(lens.len() as int);
+        assert(x =~= lens + rest);
+        assert(project(pat, fact, lens + rest) is Some);
+        assert(rest.len() == 0);
+        assert(x =~= lens);
+    }
+}
+
+/// No split goes on to a match from where a ready test fails.
+proof fn lemma_dead_end<'a>(
+    pat: Pattern,
+    fact: Fact,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    p: Seq<LVal>,
+    lens: Seq<usize>,
+    s: int,
+    f: int,
+    o: int,
+    e: int,
+    c: int,
+)
+    requires
+        needs_ok(pat.tests@, needs),
+        p.len() < usize::MAX,
+        state_at(pat, fact, sources, needs, p, lens, s, f, o, e, c),
+        !all_ready(pat.tests@, needs, c, false, fact is Ordered, p),
+    ensures
+        forall|x: Seq<usize>| #[trigger] is_match(pat, fact, x) ==> !has_prefix(x, lens),
+{
+    assert forall|x: Seq<usize>| #[trigger] is_match(pat, fact, x) implies !has_prefix(x, lens) by {
+        if has_prefix(x, lens) {
+            let rest = x.skip(lens.len() as int);
+            assert(x =~= lens + rest);
+            let q = proj_state(pat.segments@, fact, s, f, o, rest).unwrap();
+            assert(project(pat, fact, lens + rest) == Some(p + q));
+            assert(agree(p, p + q, p.len() as int));
+            lemma_prune(pat.tests@, needs, fact is Ordered, p, c, p + q);
+        }
+    }
+}
+
+/// Every split that goes on from a capture gives it a length that it can take.
+proof fn lemma_at_capture<'a>(
+    pat: Pattern,
+    fact: Fact,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    p: Seq<LVal>,
+    lens: Seq<usize>,
+    s: int,
+    f: int,
+    o: int,
+    e: int,
+    c: int,
+)
+    requires
+        state_at(pat, fact, sources, needs, p, lens, s, f, o, e, c),
+        source_ok(pat.segments@[s], fact, sources[s]),
+        f < pat.segments@[s].fields@.len(),
+        pat.segments@[s].fields@[f] == Field::Multi,
+    ensures
+        forall|x: Seq<usize>| #[trigger]
+            is_match(pat, fact, x) && has_prefix(x, lens) ==> {
+                &&& lens.len() < x.len()
+                &&& x[lens.len() as int] <= e
+                &&& (multis_from(pat.segments@[s].fields@, f + 1) == 0 ==> x[lens.len() as int]
+                    == e)
+            },
+{
+    assert forall|x: Seq<usize>| #[trigger] is_match(pat, fact, x) && has_prefix(x, lens) implies {
+        &&& lens.len() < x.len()
+        &&& x[lens.len() as int] <= e
+        &&& (multis_from(pat.segments@[s].fields@, f + 1) == 0 ==> x[lens.len() as int] == e)
+    } by {
+        let rest = x.skip(lens.len() as int);
+        assert(x =~= lens + rest);
+        lemma_capture_range(pat, fact, lens, p, s, f, o, e, rest);
+        assert(x[lens.len() as int] == rest[0]);
+    }
+}
+
+/// Placing a single field leads to the next position.
+proof fn lemma_after_single<'a>(
+    pat: Pattern,
+    fact: Fact,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    choices: Seq<CaptureChoice>,
+    p: Seq<LVal>,
+    lens: Seq<usize>,
+    s: int,
+    f: int,
+    o: int,
+    e: int,
+    c: int,
+)
+    requires
+        choices_ok(pat, fact, sources, needs, choices, p, lens),
+        forall|k: int|
+            0 <= k < choices.len() ==> (#[trigger] choices[k]).captures < lens.len()
+                && choices[k].placed < p.len(),
+        state_at(pat, fact, sources, needs, p, lens, s, f, o, e, c),
+        source_ok(pat.segments@[s], fact, sources[s]),
+        f < pat.segments@[s].fields@.len(),
+        pat.segments@[s].fields@[f] == Field::Single,
+    ensures
+        o < sources[s].0@.len(),
+        ({
+            let p2 = p.push(LVal::One(sources[s].0@[o]));
+            &&& state_at(pat, fact, sources, needs, p2, lens, s, f + 1, o + 1, e, c)
+            &&& choices_ok(pat, fact, sources, needs, choices, p2, lens)
+        }),
+{
+    let p2 = p.push(LVal::One(sources[s].0@[o]));
+    lemma_link_single(pat, fact, lens, p, s, f, o);
+    assert(p.take(p.len() as int) =~= p);
+    assert(p2.take(p.len() as int) =~= p);
+    assert(p2.take(c) =~= p.take(c));
+    lemma_choices_carry(
+        pat, fact, sources, needs, choices, p, lens, p2, lens, p.len() as int, lens.len() as int,
+    );
+}
+
+/// So does the last capture of a segment, which takes what the others leave.
+proof fn lemma_after_last<'a>(
+    pat: Pattern,
+    fact: Fact,
+    sources: Seq<(&'a [Val], usize)>,
+    needs: Seq<usize>,
+    choices: Seq<CaptureChoice>,
+    p: Seq<LVal>,
+    lens: Seq<usize>,
+    s: int,
+    f: int,
+    o: int,
+    extra: usize,
+)
+    requires
+        choices_ok(pat, fact, sources, needs, choices, p, lens),
+        forall|k: int|
+            0 <= k < choices.len() ==> (#[trigger] choices[k]).captures < lens.len()
+                && choices[k].placed < p.len(),
+        state_at(pat, fact, sources, needs, p, lens, s, f, o, extra as int, p.len() as int),
+        source_ok(pat.segments@[s], fact, sources[s]),
+        f < pat.segments@[s].fields@.len(),
+        pat.segments@[s].fields@[f] == Field::Multi,
+        multis_from(pat.segments@[s].fields@, f + 1) == 0,
+    ensures
+        o + extra <= sources[s].0@.len(),
+        ({
+            let p2 = p.push(LVal::Many(sources[s].0@.subrange(o, o + extra)));
+            let lens2 = lens.push(extra);
+            &&& state_at(
+                pat, fact, sources, needs, p2, lens2, s, f + 1, o + extra, 0, p.len() as int,
+            )
+            &&& choices_ok(pat, fact, sources, needs, choices, p2, lens2)
+            &&& forall|x: Seq<usize>| #[trigger]
+                remaining(choices, lens2, true, x) ==> remaining(choices, lens, true, x)
+            &&& forall|x: Seq<usize>| #[trigger]
+                is_match(pat, fact, x) && remaining(choices, lens, true, x) ==> remaining(
+                    choices, lens2, true, x,
+                )
+        }),
+{
+    let fields = pat.segments@[s].fields@;
+    let p2 = p.push(LVal::Many(sources[s].0@.subrange(o, o + extra)));
+    let lens2 = lens.push(extra);
+    let m = lens.len() as int;
+    assert(singles_from(fields, f) == singles_from(fields, f + 1));
+    lemma_link_multi(pat, fact, lens, p, s, f, o, extra);
+    assert(p.take(p.len() as int) =~= p);
+    assert(p2.take(p.len() as int) =~= p);
+    assert(lens.take(m) =~= lens);
+    assert(lens2.take(m) =~= lens);
+    lemma_choices_carry(
+        pat, fact, sources, needs, choices, p, lens, p2, lens2, p.len() as int, m,
+    );
+    lemma_at_capture(pat, fact, sources, needs, p, lens, s, f, o, extra as int, p.len() as int);
+    lemma_only_length(pat, fact, choices, lens, extra);
 }
 
 /// A measure is at least 1 at every valid search position.
@@ -1989,109 +2716,266 @@ proof fn lemma_measure_pos(segs: Seq<Segment>, s: int, f: int)
 // ===================================================================
 
 impl<'a> SplitSearch<'a> {
-    // Models crates/ferric-rules-core/src/sequence.rs:477 fn place.
-    fn place(
-        &mut self,
-        segment0: usize,
-        field0: usize,
-        offset0: usize,
-        extra0: usize,
-        checked: usize,
-        visitor: &mut Visitor,
-    ) -> (broke: bool)
+    // Models crates/ferric-rules-core/src/sequence.rs:617 fn place_single.
+    fn place_single(&mut self, segment: usize, offset: usize)
         requires
-            old(self).wf(),
-            old(self).state_ok(
-                segment0 as int,
-                field0 as int,
-                offset0 as int,
-                extra0 as int,
-                checked as int,
-            ),
+            segment < old(self).sources@.len(),
+            offset < old(self).sources@[segment as int].0@.len(),
         ensures
             final(self).same_frame(old(self)),
-            final(self).wf(),
-            !broke ==> final(self).split.fields@ == old(self).split.fields@,
-            !broke ==> final(self).split.lengths@ == old(self).split.lengths@,
-            visit_ok(
-                *old(self).plan,
-                *old(self).split.fact,
-                *old(visitor),
-                *final(visitor),
-                old(self).split.lengths@,
-                broke,
+            final(self).choices@ == old(self).choices@,
+            final(self).work@ == old(self).work@,
+            final(self).split.lengths@ == old(self).split.lengths@,
+            final(self).split.view_fields() == old(self).split.view_fields().push(
+                LVal::One(old(self).sources@[segment as int].0@[offset as int]),
             ),
-            // Work bound: the loop iterations of this call and its
-            // recursive calls are at most (Step events + 1) times the
-            // remaining fields and segments.
+    {
+        let value = &self.sources[segment].0[offset];
+        self.split.fields.push(FieldRef::Single(value));
+        assert(self.split.view_fields() =~= old(self).split.view_fields().push(LVal::One(*value)));
+    }
+
+    // Models crates/ferric-rules-core/src/sequence.rs:623 fn place_capture.
+    fn place_capture(&mut self, segment: usize, offset: usize, length: usize)
+        requires
+            segment < old(self).sources@.len(),
+            offset + length <= old(self).sources@[segment as int].0@.len(),
+        ensures
+            final(self).same_frame(old(self)),
+            final(self).choices@ == old(self).choices@,
+            final(self).work@ == old(self).work@,
+            final(self).split.lengths@ == old(self).split.lengths@.push(length),
+            final(self).split.view_fields() == old(self).split.view_fields().push(
+                LVal::Many(
+                    old(self).sources@[segment as int].0@.subrange(
+                        offset as int,
+                        offset + length,
+                    ),
+                ),
+            ),
+    {
+        let source = self.sources[segment].0;
+        assert(source@.len() == source.len());
+        let values = slice_subrange(source, offset, offset + length);
+        self.split.fields.push(FieldRef::Multi(values));
+        self.split.lengths.push(length);
+        assert(self.split.view_fields() =~= old(self).split.view_fields().push(LVal::Many(values@)));
+    }
+
+    // Models crates/ferric-rules-core/src/sequence.rs:535 fn next_choice. The
+    // `bool` is production's `is_break()`.
+    fn next_choice(
+        &mut self,
+        visitor: &mut Visitor,
+        Ghost(v0): Ghost<Visitor>,
+    ) -> (r: (bool, Option<Position>))
+        requires
+            old(self).wf(),
+            old(self).choices_wf(),
+            old(self).has_seen(v0, *old(visitor), false),
+        ensures
+            final(self).same_frame(old(self)),
+            final(self).work@ == old(self).work@,
+            reported(*old(self).plan, *old(self).split.fact, v0, *final(visitor)),
             old(visitor).steps@.len() <= final(visitor).steps@.len(),
-            old(self).work@ <= final(self).work@,
-            final(self).work@ - old(self).work@ <= (final(visitor).steps@.len()
-                - old(visitor).steps@.len() + 1) * measure(
-                old(self).segs(),
-                segment0 as int,
-                field0 as int,
-            ),
-        decreases measure(self.segs(), segment0 as int, field0 as int),
+            r.0 ==> budget_hit(*final(visitor)),
+            !r.0 ==> final(self).choices_wf(),
+            !r.0 ==> match r.1 {
+                None => {
+                    &&& final(self).choices@.len() == 0
+                    &&& final(self).has_seen(v0, *final(visitor), false)
+                },
+                Some(position) => {
+                    let room = width(old(self).segs());
+                    &&& final(self).position_ok(position)
+                    &&& final(self).has_seen(v0, *final(visitor), true)
+                    &&& final(visitor).steps@.len() == old(visitor).steps@.len() + 1
+                    &&& final(self).choices@.len() <= room
+                    &&& rank(final(self).choices@, room) + digit(
+                        (room - final(self).choices@.len()) as nat,
+                    ) == rank(old(self).choices@, room)
+                },
+            },
     {
         let ghost pat = *self.plan;
         let ghost fact = *self.split.fact;
-        let ghost lens = self.split.lengths@;
-        let ghost fields0 = self.split.fields@;
-        let ghost v0 = *visitor;
-        let ghost m0 = visitor.matches@.len() as int;
-        let ghost ordered = self.split.ordered();
-        let ghost segs = self.segs();
-        let ghost s0 = segment0 as int;
-        let ghost f0 = field0 as int;
-        let ghost w0 = self.work@;
-        let ghost m_all = measure(segs, s0, f0);
-        let mark = self.split.fields.len();
-        let plan = self.plan;
-        let mut segment = segment0;
-        let mut field = field0;
-        let mut offset = offset0;
-        let mut extra = extra0;
-        loop
-            invariant_except_break
-                self.state_ok(
-                    segment as int,
-                    field as int,
-                    offset as int,
-                    extra as int,
-                    checked as int,
-                ),
-                *visitor == v0,
-                measure(segs, segment as int, field as int) <= measure(segs, s0, f0),
-                self.work@ - w0 + measure(segs, segment as int, field as int) == m_all,
+        let ghost room = width(self.segs());
+        let ghost p0 = self.split.view_fields();
+        let ghost lens0 = self.split.lengths@;
+        while self.choices.len() > 0
             invariant
-                w0 <= self.work@,
-                w0 == old(self).work@,
-                m_all == measure(segs, s0, f0),
                 self.same_frame(old(self)),
                 self.wf(),
+                self.work@ == old(self).work@,
+                self.choices_wf(),
+                self.has_seen(v0, *visitor, false),
+                *visitor == *old(visitor),
+                pat == *self.plan,
+                fact == *self.split.fact,
+                room == width(self.segs()),
+                room == width(old(self).segs()),
+                p0 == self.split.view_fields(),
+                lens0 == self.split.lengths@,
+                rank(self.choices@, room) == rank(old(self).choices@, room),
+            decreases self.choices.len(),
+        {
+            let last = self.choices.len() - 1;
+            let mut choice = self.choices[last];
+            let ghost before = self.choices@;
+            let ghost outer = before.drop_last();
+            let ghost old_choice = choice;
+            proof {
+                assert(before.last() == choice);
+                assert(outer.push(choice) =~= before);
+            }
+            // `choice.untried.checked_sub(1)`
+            if choice.untried == 0 {
+                self.choices.pop();
+                proof {
+                    assert(self.choices@ == outer);
+                    lemma_drop_finished(
+                        pat, fact, self.sources@, self.needs@, before, p0, lens0,
+                    );
+                    assert(0 * digit((room - before.len()) as nat) == 0);
+                }
+                continue;
+            }
+            let length = choice.untried - 1;
+            choice.untried = length;
+            self.choices.set(last, choice);
+            self.split.fields.truncate(choice.placed);
+            self.split.lengths.truncate(choice.captures);
+            let ghost n = choice.placed as int;
+            let ghost m = choice.captures as int;
+            let ghost p1 = p0.take(n);
+            let ghost lens1 = lens0.take(m);
+            proof {
+                assert(choice_ok(pat, fact, self.sources@, self.needs@, old_choice, p0, lens0));
+                assert(self.split.view_fields() =~= p1);
+                assert(self.split.lengths@ =~= lens1);
+                assert(self.choices@ =~= outer.push(choice));
+                lemma_choices_fit(
+                    pat, fact, self.sources@, self.needs@, before, p0, lens0, last as int,
+                );
+                lemma_rank_try(before, choice, room);
+            }
+            if visitor.on_step() {
+                return (true, None);
+            }
+            let ghost vals = self.sources@[choice.segment as int].0@;
+            proof {
+                assert(source_ok(
+                    self.segs()[choice.segment as int],
+                    fact,
+                    self.sources@[choice.segment as int],
+                ));
+                let fields = self.segs()[choice.segment as int].fields@;
+                assert(singles_from(fields, choice.field as int) == singles_from(
+                    fields,
+                    choice.field + 1,
+                ));
+                lemma_link_multi(
+                    pat, fact, lens1, p1, choice.segment as int, choice.field as int,
+                    choice.offset as int, length,
+                );
+            }
+            self.place_capture(choice.segment, choice.offset, length);
+            assert(choice.field < self.plan.segments[choice.segment as int].fields.len());
+            let position = Position {
+                segment: choice.segment,
+                field: choice.field + 1,
+                offset: choice.offset + length,
+                extra: choice.extra - length,
+                checked: choice.placed,
+            };
+            proof {
+                let p2 = self.split.view_fields();
+                let placed = LVal::Many(
+                    vals.subrange(choice.offset as int, choice.offset + length),
+                );
+                assert(p2 == p1.push(placed));
+                assert(p2.take(n) =~= p1);
+                assert(p1.take(n) =~= p1);
+                lemma_try_shorter(
+                    pat, fact, self.sources@, self.needs@, before, choice, p0, lens0, placed,
+                );
+                assert(self.position_ok(position));
+            }
+            return (false, Some(position));
+        }
+        (false, None)
+    }
+
+    // Models crates/ferric-rules-core/src/sequence.rs:564 fn
+    // place_up_to_choice. The result is production's `is_break()`.
+    fn place_up_to_choice(
+        &mut self,
+        position: Position,
+        visitor: &mut Visitor,
+        Ghost(v0): Ghost<Visitor>,
+    ) -> (broke: bool)
+        requires
+            old(self).wf(), old(self).choices_wf(), old(self).position_ok(position),
+            old(self).has_seen(v0, *old(visitor), true),
+        ensures
+            final(self).same_frame(old(self)),
+            final(visitor).steps@ == old(visitor).steps@,
+            reported(*old(self).plan, *old(self).split.fact, v0, *final(visitor)),
+            broke ==> final(visitor).stop_on_match && v0.matches@.len()
+                < final(visitor).matches@.len(),
+            !broke ==> final(self).choices_wf(),
+            !broke ==> final(self).has_seen(v0, *final(visitor), false),
+            // Work: an iteration for each field and segment that is left.
+            final(self).work@ - old(self).work@ <= measure(
+                old(self).segs(),
+                position.segment as int,
+                position.field as int,
+            ),
+            // At most one choice is added.
+            !broke ==> ({
+                let room = width(old(self).segs());
+                rank(final(self).choices@, room) < rank(old(self).choices@, room) + digit(
+                    (room - old(self).choices@.len()) as nat,
+                )
+            }),
+    {
+        let ghost pat = *self.plan;
+        let ghost fact = *self.split.fact;
+        let ghost ordered = self.split.ordered();
+        let ghost segs = self.segs();
+        let ghost sources = self.sources@;
+        let ghost needs = self.needs@;
+        let ghost choices = self.choices@;
+        let ghost room = width(segs);
+        let plan = self.plan;
+        let Position { mut segment, mut field, mut offset, mut extra, mut checked } = position;
+        proof {
+            lemma_digit_pos((room - choices.len()) as nat);
+        }
+        loop
+            invariant
+                self.wf(),
+                self.same_frame(old(self)),
+                self.choices@ == choices,
+                choices == old(self).choices@,
+                self.choices_wf(),
+                self.position_ok(Position { segment, field, offset, extra, checked }),
+                self.has_seen(v0, *visitor, true),
+                *visitor == *old(visitor),
                 plan == self.plan,
                 pat == *self.plan,
                 fact == *self.split.fact,
-                segs == self.segs(),
                 ordered == self.split.ordered(),
-                v0 == *old(visitor),
-                m0 == v0.matches@.len(),
+                segs == self.segs(),
+                segs == old(self).segs(),
                 pat == *old(self).plan,
                 fact == *old(self).split.fact,
-                s0 == segment0 as int,
-                f0 == field0 as int,
-                segs == old(self).segs(),
-                lens == old(self).split.lengths@,
-                fields0 == old(self).split.fields@,
-                self.split.lengths@ == lens,
-                mark == fields0.len(),
-                mark <= self.split.fields@.len(),
-                self.split.fields@.take(mark as int) == fields0,
-            ensures
-                visit_ok(pat, fact, v0, *visitor, lens, false),
-                v0.steps@.len() <= visitor.steps@.len(),
-                self.work@ - w0 <= (visitor.steps@.len() - v0.steps@.len() + 1) * m_all,
+                sources == self.sources@,
+                needs == self.needs@,
+                room == width(segs),
+                digit((room - choices.len()) as nat) >= 1,
+                self.work@ - old(self).work@ + measure(segs, segment as int, field as int)
+                    <= measure(segs, position.segment as int, position.field as int),
             decreases measure(segs, segment as int, field as int),
         {
             proof {
@@ -2099,30 +2983,27 @@ impl<'a> SplitSearch<'a> {
             }
             self.work = Ghost(self.work@ + 1);
             let fields = &plan.segments[segment].fields;
-            let values = self.sources[segment].0;
+            let segment_count = plan.segments.len();
+            let field_count = fields.len();
             let ghost s = segment as int;
             let ghost f = field as int;
-            let ghost vals = values@;
             let ghost p = self.split.view_fields();
+            let ghost lens = self.split.lengths@;
+            let ghost vals = sources[s].0@;
             proof {
-                assert(source_ok(segs[s], fact, self.sources@[s]));
+                assert(source_ok(segs[s], fact, sources[s]));
                 assert(seg_values(segs[s].source, fact) == Some(vals));
                 assert(fields_upto(segs, s + 1) == fields_upto(segs, s) + fields@.len());
                 lemma_fields_upto_mono(segs, s + 1, segs.len() as int);
+                assert(p.take(p.len() as int) =~= p);
+                assert(lens.take(lens.len() as int) =~= lens);
             }
-            if field == fields.len() {
-                proof {
-                    assert(segment < plan.segments.len());
-                }
+            if field == field_count {
                 segment += 1;
-                if segment < plan.segments.len() {
+                if segment < segment_count {
                     proof {
                         lemma_link_advance(pat, fact, lens, p, s);
-                        assert(source_ok(
-                            segs[segment as int],
-                            fact,
-                            self.sources@[segment as int],
-                        ));
+                        assert(source_ok(segs[segment as int], fact, sources[segment as int]));
                     }
                     field = 0;
                     offset = 0;
@@ -2131,331 +3012,94 @@ impl<'a> SplitSearch<'a> {
                 }
                 let ok = self.ready_tests_pass(checked, true);
                 proof {
-                    lemma_link_end(pat, fact, lens, p, s);
-                    lemma_complete_check(self.tests(), self.needs@, ordered, p, checked as int);
-                    assert(lens + Seq::<usize>::empty() =~= lens);
-                    assert(project(pat, fact, lens + Seq::<usize>::empty()) == Some(p));
+                    lemma_at_end(
+                        pat, fact, sources, needs, p, lens, s, offset as int, extra as int,
+                        checked as int,
+                    );
                 }
                 if ok {
                     let stop = visitor.on_match(&self.split.lengths);
                     proof {
-                        let m = visitor.matches@;
-                        assert(m[m0]@ == lens);
-                        assert(lens.take(lens.len() as int) =~= lens);
-                        assert(is_match(pat, fact, m[m0]@));
-                        assert(sound_from(pat, fact, m, m0, m0 + 1, lens));
-                        assert forall|rest: Seq<usize>| #[trigger]
-                            is_match(pat, fact, lens + rest) implies emitted(
-                            m,
-                            m0,
-                            m0 + 1,
-                            lens + rest,
-                        ) by {
-                            assert(project(pat, fact, lens + rest) is Some);
-                            assert(rest.len() == 0);
-                            assert(lens + rest =~= lens);
-                            assert(m[m0]@ == lens + rest);
-                        }
+                        lemma_report(
+                            pat, fact, sources, needs, choices, p, lens, v0, *old(visitor),
+                            *visitor,
+                        );
                     }
-                    if stop {
-                        return true;
-                    }
-                } else {
-                    proof {
-                        assert forall|rest: Seq<usize>| #[trigger]
-                            is_match(pat, fact, lens + rest) implies emitted(
-                            visitor.matches@,
-                            m0,
-                            m0,
-                            lens + rest,
-                        ) by {
-                            assert(project(pat, fact, lens + rest) is Some);
-                            assert(rest.len() == 0);
-                        }
-                    }
+                    return stop;
                 }
-                break;
+                proof {
+                    lemma_progress_narrow(
+                        pat, fact, v0, *visitor, choices, lens, choices, lens, false,
+                    );
+                }
+                return false;
             }
             if fields[field] == Field::Single {
-                self.split.fields.push(FieldRef::Single(&values[offset]));
                 proof {
-                    lemma_link_single(pat, fact, lens, p, s, f, offset as int);
-                    let p2 = self.split.view_fields();
-                    assert(p2 =~= p.push(LVal::One(vals[offset as int])));
-                    assert(p2.take(checked as int) =~= p.take(checked as int));
-                    assert(self.split.fields@.take(mark as int) =~= fields0);
+                    lemma_after_single(
+                        pat, fact, sources, needs, choices, p, lens, s, f, offset as int,
+                        extra as int, checked as int,
+                    );
                 }
+                self.place_single(segment, offset);
                 field += 1;
                 offset += 1;
                 continue;
             }
-            let ok = self.ready_tests_pass(checked, false);
-            if !ok {
+            if !self.ready_tests_pass(checked, false) {
                 proof {
-                    assert forall|rest: Seq<usize>| #[trigger]
-                        is_match(pat, fact, lens + rest) implies emitted(
-                        visitor.matches@,
-                        m0,
-                        m0,
-                        lens + rest,
-                    ) by {
-                        let q = proj_state(segs, fact, s, f, offset as int, rest).unwrap();
-                        assert(project(pat, fact, lens + rest) == Some(p + q));
-                        assert(agree(p, p + q, p.len() as int));
-                        lemma_prune(self.tests(), self.needs@, ordered, p, checked as int, p + q);
-                    }
+                    lemma_dead_end(
+                        pat, fact, sources, needs, p, lens, s, f, offset as int, extra as int,
+                        checked as int,
+                    );
+                    lemma_progress_narrow(
+                        pat, fact, v0, *visitor, choices, lens, choices, lens, false,
+                    );
                 }
-                break;
+                return false;
             }
             proof {
-                lemma_checked_advance(self.tests(), self.needs@, ordered, p, checked as int);
+                lemma_checked_advance(self.tests(), needs, ordered, p, checked as int);
+                lemma_at_capture(
+                    pat, fact, sources, needs, p, lens, s, f, offset as int, extra as int,
+                    checked as int,
+                );
             }
-            let ghost raw_cap = self.split.fields@;
-            let checked = self.split.fields.len();
+            checked = self.split.fields.len();
+            if !is_last_capture(fields, field) {
+                // Only a source of `usize::MAX` values would overflow this.
+                assert(extra < usize::MAX);
+                let choice = CaptureChoice {
+                    segment, field, offset, extra,
+                    untried: extra + 1,
+                    placed: checked,
+                    captures: self.split.lengths.len(),
+                };
+                self.choices.push(choice);
+                proof {
+                    lemma_push_choice(pat, fact, sources, needs, choices, choice, p, lens);
+                    lemma_progress_narrow(
+                        pat, fact, v0, *visitor, choices, lens, self.choices@, lens, false,
+                    );
+                }
+                return false;
+            }
             // The segment's last capture takes whatever the others leave.
-            let last = only_singles_after(fields, field + 1);
-            let shortest = if last {
-                extra
-            } else {
-                0
-            };
             proof {
-                assert forall|rest: Seq<usize>| #[trigger]
-                    is_match(pat, fact, lens + rest) && rest.len() > 0 && rest[0]
-                    > extra as int implies emitted(visitor.matches@, m0, m0, lens + rest) by {
-                    lemma_capture_range(
-                        pat,
-                        fact,
-                        lens,
-                        p,
-                        s,
-                        f,
-                        offset as int,
-                        extra as int,
-                        rest,
-                    );
-                }
-            }
-            let ghost wc = self.work@ - w0;
-            let ghost mp = measure(segs, s, f);
-            let mut length = extra;
-            loop
-                invariant_except_break
-                    self.work@ - w0 <= wc + (visitor.steps@.len() - v0.steps@.len()) * (mp - 1),
-                    shortest <= length,
-                    above(
-                        visitor.matches@,
-                        m0,
-                        visitor.matches@.len() as int,
-                        lens.len() as int,
-                        length as int,
-                    ),
-                    complete_above(
-                        pat,
-                        fact,
-                        visitor.matches@,
-                        m0,
-                        visitor.matches@.len() as int,
-                        lens,
-                        length as int,
-                    ),
-                invariant
-                    length <= extra,
-                    shortest <= extra,
-                    shortest == (if last {
-                        extra
-                    } else {
-                        0
-                    }),
-                    last == (multis_from(fields@, f + 1) == 0),
-                    0 <= f < fields@.len(),
-                    fields@[f] == Field::Multi,
-                    fields@ == segs[s].fields@,
-                    s == segment,
-                    f == field,
-                    values@ == vals,
-                    self.sources@[s].0@ == vals,
-                    seg_values(segs[s].source, fact) == Some(vals),
-                    fields_upto(segs, s) + fields@.len() <= width(segs),
-                    p == self.split.view_fields(),
-                    p.len() < usize::MAX,
-                    checked == p.len(),
-                    self.split.fields@ == raw_cap,
-                    self.split.lengths@ == lens,
-                    self.state_ok(s, f, offset as int, extra as int, checked as int),
-                    self.same_frame(old(self)),
-                    self.wf(),
-                    plan == self.plan,
-                    pat == *self.plan,
-                    fact == *self.split.fact,
-                    segs == self.segs(),
-                    ordered == self.split.ordered(),
-                    v0 == *old(visitor),
-                    m0 == v0.matches@.len(),
-                    pat == *old(self).plan,
-                    fact == *old(self).split.fact,
-                    s0 == segment0 as int,
-                    f0 == field0 as int,
-                    segs == old(self).segs(),
-                    lens == old(self).split.lengths@,
-                    fields0 == old(self).split.fields@,
-                    mark <= raw_cap.len(),
-                    raw_cap.take(mark as int) == fields0,
-                    measure(segs, s, f) <= measure(segs, s0, f0),
-                    extends(visitor.matches@, v0.matches@),
-                    visitor.stop_on_match == v0.stop_on_match,
-                    visitor.step_budget == v0.step_budget,
-                    sound_from(pat, fact, visitor.matches@, m0, visitor.matches@.len() as int, lens),
-                    sorted_desc(visitor.matches@, m0, visitor.matches@.len() as int),
-                    visitor.stop_on_match ==> visitor.matches@.len() == m0,
-                    w0 <= self.work@,
-                    w0 == old(self).work@,
-                    m_all == measure(segs, s0, f0),
-                    0 <= wc,
-                    wc + mp == m_all + 1,
-                    mp == measure(segs, s, f),
-                    mp >= 2,
-                    v0.steps@.len() <= visitor.steps@.len(),
-                ensures
-                    self.work@ - w0 <= wc + (visitor.steps@.len() - v0.steps@.len() + 1) * (mp
-                        - 1),
-                    complete_above(
-                        pat,
-                        fact,
-                        visitor.matches@,
-                        m0,
-                        visitor.matches@.len() as int,
-                        lens,
-                        shortest as int - 1,
-                    ),
-                decreases length,
-            {
-                let ghost d0 = visitor.steps@.len() - v0.steps@.len();
-                if !last {
-                    if visitor.on_step() {
-                        proof {
-                            assert(wc + d0 * (mp - 1) <= wc + (d0 + 1) * (mp - 1)) by (nonlinear_arith)
-                                requires
-                                    mp >= 1,
-                            ;
-                            lemma_work_close(self.work@ - w0, wc, d0, mp);
-                        }
-                        return true;
-                    }
-                }
-                let ghost vb = *visitor;
-                let ghost wb = self.work@;
-                proof {
-                    assert(offset as int + length as int <= vals.len());
-                    assert(vals.len() == values.len());
-                }
-                self.split.fields.push(FieldRef::Multi(slice_subrange(values, offset, offset + length)));
-                self.split.lengths.push(length);
-                proof {
-                    lemma_link_multi(pat, fact, lens, p, s, f, offset as int, length);
-                    let p2 = self.split.view_fields();
-                    assert(p2 =~= p.push(
-                        LVal::Many(vals.subrange(offset as int, offset as int + length as int)),
-                    ));
-                    assert(p2.take(checked as int) =~= p);
-                    assert(p.take(checked as int) =~= p);
-                    assert(singles_from(fields@, f) == singles_from(fields@, f + 1));
-                    assert(measure(segs, s, f + 1) == measure(segs, s, f) - 1);
-                    assert(measure(segs, s, f + 1) >= 0);
-                    assert(self.segs() == old(self).segs());
-                }
-                let broke = self.place(
-                    segment,
-                    field + 1,
-                    offset + length,
-                    extra - length,
-                    checked,
-                    visitor,
-                );
-                proof {
-                    lemma_merge_block(
-                        pat,
-                        fact,
-                        vb.matches@,
-                        visitor.matches@,
-                        m0,
-                        lens,
-                        length,
-                    );
-                    // Work: this length's subtree adds at most
-                    // (its steps + 1) * (mp - 1) iterations.
-                    let si = visitor.steps@.len() - vb.steps@.len();
-                    let ds = visitor.steps@.len() - v0.steps@.len();
-                    lemma_work_add(wb - w0, wc, d0, self.work@ - wb, si, mp);
-                    if !last {
-                        assert(ds == d0 + 1 + si);
-                        assert(wc + ds * (mp - 1) <= wc + (ds + 1) * (mp - 1)) by (nonlinear_arith)
-                            requires
-                                mp >= 1,
-                        ;
-                    } else {
-                        assert(ds == d0 + si);
-                    }
-                    assert(self.work@ - w0 <= wc + (ds + 1) * (mp - 1));
-                    lemma_work_close(self.work@ - w0, wc, ds, mp);
-                }
-                if broke {
-                    return true;
-                }
-                self.split.fields.pop();
-                self.split.lengths.pop();
-                proof {
-                    assert(self.split.fields@ =~= raw_cap);
-                    assert(self.split.lengths@ =~= lens);
-                    lemma_merge_complete(
-                        pat,
-                        fact,
-                        vb.matches@,
-                        visitor.matches@,
-                        m0,
-                        lens,
-                        length,
-                    );
-                }
-                if length == shortest {
-                    break;
-                }
-                length -= 1;
-            }
-            proof {
-                assert forall|rest: Seq<usize>| #[trigger]
-                    is_match(pat, fact, lens + rest) implies emitted(
-                    visitor.matches@,
-                    m0,
-                    visitor.matches@.len() as int,
-                    lens + rest,
-                ) by {
-                    lemma_capture_range(
-                        pat,
-                        fact,
-                        lens,
-                        p,
-                        s,
-                        f,
-                        offset as int,
-                        extra as int,
-                        rest,
-                    );
-                }
-                lemma_work_close(
-                    self.work@ - w0,
-                    wc,
-                    visitor.steps@.len() - v0.steps@.len(),
-                    mp,
+                lemma_after_last(
+                    pat, fact, sources, needs, choices, p, lens, s, f, offset as int, extra,
                 );
             }
-            break;
+            self.place_capture(segment, offset, extra);
+            proof {
+                lemma_progress_narrow(
+                    pat, fact, v0, *visitor, choices, lens, choices, self.split.lengths@, true,
+                );
+            }
+            field += 1;
+            offset += extra;
+            extra = 0;
         }
-        self.split.fields.truncate(mark);
-        proof {
-            assert(self.split.fields@ =~= fields0);
-        }
-        false
     }
 }
 
@@ -2463,14 +3107,25 @@ impl<'a> SplitSearch<'a> {
 // Entry points and theorems
 // ===================================================================
 
-// Models crates/ferric-rules-core/src/sequence.rs:292 fn search_with_prefix
-// with the always-true prefix filter, i.e. sequence.rs:277 fn search. The
+/// A Rust slice of a type that is not zero-sized takes at most `isize::MAX`
+/// bytes, so its length is below `usize::MAX`.
+pub open spec fn short_sources(pat: Pattern, fact: Fact) -> bool {
+    forall|k: int|
+        0 <= k < pat.segments@.len() ==> match seg_values((#[trigger] pat.segments@[k]).source, fact) {
+            Some(values) => values.len() < usize::MAX,
+            None => true,
+        }
+}
+
+// Models crates/ferric-rules-core/src/sequence.rs:277 fn search_with_prefix
+// with the always-true prefix filter, i.e. sequence.rs:262 fn search. The
 // result is production's `ControlFlow::is_break()` paired with a ghost
-// component (erased; no production counterpart): the number of `place`
-// loop iterations the search ran.
+// component (erased; no production counterpart): the number of iterations of
+// `place_up_to_choice`'s loop that the search ran.
 pub fn search(plan: &Pattern, fact: &Fact, visitor: &mut Visitor) -> (r: (bool, Ghost<nat>))
     requires
         width(plan.segments@) < usize::MAX,
+        short_sources(*plan, *fact),
     ensures
         visit_ok(*plan, *fact, *old(visitor), *final(visitor), Seq::empty(), r.0),
         // Work bound: the search runs at most (Step events + 1) * (logical
@@ -2490,6 +3145,8 @@ pub fn search(plan: &Pattern, fact: &Fact, visitor: &mut Visitor) -> (r: (bool, 
             sources@.len() == k,
             forall|k0: int|
                 0 <= k0 < k ==> #[trigger] source_ok(plan.segments@[k0], *fact, sources@[k0]),
+            short_sources(*plan, *fact),
+            forall|k0: int| 0 <= k0 < k ==> (#[trigger] sources@[k0]).0@.len() < usize::MAX,
             *visitor == v0,
         decreases plan.segments@.len() - k,
     {
@@ -2528,6 +3185,7 @@ pub fn search(plan: &Pattern, fact: &Fact, visitor: &mut Visitor) -> (r: (bool, 
                 return (false, Ghost(0));
             },
         };
+        assert(seg_values(plan.segments@[k as int].source, *fact) == Some(values@));
         sources.push((values, extra));
         k += 1;
     }
@@ -2553,11 +3211,17 @@ pub fn search(plan: &Pattern, fact: &Fact, visitor: &mut Visitor) -> (r: (bool, 
         sources,
         needs,
         split: SplitView { fact, fields: Vec::new(), lengths: Vec::new() },
+        choices: Vec::new(),
         work: Ghost(0),
     };
+    let first = Position { segment: 0, field: 0, offset: 0, extra, checked: 0 };
+    let ghost none = Seq::<usize>::empty();
+    let ghost room = width(plan.segments@);
+    let ghost total = measure(plan.segments@, 0, 0);
     proof {
         lemma_link_start(*plan, *fact);
         assert(search.split.view_fields() =~= Seq::<LVal>::empty());
+        assert(search.split.lengths@ =~= none);
         assert(source_ok(plan.segments@[0], *fact, search.sources@[0]));
         assert forall|i0: int|
             0 <= i0 < search.tests().len() && search.needs@[i0] <= 0 implies #[trigger] eval(
@@ -2567,21 +3231,109 @@ pub fn search(plan: &Pattern, fact: &Fact, visitor: &mut Visitor) -> (r: (bool, 
         ) by {
             assert(search.needs@[i0] == sat(extent(search.tests()[i0])));
         }
-    }
-    let broke = search.place(0, 0, 0, extra, 0, visitor);
-    proof {
         assert(fields_upto(plan.segments@, 0) == 0);
-        assert(measure(plan.segments@, 0, 0) == width(plan.segments@) + plan.segments@.len());
+        assert(total == width(plan.segments@) + plan.segments@.len());
+        assert(search.position_ok(first));
+        assert forall|x: Seq<usize>| #[trigger] is_match(*plan, *fact, x) implies remaining(
+            search.choices@, none, true, x,
+        ) by {
+            assert(x.take(0) =~= none);
+        }
+        assert(search.has_seen(v0, *visitor, true));
+        assert(0 <= 0 * total) by (nonlinear_arith);
     }
-    (broke, Ghost(search.work@))
+    let mut next = Some(first);
+    loop
+        invariant
+            search.wf(),
+            search.choices_wf(),
+            search.plan == plan,
+            search.split.fact == fact,
+            none == Seq::<usize>::empty(),
+            room == width(plan.segments@),
+            total == measure(plan.segments@, 0, 0),
+            total == width(plan.segments@) + plan.segments@.len(),
+            next matches Some(position) && search.position_ok(position),
+            search.has_seen(v0, *visitor, true),
+            search.choices@.len() <= room,
+            v0 == *old(visitor),
+            v0.steps@.len() <= visitor.steps@.len(),
+            search.work@ <= (visitor.steps@.len() - v0.steps@.len()) * total,
+        decreases
+                rank(search.choices@, room) + digit((room - search.choices@.len()) as nat),
+    {
+        let ghost steps = visitor.steps@.len() - v0.steps@.len();
+        if let Some(position) = next {
+            let ghost before = search.work@;
+            let broke = search.place_up_to_choice(position, visitor, Ghost(v0));
+            proof {
+                let (s, f) = (position.segment as int, position.field as int);
+                assert(measure(plan.segments@, s, f) <= total);
+                assert((steps + 1) * total == steps * total + total) by (nonlinear_arith);
+                lemma_seen_is_visited(*plan, *fact, v0, *visitor);
+            }
+            if broke {
+                return (true, Ghost(search.work@));
+            }
+        }
+        let (broke, following) = search.next_choice(visitor, Ghost(v0));
+        proof {
+            lemma_seen_is_visited(*plan, *fact, v0, *visitor);
+            let taken = visitor.steps@.len() - v0.steps@.len();
+            assert((steps + 1) * total <= (taken + 1) * total) by (nonlinear_arith)
+                requires
+                    steps <= taken,
+                    0 <= total,
+            ;
+        }
+        if broke {
+            return (true, Ghost(search.work@));
+        }
+        next = following;
+        if next.is_none() {
+            proof {
+                assert forall|rest: Seq<usize>| #[trigger]
+                    is_match(*plan, *fact, none + rest) implies emitted(
+                    visitor.matches@, v0.matches@.len() as int, visitor.matches@.len() as int,
+                    none + rest,
+                ) by {
+                    assert(!remaining(
+                        search.choices@, search.split.lengths@, false, none + rest,
+                    ));
+                }
+            }
+            return (false, Ghost(search.work@));
+        }
+    }
+}
+
+/// What the visitor has reported is sound and in order, wherever it stops.
+proof fn lemma_seen_is_visited(pat: Pattern, fact: Fact, v0: Visitor, v: Visitor)
+    requires
+        reported(pat, fact, v0, v),
+    ensures
+        sound_from(
+            pat, fact, v.matches@, v0.matches@.len() as int, v.matches@.len() as int,
+            Seq::empty(),
+        ),
+{
+    assert forall|j: int|
+        #![trigger v.matches@[j]]
+        v0.matches@.len() <= j < v.matches@.len() implies has_prefix(
+        v.matches@[j]@,
+        Seq::empty(),
+    ) && is_match(pat, fact, v.matches@[j]@) by {
+        assert(v.matches@[j]@.take(0) =~= Seq::<usize>::empty());
+    }
 }
 
 /// Every matching split, in the order the search reports them.
-// Models crates/ferric-rules-core/src/sequence.rs:386 fn matches (the
+// Models crates/ferric-rules-core/src/sequence.rs:406 fn matches (the
 // collect-everything visitor over `search`).
 pub fn search_all(plan: &Pattern, fact: &Fact) -> (r: Vec<Vec<usize>>)
     requires
         width(plan.segments@) < usize::MAX,
+        short_sources(*plan, *fact),
     ensures
 // Soundness: every reported vector is a split that passes every test.
 
@@ -2612,10 +3364,11 @@ pub fn search_all(plan: &Pattern, fact: &Fact) -> (r: Vec<Vec<usize>>)
     visitor.matches
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:368 fn admits.
+// Models crates/ferric-rules-core/src/sequence.rs:388 fn admits.
 pub fn admits(plan: &Pattern, fact: &Fact) -> (r: bool)
     requires
         width(plan.segments@) < usize::MAX,
+        short_sources(*plan, *fact),
     ensures
         r == exists|lens: Seq<usize>| is_match(*plan, *fact, lens),
 {
@@ -2701,6 +3454,7 @@ fn example_admits() {
         assert(eval(pat.tests@[0], true, p + Seq::<LVal>::empty()));
         assert(is_match(pat, fact, lens));
     }
+    assert(short_sources(pat, fact));
     let accepted = admits(&pat, &fact);
     assert(accepted);
 
@@ -2727,6 +3481,7 @@ fn example_admits() {
             }
         }
     }
+    assert(short_sources(pat, rejected));
     let admitted = admits(&pat, &rejected);
     assert(!admitted);
 }

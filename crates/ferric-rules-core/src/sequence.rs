@@ -904,8 +904,9 @@ mod tests {
     }
 
     /// The search as a recursion over the captures of `shape`, which holds the
-    /// captures of each segment and its number of values. Verus models of the
-    /// search have this form (`verification/verus/core_sequence_split_search.rs`).
+    /// captures of each segment and its number of values. The Verus proof of the
+    /// search follows the same definition
+    /// (`verification/verus/core_sequence_split_search.rs`).
     fn recursive_search(
         shape: &[(Vec<SequenceField>, usize)],
         (segment, field, extra): (usize, usize, usize),

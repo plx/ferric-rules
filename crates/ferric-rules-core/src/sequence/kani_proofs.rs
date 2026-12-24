@@ -44,12 +44,10 @@
 //! The central property of the module — the split search reports exactly
 //! the splits a brute-force enumeration accepts, once each, in CLIPS order,
 //! with sound early test pruning, handing the visitor exactly each split's
-//! projection — is proved for all sizes on a Verus model of the search as a
-//! recursion over the captures
+//! projection — is proved for all sizes on a Verus model of `search_after`
+//! and what it calls
 //! (verification/verus/core_sequence_split_search.rs), not on the
-//! production code, which keeps the captures in a list. The unit test
-//! `the_search_follows_its_recursive_definition` compares the two for small
-//! patterns (see also below). `validate` is modelled in
+//! production code (see below). `validate` is modelled in
 //! verification/verus/core_sequence_validate.rs (source checks, the
 //! nested-test selector loop as an executable worklist, and their
 //! composition). The harnesses above discharge, on production code, the
@@ -64,7 +62,7 @@
 //! Not covered by Kani, with the measured reason (Kani 0.68, 7 GB limit):
 //!
 //! * `search`, `search_with_prefix`, `admits`, `accepts`, `SplitView::get`:
-//!   (measured on the former recursive search) the search removes
+//!   (measured when the search recursed once per capture) the search removes
 //!   `(FieldRef, OnceCell<Value>)` from a `SmallVec`; symbolic
 //!   execution cannot resolve the popped `OnceCell<Value>`'s variant and
 //!   explores the recursive drop glue of `Value`. A three-statement harness
