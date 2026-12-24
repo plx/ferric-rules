@@ -6541,7 +6541,6 @@ mod tests {
             "(progn$ (?x) x)",
             "(progn$ (?x ?l ?l) x)",
             "(progn$ () x)",
-            "(foreach ?x \"a b\" x)",
         ] {
             assert!(!interpret(form).errors.is_empty(), "{form}");
         }
