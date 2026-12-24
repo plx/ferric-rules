@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1571
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1637
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -49,7 +49,7 @@ exact current output, so the test fails if the behavior changes in either
 direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
-nine record CLIPS defects that Ferric does not copy (see
+ten record CLIPS defects that Ferric does not copy (see
 [CLIPS 6.30 condition defects](#clips-630-condition-defects)), and eight track
 network topology and installation-history differences: five equal-salience ties described with
 [#400](https://github.com/plx/ferric-rules/issues/400), one tracked in
@@ -85,6 +85,7 @@ difference is permanent, and a `gap` case records each form:
 | Two `(not (and ...))` or `(exists ... ...)` groups in one rule that share a variable of an earlier pattern | Ties only the first group to the variable, so facts for another value satisfy or block the second one. | `patterns/484_gap_second_group_not_joined` |
 | A literal joined with other tests of its field by `&`, such as `?x&5&:(> ?x 10)` | Tests only the literal. A field that joins two equal literals, such as `1&1`, never matches. | `patterns/484_gap_literal_drops_field_tests` |
 | A return-value constraint on a multifield variable, or on a field after a `$?`, such as `$?y&=(create$ 3 2)` and `(m $? ~=(+ 1 2) ?)` | Can compare the result with another part of the fact, so the constraint and its `~` give the opposite answer. It decides the predicate `:(eq ?y (create$ 3 2))` correctly. | `patterns/484_gap_return_value_of_multifield`, `patterns/484_gap_return_value_after_multifield` |
+| A pattern with two multislots that each hold two multifields, such as `(n $?a $?b) (m $?c $?d 2)` | Ignores the fields that follow the last one in the second slot, so `(m $?c $?d 2)` also matches `5 2 1`. With one multifield in either slot it does not. | `patterns/522_gap_two_multislots_with_two_multifields` |
 | A rule that starts with `(not (and (test ...) (not ...)))`, which `(forall (test ...) (P))` stands for | Fires although the group holds. | `patterns/484_gap_leading_test_in_group` |
 
 A single nested group, and groups without a shared variable, agree
@@ -166,6 +167,20 @@ field reports an error instead of being silently omitted. Ordered fields and
 multislots splice multifield results; single slots reject them even when the
 multifield contains exactly one value. `load-facts` accepts literal fact data
 only, and stops at an invalid fact while retaining earlier valid facts.
+
+As in CLIPS, a `=` may introduce the call of a field in every asserted fact and
+slot, `modify` and `duplicate` included: `(data =(+ 1 2))` and `(data (+ 1 2))` are
+the same fact. A `=` before anything else is an error, and so is one in a
+`load-facts` file. A list in an ordered fact is a call, so that in
+`(data (str-cat =(+ 1 2)))` the `=` is an argument, and the field is `"=3"`.
+
+As in CLIPS, neither a relation nor a deftemplate can be named `and`, `or`, `not`,
+`test`, `exists`, `forall`, `logical` or `object` (`[PATTERN1]`), and an ordered
+relation has no module: `(assert (MAIN::item 9))` is refused in facts and patterns
+(`[MODULDEF1]`). Both errors reject the construct and stop `load-facts`, while
+`assert-string` prints the notice and returns `FALSE`. The same goes for the
+qualified name of a deftemplate that the module cannot see, except that the error
+for a construct or a fact file says so instead of `[MODULDEF1]`.
 
 As in CLIPS, every fact of an `assert` command is parsed before any is
 asserted. A statically invalid field (an unknown function, an unknown slot, or
@@ -331,7 +346,7 @@ including all commonly used conditional elements and RHS actions.
 |----|--------|-------|
 | Ordered pattern | `(fact-name ?x ?y)` | Positional field matching |
 | Template pattern | `(template (slot-name ?v))` | Slot-based matching |
-| test | `(test (expr))` | Boolean guard expression |
+| test | `(test (expr))` | Boolean guard expression: exactly one function call |
 | not | `(not (pattern))` | Single-pattern negation |
 | exists | `(exists (pattern))` | Fires once when any match exists |
 | forall | `(forall (P) (Q))` | Universal quantification |
@@ -344,8 +359,7 @@ including all commonly used conditional elements and RHS actions.
   `?x&~?y`, `5&?y` or `?y|5`, `?y` has to be bound already.
 - As in CLIPS, a variable name may contain colons: `?x:n`, `?x:n:m` and `?x:1` are
   variables of that whole name. Unlike CLIPS, Ferric rejects such a name for a
-  parameter, a loop variable, a query member or a fact address, and after a colon
-  accepts only a symbol or a plain integer, so `?x:01` is an error.
+  query member.
 - Fact-address variables (`?f <- (pattern)`) capture the fact identity for
   use in `retract`/`modify`/`duplicate` and in later conditions.
 - As in CLIPS, fields spell a variable either `?x` or `$?x` in all patterns that
@@ -370,7 +384,16 @@ including all commonly used conditional elements and RHS actions.
 
 Precedence is `~` > `&` > `|`, except that a leading `?x&` binds over the
 rest of the field: `?x&a|b` means `?x&(a|b)`. Variables used inside
-alternatives must already be bound.
+alternatives must already be bound. As in CLIPS, the wildcards `?` and `$?` are
+whole fields, so `?&~1`, `~?` and `?x&?` are errors, and so is a second `~`.
+
+A field is one value or a multifield. As in CLIPS, `$?x&1`, `$?x&~?y` and
+`?x&=(create$ 1)` are rejected (`[PATTERN2]`). A return-value constraint counts as
+the declared result of its built-in function; one whose result can be either,
+such as `nth$` or `if`, and every deffunction and generic agree with both. A field
+whose literals leave it no value is rejected too, in every kind of condition
+(`[RULECSTR1]`): `1&2`, `1&1.0`, `?x&a&~a`, or `~a&~b` in a slot that allows only
+`a` and `b`. With alternatives, as in `a&b|c`, every one has to conflict.
 
 ### Predicate and return-value constraints
 
@@ -611,7 +634,10 @@ query sees facts its bodies assert and skips facts they retract;
 members keep their slot values after a body retracts them. Predicates and
 bodies can read `?f:slot`, and bodies can `retract`, `modify` or `duplicate`
 query members. As in CLIPS 6.30, `?f:slot` outside a query of `?f` is an ordinary
-variable of that whole name, not a slot of the fact that `?f` holds. `any-factp`, `find-fact` and `find-all-facts` work in RHS
+variable of that whole name, not a slot of the fact that `?f` holds, and so it is
+inside a loop within the query whose variable is `?f:slot`: in
+`(do-for-all-facts ((?f item)) TRUE (progn$ (?f:n (create$ a b)) ...))`, the loop
+body reads `a` and `b`. `any-factp`, `find-fact` and `find-all-facts` work in RHS
 expressions, deffunctions and methods; the find forms return a multifield of
 [fact addresses](#fact-addresses).
 
@@ -763,8 +789,8 @@ activation order and the blocker history used for future activations.
 | `reset` | Reset working memory and globals immediately, preserving current execution and printed output; return no value |
 | `clear` | During execution, retract all facts and refuse construct removal; continue execution and return no value |
 | `if`/`then`/`else` | Conditional execution; an unmatched condition without `else` returns `FALSE`. As in every condition, only the symbol `FALSE` is false: a void result is true |
-| `while` | Conditional loop with `do`; returns `FALSE` and shares the configured per-activation action-loop budget |
-| `loop-for-count` | Inclusive count loop with a bare literal, variable, or expression bound, or `(?i end)` / `(?i start end)`; returns `FALSE` and shares the configured per-activation action-loop budget |
+| `while` | Conditional loop with `do`, which is optional if a function call follows; returns `FALSE` and shares the configured per-activation action-loop budget |
+| `loop-for-count` | Inclusive count loop with a bare literal, variable, or expression bound, or `(?i end)` / `(?i start end)`, and a `do` as for `while`; returns `FALSE` and shares the configured per-activation action-loop budget |
 | `progn$` / `foreach` | Multifield iteration with element and index binding, or without either as `(progn$ <expression> <action>*)`; returns the last body value, `FALSE` for an empty collection, or no value after `break`; a value that is not a multifield is an error |
 | `switch`/`case`/`default` | Multi-branch dispatch; an unmatched value without `default` returns `FALSE` |
 | `break` | Exit the nearest enclosing loop or action fact query and continue after it |
@@ -1331,7 +1357,7 @@ its defglobal to exist already.
   current once the initializer has run. An initializer that calls `reset`
   therefore defines its global in MAIN.
 - Cross-module access requires `import`/`export` declarations.
-- Module-qualified references use `?*MODULE::name*` syntax:
+  An imported global is read and bound by its plain name:
 
 ```clp
 (defmodule CONFIG (export defglobal ?ALL))
@@ -1339,12 +1365,18 @@ its defglobal to exist already.
 
 (defmodule MAIN (import CONFIG defglobal ?ALL))
 
+(deffacts MAIN::start (run-it))
+
 (defrule MAIN::update
     (run-it)
     =>
-    (bind ?*CONFIG::base-value* (* ?*CONFIG::base-value* 3))
-    (printout t "value: " ?*CONFIG::base-value* crlf))
+    (bind ?*base-value* (* ?*base-value* 3))
+    (printout t "value: " ?*base-value* crlf))
 ```
+
+- Ferric also resolves `?*CONFIG::base-value*`, in reads and as a `bind` target.
+  This is an extension. CLIPS 6.30 takes the qualifier for a part of the name and
+  rejects the construct (`[GLOBLPSR1]`), even for an exported global.
 
 ### Mutation via bind
 
@@ -1707,7 +1739,10 @@ visibility, and focus-stack-driven execution.
 - `(import <module> <construct-type> <name>)` -- import a specific construct
 
 Supported construct types for import/export: `deftemplate`, `deffunction`,
-`defglobal`, `defgeneric`.
+`defglobal`, `defgeneric`. Ferric has no classes, but accepts `defclass` there, as
+CLIPS does. `?NONE` stands for no construct. Another type, a type without a name,
+`?ALL` or `?NONE`, and anything beside `?ALL` or `?NONE` reject the `defmodule`,
+which then does not become current.
 
 ### Module-Qualified Names
 
@@ -1716,7 +1751,6 @@ Constructs can be defined and referenced with `MODULE::name` syntax:
 ```clp
 (deffacts MAIN::startup (go))
 (defrule MAIN::start (go) => (printout t "started" crlf))
-(bind ?*CONFIG::base-value* 42)
 ```
 
 As in CLIPS, defining any construct with a qualified name makes that module
@@ -1726,6 +1760,14 @@ then rejected. A `defglobal` names its module before its variables:
 malformed name (`[PRNTUTIL2]`) rejects the construct. The qualifier is not part
 of the name: after `(deffunction LIB::twice (?x) (* 2 ?x))`, code that can see
 LIB calls `(twice 3)` or `(LIB::twice 3)`.
+
+Two uses of qualified names are extensions, which CLIPS 6.30 rejects:
+
+- the name of a visible deftemplate in facts and patterns, such as
+  `(assert (SENSORS::reading (value 1)))` (`[MODULDEF1]` in CLIPS);
+- a defglobal such as `?*CONFIG::base-value*` (`[GLOBLPSR1]` in CLIPS).
+
+A portable program imports the construct and writes `reading` and `?*base-value*`.
 
 ### Focus Stack
 
@@ -1974,31 +2016,39 @@ rejects has none past its error.
 
 Comments end at CR or LF, including files that use CR-only line endings. A form
 feed is whitespace within a line. A NUL or ETX (U+0003) between tokens ends the
-source, so the text after it is not read.
+source, so the text after it is not read. A byte order mark at the start of a file,
+or of a source that the host passes to `load_str`, is skipped. Anywhere else, such as
+in the text for `eval`, `build` or `assert-string`, U+FEFF is a symbol character.
 
 In source strings, as in CLIPS, a backslash makes the next character literal:
 `"a\"b"` contains a quote and `"a\\b"` one backslash, but `"a\nb"` is `anb`
 and `"\q"` is `q`. There are no control-character escapes; use `crlf` and
 `tab` in output calls, or a line break inside the string itself. The field
 scanner reads quoted strings the same way, so `(eq "a\nb" (string-to-field
-"\"a\\nb\""))` is TRUE. One difference remains: a backspace character (U+0008)
-inside a source string is kept, while CLIPS and the field scanner delete the
-character before it.
+"\"a\\nb\""))` is TRUE. Two differences remain, in characters that hardly occur in
+a source string. A backspace (U+0008) is kept, while CLIPS and the field scanner
+delete the character before it. A NUL is kept too, with the text after it, while the
+value of the string ends there in CLIPS: `(str-length "a<NUL>b")` is 3, not 1.
 
-Symbol characters differ between source text (including `load-facts`) and the
-field scanner. CLIPS and the field scanner continue a symbol through every
-printable ASCII character except `<"()&|~;` and space, and through every byte
-of a non-ASCII character. Ferric's source lexer instead stops a symbol at `,`,
-`` ` ``, `?` and `:`, treats `<` as a symbol character, and accepts only
-alphanumeric non-ASCII characters; this keeps module separators (`MAIN::x`),
-variables and the `<-` and `<=` spellings working. So in Ferric source
-`(create$ a<b)` is one symbol (CLIPS reads `a` and `<b`), but
-`(explode$ "a<b")` gives two fields, `a` and `<b`. In the other direction,
-`(explode$ "a,b")` is one symbol, as are `a?b`, `a:b`, `` a`b `` and text with a
-non-ASCII character that is not alphanumeric, such as U+00A0 (no-break space)
-or `€`. In source, `,`, `` ` ``, U+00A0 and `€` are "unexpected character"
-errors, `a?b` reads as `a` followed by the variable `?b`, and `a:b` as `a`, the
-`:` connective and `b`.
+Source text (including `load-facts`) and the field scanner share CLIPS's rules
+for symbols and variables. A symbol continues through every printable ASCII
+character except `<"()&|~;` and space, and through every non-ASCII character. A
+`<` starts a symbol, so `a<b` is `a` and `<b`. `=`, `:`, `<-` and `=>` are
+symbols too, and have a special meaning only in these places:
+
+- `=` before a call in a pattern field, an asserted field or a slot, and `:` before
+  a call in a pattern field;
+- `<-` between a variable and its pattern, and `=>` in a `defrule`;
+- `=` between the name and the value in a `defglobal`.
+
+So `=?x`, `a:b` and `M::` are symbols, `(b y <- 2)` is a fact of three fields, and
+`(defrule = ...)` is a rule. As in CLIPS, a relation cannot be named `=` or `:`.
+
+The name of a variable starts with a letter, a non-ASCII character or `*`, and
+continues like a symbol: `?x?`, `?x:n`. After anything else the `?` is a wildcard
+of its own, so `?1` is `?` and `1`. A name of two characters or more that starts
+and ends with `*` is a global. A wildcard is not a value: `(printout t ?)` is a
+load error.
 
 ### Multifield Functions
 
@@ -2446,7 +2496,7 @@ The following features are explicitly out of scope.
 | Remaining `ppdef*`, `list-def*`, and `undef*` commands | Not supported | See [Prompt commands](#prompt-commands) for the implemented ones; construct-list getters are listed in §16.10 |
 | Legacy aliases `mv-append`, `str-implode`, `wordp`, `subset` | Not supported | Use `create$`, `implode$`, `symbolp`, and `subsetp` |
 | `set-salience-evaluation` | Not supported | Only definition-time salience evaluation is supported; when-activated/every-cycle modes are unavailable |
-| Load-time checks of the inferred types of variables | Not supported | CLIPS rejects a rule that passes a variable to a function that its slot types or other uses rule out (`RULECSTR1`-`RULECSTR3`); Ferric checks the value when evaluated, so the run stops there |
+| Load-time checks of the inferred types of variables | Not supported | CLIPS rejects a rule that passes a variable to a function that its slot types or other uses rule out, or that connects a literal with a function that cannot return it, such as `a&=(+ 1 2)` (`RULECSTR1`-`RULECSTR3`); Ferric checks the value when evaluated, so the run stops there, or the pattern does not match |
 | Reentrant `build` during construct initialization | Explicitly rejected | Invoke it after loading; the pinned reference crashes on these initializer cases |
 | Methods for system functions, such as `(defmethod + ...)` | Explicitly rejected | Give the generic function a name of its own; see [Names of system functions](#names-of-system-functions) |
 | Other absent non-COOL built-ins | Not supported | A name omitted from the supported surface is not implicitly provided; unknown calls report `EXPRNPSR3` |

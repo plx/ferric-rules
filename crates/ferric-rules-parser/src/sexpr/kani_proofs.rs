@@ -4,9 +4,8 @@
 //!
 //! - `parse_atom_classifies_every_token_per_docs`: `Parser::parse_atom`, the
 //!   parser's only constructor of atoms, maps every token to the atom the
-//!   `Token`, `Atom` and `Connective` docs name (`&` And, `|` Or, `~` Not,
-//!   `:` Colon, `=` Equals, `<-` Assign; literals and variables keep their
-//!   payload) with the token's span, and advances by one token; on `(`,
+//!   `Token`, `Atom` and `Connective` docs name (`&` And, `|` Or, `~` Not;
+//!   literals, symbols and variables keep their payload) with the token's span, and advances by one token; on `(`,
 //!   `)` and at the end of input it returns `None` and does not move; it
 //!   never adds a diagnostic [every token variant with every `i64`, every
 //!   `f64` (compared bit for bit, NaNs included) and every one-`char`
@@ -29,7 +28,7 @@
 //! - `connective_display_round_trips_through_lexer_and_parse_atom`: the
 //!   `Display` text of each connective is the documented symbol, and it
 //!   lexes to one token that `parse_atom` turns back into the same
-//!   connective spanning the whole text [all six].
+//!   connective spanning the whole text [all three].
 //! - `parse_tokens_on_empty_stream`: `parse_tokens` (hence `parse_all`) on
 //!   the empty token stream returns no expressions and no errors, drops no
 //!   expression and formats no message. This is the only token stream on
@@ -193,9 +192,8 @@ fn push_symbolic_kinds(kinds: &mut Vec<u8>, n: usize) {
 // `Parser::parse_atom`: atom classification.
 
 /// The atom the documentation of `Token`, `Atom` and `Connective` assigns
-/// to a token (`&` and, `|` or, `~` not, `:` colon, `=` equals, `<-`
-/// assign; literals and variables keep their payload); `None` for the
-/// parentheses, which are not atoms.
+/// to a token (`&` and, `|` or, `~` not; literals, symbols and variables keep
+/// their payload); `None` for the parentheses, which are not atoms.
 fn spec_atom(token: &Token) -> Option<Atom> {
     Some(match token {
         Token::LeftParen | Token::RightParen => return None,
@@ -210,9 +208,6 @@ fn spec_atom(token: &Token) -> Option<Atom> {
         Token::Ampersand => Atom::Connective(Connective::And),
         Token::Pipe => Atom::Connective(Connective::Or),
         Token::Tilde => Atom::Connective(Connective::Not),
-        Token::Colon => Atom::Connective(Connective::Colon),
-        Token::Equals => Atom::Connective(Connective::Equals),
-        Token::LeftArrow => Atom::Connective(Connective::Assign),
     })
 }
 
@@ -228,7 +223,7 @@ fn same_atom(a: &Atom, b: &Atom) -> bool {
 /// any one `char`.
 fn any_token() -> Token {
     let text = String::from(kani::any::<char>());
-    match kani::any_where(|&k: &u8| k < 16) {
+    match kani::any_where(|&k: &u8| k < 13) {
         0 => Token::LeftParen,
         1 => Token::RightParen,
         2 => Token::Integer(kani::any()),
@@ -241,10 +236,7 @@ fn any_token() -> Token {
         9 => Token::InstanceName(text),
         10 => Token::Ampersand,
         11 => Token::Pipe,
-        12 => Token::Tilde,
-        13 => Token::Colon,
-        14 => Token::Equals,
-        _ => Token::LeftArrow,
+        _ => Token::Tilde,
     }
 }
 
@@ -285,7 +277,7 @@ fn parse_atom_classifies_every_token_per_docs() {
 
     kani::cover!(at == 2 && matches!(expected, Some(Atom::Float(f)) if f.is_nan()));
     kani::cover!(at == 0 && matches!(&expected, Some(Atom::Symbol(s)) if s.len() == 4));
-    kani::cover!(at == 1 && matches!(expected, Some(Atom::Connective(Connective::Assign))));
+    kani::cover!(at == 1 && matches!(expected, Some(Atom::Connective(Connective::Not))));
     kani::cover!(at == 1 && expected.is_none());
     kani::cover!(at == 3);
     // Not dropped: see "Drop" in the module doc.
@@ -436,9 +428,9 @@ fn into_result_is_ok_exactly_without_errors() {
 // `Connective`'s `Display`.
 
 /// `Connective`'s `Display` writes exactly the symbol its documentation
-/// gives (`&`, `|`, `~`, `:`, `=`, `<-`), and that text lexes to one token
-/// that `Parser::parse_atom` turns back into the same connective spanning
-/// the whole text, for each of the six connectives. (The whole-pipeline
+/// gives (`&`, `|`, `~`), and that text lexes to one token that
+/// `Parser::parse_atom` turns back into the same connective spanning the
+/// whole text, for each of the three connectives. (The whole-pipeline
 /// `parse_sexprs` round trip is out of reach, see the module doc.)
 #[kani::proof]
 #[kani::unwind(8)]
@@ -447,9 +439,6 @@ fn connective_display_round_trips_through_lexer_and_parse_atom() {
         (Connective::And, "&"),
         (Connective::Or, "|"),
         (Connective::Not, "~"),
-        (Connective::Colon, ":"),
-        (Connective::Equals, "="),
-        (Connective::Assign, "<-"),
     ];
     for (connective, documented) in all {
         assert!(connective.to_string() == documented);

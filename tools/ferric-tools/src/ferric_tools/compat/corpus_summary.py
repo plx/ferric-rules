@@ -29,7 +29,7 @@ VERDICTS = {
 # its execution contract, so flipping one is a changed scenario, not a fix.
 NOTICE_FLAGS = tuple(
     f"recoverable_{name}_notices"
-    for name in ("fact", "control", "random", "build", "introspection")
+    for name in ("fact", "control", "random", "build", "introspection", "relation")
 )
 # Mirrors the Rust harness's `deny_unknown_fields`: a new manifest field must be
 # classified here before capture accepts it.

@@ -15,6 +15,11 @@ pub const MAX_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LOAD_PATTERN_NODES: usize = 1_048_576;
 const MAX_LOAD_EXPANDED_BYTES: usize = 32 * 1024 * 1024;
 
+/// CLIPS skips it in a file that it opens (`GenOpen` in `sysdep.c`). Anywhere
+/// else, such as in the text given to `eval`, it is a symbol character.
+pub(crate) const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// Read a source or fact file without its byte order mark.
 pub(crate) fn read_source_file(path: &Path) -> Result<String, LoadError> {
     let file = std::fs::File::open(path).map_err(LoadError::Io)?;
     let mut bytes = Vec::new();
@@ -22,8 +27,13 @@ pub(crate) fn read_source_file(path: &Path) -> Result<String, LoadError> {
         .read_to_end(&mut bytes)
         .map_err(LoadError::Io)?;
     check_source_size(bytes.len())?;
-    String::from_utf8(bytes)
-        .map_err(|error| LoadError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, error)))
+    let mut source = String::from_utf8(bytes).map_err(|error| {
+        LoadError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    })?;
+    if source.starts_with(BYTE_ORDER_MARK) {
+        source.drain(..BYTE_ORDER_MARK.len_utf8());
+    }
+    Ok(source)
 }
 
 pub(crate) fn check_source_size(bytes: usize) -> Result<(), LoadError> {

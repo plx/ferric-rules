@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use ferric_rules_core::{
     AtomKey, ExpressionKey, ExpressionToken, FieldAccess, PatternNodeKey, PatternPath, Symbol,
 };
-use ferric_rules_parser::{Atom, Connective, Constraint, LiteralKind, SExpr};
+use ferric_rules_parser::{Atom, Constraint, LiteralKind, SExpr};
 
 use crate::engine::Engine;
 use crate::loader::LoadError;
@@ -69,14 +69,31 @@ struct Field {
     access: FieldAccess,
 }
 
+/// A variable that a query or loop binds.
+struct Local {
+    /// A loop may have an unnamed one.
+    name: Option<String>,
+    /// Whether it is a member of a query, so that `?name:slot` reads a slot of it.
+    is_member: bool,
+}
+
+impl Local {
+    fn of_loop(name: Option<String>) -> Self {
+        Self {
+            name,
+            is_member: false,
+        }
+    }
+}
+
 struct PathBuilder<'e> {
     engine: &'e mut Engine,
     module: ModuleId,
     /// The latest field to bind each variable of the pattern.
     bound: HashMap<String, FieldAccess>,
     /// The variables of the queries and loops around the current part of an
-    /// expression, outermost first. A loop may have an unnamed one.
-    locals: Vec<Option<String>>,
+    /// expression, outermost first.
+    locals: Vec<Local>,
     /// Whether the current expression refers to a variable that neither the
     /// pattern nor the expression binds, so an earlier pattern must.
     joined: bool,
@@ -439,11 +456,15 @@ impl PathBuilder<'_> {
     fn expression(&mut self, expression: &SExpr) -> Result<ExpressionKey, LoadError> {
         let items = match expression {
             SExpr::List(items, _) => items.as_slice(),
-            SExpr::Atom(atom, _) => return Ok(ExpressionKey::new(self.atom(atom)?)),
+            SExpr::Atom(atom, _) => {
+                return match self.member_slot(expression)? {
+                    Some(key) => Ok(key),
+                    None => Ok(ExpressionKey::new(self.atom(atom)?)),
+                };
+            }
         };
         let function = match items.first() {
             Some(SExpr::Atom(Atom::Symbol(name), _)) => name.clone(),
-            Some(SExpr::Atom(Atom::Connective(connective), _)) => connective.to_string(),
             _ => return Ok(ExpressionKey::list(self.expressions(items)?)),
         };
         let outer_locals = self.locals.len();
@@ -482,7 +503,10 @@ impl PathBuilder<'_> {
                 let mut templates = Vec::with_capacity(members.len());
                 for member in members {
                     let member = member.as_list().unwrap_or_default();
-                    locals.push(member.first().and_then(variable).map(str::to_owned));
+                    locals.push(Local {
+                        name: member.first().and_then(variable).map(str::to_owned),
+                        is_member: true,
+                    });
                     let restrictions = member.iter().skip(1).map(|it| self.restriction(it));
                     templates.push(ExpressionKey::list(restrictions.collect::<Result<_, _>>()?));
                 }
@@ -504,9 +528,8 @@ impl PathBuilder<'_> {
                     Some((first, bounds)) if variable(first).is_some() => (variable(first), bounds),
                     _ => (None, std::slice::from_ref(range)),
                 };
-                locals.push(counter.map(str::to_owned));
-                // `?fact:slot` is one bound.
-                if let [_] | [_, SExpr::Atom(Atom::Connective(Connective::Colon), _), _] = bounds {
+                locals.push(Local::of_loop(counter.map(str::to_owned)));
+                if let [_] = bounds {
                     let start = ExpressionToken::Constant(AtomKey::Integer(1));
                     keys.push(ExpressionKey::new(start));
                 }
@@ -544,10 +567,39 @@ impl PathBuilder<'_> {
         }
     }
 
+    /// The slot that `?member:slot` reads in a query of `?member`, unless a loop
+    /// inside the query binds the whole name.
+    fn member_slot(&mut self, expression: &SExpr) -> Result<Option<ExpressionKey>, LoadError> {
+        let Some(name) = variable(expression) else {
+            return Ok(None);
+        };
+        let parts = name.split_once(':');
+        let Some((member, slot)) = parts.filter(|(_, slot)| !slot.is_empty()) else {
+            return Ok(None);
+        };
+        let innermost = |name, is_member| {
+            let mut locals = self.locals.iter();
+            locals.rposition(|it| it.is_member == is_member && it.name.as_deref() == Some(name))
+        };
+        let index = innermost(member, true).filter(|&index| innermost(name, false) < Some(index));
+        let Some(index) = index else {
+            return Ok(None);
+        };
+        let slot = self.constant(&LiteralKind::Symbol(slot.to_owned()))?;
+        let operands = [
+            ExpressionToken::Local(index),
+            ExpressionToken::Constant(slot),
+        ];
+        Ok(Some(ExpressionKey::call(
+            crate::evaluator::COMPACT_FACT_SLOT_REF,
+            operands.map(ExpressionKey::new).into(),
+        )))
+    }
+
     fn atom(&mut self, atom: &Atom) -> Result<ExpressionToken, LoadError> {
         let literal = match atom {
             Atom::SingleVar(name) | Atom::MultiVar(name) => {
-                let local = |local: &Option<String>| local.as_ref() == Some(name);
+                let local = |local: &Local| local.name.as_ref() == Some(name);
                 if let Some(index) = self.locals.iter().rposition(local) {
                     return Ok(ExpressionToken::Local(index));
                 }
@@ -613,12 +665,13 @@ fn variable(expression: &SExpr) -> Option<&str> {
 
 /// The variables for the elements that `progn$` and `foreach` visit and for
 /// their positions.
-fn element_locals(element: Option<&SExpr>) -> [Option<String>; 2] {
+fn element_locals(element: Option<&SExpr>) -> [Local; 2] {
     let name = element.and_then(variable);
     [
         name.map(str::to_owned),
         name.map(|name| format!("{name}-index")),
     ]
+    .map(Local::of_loop)
 }
 
 fn without_do(body: &[SExpr]) -> &[SExpr] {
@@ -727,6 +780,16 @@ mod tests {
                 "(r =(progn$ (?e (create$ 1 2)) (- ?e 1)))",
                 "(r =(progn$ (?q (create$ 1 2)) (- ?q 1)))",
             ),
+            // `?f:a` is the variable of a loop inside the query of `?f`, and the
+            // slot of the member of a query inside the loop.
+            (
+                "(r ?x&:(any-factp ((?f t)) (progn$ (?f:a (create$ 1 2)) (> ?f:a ?x))))",
+                "(r ?x&:(any-factp ((?f t)) (progn$ (?e (create$ 1 2)) (> ?e ?x))))",
+            ),
+            (
+                "(r ?x&:(progn$ (?f:a (create$ 1 2)) (any-factp ((?f t)) (> ?f:a ?x))))",
+                "(r ?x&:(progn$ (?e (create$ 1 2)) (any-factp ((?f t)) (> ?f:a ?x))))",
+            ),
             (
                 "(r ?x&:(not (loop-for-count (?i 1 2) do (> ?i ?x))))",
                 "(r ?x&:(not (loop-for-count (?j 2) (> ?j ?x))))",
@@ -783,6 +846,10 @@ mod tests {
             (
                 "(r ?x&:(progn$ (?a (create$ 1 2)) (progn$ (?b (create$ 1 2)) (> ?a ?x))))",
                 "(r ?x&:(progn$ (?a (create$ 1 2)) (progn$ (?b (create$ 1 2)) (> ?b ?x))))",
+            ),
+            (
+                "(r ?x&:(any-factp ((?f t)) (progn$ (?f:a (create$ 1 2)) (> ?f:a ?x))))",
+                "(r ?x&:(any-factp ((?f t)) (progn$ (?f:b (create$ 1 2)) (> ?f:a ?x))))",
             ),
             (
                 "(r ?x&:(foreach ?e (create$ 1 2) (> ?e ?x)))",

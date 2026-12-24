@@ -5,8 +5,8 @@
 //! rescue an earlier query reference in the same construct.
 
 use ferric_rules_parser::{
-    interpret_action_expr, ActionExpr, Constraint, FactBody, FactValue, FunctionCall,
-    InterpretError, LiteralKind, Pattern, RuleConstruct, SExpr, Span,
+    ActionExpr, Constraint, FactBody, FactValue, FunctionCall, InterpretError, LiteralKind,
+    Pattern, RuleConstruct, SExpr, Span,
 };
 
 use crate::loader::LoadError;
@@ -146,7 +146,7 @@ impl Engine {
     }
 
     fn collect_raw_query_events(&self, raw: &SExpr, module: ModuleId, events: &mut Vec<Event>) {
-        match interpret_action_expr(raw) {
+        match self.interpret_expression(raw, module) {
             Ok(expression) => self.collect_expression_query_events(&expression, module, events),
             Err(error) => events.push(Event {
                 span: error.span,

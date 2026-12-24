@@ -88,6 +88,9 @@ values for multislots become one-element multifields. Ordered assertion and
 owned ordered reassertion reject names belonging to explicit templates. The
 current ordered relation identity is global, so this guard also covers private
 and module-qualified templates by local name; use the template assertion API.
+Any other name is accepted, also one that source text cannot give a relation: a
+name that contains `::`, or that of a conditional element such as `test`. No rule
+can match such a fact, and `load-facts` refuses it in a file that `save-facts` wrote.
 
 The `core` crate and borrowed RETE inspection remain low-level facilities.
 `resolve_core_symbol` is an explicit adapter for a raw key obtained from the

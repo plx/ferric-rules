@@ -2,11 +2,14 @@
 
 use ferric_rules_core::Value;
 use ferric_rules_parser::{
-    interpret_action_expr, parse_first_sexpr, Atom, FileId, ParseResult, SExpr,
+    parse_first_sexpr, ActionExpr, Atom, FileId, InterpretError, InterpretErrorKind, ParseResult,
+    SExpr,
 };
 
 use crate::effects::dynamic_module;
+use crate::engine::Engine;
 use crate::evaluator::{self, boolean, EvalContext, EvalError, RuntimeExpr, SourceSpan};
+use crate::loader::LoadError;
 use crate::modules::ModuleId;
 
 pub(crate) fn is_builtin(name: &str) -> bool {
@@ -259,27 +262,69 @@ fn dynamic_source(
     if name == "build" {
         return build(ctx, source, &first, span);
     }
-    let expression = if name == "eval" {
-        interpret_action_expr(&first)
-    } else {
-        let first_span = first.span();
-        let wrapped = SExpr::List(
-            vec![
-                SExpr::Atom(Atom::Symbol("assert".to_owned()), first_span),
-                first,
-            ],
-            first_span,
-        );
-        interpret_action_expr(&wrapped)
-    }
-    .map_err(|error| failure(name, &error, span))?;
     let module = dynamic_module(ctx);
-    let expression = std::sync::Arc::new(
+    let expression = if name == "eval" {
         ctx.engine
-            .prepare_eval_expression(&expression, module)
-            .map_err(|error| failure(name, &error, span))?,
-    );
-    eval_detached(ctx, module, &expression)
+            .interpret_expression(&first, module)
+            .map_err(|error| failure(name, &LoadError::Interpret(error), span))?
+    } else {
+        // As in CLIPS, a fact whose relation is refused gives a notice and FALSE,
+        // and is not an evaluation error.
+        match read_fact(ctx.engine, first, module) {
+            Ok(fact) => fact,
+            Err(RejectedFact::Relation(notice)) => {
+                evaluator::notice(ctx, notice);
+                return Ok(boolean(ctx, false));
+            }
+            Err(RejectedFact::Syntax(error)) => {
+                return Err(failure(name, &LoadError::Interpret(error), span))
+            }
+        }
+    };
+    let expression = ctx
+        .engine
+        .prepare_eval_expression(&expression, module)
+        .map_err(|error| failure(name, &error, span))?;
+    eval_detached(ctx, module, &std::sync::Arc::new(expression))
+}
+
+/// Why `assert-string` does not evaluate a fact.
+enum RejectedFact {
+    /// CLIPS does not allow the relation, and prints this.
+    Relation(String),
+    Syntax(InterpretError),
+}
+
+/// Read the text of a fact as an `assert` of it. Its relation comes before any
+/// error in its fields.
+fn read_fact(engine: &Engine, fact: SExpr, module: ModuleId) -> Result<ActionExpr, RejectedFact> {
+    let qualified = || {
+        RejectedFact::Relation("\n[MODULDEF1] Illegal use of the module specifier.\n".to_owned())
+    };
+    let span = fact.span();
+    let relation = fact
+        .as_list()
+        .and_then(|fields| fields.first()?.as_symbol());
+    if relation.is_some_and(|name| engine.refuses_qualifier(name, module)) {
+        return Err(qualified());
+    }
+    let assert = SExpr::Atom(Atom::Symbol("assert".to_owned()), span);
+    let expression = engine
+        .interpret_expression(&SExpr::List(vec![assert, fact], span), module)
+        .map_err(|error| {
+            if error.kind == InterpretErrorKind::ReservedName {
+                // CLIPS breaks this line.
+                let text = error.message.replace(" meaning and ", " meaning\nand ");
+                RejectedFact::Relation(format!("\n{text}\n"))
+            } else {
+                RejectedFact::Syntax(error)
+            }
+        })?;
+    // The fields may assert facts of their own.
+    if engine.asserts_refused_qualifier(&expression, module) {
+        return Err(qualified());
+    }
+    Ok(expression)
 }
 
 /// Evaluate prepared `eval`/`assert-string` source in a fresh local scope.
@@ -402,7 +447,7 @@ pub(crate) fn load_source(
 ) -> Result<bool, EvalError> {
     // Defglobal initializers, rule-priming conditions, template defaults and
     // fact initializers evaluated by this load continue the caller's depth.
-    let result = crate::effects::with_depth_floor(ctx, |ctx| ctx.engine.load_str(source));
+    let result = crate::effects::with_depth_floor(ctx, |ctx| ctx.engine.load_str_at(source, 1, 1));
     crate::effects::check_partial_match_limit(ctx.engine, span)?;
     let Err(errors) = result else {
         return Ok(true);

@@ -1,10 +1,10 @@
 # Granular CLIPS compatibility corpus
 
 This is a systematic discovery and characterization suite for Ferric's targeted
-CLIPS subset. Its 1571 small programs progress from individual features to
+CLIPS subset. Its 1637 small programs progress from individual features to
 boundary cases and controlled interactions. Each program has a nonempty,
-CLIPS-verified output oracle. There are 1549 clean conformance cases, 328 of which
-reproduce a CLIPS error, and 22 active characterizations of documented
+CLIPS-verified output oracle. There are 1614 clean conformance cases, 374 of which
+reproduce a CLIPS error, and 23 active characterizations of documented
 differences: CLIPS output that is not UTF-8, malformed `format` directives,
 conditions that CLIPS decides wrongly, equal-salience ties involving identical
 negative/NCC joins, multi-pattern `exists` or a redefined leading condition, a
@@ -153,6 +153,9 @@ and retain failure artifacts as well as successful results.
     no echo and words a deftemplate's rejection differently, so the runner
     compares both as one message line in place: the number, order and names of
     rejected builds must still agree.
+  - `recoverable_relation_notices`: `[MODULDEF1]` and `[PATTERN1]` for an
+    `assert-string` of a fact whose relation has a module qualifier or the name of
+    a conditional element.
 - Any golden may hold the two `[SCANNER1]` scanner notices (integer overflow,
   unterminated string) without a flag. They are compared in place too, except
   those written while the program loads, which precede the oracle's frame.

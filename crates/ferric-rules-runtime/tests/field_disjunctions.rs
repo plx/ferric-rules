@@ -257,24 +257,34 @@ fn a_negated_predicate_or_return_value_works_alone_and_in_an_alternative() {
     }
 }
 
-/// CLIPS starts a return-value constraint only at `=(`. It reads `~=?k` as any
-/// value but the symbol `=?k`, so comparing with `?k` would lose matches.
+/// CLIPS starts a return-value constraint only at `=(`. It reads `=?k` as a
+/// symbol, so that `~=?k` is any value but that symbol, whatever `?k` holds.
 #[test]
-fn a_negated_return_value_needs_a_function_call() {
-    for condition in [
-        "(item ~=?k)",
-        "(item 1|~=?k)",
-        "(item ?x&~=?k)",
-        "(not (item ~=?k))",
-        "(exists (item ~=?k))",
+fn a_return_value_needs_a_function_call() {
+    for (condition, expected) in [
+        ("(item ?x&~=?k)", "7\n5\n"),
+        ("(item ?x&=?k)", "=?k\n"),
+        ("(item ?x&5|=?k)", "=?k\n5\n"),
+        ("(item ?x) (exists (item ~=?k))", "=?k\n7\n5\n"),
+        ("(item ?x) (not (item ~=?k))", ""),
     ] {
-        let rule = format!("(defrule select (key ?k) {condition} =>)");
-        let Err(error) = Engine::with_rules(&rule) else {
-            panic!("{condition} loaded");
-        };
-        let error = error.to_string();
-        assert!(error.contains("requires a function call"), "{error}");
+        let mut engine = Engine::with_rules(&format!(
+            "(defrule select (key ?k) {condition} => (printout t ?x crlf))
+             (deffacts seed (key 5) (item 5) (item 7) (item =?k))"
+        ))
+        .unwrap();
+        engine.reset().unwrap();
+        fire(&mut engine, expected.lines().count());
+        assert_eq!(
+            engine.get_output("t").unwrap_or(""),
+            expected,
+            "{condition}"
+        );
     }
+    let Err(error) = Engine::with_rules("(defrule select (key ?k) (item ~= ?k) =>)") else {
+        panic!("`~= ?k` loaded");
+    };
+    assert!(error.to_string().contains("function call"), "{error}");
 }
 
 #[test]

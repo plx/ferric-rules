@@ -160,8 +160,7 @@ feature CI does not enable, or a workflow trigger that skips the job.
 - **Printing.** `printout` does not escape STRING fields inside multifields;
   `implode$` and `save-facts` do.
 - **Lexer and syntax.**
-  - Lexer symbol-character rules differ from CLIPS, and string literals have no
-    `\n`-style control escapes.
+  - As in CLIPS, string literals have no `\n`-style control escapes.
   - The 64-level S-expression nesting cap and the limit of four nested `not` /
     `exists` / `forall` levels are deliberate safety limits.
   - COOL constructs and `logical` are rejected by design.

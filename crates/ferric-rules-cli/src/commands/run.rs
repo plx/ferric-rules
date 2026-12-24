@@ -118,6 +118,11 @@ fn read_source(path: &Path) -> Result<String, std::io::Error> {
             "source exceeds the {MAX_SOURCE_BYTES}-byte limit"
         )));
     }
-    String::from_utf8(bytes)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    let mut source = String::from_utf8(bytes)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    // As in CLIPS, a byte order mark is not a part of the text.
+    if source.starts_with('\u{feff}') {
+        source.drain(..'\u{feff}'.len_utf8());
+    }
+    Ok(source)
 }

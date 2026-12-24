@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use ferric_rules_core::{BindingSet, Value, VarMap};
-use ferric_rules_parser::{interpret_action_expr, parse_sexprs_at, FileId};
+use ferric_rules_parser::{parse_sexprs_at, FileId};
 
 use crate::evaluator::{self, CallableLocals, EvalContext, EvalError};
 use crate::{Engine, LoadError};
@@ -74,9 +74,10 @@ impl Engine {
             ))
             .into());
         }
-        let expression =
-            interpret_action_expr(&parsed.exprs.remove(0)).map_err(LoadError::Interpret)?;
         let current_module = self.module_registry.current_module();
+        let expression = self
+            .interpret_expression(&parsed.exprs.remove(0), current_module)
+            .map_err(LoadError::Interpret)?;
         let expression = Arc::new(self.prepare_root_expression(
             &expression,
             current_module,

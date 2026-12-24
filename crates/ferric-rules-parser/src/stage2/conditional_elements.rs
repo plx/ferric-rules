@@ -1,6 +1,6 @@
 //! Conditional-element operand sequences, including fact-address prefixes.
 
-use super::{interpret_pattern, Atom, Connective, InterpretError, Pattern, SExpr, Span};
+use super::{interpret_pattern, single_variable, InterpretError, Pattern, SExpr, Span};
 
 pub(super) fn interpret_sequence(
     mut expressions: &[SExpr],
@@ -8,7 +8,7 @@ pub(super) fn interpret_sequence(
 ) -> Result<Vec<Pattern>, InterpretError> {
     let mut patterns = Vec::new();
     while let Some((first, remaining)) = expressions.split_first() {
-        if let Some(Atom::SingleVar(variable)) = first.as_atom() {
+        if let Some(variable) = single_variable(first) {
             if !bindings_allowed {
                 return Err(InterpretError::invalid(
                     "fact-address binding is not allowed inside 'not', 'exists', or 'forall'",
@@ -18,7 +18,7 @@ pub(super) fn interpret_sequence(
             let arrow = remaining.first().ok_or_else(|| {
                 InterpretError::missing("'<-' after fact-address variable", first.span())
             })?;
-            if !matches!(arrow.as_atom(), Some(Atom::Connective(Connective::Assign))) {
+            if arrow.as_symbol() != Some("<-") {
                 return Err(InterpretError::expected(
                     "'<-' after fact-address variable",
                     arrow.span(),
@@ -35,16 +35,14 @@ pub(super) fn interpret_sequence(
                 ));
             }
             patterns.push(Pattern::Assigned {
-                variable: variable.clone(),
+                variable: variable.to_owned(),
                 pattern: Box::new(pattern),
                 span: Span::merge(first.span(), target.span()),
             });
             expressions = &remaining[2..];
         } else {
-            if matches!(first.as_atom(), Some(Atom::Connective(Connective::Assign)))
-                || remaining.first().is_some_and(|next| {
-                    matches!(next.as_atom(), Some(Atom::Connective(Connective::Assign)))
-                })
+            if first.as_symbol() == Some("<-")
+                || remaining.first().and_then(SExpr::as_symbol) == Some("<-")
             {
                 return Err(InterpretError::expected(
                     "single-field variable before '<-'",

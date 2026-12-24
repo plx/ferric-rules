@@ -16,6 +16,35 @@ fn omitted_exports_including_default_main_expose_nothing() {
     }
 }
 
+/// CLIPS leaves the previous module current, so that the constructs after a
+/// rejected `defmodule` belong to it.
+#[test]
+fn a_defmodule_with_a_malformed_specification_does_not_become_current() {
+    for specification in [
+        "(export BAD ?ALL)",
+        "(export deftemplate)",
+        "(export deftemplate ?ALL x)",
+        "(import A deftemplate x ?ALL)",
+        "(export deftemplate ?ALL) (import A BAD ?ALL)",
+    ] {
+        let mut engine = Engine::new(EngineConfig::default());
+        engine
+            .load_str("(defmodule A (export ?ALL)) (deftemplate x (slot a)) (defmodule MAIN)")
+            .unwrap();
+        let errors = engine
+            .load_str(&format!(
+                "(defmodule B {specification}) (defrule r => (printout t fired))"
+            ))
+            .unwrap_err();
+        assert_eq!(errors.len(), 1, "{specification}: {errors:?}");
+        assert_eq!(engine.current_module(), "MAIN");
+        assert!(!engine.modules().contains(&"B"), "{specification}");
+        engine.reset().unwrap();
+        engine.run(RunLimit::Unlimited).unwrap();
+        assert_eq!(engine.get_output("t"), Some("fired"), "{specification}");
+    }
+}
+
 #[test]
 fn explicit_exports_and_imports_enable_template_matching() {
     for exports in ["?ALL", "deftemplate item", "deftemplate ?ALL"] {

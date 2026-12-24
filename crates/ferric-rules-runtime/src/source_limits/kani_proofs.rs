@@ -37,7 +37,7 @@
 //!   (`check_against_spec`, every span and every prior budget) on the LHS
 //!   made of one childless CE of each kind whose `check_expansion` arm can
 //!   run without pushing anything: `(or)` (its factor
-//!   `children.len().max(1)` is 1, source_limits.rs:121), `(and)` (the arm
+//!   `children.len().max(1)` is 1, source_limits.rs:131), `(and)` (the arm
 //!   shared with `exists`, `forall` and `logical`), an ordered pattern
 //!   without constraints, a template pattern without slots and a `test`
 //!   CE. The worklist loop runs exactly once (spec: one node, one
@@ -371,7 +371,7 @@ const EMPTY_LHS: Measures = Measures {
 /// verdict (`check_against_spec`), for
 /// every span (including inverted ones) and every prior budget: an empty
 /// LHS is still charged its source bytes ("Empty-LHS rules still clone
-/// their RHS", source_limits.rs:162).
+/// their RHS", source_limits.rs:172).
 #[kani::proof]
 #[kani::unwind(34)]
 fn check_expansion_empty_lhs_matches_spec() {
@@ -480,7 +480,7 @@ macro_rules! one_node_harnesses {
 }
 
 // One harness per arm of `check_expansion` that a childless CE reaches:
-// `or` (the factor `children.len().max(1)`, source_limits.rs:121), the other
+// `or` (the factor `children.len().max(1)`, source_limits.rs:131), the other
 // groups (`and`; `exists`, `forall` and `logical` share its arm), ordered
 // and template patterns (no constraints, no slots) and `test`.
 one_node_harnesses! {

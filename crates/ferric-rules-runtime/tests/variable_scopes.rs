@@ -125,6 +125,89 @@ fn every_body_rejects_a_bind_of_an_enclosing_loop_variable() {
     );
 }
 
+/// A name such as `?x:n` belongs to the innermost loop or query that defines it:
+/// a loop by the whole name, a query of `?x` as the slot `n` of its member.
+#[test]
+fn a_loop_variable_named_like_a_slot_hides_the_slot_of_an_outer_member() {
+    for (body, expected) in [
+        (
+            r#"(do-for-all-facts ((?x p)) TRUE
+                 (loop-for-count (?x:n 1 2) do (printout t ?x:n " "))
+                 (printout t ?x:n))"#,
+            "1 2 3",
+        ),
+        (
+            r#"(do-for-all-facts ((?x p)) TRUE
+                 (progn$ (?x:n (create$ a ?x:n)) (printout t ?x:n ?x:n-index " ")))"#,
+            "a1 32 ",
+        ),
+        (
+            r#"(do-for-all-facts ((?x p)) (foreach ?x:n (create$ FALSE TRUE) do ?x:n)
+                 (foreach ?x:n (create$ a b) do (printout t ?x:n $?x:n-index " ")))"#,
+            "a1 b2 ",
+        ),
+        (
+            r#"(progn$ (?x:n (create$ a b))
+                 (do-for-all-facts ((?x p)) TRUE (printout t ?x:n))
+                 (do-for-all-facts ((?y p)) TRUE (printout t ?x:n ?y:n))
+                 (printout t ?x:n " "))"#,
+            "3a3a 3b3b ",
+        ),
+        (
+            r#"(do-for-all-facts ((?x p)) TRUE
+                 (progn$ (?x (create$ a b)) (printout t ?x ?x:n " ")))"#,
+            "a3 b3 ",
+        ),
+        (
+            r"(do-for-all-facts ((?x p)) TRUE
+                 (foreach ?x:n (create$ 5 6) (assert (q ?x:n))))
+               (do-for-all-facts ((?f q)) TRUE (printout t ?f:implied))",
+            "(5)(6)",
+        ),
+    ] {
+        let facts = "(deffacts d (p (n 3)))";
+        for source in [
+            format!("{facts} (defrule r => {body})"),
+            format!("{facts} (deffunction f () {body}) (defrule r => (f))"),
+            format!("{facts} (defmethod g () {body}) (defrule r => (g))"),
+        ] {
+            assert_eq!(output(&source), expected, "{source}");
+        }
+    }
+    for (condition, fires) in [
+        (
+            "(any-factp ((?x p)) (progn$ (?x:n (create$ a FALSE)) ?x:n))",
+            false,
+        ),
+        (
+            "(any-factp ((?x p)) (progn$ (?x:m (create$ a FALSE)) ?x:n))",
+            true,
+        ),
+        (
+            "(progn$ (?x:n (create$ a FALSE)) (any-factp ((?x p)) ?x:n))",
+            true,
+        ),
+        (
+            "(any-factp ((?x p)) (foreach ?x:n (create$ a b) (= ?x:n-index 2)))",
+            true,
+        ),
+    ] {
+        for conditions in [
+            format!("(go) (test {condition})"),
+            format!("(go $?z&:{condition})"),
+        ] {
+            let source = format!(
+                "(deffacts d (p (n 3)) (go)) (defrule r {conditions} => (printout t fired))"
+            );
+            assert_eq!(
+                output(&source),
+                if fires { "fired" } else { "" },
+                "{source}"
+            );
+        }
+    }
+}
+
 /// The index that a `progn$` or `foreach` defines hides the body's own local of
 /// that name from reads, but a `bind` in the loop assigns the local.
 #[test]
@@ -195,8 +278,8 @@ fn every_body_rejects_a_variable_it_does_not_define() {
         ("(do-for-fact ((?f p)) TRUE (modify ?f (n ?z)))", "z"),
         ("(if FALSE then ?z)", "z"),
         ("(switch 1 (case ?z then 1))", "z"),
-        ("(loop-for-count (?i 1 ?i) 1)", "i"),
-        ("(loop-for-count (?i 1 2) 1) (printout t ?i)", "i"),
+        ("(loop-for-count (?i 1 ?i) do 1)", "i"),
+        ("(loop-for-count (?i 1 2) do 1) (printout t ?i)", "i"),
         ("(progn$ (?i (create$ a)) 1) (printout t ?i)", "i"),
         (
             "(printout t ?i-index) (progn$ (?i (create$ a)) 1)",
@@ -310,13 +393,28 @@ fn a_variable_name_may_contain_several_colons() {
     ] {
         rejected(rule, &format!("Undefined variable {name} "));
     }
-    // CLIPS loads these. The error replaces a pattern of two fields.
-    for name in ["?x:01", "?x:1.5", "?x:?y"] {
-        rejected(
-            &format!("(defrule r (a {name}) =>)"),
-            "invalid variable name",
-        );
-    }
+    // Whatever follows a colon belongs to the name, in every place that names a
+    // variable. Only a query member may not have a colon in Ferric.
+    assert_eq!(
+        output(
+            r"(deffacts d (a 1 2 3 4))
+               (deffunction f (?p:1 $?q:n)
+                 (loop-for-count (?i:n 1 2) (printout t ?i:n))
+                 (progn$ (?e:f ?q:n) (printout t ?e:f ?e:f-index))
+                 (foreach ?g:h ?q:n (printout t ?g:h ?g:h-index))
+                 ?p:1)
+               (defmethod g ((?m:n INTEGER)) ?m:n)
+               (defrule r ?f:x <- (a ?x:01 ?x:1.5 ?x:?y ?x:+1) (not (b ?x:01)) =>
+                 (assert (b ?x:01))
+                 (printout t (f 7 u) (g 8) ?x:01 ?x:1.5 ?x:?y ?x:+1)
+                 (retract ?f:x))"
+        ),
+        "12u1u1781234"
+    );
+    rejected(
+        "(deffunction f () (any-factp ((?f:n p)) TRUE))",
+        "its name cannot contain a colon",
+    );
 }
 
 /// The calls that no native test replaces are checked in quantified patterns too.

@@ -39,6 +39,7 @@
 mod tracing_support;
 
 pub mod actions;
+mod asserted_facts;
 mod builtin_validation;
 mod callable_names;
 mod callable_validation;
@@ -64,6 +65,7 @@ mod introspection;
 pub mod loader;
 mod matching;
 pub mod modules;
+mod pattern_checks;
 mod pattern_path;
 pub mod qualified_name;
 mod query_cursor;

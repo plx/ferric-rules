@@ -1,6 +1,6 @@
 //! Rule declaration syntax; expression values are checked by the runtime.
 
-use super::{interpret_action_expr_inner, ActionExpr, Atom, InterpretError, SExpr};
+use super::{interpret_action_expr_inner, ActionExpr, Atom, InterpretError, SExpr, Templates};
 
 #[derive(Default)]
 pub(super) struct Declarations {
@@ -12,6 +12,7 @@ pub(super) struct Declarations {
 pub(super) fn interpret(
     elements: &[SExpr],
     index: &mut usize,
+    templates: Templates<'_>,
 ) -> Result<Declarations, InterpretError> {
     let mut result = Declarations::default();
     let mut saw_salience = false;
@@ -48,7 +49,8 @@ pub(super) fn interpret(
                         }
                         result.salience = i32::try_from(*value).expect("validated salience range");
                     } else {
-                        result.salience_expression = Some(interpret_action_expr_inner(&fields[1])?);
+                        result.salience_expression =
+                            Some(interpret_action_expr_inner(&fields[1], templates)?);
                     }
                 }
                 Some("auto-focus") => {

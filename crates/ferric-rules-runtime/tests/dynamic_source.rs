@@ -33,6 +33,54 @@ fn eval_and_assert_string_evaluate_first_form_and_ignore_trailing_source() {
     assert_eq!(engine.fact_count(), 2);
 }
 
+/// As in CLIPS 6.30, the rule goes on. In a construct, Ferric's error says that the
+/// deftemplate is hidden.
+#[test]
+fn assert_string_returns_false_for_a_relation_that_is_refused() {
+    const MODULE: &str = "\n[MODULDEF1] Illegal use of the module specifier.\n";
+    let reserved = "\n[PATTERN1] The symbol and has special meaning\nand may not be used as a relation name.\n";
+    for (fact, notice) in [
+        ("(A::item (v 1))", MODULE),
+        ("(A::item 1)", MODULE),
+        ("(A::other 1)", MODULE),
+        ("(A::item (v (nosuch)) (assert (and)))", MODULE),
+        ("(A::item (v ?) (and))", MODULE),
+        ("(b (assert (A::item (v 1))))", MODULE),
+        ("(and 1)", reserved),
+        ("(b (assert (and 1)))", reserved),
+    ] {
+        let engine = run(&format!(
+            r#"(defmodule A) (deftemplate A::item (slot v))
+               (defrule MAIN::r => (printout t (assert-string "{fact}") after))"#
+        ));
+        assert_eq!(engine.get_output("t"), Some("FALSEafter"), "{fact}");
+        assert_eq!(engine.get_output("werror"), Some(notice), "{fact}");
+        assert_eq!(engine.facts().unwrap().count(), 0, "{fact}");
+    }
+    let source = "(defmodule A) (deftemplate A::item (slot v))
+         (defrule MAIN::r => (assert (A::item (v 1))))";
+    let error = Engine::with_rules(source).err().unwrap().to_string();
+    assert!(
+        error.contains("is not visible from module `MAIN`"),
+        "{error}"
+    );
+}
+
+/// The error is told by its kind, whatever names or texts the fact quotes.
+#[test]
+fn assert_string_errors_that_quote_a_notice_are_not_taken_for_it() {
+    let source = r#"(defrule r => (assert-string "(a (x[MODULDEF1] 1))"))"#;
+    let mut engine = Engine::with_rules(source).unwrap();
+    let result = engine.run(RunLimit::Count(30)).unwrap();
+    assert_eq!(result.halt_reason, HaltReason::ActionError);
+    assert_eq!(engine.get_output("werror"), None);
+    let error = engine.action_diagnostics()[0].to_string();
+    assert!(
+        error.contains("Missing function declaration for x[MODULDEF1]"),
+        "{error}"
+    );
+}
+
 #[test]
 fn build_installs_executable_constructs_during_a_run() {
     let engine = run(r#"(defrule run =>
@@ -84,7 +132,7 @@ fn dynamic_source_retains_effect_restrictions_and_loop_limits() {
     config.max_action_loop_iterations = 3;
     let mut engine = Engine::new(config);
     engine
-        .load_str(r#"(defrule run => (loop-for-count 2 (eval "(loop-for-count 2 1)")))"#)
+        .load_str(r#"(defrule run => (loop-for-count 2 (eval "(loop-for-count 2 do 1)")))"#)
         .unwrap();
     engine.reset().unwrap();
     assert_eq!(
@@ -346,4 +394,29 @@ fn eval_declares_the_implied_templates_it_parses() {
         engine.get_output("t"),
         Some("(initial-fact)\n(initial-fact hidden other) (implied)\n")
     );
+}
+
+/// A rejected definition leaves an empty function if anything calls it. A call in
+/// a salience is only found in the source of the rule, which has to be read with
+/// the templates in mind: `assert` and `if` are slots here.
+#[test]
+fn a_function_named_in_a_salience_is_in_use_whatever_the_slots_are_called() {
+    let mut engine = Engine::with_rules(
+        "(deftemplate t (slot assert) (slot if))
+         (deffunction f () 1)
+         (deffunction g () 1)
+         (deffunction unused () 1)
+         (defrule r (declare (salience (f))) => (assert (t (assert 1))))
+         (defrule s (declare (salience (progn (assert (t (if 2))) (g)))) =>)",
+    )
+    .unwrap();
+    for (name, remains) in [("f", true), ("g", true), ("unused", false)] {
+        let source = format!("(deffunction {name} () (missing))");
+        assert!(engine.load_str(&source).is_err());
+        assert_eq!(
+            engine.eval_str(&format!("({name})")).is_ok(),
+            remains,
+            "{name}"
+        );
+    }
 }

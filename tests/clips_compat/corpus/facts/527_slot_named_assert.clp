@@ -1,0 +1,17 @@
+; In a fact of a template, a list that starts with `assert` is a slot.
+(deftemplate t (slot assert) (multislot more))
+(deffunction f () 7)
+(defrule values (declare (salience 5))
+  => (assert (t (assert 1)) (t (assert 2) (more a b))))
+(defrule calls (declare (salience 4))
+  => (assert (t (assert (f))) (t (assert (+ 1 2)) (more (f)))))
+(defrule introduced (declare (salience 3))
+  => (assert (t (assert =(f)) (more 1 =(f) (f)))))
+(defrule functions (declare (salience 2))
+  => (assert (t (assert (and TRUE FALSE))) (t (assert (MAIN::f)) (more 2))))
+; In an ordered fact it is a call.
+(defrule ordered (declare (salience 1))
+  => (assert (o (assert (x 1)))))
+(defrule changed ?f <- (t (assert 1))
+  => (modify ?f (assert (f)) (more x)))
+(defrule show (declare (salience -1)) => (facts))

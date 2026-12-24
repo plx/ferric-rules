@@ -662,3 +662,53 @@ def test_introspection_notice_flag_requires_success_and_boolean(tmp_path, value,
             "unused",
             1,
         )
+
+
+RELATION_NOTICES = (
+    "\n[MODULDEF1] Illegal use of the module specifier.\n"
+    "\n[PATTERN1] The symbol or has special meaning\nand may not be used as a relation name.\n"
+)
+
+
+def test_relation_notices_require_opt_in_and_remain_in_captured_output():
+    output = f"before{RELATION_NOTICES}FALSE\n"
+    assert (
+        extract_output(
+            f"BEGIN\n{output}END\n", "", "BEGIN", "END", recoverable_relation_notices=True
+        )
+        == output
+    )
+    with pytest.raises(ReferenceFailure, match="runtime diagnostic"):
+        extract_output(f"BEGIN\n{output}END\n", "", "BEGIN", "END")
+    with pytest.raises(ReferenceFailure, match="expected a recoverable"):
+        extract_output("BEGIN\nclean\nEND\n", "", "BEGIN", "END", recoverable_relation_notices=True)
+
+
+@pytest.mark.parametrize(
+    "unexpected",
+    [
+        "\n[PATTERN1] The symbol or has special meaning\nand may not be used as a rule name.\n",
+        "\n[MODULDEF1] different notice\n",
+        "\n[PRNTUTIL2] Syntax Error:  Check appropriate syntax for RHS patterns.\n",
+    ],
+)
+def test_relation_notice_allowance_does_not_mask_other_messages(unexpected):
+    with pytest.raises(ReferenceFailure, match="runtime diagnostic"):
+        extract_output(
+            f"BEGIN\n{RELATION_NOTICES}{unexpected}END\n",
+            "",
+            "BEGIN",
+            "END",
+            recoverable_relation_notices=True,
+        )
+
+
+@pytest.mark.parametrize("value,error", [("true", None), (True, "load"), (True, "run")])
+def test_relation_notice_flag_requires_success_and_boolean(tmp_path, value, error):
+    with pytest.raises(ReferenceFailure, match="requires a successful run"):
+        run_reference(
+            tmp_path,
+            {"path": "facts/a.clp", "recoverable_relation_notices": value, "error": error},
+            "unused",
+            1,
+        )

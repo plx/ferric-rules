@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use ferric_rules_core::{Fact, OrderedFact, Symbol, TemplateFact, TemplateId, Value};
 use ferric_rules_parser::{
-    interpret_action_exprs, ActionExpr, Atom, Connective, FactBody, FactValue, FunctionCall, SExpr,
-    SlotType, Span,
+    asserted_relation, interpret_asserted_fields, ActionExpr, Atom, FactBody, FactValue,
+    FunctionCall, SExpr, SlotType, Span,
 };
 
 use crate::engine::{Engine, FactIdentity};
@@ -147,7 +147,7 @@ fn invalid_at(span: Span, message: &str) -> LoadError {
     ))
 }
 
-fn expression_span(expression: &ActionExpr) -> Span {
+pub(crate) fn expression_span(expression: &ActionExpr) -> Span {
     match expression {
         ActionExpr::Literal(literal) => literal.span,
         ActionExpr::FunctionCall(call) => call.span,
@@ -188,18 +188,12 @@ fn fact_expression(value: &FactValue, literal_only: bool) -> Result<ActionExpr, 
     }
 }
 
-/// Whether CLIPS takes a field of a `load-facts` file as a value. It reads `:`
-/// and `<-` there as symbols.
+/// Whether CLIPS takes a field of a `load-facts` file as a value. It refuses
+/// the `=` that would introduce an expression.
 fn is_literal(field: &SExpr) -> bool {
     match field.as_atom() {
-        Some(
-            Atom::Integer(_)
-            | Atom::Float(_)
-            | Atom::String(_)
-            | Atom::Symbol(_)
-            | Atom::InstanceName(_)
-            | Atom::Connective(Connective::Colon | Connective::Assign),
-        ) => true,
+        Some(Atom::Symbol(symbol)) => symbol != "=",
+        Some(Atom::Integer(_) | Atom::Float(_) | Atom::String(_) | Atom::InstanceName(_)) => true,
         Some(Atom::SingleVar(_) | Atom::MultiVar(_) | Atom::GlobalVar(_) | Atom::Connective(_))
         | None => false,
     }
@@ -226,6 +220,7 @@ impl Engine {
                         false,
                     );
                 }
+                self.check_relation_qualifier(&fact.relation, module, &fact.span)?;
                 let fields = fact
                     .values
                     .iter()
@@ -251,13 +246,15 @@ impl Engine {
                         })
                         .collect::<Result<Vec<_>, LoadError>>()?;
                     self.prepare_template_initializer(template_id, &slots, fact.span, module, false)
-                } else if literal_only {
-                    // `load-facts` has no ordered-expression reading of slot lists.
-                    Err(invalid_at(
-                        fact.span,
-                        &format!("unknown template `{}`", fact.template),
-                    ))
                 } else {
+                    self.check_relation_qualifier(&fact.template, module, &fact.span)?;
+                    if literal_only {
+                        // `load-facts` has no ordered-expression reading of slot lists.
+                        return Err(invalid_at(
+                            fact.span,
+                            &format!("unknown template `{}`", fact.template),
+                        ));
+                    }
                     let fields = fact
                         .slot_values
                         .iter()
@@ -320,7 +317,7 @@ impl Engine {
             // Only the end of a slot shows that it is empty or holds a value
             // its constraints refuse.
             let refused = (single && values.is_empty())
-                || interpret_action_exprs(values).is_ok_and(|values| {
+                || interpret_asserted_fields(values, &|_| false).is_ok_and(|values| {
                     template
                         .validate_supplied_slot(index, &values, &self.symbol_table)
                         .is_err()
@@ -342,10 +339,10 @@ impl Engine {
             .as_list()
             .filter(|fields| !fields.is_empty())
             .ok_or_else(|| LoadError::InvalidAssert("expected nonempty fact list".to_owned()))?;
-        let name = fields[0]
-            .as_symbol()
-            .ok_or_else(|| LoadError::InvalidAssert("fact relation must be a symbol".to_owned()))?;
+        let name = asserted_relation(&fields[0])
+            .map_err(|error| LoadError::InvalidAssert(error.to_string()))?;
         let module = self.module_registry.current_module();
+        let templates = |name: &str| self.resolve_template_id(name, module).is_ok();
         if let Some(template_id) = self.initializer_template(name, module)? {
             let slots = fields[1..]
                 .iter()
@@ -359,14 +356,17 @@ impl Engine {
                     })?;
                     Ok(FunctionCall {
                         name: name.to_owned(),
-                        args: interpret_action_exprs(&values[1..]).map_err(LoadError::Interpret)?,
+                        args: interpret_asserted_fields(&values[1..], &templates)
+                            .map_err(LoadError::Interpret)?,
                         span: slot.span(),
                     })
                 })
                 .collect::<Result<Vec<_>, LoadError>>()?;
             self.prepare_template_initializer(template_id, &slots, expression.span(), module, true)
         } else {
-            let values = interpret_action_exprs(&fields[1..]).map_err(LoadError::Interpret)?;
+            self.check_relation_qualifier(name, module, &fields[0].span())?;
+            let values = interpret_asserted_fields(&fields[1..], &templates)
+                .map_err(LoadError::Interpret)?;
             self.prepare_ordered_initializer(name, &values, module, true)
         }
     }
@@ -424,6 +424,7 @@ impl Engine {
         context: &str,
         top_level: bool,
     ) -> Result<RuntimeExpr, LoadError> {
+        self.check_asserted_facts(expression, module)?;
         self.declare_expression_query_order(std::iter::once(expression), module)?;
         self.validate_source_default_control(expression, module, context)?;
         crate::callable_validation::validate_iterator_binds_with_templates(
@@ -456,6 +457,7 @@ impl Engine {
         expression: &ActionExpr,
         module: ModuleId,
     ) -> Result<RuntimeExpr, LoadError> {
+        self.check_asserted_facts(expression, module)?;
         self.validate_source_default_control(expression, module, "salience")?;
         // Salience is evaluated immediately. An unbound local fails when read,
         // preserving any preceding expression effects, as CLIPS does.
@@ -508,6 +510,7 @@ impl Engine {
         module: ModuleId,
         allow_local_reads: bool,
     ) -> Result<RuntimeExpr, LoadError> {
+        self.check_asserted_facts(expression, module)?;
         if !allow_local_reads {
             crate::variable_validation::check_closed_expression(
                 self,

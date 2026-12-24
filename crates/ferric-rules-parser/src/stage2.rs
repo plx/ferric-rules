@@ -143,6 +143,23 @@ pub struct FunctionCall {
 
 const FACT_SLOT_REF_FN: &str = "__fact_slot_ref";
 
+impl FunctionCall {
+    /// The member and the slot, if this call stands for `?member:slot`.
+    fn slot_reference(&self) -> Option<(&str, &str)> {
+        match self.args.as_slice() {
+            [ActionExpr::Variable(member, _), ActionExpr::Literal(slot)]
+                if self.name == FACT_SLOT_REF_FN =>
+            {
+                match &slot.value {
+                    LiteralKind::Symbol(slot) => Some((member, slot)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 /// A fact-query member and its source-ordered template restriction expressions.
 ///
 /// Symbol literals name declarations resolved when the containing construct is
@@ -202,6 +219,11 @@ pub enum ActionExpr {
         list_expr: Box<ActionExpr>,
         body: Vec<ActionExpr>,
         span: Span,
+        /// Whether the source says `foreach`, for diagnostics (see
+        /// [`field_loop_name`]). It has no other meaning, and a snapshot does
+        /// not contain it.
+        #[cfg_attr(feature = "serde", serde(skip))]
+        foreach: bool,
     },
     /// CLIPS fact-query macro forms:
     /// - `(do-for-fact ((?v tmpl)) <query> <action>*)`
@@ -240,71 +262,98 @@ pub enum ActionExpr {
 /// snapshots of such loops contain.
 pub const UNNAMED_FIELD: &str = " ";
 
-impl ActionExpr {
-    /// Push this expression's direct subexpressions onto `pending`, for an
-    /// iterative walk of the tree.
-    pub fn push_children<'a>(&'a self, pending: &mut Vec<&'a ActionExpr>) {
-        match self {
-            ActionExpr::FunctionCall(call) => pending.extend(&call.args),
-            ActionExpr::If {
-                condition,
-                then_actions,
-                else_actions,
-                ..
-            } => {
-                pending.push(condition);
-                pending.extend(then_actions);
-                pending.extend(else_actions);
-            }
-            ActionExpr::While {
-                condition, body, ..
-            } => {
-                pending.push(condition);
-                pending.extend(body);
-            }
-            ActionExpr::LoopForCount {
-                start, end, body, ..
-            } => {
-                pending.push(start);
-                pending.push(end);
-                pending.extend(body);
-            }
-            ActionExpr::Progn {
-                list_expr, body, ..
-            } => {
-                pending.push(list_expr);
-                pending.extend(body);
-            }
-            ActionExpr::QueryAction {
-                bindings,
-                query,
-                body,
-                ..
-            } => {
-                for binding in bindings {
-                    pending.extend(&binding.restrictions);
+/// A method that pushes an expression's direct subexpressions onto a stack, by
+/// shared or by mutable reference.
+macro_rules! push_children {
+    ($(#[$documentation:meta])* $name:ident $(, $mutable:tt)?) => {
+        $(#[$documentation])*
+        pub fn $name<'a>(&'a $($mutable)? self, pending: &mut Vec<&'a $($mutable)? ActionExpr>) {
+            match self {
+                ActionExpr::FunctionCall(FunctionCall { args, .. }) => pending.extend(args),
+                ActionExpr::If {
+                    condition,
+                    then_actions,
+                    else_actions,
+                    ..
+                } => {
+                    pending.push(condition);
+                    pending.extend(then_actions);
+                    pending.extend(else_actions);
                 }
-                pending.push(query);
-                pending.extend(body);
-            }
-            ActionExpr::Switch {
-                expr,
-                cases,
-                default,
-                ..
-            } => {
-                pending.push(expr);
-                for (value, actions) in cases {
-                    pending.push(value);
-                    pending.extend(actions);
+                ActionExpr::While {
+                    condition, body, ..
+                } => {
+                    pending.push(condition);
+                    pending.extend(body);
                 }
-                if let Some(actions) = default {
-                    pending.extend(actions);
+                ActionExpr::LoopForCount {
+                    start, end, body, ..
+                } => {
+                    pending.push(start);
+                    pending.push(end);
+                    pending.extend(body);
                 }
-            }
-            ActionExpr::Literal(..) | ActionExpr::Variable(..) | ActionExpr::GlobalVariable(..) => {
+                ActionExpr::Progn {
+                    list_expr, body, ..
+                } => {
+                    pending.push(list_expr);
+                    pending.extend(body);
+                }
+                ActionExpr::QueryAction {
+                    bindings,
+                    query,
+                    body,
+                    ..
+                } => {
+                    for QueryBinding { restrictions, .. } in bindings {
+                        pending.extend(restrictions);
+                    }
+                    pending.push(query);
+                    pending.extend(body);
+                }
+                ActionExpr::Switch {
+                    expr,
+                    cases,
+                    default,
+                    ..
+                } => {
+                    pending.push(expr);
+                    for (value, actions) in cases {
+                        pending.push(value);
+                        pending.extend(actions);
+                    }
+                    if let Some(actions) = default {
+                        pending.extend(actions);
+                    }
+                }
+                ActionExpr::Literal(..)
+                | ActionExpr::Variable(..)
+                | ActionExpr::GlobalVariable(..) => {}
             }
         }
+    };
+}
+
+/// The name of the function that an [`ActionExpr::Progn`] calls.
+#[must_use]
+pub const fn field_loop_name(foreach: bool) -> &'static str {
+    if foreach {
+        "foreach"
+    } else {
+        "progn$"
+    }
+}
+
+impl ActionExpr {
+    push_children! {
+        /// Push this expression's direct subexpressions onto `pending`, for an
+        /// iterative walk of the tree.
+        push_children
+    }
+
+    push_children! {
+        /// [`Self::push_children`], to change the subexpressions.
+        push_children_mut, mut
     }
 }
 
@@ -686,6 +735,15 @@ pub enum InterpretErrorKind {
     InvalidStructure,
     /// S-expression list nesting exceeded the shared parser safety limit.
     NestingDepthExceeded,
+    /// The name of a conditional element, or `object`, names a relation or a
+    /// deftemplate.
+    ReservedName,
+    /// The first item of a call is no symbol, or there is none.
+    FunctionName,
+    /// A constant, variable or call is missing where an operand must be one.
+    ExpectedExpression,
+    /// Two members of a fact query have the same name.
+    DuplicateQueryMember,
 }
 
 impl InterpretError {
@@ -738,6 +796,14 @@ impl InterpretError {
             span,
             kind: InterpretErrorKind::MissingElement,
             suggestions: Vec::new(),
+        }
+    }
+
+    /// Creates an error for a missing operand of a special form.
+    fn missing_operand(what: &str, span: Span) -> Self {
+        Self {
+            kind: InterpretErrorKind::ExpectedExpression,
+            ..Self::missing(what, span)
         }
     }
 
@@ -799,9 +865,25 @@ fn push_interpret_error(
     config.strict
 }
 
+/// Whether a relation names a deftemplate where the source is read. As CLIPS
+/// does, the parser then takes the lists in an asserted fact for slots, even if
+/// the name of a slot is that of a special form, such as `if`.
+pub type Templates<'a> = &'a dyn Fn(&str) -> bool;
+
+const NO_TEMPLATES: Templates<'static> = &|_| false;
+
 /// Interpret a slice of S-expressions into typed constructs.
-#[allow(clippy::too_many_lines)] // Dispatch table grows as constructs are added; each arm is small
 pub fn interpret_constructs(sexprs: &[SExpr], config: &InterpreterConfig) -> InterpretResult {
+    interpret_constructs_with(sexprs, config, NO_TEMPLATES)
+}
+
+/// Like [`interpret_constructs`], where some deftemplates are known.
+#[allow(clippy::too_many_lines)] // Dispatch table grows as constructs are added; each arm is small
+pub fn interpret_constructs_with(
+    sexprs: &[SExpr],
+    config: &InterpreterConfig,
+    templates: Templates<'_>,
+) -> InterpretResult {
     let mut result = InterpretResult::default();
 
     for sexpr in sexprs {
@@ -867,7 +949,7 @@ pub fn interpret_constructs(sexprs: &[SExpr], config: &InterpreterConfig) -> Int
 
         // Dispatch on keyword
         match keyword {
-            "defrule" => match interpret_rule(&list[1..], sexpr.span()) {
+            "defrule" => match interpret_rule(&list[1..], sexpr.span(), templates) {
                 Ok(construct) => result.constructs.push(Construct::Rule(construct)),
                 Err(err) => {
                     if push_interpret_error(&mut result, config, err) {
@@ -875,7 +957,7 @@ pub fn interpret_constructs(sexprs: &[SExpr], config: &InterpreterConfig) -> Int
                     }
                 }
             },
-            "deftemplate" => match interpret_template(&list[1..], sexpr.span()) {
+            "deftemplate" => match interpret_template(&list[1..], sexpr.span(), templates) {
                 Ok(construct) => result.constructs.push(Construct::Template(construct)),
                 Err(err) => {
                     if push_interpret_error(&mut result, config, err) {
@@ -883,7 +965,7 @@ pub fn interpret_constructs(sexprs: &[SExpr], config: &InterpreterConfig) -> Int
                     }
                 }
             },
-            "deffacts" => match interpret_facts(&list[1..], sexpr.span()) {
+            "deffacts" => match interpret_facts(&list[1..], sexpr.span(), templates) {
                 Ok(construct) => result.constructs.push(Construct::Facts(construct)),
                 Err(err) => {
                     if push_interpret_error(&mut result, config, err) {
@@ -891,7 +973,7 @@ pub fn interpret_constructs(sexprs: &[SExpr], config: &InterpreterConfig) -> Int
                     }
                 }
             },
-            "deffunction" => match interpret_function(&list[1..], sexpr.span()) {
+            "deffunction" => match interpret_function(&list[1..], sexpr.span(), templates) {
                 Ok(construct) => result.constructs.push(Construct::Function(construct)),
                 Err(err) => {
                     if push_interpret_error(&mut result, config, err) {
@@ -899,7 +981,7 @@ pub fn interpret_constructs(sexprs: &[SExpr], config: &InterpreterConfig) -> Int
                     }
                 }
             },
-            "defglobal" => match interpret_global(&list[1..], sexpr.span()) {
+            "defglobal" => match interpret_global(&list[1..], sexpr.span(), templates) {
                 Ok(construct) => result.constructs.push(Construct::Global(construct)),
                 Err(err) => {
                     if push_interpret_error(&mut result, config, err) {
@@ -923,7 +1005,7 @@ pub fn interpret_constructs(sexprs: &[SExpr], config: &InterpreterConfig) -> Int
                     }
                 }
             },
-            "defmethod" => match interpret_method(&list[1..], sexpr.span()) {
+            "defmethod" => match interpret_method(&list[1..], sexpr.span(), templates) {
                 Ok(construct) => result.constructs.push(Construct::Method(construct)),
                 Err(err) => {
                     if push_interpret_error(&mut result, config, err) {
@@ -989,7 +1071,11 @@ fn parse_optional_comment(elements: &[SExpr], idx: &mut usize) -> Option<String>
 /// - LHS patterns
 /// - `=>` separator
 /// - RHS actions
-fn interpret_rule(elements: &[SExpr], span: Span) -> Result<RuleConstruct, InterpretError> {
+fn interpret_rule(
+    elements: &[SExpr],
+    span: Span,
+    templates: Templates<'_>,
+) -> Result<RuleConstruct, InterpretError> {
     if elements.is_empty() {
         return Err(InterpretError::missing("rule name", span));
     }
@@ -1007,7 +1093,7 @@ fn interpret_rule(elements: &[SExpr], span: Span) -> Result<RuleConstruct, Inter
         salience,
         salience_expression,
         auto_focus,
-    } = rule_declarations::interpret(elements, &mut idx)?;
+    } = rule_declarations::interpret(elements, &mut idx, templates)?;
 
     // Find the => separator
     let arrow_pos = elements[idx..]
@@ -1024,7 +1110,7 @@ fn interpret_rule(elements: &[SExpr], span: Span) -> Result<RuleConstruct, Inter
     let rhs_elements = &elements[arrow_idx + 1..];
     let mut actions = Vec::new();
     for rhs_expr in rhs_elements {
-        actions.push(interpret_action(rhs_expr)?);
+        actions.push(interpret_action(rhs_expr, templates)?);
     }
 
     Ok(RuleConstruct {
@@ -1045,7 +1131,11 @@ fn interpret_rule(elements: &[SExpr], span: Span) -> Result<RuleConstruct, Inter
 /// - name (symbol)
 /// - optional comment (string)
 /// - slot definitions
-fn interpret_template(elements: &[SExpr], span: Span) -> Result<TemplateConstruct, InterpretError> {
+fn interpret_template(
+    elements: &[SExpr],
+    span: Span,
+    templates: Templates<'_>,
+) -> Result<TemplateConstruct, InterpretError> {
     if elements.is_empty() {
         return Err(InterpretError::missing("template name", span));
     }
@@ -1055,6 +1145,10 @@ fn interpret_template(elements: &[SExpr], span: Span) -> Result<TemplateConstruc
         .as_symbol()
         .ok_or_else(|| InterpretError::expected("template name (symbol)", elements[0].span()))?
         .to_string();
+    let local_name = name
+        .split_once("::")
+        .map_or(name.as_str(), |(_, local)| local);
+    reject_reserved_name(local_name, "a deftemplate name", elements[0].span())?;
 
     let mut idx = 1;
     let comment = parse_optional_comment(elements, &mut idx);
@@ -1062,7 +1156,7 @@ fn interpret_template(elements: &[SExpr], span: Span) -> Result<TemplateConstruc
     // Parse slot definitions
     let mut slots = Vec::new();
     for slot_expr in &elements[idx..] {
-        slots.push(interpret_slot_definition(slot_expr)?);
+        slots.push(interpret_slot_definition(slot_expr, templates)?);
     }
 
     Ok(TemplateConstruct {
@@ -1079,7 +1173,11 @@ fn interpret_template(elements: &[SExpr], span: Span) -> Result<TemplateConstruc
 /// - name (symbol)
 /// - optional comment (string)
 /// - fact bodies
-fn interpret_facts(elements: &[SExpr], span: Span) -> Result<FactsConstruct, InterpretError> {
+fn interpret_facts(
+    elements: &[SExpr],
+    span: Span,
+    templates: Templates<'_>,
+) -> Result<FactsConstruct, InterpretError> {
     if elements.is_empty() {
         return Err(InterpretError::missing("facts name", span));
     }
@@ -1096,7 +1194,7 @@ fn interpret_facts(elements: &[SExpr], span: Span) -> Result<FactsConstruct, Int
     // Parse fact bodies
     let mut facts = Vec::new();
     for fact_expr in &elements[idx..] {
-        facts.push(interpret_fact_body(fact_expr)?);
+        facts.push(interpret_fact_body(fact_expr, templates)?);
     }
 
     Ok(FactsConstruct {
@@ -1119,7 +1217,11 @@ fn interpret_facts(elements: &[SExpr], span: Span) -> Result<FactsConstruct, Int
 /// - parameter list (a list of `?name` and optionally a trailing `$?name`)
 /// - one or more body expressions
 #[allow(clippy::too_many_lines)] // Parameter and body parsing sections keep the logic clear inline
-fn interpret_function(elements: &[SExpr], span: Span) -> Result<FunctionConstruct, InterpretError> {
+fn interpret_function(
+    elements: &[SExpr],
+    span: Span,
+    templates: Templates<'_>,
+) -> Result<FunctionConstruct, InterpretError> {
     if elements.is_empty() {
         return Err(InterpretError {
             message: "deffunction requires a name".to_string(),
@@ -1173,7 +1275,7 @@ fn interpret_function(elements: &[SExpr], span: Span) -> Result<FunctionConstruc
             }
         }
         match param_expr.as_atom() {
-            Some(Atom::SingleVar(var_name)) => {
+            Some(Atom::SingleVar(var_name)) if !var_name.is_empty() => {
                 if wildcard_parameter.is_some() {
                     return Err(InterpretError {
                         message: "regular parameters cannot follow a wildcard parameter"
@@ -1185,7 +1287,7 @@ fn interpret_function(elements: &[SExpr], span: Span) -> Result<FunctionConstruc
                 }
                 parameters.push(var_name.clone());
             }
-            Some(Atom::MultiVar(var_name)) => {
+            Some(Atom::MultiVar(var_name)) if !var_name.is_empty() => {
                 if wildcard_parameter.is_some() {
                     return Err(InterpretError {
                         message: "only one wildcard parameter is allowed".to_string(),
@@ -1208,7 +1310,7 @@ fn interpret_function(elements: &[SExpr], span: Span) -> Result<FunctionConstruc
         }
     }
 
-    let body = interpret_action_expr_sequence(&elements[idx..])?;
+    let body = interpret_action_expr_sequence(&elements[idx..], templates)?;
 
     Ok(FunctionConstruct {
         name,
@@ -1230,7 +1332,11 @@ fn interpret_function(elements: &[SExpr], span: Span) -> Result<FunctionConstruc
 /// `?*name* = <value-expression>`
 ///
 /// At least one global definition is required.
-fn interpret_global(elements: &[SExpr], span: Span) -> Result<GlobalConstruct, InterpretError> {
+fn interpret_global(
+    elements: &[SExpr],
+    span: Span,
+    templates: Templates<'_>,
+) -> Result<GlobalConstruct, InterpretError> {
     let mut globals = Vec::new();
     let mut idx = 0;
 
@@ -1263,7 +1369,7 @@ fn interpret_global(elements: &[SExpr], span: Span) -> Result<GlobalConstruct, I
         let def_span = elements[idx].span();
         idx += 1;
 
-        // Expect `=` sign (may be Symbol("=") or Connective(Equals))
+        // Expect `=` sign
         if idx >= elements.len() {
             return Err(InterpretError {
                 message: format!("expected `=` after ?*{global_name}*"),
@@ -1273,12 +1379,7 @@ fn interpret_global(elements: &[SExpr], span: Span) -> Result<GlobalConstruct, I
             });
         }
 
-        let is_equals = match elements[idx].as_atom() {
-            Some(Atom::Symbol(s)) => s == "=",
-            Some(Atom::Connective(Connective::Equals)) => true,
-            _ => false,
-        };
-        if !is_equals {
+        if elements[idx].as_symbol() != Some("=") {
             return Err(InterpretError {
                 message: format!(
                     "expected `=` after ?*{global_name}*, found {:?}",
@@ -1301,7 +1402,7 @@ fn interpret_global(elements: &[SExpr], span: Span) -> Result<GlobalConstruct, I
             });
         }
 
-        let value = interpret_action_expr_inner(&elements[idx])?;
+        let value = interpret_action_expr_inner(&elements[idx], templates)?;
         idx += 1;
 
         globals.push(GlobalDefinition {
@@ -1378,7 +1479,7 @@ fn interpret_module(elements: &[SExpr], span: Span) -> Result<ModuleConstruct, I
 
         match keyword {
             "export" => {
-                let spec = interpret_module_spec(&spec_list[1..], elements[idx].span())?;
+                let spec = interpret_module_spec(&spec_list[1..], "export", elements[idx].span())?;
                 exports.push(spec);
             }
             "import" => {
@@ -1407,64 +1508,84 @@ fn interpret_module(elements: &[SExpr], span: Span) -> Result<ModuleConstruct, I
     })
 }
 
-/// Parse a module spec like `?ALL`, `?NONE`, or `deftemplate name1 name2`.
-fn interpret_module_spec(elements: &[SExpr], span: Span) -> Result<ModuleSpec, InterpretError> {
-    if elements.is_empty() {
-        return Err(InterpretError::missing("export specification", span));
-    }
+/// The construct types that a module can export and import. Ferric has no
+/// classes, but as in CLIPS a specification may name them.
+const PORT_CONSTRUCTS: [&str; 5] = [
+    "deftemplate",
+    "defglobal",
+    "deffunction",
+    "defgeneric",
+    "defclass",
+];
 
-    // Check for ?ALL or ?NONE (single-field variables in the parser)
-    if let Some(atom) = elements[0].as_atom() {
-        match atom {
-            Atom::SingleVar(v) if v == "ALL" => return Ok(ModuleSpec::All),
-            Atom::SingleVar(v) if v == "NONE" => return Ok(ModuleSpec::None),
-            // Also handle as symbols in case parser treats them differently
-            Atom::Symbol(s) if s == "?ALL" => return Ok(ModuleSpec::All),
-            Atom::Symbol(s) if s == "?NONE" => return Ok(ModuleSpec::None),
-            _ => {}
-        }
+/// Parse a module spec: `?ALL`, `?NONE`, or a construct type followed by `?ALL`,
+/// `?NONE` or names. `keyword` is `export` or `import`.
+fn interpret_module_spec(
+    elements: &[SExpr],
+    keyword: &str,
+    span: Span,
+) -> Result<ModuleSpec, InterpretError> {
+    let [first, rest @ ..] = elements else {
+        return Err(InterpretError::missing(
+            &format!("{keyword} specification"),
+            span,
+        ));
+    };
+    if let Some(all) = port_wildcard(first) {
+        return match rest.first() {
+            None if all => Ok(ModuleSpec::All),
+            None => Ok(ModuleSpec::None),
+            Some(extra) => Err(InterpretError::invalid(
+                &format!("{keyword} specification: nothing can follow ?ALL or ?NONE"),
+                extra.span(),
+            )),
+        };
     }
-
-    // Otherwise: construct-type followed by names
-    let construct_type = elements[0]
+    let construct_type = first
         .as_symbol()
+        .filter(|name| PORT_CONSTRUCTS.contains(name))
         .ok_or_else(|| {
-            InterpretError::expected("construct type (symbol) or ?ALL/?NONE", elements[0].span())
-        })?
-        .to_string();
-
-    let mut names = Vec::new();
-    for elem in &elements[1..] {
-        // Names can also be ?ALL or ?NONE for construct-type-level wildcards
-        if let Some(atom) = elem.as_atom() {
-            match atom {
-                Atom::SingleVar(v) if v == "ALL" => {
-                    // (export deftemplate ?ALL) — export all deftemplates
-                    return Ok(ModuleSpec::Specific {
-                        construct_type,
-                        names: vec!["?ALL".to_string()],
-                    });
-                }
-                Atom::SingleVar(v) if v == "NONE" => {
-                    return Ok(ModuleSpec::Specific {
-                        construct_type,
-                        names: vec!["?NONE".to_string()],
-                    });
-                }
-                _ => {}
-            }
+            InterpretError::expected(
+                &format!(
+                    "?ALL, ?NONE or a construct type ({}) in {keyword} specification",
+                    PORT_CONSTRUCTS.join(", ")
+                ),
+                first.span(),
+            )
+        })?;
+    let names = match rest {
+        [] => {
+            return Err(InterpretError::missing(
+                &format!("?ALL, ?NONE or a construct name after `{construct_type}`"),
+                span,
+            ));
         }
-        let name = elem
-            .as_symbol()
-            .ok_or_else(|| InterpretError::expected("construct name (symbol)", elem.span()))?
-            .to_string();
-        names.push(name);
-    }
-
+        [only] if port_wildcard(only).is_some() => {
+            let all = port_wildcard(only) == Some(true);
+            vec![if all { "?ALL" } else { "?NONE" }.to_string()]
+        }
+        names => names
+            .iter()
+            .map(|name| {
+                name.as_symbol()
+                    .map(str::to_owned)
+                    .ok_or_else(|| InterpretError::expected("construct name (symbol)", name.span()))
+            })
+            .collect::<Result<_, _>>()?,
+    };
     Ok(ModuleSpec::Specific {
-        construct_type,
+        construct_type: construct_type.to_string(),
         names,
     })
+}
+
+/// Whether `expr` is `?ALL` (true) or `?NONE` (false).
+fn port_wildcard(expr: &SExpr) -> Option<bool> {
+    match single_variable(expr)? {
+        "ALL" => Some(true),
+        "NONE" => Some(false),
+        _ => None,
+    }
 }
 
 /// Parse an import spec like `MODULE-NAME ?ALL` or `MODULE-NAME deftemplate name1`.
@@ -1485,7 +1606,7 @@ fn interpret_import_spec(elements: &[SExpr], span: Span) -> Result<ImportSpec, I
         ));
     }
 
-    let spec = interpret_module_spec(&elements[1..], span)?;
+    let spec = interpret_module_spec(&elements[1..], "import", span)?;
 
     Ok(ImportSpec {
         module_name,
@@ -1552,7 +1673,11 @@ fn interpret_generic(elements: &[SExpr], span: Span) -> Result<GenericConstruct,
 ///
 /// (defmethod display (?x $?rest) ?x)       ; untyped + wildcard
 /// ```
-fn interpret_method(elements: &[SExpr], span: Span) -> Result<MethodConstruct, InterpretError> {
+fn interpret_method(
+    elements: &[SExpr],
+    span: Span,
+    templates: Templates<'_>,
+) -> Result<MethodConstruct, InterpretError> {
     if elements.is_empty() {
         return Err(InterpretError::missing("method name", span));
     }
@@ -1615,7 +1740,7 @@ fn interpret_method(elements: &[SExpr], span: Span) -> Result<MethodConstruct, I
                 param_expr.span(),
             ));
         }
-        let parameter = interpret_method_parameter(param_expr)?;
+        let parameter = interpret_method_parameter(param_expr, templates)?;
         register_name(&parameter.name, parameter.span)?;
         let variable = param_expr
             .as_list()
@@ -1630,7 +1755,7 @@ fn interpret_method(elements: &[SExpr], span: Span) -> Result<MethodConstruct, I
         }
     }
 
-    let body = interpret_action_expr_sequence(&elements[idx..])?;
+    let body = interpret_action_expr_sequence(&elements[idx..], templates)?;
 
     Ok(MethodConstruct {
         name,
@@ -1657,7 +1782,10 @@ fn duplicate_parameter(name: &str, span: Span) -> InterpretError {
 /// Unrestricted method parameters are bare variables; parentheses introduce
 /// type restrictions and/or a final query (a function call or a global
 /// variable) rather than another spelling of a bare variable.
-fn interpret_method_parameter(param_expr: &SExpr) -> Result<MethodParameter, InterpretError> {
+fn interpret_method_parameter(
+    param_expr: &SExpr,
+    templates: Templates<'_>,
+) -> Result<MethodParameter, InterpretError> {
     if let Some(Atom::SingleVar(name) | Atom::MultiVar(name)) = param_expr.as_atom() {
         return Ok(MethodParameter {
             name: name.clone(),
@@ -1704,7 +1832,7 @@ fn interpret_method_parameter(param_expr: &SExpr) -> Result<MethodParameter, Int
         {
             // CLIPS also accepts a global variable as the query, re-read at
             // each dispatch.
-            query = Some(interpret_action_expr_inner(restriction)?);
+            query = Some(interpret_action_expr_inner(restriction, templates)?);
         } else {
             return Err(InterpretError::expected(
                 "type restriction or final query expression",
@@ -1775,14 +1903,22 @@ fn interpret_conditional_pattern(
             Ok(Some(Pattern::Not(Box::new(inner_pattern), expr.span())))
         }
         Some("test") => {
-            if list.len() < 2 {
-                return Err(InterpretError::missing(
+            // Keep the test expression as a raw S-expression; the runtime loader compiles it.
+            match &list[1..] {
+                [] => Err(InterpretError::missing(
                     "expression after 'test'",
                     expr.span(),
-                ));
+                )),
+                [condition, ..] if !is_call(condition) => Err(InterpretError::expected(
+                    "function call after 'test'",
+                    condition.span(),
+                )),
+                [condition] => Ok(Some(Pattern::Test(condition.clone(), expr.span()))),
+                [_, extra, ..] => Err(InterpretError::invalid(
+                    "'test' conditional element: expected exactly one function call",
+                    extra.span(),
+                )),
             }
-            // Keep the test expression as a raw S-expression; the runtime loader compiles it.
-            Ok(Some(Pattern::Test(list[1].clone(), expr.span())))
         }
         Some("exists") => {
             if list.len() < 2 {
@@ -1825,16 +1961,61 @@ fn interpret_conditional_pattern(
 fn interpret_relation_pattern(list: &[SExpr], expr: &SExpr) -> Result<Pattern, InterpretError> {
     // Template patterns have slot-value pairs like: (template (slot-name value) ...)
     // Ordered patterns have fields like: (relation value1 value2 ...)
-    let relation = list[0]
-        .as_symbol()
-        .ok_or_else(|| InterpretError::expected("pattern name (symbol)", list[0].span()))?
-        .to_string();
+    let relation = relation_name(&list[0], "pattern name (symbol)")?.to_string();
 
     if is_template_style_fields(&list[1..]) {
         interpret_template_pattern(relation, &list[1..], expr.span())
     } else {
         interpret_ordered_pattern(relation, &list[1..], expr.span())
     }
+}
+
+/// The names of the conditional elements and of object patterns. In CLIPS they
+/// name neither a relation nor a deftemplate.
+const RESERVED_PATTERN_NAMES: [&str; 8] = [
+    "and", "or", "not", "test", "exists", "forall", "logical", "object",
+];
+
+/// Refuse a reserved name for `role`, such as `a relation name`.
+fn reject_reserved_name(name: &str, role: &str, span: Span) -> Result<(), InterpretError> {
+    if !RESERVED_PATTERN_NAMES.contains(&name) {
+        return Ok(());
+    }
+    Err(InterpretError {
+        message: format!(
+            "[PATTERN1] The symbol {name} has special meaning and may not be used as {role}."
+        ),
+        span,
+        kind: InterpretErrorKind::ReservedName,
+        suggestions: Vec::new(),
+    })
+}
+
+/// The relation or template name that a fact starts with.
+///
+/// # Errors
+/// Returns an error for anything but a symbol, for `=` and `:`, and for the name
+/// of a conditional element.
+pub fn asserted_relation(expr: &SExpr) -> Result<&str, InterpretError> {
+    let name = relation_name(expr, "fact relation or template name (symbol)")?;
+    check_asserted_relation(name, expr.span())?;
+    Ok(name)
+}
+
+/// Refuse the name of a conditional element as that of an asserted relation.
+///
+/// # Errors
+/// Returns an error of kind [`InterpretErrorKind::ReservedName`] for such a name.
+pub fn check_asserted_relation(name: &str, span: Span) -> Result<(), InterpretError> {
+    reject_reserved_name(name, "a relation name", span)
+}
+
+/// The first field of a pattern or fact: any symbol but `=` and `:`, which
+/// introduce an expression in the other fields.
+fn relation_name<'a>(expr: &'a SExpr, what: &str) -> Result<&'a str, InterpretError> {
+    expr.as_symbol()
+        .filter(|name| !matches!(*name, "=" | ":"))
+        .ok_or_else(|| InterpretError::expected(what, expr.span()))
 }
 
 fn is_template_style_fields(fields: &[SExpr]) -> bool {
@@ -1936,12 +2117,22 @@ fn interpret_constraint_sequence(exprs: &[SExpr]) -> Result<(Constraint, usize),
             Span::point(crate::span::Position::new(), crate::span::FileId(0)),
         ));
     }
-    if let Some((binding, length)) = interpret_variable_constraint(exprs)? {
+    // A wildcard is a whole field. A connective after it starts no other field.
+    match exprs[0].as_atom() {
+        Some(Atom::SingleVar(name)) if name.is_empty() => {
+            return Ok((Constraint::Wildcard(exprs[0].span()), 1));
+        }
+        Some(Atom::MultiVar(name)) if name.is_empty() => {
+            return Ok((Constraint::MultiWildcard(exprs[0].span()), 1));
+        }
+        _ => {}
+    }
+    if let Some(binding) = interpret_variable_constraint(&exprs[0]) {
         let connective = exprs
-            .get(length)
+            .get(1)
             .filter(|expr| is_connective(expr, Connective::And));
         if let Some(connective) = connective {
-            let rest = &exprs[length + 1..];
+            let rest = &exprs[2..];
             if rest.is_empty() {
                 return Err(InterpretError::invalid(
                     "expected constraint after `&`",
@@ -1955,114 +2146,24 @@ fn interpret_constraint_sequence(exprs: &[SExpr]) -> Result<(Constraint, usize),
                 Constraint::And(constraints, _) => terms.extend(constraints),
                 other => terms.push(other),
             }
-            return Ok((Constraint::And(terms, span), length + 1 + consumed));
+            return Ok((Constraint::And(terms, span), 2 + consumed));
         }
     }
 
     parse_or_expr(exprs)
 }
 
-/// A variable whose name contains colons. CLIPS reads `?x:n` as one variable,
-/// and the lexer leaves it as several atoms.
-struct ColonVariable {
-    /// Without the `?` or `$?`.
-    name: String,
-    multiple: bool,
-    span: Span,
-    /// The number of atoms that form the name.
-    length: usize,
-}
-
-/// Join the atoms of a variable name that contains a colon. Only adjacent ones
-/// form a name; a delimiter, such as `(`, `&` or `"`, ends it.
-fn join_colon_variable(exprs: &[SExpr]) -> Result<Option<ColonVariable>, InterpretError> {
-    let (first, multiple) = match exprs.first().and_then(SExpr::as_atom) {
-        Some(Atom::SingleVar(name)) if !name.is_empty() => (name, false),
-        Some(Atom::MultiVar(name)) if !name.is_empty() => (name, true),
-        _ => return Ok(None),
-    };
-    let mut name = String::new();
-    let mut span = exprs[0].span();
-    let mut length = 1;
-    while let Some(next) = exprs.get(length) {
-        let next_span = next.span();
-        if next_span.start.offset != span.end.offset {
-            break;
-        }
-        match next.as_atom() {
-            Some(Atom::Connective(Connective::Colon)) => {
-                if name.is_empty() {
-                    name.clone_from(first);
-                }
-                name.push(':');
-            }
-            _ if !name.ends_with(':') => break,
-            Some(Atom::Symbol(part)) => name.push_str(part),
-            Some(Atom::Integer(part)) if is_canonical_integer(*part, next_span) => {
-                name.push_str(&part.to_string());
-            }
-            None
-            | Some(
-                Atom::String(_)
-                | Atom::Connective(
-                    Connective::And | Connective::Or | Connective::Not | Connective::Assign,
-                ),
-            ) => break,
-            Some(_) => {
-                return Err(InterpretError::invalid(
-                    "variable name: only a symbol or a plain integer may follow its colon",
-                    next_span,
-                ));
-            }
-        }
-        span = span.merge(next_span);
-        length += 1;
-    }
-    Ok((length > 1).then_some(ColonVariable {
-        name,
-        multiple,
-        span,
-        length,
-    }))
-}
-
-/// Whether the source text of an integer is what printing it gives, unlike
-/// `01`, `+1` or a value that was out of range.
-fn is_canonical_integer(value: i64, span: Span) -> bool {
-    value != i64::MAX
-        && value != i64::MIN
-        && span.end.offset.checked_sub(span.start.offset) == Some(value.to_string().len())
-}
-
 /// Interpret a named variable field.
-fn interpret_variable_constraint(
-    exprs: &[SExpr],
-) -> Result<Option<(Constraint, usize)>, InterpretError> {
-    let (name, multiple, span, length) = if let Some(variable) = join_colon_variable(exprs)? {
-        (
-            variable.name,
-            variable.multiple,
-            variable.span,
-            variable.length,
-        )
-    } else {
-        let Some(first) = exprs.first() else {
-            return Ok(None);
-        };
-        match first.as_atom() {
-            Some(Atom::SingleVar(name)) if !name.is_empty() => {
-                (name.clone(), false, first.span(), 1)
-            }
-            Some(Atom::MultiVar(name)) if !name.is_empty() => (name.clone(), true, first.span(), 1),
-            _ => return Ok(None),
+fn interpret_variable_constraint(expr: &SExpr) -> Option<Constraint> {
+    match expr.as_atom()? {
+        Atom::SingleVar(name) if !name.is_empty() => {
+            Some(Constraint::Variable(name.clone(), expr.span()))
         }
-    };
-    let constraint = if multiple {
-        Constraint::MultiVariable(name, span)
-    } else {
-        Constraint::Variable(name, span)
-    };
-    Ok(Some((constraint, length)))
+        Atom::MultiVar(name) if !name.is_empty() => {
+            Some(Constraint::MultiVariable(name.clone(), expr.span()))
+        }
+        _ => None,
+    }
 }
 
 /// Parse an or-expression: `and_expr ("|" and_expr)*`.
@@ -2147,7 +2248,7 @@ fn parse_and_expr(exprs: &[SExpr]) -> Result<(Constraint, usize), InterpretError
     Ok((lhs, pos))
 }
 
-/// Parse a unary expression: `"~" unary_expr | atom_constraint`.
+/// Parse a unary expression: `atom_constraint | "~" atom_constraint`.
 ///
 /// Returns `(constraint, consumed)`.
 fn parse_unary_expr(exprs: &[SExpr]) -> Result<(Constraint, usize), InterpretError> {
@@ -2167,6 +2268,12 @@ fn parse_unary_expr(exprs: &[SExpr]) -> Result<(Constraint, usize), InterpretErr
                 not_span,
             ));
         }
+        if is_connective(&exprs[1], Connective::Not) {
+            return Err(InterpretError::invalid(
+                "second `~`: it negates one literal, variable, `:` or `=` constraint",
+                exprs[1].span(),
+            ));
+        }
         let (inner, inner_len) = parse_unary_expr(&exprs[1..])?;
         let combined_span = not_span.merge(inner.span());
         return Ok((
@@ -2176,29 +2283,39 @@ fn parse_unary_expr(exprs: &[SExpr]) -> Result<(Constraint, usize), InterpretErr
     }
 
     // `:` and `=` introduce predicate/return-value constraint forms.
-    // Consume the connective and one expression as a first-class constraint node.
-    if is_connective(&exprs[0], Connective::Colon) || is_connective(&exprs[0], Connective::Equals) {
-        let conn_span = exprs[0].span();
-        if exprs.len() < 2 {
-            return Err(InterpretError::invalid(
-                "expected expression after predicate connective",
-                conn_span,
-            ));
-        }
-        let combined_span = conn_span.merge(exprs[1].span());
-        if is_connective(&exprs[0], Connective::Colon) {
-            return Ok((Constraint::Predicate(exprs[1].clone(), combined_span), 2));
-        }
-        return Ok((Constraint::ReturnValue(exprs[1].clone(), combined_span), 2));
-    }
-
-    if let Some(variable) = interpret_variable_constraint(exprs)? {
-        return Ok(variable);
+    if let Some(symbol @ (":" | "=")) = exprs[0].as_symbol() {
+        let call = introduced_call(exprs)?;
+        let span = exprs[0].span().merge(call.span());
+        let constraint = if symbol == ":" {
+            Constraint::Predicate(call.clone(), span)
+        } else {
+            Constraint::ReturnValue(call.clone(), span)
+        };
+        return Ok((constraint, 2));
     }
 
     // Any other atom constraint is exactly one S-expression.
     let c = interpret_constraint(&exprs[0])?;
     Ok((c, 1))
+}
+
+/// Whether `expr` is a list that starts with the name of a function.
+fn is_call(expr: &SExpr) -> bool {
+    let head = expr.as_list().and_then(<[_]>::first);
+    head.is_some_and(|head| head.as_symbol().is_some())
+}
+
+/// The function call that a `=` or `:` at the start of `exprs` introduces.
+/// CLIPS accepts nothing else after it, white space excepted.
+fn introduced_call(exprs: &[SExpr]) -> Result<&SExpr, InterpretError> {
+    let call = exprs.get(1).filter(|expr| is_call(expr));
+    call.ok_or_else(|| {
+        let symbol = exprs[0].as_symbol().unwrap_or_default();
+        InterpretError::expected(
+            &format!("function call in parentheses after `{symbol}`"),
+            exprs.get(1).unwrap_or(&exprs[0]).span(),
+        )
+    })
 }
 
 /// Returns `true` if `expr` is a connective atom of the given kind.
@@ -2261,22 +2378,16 @@ fn interpret_constraint(expr: &SExpr) -> Result<Constraint, InterpretError> {
             value: LiteralKind::InstanceName(name.clone()),
             span: expr.span(),
         })),
-        Atom::SingleVar(name) => {
-            if name.is_empty() {
-                // Just "?" without a name
-                Ok(Constraint::Wildcard(expr.span()))
-            } else {
-                Ok(Constraint::Variable(name.clone(), expr.span()))
-            }
+        Atom::SingleVar(name) if !name.is_empty() => {
+            Ok(Constraint::Variable(name.clone(), expr.span()))
         }
-        Atom::MultiVar(name) => {
-            if name.is_empty() {
-                // Just "$?" without a name
-                Ok(Constraint::MultiWildcard(expr.span()))
-            } else {
-                Ok(Constraint::MultiVariable(name.clone(), expr.span()))
-            }
+        Atom::MultiVar(name) if !name.is_empty() => {
+            Ok(Constraint::MultiVariable(name.clone(), expr.span()))
         }
+        Atom::SingleVar(_) | Atom::MultiVar(_) => Err(InterpretError::invalid(
+            "wildcard next to a connective: `?` and `$?` are fields by themselves",
+            expr.span(),
+        )),
         Atom::GlobalVar(_) => Err(InterpretError::invalid(
             "global variables not supported in patterns",
             expr.span(),
@@ -2293,14 +2404,14 @@ fn interpret_constraint(expr: &SExpr) -> Result<Constraint, InterpretError> {
 // ============================================================================
 
 /// Interpret a single action from a rule's RHS.
-fn interpret_action(expr: &SExpr) -> Result<Action, InterpretError> {
+fn interpret_action(expr: &SExpr, templates: Templates<'_>) -> Result<Action, InterpretError> {
     // Detect special forms at the action level and wrap them as synthetic
     // `FunctionCall`s so the action executor can route them.
     if let Some(list) = expr.as_list() {
         if !list.is_empty() {
             match list[0].as_symbol() {
                 Some("if") => {
-                    let if_expr = interpret_if_expr(&list[1..], expr.span())?;
+                    let if_expr = interpret_if_expr(&list[1..], expr.span(), templates)?;
                     // Wrap the parsed `if` form as the sole argument to a synthetic
                     // `FunctionCall` with name `"if"`.  The action executor detects
                     // this name and unpacks `args[0]` as `ActionExpr::If`.
@@ -2313,7 +2424,7 @@ fn interpret_action(expr: &SExpr) -> Result<Action, InterpretError> {
                     });
                 }
                 Some("while") => {
-                    let while_expr = interpret_while_expr(&list[1..], expr.span())?;
+                    let while_expr = interpret_while_expr(&list[1..], expr.span(), templates)?;
                     return Ok(Action {
                         call: FunctionCall {
                             name: "while".to_string(),
@@ -2323,7 +2434,7 @@ fn interpret_action(expr: &SExpr) -> Result<Action, InterpretError> {
                     });
                 }
                 Some("switch") => {
-                    let switch_expr = interpret_switch_expr(&list[1..], expr.span())?;
+                    let switch_expr = interpret_switch_expr(&list[1..], expr.span(), templates)?;
                     return Ok(Action {
                         call: FunctionCall {
                             name: "switch".to_string(),
@@ -2333,7 +2444,8 @@ fn interpret_action(expr: &SExpr) -> Result<Action, InterpretError> {
                     });
                 }
                 Some("loop-for-count") => {
-                    let lfc_expr = interpret_loop_for_count_expr(&list[1..], expr.span())?;
+                    let lfc_expr =
+                        interpret_loop_for_count_expr(&list[1..], expr.span(), templates)?;
                     return Ok(Action {
                         call: FunctionCall {
                             name: "loop-for-count".to_string(),
@@ -2343,7 +2455,8 @@ fn interpret_action(expr: &SExpr) -> Result<Action, InterpretError> {
                     });
                 }
                 Some("progn$") => {
-                    let progn_expr = interpret_progn_dollar_expr(&list[1..], expr.span())?;
+                    let progn_expr =
+                        interpret_progn_dollar_expr(&list[1..], expr.span(), templates)?;
                     return Ok(Action {
                         call: FunctionCall {
                             name: "progn$".to_string(),
@@ -2353,7 +2466,7 @@ fn interpret_action(expr: &SExpr) -> Result<Action, InterpretError> {
                     });
                 }
                 Some("foreach") => {
-                    let foreach_expr = interpret_foreach_expr(&list[1..], expr.span())?;
+                    let foreach_expr = interpret_foreach_expr(&list[1..], expr.span(), templates)?;
                     return Ok(Action {
                         call: FunctionCall {
                             name: "foreach".to_string(),
@@ -2371,7 +2484,8 @@ fn interpret_action(expr: &SExpr) -> Result<Action, InterpretError> {
                     | "find-all-facts"),
                 ) => {
                     let name = name.to_string();
-                    let query_expr = interpret_query_action_expr(&name, &list[1..], expr.span())?;
+                    let query_expr =
+                        interpret_query_action_expr(&name, &list[1..], expr.span(), templates)?;
                     return Ok(Action {
                         call: FunctionCall {
                             name,
@@ -2380,126 +2494,156 @@ fn interpret_action(expr: &SExpr) -> Result<Action, InterpretError> {
                         },
                     });
                 }
-                // `modify` and `duplicate` use slot-value pair syntax for their
-                // arguments after the fact variable.  We must NOT interpret the
-                // slot name position as a keyword — `(modify ?f (if ?rest))` means
-                // slot name `if`, not an if/then/else construct.
-                Some("modify" | "duplicate") => {
-                    let name = list[0].as_symbol().unwrap().to_string();
-                    let call = interpret_fact_mutation_call(&name, &list[1..], expr.span())?;
-                    return Ok(Action { call });
-                }
                 _ => {}
             }
         }
     }
-    let call = interpret_function_call(expr)?;
+    let call = interpret_function_call(expr, templates)?;
     Ok(Action { call })
 }
 
-/// Parse a `modify` or `duplicate` action call.
+/// Parse a slot of a template fact, or one that a `modify` or `duplicate`
+/// replaces.
 ///
-/// Syntax: `(modify ?var (slot-name value ...) ...)`
-///
-/// The first argument is the fact variable, parsed normally.  The remaining
-/// arguments are slot-value pairs where the first element of each sub-list is
-/// a slot name — which can be ANY symbol, including keywords like `if`, `while`,
-/// etc.  We therefore parse those sub-expressions without keyword interception.
-fn interpret_fact_mutation_call(
-    name: &str,
-    rest: &[SExpr],
-    span: Span,
-) -> Result<FunctionCall, InterpretError> {
-    let mut args = Vec::new();
-
-    // The first argument is the fact variable, parsed as a normal expression.
-    // The rest are slot-value pairs, parsed without keyword interception.
-    if let Some((target, slots)) = rest.split_first() {
-        args.push(interpret_action_expr_inner(target)?);
-        for slot in slots {
-            args.push(interpret_action_expr_as_slot_pair(slot)?);
-        }
-    }
-
-    Ok(FunctionCall {
-        name: name.to_string(),
-        args,
-        span,
-    })
+/// The first element of the list is a slot name, which can be any symbol. A
+/// name such as `if` must not be read as the start of a special form. A `=` that
+/// no call follows stays, for the loader to refuse once it has read what comes
+/// before it.
+fn interpret_slot(expr: &SExpr, templates: Templates<'_>) -> Result<ActionExpr, InterpretError> {
+    let Some(slot) = expr.as_list() else {
+        return interpret_action_expr_inner(expr, templates);
+    };
+    let name = slot.first().and_then(SExpr::as_symbol).ok_or_else(|| {
+        let span = slot.first().map_or(expr.span(), SExpr::span);
+        InterpretError::expected("slot name (symbol)", span)
+    })?;
+    let values = slot[1..].iter().enumerate();
+    let values = values.filter(|(index, value)| {
+        value.as_symbol() != Some("=") || !slot.get(index + 2).is_some_and(is_call)
+    });
+    Ok(ActionExpr::FunctionCall(FunctionCall {
+        name: name.to_owned(),
+        args: interpret_fields(values.map(|(_, value)| value), templates)?,
+        span: expr.span(),
+    }))
 }
 
-/// Parse an action expression in slot-value pair context.
+/// Parse a fact that an `assert` asserts.
 ///
-/// If the expression is a list `(name ...)` where `name` is a symbol, treat it
-/// as a function call regardless of whether `name` is a keyword.  This allows
-/// slot names like `if`, `while`, etc. to pass through without being
-/// intercepted as control-flow constructs.
-fn interpret_action_expr_as_slot_pair(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
-    if let Some(list) = expr.as_list() {
-        if !list.is_empty() {
-            if let Some(name) = list[0].as_symbol() {
-                // Build a FunctionCall directly, parsing sub-args normally
-                let args = interpret_action_expr_sequence(&list[1..])?;
-                return Ok(ActionExpr::FunctionCall(FunctionCall {
-                    name: name.to_string(),
-                    args,
-                    span: expr.span(),
-                }));
-            }
-        }
+/// If it is a template fact, its fields are slots, and a `=` in one of them
+/// introduces a call. In an ordered fact the same list is a call, in which `=`
+/// is an argument. The symbol stays if the relation is not a known template.
+fn interpret_asserted_fact(
+    expr: &SExpr,
+    templates: Templates<'_>,
+) -> Result<ActionExpr, InterpretError> {
+    let Some([relation, fields @ ..]) = expr.as_list() else {
+        return Err(InterpretError::expected("fact (list)", expr.span()));
+    };
+    let name = asserted_relation(relation)?;
+    let args = if templates(name) {
+        fields
+            .iter()
+            .map(|field| interpret_slot(field, templates))
+            .collect::<Result<_, _>>()?
+    } else {
+        interpret_asserted_values(fields, templates)?
+    };
+    Ok(ActionExpr::FunctionCall(FunctionCall {
+        name: name.to_owned(),
+        args,
+        span: expr.span(),
+    }))
+}
+
+/// Interpret the fields of an asserted fact.
+fn interpret_asserted_values(
+    exprs: &[SExpr],
+    templates: Templates<'_>,
+) -> Result<Vec<ActionExpr>, InterpretError> {
+    interpret_fields(asserted_values(exprs)?, templates)
+}
+
+fn interpret_fields<'a>(
+    values: impl IntoIterator<Item = &'a SExpr>,
+    templates: Templates<'_>,
+) -> Result<Vec<ActionExpr>, InterpretError> {
+    let interpret = |expr| {
+        interpret_action_expr_inner(expr, templates).map_err(|error| match expr {
+            // This is where CLIPS looks for a field, and not for an operand.
+            SExpr::Atom(..) => InterpretError {
+                kind: InterpretErrorKind::InvalidStructure,
+                ..error
+            },
+            SExpr::List(..) => error,
+        })
+    };
+    values.into_iter().map(interpret).collect()
+}
+
+/// The values of an asserted fact or slot. As in CLIPS, a call may have a `=` in
+/// front of it, which is not a value and cannot stand anywhere else.
+fn asserted_values(exprs: &[SExpr]) -> Result<Vec<&SExpr>, InterpretError> {
+    let mut values = Vec::with_capacity(exprs.len());
+    let mut index = 0;
+    while let Some(expr) = exprs.get(index) {
+        let introduced = expr.as_symbol() == Some("=");
+        values.push(if introduced {
+            introduced_call(&exprs[index..])?
+        } else {
+            expr
+        });
+        index += 1 + usize::from(introduced);
     }
-    interpret_action_expr_inner(expr)
+    Ok(values)
 }
 
 /// Interpret a function call expression.
-fn interpret_function_call(expr: &SExpr) -> Result<FunctionCall, InterpretError> {
+fn interpret_function_call(
+    expr: &SExpr,
+    templates: Templates<'_>,
+) -> Result<FunctionCall, InterpretError> {
     let list = expr
         .as_list()
         .ok_or_else(|| InterpretError::expected("function call (list)", expr.span()))?;
 
     if list.is_empty() {
-        return Err(InterpretError::invalid("empty function call", expr.span()));
+        return Err(InterpretError {
+            kind: InterpretErrorKind::FunctionName,
+            ..InterpretError::invalid("empty function call", expr.span())
+        });
     }
 
-    // Accept symbols directly, and also connective operators as function names.
-    // CLIPS allows `=` and constraint connectives (`&`, `|`, `~`) in
-    // function-call position, mapping to their function equivalents.
-    let name = if let Some(s) = list[0].as_symbol() {
-        s.to_string()
-    } else if let Some(Atom::Connective(c)) = list[0].as_atom() {
-        match c {
-            Connective::Equals => "=".to_string(),
-            Connective::And => "and".to_string(),
-            Connective::Or => "or".to_string(),
-            Connective::Not => "not".to_string(),
-            _ => {
-                return Err(InterpretError::expected(
-                    "function name (symbol)",
-                    list[0].span(),
-                ));
-            }
-        }
-    } else {
-        return Err(InterpretError::expected(
-            "function name (symbol)",
-            list[0].span(),
-        ));
-    };
+    let name = list[0]
+        .as_symbol()
+        .ok_or_else(|| {
+            let kind = InterpretErrorKind::FunctionName;
+            InterpretError::expected_with_kind("function name (symbol)", list[0].span(), kind)
+        })?
+        .to_string();
 
-    // A bind target is a variable name, not an evaluated expression. CLIPS
-    // permits colon-named locals here; value positions still denote slot reads.
-    let target = if name == "bind" {
-        join_colon_variable(&list[1..])?
-    } else {
-        None
-    };
-    let args = if let Some(target) = target {
-        let values = &list[1 + target.length..];
-        let mut args = vec![target.into_variable()];
-        args.extend(interpret_action_expr_sequence(values)?);
-        args
-    } else {
-        interpret_action_expr_sequence(&list[1..])?
+    // A bind target is a variable name, not an evaluated expression: it may
+    // contain a colon, while such a name elsewhere can be a slot reference.
+    let args = match &list[1..] {
+        [target @ SExpr::Atom(Atom::SingleVar(_) | Atom::MultiVar(_), _), values @ ..]
+            if name == "bind" =>
+        {
+            let mut args = vec![interpret_variable_name(target)?];
+            args.extend(interpret_action_expr_sequence(values, templates)?);
+            args
+        }
+        [target, slots @ ..] if matches!(name.as_str(), "modify" | "duplicate") => {
+            let mut args = vec![interpret_action_expr_inner(target, templates)?];
+            for slot in slots {
+                args.push(interpret_slot(slot, templates)?);
+            }
+            args
+        }
+        facts if name == "assert" => facts
+            .iter()
+            .map(|expr| interpret_asserted_fact(expr, templates))
+            .collect::<Result<_, _>>()?,
+        operands => interpret_action_expr_sequence(operands, templates)?,
     };
 
     Ok(FunctionCall {
@@ -2509,88 +2653,144 @@ fn interpret_function_call(expr: &SExpr) -> Result<FunctionCall, InterpretError>
     })
 }
 
-impl ColonVariable {
-    fn into_variable(self) -> ActionExpr {
-        let name = if self.multiple {
-            format!("$?{}", self.name)
+/// The name of a `?name` variable. The wildcard `?` is not one.
+fn single_variable(expr: &SExpr) -> Option<&str> {
+    match expr.as_atom()? {
+        Atom::SingleVar(name) if !name.is_empty() => Some(name),
+        _ => None,
+    }
+}
+
+/// A variable by its whole name, which may contain colons.
+fn interpret_variable_name(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
+    match expr.as_atom() {
+        Some(Atom::SingleVar(name)) if !name.is_empty() => {
+            Ok(ActionExpr::Variable(name.clone(), expr.span()))
+        }
+        Some(Atom::MultiVar(name)) if !name.is_empty() => {
+            Ok(ActionExpr::Variable(format!("$?{name}"), expr.span()))
+        }
+        _ => Err(InterpretError::expected_with_kind(
+            "a constant, variable or function call; a wildcard is none of them",
+            expr.span(),
+            InterpretErrorKind::ExpectedExpression,
+        )),
+    }
+}
+
+/// What a read of the variable `expr` denotes: for a name such as `x:n`, the
+/// slot `n` of a query member `x`, if a query of that member encloses it and no
+/// loop in between binds the whole name (see [`bind_loop_variable`]). The `$?`
+/// spelling makes no difference.
+fn interpret_variable_read(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
+    let (prefix, name) = match expr.as_atom() {
+        Some(Atom::SingleVar(name)) => ("?", name),
+        Some(Atom::MultiVar(name)) => ("$?", name),
+        _ => return interpret_variable_name(expr),
+    };
+    let Some((member, slot)) = name
+        .split_once(':')
+        .filter(|(member, slot)| !member.is_empty() && !slot.is_empty())
+    else {
+        return interpret_variable_name(expr);
+    };
+    let span = expr.span();
+    let mut member_end = span.start;
+    prefix
+        .chars()
+        .chain(member.chars())
+        .for_each(|ch| member_end.advance(ch));
+    let mut slot_start = member_end;
+    slot_start.advance(':');
+    Ok(ActionExpr::FunctionCall(FunctionCall {
+        name: FACT_SLOT_REF_FN.to_string(),
+        args: vec![
+            ActionExpr::Variable(
+                member.to_owned(),
+                Span::new(span.start, member_end, span.file_id),
+            ),
+            ActionExpr::Literal(LiteralValue {
+                value: LiteralKind::Symbol(slot.to_owned()),
+                span: Span::new(slot_start, span.end, span.file_id),
+            }),
+        ],
+        span,
+    }))
+}
+
+/// Let the body of a loop read its `variable` if the name contains a colon. As
+/// CLIPS does when it has read a loop, take the variable, and `<variable>-index`
+/// if `indexed`, by the whole name: the slot of a member of a query outside the
+/// loop is hidden, and that of a query inside it is not.
+fn bind_loop_variable(body: &mut [ActionExpr], variable: &str, indexed: bool) {
+    let Some((member, name)) = variable.split_once(':') else {
+        return;
+    };
+    let binds = |owner: &str, slot: &str| {
+        owner == member && (slot == name || indexed && slot.strip_suffix("-index") == Some(name))
+    };
+    let mut pending: Vec<_> = body.iter_mut().collect();
+    while let Some(expression) = pending.pop() {
+        let local = match &*expression {
+            ActionExpr::FunctionCall(call) => call
+                .slot_reference()
+                .filter(|(owner, slot)| binds(owner, slot))
+                .map(|(_, slot)| ActionExpr::Variable(format!("{member}:{slot}"), call.span)),
+            _ => None,
+        };
+        if let Some(local) = local {
+            *expression = local;
+        } else if let ActionExpr::QueryAction {
+            bindings,
+            query,
+            body,
+            ..
+        } = expression
+        {
+            if !bindings.iter().any(|binding| binding.variable == member) {
+                pending.push(query);
+                pending.extend(body);
+            }
+            pending.extend(bindings.iter_mut().flat_map(|it| &mut it.restrictions));
         } else {
-            self.name
-        };
-        ActionExpr::Variable(name, self.span)
-    }
-
-    /// What a read of this variable denotes, given its atoms: the slot of a
-    /// query member, if a query of that member encloses it. The `$?` spelling
-    /// makes no difference.
-    fn into_read(self, atoms: &[SExpr]) -> ActionExpr {
-        let (Some(Atom::SingleVar(member) | Atom::MultiVar(member)), Some(slot_atom)) =
-            (atoms[0].as_atom(), atoms[..self.length].get(2))
-        else {
-            return self.into_variable();
-        };
-        ActionExpr::FunctionCall(FunctionCall {
-            name: FACT_SLOT_REF_FN.to_string(),
-            args: vec![
-                ActionExpr::Variable(member.clone(), atoms[0].span()),
-                ActionExpr::Literal(LiteralValue {
-                    value: LiteralKind::Symbol(self.name[member.len() + 1..].to_owned()),
-                    span: Span::new(slot_atom.span().start, self.span.end, self.span.file_id),
-                }),
-            ],
-            span: self.span,
-        })
+            expression.push_children_mut(&mut pending);
+        }
     }
 }
 
-/// Interpret one expression and report how many S-expressions it consumes.
-/// Compact `?fact:slot` references span several lexer atoms; delimiters and later
-/// expressions must be located after the complete reference.
-fn interpret_action_expr_prefix(
+/// Interpret every expression in an argument list or body.
+fn interpret_action_expr_sequence(
     exprs: &[SExpr],
-    span: Span,
-) -> Result<(ActionExpr, usize), InterpretError> {
-    if let Some(variable) = join_colon_variable(exprs)? {
-        let length = variable.length;
-        return Ok((variable.into_read(exprs), length));
-    }
-    let first = exprs
-        .first()
-        .ok_or_else(|| InterpretError::missing("action expression", span))?;
-    Ok((interpret_action_expr_inner(first)?, 1))
-}
-
-/// Interpret every expression in an argument list or body, without dropping
-/// trailing atoms or treating a compact reference's colon as a separate action.
-fn interpret_action_expr_sequence(mut exprs: &[SExpr]) -> Result<Vec<ActionExpr>, InterpretError> {
-    let mut expressions = Vec::new();
-    while let Some(first) = exprs.first() {
-        let (expression, consumed) = interpret_action_expr_prefix(exprs, first.span())?;
-        expressions.push(expression);
-        exprs = &exprs[consumed..];
-    }
-    Ok(expressions)
+    templates: Templates<'_>,
+) -> Result<Vec<ActionExpr>, InterpretError> {
+    exprs
+        .iter()
+        .map(|expr| interpret_action_expr_inner(expr, templates))
+        .collect()
 }
 
 /// Interpret a CLIPS `(if <cond> then <action>* [else <action>*])` form.
 ///
 /// The S-expression list has already had its head `if` consumed — `rest` is
 /// the remaining elements: `[<cond>, then, <action>*, [else, <action>*]]`.
-fn interpret_if_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, InterpretError> {
-    if rest.is_empty() {
-        return Err(InterpretError::missing("condition in (if ...)", span));
-    }
-
-    let (condition, condition_len) = interpret_action_expr_prefix(rest, span)?;
+fn interpret_if_expr(
+    rest: &[SExpr],
+    span: Span,
+    templates: Templates<'_>,
+) -> Result<ActionExpr, InterpretError> {
+    let (condition, rest) = rest
+        .split_first()
+        .ok_or_else(|| InterpretError::missing_operand("condition in (if ...)", span))?;
+    let condition = interpret_action_expr_inner(condition, templates)?;
 
     // Find `then` keyword.
-    let then_pos = rest[condition_len..]
+    let then_pos = rest
         .iter()
         .position(|e| e.as_symbol() == Some("then"))
         .ok_or_else(|| InterpretError::missing("then keyword in (if ... then ...)", span))?;
-    let then_abs = then_pos + condition_len;
 
     // There must be exactly one complete expression before `then`.
-    if then_abs != condition_len {
+    if then_pos != 0 {
         return Err(InterpretError::invalid(
             "expected 'then' immediately after the if-condition",
             span,
@@ -2598,22 +2798,16 @@ fn interpret_if_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, Interpret
     }
 
     // Elements after `then` until `else` (or end) are the then-branch actions.
-    let after_then = &rest[then_abs + 1..];
-
-    // Only recognize `else` at an expression boundary: `?fact:else` is a
-    // reference to a slot, not the branch delimiter.
-    let mut then_actions = Vec::new();
-    let mut remaining = after_then;
-    while let Some(first) = remaining.first() {
-        if first.as_symbol() == Some("else") {
-            break;
-        }
-        let (action, consumed) = interpret_action_expr_prefix(remaining, first.span())?;
-        then_actions.push(action);
-        remaining = &remaining[consumed..];
-    }
-    let mut else_actions = interpret_action_expr_sequence(remaining.get(1..).unwrap_or_default())?;
-    if remaining.len() == 1 {
+    let branches = &rest[1..];
+    let else_pos = branches
+        .iter()
+        .position(|e| e.as_symbol() == Some("else"))
+        .unwrap_or(branches.len());
+    let (then_branch, else_branch) = branches.split_at(else_pos);
+    let then_actions = interpret_action_expr_sequence(then_branch, templates)?;
+    let mut else_actions =
+        interpret_action_expr_sequence(else_branch.get(1..).unwrap_or_default(), templates)?;
+    if else_branch.len() == 1 {
         // CLIPS reads an `else` without actions as `else (progn)`, which is not
         // the same expression as an `if` without `else`.
         else_actions.push(ActionExpr::FunctionCall(FunctionCall {
@@ -2631,23 +2825,41 @@ fn interpret_if_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, Interpret
     })
 }
 
+/// The actions of a `while` or `loop-for-count` after its condition or range. As
+/// in CLIPS, only a list can follow without a `do`.
+fn interpret_loop_body(
+    name: &str,
+    rest: &[SExpr],
+    span: Span,
+    templates: Templates<'_>,
+) -> Result<Vec<ActionExpr>, InterpretError> {
+    let body = match rest {
+        [first, body @ ..] if first.as_symbol() == Some("do") => body,
+        [SExpr::List(..), ..] => rest,
+        _ => {
+            return Err(InterpretError::expected(
+                &format!("`do` or an action in parentheses in ({name} ...)"),
+                rest.first().map_or(span, SExpr::span),
+            ));
+        }
+    };
+    interpret_action_expr_sequence(body, templates)
+}
+
 /// Interpret a CLIPS `(while <cond> do <action>*)` form.
 ///
 /// `rest` is the elements after the `while` keyword.
-fn interpret_while_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, InterpretError> {
-    if rest.is_empty() {
-        return Err(InterpretError::missing("condition in (while ...)", span));
-    }
+fn interpret_while_expr(
+    rest: &[SExpr],
+    span: Span,
+    templates: Templates<'_>,
+) -> Result<ActionExpr, InterpretError> {
+    let (condition, rest) = rest
+        .split_first()
+        .ok_or_else(|| InterpretError::missing_operand("condition in (while ...)", span))?;
+    let condition = interpret_action_expr_inner(condition, templates)?;
 
-    let (condition, condition_len) = interpret_action_expr_prefix(rest, span)?;
-
-    // The `do` keyword is optional. If present immediately after the condition,
-    // consume it; otherwise body starts right after the condition.
-    let has_do = rest.get(condition_len).and_then(SExpr::as_symbol) == Some("do");
-    let body_start = condition_len + usize::from(has_do);
-
-    let body_exprs = &rest[body_start..];
-    let body = interpret_action_expr_sequence(body_exprs)?;
+    let body = interpret_loop_body("while", rest, span, templates)?;
 
     Ok(ActionExpr::While {
         condition: Box::new(condition),
@@ -2659,17 +2871,20 @@ fn interpret_while_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, Interp
 /// Interpret a CLIPS `(switch <expr> (case <value> then <action>*) ... [(default <action>*)])` form.
 ///
 /// `rest` is the elements after the `switch` keyword.
-fn interpret_switch_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, InterpretError> {
-    if rest.is_empty() {
-        return Err(InterpretError::missing("expression in (switch ...)", span));
-    }
-
-    let (discriminant, discriminant_len) = interpret_action_expr_prefix(rest, span)?;
+fn interpret_switch_expr(
+    rest: &[SExpr],
+    span: Span,
+    templates: Templates<'_>,
+) -> Result<ActionExpr, InterpretError> {
+    let (discriminant, clauses) = rest
+        .split_first()
+        .ok_or_else(|| InterpretError::missing_operand("expression in (switch ...)", span))?;
+    let discriminant = interpret_action_expr_inner(discriminant, templates)?;
 
     let mut cases = Vec::new();
     let mut default = None;
 
-    for clause in &rest[discriminant_len..] {
+    for clause in clauses {
         let clause_list = clause
             .as_list()
             .ok_or_else(|| InterpretError::expected("case or default clause", clause.span()))?;
@@ -2684,33 +2899,28 @@ fn interpret_switch_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, Inter
         match clause_list[0].as_symbol() {
             Some("case") => {
                 // (case <value> then <action>*)
+                if clause_list.len() == 1 {
+                    return Err(InterpretError::missing_operand(
+                        "value in case clause",
+                        clause.span(),
+                    ));
+                }
                 if clause_list.len() < 4 {
                     return Err(InterpretError::missing(
                         "value and 'then' keyword in case clause",
                         clause.span(),
                     ));
                 }
-                let (case_value, value_len) =
-                    interpret_action_expr_prefix(&clause_list[1..], clause.span())?;
-                let then_index = 1 + value_len;
+                let case_value = interpret_action_expr_inner(&clause_list[1], templates)?;
 
                 // Find 'then' keyword
-                if clause_list.get(then_index).and_then(SExpr::as_symbol) != Some("then") {
+                if clause_list[2].as_symbol() != Some("then") {
                     return Err(InterpretError::expected(
                         "'then' keyword after case value",
-                        clause_list
-                            .get(then_index)
-                            .map_or(clause.span(), SExpr::span),
+                        clause_list[2].span(),
                     ));
                 }
-
-                if then_index + 1 == clause_list.len() {
-                    return Err(InterpretError::missing(
-                        "action in case clause",
-                        clause.span(),
-                    ));
-                }
-                let actions = interpret_action_expr_sequence(&clause_list[then_index + 1..])?;
+                let actions = interpret_action_expr_sequence(&clause_list[3..], templates)?;
                 cases.push((case_value, actions));
             }
             Some("default") => {
@@ -2720,7 +2930,7 @@ fn interpret_switch_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, Inter
                         clause.span(),
                     ));
                 }
-                let actions = interpret_action_expr_sequence(&clause_list[1..])?;
+                let actions = interpret_action_expr_sequence(&clause_list[1..], templates)?;
                 default = Some(actions);
             }
             _ => {
@@ -2747,9 +2957,13 @@ fn interpret_switch_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, Inter
 ///   `(loop-for-count (?var start end) do <action>*)`
 ///   `(loop-for-count (?var end) do <action>*)`
 ///   `(loop-for-count end do <action>*)`
-fn interpret_loop_for_count_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, InterpretError> {
+fn interpret_loop_for_count_expr(
+    rest: &[SExpr],
+    span: Span,
+    templates: Templates<'_>,
+) -> Result<ActionExpr, InterpretError> {
     if rest.is_empty() {
-        return Err(InterpretError::missing(
+        return Err(InterpretError::missing_operand(
             "loop bound in (loop-for-count ...)",
             span,
         ));
@@ -2759,49 +2973,49 @@ fn interpret_loop_for_count_expr(rest: &[SExpr], span: Span) -> Result<ActionExp
         value: LiteralKind::Integer(1),
         span: rest[0].span(),
     });
-    let named_spec = rest[0].as_list().filter(|spec| {
-        matches!(
-            spec.first().and_then(SExpr::as_atom),
-            Some(Atom::SingleVar(_))
-        )
+    // A list that starts with a variable is a range, and any other list is a
+    // call.
+    let range = rest[0].as_list().and_then(|range| {
+        let (variable, bounds) = range.split_first()?;
+        Some((single_variable(variable)?.to_owned(), bounds))
     });
-    let (var_name, start_expr, end_expr, spec_len) = if let Some(spec) = named_spec {
-        let Some(Atom::SingleVar(name)) = spec[0].as_atom() else {
-            unreachable!()
-        };
-        let bounds = &spec[1..];
-        if bounds.is_empty() {
-            return Err(InterpretError::missing(
+    let (var_name, start_expr, end_expr) = match range {
+        Some((_, [])) => {
+            return Err(InterpretError::missing_operand(
                 "end index after loop variable",
                 rest[0].span(),
             ));
         }
-        let (first, first_len) = interpret_action_expr_prefix(bounds, rest[0].span())?;
-        if first_len == bounds.len() {
-            (Some(name.clone()), default_start, first, 1)
-        } else {
-            let (end, end_len) =
-                interpret_action_expr_prefix(&bounds[first_len..], rest[0].span())?;
-            if first_len + end_len != bounds.len() {
-                return Err(InterpretError::invalid(
-                    "loop-for-count spec must be (?var end) or (?var start end)",
-                    rest[0].span(),
-                ));
-            }
-            (Some(name.clone()), first, end, 1)
+        Some((name, [end])) => (
+            Some(name),
+            default_start,
+            interpret_action_expr_inner(end, templates)?,
+        ),
+        Some((name, [start, end])) => {
+            let start = interpret_action_expr_inner(start, templates)?;
+            (
+                Some(name),
+                start,
+                interpret_action_expr_inner(end, templates)?,
+            )
         }
-    } else {
-        let (end, count) = interpret_action_expr_prefix(rest, span)?;
-        (None, default_start, end, count)
+        Some(_) => {
+            return Err(InterpretError::invalid(
+                "loop-for-count spec must be (?var end) or (?var start end)",
+                rest[0].span(),
+            ));
+        }
+        None => (
+            None,
+            default_start,
+            interpret_action_expr_inner(&rest[0], templates)?,
+        ),
     };
 
-    // The optional `do` follows either the named spec or the end expression.
-    let after_spec = &rest[spec_len..];
-    let has_do = !after_spec.is_empty() && after_spec[0].as_symbol() == Some("do");
-    let body_start = usize::from(has_do);
-
-    let body_exprs = &after_spec[body_start..];
-    let body = interpret_action_expr_sequence(body_exprs)?;
+    let mut body = interpret_loop_body("loop-for-count", &rest[1..], span, templates)?;
+    if let Some(name) = &var_name {
+        bind_loop_variable(&mut body, name, false);
+    }
 
     Ok(ActionExpr::LoopForCount {
         var_name,
@@ -2816,47 +3030,51 @@ fn interpret_loop_for_count_expr(rest: &[SExpr], span: Span) -> Result<ActionExp
 /// `(progn$ <expr> <action>*)` form.
 ///
 /// `rest` is the elements after the `progn$` keyword.
-fn interpret_progn_dollar_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, InterpretError> {
-    let Some(first) = rest.first() else {
-        return Err(InterpretError::missing("list in (progn$ ...)", span));
+fn interpret_progn_dollar_expr(
+    rest: &[SExpr],
+    span: Span,
+    templates: Templates<'_>,
+) -> Result<ActionExpr, InterpretError> {
+    let Some((first, body)) = rest.split_first() else {
+        return Err(InterpretError::missing_operand(
+            "list in (progn$ ...)",
+            span,
+        ));
     };
     // A list that starts with a variable is a binding spec, and any other list
     // is a call.
     let spec = first.as_list().and_then(|spec| {
         let (variable, list) = spec.split_first()?;
-        match variable.as_atom()? {
-            Atom::SingleVar(name) => Some((name, list)),
-            _ => None,
-        }
+        Some((single_variable(variable)?, list))
     });
-    let (var_name, list_expr, list_len) = if let Some((name, list)) = spec {
-        if list.is_empty() {
-            return Err(InterpretError::missing(
+    let (var_name, list_expr) = match spec {
+        Some((_, [])) => {
+            return Err(InterpretError::missing_operand(
                 "list expression in progn$ spec",
                 first.span(),
             ));
         }
-        let (list_expr, list_len) = interpret_action_expr_prefix(list, first.span())?;
-        if list_len != list.len() {
+        Some((name, [list])) => (name, list),
+        Some((_, [_, extra, ..])) => {
             return Err(InterpretError::invalid(
                 "progn$ spec must contain exactly one list expression after ?variable",
-                list[list_len].span(),
+                extra.span(),
             ));
         }
-        (name.as_str(), list_expr, 1)
-    } else {
-        let (list_expr, list_len) = interpret_action_expr_prefix(rest, span)?;
-        (UNNAMED_FIELD, list_expr, list_len)
+        None => (UNNAMED_FIELD, first),
     };
+    let list_expr = interpret_action_expr_inner(list_expr, templates)?;
 
     // The remaining elements are body actions: progn$ has no `do` delimiter.
-    let body = interpret_action_expr_sequence(&rest[list_len..])?;
+    let mut body = interpret_action_expr_sequence(body, templates)?;
+    bind_loop_variable(&mut body, var_name, true);
 
     Ok(ActionExpr::Progn {
         var_name: var_name.to_owned(),
         list_expr: Box::new(list_expr),
         body,
         span,
+        foreach: false,
     })
 }
 
@@ -2864,40 +3082,39 @@ fn interpret_progn_dollar_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr,
 ///
 /// `rest` is the elements after the `foreach` keyword.
 /// This is semantically equivalent to `progn$` but uses a different syntax.
-fn interpret_foreach_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, InterpretError> {
+fn interpret_foreach_expr(
+    rest: &[SExpr],
+    span: Span,
+    templates: Templates<'_>,
+) -> Result<ActionExpr, InterpretError> {
     // foreach ?var <expr> do <action>*
-    if rest.len() < 2 {
+    if rest.is_empty() {
         return Err(InterpretError::missing(
             "?variable and list expression in (foreach ...)",
             span,
         ));
     }
 
-    let var_name = match rest[0].as_atom() {
-        Some(Atom::SingleVar(name)) => name.clone(),
-        _ => {
-            return Err(InterpretError::expected(
-                "?variable in foreach",
-                rest[0].span(),
-            ))
-        }
-    };
+    let var_name = single_variable(&rest[0])
+        .ok_or_else(|| InterpretError::expected("?variable in foreach", rest[0].span()))?
+        .to_owned();
 
-    let (list_expr, list_len) = interpret_action_expr_prefix(&rest[1..], span)?;
+    let list_expr = rest
+        .get(1)
+        .ok_or_else(|| InterpretError::missing_operand("list expression in foreach", span))?;
+    let list_expr = interpret_action_expr_inner(list_expr, templates)?;
 
     // Find optional `do` keyword (some CLIPS variants include it, some don't).
-    let after_list = 1 + list_len;
-    let has_do = rest.get(after_list).and_then(SExpr::as_symbol) == Some("do");
-    let body_start = after_list + usize::from(has_do);
-
-    let body_exprs = &rest[body_start..];
-    let body = interpret_action_expr_sequence(body_exprs)?;
+    let has_do = rest.get(2).and_then(SExpr::as_symbol) == Some("do");
+    let mut body = interpret_action_expr_sequence(&rest[2 + usize::from(has_do)..], templates)?;
+    bind_loop_variable(&mut body, &var_name, true);
 
     Ok(ActionExpr::Progn {
         var_name,
         list_expr: Box::new(list_expr),
         body,
         span,
+        foreach: true,
     })
 }
 
@@ -2914,6 +3131,7 @@ fn interpret_query_action_expr(
     name: &str,
     rest: &[SExpr],
     span: Span,
+    templates: Templates<'_>,
 ) -> Result<ActionExpr, InterpretError> {
     if rest.len() < 2 {
         return Err(InterpretError::missing(
@@ -2952,20 +3170,25 @@ fn interpret_query_action_expr(
                 binding_expr.span(),
             )
         })?;
-        let var_name = match member_expr.as_atom() {
-            Some(Atom::SingleVar(name)) if !name.is_empty() => name,
-            _ => {
-                return Err(InterpretError::expected(
-                    "named single-field query member (?name)",
-                    member_expr.span(),
-                ))
-            }
-        };
-        if !member_names.insert(var_name.as_str()) {
+        let var_name = single_variable(member_expr).ok_or_else(|| {
+            InterpretError::expected(
+                "named single-field query member (?name)",
+                member_expr.span(),
+            )
+        })?;
+        // A slot reference such as `?f:n` splits at its first colon.
+        if var_name.contains(':') {
             return Err(InterpretError::invalid(
-                &format!("duplicate query member ?{var_name} in ({name} ...)"),
+                &format!("query member ?{var_name}: its name cannot contain a colon"),
                 member_expr.span(),
             ));
+        }
+        if !member_names.insert(var_name) {
+            let message = format!("duplicate query member ?{var_name} in ({name} ...)");
+            return Err(InterpretError {
+                kind: InterpretErrorKind::DuplicateQueryMember,
+                ..InterpretError::invalid(&message, member_expr.span())
+            });
         }
 
         if pair.len() == 1 {
@@ -2975,24 +3198,23 @@ fn interpret_query_action_expr(
             ));
         }
         bindings.push(QueryBinding {
-            variable: var_name.clone(),
-            restrictions: interpret_action_expr_sequence(&pair[1..])?,
+            variable: var_name.to_owned(),
+            restrictions: interpret_action_expr_sequence(&pair[1..], templates)?,
             span: binding_expr.span(),
         });
     }
 
-    let (query, query_len) = interpret_action_expr_prefix(&rest[1..], span)?;
+    let query = interpret_action_expr_inner(&rest[1], templates)?;
 
-    // Result-only queries have exactly one predicate and no body. Account for
-    // all atoms of a compact slot predicate before checking trailing elements.
-    let body_exprs = &rest[1 + query_len..];
+    // Result-only queries have exactly one predicate and no body.
+    let body_exprs = &rest[2..];
     if matches!(name, "any-factp" | "find-fact" | "find-all-facts") && !body_exprs.is_empty() {
         return Err(InterpretError::invalid(
             &format!("{name} does not accept body expressions after its query predicate"),
             body_exprs[0].span(),
         ));
     }
-    let body = interpret_action_expr_sequence(body_exprs)?;
+    let body = interpret_action_expr_sequence(body_exprs, templates)?;
 
     Ok(ActionExpr::QueryAction {
         name: name.to_string(),
@@ -3011,17 +3233,25 @@ fn interpret_query_action_expr(
 /// # Errors
 /// Returns an error for malformed expression syntax or excessive nesting.
 pub fn interpret_action_expr(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
+    interpret_action_expr_with(expr, NO_TEMPLATES)
+}
+
+/// Like [`interpret_action_expr`], where some deftemplates are known.
+///
+/// # Errors
+/// Returns an error for malformed expression syntax or excessive nesting.
+pub fn interpret_action_expr_with(
+    expr: &SExpr,
+    templates: Templates<'_>,
+) -> Result<ActionExpr, InterpretError> {
     if let Some((depth, span)) = expr.nesting_depth_violation() {
         return Err(InterpretError::nesting_depth_exceeded(depth, span));
     }
-    interpret_action_expr_inner(expr)
+    interpret_action_expr_inner(expr, templates)
 }
 
-/// Interpret a sequence of operands, such as the fields of an asserted fact,
-/// using the same syntax as rule action arguments.
-///
-/// Compact `?fact:slot` references span three lexer atoms and are consumed as
-/// one expression. Every element passes the shared nesting check first.
+/// Interpret a sequence of operands, using the same syntax as rule action
+/// arguments. Every element passes the shared nesting check first.
 ///
 /// # Errors
 /// Returns an error for malformed expression syntax or excessive nesting.
@@ -3031,27 +3261,52 @@ pub fn interpret_action_exprs(exprs: &[SExpr]) -> Result<Vec<ActionExpr>, Interp
             return Err(InterpretError::nesting_depth_exceeded(depth, span));
         }
     }
-    interpret_action_expr_sequence(exprs)
+    interpret_action_expr_sequence(exprs, NO_TEMPLATES)
+}
+
+/// Interpret the fields of an ordered fact, or of one slot of a template fact, as
+/// `assert` does: a `=` may introduce a call, and is no value by itself. Every
+/// element passes the shared nesting check first.
+///
+/// # Errors
+/// Returns an error for malformed expression syntax or excessive nesting.
+pub fn interpret_asserted_fields(
+    exprs: &[SExpr],
+    templates: Templates<'_>,
+) -> Result<Vec<ActionExpr>, InterpretError> {
+    for expr in exprs {
+        if let Some((depth, span)) = expr.nesting_depth_violation() {
+            return Err(InterpretError::nesting_depth_exceeded(depth, span));
+        }
+    }
+    interpret_asserted_values(exprs, templates)
 }
 
 /// Interpret an expression after the containing source has passed depth checks.
-fn interpret_action_expr_inner(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
+fn interpret_action_expr_inner(
+    expr: &SExpr,
+    templates: Templates<'_>,
+) -> Result<ActionExpr, InterpretError> {
     // Check if it's a list (nested function call or special form)
     if let Some(list) = expr.as_list() {
         // Detect the `(if ...)` special form.
         if !list.is_empty() && list[0].as_symbol() == Some("if") {
-            return interpret_if_expr(&list[1..], expr.span());
+            return interpret_if_expr(&list[1..], expr.span(), templates);
         }
         // Detect loop special forms.
         if !list.is_empty() {
             match list[0].as_symbol() {
-                Some("while") => return interpret_while_expr(&list[1..], expr.span()),
+                Some("while") => return interpret_while_expr(&list[1..], expr.span(), templates),
                 Some("loop-for-count") => {
-                    return interpret_loop_for_count_expr(&list[1..], expr.span())
+                    return interpret_loop_for_count_expr(&list[1..], expr.span(), templates)
                 }
-                Some("switch") => return interpret_switch_expr(&list[1..], expr.span()),
-                Some("progn$") => return interpret_progn_dollar_expr(&list[1..], expr.span()),
-                Some("foreach") => return interpret_foreach_expr(&list[1..], expr.span()),
+                Some("switch") => return interpret_switch_expr(&list[1..], expr.span(), templates),
+                Some("progn$") => {
+                    return interpret_progn_dollar_expr(&list[1..], expr.span(), templates)
+                }
+                Some("foreach") => {
+                    return interpret_foreach_expr(&list[1..], expr.span(), templates)
+                }
                 Some(
                     name @ ("do-for-fact"
                     | "do-for-all-facts"
@@ -3061,12 +3316,12 @@ fn interpret_action_expr_inner(expr: &SExpr) -> Result<ActionExpr, InterpretErro
                     | "find-all-facts"),
                 ) => {
                     let name = name.to_string();
-                    return interpret_query_action_expr(&name, &list[1..], expr.span());
+                    return interpret_query_action_expr(&name, &list[1..], expr.span(), templates);
                 }
                 _ => {}
             }
         }
-        let call = interpret_function_call(expr)?;
+        let call = interpret_function_call(expr, templates)?;
         return Ok(ActionExpr::FunctionCall(call));
     }
 
@@ -3096,13 +3351,12 @@ fn interpret_action_expr_inner(expr: &SExpr) -> Result<ActionExpr, InterpretErro
             value: LiteralKind::InstanceName(name.clone()),
             span: expr.span(),
         })),
-        Atom::SingleVar(name) => Ok(ActionExpr::Variable(name.clone(), expr.span())),
-        Atom::MultiVar(name) => Ok(ActionExpr::Variable(format!("$?{name}"), expr.span())),
+        Atom::SingleVar(_) | Atom::MultiVar(_) => interpret_variable_read(expr),
         Atom::GlobalVar(name) => Ok(ActionExpr::GlobalVariable(name.clone(), expr.span())),
-        Atom::Connective(_) => Err(InterpretError::invalid(
-            "connectives not allowed in actions",
-            expr.span(),
-        )),
+        Atom::Connective(_) => Err(InterpretError {
+            kind: InterpretErrorKind::ExpectedExpression,
+            ..InterpretError::invalid("connectives not allowed in actions", expr.span())
+        }),
     }
 }
 
@@ -3111,7 +3365,10 @@ fn interpret_action_expr_inner(expr: &SExpr) -> Result<ActionExpr, InterpretErro
 // ============================================================================
 
 /// Interpret a slot definition in a deftemplate.
-fn interpret_slot_definition(expr: &SExpr) -> Result<SlotDefinition, InterpretError> {
+fn interpret_slot_definition(
+    expr: &SExpr,
+    templates: Templates<'_>,
+) -> Result<SlotDefinition, InterpretError> {
     let list = expr
         .as_list()
         .ok_or_else(|| InterpretError::expected("slot definition (list)", expr.span()))?;
@@ -3154,7 +3411,7 @@ fn interpret_slot_definition(expr: &SExpr) -> Result<SlotDefinition, InterpretEr
         allowed_types,
         constraints,
         default,
-    } = slot_attributes::interpret_attributes(&list[name_idx + 1..], slot_type)?;
+    } = slot_attributes::interpret_attributes(&list[name_idx + 1..], slot_type, templates)?;
 
     Ok(SlotDefinition {
         name,
@@ -3207,7 +3464,7 @@ fn interpret_slot_types(
 // ============================================================================
 
 /// Interpret a fact body in a deffacts.
-fn interpret_fact_body(expr: &SExpr) -> Result<FactBody, InterpretError> {
+fn interpret_fact_body(expr: &SExpr, templates: Templates<'_>) -> Result<FactBody, InterpretError> {
     let list = expr
         .as_list()
         .ok_or_else(|| InterpretError::expected("fact (list)", expr.span()))?;
@@ -3216,23 +3473,18 @@ fn interpret_fact_body(expr: &SExpr) -> Result<FactBody, InterpretError> {
         return Err(InterpretError::invalid("empty fact", expr.span()));
     }
 
-    let name = list[0]
-        .as_symbol()
-        .ok_or_else(|| {
-            InterpretError::expected("fact relation or template name (symbol)", list[0].span())
-        })?
-        .to_string();
+    let name = asserted_relation(&list[0])?.to_string();
 
     if is_template_style_fields(&list[1..]) {
         // Special forms can contain lists that are not expressions by
         // themselves, such as the variable specification in loop-for-count.
         // If slot parsing fails, retain a valid ordered expression instead.
         // A registered template still rejects positional fields in the loader.
-        interpret_template_fact(name.clone(), &list[1..], expr.span()).or_else(|error| {
-            interpret_ordered_fact(name, &list[1..], expr.span()).map_err(|_| error)
+        interpret_template_fact(name.clone(), &list[1..], expr.span(), templates).or_else(|error| {
+            interpret_ordered_fact(name, &list[1..], expr.span(), templates).map_err(|_| error)
         })
     } else {
-        interpret_ordered_fact(name, &list[1..], expr.span())
+        interpret_ordered_fact(name, &list[1..], expr.span(), templates)
     }
 }
 
@@ -3240,10 +3492,11 @@ fn interpret_template_fact(
     template: String,
     slot_exprs: &[SExpr],
     span: Span,
+    templates: Templates<'_>,
 ) -> Result<FactBody, InterpretError> {
     let mut slot_values = Vec::with_capacity(slot_exprs.len());
     for slot_expr in slot_exprs {
-        slot_values.push(interpret_fact_slot_value(slot_expr)?);
+        slot_values.push(interpret_fact_slot_value(slot_expr, templates)?);
     }
 
     Ok(FactBody::Template(TemplateFactBody {
@@ -3253,7 +3506,10 @@ fn interpret_template_fact(
     }))
 }
 
-fn interpret_fact_slot_value(slot_expr: &SExpr) -> Result<FactSlotValue, InterpretError> {
+fn interpret_fact_slot_value(
+    slot_expr: &SExpr,
+    templates: Templates<'_>,
+) -> Result<FactSlotValue, InterpretError> {
     let slot_list = slot_expr
         .as_list()
         .ok_or_else(|| InterpretError::expected("slot value (list)", slot_expr.span()))?;
@@ -3270,15 +3526,12 @@ fn interpret_fact_slot_value(slot_expr: &SExpr) -> Result<FactSlotValue, Interpr
         .ok_or_else(|| InterpretError::expected("slot name (symbol)", slot_list[0].span()))?
         .to_string();
 
-    let values = slot_list[1..]
-        .iter()
-        .map(interpret_fact_value)
-        .collect::<Result<_, _>>()?;
-
     Ok(FactSlotValue {
         name: slot_name,
-        values,
-        ordered_expression: interpret_action_expr_inner(slot_expr).ok().map(Box::new),
+        values: interpret_fact_values(&slot_list[1..], templates)?,
+        ordered_expression: interpret_action_expr_inner(slot_expr, templates)
+            .ok()
+            .map(Box::new),
         span: slot_expr.span(),
     })
 }
@@ -3287,23 +3540,34 @@ fn interpret_ordered_fact(
     relation: String,
     value_exprs: &[SExpr],
     span: Span,
+    templates: Templates<'_>,
 ) -> Result<FactBody, InterpretError> {
-    let mut values = Vec::with_capacity(value_exprs.len());
-    for value_expr in value_exprs {
-        values.push(interpret_fact_value(value_expr)?);
-    }
-
     Ok(FactBody::Ordered(OrderedFactBody {
         relation,
-        values,
+        values: interpret_fact_values(value_exprs, templates)?,
         span,
     }))
 }
 
+/// Interpret the values of a fact body or of one of its slots.
+fn interpret_fact_values(
+    exprs: &[SExpr],
+    templates: Templates<'_>,
+) -> Result<Vec<FactValue>, InterpretError> {
+    let values = asserted_values(exprs)?;
+    values
+        .into_iter()
+        .map(|expr| interpret_fact_value(expr, templates))
+        .collect()
+}
+
 /// Interpret a value in a fact body.
-fn interpret_fact_value(expr: &SExpr) -> Result<FactValue, InterpretError> {
+fn interpret_fact_value(
+    expr: &SExpr,
+    templates: Templates<'_>,
+) -> Result<FactValue, InterpretError> {
     if expr.as_list().is_some() {
-        return interpret_action_expr_inner(expr)
+        return interpret_action_expr_inner(expr, templates)
             .map(Box::new)
             .map(FactValue::Expression);
     }
@@ -3332,8 +3596,16 @@ fn interpret_fact_value(expr: &SExpr) -> Result<FactValue, InterpretError> {
             value: LiteralKind::InstanceName(name.clone()),
             span: expr.span(),
         })),
-        Atom::SingleVar(name) => Ok(FactValue::Variable(name.clone(), expr.span())),
-        Atom::MultiVar(name) => Ok(FactValue::Variable(format!("$?{name}"), expr.span())),
+        Atom::SingleVar(name) if !name.is_empty() => {
+            Ok(FactValue::Variable(name.clone(), expr.span()))
+        }
+        Atom::MultiVar(name) if !name.is_empty() => {
+            Ok(FactValue::Variable(format!("$?{name}"), expr.span()))
+        }
+        Atom::SingleVar(_) | Atom::MultiVar(_) => Err(InterpretError::invalid(
+            "wildcard not allowed in facts",
+            expr.span(),
+        )),
         Atom::GlobalVar(name) => Ok(FactValue::GlobalVariable(name.clone(), expr.span())),
         Atom::Connective(_) => Err(InterpretError::invalid(
             "connectives not allowed in facts",
@@ -4387,7 +4659,7 @@ mod tests {
         let parsed = parse_sexprs(source, file());
         assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
         assert_eq!(parsed.exprs.len(), 1);
-        interpret_action_expr_inner(&parsed.exprs[0])
+        interpret_action_expr_inner(&parsed.exprs[0], NO_TEMPLATES)
             .unwrap_or_else(|error| panic!("{source}: {error:?}"))
     }
 
@@ -4406,32 +4678,110 @@ mod tests {
     }
 
     #[test]
-    fn compact_slot_reference_prefix_consumes_only_its_three_atoms() {
-        let parsed = parse_sexprs("?f:value ?g:other 42", file());
+    fn compact_slot_reference_locates_its_member_and_slot() {
+        let source = " ?f:value $?gé:other 42";
+        let parsed = parse_sexprs(source, file());
         assert!(parsed.errors.is_empty());
-        assert_eq!(
-            parsed.exprs.len(),
-            7,
-            "lexer must retain separate colon atoms"
-        );
-        let (expression, consumed) =
-            interpret_action_expr_prefix(&parsed.exprs, parsed.exprs[0].span()).unwrap();
-        assert_eq!(consumed, 3);
-        assert_slot_reference(&expression, "f", "value");
-        let ActionExpr::FunctionCall(call) = expression else {
-            unreachable!();
-        };
-        assert_eq!(
-            call.span,
-            parsed.exprs[0].span().merge(parsed.exprs[2].span())
-        );
-
-        let expressions = interpret_action_expr_sequence(&parsed.exprs).unwrap();
+        let expressions = interpret_action_exprs(&parsed.exprs).unwrap();
         assert_eq!(expressions.len(), 3);
-        assert_slot_reference(&expressions[1], "g", "other");
+        for (expression, member, slot, spelling) in [
+            (&expressions[0], "f", "value", "?f"),
+            (&expressions[1], "gé", "other", "$?gé"),
+        ] {
+            assert_slot_reference(expression, member, slot);
+            let ActionExpr::FunctionCall(call) = expression else {
+                unreachable!();
+            };
+            let [ActionExpr::Variable(_, member_span), ActionExpr::Literal(slot_literal)] =
+                call.args.as_slice()
+            else {
+                unreachable!();
+            };
+            let text = |span: Span| &source[span.start.offset..span.end.offset];
+            assert_eq!(text(call.span), format!("{spelling}:{slot}"));
+            assert_eq!(text(*member_span), spelling);
+            assert_eq!(text(slot_literal.span), slot);
+            let column = |offset| u32::try_from(source[..offset].chars().count()).unwrap() + 1;
+            for position in [
+                call.span.start,
+                member_span.end,
+                slot_literal.span.start,
+                slot_literal.span.end,
+            ] {
+                assert_eq!(position.column, column(position.offset));
+            }
+        }
         assert!(matches!(&expressions[2], ActionExpr::Literal(lit)
             if matches!(lit.value, LiteralKind::Integer(42))));
-        assert!(interpret_action_expr_prefix(&[], call.span).is_err());
+    }
+
+    /// The names of the variables and slot references in `expression`, sorted.
+    fn read_names(expression: &ActionExpr) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut pending = vec![expression];
+        while let Some(next) = pending.pop() {
+            match next {
+                ActionExpr::Variable(name, _) => names.push(name.clone()),
+                ActionExpr::FunctionCall(call) if call.name == FACT_SLOT_REF_FN => {
+                    let (member, slot) = call.slot_reference().unwrap();
+                    names.push(format!("slot {slot} of {member}"));
+                }
+                _ => next.push_children(&mut pending),
+            }
+        }
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn a_loop_variable_with_a_colon_is_read_by_its_whole_name() {
+        for (source, names) in [
+            (
+                "(loop-for-count (?x:n 1 ?x:n) do (f ?x:n ?x:n-index ?x:m ?y:n $?x:n))",
+                &[
+                    "slot m of x",
+                    "slot n of x",
+                    "slot n of y",
+                    "slot n-index of x",
+                    "x:n",
+                    "x:n",
+                ][..],
+            ),
+            (
+                "(progn$ (?x:n (f ?x:n)) ?x:n ?x:n-index ?x:n-index-index ?x:index)",
+                &[
+                    "slot index of x",
+                    "slot n of x",
+                    "slot n-index-index of x",
+                    "x:n",
+                    "x:n-index",
+                ],
+            ),
+            (
+                "(foreach ?x:n:m ?x:n:m do (if ?x:n:m then ?x:n else ?x:n:m-index))",
+                &["slot n of x", "slot n:m of x", "x:n:m", "x:n:m-index"],
+            ),
+            ("(foreach ?x: $?l ?x: ?x:-index)", &["$?l", "x:", "x:-index"]),
+            // The variable `?x` hides no slot.
+            ("(progn$ (?x ?l) ?x:n ?x)", &["l", "slot n of x", "x"]),
+            // A query in the loop reads the slots of its own members, though
+            // not in their restrictions.
+            (
+                "(progn$ (?x:n ?l) (do-for-all-facts ((?x (f ?x:n))) ?x:n ?x:n) ?x:n)",
+                &["l", "slot n of x", "slot n of x", "x:n", "x:n"],
+            ),
+            (
+                "(progn$ (?x:n ?l) (do-for-fact ((?y t)) (eq ?y:n ?x:n) (while ?x:n do ?x:n)))",
+                &["l", "slot n of y", "x:n", "x:n", "x:n"],
+            ),
+            (
+                "(loop-for-count (?x:n 2) (progn$ (?x:m ?x:n) (switch ?x:n (case ?x:m then ?x:k))))",
+                &["slot k of x", "x:m", "x:n", "x:n"],
+            ),
+        ] {
+            let expression = slot_reference_expression(source);
+            assert_eq!(read_names(&expression), names, "{source}");
+        }
     }
 
     #[test]
@@ -4482,11 +4832,18 @@ mod tests {
         assert_slot_reference(&else_actions[1], "g", "else");
     }
 
+    /// The first action of a loop, or the argument of its `(progn ...)`.
+    fn loop_start(body: &[ActionExpr], in_call: bool) -> &ActionExpr {
+        match &body[0] {
+            ActionExpr::FunctionCall(call) if in_call => &call.args[0],
+            action => action,
+        }
+    }
+
     #[test]
     fn compact_slot_reference_while_condition_preserves_optional_do_and_body() {
-        for delimiter in ["do", ""] {
-            let expression =
-                slot_reference_expression(&format!("(while ?f:do {delimiter} ?f:value (break))"));
+        for (start, in_call) in [("do ?f:value", false), ("(progn ?f:value)", true)] {
+            let expression = slot_reference_expression(&format!("(while ?f:do {start} (break))"));
             let ActionExpr::While {
                 condition, body, ..
             } = expression
@@ -4495,7 +4852,7 @@ mod tests {
             };
             assert_slot_reference(&condition, "f", "do");
             assert_eq!(body.len(), 2);
-            assert_slot_reference(&body[0], "f", "value");
+            assert_slot_reference(loop_start(&body, in_call), "f", "value");
             assert!(matches!(&body[1], ActionExpr::FunctionCall(call) if call.name == "break"));
         }
     }
@@ -4534,9 +4891,9 @@ mod tests {
             ("(?i ?f:end)", Some("i"), false),
             ("(?i ?f:start ?f:end)", Some("i"), true),
         ] {
-            for delimiter in ["do", ""] {
+            for (start, in_call) in [("do ?f:value", false), ("(progn ?f:value)", true)] {
                 let expression = slot_reference_expression(&format!(
-                    "(loop-for-count {spec} {delimiter} ?f:value (printout t ?i))"
+                    "(loop-for-count {spec} {start} (printout t ?i))"
                 ));
                 let ActionExpr::LoopForCount {
                     var_name,
@@ -4557,7 +4914,7 @@ mod tests {
                 }
                 assert_slot_reference(&end, "f", "end");
                 assert_eq!(body.len(), 2);
-                assert_slot_reference(&body[0], "f", "value");
+                assert_slot_reference(loop_start(&body, in_call), "f", "value");
             }
         }
     }
@@ -4610,7 +4967,7 @@ mod tests {
     #[test]
     fn compact_slot_reference_slot_pairs_preserve_keyword_names_and_all_values() {
         let parsed = parse_sexprs("(modify ?target (if ?f:first ?f:second 42))", file());
-        let action = interpret_action(&parsed.exprs[0]).unwrap();
+        let action = interpret_action(&parsed.exprs[0], NO_TEMPLATES).unwrap();
         let ActionExpr::FunctionCall(slot) = &action.call.args[1] else {
             panic!("expected slot pair");
         };
@@ -4660,26 +5017,25 @@ mod tests {
     #[test]
     fn compact_slot_reference_rejects_malformed_and_trailing_expressions() {
         for source in [
-            "(printout t ?f:?g)",
-            "(printout t ?f : value)",
+            "(printout t ? value)",
             "(if ?f:value extra then yes)",
             "(switch ?f:value extra (default yes))",
             "(switch ?f:value (case ?g:value extra then yes))",
             "(switch ?f:value (case ?g:value then))",
             "(loop-for-count (?i ?f:start ?f:end extra) do yes)",
-            "(loop-for-count (?f:start ?g:end) do yes)",
             "(loop-for-count ($?i ?f:end) do yes)",
             "(progn$ (?item ?f:items extra) yes)",
             "(progn$ (?item (create$ a b) ignored) yes)",
             "(progn$ (?item ?f:items ?g:items) yes)",
-            "(do-for-fact ((?f item)) ?f:value (printout t yes) :)",
-            "(while ?f:value do (break) :)",
-            "(foreach ?item ?f:items do (printout t ?item) :)",
+            "(do-for-fact ((?f item)) ?f:value (printout t yes) &)",
+            "(do-for-fact ((?f:x item)) ?f:x:value)",
+            "(while ?f:value do (break) |)",
+            "(foreach ?item ?f:items do (printout t ?item) ~)",
         ] {
             let parsed = parse_sexprs(source, file());
             assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
             assert!(
-                interpret_action_expr_inner(&parsed.exprs[0]).is_err(),
+                interpret_action_expr_inner(&parsed.exprs[0], NO_TEMPLATES).is_err(),
                 "accepted {source}"
             );
         }
@@ -5491,6 +5847,43 @@ mod tests {
         ));
     }
 
+    /// `modules/522_*` in the corpus holds the CLIPS evidence.
+    #[test]
+    fn interpret_defmodule_specifications_reject_what_clips_does() {
+        for (specification, valid) in [
+            ("?ALL", true),
+            ("?NONE", true),
+            ("deftemplate ?ALL", true),
+            ("defclass ?NONE", true),
+            ("defgeneric a b", true),
+            ("deffunction = :", true),
+            ("", false),
+            ("?ALL ?ALL", false),
+            ("?NONE deftemplate a", false),
+            ("?SOME", false),
+            ("?", false),
+            ("BAD ?ALL", false),
+            ("defrule ?ALL", false),
+            ("deffacts a", false),
+            ("deftemplate", false),
+            ("deftemplate ?ALL a", false),
+            ("deftemplate a ?ALL", false),
+            ("deftemplate a ?NONE b", false),
+            ("deftemplate ?SOME", false),
+            ("deftemplate \"a\"", false),
+            ("defglobal ?*a*", false),
+            ("deftemplate (a)", false),
+        ] {
+            for source in [
+                format!("(defmodule M (export {specification}))"),
+                format!("(defmodule M (import A {specification}))"),
+            ] {
+                let result = interpret_source_inner(&source);
+                assert_eq!(result.errors.is_empty(), valid, "{source}: {result:?}");
+            }
+        }
+    }
+
     #[test]
     fn interpret_defmodule_invalid_spec_keyword_errors() {
         let result = interpret_source_inner("(defmodule MAIN (reexport ?ALL))");
@@ -5966,20 +6359,22 @@ mod tests {
     }
 
     #[test]
-    fn interpret_colon_joins_only_adjacent_atoms_of_a_variable_name() {
-        for (field, name, atoms) in [
-            ("?x:n", "x:n", 3),
-            ("$?x:n", "x:n", 3),
-            ("?x", "x", 1),
-            ("?x:n:m", "x:n:m", 5),
-            ("?x::n", "x::n", 4),
-            ("?x:12:-3", "x:12:-3", 3),
-            ("?x: n", "x:", 2),
-            ("?x:\"n\"", "x:", 2),
+    fn a_field_reads_a_colon_name_as_one_variable() {
+        for (field, name) in [
+            ("?x:n", "x:n"),
+            ("$?x:n", "x:n"),
+            ("?x:n:m", "x:n:m"),
+            ("?x::n", "x::n"),
+            ("?x:12:-3", "x:12:-3"),
+            ("?x:01", "x:01"),
+            ("?x:9999999999999999999", "x:9999999999999999999"),
+            ("?x:?y", "x:?y"),
+            ("?x: n", "x:"),
+            ("?x:\"n\"", "x:"),
         ] {
             let (constraint, consumed) =
                 interpret_constraint_sequence(&parse_sexprs(field, file()).exprs).unwrap();
-            assert_eq!(consumed, atoms, "{field}");
+            assert_eq!(consumed, 1, "{field}");
             assert!(
                 matches!(&constraint, Constraint::Variable(found, _) | Constraint::MultiVariable(found, _) if found == name),
                 "{field}: {constraint:?}"
@@ -5992,22 +6387,296 @@ mod tests {
             panic!("expected a binding constraint");
         };
         assert!(matches!(&terms[0], Constraint::Variable(name, _) if name == "x:n"));
-        // Separate atoms are not one name.
-        let (constraint, consumed) =
-            interpret_constraint_sequence(&parse_sexprs("?x : n", file()).exprs).unwrap();
-        assert!(matches!(constraint, Constraint::Variable(name, _) if name == "x"));
-        assert_eq!(consumed, 1);
-        // The atoms of these have lost their source text.
+    }
+
+    /// As in CLIPS, `=` and `:` introduce a call, with or without white space
+    /// before it, and are a symbol only as a part of one.
+    #[test]
+    fn a_field_reads_an_expression_only_after_a_lone_equals_or_colon() {
+        for (field, predicate) in [
+            ("=(f)", false),
+            ("= (f)", false),
+            (":(f)", true),
+            (": (f)", true),
+        ] {
+            let (constraint, consumed) =
+                interpret_constraint_sequence(&parse_sexprs(field, file()).exprs).unwrap();
+            assert_eq!(consumed, 2, "{field}");
+            assert_eq!(
+                matches!(constraint, Constraint::Predicate(..)),
+                predicate,
+                "{field}"
+            );
+            assert!(matches!(
+                constraint,
+                Constraint::Predicate(..) | Constraint::ReturnValue(..)
+            ));
+        }
+        for symbol in ["=?x", ":?x", "=1", "==", "::", "<-", "a:b", "a?b"] {
+            let (constraint, consumed) =
+                interpret_constraint_sequence(&parse_sexprs(symbol, file()).exprs).unwrap();
+            assert_eq!(consumed, 1, "{symbol}");
+            assert!(
+                matches!(&constraint, Constraint::Literal(LiteralValue { value: LiteralKind::Symbol(name), .. }) if name == symbol),
+                "{symbol}: {constraint:?}"
+            );
+        }
         for field in [
-            "?x:01",
-            "?x:+1",
-            "?x:1.5",
-            "?x:9999999999999999999",
-            "?x:?y",
+            "=", ":", "= 1", ": ?x", "=()", ":(1)", "~=", "?x&: y", "= =(f)",
         ] {
             let error =
                 interpret_constraint_sequence(&parse_sexprs(field, file()).exprs).unwrap_err();
-            assert!(error.message.contains("variable name"), "{field}");
+            assert!(
+                error.message.contains("function call in parentheses after"),
+                "{field}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn conditional_elements_name_no_relation_or_template() {
+        let names = [
+            "and", "or", "not", "test", "exists", "forall", "logical", "object",
+        ];
+        for name in names {
+            for (source, role) in [
+                (format!("(deffacts d ({name} 1))"), "a relation name"),
+                (
+                    format!("(deffacts d (a) ({name} (x 1)))"),
+                    "a relation name",
+                ),
+                (
+                    format!("(defrule r => (assert (a) ({name})))"),
+                    "a relation name",
+                ),
+                (
+                    format!("(deffunction f () (g (assert ({name} 1))))"),
+                    "a relation name",
+                ),
+                (
+                    format!("(deftemplate {name} (slot x))"),
+                    "a deftemplate name",
+                ),
+                (format!("(deftemplate MAIN::{name})"), "a deftemplate name"),
+            ] {
+                let errors = interpret_source_inner(&source).errors;
+                assert_eq!(errors.len(), 1, "{source}");
+                assert_eq!(errors[0].kind, InterpretErrorKind::ReservedName, "{source}");
+                assert_eq!(
+                    errors[0].message,
+                    format!(
+                        "[PATTERN1] The symbol {name} has special meaning and may not be used as {role}."
+                    ),
+                    "{source}"
+                );
+                assert_eq!(
+                    errors[0].span.start.offset,
+                    source.rfind(name).unwrap() - {
+                        if source.contains("MAIN::") {
+                            "MAIN::".len()
+                        } else {
+                            0
+                        }
+                    }
+                );
+            }
+        }
+        for name in ["declare", "if", "while", "initial", "=>", "And"] {
+            for source in [
+                format!("(deffacts d ({name} 1))"),
+                format!("(defrule r => (assert ({name} 1)))"),
+                format!("(deftemplate {name} (slot x))"),
+            ] {
+                assert!(
+                    interpret_source_inner(&source).errors.is_empty(),
+                    "{source}"
+                );
+            }
+        }
+    }
+
+    /// `patterns/522_*` in the corpus holds the CLIPS evidence.
+    #[test]
+    fn a_wildcard_is_a_field_by_itself() {
+        let pattern_errors = |pattern: &str| {
+            let source = format!("(defrule r {pattern} =>)");
+            interpret_source_inner(&source).errors.len()
+        };
+        for field in [
+            "?&~1", "?|6", "?x&?", "$?&~1", "~?", "~$?", "?x&~?", "a|?", "1&$?", "?&?", "? | 1",
+            "~~1", "~~?x", "?x&", "~",
+        ] {
+            assert_eq!(pattern_errors(&format!("(u {field})")), 1, "{field}");
+            assert_eq!(
+                pattern_errors(&format!("(t (s a) (m {field}))")),
+                1,
+                "{field}"
+            );
+        }
+        for fields in ["?", "$?", "? $? ?", "? ~1", "$? ?x&~1 ?", "? 1|2"] {
+            assert_eq!(pattern_errors(&format!("(u {fields})")), 0, "{fields}");
+            assert_eq!(pattern_errors(&format!("(t (m {fields}))")), 0, "{fields}");
+        }
+    }
+
+    #[test]
+    fn a_test_condition_is_exactly_one_call() {
+        for (condition, valid) in [
+            ("(test (eq 1 1))", true),
+            ("(not (test (eq 1 1)))", true),
+            ("(test)", false),
+            ("(test TRUE)", false),
+            ("(test 5)", false),
+            ("(test ?x)", false),
+            ("(test ?*g*)", false),
+            ("(test ())", false),
+            ("(test (1 2))", false),
+            ("(test (eq 1 1) (eq 1 2))", false),
+            ("(test (eq 1 1) TRUE)", false),
+            ("(not (test TRUE))", false),
+            ("(exists (a) (test (eq 1 1) x))", false),
+        ] {
+            let result = interpret_source_inner(&format!("(defrule r {condition} =>)"));
+            assert_eq!(result.errors.is_empty(), valid, "{condition}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn a_loop_body_without_do_starts_with_a_list() {
+        for head in ["while FALSE", "loop-for-count (?i 1 2)", "loop-for-count 2"] {
+            for (body, valid) in [
+                ("do", true),
+                ("do 1", true),
+                ("do ?i (f)", true),
+                ("(f)", true),
+                ("(f) 1", true),
+                ("", false),
+                ("1", false),
+                ("?i", false),
+                ("done (f)", false),
+            ] {
+                let source = format!("({head} {body})");
+                let parsed = parse_sexprs(&source, file());
+                assert_eq!(
+                    interpret_action_expr(&parsed.exprs[0]).is_ok(),
+                    valid,
+                    "{source}"
+                );
+                let rule = format!("(defrule r (a ?i) => {source})");
+                assert_eq!(
+                    interpret_source_inner(&rule).errors.is_empty(),
+                    valid,
+                    "{rule}"
+                );
+            }
+        }
+        // `progn$` and `foreach` take any body.
+        for source in [
+            "(progn$ (?i (f)) ?i)",
+            "(foreach ?i (f) ?i)",
+            "(foreach ?i (f))",
+        ] {
+            let parsed = parse_sexprs(source, file());
+            assert!(interpret_action_expr(&parsed.exprs[0]).is_ok(), "{source}");
+        }
+    }
+
+    #[test]
+    fn asserted_fields_drop_the_equals_sign_before_a_call() {
+        let fields = |source: &str| {
+            interpret_asserted_fields(&parse_sexprs(source, file()).exprs, NO_TEMPLATES)
+        };
+        let values = fields("=(f) x = (if a then b) (g =(h)) =x").unwrap();
+        assert_eq!(values.len(), 5);
+        assert!(matches!(&values[0], ActionExpr::FunctionCall(call) if call.name == "f"));
+        assert!(matches!(&values[2], ActionExpr::If { .. }));
+        // An argument of a call is no asserted field.
+        assert!(matches!(&values[3], ActionExpr::FunctionCall(call) if call.args.len() == 2));
+        for source in ["= x", "=", "= ?x:y", "=()", "= = (f)"] {
+            let error = fields(source).unwrap_err();
+            assert!(error.message.contains("after `=`"), "{source}: {error}");
+        }
+
+        // A list in an `assert` is a slot in the fact of a template, here `t`. In a
+        // `modify` it is always one, also where the call is an argument.
+        let call = |source: &str| {
+            let parsed = parse_sexprs(source, file());
+            let expression = interpret_action_expr_with(&parsed.exprs[0], &|name| name == "t");
+            let ActionExpr::FunctionCall(call) = expression.unwrap() else {
+                panic!("{source}");
+            };
+            call
+        };
+        let slot = |call: &FunctionCall, path: &[usize]| {
+            let mut call = call.clone();
+            for &index in path {
+                let ActionExpr::FunctionCall(inner) = call.args.swap_remove(index) else {
+                    panic!("expected a list");
+                };
+                call = inner;
+            }
+            (call.name, call.args.len())
+        };
+        let ordered = call("(assert (o (v =(f)) =(g)))");
+        assert_eq!(slot(&ordered, &[0]), ("o".to_owned(), 2));
+        assert_eq!(slot(&ordered, &[0, 0]), ("v".to_owned(), 2));
+        // The loader refuses a `=` that introduces no value.
+        let template = call("(assert (t (v =(f)) =(g)))");
+        assert_eq!(slot(&template, &[0]), ("t".to_owned(), 3));
+        assert_eq!(slot(&template, &[0, 0]), ("v".to_owned(), 1));
+        for name in ["assert", "modify", "if", "while", "progn$", "bind"] {
+            for values in ["1", "=(f)", "(and TRUE FALSE)"] {
+                let template = call(&format!("(assert (t ({name} {values})))"));
+                assert_eq!(slot(&template, &[0, 0]), (name.to_owned(), 1));
+            }
+        }
+        for source in [
+            "(modify ?f (if =(f) x))",
+            "(printout t (duplicate ?f (if =(f) x)))",
+        ] {
+            let mutation = call(source);
+            let path: &[usize] = if mutation.name == "modify" {
+                &[1]
+            } else {
+                &[1, 1]
+            };
+            assert_eq!(slot(&mutation, path), ("if".to_owned(), 2), "{source}");
+        }
+    }
+
+    /// `=`, `:` and `<-` name constructs and are values of expressions and
+    /// facts, but `=` and `:` cannot start a fact or pattern.
+    #[test]
+    fn operator_symbols_are_names_and_values() {
+        let interpret = |source: &str| {
+            let parsed = parse_sexprs(source, file());
+            interpret_constructs(&parsed.exprs, &InterpreterConfig::default())
+        };
+        for source in [
+            "(defrule = =>)",
+            "(defrule <- (a) =>)",
+            "(defgeneric =)",
+            "(deffacts : (a x : 1) (b y <- 2) (c a:b M:: =?x) (<- 1))",
+            "(deftemplate = (slot =))",
+            "(defglobal ?*g* = =)",
+            "(defrule r (<- ?x) ?f <- (a) => (printout t = : <- a:b) (retract ?f))",
+        ] {
+            let result = interpret(source);
+            assert!(result.errors.is_empty(), "{source}: {:?}", result.errors);
+        }
+        for source in [
+            "(deffacts d (= 1))",
+            "(deffacts d (: (f)))",
+            "(defrule r (= 1) =>)",
+            "(defrule r (: (a 1)) =>)",
+            "(defrule r => (~ 1))",
+            "(defrule r => (& 1 2))",
+            "(defrule r => (printout t ?))",
+            "(defrule r ? <- (a) =>)",
+            "(deffacts d (a $?))",
+            "(deffunction f (?))",
+        ] {
+            assert_eq!(interpret(source).errors.len(), 1, "{source}");
         }
     }
 
@@ -6843,7 +7512,8 @@ mod tests {
                 let source = format!("({name} {bindings} TRUE)");
                 let parsed = parse_sexprs(&source, file());
                 assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
-                let error = interpret_action_expr_inner(&parsed.exprs[0]).unwrap_err();
+                let error =
+                    interpret_action_expr_inner(&parsed.exprs[0], NO_TEMPLATES).unwrap_err();
                 assert!(error.message.contains(diagnostic), "{source}: {error:?}");
             }
         }
@@ -6861,7 +7531,7 @@ mod tests {
         ] {
             let source = format!("({name} ((?f item) (?f other)) TRUE)");
             let parsed = parse_sexprs(&source, file());
-            let error = interpret_action_expr_inner(&parsed.exprs[0]).unwrap_err();
+            let error = interpret_action_expr_inner(&parsed.exprs[0], NO_TEMPLATES).unwrap_err();
             assert!(
                 error.message.contains("duplicate query member ?f"),
                 "{error:?}"
@@ -6958,7 +7628,8 @@ mod tests {
                 for trailing in ["ignored", "(printout t wrong)", "?f:other"] {
                     let source = format!("({name} ((?f item)) {predicate} {trailing})");
                     let parsed = parse_sexprs(&source, file());
-                    let error = interpret_action_expr_inner(&parsed.exprs[0]).unwrap_err();
+                    let error =
+                        interpret_action_expr_inner(&parsed.exprs[0], NO_TEMPLATES).unwrap_err();
                     assert!(
                         error.message.contains("does not accept body expressions"),
                         "{error:?}"
@@ -7026,5 +7697,95 @@ mod tests {
         assert_query_literal_binding(&bindings[0], "f", "other");
         assert_slot_reference(query, "f", "enabled");
         assert!(body.is_empty());
+    }
+
+    #[test]
+    fn only_a_fact_of_a_template_has_slots_named_like_special_forms() {
+        let parsed = parse_sexprs("(assert (t (if a then b)) (r (if a then b)))", file());
+        let templates = |name: &str| name == "t";
+        let ActionExpr::FunctionCall(call) =
+            interpret_action_expr_with(&parsed.exprs[0], &templates).unwrap()
+        else {
+            panic!("expected assert");
+        };
+        let [ActionExpr::FunctionCall(template), ActionExpr::FunctionCall(ordered)] =
+            call.args.as_slice()
+        else {
+            panic!("expected two facts");
+        };
+        let [ActionExpr::FunctionCall(slot)] = template.args.as_slice() else {
+            panic!("expected a slot");
+        };
+        assert_eq!((slot.name.as_str(), slot.args.len()), ("if", 3));
+        assert!(matches!(ordered.args[..], [ActionExpr::If { .. }]));
+
+        for slot in [
+            "(if 3)",
+            "(while)",
+            "(switch on)",
+            "(assert x)",
+            "(bind)",
+            "(foreach)",
+        ] {
+            for (relation, valid) in [
+                ("t", true),
+                ("r", slot == "(switch on)" || slot == "(bind)"),
+            ] {
+                let source = format!("(progn (assert ({relation} {slot})))");
+                let parsed = parse_sexprs(&source, file());
+                let result = interpret_action_expr_with(&parsed.exprs[0], &templates);
+                assert_eq!(result.is_ok(), valid, "{source}: {result:?}");
+            }
+        }
+        // The definition of the templates decides also inside a construct.
+        let source = "(defrule r => (if TRUE then (assert (t (if 3)))))";
+        let forms = parse_sexprs(source, file()).exprs;
+        let config = InterpreterConfig::default();
+        assert_eq!(interpret_constructs(&forms, &config).errors.len(), 1);
+        let result = interpret_constructs_with(&forms, &config, &templates);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn a_misplaced_equals_sign_stays_in_a_slot() {
+        let parsed = parse_sexprs("(modify ?f (a =(f)) (b x = 3))", file());
+        let ActionExpr::FunctionCall(call) = interpret_action_expr(&parsed.exprs[0]).unwrap()
+        else {
+            panic!("expected modify");
+        };
+        let lengths: Vec<_> = call.args[1..]
+            .iter()
+            .map(|slot| match slot {
+                ActionExpr::FunctionCall(slot) => slot.args.len(),
+                other => panic!("expected a slot: {other:?}"),
+            })
+            .collect();
+        assert_eq!(lengths, [1, 3]);
+    }
+
+    #[test]
+    fn errors_of_operands_and_function_names_have_their_own_kind() {
+        use InterpretErrorKind::{
+            DuplicateQueryMember, ExpectedExpression, FunctionName, InvalidStructure,
+            MissingElement,
+        };
+        for (source, kind) in [
+            ("(3 4)", FunctionName),
+            ("(+ 1 ())", FunctionName),
+            ("(+ 1 ?)", ExpectedExpression),
+            ("(+ 1 &)", ExpectedExpression),
+            ("(if)", ExpectedExpression),
+            ("(if TRUE)", MissingElement),
+            ("(foreach)", MissingElement),
+            ("(foreach ?x)", ExpectedExpression),
+            ("(progn$ (?x))", ExpectedExpression),
+            ("(switch 1 (case))", ExpectedExpression),
+            ("(assert (a ?))", InvalidStructure),
+            ("(any-factp ((?f t) (?f t)) TRUE)", DuplicateQueryMember),
+        ] {
+            let parsed = parse_sexprs(source, file());
+            let error = interpret_action_expr(&parsed.exprs[0]).unwrap_err();
+            assert_eq!(error.kind, kind, "{source}");
+        }
     }
 }

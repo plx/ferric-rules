@@ -3,7 +3,8 @@
 use super::{
     interpret_action_expr_inner, interpret_action_expr_sequence, interpret_slot_types, ActionExpr,
     AllowedValueSet, Atom, Cardinality, DefaultValue, InterpretError, LiteralKind, LiteralValue,
-    NumericBound, NumericRange, SExpr, SlotConstraints, SlotType, SlotValueType, Span,
+    NumericBound, NumericRange, SExpr, SlotConstraints, SlotType, SlotValueType, Span, Templates,
+    NO_TEMPLATES,
 };
 
 #[derive(Default)]
@@ -75,6 +76,7 @@ fn variable_placeholder(expression: &SExpr) -> bool {
 pub(super) fn interpret_attributes(
     options: &[SExpr],
     slot_type: SlotType,
+    templates: Templates<'_>,
 ) -> Result<Attributes, InterpretError> {
     let mut attributes = Attributes::default();
     let mut saw_type = false;
@@ -100,6 +102,7 @@ pub(super) fn interpret_attributes(
                     slot_type,
                     name == "default-dynamic",
                     span,
+                    templates,
                 )?);
             }
             "type" => {
@@ -198,7 +201,8 @@ fn interpret_allowed(
     let values = values
         .iter()
         .map(|value| {
-            let ActionExpr::Literal(literal) = interpret_action_expr_inner(value)? else {
+            let ActionExpr::Literal(literal) = interpret_action_expr_inner(value, NO_TEMPLATES)?
+            else {
                 return Err(InterpretError::invalid(
                     "allowed-values attributes require literals or a sole ?VARIABLE",
                     value.span(),
@@ -366,6 +370,7 @@ fn interpret_default(
     slot_type: SlotType,
     dynamic: bool,
     span: Span,
+    templates: Templates<'_>,
 ) -> Result<DefaultValue, InterpretError> {
     for value in values {
         if let Some(Atom::SingleVar(name)) = value.as_atom() {
@@ -384,7 +389,7 @@ fn interpret_default(
             }
         }
     }
-    let expressions = interpret_action_expr_sequence(values)?;
+    let expressions = interpret_action_expr_sequence(values, templates)?;
     if slot_type == SlotType::Single
         && (expressions.len() != 1
             || matches!(&expressions[0], ActionExpr::FunctionCall(call) if call.name == "create$"))

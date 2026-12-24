@@ -1,0 +1,19 @@
+
+[MODULDEF1] Illegal use of the module specifier.
+FALSE
+
+[MODULDEF1] Illegal use of the module specifier.
+FALSE
+
+[PATTERN1] The symbol or has special meaning
+and may not be used as a relation name.
+FALSE
+
+[PATTERN1] The symbol object has special meaning
+and may not be used as a relation name.
+FALSE
+if (2)
+if (5)
+declare (1)
+initial (3)
+a:b (4)

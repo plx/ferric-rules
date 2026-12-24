@@ -19,7 +19,9 @@ preserves subsequent rule behavior, including pending activations and the last
 blocker/support transitions of `not`, `exists`, and negated conjunctions.
 Compilation caches are retained and validated so later rule installation works.
 An already fired activation does not reappear merely because the engine was
-restored. No callbacks or host objects are installed by decoding. Host-facing fact handles
+restored. A snapshot does not say whether a stored loop was written as `foreach` or
+`progn$`, which run alike: after restoration, errors in either name
+`progn$`. No callbacks or host objects are installed by decoding. Host-facing fact handles
 are recreated after restoration; query facts by durable application IDs instead
 of persisting a handle. See [host-api.md](host-api.md).
 

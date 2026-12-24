@@ -177,6 +177,9 @@ fn load_facts_writes_no_notice_past_the_error_in_a_rejected_fact() {
         (format!("(b {big} ?x {big}) (c {big})"), 1),
         (format!("(b {big} (+ {big}) {big})"), 1),
         (format!("(b {big} & {big})"), 1),
+        (format!("(b {big} =(+ 1 {big}))"), 1),
+        (format!("(b {big} = {big})"), 1),
+        (format!("(p (x = {big}))"), 0),
         (format!("(b {big} {}{big}", "(".repeat(70)), 1),
         (format!("({big} {big})"), 1),
         (format!("(undefined (x {big}))"), 0),
@@ -394,4 +397,74 @@ fn source_strings_follow_the_field_scanner_backslash_rule() {
         engine.eval_str(r#"(str-length "\t\r\\\"")"#).unwrap(),
         Value::Integer(4)
     ));
+}
+
+/// CLIPS 6.30 loads the same facts from this file. `save-facts` writes these
+/// symbols as they are, so it must be able to read its own files.
+#[test]
+fn load_facts_reads_operator_symbols_and_save_facts_round_trips_them() {
+    let contents = "(b x : 1)\n(b y <- =?x)\n(<- M:: ::n a:b a?b a,b `)\n(p (x :) (y a<b))\n";
+    let (mut engine, _) = run_load_facts(contents, "(deftemplate p (slot x) (multislot y))");
+    assert_eq!(engine.get_output("t"), Some("TRUE\n"));
+    assert!(engine.action_diagnostics().is_empty());
+    let directory = tempfile::tempdir().unwrap();
+    let saved = directory.path().join("saved.fct");
+    let quoted = saved.to_str().unwrap().replace('\\', "/");
+    for _ in 0..2 {
+        engine
+            .eval_str(&format!("(save-facts \"{quoted}\")"))
+            .unwrap();
+        // The slot is two symbols, which are written apart.
+        assert_eq!(
+            std::fs::read_to_string(&saved).unwrap(),
+            format!("(initial-fact)\n{}", contents.replace("a<b", "a <b"))
+        );
+        engine.reset().unwrap();
+        engine
+            .eval_str(&format!("(load-facts \"{quoted}\")"))
+            .unwrap();
+    }
+}
+
+/// CLIPS skips the byte order mark of a file that it opens. A host may pass the
+/// content of one to `load_str`.
+#[test]
+fn a_byte_order_mark_before_a_file_or_a_host_source_is_skipped() {
+    let (engine, _) = run_load_facts("\u{feff}(a 1)", "");
+    assert_eq!(engine.find_facts("a").unwrap().len(), 1);
+    let mut engine = Engine::new(EngineConfig::utf8());
+    let loaded = engine.load_str("\u{feff}(deffacts seed (a 1))").unwrap();
+    assert!(loaded.warnings.is_empty());
+    let errors = engine.load_str("\u{feff}(deffacts)").unwrap_err();
+    assert!(
+        errors[0].to_string().contains("line 1, column 1"),
+        "{errors:?}"
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("marked.clp");
+    std::fs::write(&path, "\u{feff}(deffacts seed (a 1))").unwrap();
+    let quoted = path.to_str().unwrap().replace('\\', "/");
+    let loaded = engine.eval_str(&format!("(if (load \"{quoted}\") then 1 else 0)"));
+    assert!(matches!(loaded, Ok(Value::Integer(1))), "{loaded:?}");
+    assert!(engine.load_file(&path).unwrap().warnings.is_empty());
+    // A second one is a symbol, as in CLIPS.
+    std::fs::write(&path, "\u{feff}\u{feff}(deffacts seed (a 1))").unwrap();
+    assert_eq!(engine.load_file(&path).unwrap().warnings.len(), 1);
+}
+
+/// CLIPS 6.30 reads U+FEFF in a string as a part of a symbol, at its start too.
+#[test]
+fn a_byte_order_mark_in_dynamic_source_is_a_symbol_character() {
+    let source = "(defrule run =>
+        (printout t (eq (eval \"\u{feff}abc\") abc) (str-length (eval \"\u{feff}abc\"))
+          (eq (string-to-field \"\u{feff}abc\") (eval \"\u{feff}abc\"))
+          (build \"\u{feff}(deffacts more (b))\"))
+        (assert-string \"\u{feff}(a 1)\")
+        (printout t after))";
+    let mut engine = Engine::with_rules_config(source, EngineConfig::utf8()).unwrap();
+    let result = engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(result.halt_reason, HaltReason::ActionError);
+    assert_eq!(engine.get_output("t"), Some("FALSE4TRUEFALSE"));
+    assert_eq!(engine.find_facts("a").unwrap().len(), 0);
 }

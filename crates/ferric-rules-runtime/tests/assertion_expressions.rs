@@ -578,3 +578,89 @@ fn void_results_are_omitted_from_asserted_ordered_fields() {
         .collect();
     assert_eq!(fields, ["before", "after"]);
 }
+
+/// The value that `=(+ 1 2)` supplies, by each way to assert a fact or to change
+/// a slot. `facts/527_*` in the corpus holds the CLIPS evidence.
+#[test]
+fn an_equals_sign_may_introduce_a_call_wherever_a_fact_is_asserted() {
+    const TEMPLATE: &str = "(deftemplate item (slot n) (multislot tags))
+        (deftemplate late (slot n (default-dynamic
+          (progn (assert (item (n =(+ 1 2)) (tags = (create$ 3)))) 0))))";
+    for source in [
+        "(deffacts d (item (n =(+ 1 2)) (tags =(create$ 3))))",
+        "(assert (item (n =(+ 1 2)) (tags = (create$ 3))))",
+        "(defrule r => (assert (item (n =(+ 1 2)) (tags =(create$ 3)))))",
+        "(defrule r => (bind ?z (assert (item (n =(+ 1 2)) (tags =(create$ 3))))))",
+        "(defrule r => (if TRUE then (assert (item (n =(+ 1 2)) (tags =(create$ 3))))))",
+        "(deffunction f () (assert (item (n =(+ 1 2)) (tags =(create$ 3))))) (defrule r => (f))",
+        "(defmethod f () (assert (item (n =(+ 1 2)) (tags =(create$ 3))))) (defrule r => (f))",
+        "(defmethod f ((?x (progn (assert (item (n =(+ 1 2)) (tags =(create$ 3)))) TRUE))) ?x)
+         (defrule r => (f 1))",
+        "(defglobal ?*g* = (progn (assert (item (n =(+ 1 2)) (tags =(create$ 3)))) 0))",
+        "(deffacts d (other (progn (assert (item (n =(+ 1 2)) (tags =(create$ 3)))) 0)))",
+        "(deffacts d (late))",
+        "(defrule r (declare (salience
+           (progn (assert (item (n =(+ 1 2)) (tags =(create$ 3)))) 0))) =>)",
+        "(defrule r => (assert-string \"(item (n =(+ 1 2)) (tags =(create$ 3)))\"))",
+        "(defrule r => (eval \"(assert (item (n =(+ 1 2)) (tags =(create$ 3))))\"))",
+        "(deffacts d (item)) (defrule r ?f <- (item (n nil))
+           => (modify ?f (n =(+ 1 2)) (tags =(create$ 3))))",
+        "(deffacts d (item)) (defrule r ?f <- (item (n nil))
+           => (bind ?z (duplicate ?f (n =(+ 1 2)) (tags =(create$ 3)))))",
+    ] {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        engine.load_str(TEMPLATE).unwrap();
+        engine
+            .load_str("(defrule seen (item (n 3) (tags 3)) => (printout t seen))")
+            .unwrap();
+        engine
+            .load_str(source)
+            .unwrap_or_else(|errors| panic!("{source}: {errors:?}"));
+        // These assert while they load, before the reset.
+        if !(source.starts_with("(assert") || source.contains("salience")) {
+            engine.reset().unwrap();
+        }
+        engine.run(RunLimit::Count(10)).unwrap();
+        assert!(engine.action_diagnostics().is_empty(), "{source}");
+        assert_eq!(engine.get_output("t"), Some("seen"), "{source}");
+    }
+    // A command of the host.
+    let mut engine = Engine::with_rules(TEMPLATE).unwrap();
+    engine
+        .eval_str("(assert (data =(+ 1 2)) (item (tags =(create$ 3))))")
+        .unwrap();
+    assert_eq!(integers(&engine, "data"), [3]);
+    // A condition cannot assert, but its construct loads, as in CLIPS.
+    engine
+        .load_str("(defrule c (test (assert (item (n =(+ 1 2))))) =>)")
+        .unwrap();
+}
+
+#[test]
+fn an_equals_sign_that_introduces_no_call_rejects_the_construct() {
+    for field in ["= 1", "=", "= ?x", "= x", "= ()", "= =(+ 1 2)", "= ?f:n"] {
+        for source in [
+            format!("(deffacts d (a {field}))"),
+            format!("(assert (a {field}))"),
+            format!("(assert (item (n {field})))"),
+            format!("(defrule r (g ?x) => (assert (a {field})))"),
+            format!("(defrule r (g ?x) => (assert (item (n {field}))))"),
+            format!("(deffunction f (?x) (assert (item (tags {field}))))"),
+            format!("(defrule r ?x <- (g) => (modify ?x (n {field})))"),
+            format!("(defrule r ?x <- (g) => (printout t (duplicate ?x (n {field}))))"),
+        ] {
+            let mut engine =
+                Engine::with_rules("(deftemplate item (slot n) (multislot tags))").unwrap();
+            assert!(engine.load_str(&source).is_err(), "{source}");
+        }
+    }
+    for source in [
+        "(assert (= 1))",
+        "(deffacts d (= 1))",
+        "(defrule r => (assert (= 1)))",
+        "(defrule r => (assert (: 1)))",
+        "(defrule r => (assert x))",
+    ] {
+        assert!(Engine::with_rules(source).is_err(), "{source}");
+    }
+}

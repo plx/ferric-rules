@@ -201,9 +201,8 @@ These used to load and fail, or silently never match, when they ran:
   `(modify 1 (n 2))` (`[TMPLTFUN1]`, `[ARGACCES5]`), or with a slot given twice
   (`[PRNTUTIL5]`). Bind the index to a variable first, or match the fact.
 
-- A `:` that touches a variable but forms no name that Ferric can read, such as
-  `(a ?x:(> ?x 1))`, which CLIPS rejects too, or `(a ?x:01)`. A pattern used to take
-  it for a second field and never match. Write `?x&:(> ?x 1)` for a predicate.
+- A `:` between a variable and a call, such as `(a ?x:(> ?x 1))`. A pattern used to
+  take it for a second field and never match. Write `?x&:(> ?x 1)` for a predicate.
 
 These used to load, and such rules could fire. CLIPS rejects them too:
 
@@ -215,6 +214,26 @@ These used to load, and such rules could fire. CLIPS rejects them too:
   (`[ANALYSIS3]`). No single field equals a multifield, so after `(a $?x)` the
   pattern `(b ?x)` never matched, but `(b ~?x)` matched every `(b ?)` and
   `(not (b ?x))` always held. Rename one of the variables or drop the comparison.
+
+- A `defmodule` with an `export` or `import` of an unknown construct type, of a type
+  without a name, or with anything beside `?ALL` or `?NONE`. Such a module used to
+  exist and to become current, so that the constructs after it were its own.
+- A wildcard next to `&` or `|` or after `~`. `~?` used to match every value. Write
+  `~1` for `?&~1`, and drop a field such as `?|6` or `~?` to a plain `?`.
+- A second `~` in one constraint, such as `~~1`.
+- A `test` of a constant or variable, or with more than one operand. The operands
+  after the first used to be ignored: write `(test (and ... ...))`.
+- A `while` or `loop-for-count` without `do` whose body is empty or starts with a
+  constant or variable. Insert `do`.
+- A pattern field that mixes a single value and a multifield (`[PATTERN2]`), such as
+  `$?x&1` or `$?r&~?f`. The second one used to match every field.
+- A pattern field whose literals contradict each other (`[RULECSTR1]`), such as
+  `red&blue`, for which `red|blue` is probably meant. It never matched.
+- A fact or deftemplate named `and`, `or`, `not`, `test`, `exists`, `forall`, `logical`
+  or `object` (`[PATTERN1]`), also in a `load-facts` file. Rename it.
+- A module qualifier on the relation of an ordered fact or pattern (`[MODULDEF1]`).
+  `(assert (MAIN::item 9))` used to assert a fact that was named `MAIN::item` and that
+  a pattern `(item ?)` did not match. Drop the qualifier; ordered facts are global.
 
 A rule may now read a local above its `bind`, which was rejected before. In a
 `progn$` or `foreach` over `?x`, a rule's `(bind ?x-index ...)` no longer changes
@@ -689,6 +708,46 @@ it into several loads. A source with more than 1,000 syntax errors reports the
 first 1,000 and one final error. `ParseErrorKind` has two new variants for
 these, `TokenLimitExceeded` and `ErrorLimitExceeded`, which exhaustive matches
 must handle.
+
+## Pre-1.0 symbols and variables in source text
+
+Source text is now split into symbols and variables as CLIPS 6.30 does it (see
+[String / Symbol Functions](compatibility.md#string--symbol-functions)). `=`, `:`,
+`<-`, `,`, a backquote and `?` can be, or be part of, a symbol. So `load-facts` reads
+back symbols such as `:`, `<-`, `a:b`, `a?b` and `,` from a file that `save-facts`
+wrote. As in CLIPS, it still refuses a field that is just `=`. Sources that relied on
+the earlier rules need changes:
+
+- `=?x` in a pattern is a symbol and no longer compares with `?x`. Write `?x`, or
+  `?y&:(eq ?y ?x)`.
+- `<` ends a symbol: `a<b` is `a` and `<b`. A variable name ends there too.
+- `?1`, `?_x` and `?-x` are the wildcard `?` followed by another field. Start the
+  name of a variable with a letter.
+- `?*a*b*` is one global. `?*a` is a local variable named `*a`, not a global.
+- `?` and `$?` are rejected as an argument, as a field of a fact, and as the name
+  of a parameter, a loop variable or a fact address.
+- `(& ...)`, `(| ...)` and `(~ ...)` no longer call `and`, `or` and `not`.
+
+`(n =(+ 1 2))` is now accepted as a field or slot of an asserted fact, for the
+value of the call.
+
+A loop variable may have a colon in its name. Inside a fact query of `?x`, the body of
+a loop over `?x:n` reads the loop variable and not the slot `n` of the member.
+
+A byte order mark is skipped at the start of a file and of the text given to
+`load_str`. It used to be an unexpected character. The parser functions do not skip
+it: for `parse_sexprs` and `lex` it is a symbol character.
+
+`ActionExpr::Progn` and the runtime's `RuntimeExpr::Progn` have a new field
+`foreach`: whether the loop was written with that name, which its errors now use.
+Snapshots do not contain it.
+
+`InterpretErrorKind` has a new variant, `ReservedName`, for a relation or deftemplate
+with the name of a conditional element. Exhaustive matches must handle it.
+
+In the parser, `Token` and `Connective` lost `Colon`, `Equals` and `LeftArrow` /
+`Assign`; these tokens are now `Symbol`s. A name such as `?x:n` is one
+`SingleVar` atom instead of three atoms.
 
 ## Pre-1.0 recoverable notices
 

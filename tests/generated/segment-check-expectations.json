@@ -96,25 +96,13 @@
     "co-drtest05-07.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "connectives not allowed in facts"
+        "expected fact (list)"
       ]
     },
     "t64x-drtest05-07.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "connectives not allowed in facts"
-      ]
-    },
-    "co-drtest05-08.clp": {
-      "category": "intentional-invalid-fixture",
-      "contains": [
-        "predicate constraint translation: unknown function `connective`"
-      ]
-    },
-    "t64x-drtest05-08.clp": {
-      "category": "intentional-invalid-fixture",
-      "contains": [
-        "predicate constraint translation: unknown function `connective`"
+        "expected fact (list)"
       ]
     },
     "co-drtest05-09.clp": {
@@ -144,25 +132,25 @@
     "co-drtest07-23.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "connectives not allowed in facts"
+        "expected fact (list)"
       ]
     },
     "t64x-drtest07-23.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "connectives not allowed in facts"
+        "expected fact (list)"
       ]
     },
     "co-drtest08-46.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "expected fact (list)"
+        "Check appropriate syntax for construct name"
       ]
     },
     "t64x-drtest08-46.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "expected fact (list)"
+        "Check appropriate syntax for construct name"
       ]
     },
     "co-drtest08-48.clp": {
@@ -180,30 +168,30 @@
     "co-drtest05-10.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "single-field slot `one` requires exactly one field constraint"
+        "[PATTERN1] The symbol not has special meaning"
       ],
-      "note": "CLIPS 6.30 also rejects several field constraints on a single-field slot (PRNTUTIL2)."
+      "note": "Its fact is named `not`. CLIPS 6.30 first rejects several field constraints on a single-field slot."
     },
     "t64x-drtest05-10.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "single-field slot `one` requires exactly one field constraint"
+        "[PATTERN1] The symbol not has special meaning"
       ],
-      "note": "CLIPS 6.30 also rejects several field constraints on a single-field slot (PRNTUTIL2)."
+      "note": "Its fact is named `not`. CLIPS 6.30 first rejects several field constraints on a single-field slot."
     },
     "co-drtest07-24.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "single-field slot `one` requires exactly one field constraint"
+        "[PATTERN1] The symbol not has special meaning"
       ],
-      "note": "CLIPS 6.30 also rejects several field constraints on a single-field slot (PRNTUTIL2)."
+      "note": "Its fact is named `not`. CLIPS 6.30 first rejects several field constraints on a single-field slot."
     },
     "t64x-drtest07-24.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "single-field slot `one` requires exactly one field constraint"
+        "[PATTERN1] The symbol not has special meaning"
       ],
-      "note": "CLIPS 6.30 also rejects several field constraints on a single-field slot (PRNTUTIL2)."
+      "note": "Its fact is named `not`. CLIPS 6.30 first rejects several field constraints on a single-field slot."
     },
     "co-misclns4-04.clp": {
       "category": "intentional-invalid-fixture",
@@ -225,6 +213,20 @@
         "duplicate slot `x` in template pattern"
       ],
       "note": "CLIPS 6.30 also rejects a slot that appears twice in one pattern (PRNTUTIL5)."
+    },
+    "co-modulprt-07.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "nothing can follow ?ALL or ?NONE"
+      ],
+      "note": "CLIPS rejects both export specifications."
+    },
+    "t63x-modulprt-07.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "nothing can follow ?ALL or ?NONE"
+      ],
+      "note": "CLIPS rejects both export specifications."
     }
   }
 }

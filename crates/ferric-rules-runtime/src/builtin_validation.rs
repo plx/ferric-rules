@@ -371,8 +371,16 @@ pub(crate) fn validate_iteration(expression: &ActionExpr) -> Result<(), (Span, S
             start, end, span, ..
         } => (span, "loop-for-count", vec![start, end], b'i'),
         ActionExpr::Progn {
-            list_expr, span, ..
-        } => (span, "progn$ or foreach", vec![list_expr], b'm'),
+            list_expr,
+            span,
+            foreach,
+            ..
+        } => (
+            span,
+            ferric_rules_parser::field_loop_name(*foreach),
+            vec![list_expr],
+            b'm',
+        ),
         _ => return Ok(()),
     };
     if operands

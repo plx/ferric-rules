@@ -221,6 +221,51 @@ fn load_content_errors_stop_the_evaluation_and_retain_only_the_prefix() {
     }
 }
 
+/// CLIPS 6.30 prints the notice and "Function load-facts encountered an error",
+/// keeps the facts before the refused one, and stops the evaluation.
+#[test]
+fn load_refuses_reserved_and_qualified_relations() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("facts.fct");
+    for (fact, notice) in [
+        ("(and 1)", "[PATTERN1] The symbol and has special meaning"),
+        (
+            "(object)",
+            "[PATTERN1] The symbol object has special meaning",
+        ),
+        (
+            "(test (x 1))",
+            "[PATTERN1] The symbol test has special meaning",
+        ),
+        (
+            "(MAIN::b 2)",
+            "[MODULDEF1] Illegal use of the module specifier.",
+        ),
+        (
+            "(MAIN::b (x 2))",
+            "[MODULDEF1] Illegal use of the module specifier.",
+        ),
+        (
+            "(b:: 2)",
+            "[MODULDEF1] Illegal use of the module specifier.",
+        ),
+    ] {
+        std::fs::write(&path, format!("(a 1)\n{fact}\n(a 2)\n")).unwrap();
+        let mut engine = Engine::new(EngineConfig::utf8());
+        let error = engine
+            .eval_str(&format!(
+                "(progn (load-facts {}) (printout t continued))",
+                quoted(&path)
+            ))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(notice), "{fact}: {error}");
+        assert_eq!(engine.get_output("t"), None, "{fact}");
+        assert_eq!(engine.find_facts("a").unwrap().len(), 1, "{fact}");
+        assert_eq!(engine.facts().unwrap().count(), 1, "{fact}");
+    }
+}
+
 #[test]
 fn load_stops_quietly_at_the_first_token_that_does_not_open_a_fact() {
     let directory = tempfile::tempdir().unwrap();

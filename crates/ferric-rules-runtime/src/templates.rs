@@ -192,14 +192,7 @@ impl RegisteredTemplate {
         literal: &LiteralKind,
         symbols: &SymbolTable,
     ) -> Result<(), String> {
-        let kind = match literal {
-            LiteralKind::Symbol(_) => SlotValueType::Symbol,
-            LiteralKind::String(_) => SlotValueType::String,
-            LiteralKind::Integer(_) => SlotValueType::Integer,
-            LiteralKind::Float(_) => SlotValueType::Float,
-            LiteralKind::InstanceName(_) => SlotValueType::InstanceName,
-        };
-        self.validate_kind(index, kind)?;
+        self.validate_kind(index, crate::slot_constraints::literal_kind(literal))?;
         self.constraints[index]
             .validate_literal(literal, symbols)
             .map_err(|reason| self.constraint_error(index, &reason))

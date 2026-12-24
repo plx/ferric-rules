@@ -783,6 +783,24 @@ fn contract_lock_json_additive_evolution_baseline() {
 }
 
 #[test]
+fn run_and_check_skip_the_byte_order_mark_of_a_file() {
+    let directory = tempfile::tempdir().expect("create temp dir");
+    let path = directory.path().join("marked.clp");
+    let source = "\u{feff}(defrule hello => (printout t hello crlf))\n(reset)\n(run)\n";
+    std::fs::write(&path, source).expect("write temp clp");
+
+    let output = run_ferric(&["run", path.to_str().expect("utf8 temp path")]);
+    assert_exit_code(&output, 0);
+    assert_eq!(stdout_str(&output), "hello\n");
+    assert_eq!(stderr_str(&output), "");
+
+    let source = source.replace("\n(reset)\n(run)", "");
+    std::fs::write(&path, source).expect("write temp clp");
+    let output = run_ferric(&["check", path.to_str().expect("utf8 temp path")]);
+    assert_exit_code(&output, 0);
+}
+
+#[test]
 fn run_refuses_a_source_file_that_is_not_utf8() {
     // CLIPS reads source bytes as they are; Ferric keeps UTF-8 text (#394).
     let directory = tempfile::tempdir().expect("create temp dir");

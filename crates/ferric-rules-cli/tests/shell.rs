@@ -461,6 +461,27 @@ fn save_and_load_facts_round_trip_named_slots_escapes_and_multislots() {
     );
 }
 
+/// The prompt reads the same tokens as a file. CLIPS 6.30 prints the same values.
+#[test]
+fn repl_reads_connective_characters_as_symbols() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = invoke(
+        &["repl"],
+        "(create$ = : <- => a:b)\n:\n=\n(assert (b =?x : <- 1))\n(assert (m =(+ 1 2)))\n\
+         (defrule = (b =?x $?y) => (printout t \"rule \" ?y crlf))\n(run)\n(facts)\n(exit)\n",
+        directory.path(),
+    );
+    successful(&output);
+    let out = stdout(&output);
+    assert!(
+        out.contains(
+            "(= : <- => a:b)\n:\n=\n<Fact-1>\n<Fact-2>\nrule (: <- 1)\n\
+             f-0     (initial-fact)\nf-1     (b =?x : <- 1)\nf-2     (m 3)\n"
+        ),
+        "{out}"
+    );
+}
+
 #[test]
 fn repl_reports_load_facts_content_errors_and_keeps_the_loaded_prefix() {
     let directory = tempfile::tempdir().unwrap();

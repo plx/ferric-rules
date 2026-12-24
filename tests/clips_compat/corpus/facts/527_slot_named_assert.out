@@ -1,0 +1,11 @@
+f-0     (initial-fact)
+f-2     (t (assert 2) (more a b))
+f-3     (t (assert 7) (more))
+f-4     (t (assert 3) (more 7))
+f-5     (t (assert 7) (more 1 7 7))
+f-6     (t (assert FALSE) (more))
+f-7     (t (assert 7) (more 2))
+f-8     (x 1)
+f-9     (o <Fact-8>)
+f-10    (t (assert 7) (more x))
+For a total of 10 facts.

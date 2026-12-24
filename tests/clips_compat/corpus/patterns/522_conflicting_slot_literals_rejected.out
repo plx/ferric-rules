@@ -1,0 +1,9 @@
+
+[RULECSTR1] Variable ?c in CE #1 slot color
+has constraint conflicts which make the pattern unmatchable.
+
+ERROR:
+(defrule MAIN::bad
+   (item (color ?c&red&~red))
+   =>
+   (printout t "bad" crlf))

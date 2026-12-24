@@ -21,10 +21,11 @@ use ferric_rules_core::{
     SlotIndex, Symbol, Value,
 };
 use ferric_rules_parser::{
-    interpret_constructs, parse_sexprs, parse_sexprs_at, ActionExpr, Atom, Constraint, Construct,
-    FileId, FunctionCall, FunctionConstruct, GenericConstruct, GlobalConstruct, InterpretError,
-    InterpreterConfig, LiteralKind, MethodConstruct, ModuleConstruct, ParseError, ParseErrorKind,
-    Pattern, RuleConstruct, SExpr, SlotType, Span, TemplateConstruct,
+    interpret_constructs, interpret_constructs_with, parse_sexprs, parse_sexprs_at, ActionExpr,
+    Atom, Constraint, Construct, FileId, FunctionCall, FunctionConstruct, GenericConstruct,
+    GlobalConstruct, InterpretError, InterpreterConfig, LiteralKind, MethodConstruct,
+    ModuleConstruct, ParseError, ParseErrorKind, Pattern, RuleConstruct, SExpr, SlotType, Span,
+    TemplateConstruct,
 };
 
 use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
@@ -832,6 +833,9 @@ impl Engine {
     /// - `(deffacts ...)` — register named seed facts, asserted only by `reset`
     /// - Other forms produce `UnsupportedForm` errors
     ///
+    /// The source may be the content of a file: a byte order mark at its start is
+    /// skipped, and the locations in errors count from the text after it.
+    ///
     /// # Errors
     ///
     /// Returns a vector of errors if:
@@ -855,6 +859,9 @@ impl Engine {
     /// assert_eq!(result.asserted_facts.len(), 1);
     /// ```
     pub fn load_str(&mut self, source: &str) -> Result<LoadResult, Vec<LoadError>> {
+        let source = source
+            .strip_prefix(crate::source_limits::BYTE_ORDER_MARK)
+            .unwrap_or(source);
         self.load_str_at(source, 1, 1)
     }
 
@@ -1140,7 +1147,7 @@ impl Engine {
         result: &mut LoadResult,
     ) -> Result<(), LoadError> {
         let module = self.module_registry.current_module();
-        if let Ok(expression) = ferric_rules_parser::interpret_action_expr(form) {
+        if let Ok(expression) = self.interpret_expression(form, module) {
             self.declare_expression_query_order(std::iter::once(&expression), module)?;
             self.declare_expression_templates(&expression, module);
         }
@@ -1151,7 +1158,12 @@ impl Engine {
     fn load_construct(&mut self, form: &SExpr, load: &mut SourceLoad<'_>) -> Result<(), LoadError> {
         let interpreted = {
             ferric_span!(debug_span, "load_interpret");
-            interpret_constructs(std::slice::from_ref(form), &InterpreterConfig::default())
+            let module = self.module_registry.current_module();
+            interpret_constructs_with(
+                std::slice::from_ref(form),
+                &InterpreterConfig::default(),
+                &|name| self.resolve_template_id(name, module).is_ok(),
+            )
         };
         if let Some(error) = interpreted.errors.into_iter().next() {
             return Err(LoadError::Interpret(error));
@@ -1196,6 +1208,9 @@ impl Engine {
     ) -> Result<(), LoadError> {
         let module = self.module_registry.current_module();
         self.evaluate_rule_salience(&mut rule, module)?;
+        for action in &rule.actions {
+            self.check_facts_of_action(&action.call, module)?;
+        }
         self.declare_rule_query_order(&rule, module)?;
         self.declare_rule_templates(&rule, module);
         // Query restrictions must exist where the rule is written;
@@ -1265,6 +1280,7 @@ impl Engine {
         let module = self.module_registry.current_module();
         let name = Self::construct_local_name(&function.name);
         crate::callable_names::validate_deffunction_name(&name, &function.span)?;
+        self.check_facts_of_body(function.body.iter(), module)?;
         self.prepare_callable_expressions(
             &function.body.iter().collect::<Vec<_>>(),
             &function.span,
@@ -1315,6 +1331,7 @@ impl Engine {
         let module = self.module_registry.current_module();
         let name = Self::construct_local_name(&method.name);
         crate::callable_names::validate_defmethod_name(&name, &method.span)?;
+        self.check_facts_of_body(method_queries(&method).chain(&method.body), module)?;
         let expressions: Vec<_> = method_queries(&method).chain(&method.body).collect();
         self.prepare_callable_expressions(&expressions, &method.span, module)?;
         self.validate_callable_locals(
@@ -1388,7 +1405,7 @@ impl Engine {
             module,
             body.iter(),
             &parameters.cloned().collect(),
-            CheckedReads::Named,
+            CheckedReads::All,
         )
         .map_err(|undefined| undefined.into_error(construct))?;
         crate::callable_validation::validate_iterator_binds_with_templates(body, &|name| {
@@ -1410,7 +1427,7 @@ impl Engine {
     pub fn load_file(&mut self, path: &Path) -> Result<LoadResult, Vec<LoadError>> {
         ferric_span!(info_span, "engine_load_file", path = %path.display());
         let source = crate::source_limits::read_source_file(path).map_err(|e| vec![e])?;
-        self.load_str(&source)
+        self.load_str_at(&source, 1, 1)
     }
 
     /// Prepare all seed facts before replacing the named definition. Loading
@@ -1622,6 +1639,17 @@ impl Engine {
                 .push(id);
         }
         index
+    }
+
+    /// Interpret an expression that is written in `module`.
+    pub(crate) fn interpret_expression(
+        &self,
+        expression: &SExpr,
+        module: crate::modules::ModuleId,
+    ) -> Result<ActionExpr, InterpretError> {
+        ferric_rules_parser::interpret_action_expr_with(expression, &|name| {
+            self.resolve_template_id(name, module).is_ok()
+        })
     }
 
     pub(crate) fn template_resolver(&self) -> TemplateResolver<'_> {
@@ -2118,11 +2146,9 @@ impl Engine {
         if !validation_errors.is_empty() {
             return Err(LoadError::Validation(validation_errors));
         }
-        crate::variable_validation::validate_conditions(
-            self,
-            self.module_registry.current_module(),
-            rule,
-        )?;
+        let module = self.module_registry.current_module();
+        crate::pattern_checks::validate_patterns(self, module, rule)?;
+        crate::variable_validation::validate_conditions(self, module, rule)?;
 
         // Pre-process: distribute or CEs inside NCC/exists contexts.
         // This transforms patterns like (not (and A (or B C))) into
@@ -2274,11 +2300,13 @@ impl Engine {
         context: &str,
     ) -> Result<(), LoadError> {
         for expression in crate::template_identity::rule_lhs_expressions(rule) {
-            let expression = ferric_rules_parser::interpret_action_expr(expression)
+            let expression = &self
+                .interpret_expression(expression, module)
                 .map_err(LoadError::Interpret)?;
-            self.validate_sequence_expansion(&expression, module, true, false)?;
-            self.validate_expression_query_declarations(&expression, module, None)?;
-            let mut pending = vec![&expression];
+            self.check_asserted_facts(expression, module)?;
+            self.validate_sequence_expansion(expression, module, true, false)?;
+            self.validate_expression_query_declarations(expression, module, None)?;
+            let mut pending = vec![expression];
             while let Some(expression) = pending.pop() {
                 if let ActionExpr::FunctionCall(call) = expression {
                     self.validate_expression_callable_name(
@@ -2294,7 +2322,7 @@ impl Engine {
                     expression.push_children(&mut pending);
                 }
             }
-            self.validate_global_references(vec![&expression], module, true)?;
+            self.validate_global_references(vec![expression], module, true)?;
         }
         Ok(())
     }
@@ -3612,7 +3640,11 @@ impl Engine {
     /// In test CEs and in `:`/`=` constraints CLIPS rejects a `break` outside
     /// every loop of the expression (PRCDRPSR2), and a `bind` of a loop
     /// variable (PRCDRPSR1, MULTIFUN2).
-    fn validate_lhs_control(pattern: &Pattern) -> Result<(), LoadError> {
+    fn validate_lhs_control(
+        &self,
+        pattern: &Pattern,
+        module: crate::modules::ModuleId,
+    ) -> Result<(), LoadError> {
         let constraints: Vec<&Constraint> = match pattern {
             Pattern::Ordered(ordered) => ordered.constraints.iter().collect(),
             Pattern::Template(template) => template
@@ -3620,50 +3652,61 @@ impl Engine {
                 .iter()
                 .flat_map(|slot| &slot.constraints)
                 .collect(),
-            Pattern::Assigned { pattern, .. } => return Self::validate_lhs_control(pattern),
-            Pattern::Not(inner, _) => return Self::validate_lhs_control(inner),
+            Pattern::Assigned { pattern, .. } => return self.validate_lhs_control(pattern, module),
+            Pattern::Not(inner, _) => return self.validate_lhs_control(inner, module),
             Pattern::And(children, _)
             | Pattern::Logical(children, _)
             | Pattern::Exists(children, _)
             | Pattern::Forall(children, _)
             | Pattern::Or(children, _) => {
-                return children.iter().try_for_each(Self::validate_lhs_control);
+                return children
+                    .iter()
+                    .try_for_each(|child| self.validate_lhs_control(child, module));
             }
             Pattern::Test(expression, _) => {
-                return Self::validate_lhs_expression_control(expression)
+                return self.validate_lhs_expression_control(expression, module)
             }
         };
         constraints
             .into_iter()
-            .try_for_each(Self::validate_constraint_control)
+            .try_for_each(|constraint| self.validate_constraint_control(constraint, module))
     }
 
-    fn validate_constraint_control(constraint: &Constraint) -> Result<(), LoadError> {
+    fn validate_constraint_control(
+        &self,
+        constraint: &Constraint,
+        module: crate::modules::ModuleId,
+    ) -> Result<(), LoadError> {
         match constraint {
             Constraint::Predicate(expression, _) | Constraint::ReturnValue(expression, _) => {
-                Self::validate_lhs_expression_control(expression)
+                self.validate_lhs_expression_control(expression, module)
             }
-            Constraint::Not(inner, _) => Self::validate_constraint_control(inner),
-            Constraint::And(parts, _) | Constraint::Or(parts, _) => {
-                parts.iter().try_for_each(Self::validate_constraint_control)
-            }
+            Constraint::Not(inner, _) => self.validate_constraint_control(inner, module),
+            Constraint::And(parts, _) | Constraint::Or(parts, _) => parts
+                .iter()
+                .try_for_each(|part| self.validate_constraint_control(part, module)),
             _ => Ok(()),
         }
     }
 
-    fn validate_lhs_expression_control(expression: &SExpr) -> Result<(), LoadError> {
+    fn validate_lhs_expression_control(
+        &self,
+        expression: &SExpr,
+        module: crate::modules::ModuleId,
+    ) -> Result<(), LoadError> {
         // Expressions the action interpreter cannot read keep their existing
         // translation diagnostics.
-        let Ok(expression) = ferric_rules_parser::interpret_action_expr(expression) else {
+        let Ok(expression) = self.interpret_expression(expression, module) else {
             return Ok(());
         };
         let body = std::slice::from_ref(&expression);
-        // Neither a `break` outside every loop nor a rebound loop variable is
-        // valid whether a fact head is read as a template or as an ordered
-        // relation.
-        crate::callable_validation::validate_breaks_with_templates(body, &|_| false)
+        let is_template = |name: &str| self.resolve_template_id(name, module).is_ok();
+        crate::callable_validation::validate_breaks_with_templates(body, &is_template)
             .and_then(|()| {
-                crate::callable_validation::validate_iterator_binds_with_templates(body, &|_| false)
+                crate::callable_validation::validate_iterator_binds_with_templates(
+                    body,
+                    &is_template,
+                )
             })
             .map_err(|(span, message)| Self::compile_error_at(&span, &message))
     }
@@ -4086,7 +4129,7 @@ impl Engine {
         standalone_tests: &[usize],
     ) -> Result<TranslatedRule, LoadError> {
         for pattern in &rule.patterns {
-            Self::validate_lhs_control(pattern)?;
+            self.validate_lhs_control(pattern, self.module_registry.current_module())?;
         }
         let mut conditions = Vec::new();
         let mut fact_address_vars = HashMap::new();
@@ -4939,15 +4982,6 @@ impl Engine {
                     };
                     Self::add_expression(test, None, key, slot, tests);
                 }
-                // Only `=(` starts a return-value constraint in CLIPS, which reads
-                // `~=?x` as `~` before the symbol `=?x`.
-                Constraint::ReturnValue(expr, span) if expr.as_list().is_none() => {
-                    return Err(Self::unsupported_constraint(
-                        "not",
-                        span,
-                        "`~=` requires a function call in parentheses",
-                    ));
-                }
                 Constraint::ReturnValue(expr, _) => self.translate_return_value_constraint(
                     constraint,
                     expr,
@@ -5168,8 +5202,10 @@ impl Engine {
         expression: &SExpr,
         context: &str,
     ) -> Result<crate::evaluator::RuntimeExpr, LoadError> {
-        let expression_ast =
-            ferric_rules_parser::interpret_action_expr(expression).map_err(LoadError::Interpret)?;
+        let module = self.module_registry.current_module();
+        let expression_ast = self
+            .interpret_expression(expression, module)
+            .map_err(LoadError::Interpret)?;
         crate::evaluator::from_action_expr(&expression_ast, &mut self.symbol_table, &self.config)
             .map_err(|error| {
                 Self::compile_error_at(&expression.span(), &format!("{context}: {error}"))
@@ -6634,8 +6670,10 @@ mod tests {
         assert_eq!(find_facts_by_relation(&engine, "min-answer").len(), 1);
     }
 
+    /// CLIPS reads `=?x` as a symbol, which no pair holds here, and not as a
+    /// return value of `?x`.
     #[test]
-    fn negated_return_value_constraint_filters_with_simple_variable_expression() {
+    fn an_equals_sign_before_a_variable_is_part_of_a_symbol() {
         let mut engine = new_utf8_engine();
         load_ok(
             &mut engine,
@@ -6655,8 +6693,8 @@ mod tests {
         engine.reset().unwrap();
 
         let run = run_to_completion(&mut engine);
-        assert_eq!(run.rules_fired, 1);
-        assert_eq!(find_facts_by_relation(&engine, "missing").len(), 1);
+        assert_eq!(run.rules_fired, 2);
+        assert_eq!(find_facts_by_relation(&engine, "missing").len(), 2);
     }
 
     #[test]
@@ -7448,7 +7486,7 @@ mod tests {
     fn load_file_reads_from_disk() {
         use std::io::Write;
         let mut temp = tempfile::NamedTempFile::new().unwrap();
-        write!(temp, "(assert (test 123))").unwrap();
+        write!(temp, "(assert (item 123))").unwrap();
 
         let mut engine = new_utf8_engine();
         let result = engine.load_file(temp.path()).unwrap();

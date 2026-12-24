@@ -1,0 +1,7 @@
+
+[PATTERN1] The symbol and has special meaning
+and may not be used as a relation name.
+
+ERROR:
+(deffacts MAIN::bad
+   (and

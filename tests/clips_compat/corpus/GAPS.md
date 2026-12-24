@@ -8,8 +8,10 @@ A future fix must remove/update its manifest characterization.
 
 The fixes for #320 to #346 resolved the gaps listed below. The manifest still
 characterizes four [accepted permanent output/format divergences](../../../docs/compatibility.md#accepted-utf-8-and-format-divergences),
-nine [CLIPS 6.30 condition defects](../../../docs/compatibility.md#clips-630-condition-defects)
-that Ferric does not copy ([#484](https://github.com/plx/ferric-rules/issues/484)),
+ten [CLIPS 6.30 condition defects](../../../docs/compatibility.md#clips-630-condition-defects)
+that Ferric does not copy ([#484](https://github.com/plx/ferric-rules/issues/484), and
+[#522](https://github.com/plx/ferric-rules/issues/522) for
+[two multislots with two multifields each](patterns/522_gap_two_multislots_with_two_multifields.clp)),
 and six equal-salience tie cases. Three involving identical negative/NCC joins record the explicit
 node-sharing boundary left out of [#400](https://github.com/plx/ferric-rules/issues/400);
 the supported shared-positive and blocker-history ordering cases conform. One

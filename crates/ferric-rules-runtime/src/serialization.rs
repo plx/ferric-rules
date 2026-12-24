@@ -1037,6 +1037,33 @@ mod tests {
         }
     }
 
+    /// Whether a loop was written as `foreach` only matters to its errors, and a
+    /// snapshot has no place for it: the restored loop is a `progn$`.
+    #[test]
+    fn a_snapshot_does_not_say_that_a_loop_is_a_foreach() {
+        fn has_name(value: &serde_json::Value) -> bool {
+            match value {
+                serde_json::Value::Array(entries) => entries.iter().any(has_name),
+                serde_json::Value::Object(entries) => {
+                    entries.contains_key("foreach") || entries.values().any(has_name)
+                }
+                _ => false,
+            }
+        }
+        // One loop is stored as an action and one as an expression.
+        let mut engine = Engine::with_rules(
+            "(deffunction each (?list) (foreach ?x ?list ?x))
+             (defrule r (list $?l) (test (foreach ?x ?l ?x)) => (foreach ?x ?l ?x))",
+        )
+        .unwrap();
+        let error = |engine: &mut Engine| engine.eval_str("(each 1)").unwrap_err().to_string();
+        assert!(error(&mut engine).contains("`foreach`"));
+        let mut restored = alter_state(&engine, |state| assert!(!has_name(state))).unwrap();
+        assert!(error(&mut restored).contains("`progn$`"));
+        let last = restored.eval_str("(each (create$ 1 2))");
+        assert!(matches!(last, Ok(Value::Integer(2))), "{last:?}");
+    }
+
     #[test]
     fn snapshot_rejects_nonroot_root_without_panicking() {
         let engine = Engine::with_rules("(defrule ready (ready) =>)").unwrap();

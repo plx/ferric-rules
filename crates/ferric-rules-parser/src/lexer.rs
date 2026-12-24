@@ -1,7 +1,7 @@
 //! Lexical analyzer for CLIPS-compatible syntax.
 
 use crate::error::{error_limit_message, LexError, ParseErrorKind, MAX_SYNTAX_ERRORS};
-use crate::numeric_scanner::{scan_number, NumberKind};
+use crate::numeric_scanner::{is_symbol_continuation, scan_number, NumberKind};
 use crate::span::{FileId, Position, Span};
 
 /// Maximum number of tokens in one source.
@@ -13,7 +13,11 @@ use crate::span::{FileId, Position, Span};
 /// per token.
 pub const MAX_SOURCE_TOKENS: usize = 2_097_152;
 
-/// A token in the CLIPS lexical grammar.
+/// A token in the CLIPS lexical grammar, as `GetToken` in CLIPS 6.30 `scanner.c`
+/// reads it.
+///
+/// `=`, `:`, `<-` and `=>` are ordinary symbols. The parser gives them their
+/// meaning where they have one, so that they are values elsewhere.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Token {
@@ -27,11 +31,11 @@ pub enum Token {
     Float(f64),
     /// String literal: `"hello"`
     String(String),
-    /// Bare identifier/symbol: `defrule`, `person`, `name`
+    /// Bare identifier/symbol: `defrule`, `person`, `MAIN::name`, `a:b`, `=`
     Symbol(String),
-    /// Single-field variable: `?x`, `?name`
+    /// Single-field variable: `?x`, `?name`; a bare `?` has an empty name
     SingleVar(String),
-    /// Multi-field variable: `$?rest`, `$?values`
+    /// Multi-field variable: `$?rest`, `$?values`; a bare `$?` has an empty name
     MultiVar(String),
     /// Global variable: `?*name*`
     GlobalVar(String),
@@ -41,12 +45,6 @@ pub enum Token {
     Pipe,
     /// `~` (not connective)
     Tilde,
-    /// `:` (colon)
-    Colon,
-    /// `=` (equals)
-    Equals,
-    /// `<-` (left arrow / assignment)
-    LeftArrow,
     /// Bracketed instance-name literal such as `[widget]`, stored without brackets.
     InstanceName(String),
 }
@@ -74,7 +72,8 @@ impl SpannedToken {
 /// errors as possible in a single pass.
 ///
 /// As in CLIPS 6.30 `GetToken`, a NUL or ETX (U+0003) between tokens ends the
-/// source: the text after it is not read.
+/// source: the text after it is not read. U+FEFF is a symbol character, also at
+/// the start: whoever reads a file has to skip its byte order mark.
 ///
 /// # Errors
 ///
@@ -182,48 +181,20 @@ impl<'a> Lexer<'a> {
                 '"' => {
                     self.lex_string();
                 }
-                // Variables
-                '?' => {
-                    self.lex_variable();
-                }
-                '$' => {
-                    if self.peek_ahead(1) == Some('?') {
-                        self.lex_multivar();
-                    } else {
-                        self.lex_symbol();
-                    }
-                }
-                // Single-character operators
+                // Variables and wildcards
+                '?' => self.lex_variable(false),
+                '$' if self.peek_ahead(1) == Some('?') => self.lex_variable(true),
+                // Single-character connectives
                 '&' => self.lex_delimiter(Token::Ampersand),
                 '|' => self.lex_delimiter(Token::Pipe),
                 '~' => self.lex_delimiter(Token::Tilde),
-                ':' => self.lex_delimiter(Token::Colon),
-                '=' => {
-                    // Check if this is part of a symbol like `=>`
-                    if self.peek_ahead(1).is_some_and(is_symbol_char) {
-                        self.lex_symbol();
-                    } else {
-                        self.lex_delimiter(Token::Equals);
-                    }
-                }
-                '<' => {
-                    if self.peek_ahead(1) == Some('-') {
-                        let start = self.position;
-                        self.advance();
-                        self.advance();
-                        self.push_token(Token::LeftArrow, start);
-                    } else {
-                        self.lex_symbol();
-                    }
-                }
                 // Numbers and number-like symbols use the same CLIPS scanner.
                 '0'..='9' | '.' | '+' | '-' => {
                     self.lex_number();
                 }
                 // Symbols
-                _ if is_symbol_start(ch) => {
-                    self.lex_symbol();
-                }
+                '<' => self.lex_symbol(),
+                _ if is_symbol_char(ch) => self.lex_symbol(),
                 _ => {
                     let start = self.position;
                     self.advance();
@@ -377,79 +348,33 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn lex_variable(&mut self) {
+    /// `?name`, `$?name`, `?*global*`, or a bare `?` or `$?`. Only a letter, a
+    /// non-ASCII character or `*` starts a name; after anything else, as in
+    /// `?1`, the wildcard is a token of its own.
+    fn lex_variable(&mut self, multiple: bool) {
         let start = self.position;
-        self.advance(); // consume ?
-
-        // Check for global variable ?*...*
-        if self.chars.peek().map(|&(_, ch)| ch) == Some('*') {
-            self.advance(); // consume *
-            let mut name = String::new();
-            let mut saw_module_separator = false;
-            while let Some(&(_, ch)) = self.chars.peek() {
-                if ch == '*' {
-                    self.advance();
-                    break;
-                } else if ch == ':'
-                    && !saw_module_separator
-                    && self.peek_ahead(1) == Some(':')
-                    && !name.is_empty()
-                    && self.peek_ahead(2).is_some_and(is_symbol_char)
-                {
-                    saw_module_separator = true;
-                    name.push(':');
-                    self.advance(); // consume first ':'
-                    name.push(':');
-                    self.advance(); // consume second ':'
-                } else if is_symbol_char(ch) {
-                    name.push(ch);
-                    self.advance();
-                } else {
-                    break;
-                }
-            }
-            self.push_token(Token::GlobalVar(name), start);
-        } else {
-            // Regular single-field variable
-            let mut name = String::new();
-            while let Some(&(_, ch)) = self.chars.peek() {
-                // Allow compact assignment syntax without whitespace:
-                // `?f<-(pattern)` should tokenize as `?f`, `<-`, ...
-                if ch == '<' && self.peek_ahead(1) == Some('-') {
-                    break;
-                }
-                if is_symbol_char(ch) {
-                    name.push(ch);
-                    self.advance();
-                } else {
-                    break;
-                }
-            }
-            self.push_token(Token::SingleVar(name), start);
+        if multiple {
+            self.advance(); // consume $
         }
-    }
-
-    fn lex_multivar(&mut self) {
-        let start = self.position;
-        self.advance(); // consume $
         self.advance(); // consume ?
-
-        let mut name = String::new();
-        while let Some(&(_, ch)) = self.chars.peek() {
-            // Allow compact assignment syntax without whitespace:
-            // `$?f<-(pattern)` should tokenize as `$?f`, `<-`, ...
-            if ch == '<' && self.peek_ahead(1) == Some('-') {
-                break;
-            }
-            if is_symbol_char(ch) {
-                name.push(ch);
-                self.advance();
-            } else {
-                break;
-            }
+        let name_start = self.position.offset;
+        if self
+            .chars
+            .peek()
+            .is_some_and(|&(_, ch)| ch.is_ascii_alphabetic() || !ch.is_ascii() || ch == '*')
+        {
+            self.skip_symbol_chars();
         }
-
-        self.push_token(Token::MultiVar(name), start);
+        let name = &self.source[name_start..self.position.offset];
+        let global = name
+            .strip_prefix('*')
+            .and_then(|name| name.strip_suffix('*'));
+        let token = match global {
+            Some(global) if !multiple => Token::GlobalVar(global.to_owned()),
+            _ if multiple => Token::MultiVar(name.to_owned()),
+            _ => Token::SingleVar(name.to_owned()),
+        };
+        self.push_token(token, start);
     }
 
     fn lex_number(&mut self) {
@@ -471,87 +396,36 @@ impl<'a> Lexer<'a> {
         self.push_token(token, start);
     }
 
+    /// A symbol, or an instance name in brackets.
     fn lex_symbol(&mut self) {
         let start = self.position;
-        let mut symbol = String::new();
-        let bracket_prefix = self.chars.peek().is_some_and(|&(_, ch)| ch == '[');
-
-        while let Some(&(_, ch)) = self.chars.peek() {
-            if bracket_prefix {
-                if !is_bracket_symbol_char(ch) {
-                    break;
-                }
-                symbol.push(ch);
-                self.advance();
-            } else if is_symbol_char(ch) {
-                symbol.push(ch);
-                self.advance();
-            } else if ch == ':' {
-                // Check for module-qualified name: SYMBOL::SYMBOL
-                // peek_ahead(0) == ch == ':' (the first colon)
-                // peek_ahead(1) is the character after the first colon
-                // peek_ahead(2) is the character after that
-                if self.peek_ahead(1) == Some(':') && self.peek_ahead(2).is_some_and(is_symbol_char)
-                {
-                    symbol.push(':');
-                    self.advance(); // consume first ':'
-                    symbol.push(':');
-                    self.advance(); // consume second ':'
-                                    // Continue scanning the rest as part of the same symbol
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-
-        let token = if symbol.len() > 2 && symbol.starts_with('[') && symbol.ends_with(']') {
-            Token::InstanceName(symbol[1..symbol.len() - 1].to_owned())
-        } else {
-            Token::Symbol(symbol)
+        // A `<` starts a symbol but does not continue one.
+        self.advance();
+        self.skip_symbol_chars();
+        let symbol = &self.source[start.offset..self.position.offset];
+        let instance_name = symbol
+            .strip_prefix('[')
+            .and_then(|name| name.strip_suffix(']'))
+            .filter(|name| !name.is_empty());
+        let token = match instance_name {
+            Some(name) => Token::InstanceName(name.to_owned()),
+            None => Token::Symbol(symbol.to_owned()),
         };
         self.push_token(token, start);
     }
+
+    /// `ScanSymbol`: read up to the character that ends a symbol.
+    fn skip_symbol_chars(&mut self) {
+        while self.chars.peek().is_some_and(|&(_, ch)| is_symbol_char(ch)) {
+            self.advance();
+        }
+    }
 }
 
-fn is_symbol_start(ch: char) -> bool {
-    is_symbol_char(ch)
-}
-
-/// CLIPS 6.30 `ScanSymbol` continues a `[`-prefixed token through every
-/// printable non-delimiter ASCII character and every non-ASCII character, so a
-/// bracketed instance name may contain `?`, `\\` or Unicode spaces.
-fn is_bracket_symbol_char(ch: char) -> bool {
-    !ch.is_ascii()
-        || (ch.is_ascii_graphic() && !matches!(ch, '<' | '"' | '(' | ')' | '&' | '|' | '~' | ';'))
-}
-
+/// Whether `ch` continues a symbol: any character but white space, a control
+/// character, or one of the delimiters `<"()&|~;`.
 fn is_symbol_char(ch: char) -> bool {
-    ch.is_alphanumeric()
-        || matches!(
-            ch,
-            '-' | '_'
-                | '.'
-                | '*'
-                | '+'
-                | '/'
-                | '>'
-                | '<'
-                | '='
-                | '!'
-                | '#'
-                | '$'
-                | '%'
-                | '^'
-                | '@'
-                | '{'
-                | '}'
-                | '['
-                | ']'
-                | '\''
-                | '\\'
-        )
+    !ch.is_ascii() || u8::try_from(ch).is_ok_and(is_symbol_continuation)
 }
 
 #[cfg(test)]
@@ -631,6 +505,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn lex_reads_a_byte_order_mark_as_a_symbol_character() {
+        let tokens = lex("\u{feff}a (b\u{feff}c)", file()).unwrap();
+        assert_eq!(tokens.len(), 4);
+        assert_eq!(tokens[0].token, Token::Symbol("\u{feff}a".into()));
+        assert_eq!(tokens[2].token, Token::Symbol("b\u{feff}c".into()));
+        let end = tokens[3].span.end;
+        assert_eq!((end.offset, end.line, end.column), (12, 1, 9));
+    }
+
     fn limited(source: &str, tokens: usize, errors: usize, first_only: bool) -> Lexed {
         let mut lexer = Lexer::new(source, file());
         lexer.limits = Limits { tokens, errors };
@@ -650,8 +534,8 @@ mod tests {
     fn token_limit_accepts_its_last_token_and_rejects_the_next() {
         // One token of each kind that the lexer builds in its own way.
         for token in [
-            "(", ")", "&", "|", "~", ":", "=", "<-", "?x", "?*g*", "$?x", "1", ".5", "1st", "a",
-            "[a]", "\"s\"",
+            "(", ")", "&", "|", "~", "<-", "?x", "?*g*", "$?x", "1", ".5", "1st", "a", "[a]",
+            "\"s\"",
         ] {
             let source = format!("{token} {token} {token} ");
             let tokens = limited(&source, 3, 9, false).tokens.unwrap();
@@ -1059,33 +943,89 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn lex_connectives() {
-        let tokens = lex("& | ~ : =", file()).unwrap();
-        assert_eq!(tokens.len(), 5);
-        assert!(matches!(tokens[0].token, Token::Ampersand));
-        assert!(matches!(tokens[1].token, Token::Pipe));
-        assert!(matches!(tokens[2].token, Token::Tilde));
-        assert!(matches!(tokens[3].token, Token::Colon));
-        assert!(matches!(tokens[4].token, Token::Equals));
+    /// The print forms of the tokens of `source`, which the token kinds
+    /// distinguish: `sym:x`, `var:x`, `multi:x`, `global:x`, `inst:x`, `int:1`,
+    /// `float:1.5`, `str:x`, or the delimiter itself.
+    fn spell(source: &str) -> Vec<String> {
+        let tokens = lex(source, file()).unwrap_or_else(|errors| panic!("{source:?}: {errors:?}"));
+        let spell = |token: SpannedToken| match token.token {
+            Token::LeftParen => "(".to_owned(),
+            Token::RightParen => ")".to_owned(),
+            Token::Ampersand => "&".to_owned(),
+            Token::Pipe => "|".to_owned(),
+            Token::Tilde => "~".to_owned(),
+            Token::Integer(value) => format!("int:{value}"),
+            Token::Float(value) => format!("float:{value:?}"),
+            Token::String(value) => format!("str:{value}"),
+            Token::Symbol(value) => format!("sym:{value}"),
+            Token::SingleVar(value) => format!("var:{value}"),
+            Token::MultiVar(value) => format!("multi:{value}"),
+            Token::GlobalVar(value) => format!("global:{value}"),
+            Token::InstanceName(value) => format!("inst:{value}"),
+        };
+        tokens.into_iter().map(spell).collect()
     }
 
+    /// Every row is what CLIPS 6.30 `GetToken` returns for the text.
     #[test]
-    fn lex_left_arrow() {
-        let tokens = lex("<-", file()).unwrap();
-        assert_eq!(tokens.len(), 1);
-        assert!(matches!(tokens[0].token, Token::LeftArrow));
-    }
-
-    #[test]
-    fn lex_variable_compact_assign_sequence() {
-        let tokens = lex("?w<-(foo)", file()).unwrap();
-        assert_eq!(tokens.len(), 5);
-        assert!(matches!(tokens[0].token, Token::SingleVar(ref s) if s == "w"));
-        assert!(matches!(tokens[1].token, Token::LeftArrow));
-        assert!(matches!(tokens[2].token, Token::LeftParen));
-        assert!(matches!(tokens[3].token, Token::Symbol(ref s) if s == "foo"));
-        assert!(matches!(tokens[4].token, Token::RightParen));
+    fn lex_follows_the_clips_scanner() {
+        for (source, expected) in [
+            ("& | ~", "& | ~"),
+            // `=`, `:`, `<-` and `=>` are symbols, with or without a neighbour.
+            ("= : :: <- =>", "sym:= sym:: sym::: sym:<- sym:=>"),
+            (
+                "=(f) :(f) = (f)",
+                "sym:= ( sym:f ) sym:: ( sym:f ) sym:= ( sym:f )",
+            ),
+            (
+                "=?x :?x ~=?x =1 <-?x",
+                "sym:=?x sym::?x ~ sym:=?x sym:=1 sym:<-?x",
+            ),
+            ("?w<-(foo)", "var:w sym:<- ( sym:foo )"),
+            (
+                "a:b M::x M:: ::x a::b::c",
+                "sym:a:b sym:M::x sym:M:: sym:::x sym:a::b::c",
+            ),
+            // `<` starts a symbol and does not continue one.
+            (
+                "a<b <= <> << <=>",
+                "sym:a sym:<b sym:<= sym:<> sym:< sym:< sym:<=>",
+            ),
+            ("a>b a-b a=b", "sym:a>b sym:a-b sym:a=b"),
+            ("1<2 ?x<y", "int:1 sym:<2 var:x sym:<y"),
+            // Every other printable character continues a symbol.
+            (
+                "a?b a,b a`b a$b , `",
+                "sym:a?b sym:a,b sym:a`b sym:a$b sym:, sym:`",
+            ),
+            ("\u{20ac}5 a\u{a0}b", "sym:\u{20ac}5 sym:a\u{a0}b"),
+            ("a&b|c~d\"e\";f", "sym:a & sym:b | sym:c ~ sym:d str:e"),
+            // A name starts with a letter, a non-ASCII character or `*`.
+            ("?x?y ?x:1 ?a.b ?x-1", "var:x?y var:x:1 var:a.b var:x-1"),
+            (
+                "?1 ?_x ?-1 ?.5",
+                "var: int:1 var: sym:_x var: int:-1 var: float:0.5",
+            ),
+            (
+                "$?1 $?_x $?x:y $?",
+                "multi: int:1 multi: sym:_x multi:x:y multi:",
+            ),
+            ("? ?) ?\u{e9}", "var: var: ) var:\u{e9}"),
+            ("$x $ $1 $$?x", "sym:$x sym:$ sym:$1 sym:$$?x"),
+            // A global name ends in `*`, wherever it has others.
+            (
+                "?*g* ?*a*b* ?*M::g* ?**",
+                "global:g global:a*b global:M::g global:",
+            ),
+            ("?* ?*g ?*g*= ?*g*x", "var:* var:*g var:*g*= var:*g*x"),
+            ("$?*g*", "multi:*g*"),
+            (
+                "[a] [] [a]b x[a] $[a]",
+                "inst:a sym:[] sym:[a]b sym:x[a] sym:$[a]",
+            ),
+        ] {
+            assert_eq!(spell(source).join(" "), expected, "{source:?}");
+        }
     }
 
     #[test]
@@ -1146,14 +1086,6 @@ mod tests {
     }
 
     #[test]
-    fn lex_equals_followed_by_close_paren() {
-        let tokens = lex("= )", file()).unwrap();
-        assert_eq!(tokens.len(), 2);
-        assert!(matches!(tokens[0].token, Token::Equals));
-        assert!(matches!(tokens[1].token, Token::RightParen));
-    }
-
-    #[test]
     fn lex_arrow_symbol() {
         let tokens = lex("=>", file()).unwrap();
         assert_eq!(tokens.len(), 1);
@@ -1181,29 +1113,6 @@ mod tests {
         let tokens = lex("MAIN::person", file()).unwrap();
         assert_eq!(tokens.len(), 1);
         assert!(matches!(tokens[0].token, Token::Symbol(ref s) if s == "MAIN::person"));
-    }
-
-    #[test]
-    fn lex_single_colon_not_qualified() {
-        // Single colon between symbols still produces separate tokens
-        let tokens = lex("foo:bar", file()).unwrap();
-        assert_eq!(tokens.len(), 3);
-        assert!(matches!(tokens[0].token, Token::Symbol(ref s) if s == "foo"));
-        assert!(matches!(tokens[1].token, Token::Colon));
-        assert!(matches!(tokens[2].token, Token::Symbol(ref s) if s == "bar"));
-    }
-
-    #[test]
-    fn lex_double_colon_no_following_symbol() {
-        // `FOO::` followed by a space should NOT form a qualified name
-        // (no symbol char immediately after the second colon)
-        let tokens = lex("FOO:: bar", file()).unwrap();
-        // Should be: Symbol("FOO"), Colon, Colon, Symbol("bar")
-        assert_eq!(tokens.len(), 4);
-        assert!(matches!(tokens[0].token, Token::Symbol(ref s) if s == "FOO"));
-        assert!(matches!(tokens[1].token, Token::Colon));
-        assert!(matches!(tokens[2].token, Token::Colon));
-        assert!(matches!(tokens[3].token, Token::Symbol(ref s) if s == "bar"));
     }
 
     #[test]

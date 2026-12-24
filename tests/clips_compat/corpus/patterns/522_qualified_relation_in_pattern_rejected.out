@@ -1,0 +1,6 @@
+
+[MODULDEF1] Illegal use of the module specifier.
+
+ERROR:
+(defrule MAIN::bad
+   (not (MAIN::item

@@ -196,10 +196,6 @@ type BodyResult = Result<(), InvalidBody>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CheckedReads {
     All,
-    /// All but a bare `?`. Ferric's lexer splits a symbol such as `args?` into
-    /// `args` and `?` (a documented difference), so rejecting that `?` in a
-    /// callable would refuse a source that CLIPS loads.
-    Named,
     /// Only those in the predicates of `any-factp`, `find-fact` and
     /// `find-all-facts`: a root expression resolves its other reads as it runs.
     ResultQueries,
@@ -347,7 +343,6 @@ impl<'a> Body<'a> {
             ActionExpr::Variable(name, span) => {
                 let name = variable_name(name);
                 let defined = checked == CheckedReads::ResultQueries
-                    || (checked == CheckedReads::Named && name.is_empty())
                     || self.defines(name)
                     || self.lexical.iter().any(|lexical| lexical.defines(name));
                 if defined {
@@ -417,8 +412,9 @@ impl<'a> Body<'a> {
 
     fn check_call(&mut self, call: &'a FunctionCall, checked: CheckedReads) -> BodyResult {
         // `?member:slot` is a slot reference only inside a query of that
-        // member, whatever a loop in between binds, and otherwise an ordinary
-        // variable.
+        // member, even if a loop in between binds `?member`, and otherwise an
+        // ordinary variable. The parser has made it one inside a loop that
+        // binds the whole name.
         if let Some((member, slot, span)) = slot_reference(call) {
             let in_query = self
                 .lexical
@@ -428,7 +424,7 @@ impl<'a> Body<'a> {
                 return Ok(());
             }
             let name = format!("{member}:{slot}");
-            if self.defines(&name) {
+            if self.defines(&name) || self.lexical.iter().any(|lexical| lexical.defines(&name)) {
                 return Ok(());
             }
             return Err(InvalidBody::Undefined(UndefinedVariable { name, span }));
@@ -717,13 +713,9 @@ impl Conditions<'_> {
         bound: &HashSet<String>,
         reason: &str,
     ) -> Result<(), LoadError> {
-        // CLIPS reads `=?x` as a symbol, not as a return value of `?x`.
-        if expression.as_list().is_none() {
-            return Ok(());
-        }
         // Expressions the action interpreter cannot read keep their
         // translation diagnostics.
-        let Ok(action) = ferric_rules_parser::interpret_action_expr(expression) else {
+        let Ok(action) = self.engine.interpret_expression(expression, self.module) else {
             return Ok(());
         };
         check_closed_expression(self.engine, self.module, &action, bound).map_err(|invalid| {
