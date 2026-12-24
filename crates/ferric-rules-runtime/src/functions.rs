@@ -208,6 +208,19 @@ pub struct UserFunction {
     pub body: Vec<ActionExpr>,
 }
 
+impl UserFunction {
+    /// How many arguments a call takes, in the words of CLIPS, unless it takes
+    /// `count`.
+    pub(crate) fn count_mismatch(&self, count: usize) -> Option<String> {
+        let required = self.parameters.len();
+        if self.wildcard_parameter.is_some() {
+            (count < required).then(|| format!("at least {required}"))
+        } else {
+            (count != required).then(|| format!("exactly {required}"))
+        }
+    }
+}
+
 /// Registry of all user-defined functions loaded into the engine.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

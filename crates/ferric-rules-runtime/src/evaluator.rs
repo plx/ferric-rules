@@ -6750,8 +6750,13 @@ fn sort_predicate(
     span: Option<&SourceSpan>,
 ) -> Result<Result<NamedCallable, &'static str>, EvalError> {
     const NAME: &str = "function name, deffunction name, or defgeneric name";
+    const BUILTIN: &str = "function name expecting two arguments";
     if is_module_qualified(name) {
         return Ok(Err(NAME));
+    }
+    // A system function without parameters, which only methods can call here.
+    if name == "call-next-method" {
+        return Ok(Err(BUILTIN));
     }
     let predicate =
         match resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), name, span) {
@@ -6765,10 +6770,7 @@ fn sort_predicate(
             result => result?,
         };
     let (range, expected) = match predicate {
-        NamedCallable::Builtin => (
-            crate::builtin_validation::arity_range(name),
-            "function name expecting two arguments",
-        ),
+        NamedCallable::Builtin => (crate::builtin_validation::arity_range(name), BUILTIN),
         NamedCallable::Function(module) => (
             ctx.engine.functions.get(module, name).map(|function| {
                 let count = function.parameters.len();
@@ -6879,6 +6881,8 @@ fn builtin_funcall(
     // flow, bindings and fact patterns.
     let refused = if is_module_qualified(&fn_name) {
         Some(UNKNOWN)
+    } else if fn_name == "call-next-method" {
+        None
     } else {
         match resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), &fn_name, span) {
             Ok(NamedCallable::Function(..) | NamedCallable::Generic(..)) => None,
@@ -6907,17 +6911,119 @@ fn builtin_funcall(
         .into_iter()
         .map(RuntimeExpr::Literal)
         .collect::<Vec<_>>();
-    // random's own count check draws and returns that value with a notice.
-    if fn_name != "random" {
-        validate_expanded_arity(ctx, &fn_name, arguments.len(), span)?;
+    if fn_name == "call-next-method" {
+        return dispatch_call_next_method(ctx, &[], span.cloned());
     }
     // Eager operands may build a replacement before the target starts executing.
-    resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), &fn_name, span)?.call(
-        ctx,
-        &fn_name,
-        &arguments,
-        span.cloned(),
-    )
+    let target = resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), &fn_name, span)?;
+    let mismatch = match target {
+        NamedCallable::Builtin => return call_named_builtin(ctx, &fn_name, &arguments, span),
+        NamedCallable::Function(module) => ctx
+            .engine
+            .functions
+            .get(module, &fn_name)
+            .and_then(|function| function.count_mismatch(arguments.len())),
+        NamedCallable::Generic(_) => None,
+    };
+    if let Some(expected) = mismatch {
+        argument_count_notice(ctx, &fn_name, &expected);
+        notice(
+            ctx,
+            format!(
+                "[MISCFUN4] Function funcall called with the wrong number of arguments for deffunction {fn_name}\n"
+            ),
+        );
+        return Ok(clips_false(
+            &mut ctx.engine.symbol_table,
+            ctx.engine.config.string_encoding,
+        ));
+    }
+    target.call(ctx, &fn_name, &arguments, span.cloned())
+}
+
+/// Call the builtin that `funcall` names, with evaluated arguments.
+///
+/// CLIPS 6.30 checks the argument count of a system function when it parses a
+/// direct call, but not here. Some functions work with fewer or more arguments,
+/// a few report the count and go on, and the others check it themselves.
+fn call_named_builtin(
+    ctx: &mut EvalContext<'_>,
+    name: &str,
+    args: &[RuntimeExpr],
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
+    let (minimum, maximum) = crate::builtin_validation::arity_range(name).unwrap_or((0, None));
+    if args.len() >= minimum && maximum.map_or(true, |maximum| args.len() <= maximum) {
+        return dispatch_builtin(ctx, name, args, span.cloned());
+    }
+    let encoding = ctx.engine.config.string_encoding;
+    let counted = match (name, args) {
+        ("undefrule" | "undeffacts" | "ppdefrule", _) => {
+            argument_count_notice(ctx, name, "exactly 1");
+            return Ok(Value::Void);
+        }
+        ("=" | "!=" | "<>" | "<" | "<=" | ">" | ">=", []) | ("eq" | "neq", [_]) => {
+            return Ok(clips_true(&mut ctx.engine.symbol_table, encoding))
+        }
+        ("eq" | "neq" | "not" | "instance-namep", []) => {
+            return Ok(clips_false(&mut ctx.engine.symbol_table, encoding))
+        }
+        ("=" | "!=" | "<>" | "<" | "<=" | ">" | ">=", [operand]) => {
+            as_numeric(&eval_inner(ctx, operand)?, name, span)?;
+            return Ok(clips_true(&mut ctx.engine.symbol_table, encoding));
+        }
+        ("-", []) => return Ok(Value::Integer(0)),
+        ("div", []) => return Ok(Value::Integer(1)),
+        ("/", []) => return Ok(Value::Float(1.0)),
+        ("-", [operand]) => {
+            let value = eval_inner(ctx, operand)?;
+            return as_numeric(&value, name, span).map(|_| value);
+        }
+        ("div", [operand]) => {
+            let value = eval_inner(ctx, operand)?;
+            as_numeric(&value, name, span)?;
+            return to_integer_value(value, span);
+        }
+        ("/", [operand]) => {
+            let value = eval_inner(ctx, operand)?;
+            return as_float(&value, name, span).map(Value::Float);
+        }
+        ("sym-cat", []) => {
+            return ctx
+                .engine
+                .symbol_table
+                .intern_symbol("nil", encoding)
+                .map(Value::Symbol)
+                .map_err(|error| EvalError::UnsupportedOperation {
+                    operation: name.to_owned(),
+                    reason: error.to_string(),
+                    span: span.cloned(),
+                })
+        }
+        ("str-cat", []) => {
+            return FerricString::new("", encoding)
+                .map(Value::String)
+                .map_err(|error| EvalError::UnsupportedOperation {
+                    operation: name.to_owned(),
+                    reason: error.to_string(),
+                    span: span.cloned(),
+                })
+        }
+        ("retract", []) => return Ok(Value::Void),
+        ("next-methodp", _) => &[],
+        (
+            "not"
+            | "instance-namep"
+            | "symbol-to-instance-name"
+            | "instance-name-to-symbol"
+            | "first$"
+            | "rest$",
+            [_, ..],
+        ) => &args[..1],
+        ("subseq$" | "delete$", [_, _, _, ..]) => &args[..3],
+        _ => args,
+    };
+    dispatch_builtin(ctx, name, counted, span.cloned())
 }
 
 /// A function named by a runtime value (`funcall`, `sort`), and its module.
@@ -7035,6 +7141,13 @@ fn builtin_close(
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
+    // No file is ever open, so there is nothing to close without a name.
+    if args.is_empty() {
+        return Ok(clips_false(
+            &mut ctx.engine.symbol_table,
+            ctx.engine.config.string_encoding,
+        ));
+    }
     check_arity_exact("close", args, 1, span)?;
     let _ = eval_inner(ctx, &args[0])?;
     Ok(clips_true(
@@ -7522,6 +7635,14 @@ pub(crate) fn argument_type_notice(
         format!(
             "[ARGACCES5] Function {function} expected argument #{position} to be of type {expected}\n"
         ),
+    );
+}
+
+/// Print CLIPS's `ARGACCES4` notice where the evaluation goes on after it.
+fn argument_count_notice(ctx: &mut EvalContext<'_>, function: &str, expected: &str) {
+    notice(
+        ctx,
+        format!("[ARGACCES4] Function {function} expected {expected} argument(s)\n"),
     );
 }
 

@@ -1,0 +1,5 @@
+[ARGACCES4] Function f expected exactly 2 argument(s)
+
+ERROR:
+(deffacts MAIN::d
+   (p (f 1)

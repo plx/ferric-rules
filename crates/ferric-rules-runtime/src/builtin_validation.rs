@@ -265,7 +265,7 @@ fn result_types(name: &str) -> Option<ValueTypes> {
 
 /// An explicit sequence expansion settles the number and types of a call's
 /// arguments when it runs. CLIPS then knows nothing of the call's result.
-fn expands_sequence(call: &FunctionCall) -> bool {
+pub(crate) fn expands_sequence(call: &FunctionCall) -> bool {
     call.args
         .iter()
         .any(|arg| matches!(arg, ActionExpr::FunctionCall(inner) if inner.name == "expand$"))

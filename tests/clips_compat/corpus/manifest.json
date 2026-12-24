@@ -17805,6 +17805,225 @@
         "deffunction",
         "defglobal"
       ]
+    },
+    {
+      "path": "procedural/523_funcall_deffunction_count.clp",
+      "level": "basic",
+      "covers": [
+        "funcall",
+        "deffunction",
+        "argument-count"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "procedural/523_funcall_builtin_count.clp",
+      "level": "boundary",
+      "covers": [
+        "funcall",
+        "argument-count",
+        "arithmetic",
+        "comparison"
+      ]
+    },
+    {
+      "path": "procedural/523_funcall_construct_commands.clp",
+      "level": "boundary",
+      "covers": [
+        "funcall",
+        "argument-count",
+        "undefrule"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "procedural/523_funcall_abs_error.clp",
+      "level": "boundary",
+      "covers": [
+        "funcall",
+        "argument-count",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "procedural/523_funcall_comparison_type_error.clp",
+      "level": "boundary",
+      "covers": [
+        "funcall",
+        "argument-count",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "procedural/523_funcall_generic_error.clp",
+      "level": "boundary",
+      "covers": [
+        "funcall",
+        "argument-count",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "generics/523_funcall_call_next_method.clp",
+      "level": "boundary",
+      "covers": [
+        "call-next-method",
+        "funcall",
+        "sort"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "generics/523_funcall_call_next_method_outside.clp",
+      "level": "boundary",
+      "covers": [
+        "call-next-method",
+        "funcall",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "procedural/523_call_count_rhs_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_test_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "test"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_constraint_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "predicate-constraint"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_deffunction_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_recursion_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_method_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "defmethod"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_query_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "defmethod"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_deffacts_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "deffacts"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_defglobal_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "defglobal"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_default_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "deftemplate"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_salience_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "salience"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_wildcard_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_accepted.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "expand$",
+        "runtime-error"
+      ],
+      "error": "run"
     }
   ]
 }

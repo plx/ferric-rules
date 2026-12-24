@@ -1,0 +1,6 @@
+[ARGACCES4] Function f expected exactly 2 argument(s)
+
+ERROR:
+(deffunction MAIN::g
+   ()
+   (f 1 2 3)

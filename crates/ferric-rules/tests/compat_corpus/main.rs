@@ -310,6 +310,7 @@ fn diagnostic_offset(line: &[u8]) -> Option<usize> {
         b"[PRNTUTIL7] ",
         b"[TMPLTDEF1] ",
         b"[GENRCEXE1] ",
+        b"[GENRCEXE2] ",
         b"[GENRCEXE4] ",
         b"[GLOBLDEF1] ",
         b"[INSFUN3] ",

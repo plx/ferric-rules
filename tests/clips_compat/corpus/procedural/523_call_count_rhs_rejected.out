@@ -1,0 +1,7 @@
+[ARGACCES4] Function f expected exactly 2 argument(s)
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (printout t "start" crlf)
+   (f 1)

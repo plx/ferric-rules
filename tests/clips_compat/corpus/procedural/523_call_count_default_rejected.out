@@ -1,0 +1,5 @@
+[ARGACCES4] Function f expected exactly 2 argument(s)
+
+ERROR:
+(deftemplate MAIN::t
+   (slot a (default-dynamic (f 1)

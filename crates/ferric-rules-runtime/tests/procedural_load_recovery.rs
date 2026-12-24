@@ -191,7 +191,10 @@ fn a_rejected_body_empties_a_function_in_use() {
         );
         assert_eq!(print(&mut engine, "(f 1 2)"), "FALSE", "{caller}");
         let error = engine.eval_str("(f 1)").unwrap_err().to_string();
-        assert!(error.contains("expected 2"), "{caller}: {error}");
+        assert!(
+            error.contains("[ARGACCES4] Function f expected exactly 2"),
+            "{caller}: {error}"
+        );
         // A valid definition replaces the empty one.
         engine.load_str("(deffunction f (?x) new)").unwrap();
         assert_eq!(print(&mut engine, "(f 1)"), "new", "{caller}");

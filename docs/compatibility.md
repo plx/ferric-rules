@@ -1468,6 +1468,11 @@ current call. Unknown function calls in deffunction and method bodies are
 load errors; see [Source Order](#source-order) for calls to a function that is
 defined later.
 
+The number of arguments of a deffunction call is checked when the call is
+loaded, in every construct and in `eval` and `assert-string` source, and a wrong
+one rejects the construct (`[ARGACCES4]`). A call with an `expand$` argument is
+checked when it runs.
+
 Bodies evaluate ordinary expressions and engine effects, including assertions,
 retraction, modification, duplication, action fact queries, halt, focus, and
 reset. Effects act on the calling engine immediately and return their CLIPS
@@ -2125,6 +2130,15 @@ COOL instance functions. The call prints `[ARGACCES5] Function funcall expected
 argument #1 to be of type function without specialized parser` and returns
 FALSE, so a computed call cannot return from a function, end a loop or bind a
 variable.
+
+CLIPS 6.30 checks the argument count of a system function when it parses a
+direct call, but not in a `funcall`, and so does Ferric. Functions that can work
+with another count do: `(funcall +)` is `0`, `(funcall str-cat)` is `""`,
+`(funcall < 3)` is `TRUE`, and `(funcall first$ (create$ a) b)` ignores the `b`.
+`undefrule`, `undeffacts` and `ppdefrule` print an `[ARGACCES4]` notice and return
+no value. The others, such as `abs`, check the count themselves and stop the
+evaluation. For a deffunction, a wrong count prints `[ARGACCES4]` and `[MISCFUN4]`
+notices, and the call returns FALSE.
 
 ### Construct Introspection
 

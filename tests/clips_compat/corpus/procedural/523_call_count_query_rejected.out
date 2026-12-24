@@ -1,0 +1,5 @@
+[ARGACCES4] Function f expected exactly 2 argument(s)
+
+ERROR:
+(defmethod MAIN::m
+   ((?x INTEGER (f ?x)

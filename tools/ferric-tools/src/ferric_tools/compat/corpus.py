@@ -86,7 +86,8 @@ BUILD_NOTICE = re.compile(
 )
 # A missing deftemplate, a first argument to template or construct
 # introspection that does not name a deftemplate or defmodule, a funcall name
-# that reaches no visible function or one that CLIPS parses specially, a sort
+# that reaches no visible function or one that CLIPS parses specially, a funcall
+# with an argument count that a deffunction or construct command refuses, a sort
 # predicate that reaches no function or cannot take two arguments, a defrule or
 # deffacts that is missing, in use or not named by a symbol, or a file that
 # cannot be loaded.
@@ -106,6 +107,12 @@ INTROSPECTION_NOTICE = re.compile(
     r"|\[ARGACCES5\] Function funcall expected argument #1 to be of type "
     r"(?:function, deffunction, or generic function name"
     r"|function without specialized parser)\n"
+    r"|\[ARGACCES4\] Function (?P<callee>[A-Za-z0-9_-]+) expected (?:exactly|at least) [0-9]+ "
+    r"argument\(s\)\n"
+    r"\[MISCFUN4\] Function funcall called with the wrong number of arguments "
+    r"for deffunction (?P=callee)\n"
+    r"|\[ARGACCES4\] Function (?:undefrule|undeffacts|ppdefrule) "
+    r"expected exactly 1 argument\(s\)\n"
     r"|\[ARGACCES5\] Function sort expected argument #1 to be of type "
     r"(?:function name, deffunction name, or defgeneric name"
     r"|(?:def)?function name expecting two arguments)\n"

@@ -2326,9 +2326,7 @@ impl Engine {
             let mut pending = vec![expression];
             while let Some(expression) = pending.pop() {
                 if let ActionExpr::FunctionCall(call) = expression {
-                    self.validate_expression_callable_name(
-                        &call.name, &call.span, module, context,
-                    )?;
+                    self.validate_called_function(call, module, context)?;
                     Self::validate_fact_mutation(call, false)?;
                     if call.name == "assert" {
                         self.validate_asserted_facts(call, module)?;
@@ -2444,12 +2442,7 @@ impl Engine {
                 Ok(())
             }
             _ => {
-                self.validate_expression_callable_name(
-                    &call.name,
-                    &call.span,
-                    current_module,
-                    context,
-                )?;
+                self.validate_called_function(call, current_module, context)?;
                 for arg in &call.args {
                     self.validate_action_expr_as_expression(
                         arg,
@@ -2620,12 +2613,7 @@ impl Engine {
                     );
                 }
                 Self::validate_query_member_rebinding(call, query_members)?;
-                self.validate_expression_callable_name(
-                    &call.name,
-                    &call.span,
-                    current_module,
-                    context,
-                )?;
+                self.validate_called_function(call, current_module, context)?;
                 self.validate_builtin_call(call, current_module)?;
                 for arg in &call.args {
                     self.validate_action_expr_as_expression(
@@ -3315,25 +3303,77 @@ impl Engine {
         Ok(())
     }
 
-    fn validate_expression_callable_name(
+    /// Check that a call names a declared function. The argument count of a
+    /// deffunction is settled here as well, unless `expand$` supplies arguments.
+    fn validate_called_function(
         &self,
-        callable: &str,
-        span: &Span,
+        call: &FunctionCall,
         current_module: crate::modules::ModuleId,
         context: &str,
     ) -> Result<(), LoadError> {
-        if callable == "refresh-agenda" {
+        if call.name == "refresh-agenda" {
             return Err(Self::compile_error_at(
-                span,
+                &call.span,
                 "refresh-agenda is unsupported: only definition-time salience is supported",
             ));
         }
-        if self.is_declared_expression_callable(callable, current_module) {
+        if !self.is_declared_expression_callable(&call.name, current_module) {
+            return Err(Self::missing_function_declaration_error(
+                &call.name, &call.span, context,
+            ));
+        }
+        if crate::builtin_validation::expands_sequence(call) {
             return Ok(());
         }
-        Err(Self::missing_function_declaration_error(
-            callable, span, context,
-        ))
+        let mismatch = self
+            .called_deffunction(&call.name, current_module)
+            .and_then(|function| function.count_mismatch(call.args.len()));
+        match mismatch {
+            None => Ok(()),
+            Some(expected) => Err(Self::compile_error_at(
+                &call.span,
+                &format!(
+                    "[ARGACCES4] Function {} expected {expected} argument(s), got {}",
+                    call.name,
+                    call.args.len()
+                ),
+            )),
+        }
+    }
+
+    /// The deffunction that a call of `callable` from `current_module` runs.
+    fn called_deffunction(
+        &self,
+        callable: &str,
+        current_module: crate::modules::ModuleId,
+    ) -> Option<&UserFunction> {
+        if crate::evaluator::is_builtin_callable(callable)
+            && !self.replaces_extension(current_module, callable)
+        {
+            return None;
+        }
+        match parse_qualified_name(callable).ok()? {
+            QualifiedName::Qualified { module, name } => self
+                .functions
+                .get(self.module_registry.get_by_name(&module)?, &name),
+            QualifiedName::Unqualified(name) => {
+                self.functions.get(current_module, &name).or_else(|| {
+                    let owners = self.functions.modules_for_name(&name);
+                    let mut visible = owners.into_iter().filter(|owner| {
+                        self.module_registry.is_construct_visible(
+                            current_module,
+                            *owner,
+                            "deffunction",
+                            &name,
+                        )
+                    });
+                    // An ambiguous call fails when it runs.
+                    let owner = visible.next()?;
+                    let unique = visible.next().is_none();
+                    unique.then(|| self.functions.get(owner, &name))?
+                })
+            }
+        }
     }
 
     pub(crate) fn is_declared_expression_callable(

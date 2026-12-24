@@ -204,6 +204,8 @@ These used to load and fail, or silently never match, when they ran:
 - A `:` between a variable and a call, such as `(a ?x:(> ?x 1))`. A pattern used to
   take it for a second field and never match. Write `?x&:(> ?x 1)` for a predicate.
 
+- A deffunction call with a wrong number of arguments (`[ARGACCES4]`), unless
+  `expand$` supplies some of them.
 - A second `defmodule` for a module (`[CSTRCPSR4]`). It used to replace the
   import and export lists and make the module current. Only `MAIN` can be defined
   again, until it has an import or export list. To return to a module, define the
@@ -781,6 +783,11 @@ silent before and still return the same values:
   returns `FALSE` without evaluating the values to sort. These calls previously
   stopped the rule, except that a qualified name could sort and a predicate with
   the wrong parameter count returned `()` when there was nothing to compare.
+- `funcall` with a wrong argument count for a deffunction prints `[ARGACCES4]` and
+  `[MISCFUN4]` and returns `FALSE`; the same for `undefrule`, `undeffacts` and
+  `ppdefrule` prints `[ARGACCES4]`. Many other built-ins now run with a count that a
+  direct call rejects: `(funcall +)` is `0`. All of these previously stopped the
+  rule.
 
 ## Pre-1.0 retract targets
 

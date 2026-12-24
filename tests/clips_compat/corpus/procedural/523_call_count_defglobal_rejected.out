@@ -1,0 +1,4 @@
+[ARGACCES4] Function f expected exactly 2 argument(s)
+
+ERROR:
+(defglobal MAIN ?*g* = (f 1)
