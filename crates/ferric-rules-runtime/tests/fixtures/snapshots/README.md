@@ -138,7 +138,8 @@ the LEX/MEA order of the restored rules depends on.
 Schema 14 bytes remain unchanged and are explicitly rejected.
 
 `schema-16.cbor` is the current format. Its source adds dormant rules with
-different patterns over one relation, two of which match a fact in several ways.
+different patterns over one relation, two of which match a fact in several ways
+and one of which queries another template.
 The resume test asserts such facts, installs a rule that shares a restored
 pattern, and checks that the rules activate in the CLIPS order.
 Schema 15 bytes remain unchanged and are explicitly rejected.

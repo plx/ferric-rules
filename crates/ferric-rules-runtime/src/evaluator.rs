@@ -3444,7 +3444,7 @@ pub(crate) fn is_builtin_callable(name: &str) -> bool {
 /// Whether CLIPS 6.30 parses calls of this system function specially, so that
 /// `funcall` refuses it. COOL functions are included although Ferric does not
 /// implement them.
-fn has_specialized_parser(name: &str) -> bool {
+pub(crate) fn has_specialized_parser(name: &str) -> bool {
     matches!(
         name,
         "assert"

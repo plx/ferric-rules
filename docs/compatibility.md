@@ -617,16 +617,16 @@ A fact reaches the patterns it matches in the order of CLIPS's pattern network.
 The network tells the facts of a relation apart field by field, with template
 slots in the order in which the pattern names them. Two patterns take the same
 branch as long as their constraints on each field are written alike, apart from
-the names of the patterns' own variables: `1` and `=(+ 1 0)` differ, and so do
-`~1` and `?x&:(neq ?x 1)`. Fields that accept anything make no branch of their
-own. A pattern that compares a field with a variable of an earlier pattern is
-different from one that does not, and an ordered pattern whose only field is
-`$?` or `$?x` is different from every other. A newer branch comes before an
-older one, and a pattern comes before those that go on from where it ends. The
-fact enters all joins, `not` and `exists` conditions of one pattern, newest
-first, before it moves on, so a later rule that reuses an older pattern takes
-the turn of that pattern. Until then, partial matches that reach the pattern do
-not see the fact.
+the names of the variables that the patterns, or queries and loops inside them,
+bind: `1` and `=(+ 1 0)` differ, and so do `~1` and `?x&:(neq ?x 1)`. Fields
+that accept anything make no branch of their own. A pattern that compares a
+field with a variable of an earlier pattern is different from one that does not,
+and an ordered pattern whose only field is `$?` or `$?x` is different from every
+other. A newer branch comes before an older one, and a pattern comes before
+those that go on from where it ends. The fact enters all joins, `not` and
+`exists` conditions of one pattern, newest first, before it moves on, so a later
+rule that reuses an older pattern takes the turn of that pattern. Until then,
+partial matches that reach the pattern do not see the fact.
 
 A pattern with several `$?` or `$?x` in one slot can match a fact in several
 ways. These matches go one at a time, with the longest first multifield first,

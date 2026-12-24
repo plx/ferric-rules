@@ -143,3 +143,10 @@
   => (printout t "later split " ?x crlf))
 (defrule fixture-pattern-later-exact
   (fixture-pattern-ready) (fixture-pattern 1 2) => (printout t "later exact" crlf))
+
+; Never matches. Its pattern node keeps a query member, a template and a global.
+(defrule fixture-pattern-query
+  (fixture-pattern-ready)
+  (fixture-pattern ?x&:(any-factp ((?f fixture-query-record))
+                         (> ?f:value ?x ?*seed-number*)) $?)
+  => (printout t "query pattern" crlf))

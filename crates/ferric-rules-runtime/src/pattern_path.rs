@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use ferric_rules_core::{
     AtomKey, ExpressionKey, ExpressionToken, FieldAccess, PatternNodeKey, PatternPath, Symbol,
 };
-use ferric_rules_parser::{Atom, Constraint, LiteralKind, SExpr};
+use ferric_rules_parser::{Atom, Connective, Constraint, LiteralKind, SExpr};
 
 use crate::engine::Engine;
 use crate::loader::LoadError;
@@ -62,6 +62,12 @@ struct PathBuilder<'e> {
     module: ModuleId,
     /// The latest field to bind each variable of the pattern.
     bound: HashMap<String, FieldAccess>,
+    /// The variables of the queries and loops around the current part of an
+    /// expression, outermost first. A loop may have an unnamed one.
+    locals: Vec<Option<String>>,
+    /// Whether the current expression refers to a variable that neither the
+    /// pattern nor the expression binds, so an earlier pattern must.
+    joined: bool,
     path: PatternPath,
 }
 
@@ -77,6 +83,8 @@ impl Engine {
             engine: self,
             module,
             bound: HashMap::new(),
+            locals: Vec::new(),
+            joined: false,
             path: PatternPath {
                 nodes: Vec::new(),
                 variables: Vec::new(),
@@ -226,10 +234,8 @@ impl PathBuilder<'_> {
                 }
             }
             FieldTests::Expression(test) => {
-                node(vec![match length {
-                    Some(length) => length.and(test),
-                    None => test,
-                }]);
+                let tests = length.into_iter().chain([test]);
+                node(ExpressionKey::conjunction(tests).into_iter().collect());
             }
             FieldTests::Lookup { field, constant } => {
                 node(std::iter::once(field).chain(length).collect());
@@ -274,22 +280,22 @@ impl PathBuilder<'_> {
         let single = alternatives.len() == 1;
         let mut in_pattern = true;
         let mut disjuncts = Vec::new();
-        let mut constant: Option<ExpressionKey> = None;
+        let mut constants = Vec::new();
         for conjuncts in alternatives {
-            let mut test = None;
+            let mut tests = Vec::with_capacity(conjuncts.len());
             for part in conjuncts {
                 match self.constraint_test(part, field)? {
                     ConstraintTest::Nowhere => {}
-                    ConstraintTest::Pattern(key) => add_conjunct(&mut test, key),
+                    ConstraintTest::Pattern(key) => tests.push(key),
                     // Alternatives are tested together, a conjunct alone.
                     ConstraintTest::Join => in_pattern &= single,
                 }
                 if let Constraint::Literal(literal) = part {
                     let value = ExpressionToken::Constant(self.constant(&literal.value)?);
-                    add_conjunct(&mut constant, ExpressionKey::new(value));
+                    constants.push(ExpressionKey::new(value));
                 }
             }
-            disjuncts.extend(test);
+            disjuncts.extend(ExpressionKey::conjunction(tests));
         }
         if !in_pattern {
             disjuncts.clear();
@@ -301,15 +307,13 @@ impl PathBuilder<'_> {
 
         if let Some(previous) = previous {
             let same = comparison(field.access, previous, false);
-            test = Some(match test {
-                Some(test) => same.and(test),
-                None => same,
-            });
+            test = ExpressionKey::conjunction([same].into_iter().chain(test));
         } else if let Some(name) = binding {
             let symbol = self.symbol(&name)?;
             self.path.variables.push((symbol, field.access));
         }
-        Ok(match (constant.filter(|_| single), test) {
+        let constant = ExpressionKey::conjunction(constants).filter(|_| single);
+        Ok(match (constant, test) {
             (Some(constant), _) => FieldTests::Lookup {
                 field: ExpressionKey::new(ExpressionToken::Field(field.access)),
                 constant,
@@ -352,7 +356,7 @@ impl PathBuilder<'_> {
                 .get(name)
                 .map(|&other| comparison(field.access, other, negated)),
             Constraint::Predicate(expression, _) => {
-                let test = self.expression(expression, &mut Vec::new())?;
+                let test = self.pattern_expression(expression)?;
                 test.map(|test| {
                     if negated {
                         ExpressionKey::call("not", vec![test])
@@ -371,7 +375,7 @@ impl PathBuilder<'_> {
                         field: field.number,
                     },
                 };
-                let value = self.expression(expression, &mut Vec::new())?;
+                let value = self.pattern_expression(expression)?;
                 value.map(|value| {
                     let field = ExpressionKey::new(ExpressionToken::Field(access));
                     ExpressionKey::call(equality, vec![field, value])
@@ -383,69 +387,142 @@ impl PathBuilder<'_> {
     }
 
     /// Identify an expression, or return `None` if it refers to a variable of
-    /// an earlier pattern. `locals` are the variables that the expression binds
-    /// around this part of it.
-    fn expression(
+    /// an earlier pattern.
+    fn pattern_expression(
         &mut self,
         expression: &SExpr,
-        locals: &mut Vec<String>,
     ) -> Result<Option<ExpressionKey>, LoadError> {
-        let items = match expression {
-            SExpr::List(items, _) => items.as_slice(),
-            SExpr::Atom(atom, _) => {
-                let Some(token) = self.atom(atom, locals)? else {
-                    return Ok(None);
-                };
-                return Ok(Some(ExpressionKey::new(token)));
-            }
-        };
-        let function = match items.first() {
-            Some(SExpr::Atom(Atom::Symbol(name), _)) => Some(name.clone()),
-            Some(SExpr::Atom(Atom::Connective(connective), _)) => Some(connective.to_string()),
-            _ => None,
-        };
-        let arguments = &items[usize::from(function.is_some())..];
-        let outer_locals = locals.len();
-        if let Some(function) = &function {
-            collect_locals(function, arguments, locals);
-        }
-        let mut keys = Vec::with_capacity(arguments.len());
-        for argument in arguments {
-            let Some(key) = self.expression(argument, locals)? else {
-                return Ok(None);
-            };
-            keys.push(key);
-        }
-        Ok(Some(if let Some(function) = function {
-            // What `bind` sets stays visible after the call.
-            if function != "bind" {
-                locals.truncate(outer_locals);
-            }
-            let name = function_name(self.engine, self.module, &function)
-                .unwrap_or_else(|| self.unresolved(&function));
-            ExpressionKey::call(&name, keys)
-        } else {
-            ExpressionKey::list(keys)
-        }))
+        self.joined = false;
+        let key = self.expression(expression)?;
+        Ok((!self.joined).then_some(key))
     }
 
-    fn atom(
+    fn expression(&mut self, expression: &SExpr) -> Result<ExpressionKey, LoadError> {
+        let items = match expression {
+            SExpr::List(items, _) => items.as_slice(),
+            SExpr::Atom(atom, _) => return Ok(ExpressionKey::new(self.atom(atom)?)),
+        };
+        let function = match items.first() {
+            Some(SExpr::Atom(Atom::Symbol(name), _)) => name.clone(),
+            Some(SExpr::Atom(Atom::Connective(connective), _)) => connective.to_string(),
+            _ => return Ok(ExpressionKey::list(self.expressions(items)?)),
+        };
+        let outer_locals = self.locals.len();
+        let arguments = self.arguments(&function, &items[1..])?;
+        self.locals.truncate(outer_locals);
+        let name = function_name(self.engine, self.module, &function)
+            .unwrap_or_else(|| self.unresolved(&function));
+        Ok(ExpressionKey::call(&name, arguments))
+    }
+
+    fn expressions(&mut self, expressions: &[SExpr]) -> Result<Vec<ExpressionKey>, LoadError> {
+        let keys = expressions.iter().map(|it| self.expression(it));
+        keys.collect()
+    }
+
+    /// The arguments of a call as CLIPS's parsers keep them: without the names
+    /// of the variables that a query or loop binds and without the word `do`.
+    fn arguments(
         &mut self,
-        atom: &Atom,
-        locals: &[String],
-    ) -> Result<Option<ExpressionToken>, LoadError> {
+        function: &str,
+        arguments: &[SExpr],
+    ) -> Result<Vec<ExpressionKey>, LoadError> {
+        let mut keys = Vec::with_capacity(arguments.len() + 1);
+        // The variables are visible in the body only.
+        let mut locals = Vec::new();
+        let body = match (function, arguments) {
+            (
+                "any-factp"
+                | "find-fact"
+                | "find-all-facts"
+                | "do-for-fact"
+                | "do-for-all-facts"
+                | "delayed-do-for-all-facts",
+                [SExpr::List(members, _), body @ ..],
+            ) => {
+                let mut templates = Vec::with_capacity(members.len());
+                for member in members {
+                    let member = member.as_list().unwrap_or_default();
+                    locals.push(member.first().and_then(variable).map(str::to_owned));
+                    let restrictions = member.iter().skip(1).map(|it| self.restriction(it));
+                    templates.push(ExpressionKey::list(restrictions.collect::<Result<_, _>>()?));
+                }
+                keys.push(ExpressionKey::list(templates));
+                body
+            }
+            ("progn$", [SExpr::List(binding, _), body @ ..]) => {
+                locals.extend(element_locals(binding.first()));
+                keys.extend(self.expressions(binding.get(1..).unwrap_or_default())?);
+                body
+            }
+            ("foreach", [element, list, body @ ..]) => {
+                locals.extend(element_locals(Some(element)));
+                keys.push(self.expression(list)?);
+                body
+            }
+            ("loop-for-count", [range, body @ ..]) => {
+                let (counter, bounds) = match range.as_list().and_then(<[_]>::split_first) {
+                    Some((first, bounds)) if variable(first).is_some() => (variable(first), bounds),
+                    _ => (None, std::slice::from_ref(range)),
+                };
+                locals.push(counter.map(str::to_owned));
+                // `?fact:slot` is one bound.
+                if let [_] | [_, SExpr::Atom(Atom::Connective(Connective::Colon), _), _] = bounds {
+                    let start = ExpressionToken::Constant(AtomKey::Integer(1));
+                    keys.push(ExpressionKey::new(start));
+                }
+                keys.extend(self.expressions(bounds)?);
+                without_do(body)
+            }
+            ("while", [condition, body @ ..]) => {
+                keys.push(self.expression(condition)?);
+                without_do(body)
+            }
+            // CLIPS keeps the name here, but never finds the variable.
+            (
+                "bind",
+                [SExpr::Atom(Atom::SingleVar(name) | Atom::MultiVar(name), _), values @ ..],
+            ) => {
+                let name = self.constant(&LiteralKind::Symbol(name.clone()))?;
+                keys.push(ExpressionKey::new(ExpressionToken::Constant(name)));
+                values
+            }
+            _ => arguments,
+        };
+        self.locals.extend(locals);
+        keys.extend(self.expressions(body)?);
+        Ok(keys)
+    }
+
+    /// A template that restricts a query member, or an expression for its name.
+    fn restriction(&mut self, restriction: &SExpr) -> Result<ExpressionKey, LoadError> {
+        let template = restriction
+            .as_symbol()
+            .and_then(|name| self.engine.query_reference(name, self.module).ok()?);
+        match template {
+            Some(id) => Ok(ExpressionKey::new(ExpressionToken::Template(id))),
+            None => self.expression(restriction),
+        }
+    }
+
+    fn atom(&mut self, atom: &Atom) -> Result<ExpressionToken, LoadError> {
         let literal = match atom {
             Atom::SingleVar(name) | Atom::MultiVar(name) => {
-                return Ok(if locals.contains(name) {
-                    Some(ExpressionToken::Local(name.clone()))
-                } else {
-                    self.bound.get(name).copied().map(ExpressionToken::Field)
-                });
+                let local = |local: &Option<String>| local.as_ref() == Some(name);
+                if let Some(index) = self.locals.iter().rposition(local) {
+                    return Ok(ExpressionToken::Local(index));
+                }
+                if let Some(&field) = self.bound.get(name) {
+                    return Ok(ExpressionToken::Field(field));
+                }
+                // The key is dropped, so any token does.
+                self.joined = true;
+                return Ok(ExpressionToken::List(0));
             }
             Atom::GlobalVar(name) => {
                 let name = global_name(self.engine, self.module, name)
                     .unwrap_or_else(|| self.unresolved(name));
-                return Ok(Some(ExpressionToken::Global(name)));
+                return Ok(ExpressionToken::Global(name));
             }
             Atom::Integer(value) => LiteralKind::Integer(*value),
             Atom::Float(value) => LiteralKind::Float(*value),
@@ -454,7 +531,7 @@ impl PathBuilder<'_> {
             Atom::InstanceName(value) => LiteralKind::InstanceName(value.clone()),
             Atom::Connective(connective) => LiteralKind::Symbol(connective.to_string()),
         };
-        Ok(Some(ExpressionToken::Constant(self.constant(&literal)?)))
+        Ok(ExpressionToken::Constant(self.constant(&literal)?))
     }
 
     /// The name of a construct that is not defined yet, as if it will be in
@@ -475,13 +552,6 @@ impl PathBuilder<'_> {
     }
 }
 
-fn add_conjunct(conjunction: &mut Option<ExpressionKey>, conjunct: ExpressionKey) {
-    *conjunction = Some(match conjunction.take() {
-        Some(others) => others.and(conjunct),
-        None => conjunct,
-    });
-}
-
 fn comparison(field: FieldAccess, other: FieldAccess, negated: bool) -> ExpressionKey {
     if let (FieldAccess::Slot(slot), FieldAccess::Slot(other)) = (field, other) {
         return ExpressionKey::new(ExpressionToken::SlotComparison {
@@ -495,34 +565,26 @@ fn comparison(field: FieldAccess, other: FieldAccess, negated: bool) -> Expressi
     ExpressionKey::call(function, fields.into())
 }
 
-/// Collect the variables that a query, loop or `bind` call binds itself.
-fn collect_locals(function: &str, arguments: &[SExpr], locals: &mut Vec<String>) {
-    let mut bind = |expression: Option<&SExpr>| {
-        if let Some(SExpr::Atom(Atom::SingleVar(name) | Atom::MultiVar(name), _)) = expression {
-            locals.push(name.clone());
-            // `progn$` and `foreach` count their elements too.
-            locals.push(format!("{name}-index"));
-        }
-    };
-    let Some(first) = arguments.first() else {
-        return;
-    };
-    match function {
-        "any-factp"
-        | "find-fact"
-        | "find-all-facts"
-        | "do-for-fact"
-        | "do-for-all-facts"
-        | "delayed-do-for-all-facts" => {
-            for set in first.as_list().unwrap_or_default() {
-                bind(set.as_list().and_then(<[_]>::first));
-            }
-        }
-        "loop-for-count" | "progn$" | "foreach" | "bind" => {
-            bind(first.as_list().map_or(Some(first), <[_]>::first));
-        }
-        _ => {}
+fn variable(expression: &SExpr) -> Option<&str> {
+    match expression.as_atom()? {
+        Atom::SingleVar(name) | Atom::MultiVar(name) => Some(name),
+        _ => None,
     }
+}
+
+/// The variables for the elements that `progn$` and `foreach` visit and for
+/// their positions.
+fn element_locals(element: Option<&SExpr>) -> [Option<String>; 2] {
+    let name = element.and_then(variable);
+    [
+        name.map(str::to_owned),
+        name.map(|name| format!("{name}-index")),
+    ]
+}
+
+fn without_do(body: &[SExpr]) -> &[SExpr] {
+    let has_do = body.first().and_then(SExpr::as_symbol) == Some("do");
+    &body[usize::from(has_do)..]
 }
 
 #[cfg(test)]
@@ -535,12 +597,17 @@ mod tests {
 
     /// `t` has the single-field slots 0 and 2 and the multislot 1.
     const TEMPLATE: &str = "(deftemplate t (slot a) (multislot m) (slot b))
+         (deftemplate u (slot a))
          (deffunction positive (?v) (> ?v 0))
          (defglobal ?*limit* = 1)";
 
-    fn path(pattern: &str) -> PatternPath {
+    fn engine() -> Engine {
         let mut engine = Engine::new(EngineConfig::utf8());
         engine.load_str(TEMPLATE).unwrap();
+        engine
+    }
+
+    fn path(engine: &mut Engine, pattern: &str) -> PatternPath {
         let parsed = parse_sexprs(&format!("(defrule r {pattern} =>)"), FileId(0));
         let interpreted = interpret_constructs(&parsed.exprs, &InterpreterConfig::default());
         let Construct::Rule(rule) = &interpreted.constructs[0] else {
@@ -599,12 +666,44 @@ mod tests {
             ("(r 1)", "(r ?x&1&~2)"),
             ("(t (a 1))", "(t (m $?) (a 1) (b ?))"),
             ("(t)", "(t (a ?x) (b ?) (m $?all))"),
+            // The names of query members and loop variables do not count.
             (
-                "(r ?x&:(any-factp ((?f t)) (= ?f:a ?x)))",
-                "(r ?y&:(any-factp ((?f t)) (= ?f:a ?y)))",
+                "(r ?x&:(any-factp ((?f t) (?g u)) (= ?g:a ?x)))",
+                "(r ?y&:(any-factp ((?g t) (?f u)) (= ?f:a ?y)))",
             ),
+            (
+                "(r ?x&:(any-factp ((?f t)) (any-factp ((?f t)) (= ?f:a ?x))))",
+                "(r ?x&:(any-factp ((?f t)) (any-factp ((?g t)) (= ?g:a ?x))))",
+            ),
+            (
+                "(r ?x&:(progn$ (?e (create$ ?x 2)) (> ?e ?e-index)))",
+                "(r ?x&:(progn$ (?x (create$ ?x 2)) (> ?x ?x-index)))",
+            ),
+            (
+                "(r ?x&:(foreach ?e (create$ 1 2) (> ?e ?x)))",
+                "(r ?x&:(foreach ?q (create$ 1 2) (> ?q ?x)))",
+            ),
+            (
+                "(r =(progn$ (?e (create$ 1 2)) (- ?e 1)))",
+                "(r =(progn$ (?q (create$ 1 2)) (- ?q 1)))",
+            ),
+            (
+                "(r ?x&:(not (loop-for-count (?i 1 2) do (> ?i ?x))))",
+                "(r ?x&:(not (loop-for-count (?j 2) (> ?j ?x))))",
+            ),
+            (
+                "(r ?x&:(not (loop-for-count 2 (> 3 ?x))))",
+                "(r ?x&:(not (loop-for-count (?i 1 2) do (> 3 ?x))))",
+            ),
+            (
+                "(r ?x&:(not (while (> ?x 5) do (> 3 ?x))))",
+                "(r ?x&:(not (while (> ?x 5) (> 3 ?x))))",
+            ),
+            ("(r ?x&:(bind ?e ?x))", "(r ?y&:(bind $?e ?y))"),
         ] {
-            assert_eq!(path(one).nodes, path(other).nodes, "{one} and {other}");
+            let engine = &mut engine();
+            let [first, second] = [one, other].map(|pattern| path(engine, pattern).nodes);
+            assert_eq!(first, second, "{one} and {other}");
         }
     }
 
@@ -629,8 +728,39 @@ mod tests {
             // The slots after an empty multislot are analysed twice.
             ("(t (m) (b ?x))", "(t (m) (b ?))"),
             ("(t (m) (b ?x))", "(t (b ?x) (m))"),
+            (
+                "(r ?x&:(any-factp ((?f t)) (= ?f:a ?x)))",
+                "(r ?x&:(any-factp ((?f u)) (= ?f:a ?x)))",
+            ),
+            (
+                "(r ?x&:(any-factp ((?f t) (?g t)) (= ?f:a ?x)))",
+                "(r ?x&:(any-factp ((?f t) (?g t)) (= ?g:a ?x)))",
+            ),
+            (
+                "(r ?x&:(progn$ (?e (create$ 1 2)) (> ?e ?x)))",
+                "(r ?x&:(progn$ (?e (create$ 1 2)) (> ?e-index ?x)))",
+            ),
+            (
+                "(r ?x&:(progn$ (?a (create$ 1 2)) (progn$ (?b (create$ 1 2)) (> ?a ?x))))",
+                "(r ?x&:(progn$ (?a (create$ 1 2)) (progn$ (?b (create$ 1 2)) (> ?b ?x))))",
+            ),
+            (
+                "(r ?x&:(foreach ?e (create$ 1 2) (> ?e ?x)))",
+                "(r ?x&:(progn$ (?e (create$ 1 2)) (> ?e ?x)))",
+            ),
+            (
+                "(r ?x&:(progn$ (?e (create$ 1 2)) (neq ?e ?x)))",
+                "(r ?x&:(progn$ (?e (create$ 1 2)) (neq e ?x)))",
+            ),
+            (
+                "(r ?x&:(not (loop-for-count (?i 1 2) do (> ?i ?x))))",
+                "(r ?x&:(not (loop-for-count (?i 0 2) do (> ?i ?x))))",
+            ),
+            ("(r ?x&:(bind ?e ?x))", "(r ?x&:(bind ?q ?x))"),
         ] {
-            assert_ne!(path(one).nodes, path(other).nodes, "{one} and {other}");
+            let engine = &mut engine();
+            let [first, second] = [one, other].map(|pattern| path(engine, pattern).nodes);
+            assert_ne!(first, second, "{one} and {other}");
         }
     }
 
@@ -640,13 +770,21 @@ mod tests {
         for (joined, plain) in [
             ("(r ?x&~?k)", "(r ?x)"),
             ("(r ?x&:(> ?x ?k)&~1)", "(r ?x&~1)"),
+            // Loop variables are not visible in the list or after the loop.
+            ("(r ?x&:(progn$ (?k (create$ ?k)) (> ?k ?x)))", "(r ?x)"),
+            (
+                "(r ?x&:(and (progn$ (?k (create$ 1)) ?k) (> ?x ?k)))",
+                "(r ?x)",
+            ),
             // Alternatives are tested in one place.
             ("(r ?x&~?k|1)", "(r ?x)"),
         ] {
-            assert_eq!(path(joined).nodes, path(plain).nodes, "{joined}");
+            let engine = &mut engine();
+            let [joined_nodes, nodes] = [joined, plain].map(|it| path(engine, it).nodes);
+            assert_eq!(joined_nodes, nodes, "{joined}");
         }
         let fields = |pattern| {
-            let path = path(pattern);
+            let path = path(&mut engine(), pattern);
             let fields = path.variables.into_iter().map(|(_, field)| field);
             fields.collect::<Vec<_>>()
         };
@@ -681,7 +819,8 @@ mod tests {
             ("(t)", true),
             ("(t (m $?))", true),
         ] {
-            assert_eq!(path(pattern).shared, shared, "{pattern}");
+            let path = path(&mut engine(), pattern);
+            assert_eq!(path.shared, shared, "{pattern}");
         }
     }
 }

@@ -19,6 +19,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 
 use crate::alpha::{AlphaEntryType, AlphaMemoryId};
+use crate::fact::TemplateId;
 use crate::sequence::SequencePattern;
 use crate::symbol::Symbol;
 use crate::token::NodeId;
@@ -53,16 +54,19 @@ pub enum ExpressionToken {
     Field(FieldAccess),
     /// A global variable, named with its module.
     Global(String),
-    /// A variable that a query or loop inside the expression binds.
-    Local(String),
+    /// A variable that a query or loop inside the expression binds, by its place
+    /// among those that are visible there. CLIPS does not compare its name.
+    Local(usize),
     /// A call and the number of argument expressions after it. A function
     /// that is not built in is named with its module.
     Call {
         function: String,
         arguments: usize,
     },
-    /// A list that is not a call, such as the bindings of a query.
+    /// A list that is not a call, such as the templates of a query member.
     List(usize),
+    /// A template that a query names.
+    Template(TemplateId),
     /// The constraint `1` or `~1` on a field with a fixed position.
     FieldConstant {
         field: FieldAccess,
@@ -111,7 +115,7 @@ impl ExpressionKey {
         Self(tokens)
     }
 
-    /// The bindings of a query and other lists that are not calls.
+    /// The members of a query and other lists that are not calls.
     #[must_use]
     pub fn list(items: Vec<Self>) -> Self {
         let mut tokens = vec![ExpressionToken::List(items.len())];
@@ -119,35 +123,39 @@ impl ExpressionKey {
         Self(tokens)
     }
 
-    /// Join two expressions as CLIPS does (`CombineExpressions`): one `and`
-    /// call takes over the arguments of both sides that are `and` calls.
+    /// Join expressions as CLIPS does (`CombineExpressions`): one `and` call
+    /// takes over the arguments of those that are `and` calls. There is no key
+    /// for no expression, and a single one stays as it is.
     #[must_use]
-    pub fn and(self, other: Self) -> Self {
+    pub fn conjunction(expressions: impl IntoIterator<Item = Self>) -> Option<Self> {
+        let mut expressions = expressions.into_iter();
+        let first = expressions.next()?;
+        let Some(second) = expressions.next() else {
+            return Some(first);
+        };
+        let call = |arguments| ExpressionToken::Call {
+            function: CONJUNCTION.to_owned(),
+            arguments,
+        };
         let mut conjuncts = 0;
-        let mut tokens = Vec::with_capacity(self.0.len() + other.0.len() + 1);
-        for mut side in [self.0, other.0] {
-            match side.first() {
+        let mut tokens = vec![call(0)];
+        for mut expression in [first, second].into_iter().chain(expressions) {
+            match expression.0.first() {
                 Some(ExpressionToken::Call {
                     function,
                     arguments,
                 }) if function == CONJUNCTION => {
                     conjuncts += arguments;
-                    tokens.extend(side.drain(1..));
+                    tokens.extend(expression.0.drain(1..));
                 }
                 _ => {
                     conjuncts += 1;
-                    tokens.append(&mut side);
+                    tokens.append(&mut expression.0);
                 }
             }
         }
-        tokens.insert(
-            0,
-            ExpressionToken::Call {
-                function: CONJUNCTION.to_owned(),
-                arguments: conjuncts,
-            },
-        );
-        Self(tokens)
+        tokens[0] = call(conjuncts);
+        Some(Self(tokens))
     }
 
     /// The constants in the expression.
@@ -569,7 +577,6 @@ impl PatternNetwork {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::TemplateId;
     use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
 
     const RELATION: AlphaEntryType =
@@ -707,13 +714,17 @@ mod tests {
     fn conjunctions_take_over_the_arguments_of_and_calls() {
         let [a, b, c, d] = [1, 2, 3, 4].map(constant);
         let and = |arguments| ExpressionKey::call("and", arguments);
-        assert_eq!(a.clone().and(b.clone()), and(vec![a.clone(), b.clone()]));
-        let all = and(vec![a.clone(), b.clone(), c.clone()]);
-        assert_eq!(and(vec![a.clone(), b.clone()]).and(c.clone()), all);
-        assert_eq!(a.clone().and(and(vec![b.clone(), c.clone()])), all);
-        assert_eq!(
-            and(vec![a.clone(), b.clone()]).and(and(vec![c.clone(), d.clone()])),
-            and(vec![a, b, c, d])
-        );
+        let conjunction = |tests: &[&ExpressionKey]| {
+            ExpressionKey::conjunction(tests.iter().copied().cloned()).unwrap()
+        };
+        let [ab, cd] = [[&a, &b], [&c, &d]].map(|pair| and(pair.map(Clone::clone).into()));
+        let all = and(vec![a.clone(), b.clone(), c.clone(), d.clone()]);
+        assert_eq!(conjunction(&[&a, &b, &c, &d]), all);
+        assert_eq!(conjunction(&[&ab, &c, &d]), all);
+        assert_eq!(conjunction(&[&a, &b, &cd]), all);
+        assert_eq!(conjunction(&[&ab, &cd]), all);
+        assert_eq!(conjunction(&[&a]), a);
+        assert_eq!(conjunction(&[&ab]), ab);
+        assert_eq!(ExpressionKey::conjunction([]), None);
     }
 }

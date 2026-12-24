@@ -15,7 +15,7 @@ use ferric_rules_core::{RuleId, Token};
 
 use crate::actions::{self, ActionError, CompiledTestCondition};
 use crate::engine::{rule_index_get, Engine};
-use crate::evaluator::{is_builtin_callable, RuntimeExpr};
+use crate::evaluator::{has_specialized_parser, is_builtin_callable, RuntimeExpr};
 use crate::modules::ModuleId;
 use crate::qualified_name::parse_qualified_name;
 use crate::tracing_support::ferric_event;
@@ -42,12 +42,11 @@ impl MatchHost for EngineHost<'_> {
     fn test_identity(&self, rule: RuleId, condition_indices: &[u32]) -> Option<ExpressionKey> {
         let info = rule_index_get(&self.0.rule_info, rule)?;
         let module = *rule_index_get(&self.0.rule_modules, rule)?;
-        let mut tests = condition_indices.iter().map(|&index| {
+        let tests = condition_indices.iter().map(|&index| {
             let CompiledTestCondition::Expr(test) = info.test_conditions.get(index as usize)?;
             test_key(self.0, test, module)
         });
-        let first = tests.next()??;
-        tests.try_fold(first, |tests, test| Some(tests.and(test?)))
+        ExpressionKey::conjunction(tests.collect::<Option<Vec<_>>>()?)
     }
 
     fn auto_focus(&mut self, rule: RuleId) {
@@ -84,7 +83,7 @@ fn test_key(engine: &Engine, expression: &RuntimeExpr, module: ModuleId) -> Opti
 
 /// How an [`ExpressionKey`] names the function that `module` calls `name`.
 pub(crate) fn function_name(engine: &Engine, module: ModuleId, name: &str) -> Option<String> {
-    if is_builtin_callable(name) {
+    if is_builtin_callable(name) || has_specialized_parser(name) {
         return Some(name.to_owned());
     }
     ["deffunction", "defgeneric"]
