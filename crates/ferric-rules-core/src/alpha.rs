@@ -169,7 +169,7 @@ pub(crate) type AcceptedSplits = SmallVec<[SmallVec<[usize; 2]>; 1]>;
 
 impl AlphaNode {
     #[must_use]
-    fn memory(&self) -> Option<AlphaMemoryId> {
+    pub(crate) fn memory(&self) -> Option<AlphaMemoryId> {
         match self {
             Self::Entry { memory, .. }
             | Self::ConstantTest { memory, .. }
@@ -186,7 +186,7 @@ impl AlphaNode {
     }
 
     #[must_use]
-    fn children(&self) -> &[NodeId] {
+    pub(crate) fn children(&self) -> &[NodeId] {
         match self {
             Self::Entry { children, .. } | Self::ConstantTest { children, .. } => children,
             Self::Walk { .. } => &[],

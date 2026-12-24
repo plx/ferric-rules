@@ -1443,12 +1443,9 @@ impl ReteNetwork {
                 NodeId(u32::try_from(index).map_err(|_| {
                     SnapshotValidationError::LimitExceeded("32-bit alpha node index")
                 })?);
-            let (children, memory) = match node {
-                AlphaNode::Entry {
-                    entry_type,
-                    children,
-                    memory,
-                } => {
+            let memory = node.memory();
+            match node {
+                AlphaNode::Entry { entry_type, .. } => {
                     if let AlphaEntryType::OrderedRelation(symbol) = entry_type {
                         require!(
                             symbols.resolve_symbol_str(*symbol).is_some(),
@@ -1459,27 +1456,18 @@ impl ReteNetwork {
                         entries.insert(entry_type.clone(), id).is_none(),
                         "duplicate alpha entry"
                     );
-                    (children, memory)
                 }
-                AlphaNode::ConstantTest {
-                    test,
-                    children,
-                    memory,
-                } => {
-                    validate_constant(test, symbols)?;
-                    (children, memory)
-                }
+                AlphaNode::ConstantTest { test, .. } => validate_constant(test, symbols)?,
                 AlphaNode::Walk { memory } => {
                     require!(memory.is_some(), "walked pattern has no memory");
-                    (&Vec::new(), memory)
                 }
-            };
+            }
             let walked = memory.and_then(|id| self.alpha.get_memory(id)?.walk.as_ref());
             require!(
                 walked.is_some() == matches!(node, AlphaNode::Walk { .. }),
                 "alpha memory and walked pattern do not belong together"
             );
-            for child in children {
+            for child in node.children() {
                 require!(
                     child.0 as usize > index && (child.0 as usize) < self.alpha.nodes.len(),
                     "cyclic or dangling alpha child"
@@ -1514,7 +1502,7 @@ impl ReteNetwork {
                 );
             }
             if let Some(memory) = memory {
-                require!(owners.insert(*memory), "alpha memory has multiple owners");
+                require!(owners.insert(memory), "alpha memory has multiple owners");
             }
         }
         require!(
@@ -2378,32 +2366,21 @@ impl ReteNetwork {
         let mut memories = rustc_hash::FxHashMap::default();
         for (index, node) in self.alpha.nodes.iter().enumerate() {
             work.step()?;
-            let (children, memory) = match node {
-                AlphaNode::Entry {
-                    entry_type,
-                    children,
-                    memory,
-                } => {
-                    paths[index] = Some(entry_type.clone());
-                    (children, memory)
-                }
-                AlphaNode::ConstantTest {
-                    children, memory, ..
-                } => (children, memory),
-                AlphaNode::Walk { memory } => (&Vec::new(), memory),
-            };
+            if let AlphaNode::Entry { entry_type, .. } = node {
+                paths[index] = Some(entry_type.clone());
+            }
             let entry = paths[index]
                 .clone()
                 .ok_or("alpha path has no entry source")?;
-            for child in children {
+            for child in node.children() {
                 work.step()?;
                 require!(child.0 as usize > index, "cyclic alpha source path");
                 *paths
                     .get_mut(child.0 as usize)
                     .ok_or("dangling alpha source child")? = Some(entry.clone());
             }
-            if let Some(memory) = memory {
-                memories.insert(*memory, entry);
+            if let Some(memory) = node.memory() {
+                memories.insert(memory, entry);
             }
         }
         Ok(memories)
@@ -2578,21 +2555,12 @@ impl crate::compiler::ReteCompiler {
                 NodeId(u32::try_from(index).map_err(|_| {
                     SnapshotValidationError::LimitExceeded("32-bit alpha node index")
                 })?);
-            let (children, memory) = match node {
-                AlphaNode::Entry {
-                    children, memory, ..
-                }
-                | AlphaNode::ConstantTest {
-                    children, memory, ..
-                } => (children, memory),
-                AlphaNode::Walk { memory } => (&Vec::new(), memory),
-            };
-            for child in children {
+            for child in node.children() {
                 *parents
                     .get_mut(child.0 as usize)
                     .ok_or("dangling alpha child")? = Some(id);
             }
-            if let Some(memory) = memory {
+            if let Some(memory) = node.memory() {
                 *owners
                     .get_mut(memory.0 as usize)
                     .ok_or("dangling alpha memory")? = Some(id);
