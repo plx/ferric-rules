@@ -138,6 +138,8 @@ regressions, and they rarely show up in a small test.
   `ncc_memory.rs`, and in the abstractions of `beta_memory.rs`. For example:
   `remove_unblocked` before `add_blocker`, a fresh `allocate_block_order` value
   for each new block order, `set_satisfied` only after `add_support`, and a
-  token's own bindings passed to `insert_indexed` / `remove_indexed`. A new or
+  token's own bindings passed to `insert_indexed` / `remove_indexed`. Only
+  `bind_matched_facts` may add a binding to stored tokens, with
+  `index_late_binding` for every member of each memory that holds them. A new or
   changed call to a memory operation must keep them, even when no function a
   model cites changes.

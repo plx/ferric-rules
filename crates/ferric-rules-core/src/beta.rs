@@ -285,7 +285,8 @@ impl BetaMemory {
     }
 
     /// Index a binding that a token gains after its insertion. The caller
-    /// covers all tokens of the memory, oldest first.
+    /// covers all tokens of the memory, oldest first, and none of them may bind
+    /// the variable yet.
     pub(crate) fn index_late_binding(&mut self, token_id: TokenId, var_id: VarId, value: &Value) {
         if !self.is_var_indexed(var_id) {
             return;
