@@ -19152,6 +19152,65 @@
         "compile-time-validation"
       ],
       "error": "load"
+    },
+    {
+      "path": "modules/543_main_imports_from_itself.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "defglobal",
+        "deffunction",
+        "fact-query"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "modules/543_main_imports_what_another_module_has.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "deffunction"
+      ]
+    },
+    {
+      "path": "modules/543_main_imports_before_its_export_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/543_main_imports_undefined_from_itself_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/543_module_imports_from_itself_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "compile-time-validation"
+      ],
+      "error": "load"
     }
   ]
 }

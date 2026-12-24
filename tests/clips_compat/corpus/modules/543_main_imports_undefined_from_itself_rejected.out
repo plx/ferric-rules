@@ -1,0 +1,7 @@
+
+[MODULPSR1] Module MAIN does not export the deftemplate nosuch.
+
+ERROR:
+(defmodule MAIN
+   (export ?ALL)
+   (import MAIN deftemplate nosuch)

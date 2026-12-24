@@ -10,6 +10,7 @@
 //! construct that it imports by name must be defined by then (MODULPSR1).
 
 use std::collections::HashMap;
+use std::mem::take;
 
 use ferric_rules_parser::{ModuleConstruct, SExpr, Span};
 use rustc_hash::FxHashSet;
@@ -146,19 +147,60 @@ impl Engine {
     /// Refuse a defmodule that imports what is not there, or whose imports reach
     /// two definitions of one name.
     pub(crate) fn check_imports(
-        &self,
+        &mut self,
         module: &ModuleConstruct,
         forward: &ForwardReferences<'_>,
     ) -> Result<(), LoadError> {
+        // Only MAIN can exist already. CLIPS reads its new lists into the module
+        // itself, so that it can import what it has exported by then.
+        let existing = self.module_registry.get_by_name(&module.name);
+        let previous = existing
+            .and_then(|id| self.module_registry.get_mut(id))
+            .map(|main| (take(&mut main.exports), take(&mut main.imports)));
+        let result = self
+            .check_each_import(module, existing, forward)
+            .and_then(|()| self.check_import_conflicts(module, existing));
+        if let (Err(_), Some(previous)) = (&result, previous) {
+            if let Some(main) = existing.and_then(|id| self.module_registry.get_mut(id)) {
+                (main.exports, main.imports) = previous;
+            }
+        }
+        result
+    }
+
+    /// Check each import in turn. If the module exists, first add the import and
+    /// the exports before it to the module.
+    fn check_each_import(
+        &mut self,
+        module: &ModuleConstruct,
+        existing: Option<ModuleId>,
+        forward: &ForwardReferences<'_>,
+    ) -> Result<(), LoadError> {
+        let mut exports = module.exports.iter().zip(&module.export_spans).peekable();
         for import in &module.imports {
+            if let Some(main) = existing.and_then(|id| self.module_registry.get_mut(id)) {
+                let start = import.span.start.offset;
+                while let Some((export, _)) =
+                    exports.next_if(|(_, export)| export.start.offset < start)
+                {
+                    main.exports.push(export.clone());
+                }
+                main.imports.push(import.clone());
+            }
             self.module_registry
                 .validate_import(import, |module, construct, name| {
                     self.finds_construct(module, construct, name, forward)
                 })
                 .map_err(|message| Self::compile_error_at(&import.span, &message))?;
         }
-        // MAIN does not import from itself when it is defined again.
-        let importer = self.module_registry.get_by_name(&module.name);
+        Ok(())
+    }
+
+    fn check_import_conflicts(
+        &self,
+        module: &ModuleConstruct,
+        importer: Option<ModuleId>,
+    ) -> Result<(), LoadError> {
         let reached = self
             .module_registry
             .reachable_modules(importer, &module.imports);

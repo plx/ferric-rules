@@ -99,6 +99,38 @@ fn a_refused_defmodule_does_not_exist() {
 }
 
 #[test]
+fn a_refused_definition_of_main_changes_nothing() {
+    let mut engine = engine("(defmodule A (export ?ALL)) (deffunction A::f () a)");
+    for (source, refused) in [
+        // `f` is imported only after the import that needs it.
+        (
+            "(defmodule MAIN (export ?ALL) (import MAIN deffunction f) (import A ?ALL))",
+            "[MODULPSR1] Module MAIN does not export the deffunction f.",
+        ),
+        (
+            "(defmodule MAIN (export ?ALL) (import MAIN ?ALL) (import NO ?ALL))",
+            "[PRNTUTIL1] Unable to find defmodule NO.",
+        ),
+        // MAIN has no export list yet.
+        (
+            "(defmodule B (import MAIN ?ALL))",
+            "[MODULPSR1] Module MAIN does not export any constructs.",
+        ),
+    ] {
+        let errors = errors(&mut engine, source);
+        assert!(
+            matches!(errors.as_slice(), [error] if error.contains(refused)),
+            "{source}: {errors:?}"
+        );
+        assert_eq!(engine.current_module(), "A");
+    }
+    engine
+        .load_str("(defmodule MAIN (export ?ALL) (import A ?ALL) (import MAIN deffunction f))")
+        .unwrap();
+    assert_eq!(print(&mut engine, "(f)"), "a");
+}
+
+#[test]
 fn a_definition_that_waited_for_a_function_is_checked_again() {
     // CLIPS has no forward references. `B::f` waits for `later`, so `A::f` comes
     // first and `B::f` is the one refused.

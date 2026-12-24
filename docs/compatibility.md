@@ -1818,7 +1818,9 @@ and exports `shown`. The module still does not see `hidden`.
 As in CLIPS, a module can be defined only once: a second `defmodule` for it is
 rejected (`[CSTRCPSR4]`) and changes neither the module nor the current one. Only
 `MAIN` can be defined again, until it has an import or export list, and once more
-after `clear`.
+after `clear`. It can then import from itself what it exports or imports before
+that, as in `(defmodule MAIN (export ?ALL) (import MAIN ?ALL))`, which changes
+nothing.
 
 No module may see two definitions of one name and kind, whether it defines one of
 them, imports them from two modules, or exports one to a module that has the

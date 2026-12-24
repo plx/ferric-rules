@@ -804,7 +804,8 @@ Snapshots do not contain it.
 `InterpretErrorKind` has new variants: `ReservedName` for a relation or deftemplate
 with the name of a conditional element, `FunctionName` for a call that does not start
 with a symbol, `ExpectedExpression` for an operand that is none, and
-`DuplicateQueryMember`. Exhaustive matches must handle them.
+`DuplicateQueryMember`. Exhaustive matches must handle them. `ModuleConstruct` has a
+new field, `export_spans`, with the place of each export.
 
 `interpret_constructs_with` and `interpret_action_expr_with` take a function that
 tells which names are deftemplates. The lists in an asserted fact of such a name are

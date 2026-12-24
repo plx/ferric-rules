@@ -646,6 +646,8 @@ pub struct ModuleConstruct {
     pub comment: Option<String>,
     /// Export specifications.
     pub exports: Vec<ModuleSpec>,
+    /// Where each of the `exports` is.
+    pub export_spans: Vec<Span>,
     /// Import specifications.
     pub imports: Vec<ImportSpec>,
 }
@@ -1455,6 +1457,7 @@ fn interpret_module(elements: &[SExpr], span: Span) -> Result<ModuleConstruct, I
     let comment = parse_optional_comment(elements, &mut idx);
 
     let mut exports = Vec::new();
+    let mut export_spans = Vec::new();
     let mut imports = Vec::new();
 
     // Process remaining elements — each should be a list starting with "export" or "import"
@@ -1481,6 +1484,7 @@ fn interpret_module(elements: &[SExpr], span: Span) -> Result<ModuleConstruct, I
             "export" => {
                 let spec = interpret_module_spec(&spec_list[1..], "export", elements[idx].span())?;
                 exports.push(spec);
+                export_spans.push(elements[idx].span());
             }
             "import" => {
                 let import = interpret_import_spec(&spec_list[1..], elements[idx].span())?;
@@ -1504,6 +1508,7 @@ fn interpret_module(elements: &[SExpr], span: Span) -> Result<ModuleConstruct, I
         span,
         comment,
         exports,
+        export_spans,
         imports,
     })
 }
