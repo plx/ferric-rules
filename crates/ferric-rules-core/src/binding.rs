@@ -33,7 +33,7 @@ impl VarId {
         Self::FIRST_FACT_ADDRESS.checked_add(position).map(Self)
     }
 
-    fn fact_position(self) -> Option<usize> {
+    pub(crate) fn fact_position(self) -> Option<usize> {
         self.0
             .checked_sub(Self::FIRST_FACT_ADDRESS)
             .map(usize::from)

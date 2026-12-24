@@ -8,14 +8,14 @@
 //! (`allow_engine_effects` is off).
 
 use ferric_rules_core::{
-    AtomKey, ComparisonError, ExpressionKey, ExpressionToken, FactAddress, FactBase, FactId,
-    MatchHost, NetworkDrive, PredicateMatch, ReteNetwork, TestOutcome,
+    ComparisonError, FactAddress, FactBase, FactId, MatchHost, NetworkDrive, PredicateMatch,
+    ReteNetwork, TestOutcome,
 };
 use ferric_rules_core::{RuleId, Token};
 
-use crate::actions::{self, ActionError, CompiledTestCondition};
+use crate::actions::{self, ActionError};
 use crate::engine::{rule_index_get, Engine};
-use crate::evaluator::{has_specialized_parser, is_builtin_callable, EvalError, RuntimeExpr};
+use crate::evaluator::{has_specialized_parser, is_builtin_callable, EvalError};
 use crate::fact_address::make_fact_address;
 use crate::modules::ModuleId;
 use crate::qualified_name::parse_qualified_name;
@@ -73,16 +73,6 @@ impl MatchHost for EngineHost<'_> {
         self.0.report_condition_error(rules, error.into());
     }
 
-    fn test_identity(&self, rule: RuleId, condition_indices: &[u32]) -> Option<ExpressionKey> {
-        let info = rule_index_get(&self.0.rule_info, rule)?;
-        let module = *rule_index_get(&self.0.rule_modules, rule)?;
-        let tests = condition_indices.iter().map(|&index| {
-            let CompiledTestCondition::Expr(test) = info.test_conditions.get(index as usize)?;
-            test_key(self.0, test, module)
-        });
-        ExpressionKey::conjunction(tests.collect::<Option<Vec<_>>>()?)
-    }
-
     fn auto_focus(&mut self, rule: RuleId) {
         if let Some(&module) = rule_index_get(&self.0.rule_modules, rule) {
             self.0.module_registry.push_focus(module);
@@ -92,27 +82,6 @@ impl MatchHost for EngineHost<'_> {
             ));
         }
     }
-}
-
-/// Identify a test expression that reads no partial match. Returns `None` for a
-/// form that is not compared here, such as a query or a procedural body.
-fn test_key(engine: &Engine, expression: &RuntimeExpr, module: ModuleId) -> Option<ExpressionKey> {
-    Some(match expression {
-        RuntimeExpr::Literal(value) => {
-            ExpressionKey::new(ExpressionToken::Constant(AtomKey::from_value(value)?))
-        }
-        RuntimeExpr::GlobalVar { name, .. } => {
-            ExpressionKey::new(ExpressionToken::Global(global_name(engine, module, name)?))
-        }
-        RuntimeExpr::Call { name, args, .. } => {
-            let arguments = args
-                .iter()
-                .map(|argument| test_key(engine, argument, module))
-                .collect::<Option<_>>()?;
-            ExpressionKey::call(&function_name(engine, module, name)?, arguments)
-        }
-        _ => return None,
-    })
 }
 
 /// How an [`ExpressionKey`] names the function that `module` calls `name`.
@@ -183,7 +152,7 @@ impl Engine {
         self.host.remove(id);
         self.retracted_facts
             .unlink(self.fact_epoch, &entry, &mut self.fact_base);
-        self.drive().retract_fact(id, &entry.fact);
+        self.drive().retract_fact(&entry);
         self.retracted_facts.keep(self.fact_epoch, &entry);
         if self.config.action_loop_budget_is_active() {
             self.retired_facts
@@ -273,7 +242,8 @@ impl Engine {
             )
         });
         if let Some(matched) = matched {
-            let facts = self.rete.token_store.collect_all_facts(matched);
+            let mut facts = self.rete.token_store.collect_all_facts(matched);
+            facts.extend(candidate.fact);
             actions::bind_fact_addresses(
                 bound_token.insert(candidate.token.clone()),
                 info.as_ref(),

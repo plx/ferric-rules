@@ -1,0 +1,12 @@
+early 2
+early 1
+[p 1][q 1][pq 2][r 1][pqr 3][p 2][pq 3][pqr 4][q 2][pq 4][pqr 5][pq 3][pqr 4][r 2][pqr 5][pqr 6][pqr 5][pqr 4]
+late 112
+late 212
+late 222
+late 122
+late 121
+late 221
+late 211
+late 111
+[not 2][not 3]

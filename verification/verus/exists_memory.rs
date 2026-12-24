@@ -48,7 +48,7 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Models `TokenId` (crates/ferric-rules-core/src/token.rs:18).
+/// Models `TokenId` (crates/ferric-rules-core/src/token.rs:20).
 pub type Tok = u64;
 
 /// Models `FactId` (crates/ferric-rules-core/src/fact.rs:172).

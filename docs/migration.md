@@ -481,9 +481,57 @@ engines that do not use it. See
   `EngineError.native` with code 16.
 - In `ferric-rules-core`, `ReteNetwork::set_partial_match_limit` sets the limit.
 
+## Pre-1.0 joins that rules share
+
+Rules now share the joins that they share in CLIPS 6.30: `not`, `exists` and
+negated groups as well as patterns, whatever the variables are called, and only if
+the test CEs that follow are the same. A rule added over existing facts goes
+through the facts as in CLIPS. Equal-salience ties can therefore change, and an
+auto-focus rule added at run time can push its module where it did not before. The
+[activation ordering contract](compatibility.md#activation-ordering-contract)
+describes the order. An error in a condition that several rules share now names
+all of them.
+
+Hosts that build `ferric_rules_core` rules themselves need these changes:
+
+- `CompilablePattern::conditions` holds `MatchCondition`s: the index of the
+  condition and a key that tells whether two rules mean the same. It also applies
+  to positive patterns, whose test CEs belong there. `comparison_key` is a new
+  field that does the same for `negated_variable_slots`. `None` in either means
+  that the condition or the comparisons are compared less thoroughly: a condition
+  without a key is never shared.
+- `CompilableCondition::Predicate` holds a `MatchCondition` too, and
+  `CompilableCondition::Exists` is new. Give an `exists` over several conditions
+  as that instead of two nested `Ncc`.
+- `MatchHost::test_identity` is gone, since the keys replace it. `PredicateMatch`
+  has two new fields, `node` and `fact`. A condition is now tested before its match
+  is stored: `parent_token` is the match before it, and `fact` what the pattern
+  adds. `token` is numbered as `rule` does, also if another rule built the node.
+- `NetworkDrive::retract_fact` takes the `FactEntry` that the fact base returned
+  for the removed fact.
+- A token's variables can be numbered for another rule. `ReteNetwork::rule_match`
+  returns the match of an activation with the numbers of its rule.
+- `ReteNetwork::rules_with_condition` also names all rules that share a condition
+  on several patterns.
+- `BetaNode::Join` has a new field, `host_tests`, `BetaNode::Predicate` has it
+  instead of `rule`, `condition_index` and `own_join`, `BetaNode::Terminal` has
+  `variables`, and `BetaNode::Ncc` has `exists`, `correlated` and `passing`.
+- `BetaNetwork::create_ncc_node` creates the partner and the memory as well, so
+  `create_ncc_partner`, `set_ncc_partner`, `allocate_ncc_memory` and
+  `link_ncc_after_subnetwork` are gone. `create_predicate_node` takes the tests as
+  `HostTests`.
+- `NccMemory` tracks which result holds which partial match, by the variables that
+  they agree on, and has other methods.
+
+## Pre-1.0 snapshot schema 23
+
+Snapshots are written with schema 23. Schema 22 snapshots are rejected with
+`UnsupportedVersion(22)` because rules now share the joins that they share in
+CLIPS, so a network of schema 22 has other nodes.
+
 ## Pre-1.0 snapshot schema 22
 
-Snapshots are written with schema 22. Schema 21 snapshots are rejected with
+Schema 21 snapshots are rejected with
 `UnsupportedVersion(21)` because ASCII symbols and strings are now stored as text
 instead of arrays of numbers, and because the stored declarations of ordered
 relations now name every module that uses one.
@@ -1385,13 +1433,13 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 22); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 23); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
   schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13,
-  schema-14, schema-15, schema-16, schema-17, schema-18, schema-19, schema-20
-  and schema-21 snapshots are rejected explicitly. Export durable application
-  data through the producing version before upgrading; see
+  schema-14, schema-15, schema-16, schema-17, schema-18, schema-19, schema-20,
+  schema-21 and schema-22 snapshots are rejected explicitly. Export durable
+  application data through the producing version before upgrading; see
   [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.

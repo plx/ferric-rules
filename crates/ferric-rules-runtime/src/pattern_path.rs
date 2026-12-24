@@ -33,10 +33,20 @@ pub(crate) struct FieldPlacement {
     /// The position on the path of the node that tests the field. CLIPS drops a
     /// field that needs no test.
     pub(crate) node: Option<usize>,
-    /// For each part of the constraint between `&` that CLIPS tests in its
-    /// pattern network, what makes the test the same as another. A `|` is one
-    /// part. The others need no test, or one in the join network.
-    pub(crate) parts: Vec<Option<ExpressionKey>>,
+    /// How CLIPS tests each part of the constraint between `&`. A `|` is one
+    /// part.
+    pub(crate) parts: Vec<PartTest>,
+}
+
+/// Where a part of a field constraint is tested, and what makes the test the same
+/// as another.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PartTest {
+    /// It binds a variable or accepts everything.
+    None,
+    Pattern(ExpressionKey),
+    /// With the partial match of the earlier patterns that it refers to.
+    Join(ExpressionKey),
 }
 
 /// What the pattern network tests on one field.
@@ -49,14 +59,6 @@ enum FieldTests {
         field: ExpressionKey,
         constant: ExpressionKey,
     },
-}
-
-/// Where a connected constraint is tested.
-enum ConstraintTest {
-    Nowhere,
-    Pattern(ExpressionKey),
-    /// With the partial match of the earlier patterns that it refers to.
-    Join,
 }
 
 /// A constraint's place in its slot.
@@ -101,6 +103,12 @@ struct PathBuilder<'e> {
 }
 
 impl Engine {
+    /// Identify the expression of a test CE. The variables that conditions of the
+    /// rule bind keep their names.
+    pub(crate) fn test_key(&mut self, expression: &SExpr) -> Result<ExpressionKey, LoadError> {
+        PathBuilder::new(self).expression(expression)
+    }
+
     /// Build the path of a pattern from its slots in source order, and place the
     /// constraints of each slot on it.
     pub(crate) fn pattern_path(
@@ -108,19 +116,7 @@ impl Engine {
         slots: &[PatternSlot<'_>],
         ordered: bool,
     ) -> Result<(PatternPath, Vec<Vec<FieldPlacement>>), LoadError> {
-        let module = self.module_registry.current_module();
-        let mut builder = PathBuilder {
-            engine: self,
-            module,
-            bound: HashMap::new(),
-            locals: Vec::new(),
-            joined: false,
-            path: PatternPath {
-                nodes: Vec::new(),
-                variables: Vec::new(),
-                shared: true,
-            },
-        };
+        let mut builder = PathBuilder::new(self);
         let mut nodes_before_last_multislot = 0;
         let mut placements = Vec::with_capacity(slots.len());
         for slot in slots {
@@ -145,7 +141,22 @@ impl Engine {
     }
 }
 
-impl PathBuilder<'_> {
+impl<'e> PathBuilder<'e> {
+    fn new(engine: &'e mut Engine) -> Self {
+        Self {
+            module: engine.module_registry.current_module(),
+            engine,
+            bound: HashMap::new(),
+            locals: Vec::new(),
+            joined: false,
+            path: PatternPath {
+                nodes: Vec::new(),
+                variables: Vec::new(),
+                shared: true,
+            },
+        }
+    }
+
     fn slot(&mut self, slot: &PatternSlot<'_>) -> Result<Vec<FieldPlacement>, LoadError> {
         let index = slot.index;
         let mut placements = Vec::with_capacity(slot.constraints.len());
@@ -287,7 +298,7 @@ impl PathBuilder<'_> {
         &mut self,
         constraint: &Constraint,
         field: Field,
-    ) -> Result<(FieldTests, Vec<Option<ExpressionKey>>), LoadError> {
+    ) -> Result<(FieldTests, Vec<PartTest>), LoadError> {
         // Only a variable that starts the field binds it; the constraints that
         // it is connected to then refer to this field.
         let variable = |constraint: &Constraint| match constraint {
@@ -320,23 +331,25 @@ impl PathBuilder<'_> {
         let mut in_pattern = true;
         let mut disjuncts = Vec::new();
         let mut constants = Vec::new();
-        let mut keys = vec![None; usize::from(binding.is_some())];
+        let mut placed = vec![PartTest::None; usize::from(binding.is_some())];
         let mut identity = Vec::new();
         for conjuncts in alternatives {
             let mut tests = Vec::with_capacity(conjuncts.len());
             for part in conjuncts {
                 let test = self.constraint_test(part, field)?;
                 if single {
-                    keys.push(match &test {
-                        ConstraintTest::Pattern(key) => Some(key.clone()),
-                        ConstraintTest::Nowhere | ConstraintTest::Join => None,
-                    });
+                    placed.push(test.clone());
                 }
                 match test {
-                    ConstraintTest::Nowhere => {}
-                    ConstraintTest::Pattern(key) => tests.push(key),
+                    PartTest::None => {}
+                    PartTest::Pattern(key) => tests.push(key),
                     // Alternatives are tested together, a conjunct alone.
-                    ConstraintTest::Join => in_pattern &= single,
+                    PartTest::Join(key) => {
+                        if !single {
+                            in_pattern = false;
+                            tests.push(key);
+                        }
+                    }
                 }
                 if let Constraint::Literal(literal) = part {
                     let value = ExpressionToken::Constant(self.constant(&literal.value)?);
@@ -353,7 +366,12 @@ impl PathBuilder<'_> {
             disjuncts.clear();
         }
         if !single {
-            keys.push(in_pattern.then(|| ExpressionKey::call("or", identity)));
+            let key = ExpressionKey::call("or", identity);
+            placed.push(if in_pattern {
+                PartTest::Pattern(key)
+            } else {
+                PartTest::Join(key)
+            });
         }
         let mut test = match disjuncts.len() {
             0 | 1 => disjuncts.pop(),
@@ -376,23 +394,24 @@ impl PathBuilder<'_> {
             (None, Some(test)) => FieldTests::Expression(test),
             (None, None) => FieldTests::Nothing,
         };
-        Ok((tests, keys))
+        Ok((tests, placed))
     }
 
     fn constraint_test(
         &mut self,
         constraint: &Constraint,
         field: Field,
-    ) -> Result<ConstraintTest, LoadError> {
+    ) -> Result<PartTest, LoadError> {
         let (constraint, negated) = match constraint {
             Constraint::Not(inner, _) => (inner.as_ref(), true),
             other => (other, false),
         };
         let equality = if negated { "neq" } else { "eq" };
+        self.joined = false;
         let key = match constraint {
             Constraint::Literal(literal) => {
                 let constant = self.constant(&literal.value)?;
-                Some(match field.access {
+                match field.access {
                     FieldAccess::Constraint { .. } => ExpressionKey::call(
                         equality,
                         vec![
@@ -405,21 +424,28 @@ impl PathBuilder<'_> {
                         constant,
                         negated,
                     }),
-                })
+                }
             }
-            Constraint::Variable(name, _) | Constraint::MultiVariable(name, _) => self
-                .bound
-                .get(name)
-                .map(|&other| comparison(field.access, other, negated)),
+            Constraint::Variable(name, _) | Constraint::MultiVariable(name, _) => {
+                if let Some(&other) = self.bound.get(name) {
+                    comparison(field.access, other, negated)
+                } else {
+                    self.joined = true;
+                    let earlier = ExpressionToken::Variable(self.symbol(name)?);
+                    let fields = [ExpressionToken::Field(field.access), earlier];
+                    // CLIPS has a primitive for this, so it differs from a call of
+                    // `eq` or `neq`. No function can have these names.
+                    let primitive = if negated { "~?" } else { "?" };
+                    ExpressionKey::call(primitive, fields.map(ExpressionKey::new).into())
+                }
+            }
             Constraint::Predicate(expression, _) => {
-                let test = self.pattern_expression(expression)?;
-                test.map(|test| {
-                    if negated {
-                        ExpressionKey::call("not", vec![test])
-                    } else {
-                        test
-                    }
-                })
+                let test = self.expression(expression)?;
+                if negated {
+                    ExpressionKey::call("not", vec![test])
+                } else {
+                    test
+                }
             }
             Constraint::ReturnValue(expression, _) => {
                 // CLIPS reads this field through its captures even if its
@@ -431,26 +457,17 @@ impl PathBuilder<'_> {
                         field: field.number,
                     },
                 };
-                let value = self.pattern_expression(expression)?;
-                value.map(|value| {
-                    let field = ExpressionKey::new(ExpressionToken::Field(access));
-                    ExpressionKey::call(equality, vec![field, value])
-                })
+                let value = self.expression(expression)?;
+                let field = ExpressionKey::new(ExpressionToken::Field(access));
+                ExpressionKey::call(equality, vec![field, value])
             }
-            _ => return Ok(ConstraintTest::Nowhere),
+            _ => return Ok(PartTest::None),
         };
-        Ok(key.map_or(ConstraintTest::Join, ConstraintTest::Pattern))
-    }
-
-    /// Identify an expression, or return `None` if it refers to a variable of
-    /// an earlier pattern.
-    fn pattern_expression(
-        &mut self,
-        expression: &SExpr,
-    ) -> Result<Option<ExpressionKey>, LoadError> {
-        self.joined = false;
-        let key = self.expression(expression)?;
-        Ok((!self.joined).then_some(key))
+        Ok(if self.joined {
+            PartTest::Join(key)
+        } else {
+            PartTest::Pattern(key)
+        })
     }
 
     fn expression(&mut self, expression: &SExpr) -> Result<ExpressionKey, LoadError> {
@@ -606,9 +623,8 @@ impl PathBuilder<'_> {
                 if let Some(&field) = self.bound.get(name) {
                     return Ok(ExpressionKey::new(ExpressionToken::Field(field)));
                 }
-                // The key is dropped, so any token does.
                 self.joined = true;
-                return Ok(ExpressionKey::new(ExpressionToken::List(0)));
+                return Ok(ExpressionKey::new(ExpressionToken::Variable(self.symbol(name)?)));
             }
             Atom::GlobalVar(name) => return Ok(self.global(name)),
             // CLIPS turns this into the call.

@@ -1,5 +1,5 @@
 //! Activation creation order is separate from agenda depth/breadth ranking.
-use super::test_host::TestHost;
+use super::test_host::{condition, TestHost};
 use crate::{
     AlphaEntryType, AtomKey, CompilableCondition, CompilablePattern, ConflictResolutionStrategy,
     ConstantTest, ConstantTestType, ExpressionKey, ExpressionToken, Fact, FactId, PatternNodeKey,
@@ -76,6 +76,7 @@ impl Network {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         }
     }
 
@@ -149,20 +150,6 @@ impl Network {
             plan,
         );
         self.host.drive().prime_rule(&priming);
-    }
-
-    fn assert_with_activations(&mut self, relation: &str, fields: &[i64]) -> usize {
-        let relation = self
-            .symbols
-            .intern_symbol(relation, StringEncoding::Ascii)
-            .unwrap();
-        let id = self.host.facts.assert_ordered(
-            relation,
-            fields.iter().copied().map(Value::Integer).collect(),
-        );
-        let created = self.host.drive().assert_fact(id).len();
-        self.host.rete.debug_assert_consistency();
-        created
     }
 
     pub(super) fn assert(&mut self, relation: &str, fields: &[i64]) -> FactId {
@@ -478,15 +465,8 @@ fn reset_visits_factless_rules_before_negations_and_newest_join_first() {
     ] {
         let mut network = Network::new(strategy);
         let [a, b, c] = ["a", "b", "c"].map(|relation| network.pattern(relation, false));
-        let negated = |pattern: &CompilablePattern| {
-            CompilableCondition::Pattern(CompilablePattern {
-                negated: true,
-                ..pattern.clone()
-            })
-        };
-        let positive = |pattern: &CompilablePattern| CompilableCondition::Pattern(pattern.clone());
         let test = |condition_index| CompilableCondition::Predicate {
-            condition_index,
+            condition: condition(condition_index),
             own_join: false,
         };
         let rules = [
@@ -522,13 +502,6 @@ fn reset_visits_factless_rules_before_negations_and_newest_join_first() {
 fn facts_asserted_before_priming_match_once_and_leave_factless_rules_waiting() {
     let mut network = Network::new(ConflictResolutionStrategy::Breadth);
     let [a, b, c] = ["a", "b", "c"].map(|relation| network.pattern(relation, true));
-    let positive = |pattern: &CompilablePattern| CompilableCondition::Pattern(pattern.clone());
-    let negated = |pattern: &CompilablePattern| {
-        CompilableCondition::Pattern(CompilablePattern {
-            negated: true,
-            ..pattern.clone()
-        })
-    };
     let exists = CompilablePattern {
         exists: true,
         ..a.clone()
@@ -538,7 +511,7 @@ fn facts_asserted_before_priming_match_once_and_leave_factless_rules_waiting() {
         vec![positive(&a)],
         vec![
             CompilableCondition::Predicate {
-                condition_index: 0,
+                condition: condition(0),
                 own_join: false,
             },
             positive(&a),
@@ -549,9 +522,10 @@ fn facts_asserted_before_priming_match_once_and_leave_factless_rules_waiting() {
         vec![CompilableCondition::Ncc(vec![positive(&a), negated(&b)])],
         vec![CompilableCondition::Pattern(exists)],
         // (exists (and (a ?x) (b ?x)))
-        vec![CompilableCondition::Ncc(vec![CompilableCondition::Ncc(
-            vec![positive(&a), positive(&b)],
-        )])],
+        vec![CompilableCondition::Exists(vec![
+            positive(&a),
+            positive(&b),
+        ])],
         vec![negated(&c), positive(&b)],
         // Removed before it can match.
         vec![negated(&c)],
@@ -598,6 +572,7 @@ fn reset_groups_leading_negations_by_their_structure() {
         path: Some(path),
         walk: None,
         conditions: Vec::new(),
+        comparison_key: None,
         sequence: Some(SequencePattern {
             segments: vec![SequenceSegment {
                 source: SequenceSource::Ordered,
@@ -619,13 +594,6 @@ fn reset_groups_leading_negations_by_their_structure() {
             ..path(vec![])
         },
     );
-    let positive = |pattern: &CompilablePattern| CompilableCondition::Pattern(pattern.clone());
-    let negated = |pattern: &CompilablePattern| {
-        CompilableCondition::Pattern(CompilablePattern {
-            negated: true,
-            ..pattern.clone()
-        })
-    };
     let ncc = CompilableCondition::Ncc;
     let rules = [
         negated(&some),
@@ -688,12 +656,7 @@ fn reset_admits_an_enclosing_ncc_before_its_nested_negation() {
                 not_c.clone(),
             ])],
         );
-        network.install_conditions(
-            2,
-            &[CompilableCondition::Ncc(vec![CompilableCondition::Ncc(
-                vec![not_c, conjunction],
-            )])],
-        );
+        network.install_conditions(2, &[CompilableCondition::Exists(vec![not_c, conjunction])]);
         network.auto_focus_notices();
         network.host.reset();
         // As in CLIPS 6.30, the newer `exists` matches once its conjunction
@@ -741,327 +704,179 @@ fn unified_right_pass_keeps_prepropagation_positive_parent_capture() {
     );
 }
 
-#[test]
-fn nested_ncc_waits_for_shared_subnetwork_entry() {
-    for (strategy, rebuild_index) in [
-        (ConflictResolutionStrategy::Depth, false),
-        (ConflictResolutionStrategy::Breadth, false),
-        (ConflictResolutionStrategy::Depth, true),
-        (ConflictResolutionStrategy::Breadth, true),
-    ] {
-        let mut network = Network::new(strategy);
-        let [a, b, c] = ["a", "b", "c"].map(|relation| network.pattern(relation, false));
-        // helper: (a) (b) (c); nested: (not (and (a) (not (and (b) (c))))).
-        network.install(1, vec![a.clone(), b.clone(), c.clone()]);
-        network.install_conditions(
-            2,
-            &[CompilableCondition::Ncc(vec![
-                CompilableCondition::Pattern(a),
-                CompilableCondition::Ncc(vec![
-                    CompilableCondition::Pattern(b),
-                    CompilableCondition::Pattern(c),
-                ]),
-            ])],
-        );
-        // Only the inner NCC is nested, and the outer subnetwork begins with
-        // a join. The compiler's registration must match the graph-derived
-        // index that snapshot restore rebuilds.
-        let compiled = network.host.rete.beta.ncc_entry_waits.clone().unwrap();
-        assert_eq!(compiled.len(), 1);
-        network.host.rete.beta.ncc_entry_waits = None;
-        network.host.rete.beta.ensure_ncc_entry_wait_index();
-        assert_eq!(network.host.rete.beta.ncc_entry_waits, Some(compiled));
-        if rebuild_index {
-            // Exercise propagation's own rebuild of a dropped index.
-            network.host.rete.beta.ncc_entry_waits = None;
-        }
-
-        network.host.reset();
-        network.assert("b", &[]);
-        network.assert("c", &[]);
-        assert_eq!(network.rules(), vec![2]);
-
-        // The inner subnetwork shares helper's (b) join, so (a) must reach
-        // it before the inner NCC decides. Otherwise a transient inner
-        // pass-through retracts and recreates the fired outer match.
-        assert_eq!(
-            network.assert_with_activations("a", &[]),
-            1,
-            "only helper is activated; nested is neither added nor removed"
-        );
-        assert_eq!(network.rules(), vec![1]);
+/// Install rules with an auto-focus notice for each activation, and assert facts
+/// without fields. Returns the notices and what is left on the agenda.
+fn notices_and_rules(
+    relations: &[&str],
+    rules: impl Fn(&[CompilablePattern]) -> Vec<Vec<CompilableCondition>>,
+    facts: &[&str],
+    late: usize,
+) -> (Vec<u32>, Vec<u32>) {
+    let mut network = Network::new(ConflictResolutionStrategy::Breadth);
+    let patterns: Vec<_> = relations
+        .iter()
+        .map(|relation| network.pattern(relation, false))
+        .collect();
+    let rules = rules(&patterns);
+    let early = rules.len() - late;
+    for (id, conditions) in (1..).zip(&rules[..early]) {
+        network.host.rete.set_rule_auto_focus(RuleId(id), true);
+        network.install_conditions(id, conditions);
     }
-}
-
-#[test]
-fn exists_conjunction_waits_for_nested_ncc_over_shared_entry() {
-    for (strategy, rebuild_index) in [
-        (ConflictResolutionStrategy::Depth, false),
-        (ConflictResolutionStrategy::Breadth, false),
-        (ConflictResolutionStrategy::Depth, true),
-    ] {
-        let mut network = Network::new(strategy);
-        let [p, a, b] = ["p", "a", "b"].map(|relation| network.pattern(relation, false));
-        // older: (p) (a); watched: (p) (exists (and (a) (b))), which lowers to
-        // (not (not (and (a) (b)))). The nested NCC's entry is older's
-        // (p)(a) join, visited after both NCCs.
-        network.install(1, vec![p.clone(), a.clone()]);
-        network.host.rete.set_rule_auto_focus(RuleId(2), true);
-        network.install_conditions(
-            2,
-            &[
-                CompilableCondition::Pattern(p),
-                CompilableCondition::Ncc(vec![CompilableCondition::Ncc(vec![
-                    CompilableCondition::Pattern(a),
-                    CompilableCondition::Pattern(b),
-                ])]),
-            ],
-        );
-        // Both NCCs wait: the nested one for the shared join, the outer one
-        // for the nested NCC its subnetwork begins with.
-        let compiled = network.host.rete.beta.ncc_entry_waits.clone().unwrap();
-        assert_eq!(compiled.len(), 2);
-        network.host.rete.beta.ncc_entry_waits = None;
-        network.host.rete.beta.ensure_ncc_entry_wait_index();
-        assert_eq!(network.host.rete.beta.ncc_entry_waits, Some(compiled));
-        if rebuild_index {
-            network.host.rete.beta.ncc_entry_waits = None;
-        }
-
-        // The outer NCC must not admit (p) before the nested NCC has blocked
-        // it: no transient activation and no focus notice.
-        assert_eq!(network.assert_with_activations("p", &[]), 0);
-        assert!(network.auto_focus_notices().is_empty());
-        assert!(network.host.rete.agenda.is_empty());
-
-        network.assert("a", &[]);
-        assert!(network.auto_focus_notices().is_empty());
-        assert_eq!(network.rules(), vec![1]);
-
-        network.assert("b", &[]);
-        assert_eq!(network.auto_focus_notices(), vec![2]);
-        assert_eq!(network.rules(), vec![2]);
+    network.host.reset();
+    network.auto_focus_notices();
+    for relation in facts {
+        network.assert(relation, &[]);
     }
-}
-
-#[test]
-fn top_level_ncc_over_shared_entry_keeps_transient_admission() {
-    for strategy in [
-        ConflictResolutionStrategy::Depth,
-        ConflictResolutionStrategy::Breadth,
-    ] {
-        let mut network = Network::new(strategy);
-        let [p, a, b, c] = ["p", "a", "b", "c"].map(|relation| network.pattern(relation, false));
-        // older: (p) (a); older2: (p) (c); watched: (p) (not (and (a) (b))).
-        network.install(1, vec![p.clone(), a.clone()]);
-        network.install(2, vec![p.clone(), c]);
-        network.host.rete.set_rule_auto_focus(RuleId(3), true);
-        network.install_conditions(
-            3,
-            &[
-                CompilableCondition::Pattern(p),
-                CompilableCondition::Ncc(vec![
-                    CompilableCondition::Pattern(a),
-                    CompilableCondition::Pattern(b),
-                ]),
-            ],
-        );
-        assert!(
-            network
-                .host
-                .rete
-                .beta
-                .ncc_entry_waits
-                .as_ref()
-                .unwrap()
-                .is_empty(),
-            "a top-level NCC over a join never waits"
-        );
-        network.assert("a", &[]);
-        network.assert("b", &[]);
-
-        // CLIPS 6.30 visits this NCC before the shared (p)(a) join, so it
-        // admits (p) and pushes the focus before the join blocks it.
-        network.assert("p", &[]);
-        assert_eq!(network.auto_focus_notices(), vec![3]);
-        assert_eq!(network.rules(), vec![1]);
+    for (id, conditions) in (1..).zip(&rules).skip(early) {
+        network.host.rete.set_rule_auto_focus(RuleId(id), true);
+        network.install_conditions(id, conditions);
     }
+    network.host.rete.debug_assert_consistency();
+    (network.auto_focus_notices(), network.rules())
 }
 
-/// The outer NCC of `(p) (not (and <nested> <trailer>))` for rule `id`.
-fn outer_ncc(network: &Network, id: u32) -> crate::NodeId {
-    use crate::beta::BetaNode;
-    let terminal = network
-        .host
-        .rete
-        .beta
-        .iter_nodes()
-        .find_map(|(node_id, node)| match node {
-            BetaNode::Terminal { rule, .. } if rule.0 == id => Some(node_id),
-            _ => None,
-        })
-        .unwrap();
-    network
-        .host
-        .rete
-        .beta
-        .get_node(terminal)
-        .unwrap()
-        .parent_node()
-        .unwrap()
+fn positive(pattern: &CompilablePattern) -> CompilableCondition {
+    CompilableCondition::Pattern(pattern.clone())
 }
 
+fn negated(pattern: &CompilablePattern) -> CompilableCondition {
+    CompilableCondition::Pattern(CompilablePattern {
+        negated: true,
+        ..pattern.clone()
+    })
+}
+
+/// A shared entry of its subnetwork comes after an NCC. It then admits a match
+/// first, as in CLIPS, and takes it back once the subnetwork is complete.
 #[test]
-fn only_a_nested_ncc_feeding_the_partner_is_a_pure_double_negation() {
-    let mut network = Network::new(ConflictResolutionStrategy::Depth);
-    let [item, first, second, third, fourth] =
-        ["p", "a", "b", "c", "d"].map(|relation| network.pattern(relation, false));
-    let nested = || {
-        CompilableCondition::Ncc(vec![
-            CompilableCondition::Pattern(first.clone()),
-            CompilableCondition::Pattern(second.clone()),
-        ])
+fn ncc_over_a_shared_entry_admits_a_match_for_a_moment() {
+    use CompilableCondition::{Exists, Ncc};
+    // (a) (b) (c), (a) (d) and (not (and (a) (not (and (b) (c)))))
+    let nested = |p: &[CompilablePattern]| {
+        let inner = Ncc(vec![positive(&p[1]), positive(&p[2])]);
+        vec![
+            vec![positive(&p[0]), positive(&p[1]), positive(&p[2])],
+            vec![positive(&p[0]), positive(&p[3])],
+            vec![Ncc(vec![positive(&p[0]), inner])],
+        ]
     };
-    let mut negated = fourth.clone();
-    negated.negated = true;
-    // `exists` is rejected inside an NCC, so it needs no shape here.
-    let shapes: [(Vec<CompilableCondition>, bool); 5] = [
-        (vec![nested()], true),
-        (
-            vec![nested(), CompilableCondition::Pattern(third.clone())],
-            false,
-        ),
-        (
-            vec![
-                nested(),
-                CompilableCondition::Predicate {
-                    condition_index: 0,
-                    own_join: false,
-                },
-            ],
-            false,
-        ),
-        (vec![nested(), CompilableCondition::Pattern(negated)], false),
-        (
-            vec![
-                nested(),
-                CompilableCondition::Ncc(vec![
-                    CompilableCondition::Pattern(third),
-                    CompilableCondition::Pattern(fourth),
-                ]),
-            ],
-            false,
-        ),
-    ];
-    for (id, (subconditions, pure)) in (1..).zip(shapes) {
-        network.install_conditions(
-            id,
-            &[
-                CompilableCondition::Pattern(item.clone()),
-                CompilableCondition::Ncc(subconditions),
-            ],
-        );
-        let outer = outer_ncc(&network, id);
-        assert_eq!(
-            network.host.rete.beta.ncc_is_pure_double_negation(outer),
-            pure,
-            "shape {id}"
-        );
-        // Only a pure double negation waits for its nested NCC.
-        assert_eq!(
-            network.host.rete.beta.ncc_entry_wait_for(outer).is_some(),
-            pure,
-            "shape {id}"
-        );
-    }
-    let compiled = network.host.rete.beta.ncc_entry_waits.clone().unwrap();
-    network.host.rete.beta.ncc_entry_waits = None;
-    network.host.rete.beta.ensure_ncc_entry_wait_index();
-    assert_eq!(network.host.rete.beta.ncc_entry_waits, Some(compiled));
-}
+    assert_eq!(
+        notices_and_rules(&["a", "b", "c", "d"], nested, &["b", "c", "a"], 0),
+        // Rule 3 is active from the reset on. The inner group holds nothing back
+        // at first, so rule 3 goes and comes back.
+        (vec![3, 1], vec![3, 1])
+    );
 
-#[test]
-fn ncc_with_conditions_after_its_nested_ncc_keeps_transient_admission() {
-    for strategy in [
-        ConflictResolutionStrategy::Depth,
-        ConflictResolutionStrategy::Breadth,
+    // (p) (a) and (p) (exists (and (a) (b)))
+    let existential = |p: &[CompilablePattern]| {
+        vec![
+            vec![positive(&p[0]), positive(&p[1])],
+            vec![
+                positive(&p[0]),
+                Exists(vec![positive(&p[1]), positive(&p[2])]),
+            ],
+        ]
+    };
+    for (facts, expected) in [
+        (vec!["p", "a"], (vec![1], vec![1])),
+        (vec!["p", "a", "b"], (vec![1, 2], vec![1, 2])),
+        (vec!["a", "b", "p"], (vec![1, 2], vec![1, 2])),
     ] {
-        let mut network = Network::new(strategy);
-        let [p, a, b, c] = ["p", "a", "b", "c"].map(|relation| network.pattern(relation, false));
-        // watched: (p) (not (and (not (and (a) (b))) (c))).
-        network.host.rete.set_rule_auto_focus(RuleId(1), true);
-        network.install_conditions(
-            1,
-            &[
-                CompilableCondition::Pattern(p),
-                CompilableCondition::Ncc(vec![
-                    CompilableCondition::Ncc(vec![
-                        CompilableCondition::Pattern(a),
-                        CompilableCondition::Pattern(b),
-                    ]),
-                    CompilableCondition::Pattern(c),
-                ]),
-            ],
+        assert_eq!(
+            notices_and_rules(&["p", "a", "b"], existential, &facts, 0),
+            expected,
+            "{facts:?}"
         );
-        network.assert("c", &[]);
-        // CLIPS 6.30 admits (p) before the nested NCC reaches (c), so the
-        // focus push survives the cancelled activation.
-        network.assert("p", &[]);
-        assert_eq!(network.auto_focus_notices(), vec![1]);
-        assert!(network.host.rete.agenda.is_empty());
     }
+
+    // (p) (a), (p) (c) and (p) (not (and (a) (b)))
+    let top_level = |p: &[CompilablePattern]| {
+        vec![
+            vec![positive(&p[0]), positive(&p[1])],
+            vec![positive(&p[0]), positive(&p[3])],
+            vec![positive(&p[0]), Ncc(vec![positive(&p[1]), positive(&p[2])])],
+        ]
+    };
+    assert_eq!(
+        notices_and_rules(&["p", "a", "b", "c"], top_level, &["a", "b", "p"], 0),
+        (vec![3, 1], vec![1])
+    );
+
+    // (p) (not (and (not (and (a) (b))) (c)))
+    let trailing = |p: &[CompilablePattern]| {
+        let inner = Ncc(vec![positive(&p[1]), positive(&p[2])]);
+        vec![vec![positive(&p[0]), Ncc(vec![inner, positive(&p[3])])]]
+    };
+    assert_eq!(
+        notices_and_rules(&["p", "a", "b", "c"], trailing, &["c", "p"], 0),
+        (vec![1], vec![])
+    );
 }
 
+/// A late rule is primed from its last join up, before the facts go through its
+/// own patterns.
 #[test]
-fn online_positive_double_negation_is_primed_after_its_subnetwork() {
-    let mut network = Network::new(ConflictResolutionStrategy::Depth);
-    let [p, a, b] = ["p", "a", "b"].map(|relation| network.pattern(relation, false));
-    network.install(1, vec![p.clone()]);
-    network.assert("p", &[]);
-    assert_eq!(network.rules(), vec![1]);
+fn late_groups_see_their_partial_matches_before_new_patterns_see_the_facts() {
+    use CompilableCondition::{Exists, Ncc};
+    let all = ["p", "a", "b"];
+    let rule = |group: fn(Vec<CompilableCondition>) -> CompilableCondition, last_negated| {
+        move |p: &[CompilablePattern]| {
+            let last = if last_negated {
+                negated(&p[2])
+            } else {
+                positive(&p[2])
+            };
+            vec![
+                vec![positive(&p[0])],
+                vec![positive(&p[0]), group(vec![positive(&p[1]), last])],
+            ]
+        }
+    };
+    // The new subnetwork blocks the match that the group has admitted.
+    let (notices, rules) = notices_and_rules(&all, rule(Ncc, false), &["p", "a", "b"], 1);
+    assert_eq!((notices, rules), (vec![1, 2], vec![1]));
+    // An existential group admits nothing before it has a result.
+    for (last_negated, facts, active) in [
+        (false, vec!["p"], false),
+        (false, vec!["p", "a", "b"], true),
+        (true, vec!["p"], false),
+        (true, vec!["p", "a"], true),
+    ] {
+        let expected = if active { vec![1, 2] } else { vec![1] };
+        assert_eq!(
+            notices_and_rules(&all, rule(Exists, last_negated), &facts, 1),
+            (expected.clone(), expected),
+            "{facts:?}"
+        );
+    }
+    // The last condition of a new conjunction decides in the order of the facts:
+    // `(a)` completes the group until `(b)` arrives.
+    let (notices, rules) = notices_and_rules(&all, rule(Exists, true), &["p", "a", "b"], 1);
+    assert_eq!((notices, rules), (vec![1, 2], vec![1]));
+}
 
-    // watched: (p) (exists (and (a) (b))), installed while (p) exists.
-    let first_new = network.host.rete.beta.next_node_id();
-    network.host.rete.set_rule_auto_focus(RuleId(2), true);
-    network.install_conditions(
-        2,
-        &[
-            CompilableCondition::Pattern(p.clone()),
-            CompilableCondition::Ncc(vec![CompilableCondition::Ncc(vec![
-                CompilableCondition::Pattern(a.clone()),
-                CompilableCondition::Pattern(b.clone()),
-            ])]),
-        ],
-    );
-    let outer = outer_ncc(&network, 2);
-    let frontier = network.host.rete.beta.installation_frontier(first_new);
-    assert_eq!(frontier.first().map(|edge| edge.1), Some(outer));
-    let ordered = network.host.rete.ncc_shared_results_first(first_new);
-    assert_eq!(ordered.len(), frontier.len());
-    assert_eq!(
-        ordered.last().map(|edge| edge.1),
-        Some(outer),
-        "the outer NCC is primed after the nested NCC and its conjunction"
-    );
-    assert!(network.auto_focus_notices().is_empty());
-    assert!(network.host.rete.agenda.is_empty());
-
-    // A negation inside the conjunction keeps the original frontier order.
-    let mut negated = b;
-    negated.negated = true;
-    let first_new = network.host.rete.beta.next_node_id();
-    network.install_conditions(
-        3,
-        &[
-            CompilableCondition::Pattern(p),
-            CompilableCondition::Ncc(vec![CompilableCondition::Ncc(vec![
-                CompilableCondition::Pattern(a),
-                CompilableCondition::Pattern(negated),
-            ])]),
-        ],
-    );
-    assert_eq!(
-        network.host.rete.ncc_shared_results_first(first_new),
-        network.host.rete.beta.installation_frontier(first_new)
-    );
+/// CLIPS leaves out the results if both sides of the new join are there already.
+/// The group then admits what its results should block, which is a defect.
+#[test]
+fn late_group_over_a_shared_subnetwork_is_blocked() {
+    use CompilableCondition::{Exists, Ncc};
+    for (group, expected) in [
+        (
+            Ncc as fn(Vec<CompilableCondition>) -> CompilableCondition,
+            vec![1],
+        ),
+        (Exists, vec![1, 2]),
+    ] {
+        let rules = |p: &[CompilablePattern]| {
+            let conjunction = vec![positive(&p[1]), positive(&p[2])];
+            let mut plain = vec![positive(&p[0])];
+            plain.extend(conjunction.clone());
+            vec![plain, vec![positive(&p[0]), group(conjunction)]]
+        };
+        assert_eq!(
+            notices_and_rules(&["p", "a", "b"], rules, &["p", "a", "b"], 1),
+            (expected.clone(), expected)
+        );
+    }
 }

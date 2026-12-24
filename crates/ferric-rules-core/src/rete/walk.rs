@@ -11,9 +11,9 @@ use smallvec::SmallVec;
 use super::{
     check_join_fields, check_split_join_test, get_slot_value, BetaNode, BindingSet, FactId,
     JoinTest, JoinTestType, MatchHost, NetworkDrive, NodeId, Place, PredicateMatch, SlotIndex,
-    SplitLengths, TestOutcome, Token, TokenId, UnmatchedFacts, ValueRef, VarId,
+    SplitLengths, TestOutcome, Token, TokenId, ValueRef, VarId,
 };
-use crate::alpha::{check_field_test, field_test_error, AlphaEntryType, AlphaNetwork, AlphaNode};
+use crate::alpha::{check_field_test, field_test_error, AlphaNetwork, AlphaNode};
 use crate::comparison::non_number;
 use crate::pattern_walk::{
     place_of, Check, FieldView, Marker, WalkEnd, WalkNode, WalkPart, WalkTree, WalkedTest,
@@ -30,9 +30,9 @@ struct Level<'t> {
 }
 
 impl<H: MatchHost> NetworkDrive<H> {
-    /// Walk a fact through a tree and keep the matches it finds. With `enter`,
-    /// they enter the joins in turn with those of other patterns.
-    pub(super) fn walk_patterns(&mut self, tree: &WalkTree, fact_id: FactId, enter: bool) {
+    /// Walk a fact through a tree and keep the matches it finds. They enter the
+    /// joins in turn with those of other patterns.
+    pub(super) fn walk_patterns(&mut self, tree: &WalkTree, fact_id: FactId) {
         let mut markers = SmallVec::<[Marker; 4]>::new();
         let mut place = Place::new();
         let mut levels = vec![Level {
@@ -70,9 +70,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 level.nodes = later;
             }
             place.extend(place_of(node, node.step.shape.length_in(&markers)));
-            if enter {
-                self.advance(Some(&place), fact_id);
-            }
+            self.advance(Some(&place), fact_id);
             match self.check_node(node, fact_id, &markers) {
                 TestOutcome::Pass => {}
                 TestOutcome::Fail => continue,
@@ -89,7 +87,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 }
             }
             for end in &node.ends {
-                self.end_pattern(end, fact_id, &markers, enter.then_some(&place));
+                self.end_pattern(end, fact_id, &markers, &place);
             }
             if !node.children.is_empty() {
                 levels.push(Level {
@@ -98,45 +96,6 @@ impl<H: MatchHost> NetworkDrive<H> {
                     markers: markers.len(),
                     place: place.len(),
                 });
-            }
-        }
-    }
-
-    /// Match the facts that are there before a rule against its new patterns.
-    pub(super) fn match_present_facts(&mut self, unmatched: &UnmatchedFacts) {
-        let UnmatchedFacts { walks, errors } = unmatched;
-        if walks.is_empty() && errors.is_empty() {
-            return;
-        }
-        let mut trees: Vec<(AlphaEntryType, _)> = Vec::new();
-        let memories: Vec<_> = walks.iter().map(|(_, memory)| *memory).collect();
-        for (relation, _) in walks {
-            if trees.iter().all(|(other, _)| other != relation) {
-                let tree = self.alpha.walk_tree(relation, Some(&memories));
-                trees.push((relation.clone(), tree));
-            }
-        }
-        let mut facts: Vec<_> = self
-            .host
-            .facts()
-            .iter()
-            .map(|(id, entry)| {
-                let relation = AlphaEntryType::of(&entry.fact);
-                let tree = trees.iter().find(|(other, _)| *other == relation);
-                (entry.timestamp, id, tree.map(|(_, tree)| tree))
-            })
-            .collect();
-        facts.sort_unstable_by_key(|(timestamp, _, _)| *timestamp);
-        let mut erring = rustc_hash::FxHashMap::<FactId, Vec<NodeId>>::default();
-        for &(fact, test) in errors {
-            erring.entry(fact).or_default().push(test);
-        }
-        for (_, fact, tree) in facts {
-            for test in erring.remove(&fact).into_iter().flatten() {
-                self.report_constant_error(test, fact);
-            }
-            if let Some(tree) = tree {
-                self.walk_patterns(tree, fact, false);
             }
         }
     }
@@ -203,8 +162,10 @@ impl<H: MatchHost> NetworkDrive<H> {
                     self.host.test(PredicateMatch {
                         rule: *rule,
                         condition_index: expression.condition_index,
+                        node: None,
                         parent_token: None,
                         walked: Some(WalkedTest(part)),
+                        fact: Some(fact_id),
                         token: &token,
                     })
                 }
@@ -217,13 +178,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     /// Keep a match of a pattern and let it enter the joins in its `place`.
-    fn end_pattern(
-        &mut self,
-        end: &WalkEnd,
-        fact_id: FactId,
-        markers: &[Marker],
-        place: Option<&Place>,
-    ) {
+    fn end_pattern(&mut self, end: &WalkEnd, fact_id: FactId, markers: &[Marker], place: &Place) {
         let &WalkEnd {
             memory, pattern, ..
         } = end;
@@ -251,7 +206,6 @@ impl<H: MatchHost> NetworkDrive<H> {
         let lengths = view.lengths();
         rete.alpha
             .accept(memory, fact_id, &entry.fact, lengths.clone());
-        let Some(place) = place else { return };
         if let Some(arriving) = &mut self.arriving {
             arriving.place.clone_from(place);
         }
@@ -278,12 +232,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         let parents = rete.right_parent_candidates(node, &entry.fact);
         match rete.beta.get_node(node) {
             Some(BetaNode::Join { .. }) => {
-                let owns_batch = self.begin_ncc_result_batch();
                 for parent in parents {
                     self.join_split(node, parent, fact_id, lengths);
-                }
-                if owns_batch {
-                    self.flush_ncc_result_batch();
                 }
             }
             Some(searching) if searching.search().is_some() => {
@@ -331,7 +281,7 @@ impl<H: MatchHost> NetworkDrive<H> {
 
     /// Read a fact, or one split of it, as the tests of a pattern node number
     /// its fields.
-    fn view(
+    pub(super) fn view(
         &self,
         node: NodeId,
         fact_id: FactId,

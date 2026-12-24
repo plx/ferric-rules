@@ -177,7 +177,7 @@ an engine with a limit of 300 partial matches. The resume test checks that a
 restored engine stops at that limit and that a reset makes it usable again.
 Schema 20 bytes remain unchanged and are explicitly rejected.
 
-`schema-22.cbor` is the current format. ASCII symbols and strings are stored as
+`schema-22.cbor` preserves the previous format. ASCII symbols and strings are stored as
 text rather than as arrays of numbers. Its engine has the default UTF-8
 encoding, and its source adds a seed fact with a string and a symbol that are not
 ASCII and a dormant rule that joins on them. `schema-22-ascii.cbor` holds only
@@ -187,9 +187,15 @@ both values and their encoding, fire the rule with a new fact, and check that
 only the ASCII engine rejects text that is not ASCII.
 Schema 21 bytes remain unchanged and are explicitly rejected.
 
-Regenerate the schema 22 files only after an intentional change to their
+`schema-23.cbor` is the current format. Its source adds rules that share positive,
+negative and existential joins and a group of conditions under different variable
+names, and the regeneration test loads one more rule after the first one has fired.
+The resume test checks the order in which new facts and retractions activate them.
+Schema 22 bytes remain unchanged and are explicitly rejected.
+
+Regenerate the schema 23 files only after an intentional change to their
 unreleased layout:
 
 ```sh
-cargo test -p ferric-rules-runtime --features serde regenerate_schema_twenty_two_fixtures -- --ignored
+cargo test -p ferric-rules-runtime --features serde regenerate_schema_twenty_three_fixtures -- --ignored
 ```

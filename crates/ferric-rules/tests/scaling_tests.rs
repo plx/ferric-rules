@@ -670,9 +670,9 @@ fn test_scaling_bound_sequence_join() {
     }
 }
 
-/// N rules sharing `(item ?x)` leave N NCC siblings under one join. Visiting
-/// each top-level NCC must not scan its older siblings for a subnetwork entry
-/// it never waits for, or each parent token costs O(N²).
+/// N rules sharing `(item ?x)` leave N NCC siblings under one join. Each has a
+/// last condition of its own, since rules share equal groups. An item must enter an
+/// NCC without looking at its siblings, or each parent token costs O(N²).
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_shared_parent_ncc_fanout() {
@@ -685,14 +685,14 @@ fn test_scaling_shared_parent_ncc_fanout() {
             for rule in 0..n {
                 writeln!(
                     source,
-                    "(defrule absent-{rule} (item ?x) (not (and (blocker ?x) (other ?x))) =>)"
+                    "(defrule absent-{rule} (item ?x) (not (and (blocker ?x) (other ?x ~{rule}))) =>)"
                 )
                 .unwrap();
             }
             let mut engine = Engine::with_rules(&source).unwrap();
             for key in 0..ITEMS {
                 engine.assert_ordered("blocker", key).unwrap();
-                engine.assert_ordered("other", key).unwrap();
+                engine.assert_ordered("other", [key, -1]).unwrap();
             }
             engine
         },

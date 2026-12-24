@@ -197,7 +197,12 @@ impl Engine {
             self.rule_info
                 .get(id.0 as usize)
                 .and_then(Option::as_ref)
-                .map(|info| (info.salience, info.complexity, info.test_conditions.len()))
+                .map(|info| ferric_rules_core::RuleMetadata {
+                    salience: info.salience,
+                    complexity: info.complexity,
+                    conditions: info.test_conditions.len(),
+                    variables: info.var_map.len(),
+                })
         })?;
         ensure(
             live_rules == terminal_rules.len(),

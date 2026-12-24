@@ -45,6 +45,11 @@ macro_rules! require_eq {
 }
 pub(crate) use require_eq;
 
+/// The most that a counter of tokens can stand at. An engine cannot count any
+/// further than from here to the largest `u64`, so a counter that passes this
+/// check never overflows.
+pub(crate) const MAX_TOKEN_COUNTER: u64 = u64::MAX / 2;
+
 use crate::comparison::TestOutcome;
 use crate::fact::{Fact, FactBase};
 use crate::symbol::SymbolTable;
@@ -311,7 +316,7 @@ impl FactBase {
 }
 
 use crate::alpha::{AlphaEntryType, AlphaMemory, AlphaMemoryId, AlphaNode, ConstantTestType};
-use crate::beta::{BetaNode, JoinTest, JoinTestType, RuleId};
+use crate::beta::{BetaNode, JoinTest, JoinTestType, RuleId, RuleVariables};
 use crate::binding::VarMap;
 use crate::rete::ReteNetwork;
 use crate::sequence::{SequencePattern, SplitEvent, SplitView};
@@ -783,11 +788,7 @@ impl ReteNetwork {
         self.validate_consistency()?;
         self.validate_block_orders()?;
         require!(
-            self.pending_ncc_results.is_none(),
-            "snapshot has unfinished NCC results"
-        );
-        require!(
-            self.beta.late_fact_bindings.is_empty(),
+            self.beta.late_bindings.is_empty(),
             "snapshot has an unfinished rule installation"
         );
         let mut work = Work(MAX_VALIDATION_WORK);
@@ -847,6 +848,7 @@ impl ReteNetwork {
                     "beta child has wrong parent"
                 );
             }
+            self.validate_variables(id, node, &mut work)?;
             match node {
                 BetaNode::Terminal { complexity, .. } => {
                     require!(*complexity <= 0x07ff, "invalid terminal complexity");
@@ -911,6 +913,7 @@ impl ReteNetwork {
                         .ok_or("dangling beta token")?;
                     require_eq!(token.owner_node, id);
                 }
+                self.validate_late_orders(node, memory, &mut work)?;
                 let mut rebuilt = crate::beta::BetaMemory::new(memory.id);
                 require!(
                     memory
@@ -1122,6 +1125,7 @@ impl ReteNetwork {
                     rule,
                     salience,
                     complexity,
+                    ..
                 } => Some((*parent, *rule, *salience, *complexity)),
                 _ => None,
             })
@@ -1165,6 +1169,141 @@ impl ReteNetwork {
         }
         self.validate_join_memberships(facts, fact_epoch, &mut work)?;
         self.validate_conditional_memories(facts, &mut work)?;
+        Ok(())
+    }
+
+    /// Check that a node binds each variable once, and that the rules find theirs
+    /// where some condition before the node binds them.
+    fn validate_variables(
+        &self,
+        id: NodeId,
+        node: &BetaNode,
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
+        use crate::binding::VarId;
+
+        fn note(
+            bound: &mut rustc_hash::FxHashSet<VarId>,
+            bindings: &[(crate::alpha::SlotIndex, VarId)],
+        ) -> Result<(), SnapshotValidationError> {
+            let slots: rustc_hash::FxHashSet<_> = bindings.iter().map(|(slot, _)| slot).collect();
+            require!(
+                slots.len() == bindings.len()
+                    && bindings.iter().all(|&(_, variable)| {
+                        variable.fact_position().is_none() && bound.insert(variable)
+                    }),
+                "beta node binds a variable twice"
+            );
+            Ok(())
+        }
+
+        let mut bound = rustc_hash::FxHashSet::default();
+        let mut above = parent(node);
+        while let Some(node) = above.and_then(|id| self.beta.nodes.get(&id)) {
+            work.step()?;
+            if let BetaNode::Join { bindings, .. } = node {
+                work.spend(bindings.len())?;
+                bound.extend(bindings.iter().map(|&(_, variable)| variable));
+            }
+            above = parent(node);
+        }
+        let before = bound.clone();
+        match node {
+            BetaNode::Join { bindings, .. } => note(&mut bound, bindings)?,
+            BetaNode::Ncc { correlated, .. } => {
+                let facts = usize::from(self.beta.fact_position(id));
+                require!(
+                    correlated
+                        .iter()
+                        .all(|variable| match variable.fact_position() {
+                            Some(position) => position < facts,
+                            None => bound.contains(variable),
+                        })
+                        && same_members(correlated, correlated),
+                    "NCC node reads a variable that is not bound"
+                );
+            }
+            node => {
+                if let Some(search) = node.search() {
+                    note(&mut bound, &search.bindings)?;
+                }
+            }
+        }
+
+        let finds = |variables: &RuleVariables, bound: &rustc_hash::FxHashSet<VarId>| {
+            let renumbered = variables.renumbered.as_deref().unwrap_or_default();
+            let own: rustc_hash::FxHashSet<_> = renumbered.iter().map(|(own, _)| own).collect();
+            own.len() == renumbered.len()
+                && renumbered
+                    .iter()
+                    .all(|(own, shared)| own.0 < variables.count && bound.contains(shared))
+        };
+        if let BetaNode::Terminal { variables, .. } = node {
+            work.spend(variables.renumbered.as_deref().map_or(0, <[_]>::len))?;
+            require!(
+                finds(variables, &bound),
+                "rule reads a variable that is not bound"
+            );
+        }
+        for tests in node.host_tests() {
+            require!(!tests.owners.is_empty(), "host tests without a rule");
+            let mut rules = rustc_hash::FxHashSet::default();
+            let passing = node.search().and_then(|search| search.passing.as_ref());
+            let bound = if passing.is_some_and(|passing| std::ptr::eq(passing, tests)) {
+                &before
+            } else {
+                &bound
+            };
+            for owner in &tests.owners {
+                let renumbered = owner.variables.renumbered.as_deref();
+                work.spend(1 + owner.conditions.len() + renumbered.map_or(0, <[_]>::len))?;
+                rules.insert((owner.rule, &owner.conditions));
+                require!(
+                    !owner.conditions.is_empty() && finds(&owner.variables, bound),
+                    "invalid host tests"
+                );
+            }
+            require!(
+                rules.len() == tests.owners.len(),
+                "rule has the same host tests twice"
+            );
+        }
+        Ok(())
+    }
+
+    /// Check the orders in which late nodes see the matches of their parent: they
+    /// belong to its children and account for each older match once.
+    fn validate_late_orders(
+        &self,
+        node: &BetaNode,
+        memory: &crate::beta::BetaMemory,
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
+        for (child, order) in &memory.late_orders {
+            work.spend(order.older.len() + 1)?;
+            require!(
+                children(node).contains(child) && order.since <= self.token_store.next_birth,
+                "late order of a foreign node"
+            );
+            let mut ranges = order.older.clone();
+            ranges.sort_unstable_by_key(|range| range.from);
+            require!(
+                ranges.iter().all(|range| range.from < range.to)
+                    && ranges.windows(2).all(|pair| pair[0].to <= pair[1].from)
+                    && ranges.last().is_some_and(|last| last.to <= order.since),
+                "invalid ranges of a late order"
+            );
+            for token in &memory.tokens {
+                work.step()?;
+                let birth = self.token_store.birth(*token);
+                let after = ranges.partition_point(|range| range.to <= birth);
+                require!(
+                    birth >= order.since
+                        || ranges.get(after).is_some_and(|range| range.from <= birth),
+                    "late order leaves out a match"
+                );
+            }
+        }
         Ok(())
     }
 
@@ -1678,98 +1817,8 @@ impl ReteNetwork {
                     None,
                     Some(*exists_memory),
                 ),
-                BetaNode::Ncc {
-                    parent,
-                    partner,
-                    ncc_memory,
-                    ..
-                } => {
-                    let memory = self
-                        .beta
-                        .get_ncc_memory(*ncc_memory)
-                        .ok_or("dangling NCC memory")?;
-                    require!(
-                        matches!(self.beta.get_node(*partner), Some(BetaNode::NccPartner { ncc_node, ncc_memory: partner_memory, .. }) if *ncc_node == node_id && partner_memory == ncc_memory),
-                        "invalid NCC partner link"
-                    );
-                    let output = self
-                        .beta
-                        .memory_id_for_node(node_id)
-                        .and_then(|id| self.beta.get_memory(id))
-                        .ok_or("missing NCC output memory")?;
-                    require_eq!(output.len(), memory.unblocked.len());
-                    let upstream = self
-                        .beta
-                        .memory_id_for_node(*parent)
-                        .and_then(|id| self.beta.get_memory(id))
-                        .ok_or("missing NCC parent memory")?;
-                    let partner_parent = match self.beta.get_node(*partner) {
-                        Some(BetaNode::NccPartner { parent, .. }) => *parent,
-                        _ => return Err("missing NCC partner parent".to_owned().into()),
-                    };
-                    let results = self
-                        .beta
-                        .memory_id_for_node(partner_parent)
-                        .and_then(|id| self.beta.get_memory(id))
-                        .ok_or("missing NCC result memory")?;
-                    require_eq!(results.len(), memory.result_owner.len());
-                    let mut result_ranks = rustc_hash::FxHashMap::default();
-                    for (rank, result) in results.iter().enumerate() {
-                        result_ranks.insert(result, rank);
-                        let mut token = result;
-                        let owner = loop {
-                            work.step()?;
-                            let ancestor = self
-                                .token_store
-                                .get(token)
-                                .and_then(|token| token.parent)
-                                .ok_or("NCC result lacks owner ancestor")?;
-                            if upstream.contains(ancestor) {
-                                break ancestor;
-                            }
-                            token = ancestor;
-                        };
-                        require!(
-                            memory.result_owner.get(&result) == Some(&owner),
-                            "inconsistent NCC result owner"
-                        );
-                    }
-                    for supports in memory.parent_results.values() {
-                        let mut previous_rank = usize::MAX;
-                        for result in supports {
-                            work.step()?;
-                            let rank = *result_ranks.get(result).ok_or("dangling NCC support")?;
-                            require!(
-                                rank < previous_rank,
-                                "NCC supports are not in result insertion order"
-                            );
-                            previous_rank = rank;
-                        }
-                    }
-                    if unprimed {
-                        require!(memory.unblocked.is_empty(), "unprimed NCC passed a match");
-                    } else {
-                        for owner in upstream.iter() {
-                            require!(
-                                memory.result_count.contains_key(&owner)
-                                    != memory.unblocked.contains_key(&owner),
-                                "NCC parent must be exactly blocked or unblocked"
-                            );
-                        }
-                    }
-                    for (token, owner) in &memory.result_owner {
-                        require!(
-                            self.token_store.get(*token).is_some() && upstream.contains(*owner),
-                            "dangling NCC result/owner"
-                        );
-                    }
-                    for owner in memory.result_count.keys() {
-                        require!(upstream.contains(*owner), "dangling NCC count owner");
-                    }
-                    for (owner, passthrough) in &memory.unblocked {
-                        require!(upstream.contains(*owner), "dangling NCC unblocked owner");
-                        self.validate_passthrough(*owner, *passthrough, node_id)?;
-                    }
+                BetaNode::Ncc { .. } => {
+                    self.validate_ncc(node_id, node, unprimed, work)?;
                     continue;
                 }
                 _ => continue,
@@ -1935,9 +1984,157 @@ impl ReteNetwork {
         Ok(())
     }
 
+    /// Check who holds whom at an NCC node. Test CEs after the condition can leave
+    /// a partial match open for good, whatever its results are.
+    #[allow(clippy::too_many_lines)]
+    fn validate_ncc(
+        &self,
+        node_id: NodeId,
+        node: &BetaNode,
+        unprimed: bool,
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
+        use crate::rete::group_key;
+
+        let BetaNode::Ncc {
+            parent,
+            partner,
+            exists,
+            correlated,
+            passing,
+            memory: output,
+            ncc_memory,
+            ..
+        } = node
+        else {
+            return Ok(());
+        };
+        let memory = self
+            .beta
+            .get_ncc_memory(*ncc_memory)
+            .ok_or("dangling NCC memory")?;
+        let bottom = match self.beta.get_node(*partner) {
+            Some(BetaNode::NccPartner {
+                parent,
+                ncc_node,
+                ncc_memory: partner_memory,
+            }) if *ncc_node == node_id && partner_memory == ncc_memory => *parent,
+            _ => return Err("inconsistent NCC partner".to_owned().into()),
+        };
+        let matches = |node| {
+            self.beta
+                .memory_id_for_node(node)
+                .and_then(|id| self.beta.get_memory(id))
+                .ok_or("missing input memory of an NCC node")
+        };
+        let bindings = |token| {
+            Ok::<_, &str>(
+                &self
+                    .token_store
+                    .get(token)
+                    .ok_or("dangling NCC token")?
+                    .bindings,
+            )
+        };
+        // The order in which a side of the node has got its tokens.
+        let arrivals = |memory: &crate::beta::BetaMemory, child, from_right| {
+            let order = memory.late_order(child).cloned().unwrap_or_default();
+            let order = order.extended(self.token_store.next_birth, from_right);
+            order.arrange(memory.iter().collect(), |token| {
+                self.token_store.birth(token)
+            })
+        };
+
+        let results = matches(bottom)?;
+        let mut positions = rustc_hash::FxHashMap::default();
+        for (position, result) in arrivals(results, *partner, true).into_iter().enumerate() {
+            work.spend(correlated.len() + 1)?;
+            let group = memory.groups.get(&group_key(bindings(result)?, correlated));
+            require!(
+                group.is_some_and(|group| group.results.contains(&result)),
+                "NCC result is not in its group"
+            );
+            positions.insert(result, position);
+        }
+        let mut stored_results = 0;
+        for group in memory.groups.values() {
+            work.spend(group.results.len())?;
+            stored_results += group.results.len();
+            let positions: Option<Vec<_>> = group
+                .results
+                .iter()
+                .map(|result| positions.get(result))
+                .collect();
+            require!(
+                positions.is_some_and(|it| it.windows(2).all(|pair| pair[0] < pair[1])),
+                "NCC results are not in the order of their arrival"
+            );
+        }
+        require_eq!(stored_results, results.len());
+
+        if unprimed {
+            require!(memory.parents.is_empty(), "unprimed NCC has a match");
+        }
+        let upstream = matches(*parent)?;
+        let mut passed = 0;
+        let mut previous = u64::MAX;
+        for owner in arrivals(upstream, node_id, false) {
+            if unprimed {
+                break;
+            }
+            work.spend(correlated.len() + 1)?;
+            let state = memory
+                .parents
+                .get(&owner)
+                .ok_or("match missing at its NCC")?;
+            require!(
+                state.rank < previous,
+                "NCC matches are not in the order of their arrival"
+            );
+            previous = state.rank;
+            let group = memory
+                .groups
+                .get(&group_key(bindings(owner)?, correlated))
+                .ok_or("match without its NCC group")?;
+            let held = group.held.contains(&owner);
+            require!(
+                held || group.open.contains(&owner),
+                "match is not in its NCC group"
+            );
+            require!(
+                held != group.results.is_empty() || passing.is_some(),
+                "match is not held by a result of its NCC group"
+            );
+            let goes_on = held == *exists && (held || group.results.is_empty());
+            require!(
+                match state.passed {
+                    Some(_) => goes_on,
+                    None => !goes_on || (passing.is_some() && !held),
+                },
+                "match passes an NCC node against its results"
+            );
+            if let Some(token) = state.passed {
+                passed += 1;
+                self.validate_passthrough(owner, token, node_id)?;
+            }
+        }
+        require!(
+            unprimed || memory.parents.len() == upstream.len(),
+            "NCC node has a foreign match"
+        );
+        let output = self
+            .beta
+            .get_memory(*output)
+            .ok_or("missing NCC output memory")?;
+        require_eq!(output.len(), passed);
+        Ok(())
+    }
+
     /// A node that searches keeps one match for each partial match it blocks or
     /// supports. A condition of the host cannot be evaluated again, and where
-    /// there is one, a search may have failed for any fact.
+    /// there is one, a search may have failed for any fact. The same goes for test
+    /// CEs after the condition, which can also keep back a partial match that no
+    /// fact decides about.
     #[allow(clippy::too_many_lines)]
     fn validate_search(
         &self,
@@ -1991,6 +2188,10 @@ impl ReteNetwork {
                 }
             }
             if splits.is_none() {
+                if let Some(plan) = sequence {
+                    let bindings = Some(&token.bindings);
+                    return Ok(any_sequence_match(fact, bindings, tests, plan, work)?.into());
+                }
                 work.spend(cost)?;
                 return Ok(crate::rete::check_join(fact, Some(token), tests));
             }
@@ -2015,15 +2216,17 @@ impl ReteNetwork {
                 );
             }
             let goes_on = fact.is_none() == matches!(node, BetaNode::Negative { .. });
+            let goes_on = goes_on && !self.unprimed.contains(&node_id);
             require!(
-                passthrough.is_some() == (goes_on && !self.unprimed.contains(&node_id)),
+                passthrough.is_some() == goes_on
+                    || (goes_on && fact.is_none() && search.passing.is_some()),
                 "partial match passes against the match that decides about it"
             );
             if let Some(passthrough) = passthrough {
                 passed += 1;
                 self.validate_passthrough(parent, passthrough, node_id)?;
             }
-            if fact.is_none() && search.conditions.is_empty() {
+            if fact.is_none() && search.matching.is_none() && search.passing.is_none() {
                 for fact in crate::rete::collect_candidate_facts(
                     alpha,
                     crate::rete::indexable_tests(tests, sequence),
@@ -2148,6 +2351,7 @@ impl ReteNetwork {
                 tests,
                 bindings,
                 fact_binding,
+                host_tests,
                 memory,
                 sequence,
                 ..
@@ -2217,8 +2421,9 @@ impl ReteNetwork {
                     work.spend(tests.len() + 1)?;
                     let fact = &facts.get(fact_id).ok_or("missing alpha fact")?.fact;
                     if crate::rete::evaluate_join(fact, Some(parent_token), tests) {
+                        // The host can have decided against a match.
                         require!(
-                            pairs.remove(&(parent_id, fact_id)),
+                            pairs.remove(&(parent_id, fact_id)) || host_tests.is_some(),
                             "missing positive join match at {node_id:?}"
                         );
                     }
@@ -2400,7 +2605,7 @@ impl ReteNetwork {
     #[doc(hidden)]
     pub fn validate_snapshot_rules(
         &self,
-        metadata: impl Fn(RuleId) -> Option<(crate::beta::Salience, u16, usize)>,
+        metadata: impl Fn(RuleId) -> Option<RuleMetadata>,
     ) -> Result<(), String> {
         self.validate_snapshot_rules_checked(metadata)
             .map_err(|error| error.to_string())
@@ -2410,53 +2615,60 @@ impl ReteNetwork {
     #[doc(hidden)]
     pub fn validate_snapshot_rules_checked(
         &self,
-        metadata: impl Fn(RuleId) -> Option<(crate::beta::Salience, u16, usize)>,
+        metadata: impl Fn(RuleId) -> Option<RuleMetadata>,
     ) -> Result<(), SnapshotValidationError> {
+        let metadata = |rule| metadata(rule).ok_or("rule lacks runtime metadata");
         let condition = |rule, index: u32| -> Result<(), SnapshotValidationError> {
-            let (_, _, conditions) = metadata(rule).ok_or("predicate lacks runtime metadata")?;
             require!(
-                (index as usize) < conditions,
+                (index as usize) < metadata(rule)?.conditions,
                 "dangling predicate condition"
             );
             Ok(())
         };
         for node in self.beta.nodes.values() {
-            match node {
-                BetaNode::Terminal {
-                    rule,
-                    salience,
-                    complexity,
-                    ..
-                } => {
-                    let (expected, expected_complexity, _) =
-                        metadata(*rule).ok_or("terminal lacks runtime metadata")?;
-                    require_eq!(*salience, expected);
-                    require_eq!(*complexity, expected_complexity);
-                }
-                BetaNode::Predicate {
-                    rule,
-                    condition_index,
-                    ..
-                } => condition(*rule, *condition_index)?,
-                node => {
-                    for &(rule, index) in node.search().iter().flat_map(|it| &it.conditions) {
-                        condition(rule, index)?;
-                    }
+            if let BetaNode::Terminal {
+                rule,
+                salience,
+                complexity,
+                variables,
+                ..
+            } = node
+            {
+                let expected = metadata(*rule)?;
+                require_eq!(*salience, expected.salience);
+                require_eq!(*complexity, expected.complexity);
+                require_eq!(usize::from(variables.count), expected.variables);
+            }
+            for owner in node.host_tests().flat_map(|tests| &tests.owners) {
+                require_eq!(
+                    usize::from(owner.variables.count),
+                    metadata(owner.rule)?.variables
+                );
+                for &index in &owner.conditions {
+                    condition(owner.rule, index)?;
                 }
             }
         }
         let walks = self.alpha.memories.iter().filter_map(|it| it.walk.as_ref());
         for owner in walks.flat_map(|walk| &walk.owners) {
-            require!(
-                metadata(owner.rule).is_some(),
-                "walked pattern lacks its rule"
-            );
+            metadata(owner.rule)?;
             for expression in &owner.expressions {
                 condition(owner.rule, expression.condition_index)?;
             }
         }
         Ok(())
     }
+}
+
+/// What the runtime knows about a compiled rule.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct RuleMetadata {
+    pub salience: crate::beta::Salience,
+    pub complexity: u16,
+    /// The number of its match-time conditions.
+    pub conditions: usize,
+    pub variables: usize,
 }
 
 /// Check the recorded matches of a fact for a walked pattern as far as the
@@ -2537,9 +2749,13 @@ impl crate::compiler::ReteCompiler {
             self.next_rule_id > 0 && self.next_rule_id < u32::MAX,
             "invalid rule allocation counter"
         );
-        let rules = rete.beta.nodes.values().filter_map(|node| match node {
-            BetaNode::Terminal { rule, .. } | BetaNode::Predicate { rule, .. } => Some(*rule),
-            _ => None,
+        let rules = rete.beta.nodes.values().flat_map(|node| {
+            let rule = match node {
+                BetaNode::Terminal { rule, .. } => Some(*rule),
+                _ => None,
+            };
+            let owners = node.host_tests().flat_map(|tests| &tests.owners);
+            rule.into_iter().chain(owners.map(|owner| owner.rule))
         });
         for rule in rules {
             require!(
@@ -2603,22 +2819,103 @@ impl crate::compiler::ReteCompiler {
                 "cached alpha entry mismatch"
             );
         }
-        require_eq!(
-            self.join_node_cache.len(),
-            rete.beta
-                .nodes
-                .values()
-                .filter(|node| matches!(node, BetaNode::Join { .. }))
-                .count()
-        );
-        let mut cached_joins = rustc_hash::FxHashSet::default();
-        for (key, id) in &self.join_node_cache {
-            require!(cached_joins.insert(*id), "duplicate cached join node");
+        self.validate_shared_nodes(rete, &mut work)
+    }
+
+    /// Check that rules can find each node by what identifies it.
+    fn validate_shared_nodes(
+        &self,
+        rete: &ReteNetwork,
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
+        use crate::compiler::{NodeKey, NodeKind, PatternInput, TestKey};
+
+        let mut keys = rustc_hash::FxHashMap::default();
+        for (key, id) in &self.shared_nodes {
+            let expressions = [&key.matching, &key.passing].into_iter().flatten();
+            work.spend(expressions.map(TestKey::len).sum::<usize>() + 1)?;
             require!(
-                matches!(rete.beta.nodes.get(id), Some(BetaNode::Join { parent, alpha_memory, pattern, tests, bindings, sequence, .. }) if *parent == key.parent && *alpha_memory == key.alpha_memory && *pattern == key.pattern && tests.as_ref() == key.tests.as_slice() && bindings.as_ref() == key.bindings.as_slice() && sequence.as_deref() == key.sequence.as_ref()),
-                "cached join node mismatch"
+                keys.insert(*id, key).is_none(),
+                "duplicate cached beta node"
             );
         }
+        let input = |id: &NodeId, tests: &[JoinTest], sequence: Option<&SequencePattern>| {
+            let (pattern, alpha_memory) = rete.beta.pattern_entry(*id)?;
+            Some(PatternInput {
+                alpha_memory,
+                pattern,
+                tests: tests.to_vec(),
+                sequence: sequence.cloned(),
+            })
+        };
+        for (id, node) in &rete.beta.nodes {
+            work.step()?;
+            let kind = match node {
+                BetaNode::Join {
+                    tests, sequence, ..
+                } => input(id, tests, sequence.as_deref()).map(NodeKind::Join),
+                BetaNode::Negative {
+                    tests, sequence, ..
+                } => input(id, tests, sequence.as_deref()).map(NodeKind::Negative),
+                BetaNode::Exists {
+                    tests, sequence, ..
+                } => input(id, tests, sequence.as_deref()).map(NodeKind::Exists),
+                BetaNode::Ncc {
+                    partner, exists, ..
+                } => {
+                    let bottom = rete.beta.get_node(*partner).and_then(parent);
+                    bottom.map(if *exists {
+                        NodeKind::ExistsNcc
+                    } else {
+                        NodeKind::Ncc
+                    })
+                }
+                BetaNode::Predicate { .. } => Some(NodeKind::Predicate),
+                BetaNode::Root { .. } | BetaNode::Terminal { .. } | BetaNode::NccPartner { .. } => {
+                    require!(!keys.contains_key(id), "cached node of another kind");
+                    continue;
+                }
+            };
+            let kind = kind.ok_or("beta node without its input")?;
+            let node_parent = parent(node).ok_or("missing beta parent")?;
+            let Some(key) = keys.remove(id) else {
+                // Rare rules need a join of their own beside one that is shared.
+                require!(
+                    matches!(kind, NodeKind::Join(_))
+                        && self
+                            .shared_nodes
+                            .keys()
+                            .any(|key| key.parent == node_parent && key.kind == kind),
+                    "beta node is not cached"
+                );
+                continue;
+            };
+            let (matching, passing) = match node {
+                BetaNode::Ncc { passing, .. } => (None, passing.as_deref()),
+                BetaNode::Negative { search, .. } | BetaNode::Exists { search, .. } => {
+                    let search = search.as_deref();
+                    (
+                        search.and_then(|it| it.matching.as_ref()),
+                        search.and_then(|it| it.passing.as_ref()),
+                    )
+                }
+                node => (node.host_tests().next(), None),
+            };
+            let NodeKey {
+                parent: cached_parent,
+                kind: cached_kind,
+                matching: matching_key,
+                passing: passing_key,
+            } = key;
+            require!(
+                *cached_parent == node_parent
+                    && *cached_kind == kind
+                    && (matching_key.is_some() || matching.is_none())
+                    && passing_key.is_some() == passing.is_some(),
+                "cached beta node mismatch"
+            );
+        }
+        require!(keys.is_empty(), "dangling cached beta node");
         Ok(())
     }
 }
@@ -2735,6 +3032,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
+                comparison_key: None,
             });
             for _ in 0..depth {
                 condition = CompilableCondition::Ncc(vec![condition]);
@@ -2780,11 +3078,17 @@ mod tests {
             .with_complexity(17);
         let installed = compiler.install_condition_plan(&mut rete, &facts, RuleId(1), plan);
         rete.validate_snapshot(&facts, &symbols).unwrap();
-        rete.validate_snapshot_rules(|_| Some((crate::Salience::DEFAULT, 17, 0)))
-            .unwrap();
-        assert!(rete
-            .validate_snapshot_rules(|_| Some((crate::Salience::DEFAULT, 18, 0)))
-            .is_err());
+        let metadata = |complexity, variables| {
+            Some(RuleMetadata {
+                salience: crate::Salience::DEFAULT,
+                complexity,
+                conditions: 0,
+                variables,
+            })
+        };
+        rete.validate_snapshot_rules(|_| metadata(17, 0)).unwrap();
+        assert!(rete.validate_snapshot_rules(|_| metadata(18, 0)).is_err());
+        assert!(rete.validate_snapshot_rules(|_| metadata(17, 1)).is_err());
 
         let original = rete.agenda.pop().unwrap();
         let mut forged = original.clone();
@@ -2841,11 +3145,16 @@ mod tests {
             let (negative, _, memory) =
                 rete.beta
                     .create_negative_node(rete.beta.root_id(), alpha, vec![]);
-            rete.beta
-                .create_terminal_node(negative, crate::RuleId(1), crate::Salience::DEFAULT);
+            let terminal = rete.beta.create_terminal_node(
+                negative,
+                crate::RuleId(1),
+                crate::Salience::DEFAULT,
+            );
+            let priming = || {
+                crate::RulePriming::new(negative, terminal, crate::rete::UnmatchedFacts::default())
+            };
             if activate_before_facts {
-                rete.hostless(&facts)
-                    .prime_rule(&crate::RulePriming::root_children(vec![negative]));
+                rete.hostless(&facts).prime_rule(&priming());
             }
             let mut asserted = Vec::new();
             for value in 0..3 {
@@ -2854,8 +3163,7 @@ mod tests {
                 asserted.push(id);
             }
             if !activate_before_facts {
-                rete.hostless(&facts)
-                    .prime_rule(&crate::RulePriming::root_children(vec![negative]));
+                rete.hostless(&facts).prime_rule(&priming());
             }
             let removed = facts.retract(asserted[1]).unwrap();
             rete.retract_fact(asserted[1], &removed.fact, &facts);

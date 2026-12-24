@@ -2097,7 +2097,7 @@ mod tests {
             .load_str(
                 "(deftemplate p (slot x))
                  (deftemplate count (slot n))
-                 (defrule plain ?c <- (count (n ?n)) (a ?a) (b ?b) (test (neq ?a ?b)) =>)
+                 (defrule plain ?c <- (count (n ?n)) (a ?a) (b ?b) (test (< ?a ?b 9)) =>)
                  (defrule query ?f <- (p (x ?)) (test (any-factp ((?x p)) (eq ?x ?f))) =>)
                  (defrule pair ?f <- (p (x ?)) ?g <- (count (n ?)) (test (eq ?f ?g)) =>)
                  (defrule branch ?f <- (p (x ?))

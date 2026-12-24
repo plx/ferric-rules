@@ -18,8 +18,9 @@ use std::cmp::Reverse;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 
-use crate::alpha::{AlphaEntryType, AlphaMemoryId};
-use crate::fact::TemplateId;
+use crate::alpha::{AlphaEntryType, AlphaMemoryId, SlotIndex};
+use crate::binding::VarId;
+use crate::fact::{TemplateId, Timestamp};
 use crate::sequence::SequencePattern;
 use crate::symbol::Symbol;
 use crate::token::NodeId;
@@ -52,6 +53,13 @@ pub enum ExpressionToken {
     Constant(AtomKey),
     /// A field of the fact that is being matched.
     Field(FieldAccess),
+    /// A variable that some condition of the rule binds, by its name. The
+    /// compiler replaces it by one of the next two.
+    Variable(Symbol),
+    /// What an earlier condition binds, whatever the rule calls it.
+    Bound(VarId),
+    /// The variable that a field of the condition itself binds.
+    Captured(SlotIndex),
     /// A global variable, named with its module.
     Global(String),
     /// A variable that a query or loop inside the expression binds, by its place
@@ -156,6 +164,26 @@ impl ExpressionKey {
         }
         tokens[0] = call(conjuncts);
         Some(Self(tokens))
+    }
+
+    /// The variables that conditions of the rule bind.
+    pub(crate) fn variables(&self) -> impl Iterator<Item = Symbol> + '_ {
+        self.0.iter().filter_map(|token| match token {
+            ExpressionToken::Variable(name) => Some(*name),
+            _ => None,
+        })
+    }
+
+    /// Replace these variables, unless one of them is unknown.
+    pub(crate) fn resolve(
+        &self,
+        mut variable: impl FnMut(Symbol) -> Option<ExpressionToken>,
+    ) -> Option<Self> {
+        let tokens = self.0.iter().map(|token| match token {
+            ExpressionToken::Variable(name) => variable(*name),
+            token => Some(token.clone()),
+        });
+        tokens.collect::<Option<_>>().map(Self)
     }
 
     /// The constants in the expression.
@@ -319,6 +347,19 @@ pub(crate) struct PatternNode {
     /// The alpha memories those nodes read. There are several only if Ferric
     /// tells patterns apart that CLIPS does not, such as `1` and `1&~2`.
     pub(crate) memories: SmallVec<[AlphaMemoryId; 1]>,
+    /// Set if there were facts when the node was new.
+    pub(crate) late: Option<LatePattern>,
+}
+
+/// What a node that came after some facts needs to know about them. A fact finds
+/// its matches there later than all those from its assertion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct LatePattern {
+    /// The first fact that came later.
+    pub(crate) before: Timestamp,
+    /// Greater for nodes that came later, and the same for those of one rule.
+    pub(crate) installation: u32,
 }
 
 /// Where one match comes on the walk of its fact: the numbers on the path, and
@@ -330,6 +371,15 @@ impl PatternNode {
     /// Whether one fact can match here in several ways.
     pub(crate) fn has_choices(&self) -> bool {
         self.path.iter().any(|step| step.choice.is_some())
+    }
+
+    /// Orders the matches of a fact with this timestamp by the installations that
+    /// found them, before their [`Place`]s.
+    pub(crate) fn installation_for(&self, fact: Option<Timestamp>) -> u32 {
+        let late = self
+            .late
+            .filter(|late| fact.is_some_and(|fact| fact < late.before));
+        late.map_or(0, |late| late.installation)
     }
 
     /// See [`Choice::order_captures_of`].
@@ -445,6 +495,7 @@ impl PatternNetwork {
             path: path.into(),
             subscribers: Vec::new(),
             memories: SmallVec::new(),
+            late: None,
         });
     }
 
@@ -479,6 +530,13 @@ impl PatternNetwork {
         if !node.memories.contains(&memory) {
             node.memories.push(memory);
             self.by_memory.entry(memory).or_default().push(id);
+        }
+    }
+
+    /// Forget which nodes came after some facts.
+    pub(crate) fn forget_facts(&mut self) {
+        for node in self.nodes.values_mut() {
+            node.late = None;
         }
     }
 

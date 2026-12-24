@@ -1421,7 +1421,7 @@ impl Engine {
         token_id: ferric_rules_core::token::TokenId,
     ) -> (bool, bool) {
         ferric_span!(debug_span, "fire_rule", rule = rule_id.0);
-        let Some(mut token) = self.rete.token_store.get(token_id).cloned() else {
+        let Some(mut token) = self.rete.rule_match(rule_id, token_id) else {
             ferric_event!(debug, rule = rule_id.0, token = ?token_id, "activation_missing_token");
             self.action_diagnostics.push(ActionError::EvalError(format!(
                 "internal invariant violation: activation for rule {rule_id:?} references missing token {token_id:?}"
@@ -2402,35 +2402,34 @@ impl Engine {
 
         let mut rules_with_terminals = HashSet::new();
         for (node_id, node) in self.rete.beta.iter_nodes() {
-            let (rule_id, condition_index) = match node {
-                ferric_rules_core::BetaNode::Predicate {
-                    rule,
-                    condition_index,
-                    ..
-                } => (*rule, Some(*condition_index)),
-                ferric_rules_core::BetaNode::Terminal { rule, .. } => {
-                    rules_with_terminals.insert(*rule);
-                    (*rule, None)
-                }
-                _ => continue,
-            };
-            if self.rete.is_rule_disabled(rule_id) {
-                continue;
+            let mut owners = Vec::new();
+            if let ferric_rules_core::BetaNode::Terminal { rule, .. } = node {
+                rules_with_terminals.insert(*rule);
+                owners.push((*rule, &[][..]));
             }
-            let info = rule_index_get(&self.rule_info, rule_id).unwrap_or_else(|| {
-                panic!("active beta node {node_id:?} references rule {rule_id:?} without metadata")
-            });
-            assert!(
-                rule_index_get(&self.rule_modules, rule_id).is_some(),
-                "active beta node {node_id:?} references rule {rule_id:?} without module metadata"
-            );
-            if let Some(condition_index) = condition_index {
+            let tests = node
+                .host_tests()
+                .flat_map(ferric_rules_core::HostTests::owners);
+            owners.extend(tests.map(|owner| (owner.rule, owner.conditions.as_slice())));
+            for (rule_id, conditions) in owners {
+                if self.rete.is_rule_disabled(rule_id) {
+                    continue;
+                }
+                let info = rule_index_get(&self.rule_info, rule_id).unwrap_or_else(|| {
+                    panic!(
+                        "active beta node {node_id:?} references rule {rule_id:?} without metadata"
+                    )
+                });
                 assert!(
-                    info.test_conditions
-                        .get(condition_index as usize)
-                        .is_some(),
-                    "predicate node {node_id:?} references missing condition {condition_index} for rule {rule_id:?}"
+                    rule_index_get(&self.rule_modules, rule_id).is_some(),
+                    "active beta node {node_id:?} references rule {rule_id:?} without module metadata"
                 );
+                for &condition in conditions {
+                    assert!(
+                        info.test_conditions.get(condition as usize).is_some(),
+                        "beta node {node_id:?} references missing condition {condition} for rule {rule_id:?}"
+                    );
+                }
             }
         }
 

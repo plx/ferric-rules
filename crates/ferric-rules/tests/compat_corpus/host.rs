@@ -291,8 +291,7 @@ fn top_level_assertions_run_in_source_order() {
 
 /// Issue #473: each interleaved assertion is evaluated in the module that is
 /// current at its position. Both modules define a private `value`. CLIPS 6.30
-/// prints these two lines after `(focus B) (run)`, in the opposite order
-/// (issue #480 tracks the order of rules defined after their facts).
+/// prints these two lines after `(focus B) (run)`.
 #[test]
 fn interleaved_assertions_follow_the_current_module() {
     let mut engine = loaded(
@@ -311,9 +310,7 @@ fn interleaved_assertions_follow_the_current_module() {
     assert_eq!(engine.current_module(), "B");
     engine.set_focus("B").unwrap();
     assert_eq!(run(&mut engine), 2);
-    let mut lines: Vec<_> = engine.get_output("t").unwrap().lines().collect();
-    lines.sort_unstable();
-    assert_eq!(lines, ["a 1 2", "b 2 2"]);
+    assert_eq!(engine.get_output("t"), Some("a 1 2\nb 2 2\n"));
 }
 
 /// Issue #455: a qualified construct name makes its module current for the

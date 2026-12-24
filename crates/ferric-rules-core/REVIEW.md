@@ -12,17 +12,19 @@ regressions, and they rarely show up in a small test.
   - `FxHashMap` / `FxHashSet` / `SlotMap` iteration order;
   - raw `TokenId` / `FactId` comparisons.
 
-  Use timestamps, `ActivationSeq`, `block_order`, beta `NodeId` or `OrderedSet`.
+  Use timestamps, `ActivationSeq`, `block_order`, `TokenStore::birth`, beta
+  `NodeId` or `OrderedSet`.
   FxHash is stable run to run, so this does not show up as flakiness. It shows
   up after a snapshot restore, which rebuilds maps, and after slot reuse. Both
   break the `docs/snapshots.md` promise that a restore preserves later rule
   behaviour. The established pattern: `remove_cascade` may return its results in
-  any order, and `retract_fact` then sorts them by explicit keys.
+  any order, and `rete/retract.rs` then sorts them by explicit keys.
 
 - **Indexed and scan paths agree.** `collect_candidate_facts` and
   `collect_candidate_parent_tokens` (`rete.rs`) switch to a hash index at
   `INDEX_SCAN_THRESHOLD` (16). Both paths must return the same candidates in the
-  same order: alpha oldest-first, beta newest-first. A change to
+  same order: alpha oldest-first, beta newest-first or in the node's
+  `LateOrder`. A change to
   `values_join_eq`, `AtomKey` or `AtomKey::from_value` must keep "join `Equal` ⇔
   equal `AtomKey`" true; the Kani index lemma in `rete/kani_proofs.rs` states
   it. Otherwise results change only once a memory holds 16 or more entries.
@@ -71,12 +73,13 @@ regressions, and they rarely show up in a small test.
   variable map, node budget) runs before the network is mutated. A new `?` or
   early error return after node construction has started can leave a half-built
   network behind.
-- **No counter wraparound.** `ActivationSeq`, `block_order`, NCC parent ranks,
-  timestamps and node IDs use checked arithmetic. On exhaustion each one either
-  rebases every live holder, suspended ones included, or panics with a
-  documented message.
+- **No counter wraparound.** `ActivationSeq`, `block_order`, timestamps and node
+  IDs use checked arithmetic. On exhaustion each one either rebases every live
+  holder, suspended ones included, or panics with a documented message. Token
+  births (`token.rs`) and the ranks of `NccMemory` count up from 0 in steps of
+  one, and restore validation keeps them below `MAX_TOKEN_COUNTER`.
   - Beta `NodeId`s are never recycled: they are the creation chronology behind
-    "newest subscriber first" and `installation_frontier`. Neither are the
+    "newest subscriber first" and the priming of late rules. Neither are the
     numbers in `pattern_network.rs`, which order patterns.
   - User-input and restore paths use the `try_*` forms (for example
     `FactBase::try_assert_fact`, because `assert_fact` panics).
@@ -84,8 +87,9 @@ regressions, and they rarely show up in a small test.
   `NodeId` or `RuleId` must be cleaned up in all three of `retract_fact`,
   `remove_rules` (including alpha-memory remapping) and `clear_working_memory`.
   It must also be covered by `validate_consistency`. Existing holders show the
-  scale: agenda indexes, beta variable indexes, negative/exists/NCC maps (with
-  `block_order` and `primary_result`) and NCC batches.
+  scale: agenda indexes, beta variable indexes, `late_orders`, token births,
+  negative/exists maps (with `block_order`) and the parents and groups of NCC
+  memories.
 - **Snapshot state is untrusted input** (`snapshot.rs`).
   - A new field that is not derived, marked `serde(skip)` or given a silent
     `serde(default)`, loses data on restore.
@@ -117,19 +121,19 @@ regressions, and they rarely show up in a small test.
   `admits_partial_match`, in `store_token` and at terminals. The facts that a
   negative or exists memory lists take as much memory, so they are only added
   after `admits_listed_facts`, and `release_listed_facts` follows every way in
-  which they go; `validate_consistency` compares the count. When either refuses, the
-  network drops all its matches, so whatever is still propagating must find its
-  token gone and end: nothing may create or index state for a token it no longer
-  finds. Without a limit the check is one branch.
+  which they go; `validate_consistency` compares the count. An `NccMemory` and a
+  `LateOrder` stay in proportion to the tokens, so they do not count. When either
+  check refuses, the network drops all its matches, so whatever is still
+  propagating must find its token gone and end: nothing may create or index state
+  for a token it no longer finds. Without a limit the check is one branch.
 - **The beta root token.** The beta root memory holds exactly one permanent
   empty-prefix token (`seed_root_token`), and `validate_consistency` requires
   it, unless the limit on partial matches was exceeded. Nothing may retract or
   cascade-remove it. A leading `not`, `exists`, `test` or NCC, and an empty-LHS
   rule, start matching only from a left activation by that token:
-  `activate_root_children` at installation and `prime_cleared` on reset. A path
-  that skips either leaves those rules silently never firing. Between
-  `clear_matches` and `prime_cleared`, `unprimed` lists the
-  root's children that wait for it.
+  `prime_rule` at installation and `prime_cleared` on reset. A path that skips
+  either leaves those rules silently never firing. Between `clear_matches` and
+  `prime_cleared`, `unprimed` lists the root's children that wait for it.
 
 ## Always check
 
@@ -144,9 +148,10 @@ regressions, and they rarely show up in a small test.
     current output, so fixing one means editing or removing it;
   - an update to the "Activation Ordering Contract" in `docs/compatibility.md`.
 - **Online installation.** New node kinds or memories must be populated when
-  facts already exist (`backfill_memory`, `request_index`, `request_var_index`,
-  `initialize_beta_frontier`). Tests should assert facts _before_ loading the
-  rule.
+  facts already exist (`request_index`, `request_var_index`, `rete/install.rs`).
+  `replay_facts` sends the facts through the new pattern nodes one by one, and no
+  join may see a match of a new pattern before that, although its alpha memory
+  can hold the fact already. Tests should assert facts _before_ loading the rule.
 - **Per-fact or per-token loops.** Check new loops against
   `crates/ferric-rules/tests/scaling_tests.rs`. Those tests are `#[ignore]`, but
   the `scaling.yml` workflow runs `just scaling-check` on PRs to `main` that
@@ -160,9 +165,11 @@ regressions, and they rarely show up in a small test.
   protocol" in `verification/verus/negative_memory.rs`, `exists_memory.rs` and
   `ncc_memory.rs`, and in the abstractions of `beta_memory.rs`. For example:
   `remove_unblocked` before `add_blocker`, a fresh `allocate_block_order` value
-  for each new block order, `set_satisfied` only after `add_support`, and a
-  token's own bindings passed to `insert_indexed` / `remove_indexed`. Only
-  `bind_matched_facts` may add a binding to stored tokens, with
+  for each new block order, `set_satisfied` only after `add_support`, a token's
+  own group key passed to every operation of `NccMemory`, a `release` or
+  `remove_parent` for every match that `remove_result` returns, and a token's own
+  bindings passed to `insert_indexed` / `remove_indexed`. Only
+  `bind_late_values` may add a binding to stored tokens, with
   `index_late_binding` for every member of each memory that holds them. A new or
   changed call to a memory operation must keep them, even when no function a
   model cites changes.

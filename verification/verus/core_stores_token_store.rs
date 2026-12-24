@@ -18,7 +18,9 @@
 //! * `remove` preserves `wf` for every id (live or not), returns the token
 //!   exactly when the id was live, removes exactly that token, and leaves
 //!   every other token unchanged.
-//! * `remove_cascade(root)`, for a live root, terminates and
+//! * `collect_subtree(root)`, for a live root, terminates and lists the tokens
+//!   whose live parent chain contains the root, each once and after its parent.
+//! * `remove_cascade(root)`, for a live root,
 //!   - removes exactly the set `R` of tokens that is the least set containing
 //!     `root` and closed under "is a child of" in the pre-state (that is,
 //!     exactly the descendants of `root`): `root ∈ R`, every pre-state child
@@ -27,20 +29,19 @@
 //!   - returns each removed token exactly once, paired with its pre-state
 //!     value; leaves all other tokens untouched; and preserves `wf`.
 //! * Fact retraction as performed by `NetworkDrive::retract_fact`
-//!   (crates/ferric-rules-core/src/rete.rs:1237-1259: `tokens_containing`,
-//!   then `retraction_roots`, then one `remove_cascade` per root, in any
-//!   order): every root is still live when its cascade starts (so the
-//!   `debug_assert!` in `remove_cascade` holds), `wf` is preserved, every
-//!   removed token is reported once with its pre-state value, and the removed
-//!   tokens are exactly the live tokens whose live parent chain (including
-//!   the token itself) contains a token holding the retracted fact
-//!   (`lemma_retract_fact`).
+//!   (crates/ferric-rules-core/src/rete/retract.rs:65 fn withdraw_fact:
+//!   `tokens_containing`, then `retraction_roots`, then the subtree of each root,
+//!   in any order, then the removal of all their tokens): the subtrees have no
+//!   token in common, `wf` is preserved, every removed token is reported once
+//!   with its pre-state value, and the removed tokens are exactly the live
+//!   tokens whose live parent chain (including the token itself) contains a
+//!   token holding the retracted fact (`lemma_retract_fact`).
 //! * `retraction_roots` (its outer loop over the affected set in any
 //!   hash-set order, with the parent walk as `has_affected_ancestor`)
 //!   returns a duplicate-free enumeration of exactly the affected tokens
 //!   with no affected ancestor (`lemma_retraction_roots`); composed with the
 //!   previous item, `lemma_retract_fact_end_to_end` covers
-//!   `tokens_containing` + `retraction_roots` + cascades for every hash-set
+//!   `tokens_containing` + `retraction_roots` + subtrees for every hash-set
 //!   order of both sets.
 //! * `collect_all_facts(t)` (both loops: the parent walk that pushes every
 //!   visited id, including a dangling one, and the reversed scan) returns
@@ -62,15 +63,16 @@
 //! * `sequence_matches` is modelled by its key set (the lengths payload is
 //!   never inspected by the store).
 //! * `bindings` and `owner_node` are omitted: the store never reads them.
-//! * The children iteration order of `stack.extend(children.iter())` is an
-//!   arbitrary enumeration `order(parent, children)` that only has to list
-//!   exactly the members of the set (duplicates allowed); every theorem
-//!   holds for every such enumeration.
+//! * The order in which `subtree.extend(self.children(id))` visits children is
+//!   an arbitrary duplicate-free enumeration `order(parent, children)` of the
+//!   set; every theorem holds for every such enumeration. `collect_subtree`
+//!   appends to the vector of its caller; that is modelled as concatenation.
 //! * Ghost fields `issued`, `rank`, `next_rank` record every id ever issued
-//!   and an insertion rank; they exist only in the model and express the
-//!   acyclicity that the production store inherits from inserting parents
-//!   before children.
-//! * `Vec` / `SmallVec` stack and result buffers are `Seq`s. Iteration over
+//!   and an insertion rank; they express the acyclicity that the production
+//!   store inherits from inserting parents before children. For live tokens
+//!   the ranks are the `births` of production, whose checks in
+//!   `validate_consistency` are not modelled.
+//! * `Vec` / `SmallVec` result buffers are `Seq`s. Iteration over
 //!   a `HashSet` (`for &token_id in affected` in `retraction_roots`) is an
 //!   arbitrary duplicate-free enumeration of the set (`affected_order`);
 //!   `lemma_retract_fact` alone takes any duplicate-free enumeration of
@@ -99,7 +101,7 @@ pub struct TokenModel<T, F> {
     pub parent: Option<T>,
 }
 
-/// Models `TokenStore` (crates/ferric-rules-core/src/token.rs:47) plus ghost
+/// Models `TokenStore` (crates/ferric-rules-core/src/token.rs:50) plus ghost
 /// fields `issued`, `rank`, `next_rank`.
 pub struct StoreModel<T, F> {
     pub tokens: Map<T, TokenModel<T, F>>,
@@ -111,15 +113,15 @@ pub struct StoreModel<T, F> {
     pub next_rank: nat,
 }
 
-/// `order` lists exactly the members of each set (any order, duplicates
-/// allowed).
+/// `order` lists the members of each set, each once, in any order.
 pub open spec fn enumerates<T>(order: spec_fn(T, Set<T>) -> Seq<T>) -> bool {
-    forall|p: T, s: Set<T>, c: T| #[trigger] order(p, s).contains(c) <==> s.contains(c)
+    &&& forall|p: T, s: Set<T>| (#[trigger] order(p, s)).no_duplicates()
+    &&& forall|p: T, s: Set<T>, c: T| #[trigger] order(p, s).contains(c) <==> s.contains(c)
 }
 
 /// Remove `id` from the set stored under `key`, dropping the entry when the
 /// set becomes empty (the `get_mut` / `remove` / `is_empty` / `remove`
-/// pattern used twice in crates/ferric-rules-core/src/token.rs:128 fn remove).
+/// pattern used twice in crates/ferric-rules-core/src/token.rs:138 fn remove).
 pub open spec fn remove_from_index<K, T>(index: Map<K, Set<T>>, key: K, id: T) -> Map<K, Set<T>> {
     if index.contains_key(key) {
         let set = index[key].remove(id);
@@ -151,7 +153,7 @@ impl<T, F> StoreModel<T, F> {
     }
 
     /// The production checks of
-    /// crates/ferric-rules-core/src/token.rs:302 fn validate_consistency.
+    /// crates/ferric-rules-core/src/token.rs:324 fn validate_consistency.
     pub open spec fn validate(self) -> bool {
         // sequence match metadata references live tokens with a fact
         &&& forall|t: T| #[trigger]
@@ -214,7 +216,7 @@ impl<T, F> StoreModel<T, F> {
     // -----------------------------------------------------------------------
     // Operations
     // -----------------------------------------------------------------------
-    /// Models crates/ferric-rules-core/src/token.rs:80 fn insert; `id` is the
+    /// Models crates/ferric-rules-core/src/token.rs:88 fn insert; `id` is the
     /// key returned by `self.tokens.insert(token)`.
     pub open spec fn insert(self, token: TokenModel<T, F>, id: T) -> Self {
         let tokens = self.tokens.insert(id, token);
@@ -253,13 +255,13 @@ impl<T, F> StoreModel<T, F> {
         &&& token.parent is Some ==> self.tokens.contains_key(token.parent->0)
     }
 
-    /// Models crates/ferric-rules-core/src/token.rs:106 fn insert_sequence_match.
+    /// Models crates/ferric-rules-core/src/token.rs:116 fn insert_sequence_match.
     pub open spec fn insert_sequence_match(self, token: TokenModel<T, F>, id: T) -> Self {
         let inserted = self.insert(token, id);
         StoreModel { sequence_matches: inserted.sequence_matches.insert(id), ..inserted }
     }
 
-    /// Models crates/ferric-rules-core/src/token.rs:128 fn remove.
+    /// Models crates/ferric-rules-core/src/token.rs:138 fn remove.
     pub open spec fn remove(self, id: T) -> (Self, Option<TokenModel<T, F>>) {
         if !self.tokens.contains_key(id) {
             // `self.tokens.remove(id)?`
@@ -297,68 +299,65 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// One iteration of the `while let Some(id) = stack.pop()` loop in
-    /// crates/ferric-rules-core/src/token.rs:168 fn remove_cascade.
-    pub open spec fn cascade_step(
-        self,
-        stack: Seq<T>,
-        removed: Seq<(T, TokenModel<T, F>)>,
-        order: spec_fn(T, Set<T>) -> Seq<T>,
-    ) -> (Self, Seq<T>, Seq<(T, TokenModel<T, F>)>)
-        recommends
-            stack.len() > 0,
-    {
-        let id = stack.last();
-        let popped = stack.drop_last();
-        // Collect children before removing the token.
-        let stack2 = if self.parent_to_children.contains_key(id) {
-            popped + order(id, self.parent_to_children[id])
+    /// Models crates/ferric-rules-core/src/token.rs:253 fn children.
+    pub open spec fn children(self, id: T, order: spec_fn(T, Set<T>) -> Seq<T>) -> Seq<T> {
+        if self.parent_to_children.contains_key(id) {
+            order(id, self.parent_to_children[id])
         } else {
-            popped
-        };
-        let (next, token) = self.remove(id);
-        let removed2 = match token {
-            Some(token) => removed.push((id, token)),
-            None => removed,
-        };
-        (next, stack2, removed2)
-    }
-
-    /// The whole loop; defined (and terminating) for well-formed stores.
-    pub open spec fn cascade_loop(
-        self,
-        stack: Seq<T>,
-        removed: Seq<(T, TokenModel<T, F>)>,
-        order: spec_fn(T, Set<T>) -> Seq<T>,
-    ) -> (Self, Seq<(T, TokenModel<T, F>)>)
-        decreases self.tokens.len(), stack.len(),
-        when self.wf()
-    {
-        if stack.len() == 0 {
-            (self, removed)
-        } else {
-            let (next, stack2, removed2) = self.cascade_step(stack, removed, order);
-            proof {
-                let id = stack.last();
-                if self.tokens.contains_key(id) {
-                    assert(next.tokens.len() < self.tokens.len()) by {
-                        assert(next.tokens.dom() =~= self.tokens.dom().remove(id));
-                    }
-                } else {
-                    assert(!self.parent_to_children.contains_key(id));
-                    assert(stack2.len() < stack.len());
-                }
-            }
-            next.cascade_loop(stack2, removed2, order)
+            Seq::empty()
         }
     }
 
-    /// Models crates/ferric-rules-core/src/token.rs:168 fn remove_cascade.
+    /// The loop of crates/ferric-rules-core/src/token.rs:195 fn collect_subtree. The
+    /// condition on the number of tokens is only there for termination: it never
+    /// ends the loop (`lemma_subtree_loop`).
+    pub open spec fn subtree_loop(
+        self,
+        subtree: Seq<T>,
+        next: int,
+        order: spec_fn(T, Set<T>) -> Seq<T>,
+    ) -> Seq<T>
+        decreases self.tokens.len() - next,
+    {
+        if next < 0 || next >= subtree.len() || next >= self.tokens.len() {
+            subtree
+        } else {
+            let id = subtree[next];
+            self.subtree_loop(subtree + self.children(id, order), next + 1, order)
+        }
+    }
+
+    /// Models crates/ferric-rules-core/src/token.rs:195 fn collect_subtree, as far
+    /// as what it appends.
+    pub open spec fn collect_subtree(self, root: T, order: spec_fn(T, Set<T>) -> Seq<T>) -> Seq<T> {
+        self.subtree_loop(seq![root], 0, order)
+    }
+
+    /// `for id in ids { self.remove(id) }`, with the tokens that were removed.
+    pub open spec fn remove_all(self, ids: Seq<T>) -> (Self, Seq<(T, TokenModel<T, F>)>)
+        decreases ids.len(),
+    {
+        if ids.len() == 0 {
+            (self, Seq::empty())
+        } else {
+            let (before, removed) = self.remove_all(ids.drop_last());
+            let (after, token) = before.remove(ids.last());
+            (
+                after,
+                match token {
+                    Some(token) => removed.push((ids.last(), token)),
+                    None => removed,
+                },
+            )
+        }
+    }
+
+    /// Models crates/ferric-rules-core/src/token.rs:179 fn remove_cascade.
     pub open spec fn remove_cascade(self, root: T, order: spec_fn(T, Set<T>) -> Seq<T>) -> (
         Self,
         Seq<(T, TokenModel<T, F>)>,
     ) {
-        self.cascade_loop(seq![root], Seq::empty(), order)
+        self.remove_all(self.collect_subtree(root, order))
     }
 
     /// `x` contains every pre-state child of each of its members.
@@ -552,313 +551,258 @@ impl<T, F> StoreModel<T, F> {
         assert(next.wf());
     }
 
-    /// Loop invariant of `remove_cascade` relative to the pre-state `s0`.
-    pub open spec fn cascade_inv(
-        self,
-        s0: Self,
-        root: T,
-        stack: Seq<T>,
-        removed: Seq<(T, TokenModel<T, F>)>,
-    ) -> bool {
-        let r = removed.map_values(|e: (T, TokenModel<T, F>)| e.0);
-        &&& self.wf()
-        &&& self.issued == s0.issued
-        &&& self.rank == s0.rank
-        &&& self.next_rank == s0.next_rank
-        &&& r.no_duplicates()
-        // removed entries are pre-state tokens paired with their values
-        &&& forall|i: int|
-            0 <= i < removed.len() ==> s0.tokens.contains_key(#[trigger] removed[i].0) && removed[i].1
-                == s0.tokens[removed[i].0]
-        // the current tokens are the pre-state tokens minus the removed ones
-        &&& forall|t: T| #[trigger] self.tokens.contains_key(t) <==> s0.tokens.contains_key(t) && !r.contains(t)
-        &&& forall|t: T| #[trigger] self.tokens.contains_key(t) ==> self.tokens[t] == s0.tokens[t]
-        // stack members are pre-state tokens whose parent was removed (or root)
-        &&& forall|i: int|
-            0 <= i < stack.len() ==> s0.tokens.contains_key(#[trigger] stack[i]) && (stack[i] == root || (
-            s0.tokens[stack[i]].parent is Some && r.contains(s0.tokens[stack[i]].parent->0)))
-        // every removed token other than root has its parent removed
-        &&& forall|i: int|
-            0 <= i < r.len() ==> #[trigger] r[i] == root || (s0.tokens[r[i]].parent is Some
-                && r.contains(s0.tokens[r[i]].parent->0))
-        // children of removed tokens are removed or pending on the stack
-        &&& forall|t: T, c: T|
-            #![trigger r.contains(t), s0.tokens[c]]
-            r.contains(t) && s0.tokens.contains_key(c) && s0.tokens[c].parent == Some(t) ==> r.contains(c)
-                || stack.contains(c)
-        // the root is removed, or this is the first iteration
-        &&& r.contains(root) || (removed.len() == 0 && stack == seq![root])
+    /// Loop invariant of `collect_subtree`: `subtree[..next]` has been extended by its
+    /// children.
+    pub open spec fn subtree_inv(self, root: T, subtree: Seq<T>, next: int) -> bool {
+        &&& 0 <= next <= subtree.len()
+        &&& subtree.len() > 0 && subtree[0] == root
+        &&& subtree.no_duplicates()
+        &&& forall|i: int| 0 <= i < subtree.len() ==> self.reaches(#[trigger] subtree[i], root)
+        &&& forall|i: int| 0 < i < subtree.len() ==> #[trigger] self.follows_parent(subtree, i, next)
+        &&& forall|i: int, c: T|
+            0 <= i < next && self.tokens.contains_key(c) && #[trigger] self.tokens[c].parent == Some(
+                #[trigger] subtree[i],
+            ) ==> subtree.contains(c)
     }
 
-    pub proof fn lemma_cascade_step(
+    /// The parent of `subtree[i]` comes before it and before `next`.
+    pub open spec fn follows_parent(self, subtree: Seq<T>, i: int, next: int) -> bool {
+        exists|j: int|
+            0 <= j < i && j < next && self.tokens[subtree[i]].parent == Some(#[trigger] subtree[j])
+    }
+
+    /// One iteration. A child was not there before: only `root` has no parent in the
+    /// subtree, and it does not descend from itself.
+    pub proof fn lemma_subtree_step(
         self,
-        s0: Self,
         root: T,
-        stack: Seq<T>,
-        removed: Seq<(T, TokenModel<T, F>)>,
+        subtree: Seq<T>,
+        next: int,
         order: spec_fn(T, Set<T>) -> Seq<T>,
     )
         requires
+            self.wf(),
             enumerates(order),
-            self.cascade_inv(s0, root, stack, removed),
-            stack.len() > 0,
+            self.subtree_inv(root, subtree, next),
+            next < subtree.len(),
         ensures
-            ({
-                let (next, stack2, removed2) = self.cascade_step(stack, removed, order);
-                next.cascade_inv(s0, root, stack2, removed2)
-            }),
+            self.subtree_inv(root, subtree + self.children(subtree[next], order), next + 1),
     {
-        let id = stack.last();
-        let popped = stack.drop_last();
-        let r = removed.map_values(|e: (T, TokenModel<T, F>)| e.0);
-        let (next, stack2, removed2) = self.cascade_step(stack, removed, order);
-        let r2 = removed2.map_values(|e: (T, TokenModel<T, F>)| e.0);
-        self.lemma_remove(id);
-        assert(s0.tokens.contains_key(stack[stack.len() - 1]));
-        assert forall|c: T| stack.contains(c) && c != id implies popped.contains(c) by {
-            let i = choose|i: int| 0 <= i < stack.len() && stack[i] == c;
-            assert(popped[i] == c);
+        let id = subtree[next];
+        let children = self.children(id, order);
+        let longer = subtree + children;
+        let n = subtree.len() as int;
+        assert(self.reaches(id, root));
+        self.lemma_reaches_rank(id, root);
+        assert forall|c: T| #[trigger] children.contains(c) <==> self.tokens.contains_key(c)
+            && self.tokens[c].parent == Some(id) by {
+            if self.parent_to_children.contains_key(id) {
+                assert(children.contains(c) <==> self.parent_to_children[id].contains(c));
+            }
         }
-        if self.tokens.contains_key(id) {
-            assert(!r.contains(id));
-            assert(r2 =~= r.push(id));
-            assert(r2.no_duplicates()) by {
-                assert forall|i: int, j: int|
-                    0 <= i < r2.len() && 0 <= j < r2.len() && i != j implies r2[i] != r2[j] by {
-                    if i == r.len() {
-                        assert(r[j] == r2[j]);
-                    } else if j == r.len() {
-                        assert(r[i] == r2[i]);
-                    }
+        assert forall|c: T| #[trigger] children.contains(c) implies !subtree.contains(c) by {
+            if subtree.contains(c) {
+                let i = choose|i: int| 0 <= i < n && subtree[i] == c;
+                if i == 0 {
+                    assert(self.rank[id] < self.rank[c]);
+                } else {
+                    assert(self.follows_parent(subtree, i, next));
+                    let j = choose|j: int|
+                        0 <= j < i && j < next && self.tokens[subtree[i]].parent == Some(
+                            #[trigger] subtree[j],
+                        );
+                    assert(subtree[j] != subtree[next]);
                 }
             }
-            assert forall|t: T| r.contains(t) implies r2.contains(t) by {
-                let i = choose|i: int| 0 <= i < r.len() && r[i] == t;
-                assert(r2[i] == t);
+        }
+        assert forall|i: int| 0 <= i < longer.len() implies longer[i] == (if i < n {
+            subtree[i]
+        } else {
+            children[i - n]
+        }) by {}
+        assert(longer.no_duplicates()) by {
+            assert forall|i: int, j: int|
+                0 <= i < longer.len() && 0 <= j < longer.len() && i != j implies longer[i]
+                != longer[j] by {
+                if i < n && j >= n {
+                    assert(children.contains(children[j - n]));
+                    assert(subtree.contains(subtree[i]));
+                } else if j < n && i >= n {
+                    assert(children.contains(children[i - n]));
+                    assert(subtree.contains(subtree[j]));
+                }
             }
-            assert(r2.contains(id)) by {
-                assert(r2[r.len() as int] == id);
+        }
+        assert forall|i: int| 0 <= i < longer.len() implies self.reaches(#[trigger] longer[i], root) by {
+            if i >= n {
+                let c = children[i - n];
+                assert(children.contains(c));
+                assert(self.tokens[c].parent == Some(id));
             }
-            let pushed = if self.parent_to_children.contains_key(id) {
-                order(id, self.parent_to_children[id])
+        }
+        assert forall|i: int| 0 < i < longer.len() implies #[trigger] self.follows_parent(
+            longer,
+            i,
+            next + 1,
+        ) by {
+            if i < n {
+                assert(self.follows_parent(subtree, i, next));
+                let j = choose|j: int|
+                    0 <= j < i && j < next && self.tokens[subtree[i]].parent == Some(
+                        #[trigger] subtree[j],
+                    );
+                assert(longer[j] == subtree[j]);
             } else {
-                Seq::<T>::empty()
-            };
-            assert(stack2 =~= popped + pushed);
-            // Children pushed now are live tokens whose parent is `id`.
-            assert forall|c: T| #[trigger]
-                pushed.contains(c) implies s0.tokens.contains_key(c) && s0.tokens[c].parent == Some(
-                id,
+                assert(children.contains(children[i - n]));
+                assert(self.tokens[longer[i]].parent == Some(longer[next]));
+            }
+        }
+        assert forall|i: int, c: T|
+            0 <= i < next + 1 && self.tokens.contains_key(c) && #[trigger] self.tokens[c].parent == Some(
+                #[trigger] longer[i],
+            ) implies longer.contains(c) by {
+            if i < next {
+                assert(subtree[i] == longer[i]);
+                assert(subtree.contains(c));
+                let k = choose|k: int| 0 <= k < n && subtree[k] == c;
+                assert(longer[k] == c);
+            } else {
+                assert(children.contains(c));
+                let k = choose|k: int| 0 <= k < children.len() && children[k] == c;
+                assert(longer[n + k] == c);
+            }
+        }
+    }
+
+    pub proof fn lemma_subtree_loop(
+        self,
+        root: T,
+        subtree: Seq<T>,
+        next: int,
+        order: spec_fn(T, Set<T>) -> Seq<T>,
+    )
+        requires
+            self.wf(),
+            enumerates(order),
+            self.subtree_inv(root, subtree, next),
+        ensures
+            ({
+                let result = self.subtree_loop(subtree, next, order);
+                self.subtree_inv(root, result, result.len() as int)
+            }),
+        decreases self.tokens.len() - next,
+    {
+        assert(subtree.len() <= self.tokens.len()) by {
+            subtree.unique_seq_to_set();
+            assert forall|t: T| #[trigger] subtree.to_set().contains(t) implies self.tokens.dom().contains(
+                t,
             ) by {
-                if self.parent_to_children.contains_key(id) {
-                    assert(self.parent_to_children[id].contains(c));
-                    assert(self.tokens.contains_key(c));
-                }
+                let i = choose|i: int| 0 <= i < subtree.len() && subtree[i] == t;
+                assert(self.reaches(subtree[i], root));
             }
-            assert forall|i: int| 0 <= i < stack2.len() implies s0.tokens.contains_key(
-                #[trigger] stack2[i],
-            ) && (stack2[i] == root || (s0.tokens[stack2[i]].parent is Some && r2.contains(
-                s0.tokens[stack2[i]].parent->0,
-            ))) by {
-                if i < popped.len() {
-                    assert(stack2[i] == stack[i]);
-                } else {
-                    let c = stack2[i];
-                    assert(pushed.contains(c)) by {
-                        assert(pushed[i - popped.len()] == c);
-                    }
-                }
-            }
-            assert forall|i: int| 0 <= i < r2.len() implies #[trigger] r2[i] == root || (
-            s0.tokens[r2[i]].parent is Some && r2.contains(s0.tokens[r2[i]].parent->0)) by {
-                if i < r.len() {
-                    assert(r2[i] == r[i]);
-                } else {
-                    assert(r2[i] == id);
-                    assert(stack[stack.len() - 1] == id);
-                }
-            }
-            assert forall|t: T, c: T|
-                #![trigger r2.contains(t), s0.tokens[c]]
-                r2.contains(t) && s0.tokens.contains_key(c) && s0.tokens[c].parent == Some(t)
-                    implies r2.contains(c) || stack2.contains(c) by {
-                if t == id {
-                    if !r.contains(c) {
-                        assert(self.tokens.contains_key(c));
-                        assert(self.tokens[c].parent == Some(id));
-                        assert(self.parent_to_children.contains_key(id));
-                        assert(self.parent_to_children[id].contains(c));
-                        assert(pushed.contains(c));
-                        let k = choose|k: int| 0 <= k < pushed.len() && #[trigger] pushed[k] == c;
-                        assert(stack2[popped.len() + k] == c);
-                    }
-                } else {
-                    assert(r.contains(t)) by {
-                        let i = choose|i: int| 0 <= i < r2.len() && r2[i] == t;
-                        assert(i < r.len());
-                        assert(r[i] == t);
-                    }
-                    if stack.contains(c) && c != id {
-                        assert(popped.contains(c));
-                        let k = choose|k: int| 0 <= k < popped.len() && popped[k] == c;
-                        assert(stack2[k] == c);
-                    }
-                }
-            }
-            assert forall|i: int| 0 <= i < removed2.len() implies s0.tokens.contains_key(
-                #[trigger] removed2[i].0,
-            ) && removed2[i].1 == s0.tokens[removed2[i].0] by {
-                if i < removed.len() {
-                    assert(removed2[i] == removed[i]);
-                }
-            }
-            assert forall|t: T| #[trigger]
-                next.tokens.contains_key(t) <==> s0.tokens.contains_key(t) && !r2.contains(t) by {
-                if r2.contains(t) && !r.contains(t) {
-                    assert(t == id) by {
-                        let i = choose|i: int| 0 <= i < r2.len() && r2[i] == t;
-                        if i < r.len() {
-                            assert(r[i] == t);
-                        }
-                    }
-                }
-            }
-        } else {
-            assert(r.contains(id));
-            assert(!self.parent_to_children.contains_key(id));
-            assert(stack2 =~= popped);
-            assert(removed2 == removed);
-            assert forall|t: T, c: T|
-                #![trigger r2.contains(t), s0.tokens[c]]
-                r2.contains(t) && s0.tokens.contains_key(c) && s0.tokens[c].parent == Some(t)
-                    implies r2.contains(c) || stack2.contains(c) by {
-                if stack.contains(c) && c != id {
-                    assert(popped.contains(c));
-                }
-            }
-            assert forall|i: int| 0 <= i < stack2.len() implies s0.tokens.contains_key(
-                #[trigger] stack2[i],
-            ) && (stack2[i] == root || (s0.tokens[stack2[i]].parent is Some && r2.contains(
-                s0.tokens[stack2[i]].parent->0,
-            ))) by {
-                assert(stack2[i] == stack[i]);
-            }
-            if !r.contains(root) {
-                assert(stack[0] == root);
-            }
+            vstd::set_lib::lemma_len_subset(subtree.to_set(), self.tokens.dom());
         }
-    }
-
-    pub proof fn lemma_cascade_loop(
-        self,
-        s0: Self,
-        root: T,
-        stack: Seq<T>,
-        removed: Seq<(T, TokenModel<T, F>)>,
-        order: spec_fn(T, Set<T>) -> Seq<T>,
-    )
-        requires
-            enumerates(order),
-            self.cascade_inv(s0, root, stack, removed),
-        ensures
-            ({
-                let (fin, rem) = self.cascade_loop(stack, removed, order);
-                fin.cascade_inv(s0, root, Seq::empty(), rem)
-            }),
-        decreases self.tokens.len(), stack.len(),
-    {
-        if stack.len() > 0 {
-            self.lemma_cascade_step(s0, root, stack, removed, order);
-            let (next, stack2, removed2) = self.cascade_step(stack, removed, order);
-            let id = stack.last();
-            if self.tokens.contains_key(id) {
-                assert(next.tokens.dom() =~= self.tokens.dom().remove(id));
-            } else {
-                assert(!self.parent_to_children.contains_key(id));
-            }
-            next.lemma_cascade_loop(s0, root, stack2, removed2, order);
-        } else {
-            assert(stack =~= Seq::<T>::empty());
-        }
-    }
-
-    /// Minimality: every child-closed set containing the stack and the
-    /// removed tokens contains every token the loop removes.
-    pub proof fn lemma_cascade_least(
-        self,
-        s0: Self,
-        root: T,
-        stack: Seq<T>,
-        removed: Seq<(T, TokenModel<T, F>)>,
-        order: spec_fn(T, Set<T>) -> Seq<T>,
-        x: Set<T>,
-    )
-        requires
-            enumerates(order),
-            self.cascade_inv(s0, root, stack, removed),
-            s0.child_closed(x),
-            forall|i: int| 0 <= i < stack.len() ==> x.contains(#[trigger] stack[i]),
-            forall|i: int| 0 <= i < removed.len() ==> x.contains(#[trigger] removed[i].0),
-        ensures
-            ({
-                let (fin, rem) = self.cascade_loop(stack, removed, order);
-                forall|i: int| 0 <= i < rem.len() ==> x.contains(#[trigger] rem[i].0)
-            }),
-        decreases self.tokens.len(), stack.len(),
-    {
-        if stack.len() > 0 {
-            self.lemma_cascade_step(s0, root, stack, removed, order);
-            let (next, stack2, removed2) = self.cascade_step(stack, removed, order);
-            let id = stack.last();
-            let popped = stack.drop_last();
-            assert(x.contains(stack[stack.len() - 1]));
-            if self.tokens.contains_key(id) {
-                assert(next.tokens.dom() =~= self.tokens.dom().remove(id));
-                let pushed = if self.parent_to_children.contains_key(id) {
-                    order(id, self.parent_to_children[id])
-                } else {
-                    Seq::<T>::empty()
-                };
-                assert(stack2 =~= popped + pushed);
-                assert forall|i: int| 0 <= i < stack2.len() implies x.contains(
-                    #[trigger] stack2[i],
-                ) by {
-                    if i < popped.len() {
-                        assert(stack2[i] == stack[i]);
-                    } else {
-                        let c = stack2[i];
-                        assert(pushed[i - popped.len()] == c);
-                        assert(pushed.contains(c));
-                        assert(self.parent_to_children.contains_key(id));
-                        assert(self.parent_to_children[id].contains(c));
-                        assert(self.tokens.contains_key(c));
-                        assert(s0.tokens[c].parent == Some(id));
-                    }
-                }
-                assert forall|i: int| 0 <= i < removed2.len() implies x.contains(
-                    #[trigger] removed2[i].0,
-                ) by {
-                    if i < removed.len() {
-                        assert(removed2[i] == removed[i]);
-                    }
-                }
-            } else {
-                assert(!self.parent_to_children.contains_key(id));
-                assert(removed2 == removed);
-                assert forall|i: int| 0 <= i < stack2.len() implies x.contains(
-                    #[trigger] stack2[i],
-                ) by {
-                    assert(stack2[i] == stack[i]);
-                }
-            }
-            next.lemma_cascade_least(s0, root, stack2, removed2, order, x);
-            assert(self.cascade_loop(stack, removed, order) == next.cascade_loop(
-                stack2,
-                removed2,
+        if next < subtree.len() {
+            self.lemma_subtree_step(root, subtree, next, order);
+            self.lemma_subtree_loop(
+                root,
+                subtree + self.children(subtree[next], order),
+                next + 1,
                 order,
-            ));
-        } else {
-            assert(self.cascade_loop(stack, removed, order) == (self, removed));
+            );
+        }
+    }
+
+    /// `collect_subtree` lists the tokens whose parent chain contains the root, each
+    /// once and after its parent.
+    pub proof fn lemma_collect_subtree(self, root: T, order: spec_fn(T, Set<T>) -> Seq<T>)
+        requires
+            self.wf(),
+            self.tokens.contains_key(root),
+            enumerates(order),
+        ensures
+            ({
+                let subtree = self.collect_subtree(root, order);
+                &&& self.subtree_inv(root, subtree, subtree.len() as int)
+                &&& self.child_closed(subtree.to_set())
+                &&& forall|t: T| #[trigger] subtree.contains(t) <==> self.reaches(t, root)
+            }),
+    {
+        assert(self.reaches(root, root));
+        assert(self.subtree_inv(root, seq![root], 0));
+        self.lemma_subtree_loop(root, seq![root], 0, order);
+        let subtree = self.collect_subtree(root, order);
+        assert forall|t: T, c: T|
+            #![trigger subtree.to_set().contains(t), self.tokens[c]]
+            subtree.to_set().contains(t) && self.tokens.contains_key(c) && self.tokens[c].parent
+                == Some(t) implies subtree.to_set().contains(c) by {
+            let i = choose|i: int| 0 <= i < subtree.len() && subtree[i] == t;
+            assert(self.tokens[c].parent == Some(subtree[i]));
+        }
+        assert forall|t: T| #[trigger] subtree.contains(t) <==> self.reaches(t, root) by {
+            if self.reaches(t, root) {
+                assert(subtree[0] == root);
+                assert(subtree.to_set().contains(root));
+                self.lemma_closed_contains_reaching(subtree.to_set(), t, root);
+            }
+        }
+    }
+
+    /// Removing different live tokens removes exactly these and returns each with its
+    /// value.
+    pub proof fn lemma_remove_all(self, ids: Seq<T>)
+        requires
+            self.wf(),
+            ids.no_duplicates(),
+            forall|t: T| #[trigger] ids.contains(t) ==> self.tokens.contains_key(t),
+        ensures
+            ({
+                let (fin, removed) = self.remove_all(ids);
+                &&& fin.wf()
+                &&& removed.len() == ids.len()
+                &&& forall|i: int|
+                    0 <= i < ids.len() ==> #[trigger] removed[i] == (ids[i], self.tokens[ids[i]])
+                &&& forall|t: T| #[trigger]
+                    fin.tokens.contains_key(t) <==> self.tokens.contains_key(t) && !ids.contains(t)
+                &&& forall|t: T| #[trigger]
+                    fin.tokens.contains_key(t) ==> fin.tokens[t] == self.tokens[t]
+            }),
+        decreases ids.len(),
+    {
+        if ids.len() > 0 {
+            let front = ids.drop_last();
+            let id = ids.last();
+            assert forall|t: T| #[trigger] front.contains(t) implies ids.contains(t) by {
+                let i = choose|i: int| 0 <= i < front.len() && front[i] == t;
+                assert(ids[i] == t);
+            }
+            self.lemma_remove_all(front);
+            let (before, removed) = self.remove_all(front);
+            assert(!front.contains(id)) by {
+                if front.contains(id) {
+                    let i = choose|i: int| 0 <= i < front.len() && front[i] == id;
+                    assert(ids[i] == ids[ids.len() - 1]);
+                }
+            }
+            assert(ids.contains(id)) by {
+                assert(ids[ids.len() - 1] == id);
+            }
+            assert(before.tokens.contains_key(id));
+            before.lemma_remove(id);
+            assert forall|t: T| #[trigger] ids.contains(t) <==> front.contains(t) || t == id by {
+                if ids.contains(t) && t != id {
+                    let i = choose|i: int| 0 <= i < ids.len() && ids[i] == t;
+                    assert(front[i] == t);
+                }
+            }
+            assert forall|i: int| 0 <= i < ids.len() implies #[trigger] self.remove_all(ids).1[i] == (
+                ids[i],
+                self.tokens[ids[i]],
+            ) by {
+                if i < front.len() {
+                    assert(removed[i] == (front[i], self.tokens[front[i]]));
+                }
+            }
         }
     }
 
@@ -893,36 +837,39 @@ impl<T, F> StoreModel<T, F> {
                     x.contains(root) && #[trigger] self.child_closed(x) ==> r.to_set().subset_of(x)
             }),
     {
-        let stack = seq![root];
-        let removed = Seq::<(T, TokenModel<T, F>)>::empty();
-        let r0 = removed.map_values(|e: (T, TokenModel<T, F>)| e.0);
-        assert(r0 =~= Seq::<T>::empty());
-        assert(self.cascade_inv(self, root, stack, removed));
-        self.lemma_cascade_loop(self, root, stack, removed, order);
-        let (fin, rem) = self.remove_cascade(root, order);
-        let r = rem.map_values(|e: (T, TokenModel<T, F>)| e.0);
-        assert(fin.cascade_inv(self, root, Seq::empty(), rem));
-        assert forall|t: T, c: T|
-            #![trigger r.to_set().contains(t), self.tokens[c]]
-            r.to_set().contains(t) && self.tokens.contains_key(c) && self.tokens[c].parent == Some(
-                t,
-            ) implies r.to_set().contains(c) by {
-            assert(r.contains(t));
-            assert(!Seq::<T>::empty().contains(c));
+        let ids = self.collect_subtree(root, order);
+        self.lemma_collect_subtree(root, order);
+        assert forall|t: T| #[trigger] ids.contains(t) implies self.tokens.contains_key(t) by {
+            assert(self.reaches(t, root));
+        }
+        self.lemma_remove_all(ids);
+        let removed = self.remove_cascade(root, order).1;
+        let r = removed.map_values(|e: (T, TokenModel<T, F>)| e.0);
+        assert(r =~= ids);
+        assert(ids[0] == root);
+        assert forall|i: int| 0 <= i < removed.len() implies self.tokens.contains_key(
+            #[trigger] removed[i].0,
+        ) && removed[i].1 == self.tokens[removed[i].0] by {
+            assert(ids.contains(ids[i]));
+        }
+        assert forall|i: int| 0 <= i < r.len() implies #[trigger] r[i] == root || (
+        self.tokens[r[i]].parent is Some && r.contains(self.tokens[r[i]].parent->0)) by {
+            if i > 0 {
+                assert(self.follows_parent(ids, i, ids.len() as int));
+            }
         }
         assert forall|x: Set<T>|
             x.contains(root) && #[trigger] self.child_closed(x) implies r.to_set().subset_of(x) by {
-            self.lemma_cascade_least(self, root, stack, removed, order, x);
             assert forall|t: T| #[trigger] r.to_set().contains(t) implies x.contains(t) by {
-                let i = choose|i: int| 0 <= i < r.len() && r[i] == t;
-                assert(rem[i].0 == t);
+                assert(ids.contains(t));
+                self.lemma_closed_contains_reaching(x, t, root);
             }
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Fact retraction: tokens_containing + retraction_roots + cascades
+// Fact retraction: tokens_containing + retraction_roots + subtrees
 // ---------------------------------------------------------------------------
 impl<T, F> StoreModel<T, F> {
     /// `t` reaches `target` by following live parent links (`t == target`
@@ -943,7 +890,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// The parent walk of crates/ferric-rules-core/src/token.rs:243
+    /// The parent walk of crates/ferric-rules-core/src/token.rs:265
     /// fn retraction_roots: `true` when the walk meets an affected parent.
     pub open spec fn has_affected_ancestor(self, t: T, affected: Set<T>) -> bool
         decreases self.rank[t],
@@ -964,7 +911,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/token.rs:223 fn tokens_containing.
+    /// Models crates/ferric-rules-core/src/token.rs:245 fn tokens_containing.
     pub open spec fn tokens_containing(self, fact: F) -> Set<T> {
         if self.fact_to_tokens.contains_key(fact) {
             self.fact_to_tokens[fact]
@@ -973,57 +920,34 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// Models the result set of crates/ferric-rules-core/src/token.rs:243
+    /// Models the result set of crates/ferric-rules-core/src/token.rs:265
     /// fn retraction_roots (the production `Vec` lists it in hash-set order).
     pub open spec fn root_set(self, affected: Set<T>) -> Set<T> {
         affected.filter(|t: T| !self.has_affected_ancestor(t, affected))
     }
 
-    /// The `for root_id in roots { remove_cascade(root_id) }` loop of
-    /// crates/ferric-rules-core/src/rete.rs:1257 (`NetworkDrive::retract_fact`).
-    pub open spec fn cascade_all(self, roots: Seq<T>, order: spec_fn(T, Set<T>) -> Seq<T>) -> (
-        Self,
-        Seq<(T, TokenModel<T, F>)>,
-    )
+    /// The `for root in ..` loop of crates/ferric-rules-core/src/rete/retract.rs:65
+    /// fn withdraw_fact, which appends the subtree of each root to one vector.
+    pub open spec fn collect_subtrees(self, roots: Seq<T>, order: spec_fn(T, Set<T>) -> Seq<T>) -> Seq<T>
         decreases roots.len(),
     {
         if roots.len() == 0 {
-            (self, Seq::empty())
+            Seq::empty()
         } else {
-            let (next, first) = self.remove_cascade(roots[0], order);
-            let (fin, rest) = next.cascade_all(roots.drop_first(), order);
-            (fin, first + rest)
-        }
-    }
-
-    /// Every root is live when its cascade starts (the `debug_assert!` in
-    /// `remove_cascade`).
-    pub open spec fn cascade_all_roots_live(
-        self,
-        roots: Seq<T>,
-        order: spec_fn(T, Set<T>) -> Seq<T>,
-    ) -> bool
-        decreases roots.len(),
-    {
-        roots.len() > 0 ==> {
-            &&& self.tokens.contains_key(roots[0])
-            &&& self.remove_cascade(roots[0], order).0.cascade_all_roots_live(
-                roots.drop_first(),
+            self.collect_subtrees(roots.drop_last(), order) + self.collect_subtree(
+                roots.last(),
                 order,
             )
         }
     }
 
-    /// `other` is `self` with some tokens removed and nothing else changed
-    /// that the walks read.
-    pub open spec fn substore_of(self, other: Self) -> bool {
-        &&& self.wf()
-        &&& other.wf()
-        &&& self.rank == other.rank
-        &&& self.issued == other.issued
-        &&& forall|t: T| #[trigger]
-            self.tokens.contains_key(t) ==> other.tokens.contains_key(t) && self.tokens[t]
-                == other.tokens[t]
+    /// What `withdraw_fact` does to the store: it collects the subtrees of all roots
+    /// and removes their tokens afterwards (`remove_tokens`).
+    pub open spec fn retract(self, roots: Seq<T>, order: spec_fn(T, Set<T>) -> Seq<T>) -> (
+        Self,
+        Seq<(T, TokenModel<T, F>)>,
+    ) {
+        self.remove_all(self.collect_subtrees(roots, order))
     }
 
     pub proof fn lemma_reaches_rank(self, t: T, target: T)
@@ -1155,149 +1079,6 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// Walks in a substore are walks in the larger store.
-    pub proof fn lemma_substore_reaches(self, other: Self, t: T, target: T)
-        requires
-            self.substore_of(other),
-            self.reaches(t, target),
-        ensures
-            other.reaches(t, target),
-        decreases self.rank[t],
-    {
-        if t != target {
-            let p = self.tokens[t].parent->0;
-            self.lemma_substore_reaches(other, p, target);
-        }
-    }
-
-    /// A walk in the larger store that is not a walk in the substore passes
-    /// through a token missing from the substore.
-    pub proof fn lemma_substore_reaches_back(self, other: Self, t: T, target: T)
-        requires
-            self.substore_of(other),
-            other.reaches(t, target),
-            !self.reaches(t, target),
-        ensures
-            exists|m: T| #[trigger]
-                other.reaches(t, m) && other.reaches(m, target) && !self.tokens.contains_key(m),
-        decreases other.rank[t],
-    {
-        assert(other.reaches(target, target)) by {
-            other.lemma_reaches_rank(t, target);
-        }
-        if !self.tokens.contains_key(t) {
-            assert(other.reaches(t, t));
-        } else {
-            let p = other.tokens[t].parent->0;
-            self.lemma_substore_reaches_back(other, p, target);
-            let m = choose|m: T| #[trigger]
-                other.reaches(p, m) && other.reaches(m, target) && !self.tokens.contains_key(m);
-            other.lemma_reaches_rank(p, m);
-            assert(other.reaches(t, m));
-        }
-    }
-
-    /// `x` child-closed in a store stays child-closed in a substore.
-    pub proof fn lemma_substore_closed(self, other: Self, x: Set<T>)
-        requires
-            self.substore_of(other),
-            other.child_closed(x),
-        ensures
-            self.child_closed(x),
-    {
-        assert forall|t: T, c: T|
-            #![trigger x.contains(t), self.tokens[c]]
-            x.contains(t) && self.tokens.contains_key(c) && self.tokens[c].parent == Some(t)
-                implies x.contains(c) by {
-            assert(other.tokens.contains_key(c));
-            assert(other.tokens[c] == self.tokens[c]);
-        }
-    }
-
-    /// The removal performed by one cascade, restated for the retraction proof.
-    pub proof fn lemma_cascade_facts(self, root: T, order: spec_fn(T, Set<T>) -> Seq<T>)
-        requires
-            self.wf(),
-            self.tokens.contains_key(root),
-            enumerates(order),
-        ensures
-            ({
-                let (fin, removed) = self.remove_cascade(root, order);
-                let r = removed.map_values(|e: (T, TokenModel<T, F>)| e.0);
-                &&& fin.substore_of(self)
-                &&& r.no_duplicates()
-                &&& forall|i: int|
-                    0 <= i < removed.len() ==> self.tokens.contains_key(#[trigger] removed[i].0)
-                        && removed[i].1 == self.tokens[removed[i].0]
-                &&& forall|t: T| #[trigger]
-                    fin.tokens.contains_key(t) <==> self.tokens.contains_key(t) && !r.contains(t)
-                // exactly the tokens reaching the root disappear
-                &&& forall|t: T| #[trigger] r.contains(t) <==> self.reaches(t, root)
-            }),
-    {
-        self.lemma_remove_cascade(root, order);
-        let (fin, removed) = self.remove_cascade(root, order);
-        let r = removed.map_values(|e: (T, TokenModel<T, F>)| e.0);
-        assert(fin.rank == self.rank && fin.issued == self.issued) by {
-            self.lemma_cascade_loop(self, root, seq![root], Seq::empty(), order);
-            assert(Seq::<(T, TokenModel<T, F>)>::empty().map_values(
-                |e: (T, TokenModel<T, F>)| e.0,
-            ) =~= Seq::<T>::empty());
-        }
-        assert forall|t: T| #[trigger] r.contains(t) <==> self.reaches(t, root) by {
-            if self.reaches(t, root) {
-                self.lemma_closed_contains_reaching(r.to_set(), t, root);
-            }
-            if r.contains(t) {
-                self.lemma_removed_reach_root(r, root, t);
-            }
-        }
-    }
-
-    /// Every token a cascade removes reaches its root.
-    pub proof fn lemma_removed_reach_root(self, r: Seq<T>, root: T, t: T)
-        requires
-            self.wf(),
-            r.contains(t),
-            forall|x: T| #[trigger] r.contains(x) ==> self.tokens.contains_key(x),
-            forall|i: int|
-                0 <= i < r.len() ==> #[trigger] r[i] == root || (self.tokens[r[i]].parent is Some
-                    && r.contains(self.tokens[r[i]].parent->0)),
-        ensures
-            self.reaches(t, root),
-        decreases self.rank[t],
-    {
-        let i = choose|i: int| 0 <= i < r.len() && r[i] == t;
-        assert(r[i] == t);
-        if t != root {
-            let p = self.tokens[t].parent->0;
-            assert(self.rank[p] < self.rank[t]);
-            self.lemma_removed_reach_root(r, root, p);
-        }
-    }
-
-    /// Invariant of the retraction loop after cascading the roots in `done`,
-    /// relative to the pre-state `s0`.
-    pub open spec fn retract_inv(
-        self,
-        s0: Self,
-        done: Seq<T>,
-        removed: Seq<(T, TokenModel<T, F>)>,
-    ) -> bool {
-        let r = removed.map_values(|e: (T, TokenModel<T, F>)| e.0);
-        &&& self.substore_of(s0)
-        &&& r.no_duplicates()
-        &&& forall|i: int|
-            0 <= i < removed.len() ==> s0.tokens.contains_key(#[trigger] removed[i].0)
-                && removed[i].1 == s0.tokens[removed[i].0]
-        &&& forall|t: T| #[trigger]
-            self.tokens.contains_key(t) <==> s0.tokens.contains_key(t) && !r.contains(t)
-        // removed tokens reach a processed root, and everything reaching a
-        // processed root is removed
-        &&& forall|t: T| #[trigger]
-            r.contains(t) <==> exists|j: int| 0 <= j < done.len() && s0.reaches(t, #[trigger] done[j])
-    }
-
     /// The roots handed to the loop: distinct members of the root set.
     pub open spec fn roots_ok(self, affected: Set<T>, roots: Seq<T>) -> bool {
         &&& roots.no_duplicates()
@@ -1305,176 +1086,118 @@ impl<T, F> StoreModel<T, F> {
         &&& forall|a: T| #[trigger] affected.contains(a) ==> self.tokens.contains_key(a)
     }
 
-    pub proof fn lemma_cascade_all(
+    /// The subtrees of different roots have no token in common, since none of the roots
+    /// descends from another.
+    pub proof fn lemma_collect_subtrees(
         self,
-        s0: Self,
         affected: Set<T>,
-        done: Seq<T>,
-        rest: Seq<T>,
-        removed: Seq<(T, TokenModel<T, F>)>,
+        roots: Seq<T>,
         order: spec_fn(T, Set<T>) -> Seq<T>,
     )
         requires
-            s0.wf(),
+            self.wf(),
             enumerates(order),
-            s0.roots_ok(affected, done + rest),
-            self.retract_inv(s0, done, removed),
+            self.roots_ok(affected, roots),
         ensures
-            self.cascade_all_roots_live(rest, order),
             ({
-                let (fin, rem) = self.cascade_all(rest, order);
-                fin.retract_inv(s0, done + rest, removed + rem)
+                let ids = self.collect_subtrees(roots, order);
+                &&& ids.no_duplicates()
+                &&& forall|t: T| #[trigger]
+                    ids.contains(t) <==> exists|j: int|
+                        0 <= j < roots.len() && self.reaches(t, #[trigger] roots[j])
             }),
-        decreases rest.len(),
+        decreases roots.len(),
     {
-        let all = done + rest;
-        if rest.len() == 0 {
-            assert(all =~= done);
-            assert(removed + Seq::<(T, TokenModel<T, F>)>::empty() =~= removed);
-            return ;
-        }
-        let root = rest[0];
-        let k = done.len() as int;
-        assert(all[k] == root);
-        let r = removed.map_values(|e: (T, TokenModel<T, F>)| e.0);
-        // The root is still live: otherwise it would reach an earlier root.
-        assert(s0.root_set(affected).contains(root));
-        assert(affected.contains(root));
-        assert(self.tokens.contains_key(root)) by {
-            if r.contains(root) {
-                let j = choose|j: int| 0 <= j < done.len() && s0.reaches(root, #[trigger] done[j]);
-                let d = done[j];
-                assert(all[j] == d);
-                assert(d != root);
-                assert(s0.root_set(affected).contains(d));
-                s0.lemma_strict_reach_is_affected_ancestor(root, d, affected);
+        if roots.len() > 0 {
+            let front = roots.drop_last();
+            let root = roots.last();
+            let last = roots.len() - 1;
+            assert(roots[last] == root);
+            assert(self.root_set(affected).contains(roots[last]));
+            assert(affected.contains(root));
+            assert forall|i: int| 0 <= i < front.len() implies self.root_set(affected).contains(
+                #[trigger] front[i],
+            ) by {
+                assert(front[i] == roots[i]);
             }
-        }
-        self.lemma_cascade_facts(root, order);
-        let (next, rem1) = self.remove_cascade(root, order);
-        let r1 = rem1.map_values(|e: (T, TokenModel<T, F>)| e.0);
-        let done2 = done.push(root);
-        let removed2 = removed + rem1;
-        let r2 = removed2.map_values(|e: (T, TokenModel<T, F>)| e.0);
-        assert(r2 =~= r + r1);
-        assert(rest.drop_first() =~= rest.subrange(1, rest.len() as int));
-        assert(done2 + rest.drop_first() =~= all);
-        // next is a substore of s0
-        assert(next.substore_of(s0)) by {
-            assert forall|t: T| #[trigger] next.tokens.contains_key(t) implies s0.tokens.contains_key(
+            self.lemma_collect_subtrees(affected, front, order);
+            self.lemma_collect_subtree(root, order);
+            let earlier = self.collect_subtrees(front, order);
+            let subtree = self.collect_subtree(root, order);
+            let ids = earlier + subtree;
+            let n = earlier.len() as int;
+            assert forall|t: T| #[trigger] earlier.contains(t) implies !subtree.contains(t) by {
+                if subtree.contains(t) {
+                    let j = choose|j: int| 0 <= j < front.len() && self.reaches(t, #[trigger] front[j]);
+                    let other = front[j];
+                    assert(roots[j] == other);
+                    assert(self.root_set(affected).contains(other));
+                    assert(other != root);
+                    self.lemma_reaches_linear(t, other, root);
+                    if self.reaches(other, root) {
+                        self.lemma_strict_reach_is_affected_ancestor(other, root, affected);
+                    } else {
+                        self.lemma_strict_reach_is_affected_ancestor(root, other, affected);
+                    }
+                }
+            }
+            assert(ids.no_duplicates()) by {
+                assert forall|i: int, j: int|
+                    0 <= i < ids.len() && 0 <= j < ids.len() && i != j implies ids[i] != ids[j] by {
+                    if i < n && j >= n {
+                        assert(earlier.contains(earlier[i]) && subtree.contains(subtree[j - n]));
+                    } else if j < n && i >= n {
+                        assert(earlier.contains(earlier[j]) && subtree.contains(subtree[i - n]));
+                    } else if i < n {
+                        assert(earlier[i] != earlier[j]);
+                    } else {
+                        assert(subtree[i - n] != subtree[j - n]);
+                    }
+                }
+            }
+            assert forall|t: T| #[trigger] ids.contains(t) <==> earlier.contains(t) || subtree.contains(
                 t,
-            ) && next.tokens[t] == s0.tokens[t] by {
-                assert(self.tokens.contains_key(t));
-            }
-        }
-        assert(r2.no_duplicates()) by {
-            assert forall|i: int, j: int|
-                0 <= i < r2.len() && 0 <= j < r2.len() && i != j implies r2[i] != r2[j] by {
-                if i < r.len() && j >= r.len() {
-                    assert(r1.contains(r2[j])) by {
-                        assert(r1[j - r.len()] == r2[j]);
+            ) by {
+                if ids.contains(t) {
+                    let i = choose|i: int| 0 <= i < ids.len() && ids[i] == t;
+                    if i < n {
+                        assert(earlier[i] == t);
+                    } else {
+                        assert(subtree[i - n] == t);
                     }
-                    assert(self.tokens.contains_key(r2[j]));
-                    assert(r.contains(r2[i])) by {
-                        assert(r[i] == r2[i]);
-                    }
-                } else if j < r.len() && i >= r.len() {
-                    assert(r1.contains(r2[i])) by {
-                        assert(r1[i - r.len()] == r2[i]);
-                    }
-                    assert(self.tokens.contains_key(r2[i]));
-                    assert(r.contains(r2[j])) by {
-                        assert(r[j] == r2[j]);
-                    }
-                } else if i < r.len() {
-                    assert(r2[i] == r[i] && r2[j] == r[j]);
-                } else {
-                    assert(r2[i] == r1[i - r.len()] && r2[j] == r1[j - r.len()]);
+                }
+                if earlier.contains(t) {
+                    let i = choose|i: int| 0 <= i < n && earlier[i] == t;
+                    assert(ids[i] == t);
+                }
+                if subtree.contains(t) {
+                    let i = choose|i: int| 0 <= i < subtree.len() && subtree[i] == t;
+                    assert(ids[n + i] == t);
                 }
             }
-        }
-        assert forall|i: int|
-            0 <= i < removed2.len() implies s0.tokens.contains_key(#[trigger] removed2[i].0)
-            && removed2[i].1 == s0.tokens[removed2[i].0] by {
-            if i < removed.len() {
-                assert(removed2[i] == removed[i]);
-            } else {
-                assert(removed2[i] == rem1[i - removed.len()]);
-            }
-        }
-        assert forall|t: T| #[trigger] r2.contains(t) <==> r.contains(t) || r1.contains(t) by {
-            if r2.contains(t) {
-                let i = choose|i: int| 0 <= i < r2.len() && r2[i] == t;
-                if i < r.len() {
-                    assert(r[i] == t);
-                } else {
-                    assert(r1[i - r.len()] == t);
+            assert forall|t: T| #[trigger]
+                ids.contains(t) <==> exists|j: int|
+                    0 <= j < roots.len() && self.reaches(t, #[trigger] roots[j]) by {
+                if earlier.contains(t) {
+                    let j = choose|j: int| 0 <= j < front.len() && self.reaches(t, #[trigger] front[j]);
+                    assert(roots[j] == front[j]);
                 }
-            }
-            if r.contains(t) {
-                let i = choose|i: int| 0 <= i < r.len() && r[i] == t;
-                assert(r2[i] == t);
-            }
-            if r1.contains(t) {
-                let i = choose|i: int| 0 <= i < r1.len() && r1[i] == t;
-                assert(r2[r.len() + i] == t);
-            }
-        }
-        assert forall|t: T| #[trigger]
-            next.tokens.contains_key(t) <==> s0.tokens.contains_key(t) && !r2.contains(t) by {}
-        assert forall|t: T| #[trigger]
-            r2.contains(t) <==> exists|j: int|
-                0 <= j < done2.len() && s0.reaches(t, #[trigger] done2[j]) by {
-            if r1.contains(t) {
-                assert(self.reaches(t, root));
-                self.lemma_substore_reaches(s0, t, root);
-                assert(done2[k] == root);
-            }
-            if r.contains(t) {
-                let j = choose|j: int| 0 <= j < done.len() && s0.reaches(t, #[trigger] done[j]);
-                assert(done2[j] == done[j]);
-            }
-            if exists|j: int| 0 <= j < done2.len() && s0.reaches(t, #[trigger] done2[j]) {
-                let j = choose|j: int| 0 <= j < done2.len() && s0.reaches(t, #[trigger] done2[j]);
-                if j < k {
-                    assert(done2[j] == done[j]);
-                    assert(r.contains(t));
-                } else {
-                    assert(done2[j] == root);
-                    if !r.contains(t) && !self.reaches(t, root) {
-                        // The walk from `t` would pass a token removed by an
-                        // earlier root, making one root reach the other.
-                        self.lemma_substore_reaches_back(s0, t, root);
-                        let m = choose|m: T| #[trigger]
-                            s0.reaches(t, m) && s0.reaches(m, root) && !self.tokens.contains_key(m);
-                        s0.lemma_reaches_rank(t, m);
-                        assert(r.contains(m));
-                        let i = choose|i: int| 0 <= i < done.len() && s0.reaches(m, #[trigger] done[i]);
-                        let d = done[i];
-                        assert(all[i] == d);
-                        assert(d != root);
-                        s0.lemma_reaches_linear(m, d, root);
-                        assert(s0.root_set(affected).contains(d));
-                        if s0.reaches(d, root) {
-                            s0.lemma_strict_reach_is_affected_ancestor(d, root, affected);
-                        } else {
-                            s0.lemma_strict_reach_is_affected_ancestor(root, d, affected);
-                        }
+                if subtree.contains(t) {
+                    assert(self.reaches(t, roots[last]));
+                }
+                if exists|j: int| 0 <= j < roots.len() && self.reaches(t, #[trigger] roots[j]) {
+                    let j = choose|j: int| 0 <= j < roots.len() && self.reaches(t, #[trigger] roots[j]);
+                    if j < last {
+                        assert(front[j] == roots[j]);
                     }
                 }
             }
         }
-        assert(next.retract_inv(s0, done2, removed2));
-        next.lemma_cascade_all(s0, affected, done2, rest.drop_first(), removed2, order);
-        let (fin, rem2) = next.cascade_all(rest.drop_first(), order);
-        assert(self.cascade_all(rest, order) == (fin, rem1 + rem2));
-        assert(removed2 + rem2 =~= removed + (rem1 + rem2));
     }
 
-    /// Fact retraction (`tokens_containing`, `retraction_roots`, one cascade
-    /// per root, as in `NetworkDrive::retract_fact`): every cascade root is
-    /// live when cascaded, and the removed tokens are exactly the live
-    /// tokens whose live parent chain contains a token holding `fact`, each
+    /// Fact retraction (`tokens_containing`, `retraction_roots`, the subtree of each
+    /// root, as in `NetworkDrive::retract_fact`): the removed tokens are exactly the
+    /// live tokens whose live parent chain contains a token holding `fact`, each
     /// reported once with its pre-state value.
     pub proof fn lemma_retract_fact(self, fact: F, roots: Seq<T>, order: spec_fn(T, Set<T>) -> Seq<T>)
         requires
@@ -1483,9 +1206,8 @@ impl<T, F> StoreModel<T, F> {
             roots.no_duplicates(),
             roots.to_set() == self.root_set(self.tokens_containing(fact)),
         ensures
-            self.cascade_all_roots_live(roots, order),
             ({
-                let (fin, removed) = self.cascade_all(roots, order);
+                let (fin, removed) = self.retract(roots, order);
                 let r = removed.map_values(|e: (T, TokenModel<T, F>)| e.0);
                 &&& fin.wf()
                 &&& r.no_duplicates()
@@ -1507,15 +1229,21 @@ impl<T, F> StoreModel<T, F> {
         ) by {
             assert(roots.to_set().contains(roots[i]));
         }
-        let done = Seq::<T>::empty();
-        let removed = Seq::<(T, TokenModel<T, F>)>::empty();
-        assert(done + roots =~= roots);
-        assert(removed.map_values(|e: (T, TokenModel<T, F>)| e.0) =~= Seq::<T>::empty());
-        assert(self.retract_inv(self, done, removed));
-        self.lemma_cascade_all(self, affected, done, roots, removed, order);
-        let (fin, rem) = self.cascade_all(roots, order);
-        assert(removed + rem =~= rem);
-        let r = rem.map_values(|e: (T, TokenModel<T, F>)| e.0);
+        self.lemma_collect_subtrees(affected, roots, order);
+        let ids = self.collect_subtrees(roots, order);
+        assert forall|t: T| #[trigger] ids.contains(t) implies self.tokens.contains_key(t) by {
+            let j = choose|j: int| 0 <= j < roots.len() && self.reaches(t, #[trigger] roots[j]);
+            assert(self.reaches(t, roots[j]));
+        }
+        self.lemma_remove_all(ids);
+        let removed = self.retract(roots, order).1;
+        let r = removed.map_values(|e: (T, TokenModel<T, F>)| e.0);
+        assert(r =~= ids);
+        assert forall|i: int| 0 <= i < removed.len() implies self.tokens.contains_key(
+            #[trigger] removed[i].0,
+        ) && removed[i].1 == self.tokens[removed[i].0] by {
+            assert(ids.contains(ids[i]));
+        }
         assert forall|t: T| #[trigger]
             r.contains(t) <==> exists|a: T| #[trigger] affected.contains(a) && self.reaches(t, a) by {
             if r.contains(t) {
@@ -1554,7 +1282,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// The first loop of crates/ferric-rules-core/src/token.rs:201
+    /// The first loop of crates/ferric-rules-core/src/token.rs:223
     /// fn collect_all_facts:
     /// `while let Some(id) = current { chain.push(id);
     ///   current = self.tokens.get(id).and_then(|t| t.parent); }`.
@@ -1584,7 +1312,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// The second loop of crates/ferric-rules-core/src/token.rs:201
+    /// The second loop of crates/ferric-rules-core/src/token.rs:223
     /// fn collect_all_facts: `for &id in chain.iter().rev()`, pushing the fact
     /// of every live token that has one.
     pub open spec fn collect_facts_rev(self, chain: Seq<T>, facts: Seq<F>) -> Seq<F>
@@ -1604,7 +1332,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/token.rs:201 fn collect_all_facts.
+    /// Models crates/ferric-rules-core/src/token.rs:223 fn collect_all_facts.
     pub open spec fn collect_all_facts(self, token_id: T) -> Seq<F> {
         self.collect_facts_rev(self.collect_chain(Some(token_id), Seq::empty()), Seq::empty())
     }
@@ -1901,7 +1629,7 @@ impl<T, F> StoreModel<T, F> {
 // retraction_roots: the loop itself
 // ---------------------------------------------------------------------------
 impl<T, F> StoreModel<T, F> {
-    /// The outer loop of crates/ferric-rules-core/src/token.rs:243
+    /// The outer loop of crates/ferric-rules-core/src/token.rs:265
     /// fn retraction_roots, `for &token_id in affected`, visiting the affected
     /// set in the hash-set order `affected_order`; the inner parent walk is
     /// `has_affected_ancestor` (`is_root` is its negation).
@@ -1927,7 +1655,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/token.rs:243 fn retraction_roots.
+    /// Models crates/ferric-rules-core/src/token.rs:265 fn retraction_roots.
     pub open spec fn retraction_roots(self, affected: Set<T>, affected_order: Seq<T>) -> Seq<T> {
         self.retraction_roots_loop(affected, affected_order, Seq::empty())
     }
@@ -2047,9 +1775,10 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// `NetworkDrive::retract_fact` (crates/ferric-rules-core/src/rete.rs:1237-1259)
-    /// end to end: `tokens_containing` collected into a set, `retraction_roots`
-    /// over any hash-set order of it, then one `remove_cascade` per root.
+    /// `NetworkDrive::retract_fact` (crates/ferric-rules-core/src/rete/retract.rs:65
+    /// fn withdraw_fact) end to end: `tokens_containing` collected into a set,
+    /// `retraction_roots` over any hash-set order of it, then the subtree of each
+    /// root.
     pub proof fn lemma_retract_fact_end_to_end(
         self,
         fact: F,
@@ -2064,9 +1793,8 @@ impl<T, F> StoreModel<T, F> {
         ensures
             ({
                 let roots = self.retraction_roots(self.tokens_containing(fact), affected_order);
-                let (fin, removed) = self.cascade_all(roots, order);
+                let (fin, removed) = self.retract(roots, order);
                 let r = removed.map_values(|e: (T, TokenModel<T, F>)| e.0);
-                &&& self.cascade_all_roots_live(roots, order)
                 &&& fin.wf()
                 &&& r.no_duplicates()
                 &&& forall|i: int|

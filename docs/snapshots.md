@@ -27,7 +27,14 @@ of persisting a handle. See [host-api.md](host-api.md).
 
 ## Versions and application updates
 
-The current schema is 22. ASCII symbols and strings are stored as text, like UTF-8
+The current schema is 23. Rules share the joins that they share in CLIPS, and a
+snapshot retains what each of them needs from a shared join: which variables it
+binds, which rules a constraint or test CE belongs to, which partial matches a
+result of a negated or existential group holds, and in which order a rule that was
+added over existing facts visits the older matches. Schema 22 stored a network of
+other joins and is rejected with `UnsupportedVersion(22)`.
+
+ASCII symbols and strings are stored as text, like UTF-8
 ones, and restoration rejects text that is not ASCII. The stored declarations of
 ordered relations name every module that uses one, because each of them can
 conflict with an import. Schema 21 stored ASCII text as arrays of numbers and only
@@ -178,7 +185,7 @@ Every format uses the same binary envelope, including JSON:
 | Bytes | Meaning |
 | --- | --- |
 | 0–7 | Magic `FERRIC\0S` |
-| 8–9 | Little-endian schema version (`22`) |
+| 8–9 | Little-endian schema version (`23`) |
 | 10 | Codec: JSON `1`, CBOR `2` (`0`, `3`, `4` were removed codecs) |
 | 11 | Capability flags (`0`; unknown flags are rejected) |
 | 12–19 | Little-endian payload byte length |
@@ -261,7 +268,8 @@ Restoration checks symbol pools and value references; fact identities,
 timestamps and indexes; template slot types, allowed values, ranges,
 cardinalities, defaults and indexes; module and construct ownership; runtime
 rule metadata; graph ancestry and memory ownership; exact positive joins and
-their bindings; complete negative/exists support and NCC ownership; the numbers,
+their bindings; the rules, variables and tests of shared joins; complete
+negative/exists support and NCC ownership; the numbers,
 branches and subscribers of pattern nodes; token reverse indexes; activation
 identity, chronology, recency and strategy keys; and compiler-cache references.
 The splits retained for a constraint must divide their fact, pass the constant

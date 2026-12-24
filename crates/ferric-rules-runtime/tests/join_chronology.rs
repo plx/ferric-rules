@@ -86,11 +86,16 @@ fn removed_and_reused_token_slots_keep_creation_order_when_an_index_is_added_lat
     assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 32);
     engine.load_str(source(false)).unwrap();
     let ids: Vec<_> = (0..32).filter(|id| *id != 5).chain([100]).collect();
-    fire_gate(
-        &mut engine,
-        &expected_output(&ids, false, Strategy::Depth),
-        32,
-    );
+    // As in CLIPS 6.30, the late rule visits the matches that were there oldest
+    // first, but later ones before them, newest first.
+    let mut expected = expected_output(&ids, true, Strategy::Depth);
+    fire_gate(&mut engine, &expected, 32);
+    engine
+        .assert_ordered("item", vec![Value::Integer(1), Value::Integer(200)])
+        .unwrap();
+    expected.push_str("200 ");
+    engine.run(RunLimit::Unlimited).unwrap();
+    fire_gate(&mut engine, &expected, 33);
 }
 
 #[cfg(feature = "serde")]

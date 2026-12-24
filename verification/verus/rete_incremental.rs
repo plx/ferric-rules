@@ -2,7 +2,7 @@
 //!
 //! Models the join chain of `ReteNetwork` (crates/ferric-rules-core/src/rete.rs:
 //! `assert_fact`, `enter_pattern`, `right_activate`, `propagate_join_fact`,
-//! `emit_join_match`, `left_activate`, `awaits_arrival`, `retract_fact`),
+//! `emit_join_match`, `left_activate`, `hide_unmatched`, `retract_fact`),
 //! optionally followed by one negative node (`negative_left_activate`,
 //! `negative_right_activate`, `collect_match_retractions` /
 //! `apply_negative_retraction`, `cleanup_negative_memories_for_token`),
@@ -39,7 +39,7 @@
 //!   (same id, contents and tuple) and the new join tokens are exactly those
 //!   whose tuple mentions the asserted fact.
 //! * `theorem_retract_delta`: a retraction (`tokens_containing`, then
-//!   `retraction_roots`, then `remove_cascade` per root) removes exactly the
+//!   `retraction_roots`, then `collect_subtree` per root) removes exactly the
 //!   join tokens whose tuple mentions the retracted fact and leaves all other
 //!   join tokens unchanged.
 //! * The invariant `inv` (pattern nodes' facts exact; join tokens form a
@@ -84,7 +84,7 @@
 //!   of several memories, `PatternNode.memories`). `St.amem` holds the facts
 //!   that a node has matched so far. Production puts an asserted fact into its
 //!   alpha memories at once and hides it from the nodes that are still to come
-//!   (`awaits_arrival`, which looks only at the newest candidate); that this
+//!   (`hide_unmatched`, which looks only at the newest candidate); that this
 //!   gives a left activation the same candidates is not proved.
 //! * Every iteration order (matched facts, beta memory tokens, the order in
 //!   which a fact enters the pattern nodes, the order of unblocking transitions)
@@ -99,21 +99,21 @@
 //!   pattern nodes and to unblocking transitions is not modelled: it orders
 //!   activations but does not change memory contents.
 //! * Index narrowing (`collect_candidate_facts` /
-//!   `collect_candidate_parent_tokens`, rete.rs:2991/3019) is modelled by the
+//!   `collect_candidate_parent_tokens`, rete.rs:2602/3019) is modelled by the
 //!   full-scan fallback. The indexed path gives the same result only if an
 //!   index lookup returns every entry that passes the indexed equality test;
 //!   that index property is not proved here.
-//! * `remove_cascade` is modelled by its effect (the root and all of its
-//!   descendants, including pass-throughs of removed parents); its stack loop
-//!   and the reverse indexes `fact_to_tokens`, `parent_to_children` and
-//!   `fact_to_blocked` are modelled by the sets they index, not as data.
+//! * `collect_subtree` and the removal of the tokens that it lists are modelled
+//!   by their effect (the root and all of its descendants, including
+//!   pass-throughs of removed parents); the loop and the reverse indexes
+//!   `fact_to_tokens`, `parent_to_children` and `fact_to_blocked` are modelled by
+//!   the sets they index, not as data.
 //!   At this level the ancestor filter of `retraction_roots` is not load
-//!   bearing (cascading from every affected token removes the same set), so
-//!   the model does not check that production never cascades from a token
-//!   an earlier cascade already removed (the `debug_assert!` at
-//!   token.rs:169). Retraction is modelled by its final state; the negative
-//!   node's per-parent loops are modelled by their aggregate effect (they touch
-//!   distinct parents independently). Block-order chronology (primary
+//!   bearing (starting from every affected token removes the same set), so the
+//!   model does not check that production lists each token once
+//!   (`core_stores_token_store.rs` does). Retraction is modelled by its final
+//!   state; the negative node's per-parent loops are modelled by their aggregate
+//!   effect (they touch distinct parents independently). Block-order chronology (primary
 //!   blockers, `allocate_block_order`) is not modelled: it orders
 //!   transitions and activations but does not change memory contents.
 //! * The token store is split by owner into join tokens (`tokens`) and
@@ -121,7 +121,8 @@
 //! * Scope: one chain of joins with at most one negative node, placed last
 //!   and below at least one join (`net_wf`). Not modelled: a negative node
 //!   with descendants or directly under the root, terminal nodes and the
-//!   agenda (activations), predicate/NCC/exists nodes, NCC batching, rule
+//!   agenda (activations), predicate/NCC/exists nodes, tests that the host
+//!   evaluates (`host_tests`, `search`), nodes with several children, rule
 //!   installation/removal, `clear_working_memory`.
 //! * Ghost state: `St.root` and `St.clock`.
 //!
@@ -149,7 +150,7 @@ pub type TokenId = nat;
 
 /// Compiled network shape: the root (level 0) followed by joins `1..=n`,
 /// each the only child of the previous one (`BetaNode::Root` / `BetaNode::Join`,
-/// crates/ferric-rules-core/src/beta.rs:407). Join `k` is entered from
+/// crates/ferric-rules-core/src/beta.rs:522). Join `k` is entered from
 /// pattern node `alpha_of(k)` (`BetaNode::Join.pattern`); several joins may be
 /// entered from the same one (`PatternNode.subscribers`).
 #[verifier::reject_recursive_types(V)]
@@ -164,15 +165,15 @@ pub struct Net<V> {
     /// the proofs use the id for a fact that a node does not see yet.
     pub alpha: spec_fn(nat, FactId, V) -> bool,
     /// `evaluate_join(fact, Some(parent), tests)` of join `k`
-    /// (crates/ferric-rules-core/src/rete.rs:3044), over the parent token's
+    /// (crates/ferric-rules-core/src/rete.rs:2627), over the parent token's
     /// data (abstracting its bindings) and the fact's data.
     pub test: spec_fn(nat, Seq<V>, V) -> bool,
-    /// Whether a negative node (`BetaNode::Negative`, beta.rs:438) follows
+    /// Whether a negative node (`BetaNode::Negative`, beta.rs:564) follows
     /// join `n` as level `n + 1`, as in `(a ?x) ... (not (c ?x))`.
     pub neg: bool,
     /// The negative node's `pattern`.
     pub neg_alpha: nat,
-    /// The negative node's join tests (`evaluate_pattern`, rete.rs:3170,
+    /// The negative node's join tests (`evaluate_pattern`, rete.rs:2710,
     /// non-sequence branch) over the parent's data and the fact's data.
     pub neg_test: spec_fn(Seq<V>, V) -> bool,
 }
@@ -214,7 +215,7 @@ pub struct Tok<V> {
 /// (`pts`); keys are fresh across both, as in the single production store.
 /// `blocked` / `unblocked` are `NegativeMemory.blocked` / `.unblocked`
 /// (crates/ferric-rules-core/src/negative.rs:41). Ghost: `root` (the token
-/// made by `seed_root_token`, crates/ferric-rules-core/src/rete.rs:566) and
+/// made by `seed_root_token`, crates/ferric-rules-core/src/rete.rs:516) and
 /// `clock` (scheduler time).
 pub struct St<V> {
     pub wm: Map<FactId, V>,
@@ -231,7 +232,7 @@ pub struct St<V> {
 // ---------------------------------------------------------------------------
 // Production algorithm (positive join chain)
 // ---------------------------------------------------------------------------
-/// Models `NetworkDrive::propagate_join_fact` (crates/ferric-rules-core/src/rete.rs:1664),
+/// Models `NetworkDrive::propagate_join_fact` (crates/ferric-rules-core/src/rete.rs:1488),
 /// non-sequence branch: skip a parent that is gone, reject when the join
 /// tests fail, otherwise emit one token.
 pub open spec fn join_fact<V>(
@@ -255,12 +256,12 @@ pub open spec fn join_fact<V>(
     }
 }
 
-/// Models `NetworkDrive::emit_join_match` (crates/ferric-rules-core/src/rete.rs:1728):
+/// Models `NetworkDrive::emit_join_match` (crates/ferric-rules-core/src/rete.rs:1669):
 /// build the child token (parent bindings extended by the fact), insert it in
-/// the token store (`TokenStore::insert`, token.rs:80) and in the join's beta
+/// the token store (`TokenStore::insert`, token.rs:88) and in the join's beta
 /// memory (`BetaMemory::insert_indexed`, beta.rs:292), then
-/// `propagate_token` (rete.rs:2779) to the only child: the next join is
-/// left-activated (`propagate_to_child`, rete.rs:2891); after the last join
+/// `propagate_token` (rete.rs:2439) to the only child: the next join is
+/// left-activated (`propagate_to_child`, rete.rs:2474); after the last join
 /// the child is the negative node (`negative_left_activate`) when there is
 /// one, else the terminal node (activations are not modelled).
 pub open spec fn emit<V>(net: Net<V>, sc: Sched, s: St<V>, k: nat, p: TokenId, g: FactId) -> St<V>
@@ -293,12 +294,12 @@ pub open spec fn emit<V>(net: Net<V>, sc: Sched, s: St<V>, k: nat, p: TokenId, g
 }
 
 /// A pass-through token of the negative node: no fact, the parent's
-/// bindings (`negative_left_activate`, crates/ferric-rules-core/src/rete.rs:1867-1872).
+/// bindings (`store_passthrough`, crates/ferric-rules-core/src/rete.rs:704).
 pub open spec fn pt_tok<V>(net: Net<V>, d: Seq<V>, p: TokenId) -> Tok<V> {
     Tok { fact: None, data: d, parent: Some(p), owner: net.n + 1 }
 }
 
-/// Models `NetworkDrive::negative_left_activate` (crates/ferric-rules-core/src/rete.rs:1796):
+/// Models `NetworkDrive::negative_left_activate` (crates/ferric-rules-core/src/rete.rs:1790):
 /// collect the facts of the negative node's alpha memory that pass its tests
 /// (full-scan path of `collect_candidate_facts`); with none, insert a
 /// pass-through token into the token store and the node's beta memory and
@@ -324,7 +325,7 @@ pub open spec fn neg_left<V>(net: Net<V>, sc: Sched, s: St<V>, t: TokenId) -> St
     }
 }
 
-/// Models `NetworkDrive::negative_right_activate` (crates/ferric-rules-core/src/rete.rs:1895)
+/// Models `NetworkDrive::negative_right_activate` (crates/ferric-rules-core/src/rete.rs:1875)
 /// for fact `f`, with `block_parent` for every parent whose test passes
 /// (`matching_parents`): a blocked one records `f` as a further blocker; an
 /// unblocked one, which has the same data as its pass-through, becomes blocked
@@ -362,10 +363,10 @@ pub open spec fn neg_right<V>(net: Net<V>, s: St<V>, f: FactId) -> St<V> {
     }
 }
 
-/// Models `NetworkDrive::left_activate` (crates/ferric-rules-core/src/rete.rs:1759):
+/// Models `NetworkDrive::left_activate` (crates/ferric-rules-core/src/rete.rs:1755):
 /// a missing parent token returns early; otherwise the candidate facts of the
-/// join's alpha memory (`collect_candidate_facts`, rete.rs:2991, full-scan
-/// path, without a fact that `awaits_arrival` hides from the join's pattern
+/// join's alpha memory (`collect_candidate_facts`, rete.rs:2574, full-scan
+/// path, without a fact that `hide_unmatched` hides from the join's pattern
 /// node) are enumerated in scheduler order and each is offered to
 /// `propagate_join_fact`.
 pub open spec fn left_activate<V>(net: Net<V>, sc: Sched, s: St<V>, k: nat, t: TokenId) -> St<V>
@@ -382,7 +383,7 @@ pub open spec fn left_activate<V>(net: Net<V>, sc: Sched, s: St<V>, k: nat, t: T
 }
 
 /// The `for fact_id in fact_ids` loop of `left_activate`
-/// (crates/ferric-rules-core/src/rete.rs:1780-1786), including the
+/// (crates/ferric-rules-core/src/rete.rs:1755), including the
 /// `fact_base.get(fact_id) else continue` guard.
 pub open spec fn left_loop<V>(
     net: Net<V>,
@@ -408,7 +409,7 @@ pub open spec fn left_loop<V>(
 
 /// Models the loop of `NetworkDrive::right_activate` over the parent tokens
 /// that `right_parent_candidates` returned
-/// (crates/ferric-rules-core/src/rete.rs:1625), join arm.
+/// (crates/ferric-rules-core/src/rete.rs:726), join arm.
 pub open spec fn right_loop<V>(
     net: Net<V>,
     sc: Sched,
@@ -427,7 +428,7 @@ pub open spec fn right_loop<V>(
 }
 
 /// Models the join arm of `NetworkDrive::enter_pattern`
-/// (crates/ferric-rules-core/src/rete.rs:1047) from join `k` on: the
+/// (crates/ferric-rules-core/src/rete.rs:1168) from join `k` on: the
 /// joins entered from pattern node `a`, newest first, each with the parent
 /// tokens that its parent memory holds by then. A join is newer than the joins
 /// it descends from, so the levels go down.
@@ -455,14 +456,14 @@ pub open spec fn enter_joins<V>(
 }
 
 /// Pattern node `a` starts to see fact `f`: `Arriving::place` reaches its place
-/// (crates/ferric-rules-core/src/rete.rs:1047), so that
-/// `awaits_arrival` no longer hides the fact in its alpha memory.
+/// (crates/ferric-rules-core/src/rete.rs:1168), so that
+/// `hide_unmatched` no longer hides the fact in its alpha memory.
 pub open spec fn admit<V>(s: St<V>, a: nat, f: FactId) -> St<V> {
     St { amem: s.amem.insert(a, s.amem[a].insert(f)), ..s }
 }
 
 /// Models `NetworkDrive::enter_pattern`
-/// (crates/ferric-rules-core/src/rete.rs:1047) for pattern node `a`.
+/// (crates/ferric-rules-core/src/rete.rs:1168) for pattern node `a`.
 /// The negative node is created after every join of its chain (its ancestors),
 /// so it is right-activated first.
 pub open spec fn enter_pattern<V>(net: Net<V>, sc: Sched, s: St<V>, a: nat, f: FactId) -> St<V> {
@@ -494,15 +495,15 @@ pub open spec fn enter_patterns<V>(
 
 /// The pattern nodes whose alpha memory accepts fact `f` with data `v`
 /// (`AlphaNetwork::assert_fact`, crates/ferric-rules-core/src/alpha.rs:609, then
-/// `ReteNetwork::pattern_nodes`, crates/ferric-rules-core/src/rete.rs:756).
+/// `ReteNetwork::pattern_nodes`, crates/ferric-rules-core/src/rete.rs:794).
 pub open spec fn accepting<V>(net: Net<V>, f: FactId, v: V) -> Set<nat> {
     net.alphas.filter(|a: nat| (net.alpha)(a, f, v))
 }
 
-/// Models `NetworkDrive::assert_fact` (crates/ferric-rules-core/src/rete.rs:1000)
+/// Models `NetworkDrive::assert_fact` (crates/ferric-rules-core/src/rete.rs:1074)
 /// for a chain of joins without sequence patterns. `s.wm` already holds `f` (the
 /// engine inserts the fact into the `FactBase` first:
-/// crates/ferric-rules-runtime/src/engine.rs:518). The order among the pattern
+/// crates/ferric-rules-runtime/src/engine.rs:684). The order among the pattern
 /// nodes is a scheduler choice (any order is covered, including production's).
 pub open spec fn assert_fact<V>(net: Net<V>, sc: Sched, s: St<V>, f: FactId) -> St<V> {
     let ps = (sc.ord)(s.clock, accepting(net, f, s.wm[f]));
@@ -510,7 +511,7 @@ pub open spec fn assert_fact<V>(net: Net<V>, sc: Sched, s: St<V>, f: FactId) -> 
 }
 
 /// The ancestor `d` parent links above `t` (the walk of
-/// `TokenStore::retraction_roots`, crates/ferric-rules-core/src/token.rs:243).
+/// `TokenStore::retraction_roots`, crates/ferric-rules-core/src/token.rs:265).
 pub open spec fn anc<V>(toks: Map<TokenId, Tok<V>>, t: TokenId, d: nat) -> TokenId
     decreases d,
 {
@@ -521,14 +522,14 @@ pub open spec fn anc<V>(toks: Map<TokenId, Tok<V>>, t: TokenId, d: nat) -> Token
     }
 }
 
-/// Models `TokenStore::tokens_containing` (crates/ferric-rules-core/src/token.rs:223):
+/// Models `TokenStore::tokens_containing` (crates/ferric-rules-core/src/token.rs:245):
 /// the `fact_to_tokens` index lists the tokens whose own fact is `f`.
 pub open spec fn tokens_containing<V>(toks: Map<TokenId, Tok<V>>, f: FactId) -> Set<TokenId> {
     toks.dom().filter(|t: TokenId| toks[t].fact == Some(f))
 }
 
 /// Models the per-token test of `TokenStore::retraction_roots`
-/// (crates/ferric-rules-core/src/token.rs:243): no ancestor on the parent
+/// (crates/ferric-rules-core/src/token.rs:265): no ancestor on the parent
 /// chain is affected.
 pub open spec fn is_retraction_root<V>(
     toks: Map<TokenId, Tok<V>>,
@@ -539,15 +540,15 @@ pub open spec fn is_retraction_root<V>(
     &&& forall|d: nat| 1 <= d <= toks[t].owner ==> !affected.contains(#[trigger] anc(toks, t, d))
 }
 
-/// Models `TokenStore::retraction_roots` (crates/ferric-rules-core/src/token.rs:243).
+/// Models `TokenStore::retraction_roots` (crates/ferric-rules-core/src/token.rs:265).
 pub open spec fn retraction_roots<V>(toks: Map<TokenId, Tok<V>>, affected: Set<TokenId>) -> Set<
     TokenId,
 > {
     affected.filter(|t: TokenId| is_retraction_root(toks, affected, t))
 }
 
-/// The tokens removed by `TokenStore::remove_cascade(root)` for every root
-/// (crates/ferric-rules-core/src/token.rs:168; loop at rete.rs:1256-1259),
+/// The tokens that `TokenStore::collect_subtree(root)` lists for every root
+/// (crates/ferric-rules-core/src/token.rs:195; loop at rete/retract.rs:80),
 /// specified by its effect: each root and all of its descendants.
 pub open spec fn cascade<V>(toks: Map<TokenId, Tok<V>>, roots: Set<TokenId>) -> Set<TokenId> {
     toks.dom().filter(
@@ -559,20 +560,20 @@ pub open spec fn removed_by<V>(toks: Map<TokenId, Tok<V>>, f: FactId) -> Set<Tok
     cascade(toks, retraction_roots(toks, tokens_containing(toks, f)))
 }
 
-/// Models `NetworkDrive::retract_fact` (crates/ferric-rules-core/src/rete.rs:1230)
+/// Models `NetworkDrive::retract_fact` (crates/ferric-rules-core/src/rete/retract.rs:63)
 /// for a chain of joins, together with the engine's `FactBase::retract`
-/// (crates/ferric-rules-runtime/src/matching.rs:146, which runs first; the
+/// (crates/ferric-rules-runtime/src/matching.rs:149, which runs first; the
 /// drive receives the removed fact): steps 1-3 (tokens
 /// containing the fact, retraction roots, cascades), removal of each removed
-/// token from its owner's beta memory (`remove_indexed`, rete.rs:1297), and
+/// token from its owner's beta memory (`remove_indexed`, rete/retract.rs:174), and
 /// `AlphaNetwork::retract_fact` (alpha.rs:634; removing `f` from a memory
 /// that does not hold it is a no-op).
 ///
 /// With a negative node: the cascades also remove the pass-throughs of
-/// removed parents; `cleanup_negative_memories_for_token` (rete.rs:2155)
+/// removed parents; `cleanup_negative_memories_for_token` (rete.rs:2204)
 /// drops the negative-memory entries of removed parents; if the fact was in
 /// the negative node's alpha memory, `collect_match_retractions`
-/// (rete.rs:1984) and `apply_negative_retraction` (rete.rs:2077) remove it
+/// (rete.rs:1964) and `apply_negative_retraction` (rete.rs:2093) remove it
 /// from every surviving parent's blocker set, and every parent left with no
 /// blocker gets a new pass-through (`unblock_loop`, in scheduler order).
 /// Primary-blocker chronology is not modelled; it only orders transitions.
@@ -613,8 +614,8 @@ pub open spec fn retract_fact<V>(net: Net<V>, sc: Sched, s: St<V>, f: FactId) ->
     unblock_loop(net, sc, s_mid, (sc.ord)(s.clock, freed))
 }
 
-/// The negative transitions of `retract_fact` (rete.rs:1302-1305), each
-/// handled by `apply_negative_retraction` (rete.rs:2077): a parent that is
+/// The negative transitions of `retract_fact` (rete/retract.rs:63), each
+/// handled by `apply_negative_retraction` (rete.rs:2093): a parent that is
 /// still live and has no blocker left gets a pass-through token, recorded
 /// with `set_unblocked`.
 pub open spec fn unblock_loop<V>(net: Net<V>, sc: Sched, s: St<V>, ps: Seq<TokenId>) -> St<V>
@@ -640,7 +641,7 @@ pub open spec fn unblock_loop<V>(net: Net<V>, sc: Sched, s: St<V>, ps: Seq<Token
     }
 }
 
-/// Models `TokenStore::collect_all_facts` (crates/ferric-rules-core/src/token.rs:201)
+/// Models `TokenStore::collect_all_facts` (crates/ferric-rules-core/src/token.rs:223)
 /// for a token `k` levels deep: the facts on its parent chain, root first.
 pub open spec fn facts<V>(toks: Map<TokenId, Tok<V>>, t: TokenId, k: nat) -> Seq<FactId>
     decreases k,
@@ -1476,7 +1477,7 @@ pub proof fn lemma_right_loop<V>(
 }
 
 /// `net` as it matches while the pattern nodes in `w` have not seen fact `f`:
-/// what `awaits_arrival` hides from them is not in their alpha memories.
+/// what `hide_unmatched` hides from them is not in their alpha memories.
 pub open spec fn waiting<V>(net: Net<V>, f: FactId, w: Set<nat>) -> Net<V> {
     Net {
         alpha: |a: nat, g: FactId, v: V| (net.alpha)(a, g, v) && !(g == f && w.contains(a)),
@@ -3017,7 +3018,7 @@ pub proof fn lemma_declarative<V>(net: Net<V>, s: St<V>)
 // Initial state, operation sequences, main theorem
 // ---------------------------------------------------------------------------
 /// Empty working memory after `ReteNetwork::seed_root_token`
-/// (crates/ferric-rules-core/src/rete.rs:566): the root memory holds the one
+/// (crates/ferric-rules-core/src/rete.rs:516): the root memory holds the one
 /// empty-prefix token, every other memory is empty.
 pub open spec fn init<V>(net: Net<V>, root: TokenId) -> St<V> {
     St {
@@ -3049,7 +3050,7 @@ pub enum Op<V> {
 /// One engine operation. An assertion carries a fresh fact id (`FactBase`
 /// issues SlotMap keys; an id already present is treated as a no-op, which
 /// the engine never issues); retracting an absent id is rejected by the
-/// engine (`EngineError::FactNotFound`, engine.rs:967-982), modelled as a
+/// engine (`EngineError::FactNotFound`, engine.rs:1109-1126), modelled as a
 /// no-op.
 pub open spec fn step<V>(net: Net<V>, sc: Sched, s: St<V>, op: Op<V>) -> St<V> {
     match op {

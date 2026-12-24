@@ -1,63 +1,49 @@
 //! Verus models and unbounded proofs for the support-tracking memories of
-//! ferric-rules-core -- `NegativeMemory` (negative.rs), `ExistsMemory`
-//! (exists.rs), `NccMemory` (ncc.rs) -- and for the rete.rs call sites that
-//! drive them and own their pass-through tokens.
+//! ferric-rules-core -- `NegativeMemory` (negative.rs) and `ExistsMemory`
+//! (exists.rs) -- and for the rete.rs call sites that drive them and own their
+//! pass-through tokens. `ncc_memory.rs` does the same for groups of conditions.
 //!
 //! Check: `verus --crate-type=lib verification/verus/support_counting.rs`
-//! (126 functions verified, 0 errors, about 10 s).
+//! (80 functions verified, 0 errors).
 //!
 //! # What is modelled
-//! Sections 1-3: every operation of the three memories (including
+//! Sections 1-2: every operation of the two memories (including
 //! `validate_consistency`) is a spec function that follows the production
-//! code branch by branch; each cites `file:line`.  Sections 4-6: the rete.rs
-//! callers that keep pass-through tokens and propagate/retract downstream
+//! code branch by branch; each cites `file:line`.  Sections 3-4: the callers
+//! that keep pass-through tokens and propagate/retract downstream
 //! ("signals"): `negative_left_activate`, `negative_right_activate`,
 //! `retract_fact` (`collect_match_retractions`, parent cleanup,
 //! `apply_negative_retraction`), `exists_left_activate`,
-//! `exists_right_activate`, `apply_exists_retraction`,
-//! `ncc_left_activate`, `ncc_partner_apply_result`, and the two-phase NCC
-//! cascade (`collect_ncc_result_retractions`, parent cleanup,
-//! `apply_ncc_result_retraction`, then `ncc_left_activate`).
+//! `exists_right_activate`, `apply_exists_retraction`.
 //!
 //! # What is proved (arbitrary finite operation sequences, by induction)
-//! Memory level (`theorem_neg_sequences`, `theorem_ex_sequences`,
-//! `theorem_ncc_sequences`, `theorem_ncc_cascade`):
+//! Memory level (`theorem_neg_sequences`, `theorem_ex_sequences`):
 //! * From scratch: forward and reverse indexes equal `scratch_fwd`/`scratch_rev`
-//!   of the ground-truth set of (parent, blocker | support | result) pairs;
-//!   exists support counts and NCC result counts equal the from-scratch
-//!   cardinalities (`scratch_count`).
-//! * Order: negative blocker lists and NCC result lists are ordered by first
-//!   insertion; the primary blocker / primary result is the oldest survivor.
-//! * Return values are exact transitions: `remove_blocker`'s `now_unblocked`,
-//!   the caller tests on `add_support` (rete.rs:2713), `remove_support`
-//!   (rete.rs:2766) and `add_result` (rete.rs:2444), and `remove_result`'s
-//!   new count being 0 (only test callers), hold exactly when the parent's
-//!   ground-truth set goes non-empty <-> empty.
-//! * Counts: NCC `*count += 1` stays <= `usize::MAX` given the bound on
-//!   tracked results (see `ncc_pre`); the `*count > 0` guard of
-//!   `decrement_results` is always taken.  Exists counts are `HashSet::len`
-//!   (no arithmetic); the negative memory has no counter.
+//!   of the ground-truth set of (parent, blocker | support) pairs; exists support
+//!   counts equal the from-scratch cardinalities (`scratch_count`).
+//! * Order: negative blocker lists are ordered by first insertion; the primary
+//!   blocker is the oldest survivor.
+//! * Return values are exact transitions: `remove_blocker`'s `now_unblocked` and
+//!   the caller tests on `add_support` (rete.rs:2387) and `remove_support`
+//!   (rete.rs:2419) hold exactly when the parent's ground-truth set goes
+//!   non-empty <-> empty.
+//! * Exists counts are `HashSet::len` (no arithmetic); the negative memory has no
+//!   counter.
 //! * `remove_parent_token` deletes every entry of that parent in every map
 //!   and leaves all other parents' entries unchanged.
-//! * The NCC two-phase cascade passes through states with dangling primaries
-//!   (`ncc_core` only) and restores the settled invariant; the parents it
-//!   reports as unblocked are exactly the surviving parents whose result set
-//!   became empty, each once.
 //! * Per-memory block-list positions stay unique given fresh orders; the
-//!   dummy `0` orders passed by callers (rete.rs:1965, 2025, 2083, 2210) are
-//!   provably unused.  The `expect` at rete.rs:2018 and the index at
-//!   rete.rs:2523 cannot fail (chronology domain = blocked / primary domain).
+//!   dummy `0` orders passed by callers (rete.rs:1947, 2008) are
+//!   provably unused.  The `expect` at rete.rs:2001 cannot fail (chronology
+//!   domain = blocked).
 //! * The model of `validate_consistency` holds: for NegativeMemory at memory
-//!   level (given the caller obligations in `neg_pre`); for ExistsMemory and
-//!   NccMemory the cross-checks (satisfied => supported; unblocked => no
-//!   result count) are caller protocol and are proved at node level.
+//!   level (given the caller obligations in `neg_pre`); for ExistsMemory the
+//!   cross-check (satisfied => supported) is caller protocol and is proved at
+//!   node level.
 //!
-//! Node level (`theorem_neg_node_sequences`, `theorem_ex_node_sequences`,
-//! `theorem_ncc_node_sequences`):
-//! * A parent has a pass-through iff it is live (admitted, for NCC) and its
-//!   ground-truth blocker set is empty (negative, NCC) / its ground-truth
-//!   support set is non-empty (exists); stored sets equal the from-scratch
-//!   matches against the alpha memory (or live subnetwork results).
+//! Node level (`theorem_neg_node_sequences`, `theorem_ex_node_sequences`):
+//! * A live parent has a pass-through iff its ground-truth blocker set is empty
+//!   (negative) / its ground-truth support set is non-empty (exists); stored sets
+//!   equal the from-scratch matches against the alpha memory.
 //! * Every step emits `Propagate(p, pt)` exactly when p becomes unblocked /
 //!   supported and `Retract(p, pt)` exactly when a parent that stays live
 //!   becomes blocked / unsupported, with the recorded pass-through, and at
@@ -65,15 +51,11 @@
 //!   keeps its pass-through token (no silent replacement).
 //!   `validate_consistency` holds after every step.
 //!
-//! Section 7 replays production unit tests (negative.rs:403; ncc.rs tests),
-//! proves the dummy-order and chronology-lookup facts above, and shows on
-//! concrete scenarios that the node theorems have satisfiable preconditions
-//! and emit the expected signals: negative (Propagate, Retract, Propagate),
-//! exists (none, Propagate, Retract), NCC (Propagate, Retract), and an NCC
-//! retraction-cascade scenario (`example_ncc_cascade_scenario`: retracting
-//! the primary result migrates the block to the surviving result at a fresh
-//! order with no signal; retracting the survivor propagates a fresh
-//! pass-through).
+//! Section 5 replays a production unit test (negative.rs:415), proves the
+//! dummy-order and chronology-lookup facts above, and shows on concrete scenarios
+//! that the node theorems have satisfiable preconditions and emit the expected
+//! signals: negative (Propagate, Retract, Propagate) and exists (none, Propagate,
+//! Retract).
 //!
 //! # Abstractions
 //! * `HashMap`/`HashSet` -> vstd `Map`/`Set`; a loop over a `HashSet` uses an
@@ -81,23 +63,18 @@
 //! * `OrderedSet<K>` -> its abstract value, an insertion-ordered duplicate-free
 //!   `Seq` (`os_insert`/`os_remove`/`os_first`).  That the endpoint/linked-table
 //!   implementation in ordered_set.rs refines this is NOT proved here.
-//! * `TokenId`/`FactId` -> `int`; `usize` counts -> `nat` with explicit overflow
-//!   obligations; `u64` orders stay `u64`; the memories' `id` fields are omitted.
+//! * `TokenId`/`FactId` -> `int`; `u64` orders stay `u64`; the memories' `id`
+//!   fields are omitted.
 //! * Join tests (`evaluate_pattern`, `collect_candidate_facts`,
-//!   `collect_candidate_parent_tokens`) are a fixed relation `m: JoinRel`;
-//!   `find_ncc_owner_parent_token` is the owner passed in.  Node operations
-//!   take the sequences these produce and require that they enumerate exactly
-//!   the matching facts / parents (trusted).
+//!   `collect_candidate_parent_tokens`) are a fixed relation `m: JoinRel`.  Node
+//!   operations take the sequences these produce and require that they enumerate
+//!   exactly the matching facts / parents (trusted).
 //! * `allocate_block_order` is a counter (`next_order`); its renumbering path
-//!   at `u64::MAX` is excluded by preconditions.  The retraction models
-//!   (`neg_rf_apply`, `ncc_apply_all`) reserve one counter value per event,
-//!   whereas production allocates only for events that reach the allocation,
-//!   so the model's counter can run ahead of production's; only freshness is
-//!   used, which this preserves.  Pass-through ids are inputs.
-//! * NCC `admitted` (parents whose admission ran) also grows when a cascade
-//!   unblocks a parent, because production then calls `ncc_left_activate`
-//!   (rete.rs:2574) even if that parent's own left activation has not run
-//!   yet; for such a parent "unblocked" is defined by that production call.
+//!   at `u64::MAX` is excluded by preconditions.  The retraction model
+//!   (`neg_rf_apply`) reserves one counter value per event, whereas production
+//!   allocates only for events that reach the allocation, so the model's counter
+//!   can run ahead of production's; only freshness is used, which this preserves.
+//!   Pass-through ids are inputs.
 //! * Signals stand for `propagate_token` / `retract_token_cascade` calls; their
 //!   downstream effects are assumed not to touch the same node's memory within
 //!   one operation (true for an acyclic beta network).
@@ -107,14 +84,11 @@
 //! `external`, `assume_specification` or `exec_allows_no_decreases_clause`.
 //!
 //! # Known gaps
-//! * Not modelled: the NCC batch path (`pending_ncc_results`,
-//!   `drain_ncc_results` with reserved orders, `deferred_left`); only the
-//!   immediate path.
-//! * Negative and exists nodes that search for one match at a time
-//!   (`rete/search.rs`), with `ExistsMemory::set_support`.
+//! * Negative and exists nodes that search for one match at a time or have test
+//!   CEs behind them (`rete/search.rs`), with `ExistsMemory::set_support`.
 //! * Network-wide uniqueness of block orders across memories
 //!   (`validate_block_orders`) and the renumbering in `allocate_block_order`.
-//! * Node-level ordering (blockers in fact-assertion order, snapshot.rs:1602-1621);
+//! * Node-level ordering (blockers in fact-assertion order, snapshot.rs:1918);
 //!   only insertion order is proved, at memory level.
 //! * Node-level `clear`, serde snapshots, and the beta-memory / token-store side
 //!   of pass-through tokens.
@@ -128,7 +102,7 @@ verus! {
 // =====================================================================
 
 /// Opaque identifiers.  Production `TokenId`/`FactId` are slotmap keys
-/// (crates/ferric-rules-core/src/token.rs:18, fact.rs:172); only equality matters.
+/// (crates/ferric-rules-core/src/token.rs:20, fact.rs:172); only equality matters.
 pub type TokenId = int;
 
 pub type FactId = int;
@@ -547,7 +521,7 @@ pub proof fn lemma_scratch_rev<A, B>(m: Map<B, Set<A>>, pairs: Set<(A, B)>)
 }
 
 /// A block-list chronology value not used by any parent of this memory
-/// (what rete.rs:376 `allocate_block_order` hands out).
+/// (what rete.rs:444 `allocate_block_order` hands out).
 pub open spec fn fresh_order(m: Map<TokenId, u64>, o: u64) -> bool {
     forall|q: TokenId| #[trigger] m.contains_key(q) ==> m[q] != o
 }
@@ -988,8 +962,8 @@ pub proof fn lemma_neg_clear(s: NegMem)
     lemma_neg_new();
 }
 
-/// Callers pass a dummy order (0) where it cannot be used: rete.rs:1965 adds a
-/// blocker to an already blocked parent; rete.rs:2025 removes a nonprimary
+/// Callers pass a dummy order (0) where it cannot be used: rete.rs:1947 adds a
+/// blocker to an already blocked parent; rete.rs:2008 removes a nonprimary
 /// blocker.  Both are order-independent.
 pub proof fn lemma_neg_order_irrelevant(s: NegMem, p: TokenId, f: FactId, o1: u64, o2: u64)
     requires
@@ -1288,10 +1262,10 @@ pub open spec fn neg_abs_step(a: NegAbs, op: NegOp) -> NegAbs {
 
 /// Caller obligations, discharged by the rete.rs call sites (see Section 4):
 /// a parent gains blockers only after its pass-through entry is removed
-/// (rete.rs:1971-1972) or when it has none (rete.rs:1885-1889, 1965);
-/// it is marked unblocked only when it has no blockers (rete.rs:1865-1876,
-/// 1483-1507); every block-list position that is actually stored comes from
-/// `allocate_block_order` (rete.rs:1884, 1969, 1745).
+/// (rete.rs:1953) or when it has none (rete.rs:1867);
+/// it is marked unblocked only when it has no blockers (`pass_on`, rete.rs:2154);
+/// every block-list position that is actually stored comes from
+/// `allocate_block_order` (rete.rs:1864, 1681, 1839).
 pub open spec fn neg_pre(s: NegMem, op: NegOp) -> bool {
     match op {
         NegOp::AddBlocker(p, f, o) => !s.unblocked.contains_key(p) && (!s.blocked.contains_key(p)
@@ -1804,8 +1778,8 @@ pub open spec fn ex_abs_run(ops: Seq<ExOp>) -> Set<(TokenId, FactId)>
 
 /// One step preserves wf and refinement.  The values returned by
 /// `add_support` / `remove_support` are the from-scratch counts, and the
-/// caller's transition tests (rete.rs:2713 `old == 0 && new > 0`,
-/// rete.rs:2766 `was_removed && new == 0`) hold exactly on the
+/// caller's transition tests (rete.rs:2387 `old == 0 && new > 0`,
+/// rete.rs:2419 `was_removed && new == 0`) hold exactly on the
 /// empty <-> non-empty transitions of the ground-truth support set.
 pub proof fn lemma_ex_step(s: ExMem, pairs: Set<(TokenId, FactId)>, op: ExOp)
     requires
@@ -1903,1782 +1877,7 @@ pub proof fn theorem_ex_sequences(ops: Seq<ExOp>)
 }
 
 // =====================================================================
-// Section 3. NccMemory (crates/ferric-rules-core/src/ncc.rs)
-// =====================================================================
-
-/// ncc.rs:39 `struct NccMemory` (`id` omitted).  `result_count` values are
-/// `usize` in production; here they are `nat` and the increment is proved
-/// to stay within `usize::MAX` (lemma_ncc_add_result).
-pub struct NccMem {
-    pub result_count: Map<TokenId, nat>,
-    pub result_owner: Map<TokenId, TokenId>,
-    pub parent_results: Map<TokenId, Seq<TokenId>>,
-    pub primary_result: Map<TokenId, TokenId>,
-    pub block_order: Map<TokenId, u64>,
-    pub unblocked: Map<TokenId, TokenId>,
-}
-
-/// ncc.rs:64 `NccMemory::new`
-pub open spec fn ncc_new() -> NccMem {
-    NccMem {
-        result_count: Map::empty(),
-        result_owner: Map::empty(),
-        parent_results: Map::empty(),
-        primary_result: Map::empty(),
-        block_order: Map::empty(),
-        unblocked: Map::empty(),
-    }
-}
-
-/// ncc.rs:198 `result_count`
-pub open spec fn ncc_result_count(s: NccMem, p: TokenId) -> nat {
-    if s.result_count.contains_key(p) {
-        s.result_count[p]
-    } else {
-        0
-    }
-}
-
-/// ncc.rs:79 `increment_results` (`entry(p).or_insert(0)`; `*count += 1`)
-pub open spec fn ncc_increment_results(s: NccMem, p: TokenId) -> (NccMem, nat) {
-    let c = ncc_result_count(s, p) + 1;
-    (NccMem { result_count: s.result_count.insert(p, c), ..s }, c)
-}
-
-/// ncc.rs:91 `add_result`; returns `(state, (old_count, new_count))`.
-pub open spec fn ncc_add_result(s: NccMem, p: TokenId, r: TokenId, order: u64) -> (
-    NccMem,
-    (nat, nat),
-) {
-    if s.result_owner.contains_key(r) {
-        // 97-100: an already tracked result changes nothing
-        let current = ncc_result_count(s, s.result_owner[r]);
-        (s, (current, current))
-    } else {
-        let old_count = ncc_result_count(s, p);  // 102
-        let (s1, new_count) = ncc_increment_results(s, p);  // 103
-        let prev = if s1.parent_results.contains_key(p) {
-            s1.parent_results[p]
-        } else {
-            Seq::<TokenId>::empty()
-        };
-        let s2 = NccMem {
-            result_owner: s1.result_owner.insert(r, p),  // 104
-            parent_results: s1.parent_results.insert(p, os_insert(prev, r)),  // 105-108
-            ..s1
-        };
-        let s3 = if old_count == 0 {
-            // 109-112
-            NccMem {
-                primary_result: s2.primary_result.insert(p, r),
-                block_order: s2.block_order.insert(p, order),
-                ..s2
-            }
-        } else {
-            s2
-        };
-        (s3, (old_count, new_count))
-    }
-}
-
-/// ncc.rs:119 `decrement_results`
-pub open spec fn ncc_decrement_results(s: NccMem, p: TokenId) -> (NccMem, nat) {
-    if s.result_count.contains_key(p) {
-        let c = s.result_count[p];
-        let new_count: nat = if c > 0 {
-            (c - 1) as nat
-        } else {
-            c
-        };  // 121-124
-        if new_count == 0 {
-            (NccMem { result_count: s.result_count.remove(p), ..s }, new_count)  // 125-127
-        } else {
-            (NccMem { result_count: s.result_count.insert(p, new_count), ..s }, new_count)
-        }
-    } else {
-        (s, 0)  // 129-131
-
-    }
-}
-
-/// ncc.rs:153 `remove_result_support`; returns `(state, Some((parent, new_count)))`.
-pub open spec fn ncc_remove_result_support(s: NccMem, r: TokenId) -> (NccMem, Option<
-    (TokenId, nat),
->) {
-    if !s.result_owner.contains_key(r) {
-        (s, None)  // 157 (`?`)
-
-    } else {
-        let p = s.result_owner[r];
-        let parent_results = if s.parent_results.contains_key(p) {
-            // 158-163
-            let rs = os_remove(s.parent_results[p], r);
-            if rs.len() == 0 {
-                s.parent_results.remove(p)
-            } else {
-                s.parent_results.insert(p, rs)
-            }
-        } else {
-            s.parent_results
-        };
-        let s1 = NccMem { result_owner: s.result_owner.remove(r), parent_results, ..s };
-        let (s2, c) = ncc_decrement_results(s1, p);  // 164
-        (s2, Some((p, c)))
-    }
-}
-
-/// ncc.rs:169 `reassign_primary`; returns `(state, still_blocked)`.
-pub open spec fn ncc_reassign_primary(s: NccMem, p: TokenId, order: u64) -> (NccMem, bool) {
-    if s.parent_results.contains_key(p) && s.parent_results[p].len() > 0 {
-        // 170-178: the oldest surviving result becomes primary
-        (
-            NccMem {
-                primary_result: s.primary_result.insert(p, s.parent_results[p][0]),
-                block_order: s.block_order.insert(p, order),
-                ..s
-            },
-            true,
-        )
-    } else {
-        // 180-182
-        (
-            NccMem {
-                primary_result: s.primary_result.remove(p),
-                block_order: s.block_order.remove(p),
-                ..s
-            },
-            false,
-        )
-    }
-}
-
-/// ncc.rs:140 `remove_result`
-pub open spec fn ncc_remove_result(s: NccMem, r: TokenId, order: u64) -> (NccMem, Option<
-    (TokenId, nat),
->) {
-    let (s1, removed) = ncc_remove_result_support(s, r);  // 145
-    match removed {
-        None => (s1, None),
-        Some(pc) => if s1.primary_result.get(pc.0) == Some(r) {
-            (ncc_reassign_primary(s1, pc.0, order).0, removed)  // 146-148
-        } else {
-            (s1, removed)
-        },
-    }
-}
-
-/// ncc.rs:206 `set_unblocked`
-pub open spec fn ncc_set_unblocked(s: NccMem, p: TokenId, pt: TokenId) -> NccMem {
-    NccMem { unblocked: s.unblocked.insert(p, pt), ..s }
-}
-
-/// ncc.rs:219 `remove_unblocked`
-pub open spec fn ncc_remove_unblocked(s: NccMem, p: TokenId) -> (NccMem, Option<TokenId>) {
-    (NccMem { unblocked: s.unblocked.remove(p), ..s }, s.unblocked.get(p))
-}
-
-/// ncc.rs:227 `is_blocked`
-pub open spec fn ncc_is_blocked(s: NccMem, p: TokenId) -> bool {
-    ncc_result_count(s, p) > 0
-}
-
-/// The `for result in &results { self.result_owner.remove(result); }` loop.
-pub open spec fn remove_all_keys<K, V>(m: Map<K, V>, ks: Seq<K>) -> Map<K, V>
-    decreases ks.len(),
-{
-    if ks.len() == 0 {
-        m
-    } else {
-        remove_all_keys(m, ks.drop_last()).remove(ks.last())
-    }
-}
-
-/// ncc.rs:232 `remove_parent_token`
-pub open spec fn ncc_remove_parent_token(s: NccMem, p: TokenId) -> NccMem {
-    let result_owner = if s.parent_results.contains_key(p) {
-        remove_all_keys(s.result_owner, s.parent_results[p])  // 234-238
-    } else {
-        s.result_owner
-    };
-    NccMem {
-        result_count: s.result_count.remove(p),  // 233
-        result_owner,
-        parent_results: s.parent_results.remove(p),  // 234
-        primary_result: s.primary_result.remove(p),  // 239
-        block_order: s.block_order.remove(p),  // 240
-        unblocked: s.unblocked.remove(p),  // 241
-    }
-}
-
-/// ncc.rs:245 `clear`
-pub open spec fn ncc_clear(s: NccMem) -> NccMem {
-    ncc_new()
-}
-
-/// ncc.rs:256 `is_empty`
-pub open spec fn ncc_is_empty(s: NccMem) -> bool {
-    s.result_count.is_empty() && s.result_owner.is_empty() && s.unblocked.is_empty()
-        && s.parent_results.is_empty() && s.primary_result.is_empty() && s.block_order.is_empty()
-}
-
-pub proof fn lemma_remove_all_keys<K, V>(m: Map<K, V>, ks: Seq<K>)
-    ensures
-        forall|k: K| #[trigger]
-            remove_all_keys(m, ks).contains_key(k) <==> (m.contains_key(k) && !ks.contains(k)),
-        forall|k: K| #[trigger]
-            remove_all_keys(m, ks).contains_key(k) ==> remove_all_keys(m, ks)[k] == m[k],
-    decreases ks.len(),
-{
-    if ks.len() == 0 {
-        assert(remove_all_keys(m, ks) == m);
-    } else {
-        let prev = remove_all_keys(m, ks.drop_last());
-        lemma_remove_all_keys(m, ks.drop_last());
-        assert(remove_all_keys(m, ks) == prev.remove(ks.last()));
-        assert forall|k: K| #[trigger] ks.contains(k) <==> (ks.drop_last().contains(k) || k == ks.last()) by {
-            if ks.contains(k) {
-                let i = choose|i: int| 0 <= i < ks.len() && ks[i] == k;
-                if i < ks.len() - 1 {
-                    assert(ks.drop_last()[i] == k);
-                }
-            }
-            if ks.drop_last().contains(k) {
-                let i = choose|i: int| 0 <= i < ks.drop_last().len() && ks.drop_last()[i] == k;
-                assert(ks[i] == k);
-            }
-            if k == ks.last() {
-                assert(ks[ks.len() - 1] == k);
-            }
-        }
-    }
-}
-
-// ----------------------------- invariants -----------------------------
-pub open spec fn ncc_fwd(s: NccMem, p: TokenId, r: TokenId) -> bool {
-    s.parent_results.contains_key(p) && s.parent_results[p].contains(r)
-}
-
-pub open spec fn ncc_owns(s: NccMem, p: TokenId, r: TokenId) -> bool {
-    s.result_owner.contains_key(r) && s.result_owner[r] == p
-}
-
-/// Holds in every state, including in the middle of the two-phase cascade
-/// (rete.rs:2490-2575) when a removed primary is still recorded.
-pub open spec fn ncc_core(s: NccMem) -> bool {
-    &&& s.result_count.dom() == s.parent_results.dom()
-    &&& s.block_order.dom() == s.primary_result.dom()
-    &&& forall|p: TokenId| #[trigger]
-        s.result_count.contains_key(p) ==> {
-            &&& s.result_count[p] > 0
-            &&& s.parent_results[p].no_duplicates()
-            &&& s.parent_results[p].len() == s.result_count[p]
-            &&& s.primary_result.contains_key(p)
-        }
-    &&& forall|p: TokenId, r: TokenId|
-        #![trigger ncc_fwd(s, p, r)]
-        #![trigger ncc_owns(s, p, r)]
-        ncc_fwd(s, p, r) <==> ncc_owns(s, p, r)
-    &&& s.block_order.is_injective()
-}
-
-/// `p`'s primary bookkeeping is settled: recorded only while `p` has
-/// results, and then it is the oldest of them.
-pub open spec fn ncc_settled(s: NccMem, p: TokenId) -> bool {
-    s.primary_result.contains_key(p) ==> s.result_count.contains_key(p) && s.primary_result[p]
-        == s.parent_results[p][0]
-}
-
-pub open spec fn ncc_wf(s: NccMem) -> bool {
-    ncc_core(s) && forall|p: TokenId| #[trigger] ncc_settled(s, p)
-}
-
-pub open spec fn ncc_disjoint(s: NccMem) -> bool {
-    forall|p: TokenId| #[trigger] s.unblocked.contains_key(p) ==> !s.result_count.contains_key(p)
-}
-
-pub open spec fn ncc_valid(s: NccMem) -> bool {
-    ncc_wf(s) && ncc_disjoint(s)
-}
-
-/// ncc.rs:335-344 `per_parent_results[p]`: tracked results owned by `p`.
-pub open spec fn ncc_tracked(s: NccMem, p: TokenId) -> nat {
-    ncc_owned_set(s, p).len()
-}
-
-pub open spec fn ncc_owned_set(s: NccMem, p: TokenId) -> Set<TokenId> {
-    s.result_owner.dom().filter(|r: TokenId| s.result_owner[r] == p)
-}
-
-/// Literal model of ncc.rs:274 `validate_consistency` returning `Ok(())`.
-pub open spec fn ncc_validate_consistency(s: NccMem) -> bool {
-    &&& s.result_count.len() == s.parent_results.len()  // 275-279
-    &&& s.result_count.len() == s.primary_result.len()  // 280-284
-    &&& s.result_count.len() == s.block_order.len()  // 285-289
-    &&& forall|p: TokenId| #[trigger]
-        s.result_count.contains_key(p) ==> {
-            // 290-315
-            &&& s.parent_results.contains_key(p)
-            &&& s.parent_results[p].len() == s.result_count[p]
-            &&& s.primary_result.contains_key(p)
-            &&& s.parent_results[p].contains(s.primary_result[p])
-            &&& os_first(s.parent_results[p]) == Some(s.primary_result[p])
-            &&& s.block_order.contains_key(p)
-            &&& forall|r: TokenId| #[trigger]
-                s.parent_results[p].contains(r) ==> s.result_owner.get(r) == Some(p)
-        }
-    &&& forall|p: TokenId| #[trigger]
-        s.unblocked.contains_key(p) ==> !s.result_count.contains_key(p)  // 317-323
-    &&& forall|p: TokenId| #[trigger]
-        s.result_count.contains_key(p) ==> s.result_count[p] > 0  // 326-332
-    &&& forall|r: TokenId| #[trigger]
-        s.result_owner.contains_key(r) ==> s.result_count.contains_key(s.result_owner[r])  // 336-344
-    &&& forall|p: TokenId| #[trigger]
-        s.result_count.contains_key(p) ==> ncc_tracked(s, p) == s.result_count[p]  // 347-354
-
-}
-
-/// The results owned by `p`, as a set, are exactly `parent_results[p]`.
-pub proof fn lemma_ncc_tracked(s: NccMem, p: TokenId)
-    requires
-        ncc_core(s),
-        s.result_count.contains_key(p),
-    ensures
-        ncc_owned_set(s, p) == s.parent_results[p].to_set(),
-        ncc_tracked(s, p) == s.result_count[p],
-{
-    let fs = ncc_owned_set(s, p);
-    assert forall|r: TokenId| #[trigger] fs.contains(r) <==> s.parent_results[p].to_set().contains(r) by {
-        assert(ncc_fwd(s, p, r) <==> ncc_owns(s, p, r));
-    }
-    assert(fs =~= s.parent_results[p].to_set());
-    s.parent_results[p].unique_seq_to_set();
-}
-
-pub proof fn lemma_ncc_valid_implies_validate(s: NccMem)
-    requires
-        ncc_valid(s),
-    ensures
-        ncc_validate_consistency(s),
-{
-    assert(s.primary_result.dom() =~= s.result_count.dom()) by {
-        assert forall|p: TokenId| s.primary_result.contains_key(p) implies s.result_count.contains_key(
-            p,
-        ) by {
-            assert(ncc_settled(s, p));
-        }
-    }
-    assert forall|p: TokenId| #[trigger] s.result_count.contains_key(p) implies {
-        &&& s.parent_results.contains_key(p)
-        &&& s.parent_results[p].len() == s.result_count[p]
-        &&& s.primary_result.contains_key(p)
-        &&& s.parent_results[p].contains(s.primary_result[p])
-        &&& os_first(s.parent_results[p]) == Some(s.primary_result[p])
-        &&& s.block_order.contains_key(p)
-        &&& forall|r: TokenId| #[trigger]
-            s.parent_results[p].contains(r) ==> s.result_owner.get(r) == Some(p)
-    } by {
-        assert(ncc_settled(s, p));
-        assert(s.parent_results[p].contains(s.parent_results[p][0]));
-        assert forall|r: TokenId| #[trigger] s.parent_results[p].contains(r) implies s.result_owner.get(
-            r,
-        ) == Some(p) by {
-            assert(ncc_fwd(s, p, r));
-        }
-    }
-    assert forall|r: TokenId| #[trigger] s.result_owner.contains_key(r) implies s.result_count.contains_key(
-        s.result_owner[r],
-    ) by {
-        assert(ncc_owns(s, s.result_owner[r], r));
-    }
-    assert forall|p: TokenId| #[trigger] s.result_count.contains_key(p) implies ncc_tracked(s, p)
-        == s.result_count[p] by {
-        lemma_ncc_tracked(s, p);
-    }
-}
-
-pub proof fn lemma_ncc_new()
-    ensures
-        ncc_valid(ncc_new()),
-        ncc_is_empty(ncc_new()),
-{
-    let s = ncc_new();
-    assert(s.result_count.dom() =~= Set::empty());
-    assert(s.parent_results.dom() =~= Set::empty());
-    assert(s.primary_result.dom() =~= Set::empty());
-    assert(s.block_order.dom() =~= Set::empty());
-    assert(s.result_owner.dom() =~= Set::empty());
-    assert(s.unblocked.dom() =~= Set::empty());
-}
-
-/// Every count is bounded by the number of tracked result tokens.
-pub proof fn lemma_ncc_count_bound(s: NccMem, p: TokenId)
-    requires
-        ncc_core(s),
-    ensures
-        ncc_result_count(s, p) <= s.result_owner.len(),
-{
-    if s.result_count.contains_key(p) {
-        lemma_ncc_tracked(s, p);
-        let fs = ncc_owned_set(s, p);
-        assert(fs.subset_of(s.result_owner.dom()));
-        vstd::set_lib::lemma_len_subset(fs, s.result_owner.dom());
-    }
-}
-
-// ------------------------ per-operation lemmas ------------------------
-pub proof fn lemma_ncc_add_result(s: NccMem, p: TokenId, r: TokenId, o: u64)
-    requires
-        ncc_wf(s),
-        !s.result_owner.contains_key(r) && ncc_result_count(s, p) == 0 ==> fresh_order(
-            s.block_order,
-            o,
-        ),
-    ensures
-        ({
-            let (t, (old_c, new_c)) = ncc_add_result(s, p, r, o);
-            let fresh = !s.result_owner.contains_key(r);
-            &&& ncc_wf(t)
-            &&& ncc_disjoint(s) && (fresh ==> !s.unblocked.contains_key(p)) ==> ncc_disjoint(t)
-            &&& forall|q: TokenId, x: TokenId| #[trigger]
-                ncc_fwd(t, q, x) <==> (ncc_fwd(s, q, x) || (fresh && q == p && x == r))
-            &&& t.unblocked == s.unblocked
-            &&& !fresh ==> t == s && old_c == new_c
-            // the increment cannot overflow: old count <= tracked results
-            &&& fresh ==> old_c == ncc_result_count(s, p) && new_c == old_c + 1 && old_c
-                <= s.result_owner.len() && t.result_owner == s.result_owner.insert(r, p)
-            &&& fresh ==> t.parent_results[p] == os_insert(
-                if s.parent_results.contains_key(p) {
-                    s.parent_results[p]
-                } else {
-                    Seq::empty()
-                },
-                r,
-            )
-            &&& forall|q: TokenId| #[trigger]
-                s.result_count.contains_key(q) && q != p ==> t.result_count.contains_key(q)
-                    && t.parent_results[q] == s.parent_results[q] && t.primary_result[q]
-                    == s.primary_result[q] && t.block_order[q] == s.block_order[q]
-            &&& forall|q: TokenId| #[trigger]
-                t.result_count.contains_key(q) ==> s.result_count.contains_key(q) || q == p
-            &&& fresh && ncc_result_count(s, p) == 0 ==> t.block_order[p] == o
-            &&& s.result_count.contains_key(p) ==> t.block_order[p] == s.block_order[p]
-                && t.primary_result[p] == s.primary_result[p]
-        }),
-{
-    let (t, (old_c, new_c)) = ncc_add_result(s, p, r, o);
-    if !s.result_owner.contains_key(r) {
-        lemma_ncc_count_bound(s, p);
-        let prev = if s.parent_results.contains_key(p) {
-            s.parent_results[p]
-        } else {
-            Seq::<TokenId>::empty()
-        };
-        lemma_os_insert(prev, r);
-        assert(!prev.contains(r)) by {
-            if prev.contains(r) {
-                assert(ncc_fwd(s, p, r));
-            }
-        }
-        assert(t.result_count.dom() =~= s.result_count.dom().insert(p));
-        assert(t.parent_results.dom() =~= s.parent_results.dom().insert(p));
-        if s.result_count.contains_key(p) {
-            assert(t.primary_result == s.primary_result);
-            assert(t.block_order == s.block_order);
-        } else {
-            assert(t.primary_result.dom() =~= s.primary_result.dom().insert(p));
-            assert(t.block_order.dom() =~= s.block_order.dom().insert(p));
-            assert(!s.primary_result.contains_key(p)) by {
-                if s.primary_result.contains_key(p) {
-                    assert(ncc_settled(s, p));
-                }
-            }
-            assert(prev.len() == 0);
-        }
-        assert forall|q: TokenId, x: TokenId| #[trigger]
-            ncc_fwd(t, q, x) <==> (ncc_fwd(s, q, x) || (q == p && x == r)) by {
-            if q == p {
-                assert(t.parent_results[p].contains(x) <==> (prev.contains(x) || x == r));
-            }
-        }
-        assert forall|q: TokenId, x: TokenId|
-            #![trigger ncc_fwd(t, q, x)]
-            #![trigger ncc_owns(t, q, x)]
-            ncc_fwd(t, q, x) <==> ncc_owns(t, q, x) by {
-            assert(ncc_fwd(s, q, x) <==> ncc_owns(s, q, x));
-        }
-        assert forall|q: TokenId| #[trigger] ncc_settled(t, q) by {
-            assert(ncc_settled(s, q));
-        }
-        assert forall|x: TokenId, y: TokenId|
-            x != y && t.block_order.dom().contains(x) && t.block_order.dom().contains(
-                y,
-            ) implies #[trigger] t.block_order[x] != #[trigger] t.block_order[y] by {
-            if !s.result_count.contains_key(p) && (x == p || y == p) {
-                if x == p {
-                    assert(s.block_order.contains_key(y));
-                } else {
-                    assert(s.block_order.contains_key(x));
-                }
-            }
-        }
-    }
-}
-
-pub proof fn lemma_ncc_remove_result_support(s: NccMem, r: TokenId)
-    requires
-        ncc_core(s),
-    ensures
-        ({
-            let (t, res) = ncc_remove_result_support(s, r);
-            let p = s.result_owner[r];
-            &&& ncc_core(t)
-            &&& forall|q: TokenId, x: TokenId| #[trigger]
-                ncc_fwd(t, q, x) <==> (ncc_fwd(s, q, x) && x != r)
-            &&& t.primary_result == s.primary_result
-            &&& t.block_order == s.block_order
-            &&& t.unblocked == s.unblocked
-            &&& t.result_owner == s.result_owner.remove(r)
-            &&& res == if s.result_owner.contains_key(r) {
-                Some((p, ncc_result_count(t, p)))
-            } else {
-                None
-            }
-            // `decrement_results` always takes its `*count > 0` branch
-            &&& s.result_owner.contains_key(r) ==> s.result_count.contains_key(p)
-                && s.result_count[p] > 0
-            // only a removed primary unsettles its parent
-            &&& forall|q: TokenId| #[trigger]
-                ncc_settled(s, q) && !(s.result_owner.contains_key(r) && q == p
-                    && s.primary_result.contains_key(q) && s.primary_result[q] == r) ==> ncc_settled(
-                    t,
-                    q,
-                )
-            &&& forall|q: TokenId| #[trigger]
-                t.result_count.contains_key(q) ==> s.result_count.contains_key(q)
-            &&& forall|q: TokenId| #[trigger]
-                s.result_count.contains_key(q) && !(s.result_owner.contains_key(r) && q == p)
-                    ==> t.result_count.contains_key(q) && t.parent_results[q]
-                    == s.parent_results[q]
-            &&& s.result_owner.contains_key(r) && t.parent_results.contains_key(p)
-                ==> t.parent_results[p] == os_remove(s.parent_results[p], r)
-        }),
-{
-    let (t, res) = ncc_remove_result_support(s, r);
-    if s.result_owner.contains_key(r) {
-        let p = s.result_owner[r];
-        assert(ncc_owns(s, p, r));
-        assert(ncc_fwd(s, p, r));
-        let ps = s.parent_results[p];
-        lemma_os_remove(ps, r);
-        let nps = os_remove(ps, r);
-        if nps.len() == 0 {
-            assert(t.result_count.dom() =~= s.result_count.dom().remove(p));
-            assert(t.parent_results.dom() =~= s.parent_results.dom().remove(p));
-        } else {
-            assert(t.result_count.dom() =~= s.result_count.dom());
-            assert(t.parent_results.dom() =~= s.parent_results.dom());
-        }
-        assert forall|q: TokenId, x: TokenId| #[trigger]
-            ncc_fwd(t, q, x) <==> (ncc_fwd(s, q, x) && x != r) by {
-            if q == p {
-                if ps.contains(x) && x != r {
-                    assert(nps.contains(x));
-                }
-            }
-        }
-        assert forall|q: TokenId, x: TokenId|
-            #![trigger ncc_fwd(t, q, x)]
-            #![trigger ncc_owns(t, q, x)]
-            ncc_fwd(t, q, x) <==> ncc_owns(t, q, x) by {
-            assert(ncc_fwd(s, q, x) <==> ncc_owns(s, q, x));
-        }
-        assert forall|q: TokenId| #[trigger]
-            ncc_settled(s, q) && !(q == p && s.primary_result.contains_key(q)
-                && s.primary_result[q] == r) implies ncc_settled(t, q) by {
-            if q == p && s.primary_result.contains_key(q) {
-                assert(ps[0] != r);
-                assert(nps.len() > 0);
-            }
-        }
-    }
-}
-
-pub proof fn lemma_ncc_reassign_primary(s: NccMem, p: TokenId, o: u64)
-    requires
-        ncc_core(s),
-        s.parent_results.contains_key(p) ==> fresh_order(s.block_order, o),
-    ensures
-        ({
-            let (t, still) = ncc_reassign_primary(s, p, o);
-            &&& ncc_core(t)
-            &&& ncc_settled(t, p)
-            &&& forall|q: TokenId| q != p ==> (#[trigger] ncc_settled(t, q) == ncc_settled(s, q))
-            &&& still == s.parent_results.contains_key(p)
-            &&& t.result_count == s.result_count
-            &&& t.result_owner == s.result_owner
-            &&& t.parent_results == s.parent_results
-            &&& t.unblocked == s.unblocked
-            &&& still ==> t.block_order[p] == o
-            &&& forall|q: TokenId| #[trigger]
-                s.block_order.contains_key(q) && q != p ==> t.block_order.contains_key(q)
-                    && t.block_order[q] == s.block_order[q]
-            &&& forall|q: TokenId| #[trigger]
-                t.block_order.contains_key(q) ==> s.block_order.contains_key(q) || q == p
-        }),
-{
-    let (t, still) = ncc_reassign_primary(s, p, o);
-    if s.parent_results.contains_key(p) {
-        assert(s.result_count.contains_key(p));
-        assert(t.primary_result.dom() =~= s.primary_result.dom());
-        assert(t.block_order.dom() =~= s.block_order.dom());
-    } else {
-        assert(t.primary_result.dom() =~= s.primary_result.dom().remove(p));
-        assert(t.block_order.dom() =~= s.block_order.dom().remove(p));
-    }
-    assert forall|q: TokenId, x: TokenId|
-        #![trigger ncc_fwd(t, q, x)]
-        #![trigger ncc_owns(t, q, x)]
-        ncc_fwd(t, q, x) <==> ncc_owns(t, q, x) by {
-        assert(ncc_fwd(s, q, x) <==> ncc_owns(s, q, x));
-    }
-}
-
-pub proof fn lemma_ncc_remove_parent_token(s: NccMem, p: TokenId)
-    requires
-        ncc_core(s),
-    ensures
-        ({
-            let t = ncc_remove_parent_token(s, p);
-            &&& ncc_core(t)
-            &&& ncc_settled(t, p)
-            &&& forall|q: TokenId| q != p ==> (#[trigger] ncc_settled(t, q) == ncc_settled(s, q))
-            &&& ncc_disjoint(s) ==> ncc_disjoint(t)
-            &&& forall|q: TokenId, x: TokenId| #[trigger]
-                ncc_fwd(t, q, x) <==> (ncc_fwd(s, q, x) && q != p)
-            // all bookkeeping for `p` is gone ...
-            &&& !t.result_count.contains_key(p)
-            &&& !t.parent_results.contains_key(p)
-            &&& !t.primary_result.contains_key(p)
-            &&& !t.block_order.contains_key(p)
-            &&& !t.unblocked.contains_key(p)
-            &&& forall|x: TokenId| !(#[trigger] ncc_owns(t, p, x))
-            // ... and nothing else changed.
-            &&& forall|q: TokenId| #[trigger]
-                s.result_count.contains_key(q) && q != p ==> t.result_count.contains_key(q)
-                    && t.result_count[q] == s.result_count[q] && t.parent_results[q]
-                    == s.parent_results[q]
-            &&& forall|q: TokenId| #[trigger]
-                s.primary_result.contains_key(q) && q != p ==> t.primary_result.contains_key(q)
-                    && t.primary_result[q] == s.primary_result[q] && t.block_order[q]
-                    == s.block_order[q]
-            &&& forall|q: TokenId| #[trigger]
-                t.result_count.contains_key(q) ==> s.result_count.contains_key(q)
-            &&& forall|q: TokenId| #[trigger]
-                t.block_order.contains_key(q) ==> s.block_order.contains_key(q)
-            &&& t.unblocked == s.unblocked.remove(p)
-            &&& forall|x: TokenId| #[trigger]
-                t.result_owner.contains_key(x) <==> (s.result_owner.contains_key(x)
-                    && s.result_owner[x] != p)
-            &&& forall|x: TokenId| #[trigger]
-                t.result_owner.contains_key(x) ==> t.result_owner[x] == s.result_owner[x]
-        }),
-{
-    let t = ncc_remove_parent_token(s, p);
-    if s.parent_results.contains_key(p) {
-        lemma_remove_all_keys(s.result_owner, s.parent_results[p]);
-        assert forall|x: TokenId| #[trigger]
-            t.result_owner.contains_key(x) <==> (s.result_owner.contains_key(x)
-                && s.result_owner[x] != p) by {
-            if s.result_owner.contains_key(x) {
-                assert(ncc_owns(s, s.result_owner[x], x));
-            }
-            if s.parent_results[p].contains(x) {
-                assert(ncc_fwd(s, p, x));
-            }
-        }
-    } else {
-        assert forall|x: TokenId| #[trigger]
-            t.result_owner.contains_key(x) <==> (s.result_owner.contains_key(x)
-                && s.result_owner[x] != p) by {
-            if s.result_owner.contains_key(x) && s.result_owner[x] == p {
-                assert(ncc_owns(s, p, x));
-            }
-        }
-    }
-    assert(t.result_count.dom() =~= s.result_count.dom().remove(p));
-    assert(t.parent_results.dom() =~= s.parent_results.dom().remove(p));
-    assert(t.primary_result.dom() =~= s.primary_result.dom().remove(p));
-    assert(t.block_order.dom() =~= s.block_order.dom().remove(p));
-    assert forall|q: TokenId, x: TokenId|
-        #![trigger ncc_fwd(t, q, x)]
-        #![trigger ncc_owns(t, q, x)]
-        ncc_fwd(t, q, x) <==> ncc_owns(t, q, x) by {
-        assert(ncc_fwd(s, q, x) <==> ncc_owns(s, q, x));
-        assert(ncc_fwd(t, q, x) <==> (ncc_fwd(s, q, x) && q != p));
-        assert(t.result_owner.contains_key(x) <==> (s.result_owner.contains_key(x)
-            && s.result_owner[x] != p));
-        if t.result_owner.contains_key(x) {
-            if s.parent_results.contains_key(p) {
-                assert(t.result_owner[x] == s.result_owner[x]);
-            }
-        }
-        assert(ncc_owns(t, q, x) <==> (ncc_owns(s, q, x) && q != p));
-    }
-}
-
-/// The production composite `remove_result` keeps the memory settled.
-pub proof fn lemma_ncc_remove_result(s: NccMem, r: TokenId, o: u64)
-    requires
-        ncc_wf(s),
-        s.result_owner.contains_key(r) && s.primary_result.get(s.result_owner[r]) == Some(r)
-            && s.result_count[s.result_owner[r]] > 1 ==> fresh_order(s.block_order, o),
-    ensures
-        ({
-            let (t, res) = ncc_remove_result(s, r, o);
-            &&& ncc_wf(t)
-            &&& ncc_disjoint(s) ==> ncc_disjoint(t)
-            &&& forall|q: TokenId, x: TokenId| #[trigger]
-                ncc_fwd(t, q, x) <==> (ncc_fwd(s, q, x) && x != r)
-            &&& t.unblocked == s.unblocked
-            &&& t.result_owner == s.result_owner.remove(r)
-            &&& res == if s.result_owner.contains_key(r) {
-                Some((s.result_owner[r], ncc_result_count(t, s.result_owner[r])))
-            } else {
-                None
-            }
-        }),
-{
-    let (s1, res) = ncc_remove_result_support(s, r);
-    lemma_ncc_remove_result_support(s, r);
-    if s.result_owner.contains_key(r) {
-        let p = s.result_owner[r];
-        assert(ncc_settled(s, p));
-        if s1.primary_result.get(p) == Some(r) {
-            if s1.parent_results.contains_key(p) {
-                assert(s.result_count[p] > 1) by {
-                    assert(s1.result_count.contains_key(p));
-                    assert(s1.result_count[p] == s.result_count[p] - 1);
-                }
-            }
-            lemma_ncc_reassign_primary(s1, p, o);
-            let t = ncc_reassign_primary(s1, p, o).0;
-            assert forall|q: TokenId| #[trigger] ncc_settled(t, q) by {
-                if q != p {
-                    assert(ncc_settled(s, q));
-                }
-            }
-        } else {
-            assert forall|q: TokenId| #[trigger] ncc_settled(s1, q) by {
-                assert(ncc_settled(s, q));
-            }
-        }
-    } else {
-        assert(s1 == s);
-    }
-}
-
-// ------------------- ground truth and refinement ----------------------
-/// Abstract ground truth: each live subnetwork result with its owning parent
-/// and the logical time at which it was recorded.
-pub struct NccAbs {
-    pub owner: Map<TokenId, (TokenId, nat)>,
-    pub clock: nat,
-}
-
-pub open spec fn ncc_abs_new() -> NccAbs {
-    NccAbs { owner: Map::empty(), clock: 0 }
-}
-
-pub open spec fn ncc_abs_add(a: NccAbs, p: TokenId, r: TokenId) -> NccAbs {
-    if a.owner.contains_key(r) {
-        a
-    } else {
-        NccAbs { owner: a.owner.insert(r, (p, a.clock)), clock: a.clock + 1 }
-    }
-}
-
-pub open spec fn ncc_abs_remove(a: NccAbs, r: TokenId) -> NccAbs {
-    NccAbs { owner: a.owner.remove(r), clock: a.clock }
-}
-
-pub open spec fn ncc_abs_remove_parent(a: NccAbs, p: TokenId) -> NccAbs {
-    NccAbs {
-        owner: Map::new(
-            a.owner.dom().filter(|r: TokenId| a.owner[r].0 != p),
-            |r: TokenId| a.owner[r],
-        ),
-        clock: a.clock,
-    }
-}
-
-pub open spec fn ncc_abs_clear(a: NccAbs) -> NccAbs {
-    NccAbs { owner: Map::empty(), clock: a.clock }
-}
-
-/// The ground-truth relation as (parent, result) pairs.
-pub open spec fn ncc_pairs(a: NccAbs) -> Set<(TokenId, TokenId)> {
-    a.owner.dom().map_by(|r: TokenId| (a.owner[r].0, r), |pr: (TokenId, TokenId)| pr.1)
-}
-
-pub open spec fn ncc_stamp(a: NccAbs) -> spec_fn(TokenId) -> nat {
-    |r: TokenId| a.owner[r].1
-}
-
-pub open spec fn ncc_refines(s: NccMem, a: NccAbs) -> bool {
-    &&& s.result_owner.dom() == a.owner.dom()
-    &&& forall|r: TokenId| #[trigger]
-        s.result_owner.contains_key(r) ==> s.result_owner[r] == a.owner[r].0
-    &&& forall|r: TokenId| #[trigger] a.owner.contains_key(r) ==> a.owner[r].1 < a.clock
-    &&& forall|p: TokenId| #[trigger]
-        s.parent_results.contains_key(p) ==> sorted_by(s.parent_results[p], ncc_stamp(a))
-}
-
-pub open spec fn ncc_fwd_view(s: NccMem) -> Map<TokenId, Set<TokenId>> {
-    Map::new(s.parent_results.dom(), |p: TokenId| s.parent_results[p].to_set())
-}
-
-pub proof fn lemma_ncc_pairs(a: NccAbs, p: TokenId, r: TokenId)
-    ensures
-        ncc_pairs(a).contains((p, r)) <==> (a.owner.contains_key(r) && a.owner[r].0 == p),
-{
-}
-
-/// THEOREM (from-scratch equality): the per-parent result sets and every
-/// result count equal the values computed from the ground truth.
-pub proof fn lemma_ncc_from_scratch(s: NccMem, a: NccAbs)
-    requires
-        ncc_core(s),
-        ncc_refines(s, a),
-    ensures
-        ncc_fwd_view(s) == scratch_fwd(ncc_pairs(a)),
-        forall|p: TokenId| #[trigger]
-            s.result_count.contains_key(p) <==> scratch_fwd(ncc_pairs(a)).contains_key(p),
-        forall|p: TokenId| #[trigger] ncc_result_count(s, p) == scratch_count(ncc_pairs(a), p),
-{
-    let v = ncc_fwd_view(s);
-    let pairs = ncc_pairs(a);
-    assert forall|p: TokenId| #[trigger] v.contains_key(p) implies !v[p].is_empty() by {
-        assert(v[p].contains(s.parent_results[p][0]));
-    }
-    assert forall|p: TokenId, r: TokenId| #[trigger] pairs.contains((p, r)) <==> in_rel(v, p, r) by {
-        lemma_ncc_pairs(a, p, r);
-        assert(ncc_fwd(s, p, r) <==> ncc_owns(s, p, r));
-    }
-    lemma_scratch_fwd(v, pairs);
-    assert forall|p: TokenId| #[trigger]
-        ncc_result_count(s, p) == scratch_count(ncc_pairs(a), p) by {
-        if s.result_count.contains_key(p) {
-            s.parent_results[p].unique_seq_to_set();
-        }
-    }
-}
-
-/// THEOREM (primary = oldest surviving result, ncc.rs:47-52, 168).
-pub proof fn lemma_ncc_primary_is_oldest(s: NccMem, a: NccAbs, p: TokenId)
-    requires
-        ncc_wf(s),
-        ncc_refines(s, a),
-        s.result_count.contains_key(p),
-    ensures
-        s.primary_result.contains_key(p),
-        ncc_pairs(a).contains((p, s.primary_result[p])),
-        forall|r: TokenId|
-            ncc_pairs(a).contains((p, r)) && r != s.primary_result[p] ==> a.owner[s.primary_result[p]].1
-                < #[trigger] a.owner[r].1,
-{
-    assert(ncc_settled(s, p));
-    let ps = s.parent_results[p];
-    let r0 = ps[0];
-    assert(ncc_fwd(s, p, r0) && ncc_owns(s, p, r0));
-    lemma_ncc_pairs(a, p, r0);
-    assert forall|r: TokenId| ncc_pairs(a).contains((p, r)) && r != r0 implies a.owner[r0].1
-        < #[trigger] a.owner[r].1 by {
-        lemma_ncc_pairs(a, p, r);
-        assert(ncc_owns(s, p, r));
-        assert(ncc_fwd(s, p, r));
-        let j = choose|j: int| 0 <= j < ps.len() && ps[j] == r;
-        assert(j != 0);
-        assert(ncc_stamp(a)(ps[0]) < ncc_stamp(a)(ps[j]));
-    }
-}
-
-pub proof fn lemma_ncc_refines_add(s: NccMem, a: NccAbs, p: TokenId, r: TokenId, o: u64)
-    requires
-        ncc_wf(s),
-        ncc_refines(s, a),
-        !s.result_owner.contains_key(r) && ncc_result_count(s, p) == 0 ==> fresh_order(
-            s.block_order,
-            o,
-        ),
-    ensures
-        ncc_refines(ncc_add_result(s, p, r, o).0, ncc_abs_add(a, p, r)),
-{
-    let t = ncc_add_result(s, p, r, o).0;
-    let b = ncc_abs_add(a, p, r);
-    lemma_ncc_add_result(s, p, r, o);
-    if !s.result_owner.contains_key(r) {
-        assert(t.result_owner.dom() =~= b.owner.dom());
-        assert forall|q: TokenId| #[trigger] t.parent_results.contains_key(q) implies sorted_by(
-            t.parent_results[q],
-            ncc_stamp(b),
-        ) by {
-            let prev = if s.parent_results.contains_key(q) {
-                s.parent_results[q]
-            } else {
-                Seq::<TokenId>::empty()
-            };
-            assert forall|i: int, j: int| 0 <= i < j < prev.len() implies ncc_stamp(b)(
-                #[trigger] prev[i],
-            ) < ncc_stamp(b)(#[trigger] prev[j]) by {
-                assert(sorted_by(prev, ncc_stamp(a)));
-                assert(ncc_stamp(a)(prev[i]) < ncc_stamp(a)(prev[j]));
-                assert(prev.contains(prev[i]) && prev.contains(prev[j]));
-                assert(ncc_fwd(s, q, prev[i]) && ncc_fwd(s, q, prev[j]));
-                assert(ncc_owns(s, q, prev[i]) && ncc_owns(s, q, prev[j]));
-            }
-            if q == p {
-                lemma_os_insert(prev, r);
-                assert forall|x: TokenId| prev.contains(x) implies ncc_stamp(b)(x) < ncc_stamp(b)(
-                    r,
-                ) by {
-                    assert(ncc_fwd(s, p, x));
-                    assert(ncc_owns(s, p, x));
-                }
-                assert(sorted_by(prev, ncc_stamp(b)));
-                assert(sorted_by(os_insert(prev, r), ncc_stamp(b)));
-            } else {
-                assert(t.parent_results[q] == prev);
-                assert(sorted_by(prev, ncc_stamp(b)));
-            }
-        }
-    }
-}
-
-pub proof fn lemma_ncc_refines_remove_support(s: NccMem, a: NccAbs, r: TokenId)
-    requires
-        ncc_core(s),
-        ncc_refines(s, a),
-    ensures
-        ncc_refines(ncc_remove_result_support(s, r).0, ncc_abs_remove(a, r)),
-{
-    let t = ncc_remove_result_support(s, r).0;
-    let b = ncc_abs_remove(a, r);
-    lemma_ncc_remove_result_support(s, r);
-    assert(t.result_owner.dom() =~= b.owner.dom());
-    assert forall|q: TokenId| #[trigger] t.parent_results.contains_key(q) implies sorted_by(
-        t.parent_results[q],
-        ncc_stamp(b),
-    ) by {
-        let sq = s.parent_results[q];
-        let tq = t.parent_results[q];
-        assert(sorted_by(sq, ncc_stamp(a)));
-        if s.result_owner.contains_key(r) && q == s.result_owner[r] {
-            lemma_os_remove(sq, r);
-        }
-        assert(sorted_by(tq, ncc_stamp(a)));
-        assert forall|i: int, j: int| 0 <= i < j < tq.len() implies ncc_stamp(b)(#[trigger] tq[i])
-            < ncc_stamp(b)(#[trigger] tq[j]) by {
-            assert(ncc_stamp(a)(tq[i]) < ncc_stamp(a)(tq[j]));
-            assert(tq.contains(tq[i]) && tq.contains(tq[j]));
-            assert(ncc_fwd(t, q, tq[i]) && ncc_fwd(t, q, tq[j]));
-            assert(ncc_owns(t, q, tq[i]) && ncc_owns(t, q, tq[j]));
-        }
-    }
-}
-
-pub proof fn lemma_ncc_refines_remove_parent(s: NccMem, a: NccAbs, p: TokenId)
-    requires
-        ncc_core(s),
-        ncc_refines(s, a),
-    ensures
-        ncc_refines(ncc_remove_parent_token(s, p), ncc_abs_remove_parent(a, p)),
-{
-    let t = ncc_remove_parent_token(s, p);
-    let b = ncc_abs_remove_parent(a, p);
-    lemma_ncc_remove_parent_token(s, p);
-    assert(t.result_owner.dom() =~= b.owner.dom());
-    assert forall|q: TokenId| #[trigger] t.parent_results.contains_key(q) implies sorted_by(
-        t.parent_results[q],
-        ncc_stamp(b),
-    ) by {
-        let sq = s.parent_results[q];
-        assert(sorted_by(sq, ncc_stamp(a)));
-        assert forall|i: int, j: int| 0 <= i < j < sq.len() implies ncc_stamp(b)(#[trigger] sq[i])
-            < ncc_stamp(b)(#[trigger] sq[j]) by {
-            assert(ncc_stamp(a)(sq[i]) < ncc_stamp(a)(sq[j]));
-            assert(sq.contains(sq[i]) && sq.contains(sq[j]));
-            assert(ncc_fwd(t, q, sq[i]) && ncc_fwd(t, q, sq[j]));
-            assert(ncc_owns(t, q, sq[i]) && ncc_owns(t, q, sq[j]));
-        }
-    }
-}
-
-// ------ two-phase result retraction (rete.rs:2129-2149, 1269-1312) -------
-/// rete.rs:2490 `collect_ncc_result_retractions`, restricted to this memory,
-/// over the removed tokens `rs[k..]` in order: a removed primary records a
-/// `(parent, result)` transition (1978-1986), then its support is dropped
-/// (1987).  The memory is left with dangling primaries.
-pub open spec fn ncc_collect(s: NccMem, rs: Seq<TokenId>, k: int) -> (NccMem, Seq<
-    (TokenId, TokenId),
->)
-    decreases rs.len() - k,
-{
-    if k < 0 || k >= rs.len() {
-        (s, Seq::empty())
-    } else {
-        let r = rs[k];
-        if s.result_owner.contains_key(r) {
-            let p = s.result_owner[r];
-            let ev: Seq<(TokenId, TokenId)> = if s.primary_result.get(p) == Some(r) {
-                seq![(p, r)]
-            } else {
-                Seq::empty()
-            };
-            let (t, evs) = ncc_collect(ncc_remove_result_support(s, r).0, rs, k + 1);
-            (t, ev + evs)
-        } else {
-            ncc_collect(s, rs, k + 1)
-        }
-    }
-}
-
-/// rete.rs:2133-2146 / 1022-1030: `cleanup_negative_memories_for_token` calls
-/// `remove_parent_token` for every removed token (the dead parents).
-pub open spec fn ncc_drop_parents(s: NccMem, dead: Seq<TokenId>, k: int) -> NccMem
-    decreases dead.len() - k,
-{
-    if k < 0 || k >= dead.len() {
-        s
-    } else {
-        ncc_drop_parents(ncc_remove_parent_token(s, dead[k]), dead, k + 1)
-    }
-}
-
-/// rete.rs:2537 `apply_ncc_result_retraction`, memory effects; the boolean
-/// is true exactly when production goes on to `ncc_left_activate` (2036).
-pub open spec fn ncc_apply(s: NccMem, p: TokenId, r: TokenId, alive: bool, order: u64) -> (
-    NccMem,
-    bool,
-) {
-    if s.primary_result.get(p) != Some(r) {
-        (s, false)  // 2011-2013: stale transition
-
-    } else if !alive {
-        (ncc_remove_parent_token(s, p), false)  // 2014-2020
-
-    } else {
-        let o = if ncc_result_count(s, p) > 0 {
-            order
-        } else {
-            0
-        };  // 2021-2025
-        let (t, still) = ncc_reassign_primary(s, p, o);  // 2026-2033
-        (t, !still)
-    }
-}
-
-/// The transitions `apply[k..]` applied in order (production sorts them,
-/// rete.rs:2132 / 1031; any order is allowed here).  `allocate_block_order`
-/// is modelled as handing out `next + i` for the i-th transition.  Returns
-/// the parents that unblock, in order.
-pub open spec fn ncc_apply_all(
-    s: NccMem,
-    apply: Seq<(TokenId, TokenId)>,
-    k: int,
-    dead: Seq<TokenId>,
-    next: nat,
-) -> (NccMem, Seq<TokenId>)
-    decreases apply.len() - k,
-{
-    if k < 0 || k >= apply.len() {
-        (s, Seq::empty())
-    } else {
-        let (p, r) = apply[k];
-        let (s1, u) = ncc_apply(s, p, r, !dead.contains(p), (next + k) as u64);
-        let (t, us) = ncc_apply_all(s1, apply, k + 1, dead, next);
-        (
-            t,
-            if u {
-                seq![p] + us
-            } else {
-                us
-            },
-        )
-    }
-}
-
-/// The whole cascade: collect, drop dead parents, apply transitions.
-pub open spec fn ncc_cascade(
-    s: NccMem,
-    rs: Seq<TokenId>,
-    dead: Seq<TokenId>,
-    apply: Seq<(TokenId, TokenId)>,
-    next: nat,
-) -> (NccMem, Seq<TokenId>) {
-    ncc_apply_all(ncc_drop_parents(ncc_collect(s, rs, 0).0, dead, 0), apply, 0, dead, next)
-}
-
-pub open spec fn ncc_abs_remove_seq(a: NccAbs, rs: Seq<TokenId>, k: int) -> NccAbs
-    decreases rs.len() - k,
-{
-    if k < 0 || k >= rs.len() {
-        a
-    } else {
-        ncc_abs_remove_seq(ncc_abs_remove(a, rs[k]), rs, k + 1)
-    }
-}
-
-pub open spec fn ncc_abs_remove_parents(a: NccAbs, dead: Seq<TokenId>, k: int) -> NccAbs
-    decreases dead.len() - k,
-{
-    if k < 0 || k >= dead.len() {
-        a
-    } else {
-        ncc_abs_remove_parents(ncc_abs_remove_parent(a, dead[k]), dead, k + 1)
-    }
-}
-
-pub open spec fn ncc_abs_cascade(a: NccAbs, rs: Seq<TokenId>, dead: Seq<TokenId>) -> NccAbs {
-    ncc_abs_remove_parents(ncc_abs_remove_seq(a, rs, 0), dead, 0)
-}
-
-/// Every stored block-list position is below `n`.
-pub open spec fn ncc_orders_below(s: NccMem, n: int) -> bool {
-    forall|q: TokenId| #[trigger] s.block_order.contains_key(q) ==> s.block_order[q] < n
-}
-
-/// Caller obligations of the cascade: every transition the collect phase
-/// records is applied, and fresh orders do not wrap.
-pub open spec fn ncc_cascade_ok(
-    s: NccMem,
-    rs: Seq<TokenId>,
-    apply: Seq<(TokenId, TokenId)>,
-    next: nat,
-) -> bool {
-    &&& forall|e: (TokenId, TokenId)| #[trigger]
-        ncc_collect(s, rs, 0).1.contains(e) ==> apply.contains(e)
-    &&& ncc_orders_below(s, next as int)
-    &&& next + apply.len() <= u64::MAX + 1
-}
-
-pub proof fn lemma_suffix_contains_step<A>(s: Seq<A>, k: int, x: A)
-    requires
-        0 <= k < s.len(),
-        s.subrange(k, s.len() as int).contains(x),
-        s[k] != x,
-    ensures
-        s.subrange(k + 1, s.len() as int).contains(x),
-{
-    let j = choose|j: int|
-        0 <= j < s.subrange(k, s.len() as int).len() && s.subrange(k, s.len() as int)[j] == x;
-    assert(s[k + j] == x);
-    assert(j != 0);
-    assert(s.subrange(k + 1, s.len() as int)[j - 1] == x);
-}
-
-pub proof fn lemma_ncc_collect(s: NccMem, a: NccAbs, rs: Seq<TokenId>, k: int, e: Set<
-    (TokenId, TokenId),
->)
-    requires
-        ncc_core(s),
-        ncc_refines(s, a),
-        forall|q: TokenId| !(#[trigger] ncc_settled(s, q)) ==> e.contains((q, s.primary_result[q])),
-    ensures
-        ({
-            let (t, evs) = ncc_collect(s, rs, k);
-            &&& ncc_core(t)
-            &&& ncc_refines(t, ncc_abs_remove_seq(a, rs, k))
-            &&& t.primary_result == s.primary_result
-            &&& t.block_order == s.block_order
-            &&& t.unblocked == s.unblocked
-            &&& forall|x: TokenId| #[trigger] t.result_owner.contains_key(x) ==> s.result_owner.contains_key(x)
-            &&& forall|q: TokenId| #[trigger]
-                t.result_count.contains_key(q) ==> s.result_count.contains_key(q)
-            &&& forall|q: TokenId|
-                !(#[trigger] ncc_settled(t, q)) ==> e.contains((q, t.primary_result[q]))
-                    || evs.contains((q, t.primary_result[q]))
-        }),
-    decreases rs.len() - k,
-{
-    if k < 0 || k >= rs.len() {
-    } else {
-        let r = rs[k];
-        if s.result_owner.contains_key(r) {
-            let p = s.result_owner[r];
-            let ev: Seq<(TokenId, TokenId)> = if s.primary_result.get(p) == Some(r) {
-                seq![(p, r)]
-            } else {
-                Seq::empty()
-            };
-            let s1 = ncc_remove_result_support(s, r).0;
-            lemma_ncc_remove_result_support(s, r);
-            lemma_ncc_refines_remove_support(s, a, r);
-            let e1 = e + ev.to_set();
-            assert forall|q: TokenId| !(#[trigger] ncc_settled(s1, q)) implies e1.contains(
-                (q, s1.primary_result[q]),
-            ) by {
-                if ncc_settled(s, q) {
-                    assert(q == p && s.primary_result[q] == r);
-                    assert(ev[0] == (q, s1.primary_result[q]));
-                    assert(ev.to_set().contains(ev[0]));
-                }
-            }
-            lemma_ncc_collect(s1, ncc_abs_remove(a, r), rs, k + 1, e1);
-            let (t, evs) = ncc_collect(s1, rs, k + 1);
-            assert forall|q: TokenId| !(#[trigger] ncc_settled(t, q)) implies e.contains(
-                (q, t.primary_result[q]),
-            ) || (ev + evs).contains((q, t.primary_result[q])) by {
-                let x = (q, t.primary_result[q]);
-                if !e.contains(x) {
-                    if ev.to_set().contains(x) {
-                        let i = choose|i: int| 0 <= i < ev.len() && ev[i] == x;
-                        assert((ev + evs)[i] == x);
-                    } else {
-                        assert(evs.contains(x));
-                        let i = choose|i: int| 0 <= i < evs.len() && evs[i] == x;
-                        assert((ev + evs)[ev.len() + i] == x);
-                    }
-                }
-            }
-        } else {
-            lemma_ncc_collect(s, a, rs, k + 1, e);
-            assert(ncc_abs_remove(a, r) == a) by {
-                assert(ncc_abs_remove(a, r).owner =~= a.owner);
-            }
-        }
-    }
-}
-
-pub proof fn lemma_ncc_drop_parents(s: NccMem, a: NccAbs, dead: Seq<TokenId>, k: int)
-    requires
-        ncc_core(s),
-        ncc_refines(s, a),
-        0 <= k <= dead.len(),
-    ensures
-        ({
-            let t = ncc_drop_parents(s, dead, k);
-            let gone = |q: TokenId| dead.subrange(k, dead.len() as int).contains(q);
-            &&& ncc_core(t)
-            &&& ncc_refines(t, ncc_abs_remove_parents(a, dead, k))
-            &&& forall|q: TokenId| #[trigger] t.unblocked.contains_key(q) <==> (s.unblocked.contains_key(q) && !gone(q))
-            &&& forall|q: TokenId| #[trigger] t.unblocked.contains_key(q) ==> t.unblocked[q] == s.unblocked[q]
-            &&& ncc_disjoint(s) ==> ncc_disjoint(t)
-            &&& forall|x: TokenId| #[trigger] t.result_owner.contains_key(x) ==> s.result_owner.contains_key(x)
-            &&& forall|q: TokenId| #[trigger]
-                t.primary_result.contains_key(q) <==> (s.primary_result.contains_key(q) && !gone(
-                    q,
-                ))
-            &&& forall|q: TokenId| #[trigger]
-                t.result_count.contains_key(q) <==> (s.result_count.contains_key(q) && !gone(q))
-            &&& forall|q: TokenId| #[trigger]
-                t.primary_result.contains_key(q) ==> t.primary_result[q] == s.primary_result[q]
-            &&& forall|q: TokenId| !(#[trigger] ncc_settled(t, q)) ==> !ncc_settled(s, q)
-            &&& forall|q: TokenId| #[trigger]
-                t.block_order.contains_key(q) ==> s.block_order.contains_key(q)
-                    && t.block_order[q] == s.block_order[q]
-        }),
-    decreases dead.len() - k,
-{
-    if k >= dead.len() {
-        assert forall|q: TokenId| !dead.subrange(k, dead.len() as int).contains(q) by {
-            assert(dead.subrange(k, dead.len() as int).len() == 0);
-        }
-    } else {
-        let p = dead[k];
-        let s1 = ncc_remove_parent_token(s, p);
-        lemma_ncc_remove_parent_token(s, p);
-        lemma_ncc_refines_remove_parent(s, a, p);
-        lemma_ncc_drop_parents(s1, ncc_abs_remove_parent(a, p), dead, k + 1);
-        assert forall|q: TokenId|
-            dead.subrange(k, dead.len() as int).contains(q) <==> (q == p || dead.subrange(
-                k + 1,
-                dead.len() as int,
-            ).contains(q)) by {
-            let sk = dead.subrange(k, dead.len() as int);
-            let sk1 = dead.subrange(k + 1, dead.len() as int);
-            if sk.contains(q) && q != p {
-                lemma_suffix_contains_step(dead, k, q);
-            }
-            if q == p {
-                assert(sk[0] == q);
-            }
-            if sk1.contains(q) {
-                let j = choose|j: int| 0 <= j < sk1.len() && sk1[j] == q;
-                assert(sk[j + 1] == q);
-            }
-        }
-    }
-}
-
-pub proof fn lemma_ncc_apply_all(
-    s: NccMem,
-    apply: Seq<(TokenId, TokenId)>,
-    k: int,
-    dead: Seq<TokenId>,
-    next: nat,
-)
-    requires
-        ncc_core(s),
-        0 <= k <= apply.len(),
-        forall|q: TokenId|
-            !(#[trigger] ncc_settled(s, q)) ==> apply.subrange(k, apply.len() as int).contains(
-                (q, s.primary_result[q]),
-            ),
-        forall|q: TokenId| #[trigger] s.primary_result.contains_key(q) ==> !dead.contains(q),
-        ncc_orders_below(s, next + k),
-        next + apply.len() <= u64::MAX + 1,
-    ensures
-        ({
-            let (t, us) = ncc_apply_all(s, apply, k, dead, next);
-            &&& ncc_wf(t)
-            &&& t.result_count == s.result_count
-            &&& t.parent_results == s.parent_results
-            &&& t.result_owner == s.result_owner
-            &&& t.unblocked == s.unblocked
-            &&& forall|q: TokenId| #[trigger]
-                us.contains(q) <==> (s.primary_result.contains_key(q)
-                    && !s.result_count.contains_key(q))
-            &&& us.no_duplicates()
-            &&& ncc_orders_below(t, next + apply.len() as int)
-        }),
-    decreases apply.len() - k,
-{
-    if k >= apply.len() {
-        assert forall|q: TokenId| #[trigger] ncc_settled(s, q) by {
-            if !ncc_settled(s, q) {
-                assert(apply.subrange(k, apply.len() as int).len() == 0);
-            }
-        }
-        assert forall|q: TokenId|
-            !(s.primary_result.contains_key(q) && !s.result_count.contains_key(q)) by {
-            assert(ncc_settled(s, q));
-        }
-    } else {
-        let (p, r) = apply[k];
-        let alive = !dead.contains(p);
-        let (s1, u) = ncc_apply(s, p, r, alive, (next + k) as u64);
-        if s.primary_result.get(p) != Some(r) {
-            assert forall|q: TokenId|
-                !(#[trigger] ncc_settled(s1, q)) implies apply.subrange(
-                k + 1,
-                apply.len() as int,
-            ).contains((q, s1.primary_result[q])) by {
-                lemma_suffix_contains_step(apply, k, (q, s.primary_result[q]));
-            }
-        } else {
-            assert(alive);
-            let o = if ncc_result_count(s, p) > 0 {
-                (next + k) as u64
-            } else {
-                0
-            };
-            lemma_ncc_reassign_primary(s, p, o);
-            assert forall|q: TokenId|
-                !(#[trigger] ncc_settled(s1, q)) implies apply.subrange(
-                k + 1,
-                apply.len() as int,
-            ).contains((q, s1.primary_result[q])) by {
-                assert(q != p);
-                assert(!ncc_settled(s, q));
-                lemma_suffix_contains_step(apply, k, (q, s.primary_result[q]));
-            }
-        }
-        lemma_ncc_apply_all(s1, apply, k + 1, dead, next);
-        let (t, us1) = ncc_apply_all(s1, apply, k + 1, dead, next);
-        let us = if u {
-            seq![p] + us1
-        } else {
-            us1
-        };
-        assert(ncc_apply_all(s, apply, k, dead, next) == (t, us));
-        assert forall|q: TokenId| #[trigger]
-            us.contains(q) <==> (s.primary_result.contains_key(q) && !s.result_count.contains_key(
-                q,
-            )) by {
-            if u {
-                if us.contains(q) && q != p {
-                    let i = choose|i: int| 0 <= i < us.len() && us[i] == q;
-                    assert(us1[i - 1] == q);
-                }
-                if us1.contains(q) {
-                    let i = choose|i: int| 0 <= i < us1.len() && us1[i] == q;
-                    assert(us[i + 1] == q);
-                }
-                assert(us[0] == p);
-            }
-        }
-        if u {
-            assert(!us1.contains(p));
-            assert forall|i: int, j: int|
-                0 <= i < us.len() && 0 <= j < us.len() && i != j implies us[i] != us[j] by {
-                if i == 0 {
-                    assert(us1.contains(us[j]));
-                } else if j == 0 {
-                    assert(us1.contains(us[i]));
-                } else {
-                    assert(us[i] == us1[i - 1] && us[j] == us1[j - 1]);
-                }
-            }
-        }
-    }
-}
-
-/// THEOREM (NCC two-phase retraction cascade): starting from a settled
-/// memory, collect + parent cleanup + applying every recorded transition
-/// (in any order) yields a settled memory that refines the ground truth with
-/// the removed results and dead parents deleted.  The parents reported as
-/// unblocked (where production calls `ncc_left_activate`) are exactly the
-/// surviving parents whose result set went from non-empty to empty, each
-/// once.
-pub proof fn theorem_ncc_cascade(
-    s: NccMem,
-    a: NccAbs,
-    rs: Seq<TokenId>,
-    dead: Seq<TokenId>,
-    apply: Seq<(TokenId, TokenId)>,
-    next: nat,
-)
-    requires
-        ncc_wf(s),
-        ncc_refines(s, a),
-        ncc_cascade_ok(s, rs, apply, next),
-    ensures
-        ({
-            let (t, us) = ncc_cascade(s, rs, dead, apply, next);
-            let b = ncc_abs_cascade(a, rs, dead);
-            &&& ncc_wf(t)
-            &&& ncc_disjoint(s) ==> ncc_disjoint(t)
-            &&& forall|x: TokenId| #[trigger] t.result_owner.contains_key(x) ==> s.result_owner.contains_key(x)
-            &&& ncc_refines(t, b)
-            &&& forall|q: TokenId| #[trigger]
-                us.contains(q) <==> (s.result_count.contains_key(q)
-                    && !t.result_count.contains_key(q) && !dead.contains(q))
-            &&& forall|q: TokenId| #[trigger]
-                us.contains(q) <==> (scratch_fwd(ncc_pairs(a)).contains_key(q) && !scratch_fwd(
-                    ncc_pairs(b),
-                ).contains_key(q) && !dead.contains(q))
-            &&& us.no_duplicates()
-            &&& ncc_orders_below(t, next + apply.len() as int)
-            &&& forall|q: TokenId| #[trigger] t.unblocked.contains_key(q) <==> (s.unblocked.contains_key(q) && !dead.contains(q))
-            &&& forall|q: TokenId| #[trigger] t.unblocked.contains_key(q) ==> t.unblocked[q] == s.unblocked[q]
-            &&& forall|q: TokenId| #[trigger] t.result_count.contains_key(q) ==> s.result_count.contains_key(q)
-        }),
-{
-    let (s1, evs) = ncc_collect(s, rs, 0);
-    assert forall|q: TokenId| !(#[trigger] ncc_settled(s, q)) implies Set::<
-        (TokenId, TokenId),
-    >::empty().contains((q, s.primary_result[q])) by {}
-    lemma_ncc_collect(s, a, rs, 0, Set::empty());
-    let a1 = ncc_abs_remove_seq(a, rs, 0);
-    let s2 = ncc_drop_parents(s1, dead, 0);
-    lemma_ncc_drop_parents(s1, a1, dead, 0);
-    assert(dead.subrange(0, dead.len() as int) == dead);
-    assert(apply.subrange(0, apply.len() as int) == apply);
-    assert forall|q: TokenId| !(#[trigger] ncc_settled(s2, q)) implies apply.subrange(
-        0,
-        apply.len() as int,
-    ).contains((q, s2.primary_result[q])) by {
-        assert(!ncc_settled(s1, q));
-        assert(s2.primary_result.contains_key(q));
-        assert(evs.contains((q, s1.primary_result[q])));
-    }
-    assert(ncc_orders_below(s2, next + 0int));
-    lemma_ncc_apply_all(s2, apply, 0, dead, next);
-    let (t, us) = ncc_cascade(s, rs, dead, apply, next);
-    assert forall|q: TokenId| #[trigger]
-        us.contains(q) <==> (s.result_count.contains_key(q) && !t.result_count.contains_key(q)
-            && !dead.contains(q)) by {
-        assert(ncc_settled(s, q));
-        assert(s.result_count.contains_key(q) ==> s.primary_result.contains_key(q));
-    }
-    lemma_ncc_from_scratch(s, a);
-    lemma_ncc_from_scratch(t, ncc_abs_cascade(a, rs, dead));
-}
-
-// ------------------- arbitrary operation sequences ---------------------
-pub enum NccOp {
-    AddResult(TokenId, TokenId, u64),
-    RemoveResult(TokenId, u64),
-    /// removed tokens, dead parents, transitions in apply order, first fresh order
-    Cascade(Seq<TokenId>, Seq<TokenId>, Seq<(TokenId, TokenId)>, nat),
-    SetUnblocked(TokenId, TokenId),
-    RemoveUnblocked(TokenId),
-    RemoveParentToken(TokenId),
-    Clear,
-}
-
-pub open spec fn ncc_step(s: NccMem, op: NccOp) -> NccMem {
-    match op {
-        NccOp::AddResult(p, r, o) => ncc_add_result(s, p, r, o).0,
-        NccOp::RemoveResult(r, o) => ncc_remove_result(s, r, o).0,
-        NccOp::Cascade(rs, dead, apply, next) => ncc_cascade(s, rs, dead, apply, next).0,
-        NccOp::SetUnblocked(p, pt) => ncc_set_unblocked(s, p, pt),
-        NccOp::RemoveUnblocked(p) => ncc_remove_unblocked(s, p).0,
-        NccOp::RemoveParentToken(p) => ncc_remove_parent_token(s, p),
-        NccOp::Clear => ncc_clear(s),
-    }
-}
-
-pub open spec fn ncc_abs_step(a: NccAbs, op: NccOp) -> NccAbs {
-    match op {
-        NccOp::AddResult(p, r, _) => ncc_abs_add(a, p, r),
-        NccOp::RemoveResult(r, _) => ncc_abs_remove(a, r),
-        NccOp::Cascade(rs, dead, _, _) => ncc_abs_cascade(a, rs, dead),
-        NccOp::RemoveParentToken(p) => ncc_abs_remove_parent(a, p),
-        NccOp::Clear => ncc_abs_clear(a),
-        _ => a,
-    }
-}
-
-/// Caller obligations: fresh block orders where they are stored, every
-/// recorded cascade transition is applied, and the number of tracked result
-/// tokens stays below `usize::MAX`.  The last holds because tracked results
-/// are live tokens (snapshot.rs:1520-1524) and a slotmap holds fewer than
-/// `u32::MAX` elements (slotmap 1.1.1 basic.rs:413), i.e. at most
-/// `u32::MAX - 1 <= usize::MAX - 1` on 32- and 64-bit targets.
-pub open spec fn ncc_pre(s: NccMem, op: NccOp) -> bool {
-    match op {
-        NccOp::AddResult(p, r, o) => s.result_owner.len() < usize::MAX && (
-        !s.result_owner.contains_key(r) && ncc_result_count(s, p) == 0 ==> fresh_order(
-            s.block_order,
-            o,
-        )),
-        NccOp::RemoveResult(r, o) => s.result_owner.contains_key(r) && s.primary_result.get(
-            s.result_owner[r],
-        ) == Some(r) && s.result_count[s.result_owner[r]] > 1 ==> fresh_order(s.block_order, o),
-        NccOp::Cascade(rs, _, apply, next) => ncc_cascade_ok(s, rs, apply, next),
-        _ => true,
-    }
-}
-
-pub open spec fn ncc_run(ops: Seq<NccOp>) -> NccMem
-    decreases ops.len(),
-{
-    if ops.len() == 0 {
-        ncc_new()
-    } else {
-        ncc_step(ncc_run(ops.drop_last()), ops.last())
-    }
-}
-
-pub open spec fn ncc_abs_run(ops: Seq<NccOp>) -> NccAbs
-    decreases ops.len(),
-{
-    if ops.len() == 0 {
-        ncc_abs_new()
-    } else {
-        ncc_abs_step(ncc_abs_run(ops.drop_last()), ops.last())
-    }
-}
-
-pub open spec fn ncc_admissible(ops: Seq<NccOp>) -> bool
-    decreases ops.len(),
-{
-    ops.len() == 0 || (ncc_admissible(ops.drop_last()) && ncc_pre(
-        ncc_run(ops.drop_last()),
-        ops.last(),
-    ))
-}
-
-/// Every stored count fits in a `usize`.
-pub open spec fn ncc_counts_fit(s: NccMem) -> bool {
-    forall|p: TokenId| #[trigger] s.result_count.contains_key(p) ==> s.result_count[p] <= usize::MAX
-}
-
-/// One step preserves the invariant and refinement; `add_result` cannot
-/// overflow its `usize` counter, and its `(old, new)` result satisfies the
-/// caller's blocking test (rete.rs:2444 `old == 0 && new == 1`) exactly when
-/// the parent's ground-truth result set goes from empty to non-empty.
-pub proof fn lemma_ncc_step(s: NccMem, a: NccAbs, op: NccOp)
-    requires
-        ncc_wf(s),
-        ncc_refines(s, a),
-        ncc_pre(s, op),
-        ncc_owner_fits(s),
-    ensures
-        ncc_wf(ncc_step(s, op)),
-        ncc_refines(ncc_step(s, op), ncc_abs_step(a, op)),
-        ncc_counts_fit(ncc_step(s, op)),
-        ncc_owner_fits(ncc_step(s, op)),
-        op is AddResult ==> ({
-            let (p, r, o) = (op->AddResult_0, op->AddResult_1, op->AddResult_2);
-            let (old_c, new_c) = ncc_add_result(s, p, r, o).1;
-            &&& (!s.result_owner.contains_key(r) ==> old_c + 1 <= usize::MAX)
-            &&& (old_c == 0 && new_c == 1) <==> (!scratch_fwd(ncc_pairs(a)).contains_key(p)
-                && scratch_fwd(ncc_pairs(ncc_abs_step(a, op))).contains_key(p))
-        }),
-        // `remove_result` reports the owner of a tracked result, and its new
-        // count is 0 exactly when the owner's ground-truth result set went
-        // from non-empty to empty.
-        op is RemoveResult ==> ({
-            let (r, o) = (op->RemoveResult_0, op->RemoveResult_1);
-            let res = ncc_remove_result(s, r, o).1;
-            let pc = res->0;
-            &&& res is Some <==> a.owner.contains_key(r)
-            &&& res is Some ==> pc.0 == a.owner[r].0 && (pc.1 == 0 <==> (scratch_fwd(
-                ncc_pairs(a),
-            ).contains_key(pc.0) && !scratch_fwd(ncc_pairs(ncc_abs_step(a, op))).contains_key(
-                pc.0,
-            )))
-        }),
-{
-    let t = ncc_step(s, op);
-    let b = ncc_abs_step(a, op);
-    match op {
-        NccOp::AddResult(p, r, o) => {
-            lemma_ncc_add_result(s, p, r, o);
-            lemma_ncc_refines_add(s, a, p, r, o);
-            lemma_ncc_from_scratch(s, a);
-            lemma_ncc_from_scratch(t, b);
-            if s.result_owner.contains_key(r) {
-                assert(b == a);
-            }
-        },
-        NccOp::RemoveResult(r, o) => {
-            lemma_ncc_remove_result(s, r, o);
-            let s1 = ncc_remove_result_support(s, r).0;
-            lemma_ncc_remove_result_support(s, r);
-            lemma_ncc_refines_remove_support(s, a, r);
-            if s.result_owner.contains_key(r) && s1.primary_result.get(s.result_owner[r]) == Some(
-                r,
-            ) {
-                let p = s.result_owner[r];
-                if s1.parent_results.contains_key(p) {
-                    assert(s.result_count[p] > 1) by {
-                        assert(s1.result_count[p] == s.result_count[p] - 1);
-                    }
-                }
-                lemma_ncc_reassign_primary(s1, p, o);
-            }
-            lemma_ncc_from_scratch(s, a);
-            lemma_ncc_from_scratch(t, b);
-            if s.result_owner.contains_key(r) {
-                let p = s.result_owner[r];
-                assert(ncc_owns(s, p, r) && ncc_fwd(s, p, r));
-                assert(s.result_count.contains_key(p));
-            }
-        },
-        NccOp::Cascade(rs, dead, apply, next) => {
-            theorem_ncc_cascade(s, a, rs, dead, apply, next);
-        },
-        NccOp::SetUnblocked(p, pt) => {
-            assert forall|q: TokenId| #[trigger] ncc_settled(t, q) by {
-                assert(ncc_settled(s, q));
-            }
-            assert forall|q: TokenId, x: TokenId|
-                #![trigger ncc_fwd(t, q, x)]
-                #![trigger ncc_owns(t, q, x)]
-                ncc_fwd(t, q, x) <==> ncc_owns(t, q, x) by {
-                assert(ncc_fwd(s, q, x) <==> ncc_owns(s, q, x));
-            }
-        },
-        NccOp::RemoveUnblocked(p) => {
-            assert forall|q: TokenId| #[trigger] ncc_settled(t, q) by {
-                assert(ncc_settled(s, q));
-            }
-            assert forall|q: TokenId, x: TokenId|
-                #![trigger ncc_fwd(t, q, x)]
-                #![trigger ncc_owns(t, q, x)]
-                ncc_fwd(t, q, x) <==> ncc_owns(t, q, x) by {
-                assert(ncc_fwd(s, q, x) <==> ncc_owns(s, q, x));
-            }
-        },
-        NccOp::RemoveParentToken(p) => {
-            lemma_ncc_remove_parent_token(s, p);
-            lemma_ncc_refines_remove_parent(s, a, p);
-            assert forall|q: TokenId| #[trigger] ncc_settled(t, q) by {
-                if q != p {
-                    assert(ncc_settled(s, q));
-                }
-            }
-        },
-        NccOp::Clear => {
-            lemma_ncc_new();
-            assert(ncc_refines(t, b)) by {
-                assert(t.result_owner.dom() =~= b.owner.dom());
-            }
-        },
-    }
-    // The tracked-result map grows only through `add_result`, by one key.
-    assert(t.result_owner.len() <= usize::MAX) by {
-        match op {
-            NccOp::AddResult(q, r, o) => {
-                if !s.result_owner.contains_key(r) {
-                    assert(t.result_owner.dom() =~= s.result_owner.dom().insert(r));
-                } else {
-                    assert(t == s);
-                }
-            },
-            _ => {
-                assert(t.result_owner.dom().subset_of(s.result_owner.dom())) by {
-                    match op {
-                        NccOp::RemoveParentToken(p) => {
-                            lemma_ncc_remove_parent_token(s, p);
-                        },
-                        NccOp::Clear => {
-                            lemma_ncc_new();
-                        },
-                        NccOp::RemoveResult(r, o) => {
-                            lemma_ncc_remove_result(s, r, o);
-                        },
-                        NccOp::Cascade(rs, dead, apply, next) => {
-                            theorem_ncc_cascade(s, a, rs, dead, apply, next);
-                        },
-                        _ => {},
-                    }
-                }
-                vstd::set_lib::lemma_len_subset(t.result_owner.dom(), s.result_owner.dom());
-            },
-        }
-    }
-    assert forall|p: TokenId| #[trigger] t.result_count.contains_key(p) implies t.result_count[p]
-        <= usize::MAX by {
-        lemma_ncc_count_bound(t, p);
-    }
-}
-
-/// Number of tracked results fits the documented bound.
-pub open spec fn ncc_owner_fits(s: NccMem) -> bool {
-    s.result_owner.len() <= usize::MAX
-}
-
-/// THEOREM (NccMemory, arbitrary finite operation sequences, including the
-/// production two-phase cascade): starting from `new()`, after any admissible
-/// sequence the memory is settled (all structural checks of
-/// `validate_consistency` hold; check 1 is the caller protocol, Section 6),
-/// refines the ground truth with oldest-first result lists, its result sets
-/// and counts equal the from-scratch values, and every count fits in usize.
-pub proof fn theorem_ncc_sequences(ops: Seq<NccOp>)
-    requires
-        ncc_admissible(ops),
-    ensures
-        ({
-            let s = ncc_run(ops);
-            let a = ncc_abs_run(ops);
-            &&& ncc_wf(s)
-            &&& ncc_refines(s, a)
-            &&& ncc_fwd_view(s) == scratch_fwd(ncc_pairs(a))
-            &&& forall|p: TokenId| #[trigger]
-                ncc_result_count(s, p) == scratch_count(ncc_pairs(a), p)
-            &&& ncc_counts_fit(s)
-            &&& ncc_owner_fits(s)
-        }),
-    decreases ops.len(),
-{
-    if ops.len() == 0 {
-        lemma_ncc_new();
-        let s = ncc_run(ops);
-        assert(s.result_owner.dom() =~= ncc_abs_new().owner.dom());
-        assert(s.result_owner.len() == 0);
-    } else {
-        theorem_ncc_sequences(ops.drop_last());
-        lemma_ncc_step(ncc_run(ops.drop_last()), ncc_abs_run(ops.drop_last()), ops.last());
-    }
-    lemma_ncc_from_scratch(ncc_run(ops), ncc_abs_run(ops));
-}
-
-// =====================================================================
-// Section 4. Negative node protocol (crates/ferric-rules-core/src/rete.rs)
+// Section 3. Negative node protocol (crates/ferric-rules-core/src/rete.rs)
 // =====================================================================
 /// What a node operation does to downstream matches.
 pub enum Signal {
@@ -3703,7 +1902,7 @@ pub open spec fn one_per_parent(sig: Seq<Signal>) -> bool {
 }
 
 /// The join tests of a node, as a fixed relation between (immutable) parent
-/// tokens and facts.  Abstracts `evaluate_pattern` (rete.rs:1933)
+/// tokens and facts.  Abstracts `evaluate_pattern` (rete.rs:2710)
 /// in `matching_parents`, and in the left activations the same test.
 pub type JoinRel = spec_fn(TokenId, FactId) -> bool;
 
@@ -3719,7 +1918,7 @@ pub struct NegNode {
     pub parents: Set<TokenId>,
     /// facts in the node's alpha memory
     pub facts: Set<FactId>,
-    /// `ReteNetwork::next_block_order` (rete.rs:338)
+    /// `ReteNetwork::next_block_order` (rete.rs:287)
     pub next_order: nat,
 }
 
@@ -3862,7 +2061,7 @@ pub proof fn lemma_neg_signals_from_concrete(n: NegNode, n2: NegNode, m: JoinRel
 }
 
 // ----------------------------- left activation -------------------------
-/// rete.rs:1886-1888 `for fact_id in blocking_facts { add_blocker(p, fact_id, order) }`
+/// rete.rs:1866 `for fact_id in blocking_facts { add_blocker(p, fact_id, order) }`
 pub open spec fn neg_add_blockers(s: NegMem, p: TokenId, fs: Seq<FactId>, order: u64) -> NegMem
     decreases fs.len(),
 {
@@ -3873,7 +2072,7 @@ pub open spec fn neg_add_blockers(s: NegMem, p: TokenId, fs: Seq<FactId>, order:
     }
 }
 
-/// rete.rs:1796 `negative_left_activate`: `bfs` are the blocking facts found
+/// rete.rs:1790 `negative_left_activate`: `bfs` are the blocking facts found
 /// by `collect_candidate_facts` + `evaluate_pattern`; `pt` is the
 /// pass-through token inserted into the token store (1287).
 pub open spec fn neg_left_activate(n: NegNode, p: TokenId, bfs: Seq<FactId>, pt: TokenId) -> (
@@ -4009,7 +2208,7 @@ pub proof fn lemma_neg_node_left(n: NegNode, m: JoinRel, p: TokenId, bfs: Seq<Fa
 }
 
 // ----------------------------- right activation ------------------------
-/// rete.rs:1946 `block_parent` for each matching parent: an unblocked one
+/// rete.rs:1926 `block_parent` for each matching parent: an unblocked one
 /// leaves `unblocked`, attaches to the fact's block list at a fresh order and
 /// its pass-through is retracted; a blocked one records the new fact too.
 pub open spec fn neg_ra(s: NegMem, f: FactId, ps: Seq<TokenId>, next: nat) -> (NegMem, Seq<Signal>)
@@ -4031,7 +2230,7 @@ pub open spec fn neg_ra(s: NegMem, f: FactId, ps: Seq<TokenId>, next: nat) -> (N
     }
 }
 
-/// rete.rs:1895 `negative_right_activate` for a newly asserted fact `f`:
+/// rete.rs:1875 `negative_right_activate` for a newly asserted fact `f`:
 /// `ps` are the parents it matches (`matching_parents`), blocked or not.
 pub open spec fn neg_right_activate(n: NegNode, f: FactId, ps: Seq<TokenId>) -> (
     NegNode,
@@ -4203,7 +2402,7 @@ pub proof fn lemma_neg_node_right(n: NegNode, m: JoinRel, f: FactId, ps: Seq<Tok
 }
 
 // ----------------------------- fact retraction -------------------------
-/// rete.rs:2011-2027: for each parent the fact blocks, a nonprimary blocker
+/// rete.rs:1993-2011: for each parent the fact blocks, a nonprimary blocker
 /// is dropped at once; a primary one becomes an event.
 pub open spec fn neg_rf_collect(s: NegMem, f: FactId, ps: Seq<TokenId>) -> (NegMem, Seq<TokenId>)
     decreases ps.len(),
@@ -4223,7 +2422,7 @@ pub open spec fn neg_rf_collect(s: NegMem, f: FactId, ps: Seq<TokenId>) -> (NegM
     }
 }
 
-/// rete.rs:1292-1300: `remove_parent_token` for the parent tokens removed by
+/// rete.rs:2204 `cleanup_negative_memories_for_token`: `remove_parent_token` for the parent tokens removed by
 /// the same retraction cascade.
 pub open spec fn neg_drop_parents(s: NegMem, dead: Seq<TokenId>) -> NegMem
     decreases dead.len(),
@@ -4235,7 +2434,7 @@ pub open spec fn neg_drop_parents(s: NegMem, dead: Seq<TokenId>) -> NegMem
     }
 }
 
-/// rete.rs:2077 `apply_negative_retraction` for each event, in the order
+/// rete.rs:2093 `apply_negative_retraction` for each event, in the order
 /// production sorts them (any permutation is allowed here); `pts(p)` is the
 /// pass-through token inserted for `p` (1492).
 pub open spec fn neg_rf_apply(
@@ -4270,7 +2469,7 @@ pub open spec fn neg_rf_apply(
     }
 }
 
-/// rete.rs:1230 `retract_fact`, restricted to one negative node: `ps`
+/// rete/retract.rs:63 `retract_fact`, restricted to one negative node: `ps`
 /// enumerates `tokens_blocked_by(f)`, `dead` the parent tokens removed by the
 /// fact's positive cascade, `apply` the sorted events.
 pub open spec fn neg_retract_fact(
@@ -4759,9 +2958,9 @@ pub proof fn lemma_neg_node_retract_fact(
     lemma_neg_signals_from_concrete(n, n2, m, sig);
 }
 
-/// rete.rs:2155-2193 `cleanup_negative_memories_for_token` when a parent token
+/// rete.rs:2204 `cleanup_negative_memories_for_token` when a parent token
 /// is removed; its pass-through token, a descendant, goes in the same
-/// `remove_cascade`, so the node itself emits no signal.
+/// subtree, so the node itself emits no signal.
 pub open spec fn neg_retract_parent(n: NegNode, p: TokenId) -> NegNode {
     NegNode { mem: neg_remove_parent_token(n.mem, p), parents: n.parents.remove(p), ..n }
 }
@@ -4911,7 +3110,7 @@ pub proof fn theorem_neg_node_sequences(
 }
 
 // =====================================================================
-// Section 5. Exists node protocol (crates/ferric-rules-core/src/rete.rs)
+// Section 4. Exists node protocol (crates/ferric-rules-core/src/rete.rs)
 // =====================================================================
 pub struct ExNode {
     pub mem: ExMem,
@@ -5059,7 +3258,7 @@ pub proof fn lemma_ex_signals_from_concrete(n: ExNode, n2: ExNode, m: JoinRel, s
 }
 
 // ----------------------------- left activation -------------------------
-/// rete.rs:2652-2656 `for &fact_id in &supporting_facts { add_support(p, fact_id) }`
+/// rete.rs:2339 `for &fact_id in &supporting_facts { add_support(p, fact_id) }`
 pub open spec fn ex_add_supports(s: ExMem, p: TokenId, fs: Seq<FactId>) -> ExMem
     decreases fs.len(),
 {
@@ -5070,7 +3269,7 @@ pub open spec fn ex_add_supports(s: ExMem, p: TokenId, fs: Seq<FactId>) -> ExMem
     }
 }
 
-/// rete.rs:2581 `exists_left_activate`
+/// rete.rs:2266 `exists_left_activate`
 pub open spec fn ex_left_activate(n: ExNode, p: TokenId, sfs: Seq<FactId>, pt: TokenId) -> (
     ExNode,
     Seq<Signal>,
@@ -5189,7 +3388,7 @@ pub proof fn lemma_ex_node_left(n: ExNode, m: JoinRel, p: TokenId, sfs: Seq<Fact
 }
 
 // ----------------------------- right activation ------------------------
-/// rete.rs:2693 `support_parent`: each matching parent gains `f`; a 0 -> 1 support
+/// rete.rs:2366 `support_parent`: each matching parent gains `f`; a 0 -> 1 support
 /// transition creates and propagates a pass-through `pts(p)`.
 pub open spec fn ex_ra(s: ExMem, f: FactId, ps: Seq<TokenId>, pts: spec_fn(TokenId) -> TokenId) -> (
     ExMem,
@@ -5213,7 +3412,7 @@ pub open spec fn ex_ra(s: ExMem, f: FactId, ps: Seq<TokenId>, pts: spec_fn(Token
     }
 }
 
-/// rete.rs:2680 `exists_right_activate`: `ps` are the parent tokens the new
+/// rete.rs:2353 `exists_right_activate`: `ps` are the parent tokens the new
 /// fact matches (`matching_parents`).
 pub open spec fn ex_right_activate(
     n: ExNode,
@@ -5396,7 +3595,7 @@ pub proof fn lemma_ex_node_right(
 }
 
 // ----------------------------- fact retraction -------------------------
-/// rete.rs:1292-1300: `remove_parent_token` for parent tokens removed by the
+/// rete.rs:2204 `cleanup_negative_memories_for_token`: `remove_parent_token` for parent tokens removed by the
 /// same retraction, which runs before `apply_exists_retraction`.
 pub open spec fn ex_drop_parents(s: ExMem, dead: Seq<TokenId>) -> ExMem
     decreases dead.len(),
@@ -5408,7 +3607,7 @@ pub open spec fn ex_drop_parents(s: ExMem, dead: Seq<TokenId>) -> ExMem
     }
 }
 
-/// rete.rs:2747 `apply_exists_retraction`: drop `f`'s support; an N -> 0 transition retracts the
+/// rete.rs:2397 `apply_exists_retraction`: drop `f`'s support; an N -> 0 transition retracts the
 /// pass-through.
 pub open spec fn ex_rf(s: ExMem, f: FactId, ps: Seq<TokenId>) -> (ExMem, Seq<Signal>)
     decreases ps.len(),
@@ -5432,7 +3631,7 @@ pub open spec fn ex_rf(s: ExMem, f: FactId, ps: Seq<TokenId>) -> (ExMem, Seq<Sig
     }
 }
 
-/// rete.rs:1230 `retract_fact` restricted to one exists node: `ps` enumerates
+/// rete/retract.rs:63 `retract_fact` restricted to one exists node: `ps` enumerates
 /// `parents_supported_by(f)` (`collect_match_retractions`) before dead parents
 /// are cleaned up; `apply_exists_retraction` then finds no support for those.
 pub open spec fn ex_retract_fact(n: ExNode, f: FactId, dead: Seq<TokenId>, ps: Seq<TokenId>) -> (
@@ -5686,7 +3885,7 @@ pub proof fn lemma_ex_node_retract_fact(
     lemma_ex_signals_from_concrete(n, n2, m, sig);
 }
 
-/// rete.rs:2184-2189 cleanup for a removed parent token (its pass-through
+/// rete.rs:2204 cleanup for a removed parent token (its pass-through
 /// is a descendant removed by the same cascade).
 pub open spec fn ex_retract_parent(n: ExNode, p: TokenId) -> ExNode {
     ExNode { mem: ex_remove_parent_token(n.mem, p), parents: n.parents.remove(p), ..n }
@@ -5807,627 +4006,7 @@ pub proof fn theorem_ex_node_sequences(facts: Set<FactId>, m: JoinRel, ops: Seq<
 }
 
 // =====================================================================
-// Section 6. NCC node protocol (crates/ferric-rules-core/src/rete.rs)
-// =====================================================================
-pub struct NccNode {
-    pub mem: NccMem,
-    /// ground truth: the live subnetwork results and their owners
-    pub abs: NccAbs,
-    /// parent tokens whose NCC admission (`ncc_left_activate`) has run
-    pub admitted: Set<TokenId>,
-    /// `ReteNetwork::next_block_order`
-    pub next_order: nat,
-}
-
-pub open spec fn ncc_node_inv(n: NccNode) -> bool {
-    &&& ncc_wf(n.mem)
-    &&& ncc_disjoint(n.mem)
-    &&& ncc_refines(n.mem, n.abs)
-    &&& ncc_owner_fits(n.mem)
-    &&& forall|p: TokenId| #[trigger]
-        n.mem.unblocked.contains_key(p) <==> (n.admitted.contains(p)
-            && !n.mem.result_count.contains_key(p))
-    &&& ncc_orders_below(n.mem, n.next_order as int)
-}
-
-/// Ground-truth "unblocked": admitted, and no live subnetwork result.
-pub open spec fn ncc_gt_unblocked(n: NccNode, p: TokenId) -> bool {
-    n.admitted.contains(p) && !scratch_fwd(ncc_pairs(n.abs)).contains_key(p)
-}
-
-pub open spec fn ncc_signals_exact(n: NccNode, n2: NccNode, sig: Seq<Signal>) -> bool {
-    &&& one_per_parent(sig)
-    &&& forall|p: TokenId, x: TokenId| #[trigger]
-        sig.contains(Signal::Propagate(p, x)) <==> (!ncc_gt_unblocked(n, p) && ncc_gt_unblocked(
-            n2,
-            p,
-        ) && n2.mem.unblocked[p] == x)
-    &&& forall|p: TokenId, x: TokenId| #[trigger]
-        sig.contains(Signal::Retract(p, x)) <==> (ncc_gt_unblocked(n, p) && !ncc_gt_unblocked(
-            n2,
-            p,
-        ) && n2.admitted.contains(p) && n.mem.unblocked[p] == x)
-    // a parent that stays unblocked keeps its pass-through token
-    &&& forall|p: TokenId| #![trigger n2.mem.unblocked[p], n.mem.unblocked[p]]
-        ncc_gt_unblocked(n2, p) && ncc_gt_unblocked(n, p) ==> n2.mem.unblocked[p]
-            == n.mem.unblocked[p]
-}
-
-/// THEOREM (pass-through iff unblocked; incremental = from scratch).
-pub proof fn lemma_ncc_node_passthrough(n: NccNode, p: TokenId)
-    requires
-        ncc_node_inv(n),
-    ensures
-        n.mem.unblocked.contains_key(p) <==> ncc_gt_unblocked(n, p),
-        ncc_result_count(n.mem, p) == scratch_count(ncc_pairs(n.abs), p),
-        ncc_result_count(n.mem, p) <= usize::MAX,
-        ncc_validate_consistency(n.mem),
-{
-    lemma_ncc_from_scratch(n.mem, n.abs);
-    lemma_ncc_count_bound(n.mem, p);
-    lemma_ncc_valid_implies_validate(n.mem);
-}
-
-pub proof fn lemma_ncc_signals_from_concrete(n: NccNode, n2: NccNode, sig: Seq<Signal>)
-    requires
-        ncc_node_inv(n),
-        ncc_node_inv(n2),
-        one_per_parent(sig),
-        forall|p: TokenId, x: TokenId| #[trigger]
-            sig.contains(Signal::Propagate(p, x)) <==> (!n.mem.unblocked.contains_key(p)
-                && n2.mem.unblocked.contains_key(p) && n2.mem.unblocked[p] == x),
-        forall|p: TokenId, x: TokenId| #[trigger]
-            sig.contains(Signal::Retract(p, x)) <==> (n.mem.unblocked.contains_key(p)
-                && !n2.mem.unblocked.contains_key(p) && n2.admitted.contains(p)
-                && n.mem.unblocked[p] == x),
-        forall|p: TokenId| #[trigger]
-            n2.mem.unblocked.contains_key(p) && n.mem.unblocked.contains_key(p)
-                ==> n2.mem.unblocked[p] == n.mem.unblocked[p],
-    ensures
-        ncc_signals_exact(n, n2, sig),
-{
-    assert forall|p: TokenId| #![trigger n2.mem.unblocked[p], n.mem.unblocked[p]]
-        ncc_gt_unblocked(n2, p) && ncc_gt_unblocked(n, p) implies n2.mem.unblocked[p]
-        == n.mem.unblocked[p] by {
-        lemma_ncc_node_passthrough(n, p);
-        lemma_ncc_node_passthrough(n2, p);
-    }
-    assert forall|p: TokenId, x: TokenId| #[trigger]
-        sig.contains(Signal::Propagate(p, x)) <==> (!ncc_gt_unblocked(n, p) && ncc_gt_unblocked(
-            n2,
-            p,
-        ) && n2.mem.unblocked[p] == x) by {
-        lemma_ncc_node_passthrough(n, p);
-        lemma_ncc_node_passthrough(n2, p);
-    }
-    assert forall|p: TokenId, x: TokenId| #[trigger]
-        sig.contains(Signal::Retract(p, x)) <==> (ncc_gt_unblocked(n, p) && !ncc_gt_unblocked(
-            n2,
-            p,
-        ) && n2.admitted.contains(p) && n.mem.unblocked[p] == x) by {
-        lemma_ncc_node_passthrough(n, p);
-        lemma_ncc_node_passthrough(n2, p);
-    }
-}
-
-// ----------------------------- left activation -------------------------
-/// rete.rs:2200 `ncc_left_activate` (the immediate path, without a batch).
-pub open spec fn ncc_left_activate(n: NccNode, p: TokenId, pt: TokenId) -> (NccNode, Seq<Signal>) {
-    let admitted = n.admitted.insert(p);
-    // 1657: result_count == 0 && get_passthrough(p).is_none()
-    if ncc_result_count(n.mem, p) == 0 && !n.mem.unblocked.contains_key(p) {
-        (
-            NccNode { mem: ncc_set_unblocked(n.mem, p, pt), admitted, ..n },
-            seq![Signal::Propagate(p, pt)],
-        )  // 1658-1685
-
-    } else {
-        (NccNode { admitted, ..n }, Seq::empty())
-    }
-}
-
-pub proof fn lemma_ncc_node_left(n: NccNode, p: TokenId, pt: TokenId)
-    requires
-        ncc_node_inv(n),
-    ensures
-        ncc_node_inv(ncc_left_activate(n, p, pt).0),
-        ncc_signals_exact(n, ncc_left_activate(n, p, pt).0, ncc_left_activate(n, p, pt).1),
-{
-    let (n2, sig) = ncc_left_activate(n, p, pt);
-    assert forall|q: TokenId| #[trigger] ncc_settled(n2.mem, q) by {
-        assert(ncc_settled(n.mem, q));
-    }
-    assert forall|q: TokenId, x: TokenId|
-        #![trigger ncc_fwd(n2.mem, q, x)]
-        #![trigger ncc_owns(n2.mem, q, x)]
-        ncc_fwd(n2.mem, q, x) <==> ncc_owns(n2.mem, q, x) by {
-        assert(ncc_fwd(n.mem, q, x) <==> ncc_owns(n.mem, q, x));
-    }
-    assert forall|q: TokenId, x: TokenId| #[trigger]
-        sig.contains(Signal::Propagate(q, x)) <==> (!n.mem.unblocked.contains_key(q)
-            && n2.mem.unblocked.contains_key(q) && n2.mem.unblocked[q] == x) by {
-        if sig.contains(Signal::Propagate(q, x)) {
-            let i = choose|i: int| 0 <= i < sig.len() && sig[i] == Signal::Propagate(q, x);
-            assert(i == 0);
-        }
-        if !n.mem.unblocked.contains_key(q) && n2.mem.unblocked.contains_key(q) {
-            assert(sig[0] == Signal::Propagate(p, pt));
-        }
-    }
-    assert forall|q: TokenId, x: TokenId| #[trigger]
-        sig.contains(Signal::Retract(q, x)) <==> (n.mem.unblocked.contains_key(q)
-            && !n2.mem.unblocked.contains_key(q) && n2.admitted.contains(q) && n.mem.unblocked[q]
-            == x) by {
-        if sig.contains(Signal::Retract(q, x)) {
-            let i = choose|i: int| 0 <= i < sig.len() && sig[i] == Signal::Retract(q, x);
-            assert(i == 0);
-        }
-    }
-    lemma_ncc_signals_from_concrete(n, n2, sig);
-}
-
-// ----------------------------- partner result --------------------------
-/// rete.rs:2403 `ncc_partner_apply_result` with no reserved order; `p` is the
-/// owner found by `find_ncc_owner_parent_token` (trusted).
-pub open spec fn ncc_partner_result(n: NccNode, p: TokenId, r: TokenId) -> (NccNode, Seq<Signal>) {
-    let first = ncc_result_count(n.mem, p) == 0;
-    let order = if first {
-        n.next_order as u64
-    } else {
-        0
-    };  // 1885-1893
-    let next_order = if first {
-        n.next_order + 1
-    } else {
-        n.next_order
-    };
-    let (s1, (old_c, new_c)) = ncc_add_result(n.mem, p, r, order);  // 1894-1899
-    let abs = ncc_abs_add(n.abs, p, r);
-    if old_c == 0 && new_c == 1 {
-        // 1901-1917: block the parent by retracting its pass-through
-        let (s2, pt) = ncc_remove_unblocked(s1, p);
-        let n2 = NccNode { mem: s2, abs, next_order, ..n };
-        match pt {
-            Some(x) => (n2, seq![Signal::Retract(p, x)]),
-            None => (n2, Seq::empty()),
-        }
-    } else {
-        (NccNode { mem: s1, abs, next_order, ..n }, Seq::empty())
-    }
-}
-
-/// The bound on tracked results (see `ncc_pre`) and no order wrap-around.
-pub open spec fn ncc_partner_ok(n: NccNode) -> bool {
-    n.mem.result_owner.len() < usize::MAX && n.next_order < u64::MAX
-}
-
-pub proof fn lemma_ncc_node_partner(n: NccNode, p: TokenId, r: TokenId)
-    requires
-        ncc_node_inv(n),
-        ncc_partner_ok(n),
-    ensures
-        ncc_node_inv(ncc_partner_result(n, p, r).0),
-        ncc_signals_exact(n, ncc_partner_result(n, p, r).0, ncc_partner_result(n, p, r).1),
-{
-    let s = n.mem;
-    let first = ncc_result_count(s, p) == 0;
-    let order: u64 = if first {
-        n.next_order as u64
-    } else {
-        0
-    };
-    let op = NccOp::AddResult(p, r, order);
-    assert(fresh_order(s.block_order, order) || !first);
-    assert(ncc_pre(s, op));
-    lemma_ncc_step(s, n.abs, op);
-    lemma_ncc_add_result(s, p, r, order);
-    let abs2 = ncc_abs_add(n.abs, p, r);
-    let (s1, (old_c, new_c)) = ncc_add_result(s, p, r, order);
-    let (n2, sig) = ncc_partner_result(n, p, r);
-    let t = n2.mem;
-    let fresh = !s.result_owner.contains_key(r);
-    // block-list positions stay below the counter
-    assert(ncc_orders_below(s1, n2.next_order as int)) by {
-        assert forall|q: TokenId| #[trigger] s1.block_order.contains_key(q) implies s1.block_order[q]
-            < n2.next_order by {
-            if !fresh {
-                assert(s1 == s);
-            } else if q == p && !s.result_count.contains_key(p) {
-                assert(s1.block_order[p] == order);
-            } else if q == p {
-                assert(s.block_order.contains_key(p));
-            } else {
-                assert(ncc_settled(s1, q));
-                assert(s1.primary_result.contains_key(q));
-                assert(s1.result_count.contains_key(q));
-                assert(s.result_count.contains_key(q));
-                assert(s.block_order.contains_key(q));
-            }
-        }
-    }
-    // counts of other parents are unchanged; `p` has results afterwards if `r` is new
-    assert forall|q: TokenId| q != p implies (#[trigger] s1.result_count.contains_key(q)
-        <==> s.result_count.contains_key(q)) by {}
-    if fresh {
-        assert(ncc_fwd(s1, p, r));
-        assert(s1.result_count.contains_key(p));
-    }
-    if old_c == 0 && new_c == 1 {
-        assert(fresh);
-        let s2 = ncc_remove_unblocked(s1, p).0;
-        assert(t == s2);
-        lemma_ncc_step(s1, abs2, NccOp::RemoveUnblocked(p));
-        assert(ncc_step(s1, NccOp::RemoveUnblocked(p)) == s2);
-        assert forall|q: TokenId| #[trigger] t.unblocked.contains_key(q) implies !t.result_count.contains_key(
-            q,
-        ) by {
-            assert(s.unblocked.contains_key(q));
-        }
-        if s.unblocked.contains_key(p) {
-            assert(sig == seq![Signal::Retract(p, s.unblocked[p])]);
-        } else {
-            assert(sig == Seq::<Signal>::empty());
-        }
-    } else {
-        assert(t == s1);
-        assert(sig == Seq::<Signal>::empty());
-        if fresh {
-            assert(old_c > 0);
-            assert(s.result_count.contains_key(p));
-        } else {
-            assert(s1 == s);
-            assert(abs2 == n.abs);
-        }
-        assert forall|q: TokenId| #[trigger] t.unblocked.contains_key(q) implies !t.result_count.contains_key(
-            q,
-        ) by {
-            assert(s.unblocked.contains_key(q));
-        }
-    }
-    assert forall|q: TokenId| #[trigger]
-        t.unblocked.contains_key(q) <==> (n2.admitted.contains(q) && !t.result_count.contains_key(
-            q,
-        )) by {
-        assert(s.unblocked.contains_key(q) <==> (n.admitted.contains(q)
-            && !s.result_count.contains_key(q)));
-    }
-    assert(ncc_disjoint(t));
-    assert forall|q: TokenId, x: TokenId| #[trigger]
-        sig.contains(Signal::Propagate(q, x)) <==> (!s.unblocked.contains_key(q)
-            && t.unblocked.contains_key(q) && t.unblocked[q] == x) by {
-        if sig.contains(Signal::Propagate(q, x)) {
-            let i = choose|i: int| 0 <= i < sig.len() && sig[i] == Signal::Propagate(q, x);
-            assert(i == 0);
-        }
-    }
-    assert forall|q: TokenId, x: TokenId| #[trigger]
-        sig.contains(Signal::Retract(q, x)) <==> (s.unblocked.contains_key(q)
-            && !t.unblocked.contains_key(q) && n2.admitted.contains(q) && s.unblocked[q] == x) by {
-        if sig.contains(Signal::Retract(q, x)) {
-            let i = choose|i: int| 0 <= i < sig.len() && sig[i] == Signal::Retract(q, x);
-            assert(i == 0);
-        }
-        if s.unblocked.contains_key(q) && !t.unblocked.contains_key(q) {
-            assert(q == p);
-            assert(sig[0] == Signal::Retract(p, s.unblocked[p]));
-        }
-    }
-    lemma_ncc_signals_from_concrete(n, n2, sig);
-}
-
-// --------------------------- result retraction --------------------------
-/// rete.rs:2574 `ncc_left_activate` for each parent the cascade unblocked,
-/// each creating pass-through `pts(p)` (same logic as the left activation).
-pub open spec fn ncc_left_all(s: NccMem, us: Seq<TokenId>, pts: spec_fn(TokenId) -> TokenId) -> (
-    NccMem,
-    Seq<Signal>,
-)
-    decreases us.len(),
-{
-    if us.len() == 0 {
-        (s, Seq::empty())
-    } else {
-        let (s1, sig) = ncc_left_all(s, us.drop_last(), pts);
-        let p = us.last();
-        if ncc_result_count(s1, p) == 0 && !s1.unblocked.contains_key(p) {
-            (ncc_set_unblocked(s1, p, pts(p)), sig.push(Signal::Propagate(p, pts(p))))
-        } else {
-            (s1, sig)
-        }
-    }
-}
-
-/// rete.rs:2129-2149 `retract_token_cascade` (and the NCC part of
-/// `retract_fact`, 399-456): the two-phase memory cascade, then admission of
-/// every unblocked parent.
-pub open spec fn ncc_retract(
-    n: NccNode,
-    rs: Seq<TokenId>,
-    dead: Seq<TokenId>,
-    apply: Seq<(TokenId, TokenId)>,
-    pts: spec_fn(TokenId) -> TokenId,
-) -> (NccNode, Seq<Signal>) {
-    let (s1, us) = ncc_cascade(n.mem, rs, dead, apply, n.next_order);
-    let (s2, sig) = ncc_left_all(s1, us, pts);
-    (
-        NccNode {
-            mem: s2,
-            abs: ncc_abs_cascade(n.abs, rs, dead),
-            admitted: n.admitted.difference(dead.to_set()).union(us.to_set()),
-            next_order: n.next_order + apply.len(),
-        },
-        sig,
-    )
-}
-
-pub proof fn lemma_ncc_left_all(s: NccMem, us: Seq<TokenId>, pts: spec_fn(TokenId) -> TokenId)
-    requires
-        us.no_duplicates(),
-        forall|q: TokenId| #[trigger]
-            us.contains(q) ==> !s.result_count.contains_key(q) && !s.unblocked.contains_key(q),
-    ensures
-        ({
-            let (t, sig) = ncc_left_all(s, us, pts);
-            &&& t == NccMem { unblocked: t.unblocked, ..s }
-            &&& forall|q: TokenId| #[trigger]
-                t.unblocked.contains_key(q) <==> (s.unblocked.contains_key(q) || us.contains(q))
-            &&& forall|q: TokenId| #[trigger]
-                t.unblocked.contains_key(q) ==> t.unblocked[q] == if us.contains(q) {
-                    pts(q)
-                } else {
-                    s.unblocked[q]
-                }
-            &&& one_per_parent(sig)
-            &&& forall|q: TokenId, x: TokenId| #[trigger]
-                sig.contains(Signal::Propagate(q, x)) <==> (us.contains(q) && x == pts(q))
-            &&& forall|q: TokenId, x: TokenId| !(#[trigger] sig.contains(Signal::Retract(q, x)))
-            &&& forall|i: int| 0 <= i < sig.len() ==> us.contains(sig_parent(#[trigger] sig[i]))
-        }),
-    decreases us.len(),
-{
-    if us.len() > 0 {
-        let ul = us.drop_last();
-        let p = us.last();
-        assert(ul.no_duplicates());
-        assert forall|q: TokenId| #[trigger] us.contains(q) <==> (ul.contains(q) || q == p) by {
-            lemma_seq_contains_drop_last(us, q);
-        }
-        assert forall|q: TokenId| #[trigger] ul.contains(q) implies !s.result_count.contains_key(q)
-            && !s.unblocked.contains_key(q) by {
-            lemma_seq_contains_drop_last(us, q);
-        }
-        assert(us.contains(p)) by {
-            lemma_seq_contains_drop_last(us, p);
-        }
-        lemma_ncc_left_all(s, ul, pts);
-        let (s1, sig1) = ncc_left_all(s, ul, pts);
-        assert(!ul.contains(p)) by {
-            if ul.contains(p) {
-                let i = choose|i: int| 0 <= i < ul.len() && ul[i] == p;
-                assert(us[i] == us[us.len() - 1]);
-            }
-        }
-        assert(ncc_result_count(s1, p) == 0 && !s1.unblocked.contains_key(p));
-        let (t, sig) = ncc_left_all(s, us, pts);
-        assert(sig == sig1.push(Signal::Propagate(p, pts(p))));
-        assert(sig.drop_last() == sig1);
-        assert(forall|x: TokenId| #[trigger] sig1.contains(Signal::Propagate(p, x)) ==> false) by {
-            assert forall|x: TokenId| #[trigger] sig1.contains(Signal::Propagate(p, x)) implies false by {
-                let i = choose|i: int| 0 <= i < sig1.len() && sig1[i] == Signal::Propagate(p, x);
-                assert(ul.contains(sig_parent(sig1[i])));
-            }
-        }
-        assert forall|q: TokenId, x: TokenId| #[trigger]
-            sig.contains(Signal::Propagate(q, x)) <==> (us.contains(q) && x == pts(q)) by {
-            lemma_seq_contains_drop_last(sig, Signal::Propagate(q, x));
-        }
-        assert forall|q: TokenId, x: TokenId| !(#[trigger] sig.contains(Signal::Retract(q, x))) by {
-            lemma_seq_contains_drop_last(sig, Signal::Retract(q, x));
-        }
-        assert forall|i: int, j: int|
-            0 <= i < sig.len() && 0 <= j < sig.len() && i != j implies sig_parent(#[trigger] sig[i])
-            != sig_parent(#[trigger] sig[j]) by {
-            if i == sig.len() - 1 {
-                assert(ul.contains(sig_parent(sig1[j])));
-            } else if j == sig.len() - 1 {
-                assert(ul.contains(sig_parent(sig1[i])));
-            } else {
-                assert(sig[i] == sig1[i] && sig[j] == sig1[j]);
-            }
-        }
-        assert forall|i: int| 0 <= i < sig.len() implies us.contains(sig_parent(#[trigger] sig[i])) by {
-            if i < sig.len() - 1 {
-                assert(sig[i] == sig1[i]);
-            }
-        }
-    }
-}
-
-pub proof fn lemma_ncc_node_retract(
-    n: NccNode,
-    rs: Seq<TokenId>,
-    dead: Seq<TokenId>,
-    apply: Seq<(TokenId, TokenId)>,
-    pts: spec_fn(TokenId) -> TokenId,
-)
-    requires
-        ncc_node_inv(n),
-        ncc_cascade_ok(n.mem, rs, apply, n.next_order),
-    ensures
-        ncc_node_inv(ncc_retract(n, rs, dead, apply, pts).0),
-        ncc_signals_exact(
-            n,
-            ncc_retract(n, rs, dead, apply, pts).0,
-            ncc_retract(n, rs, dead, apply, pts).1,
-        ),
-{
-    let s = n.mem;
-    let op = NccOp::Cascade(rs, dead, apply, n.next_order);
-    lemma_ncc_step(s, n.abs, op);
-    theorem_ncc_cascade(s, n.abs, rs, dead, apply, n.next_order);
-    let (s1, us) = ncc_cascade(s, rs, dead, apply, n.next_order);
-    assert forall|q: TokenId| #[trigger] us.contains(q) implies !s1.result_count.contains_key(q)
-        && !s1.unblocked.contains_key(q) by {
-        assert(s.result_count.contains_key(q));
-        assert(!s.unblocked.contains_key(q));
-    }
-    lemma_ncc_left_all(s1, us, pts);
-    let (n2, sig) = ncc_retract(n, rs, dead, apply, pts);
-    let t = n2.mem;
-    let b = ncc_abs_cascade(n.abs, rs, dead);
-    // only `unblocked` differs from the settled cascade result
-    assert forall|q: TokenId| #[trigger] ncc_settled(t, q) by {
-        assert(ncc_settled(s1, q));
-    }
-    assert forall|q: TokenId, x: TokenId|
-        #![trigger ncc_fwd(t, q, x)]
-        #![trigger ncc_owns(t, q, x)]
-        ncc_fwd(t, q, x) <==> ncc_owns(t, q, x) by {
-        assert(ncc_fwd(s1, q, x) <==> ncc_owns(s1, q, x));
-    }
-    assert(ncc_refines(t, b));
-    assert(ncc_owner_fits(t));
-    assert forall|q: TokenId| #[trigger] n2.admitted.contains(q) <==> ((n.admitted.contains(q)
-        && !dead.contains(q)) || us.contains(q)) by {}
-    assert forall|q: TokenId| #[trigger]
-        t.unblocked.contains_key(q) <==> (n2.admitted.contains(q) && !t.result_count.contains_key(
-            q,
-        )) by {
-        assert(s.unblocked.contains_key(q) <==> (n.admitted.contains(q)
-            && !s.result_count.contains_key(q)));
-        if us.contains(q) {
-            assert(!s1.result_count.contains_key(q));
-        }
-        if !us.contains(q) && !dead.contains(q) && s.result_count.contains_key(q) {
-            assert(s1.result_count.contains_key(q));
-        }
-    }
-    assert(ncc_disjoint(t));
-    assert(ncc_orders_below(t, n2.next_order as int));
-    assert forall|q: TokenId, x: TokenId| #[trigger]
-        sig.contains(Signal::Propagate(q, x)) <==> (!s.unblocked.contains_key(q)
-            && t.unblocked.contains_key(q) && t.unblocked[q] == x) by {
-        if us.contains(q) {
-            assert(s.result_count.contains_key(q));
-            assert(!s.unblocked.contains_key(q));
-        }
-        if !s.unblocked.contains_key(q) && t.unblocked.contains_key(q) {
-            assert(!s1.unblocked.contains_key(q));
-            assert(us.contains(q));
-        }
-    }
-    assert forall|q: TokenId, x: TokenId| #[trigger]
-        sig.contains(Signal::Retract(q, x)) <==> (s.unblocked.contains_key(q)
-            && !t.unblocked.contains_key(q) && n2.admitted.contains(q) && s.unblocked[q] == x) by {
-        if s.unblocked.contains_key(q) && n2.admitted.contains(q) && !dead.contains(q) {
-            assert(s1.unblocked.contains_key(q));
-        }
-        if us.contains(q) {
-            assert(!dead.contains(q));
-        }
-    }
-    lemma_ncc_signals_from_concrete(n, n2, sig);
-}
-
-// --------------------- node operation sequences -------------------------
-pub enum NccNodeOp {
-    Left(TokenId, TokenId),
-    Result(TokenId, TokenId),
-    Retract(Seq<TokenId>, Seq<TokenId>, Seq<(TokenId, TokenId)>, spec_fn(TokenId) -> TokenId),
-}
-
-pub open spec fn ncc_node_step(n: NccNode, op: NccNodeOp) -> (NccNode, Seq<Signal>) {
-    match op {
-        NccNodeOp::Left(p, pt) => ncc_left_activate(n, p, pt),
-        NccNodeOp::Result(p, r) => ncc_partner_result(n, p, r),
-        NccNodeOp::Retract(rs, dead, apply, pts) => ncc_retract(n, rs, dead, apply, pts),
-    }
-}
-
-pub open spec fn ncc_node_ok(n: NccNode, op: NccNodeOp) -> bool {
-    match op {
-        NccNodeOp::Left(_, _) => true,
-        NccNodeOp::Result(_, _) => ncc_partner_ok(n),
-        NccNodeOp::Retract(rs, _, apply, _) => ncc_cascade_ok(n.mem, rs, apply, n.next_order),
-    }
-}
-
-pub open spec fn ncc_node_init(next_order: nat) -> NccNode {
-    NccNode { mem: ncc_new(), abs: ncc_abs_new(), admitted: Set::empty(), next_order }
-}
-
-pub open spec fn ncc_node_run(n0: NccNode, ops: Seq<NccNodeOp>) -> NccNode
-    decreases ops.len(),
-{
-    if ops.len() == 0 {
-        n0
-    } else {
-        ncc_node_step(ncc_node_run(n0, ops.drop_last()), ops.last()).0
-    }
-}
-
-pub open spec fn ncc_node_admissible(n0: NccNode, ops: Seq<NccNodeOp>) -> bool
-    decreases ops.len(),
-{
-    ops.len() == 0 || (ncc_node_admissible(n0, ops.drop_last()) && ncc_node_ok(
-        ncc_node_run(n0, ops.drop_last()),
-        ops.last(),
-    ))
-}
-
-/// THEOREM (NCC node, arbitrary finite sequences of admissions, subnetwork
-/// results and two-phase retraction cascades): result sets and counts equal
-/// their from-scratch values, every count fits in usize, the pass-through
-/// exists iff the parent is admitted and has no result, `validate_consistency`
-/// passes, and every step's signals are exactly the ground-truth
-/// blocked <-> unblocked transitions.
-pub proof fn theorem_ncc_node_sequences(next_order: nat, ops: Seq<NccNodeOp>)
-    requires
-        ncc_node_admissible(ncc_node_init(next_order), ops),
-    ensures
-        ncc_node_inv(ncc_node_run(ncc_node_init(next_order), ops)),
-        forall|p: TokenId|
-            #![trigger ncc_node_run(ncc_node_init(next_order), ops).mem.unblocked.contains_key(p)]
-            ncc_node_run(ncc_node_init(next_order), ops).mem.unblocked.contains_key(p)
-                <==> ncc_gt_unblocked(ncc_node_run(ncc_node_init(next_order), ops), p),
-        ncc_validate_consistency(ncc_node_run(ncc_node_init(next_order), ops).mem),
-        ops.len() > 0 ==> ncc_signals_exact(
-            ncc_node_run(ncc_node_init(next_order), ops.drop_last()),
-            ncc_node_run(ncc_node_init(next_order), ops),
-            ncc_node_step(ncc_node_run(ncc_node_init(next_order), ops.drop_last()), ops.last()).1,
-        ),
-    decreases ops.len(),
-{
-    let n0 = ncc_node_init(next_order);
-    if ops.len() == 0 {
-        lemma_ncc_new();
-        assert(n0.mem.result_owner.dom() =~= n0.abs.owner.dom());
-        assert(n0.mem.result_owner.len() == 0);
-    } else {
-        theorem_ncc_node_sequences(next_order, ops.drop_last());
-        let n = ncc_node_run(n0, ops.drop_last());
-        match ops.last() {
-            NccNodeOp::Left(p, pt) => lemma_ncc_node_left(n, p, pt),
-            NccNodeOp::Result(p, r) => lemma_ncc_node_partner(n, p, r),
-            NccNodeOp::Retract(rs, dead, apply, pts) => lemma_ncc_node_retract(
-                n,
-                rs,
-                dead,
-                apply,
-                pts,
-            ),
-        }
-    }
-    let nf = ncc_node_run(n0, ops);
-    assert forall|p: TokenId| #[trigger]
-        nf.mem.unblocked.contains_key(p) <==> ncc_gt_unblocked(nf, p) by {
-        lemma_ncc_node_passthrough(nf, p);
-    }
-    lemma_ncc_valid_implies_validate(nf.mem);
-}
-
-// =====================================================================
-// Section 7. Fidelity checks: production unit tests replayed on the model
+// Section 5. Fidelity checks: production unit tests replayed on the model
 // (these also show that the theorems' preconditions are satisfiable)
 // =====================================================================
 /// negative.rs:403 `oldest_blocker_migration_uses_a_new_position_and_retains_support_order`
@@ -6507,94 +4086,14 @@ pub proof fn example_neg_oldest_blocker_migration() {
     lemma_neg_valid_implies_validate(s6);
 }
 
-/// ncc.rs tests `increment_from_one_returns_two`, `decrement_from_two_returns_one`,
-/// `decrement_from_one_returns_zero` and `remove_parent_token_cleans_everything`.
-pub proof fn example_ncc_counts() {
-    let (p, r1, r2) = (1int, 2int, 3int);
-    let s0 = ncc_new();
-    lemma_ncc_new();
-    // (0, 1) then (1, 2)
-    let (s1, c1) = ncc_add_result(s0, p, r1, 0);
-    lemma_ncc_add_result(s0, p, r1, 0);
-    assert(c1 == (0nat, 1nat));
-    let (s2, c2) = ncc_add_result(s1, p, r2, 1);
-    lemma_ncc_add_result(s1, p, r2, 1);
-    assert(c2 == (1nat, 2nat));
-    assert(ncc_result_count(s2, p) == 2);
-    assert(ncc_is_blocked(s2, p));
-    assert(s2.primary_result[p] == r1);
-    lemma_ncc_valid_implies_validate(s2);
-    // remove_test_result(r2) == Some((p, 1)), still blocked
-    let (s3, res3) = ncc_remove_result(s2, r2, 2);
-    lemma_ncc_remove_result(s2, r2, 2);
-    assert(res3 == Some((p, 1nat)));
-    assert(ncc_is_blocked(s3, p));
-    // remove_test_result(r1) == Some((p, 0)), unblocked
-    let (s4, res4) = ncc_remove_result(s3, r1, 3);
-    assert(ncc_settled(s3, p));
-    assert(s3.primary_result.get(p) == Some(r1));
-    lemma_ncc_remove_result(s3, r1, 3);
-    assert(res4 == Some((p, 0nat)));
-    assert(!ncc_is_blocked(s4, p));
-    lemma_ncc_valid_implies_validate(s4);
-    // remove_parent_token on a blocked parent cleans everything
-    let s5 = ncc_remove_parent_token(s2, p);
-    lemma_ncc_remove_parent_token(s2, p);
-    assert(ncc_result_count(s5, p) == 0);
-    assert(ncc_is_empty(s5)) by {
-        assert forall|q: TokenId| !s5.result_count.contains_key(q) by {
-            if s5.result_count.contains_key(q) {
-                assert(s2.result_count.contains_key(q));
-            }
-        }
-        assert(s5.result_count.dom() =~= Set::empty());
-        assert(s5.parent_results.dom() =~= Set::empty());
-        assert forall|q: TokenId| !s5.primary_result.contains_key(q) by {
-            if s5.primary_result.contains_key(q) {
-                assert(ncc_settled(s5, q));
-            }
-        }
-        assert(s5.primary_result.dom() =~= Set::empty());
-        assert(s5.block_order.dom() =~= Set::empty());
-        assert forall|x: TokenId| !s5.result_owner.contains_key(x) by {
-            if s5.result_owner.contains_key(x) {
-                assert(ncc_owns(s2, s2.result_owner[x], x));
-                assert(ncc_fwd(s2, s2.result_owner[x], x));
-            }
-        }
-        assert(s5.result_owner.dom() =~= Set::empty());
-        assert(s5.unblocked.dom() =~= Set::empty());
-    }
-}
-
-/// The NCC call sites pass a dummy order 0 where it cannot be stored:
-/// rete.rs:2435 (`add_result` for a parent that already has results) and
-/// rete.rs:2562 (`reassign_primary` for a parent with no results left).
-pub proof fn lemma_ncc_order_irrelevant(s: NccMem, p: TokenId, r: TokenId, o1: u64, o2: u64)
+/// The chronology lookup of the retraction collector cannot panic in any state
+/// satisfying the invariant: `block_order(parent).expect(..)` (rete.rs:2001) after
+/// `primary_blocker(parent) == Some(fact)`.
+pub proof fn lemma_chronology_lookup_total(s: NegMem, p: TokenId, f: FactId)
     requires
-        ncc_core(s),
+        neg_wf(s),
     ensures
-        ncc_result_count(s, p) != 0 ==> ncc_add_result(s, p, r, o1) == ncc_add_result(s, p, r, o2),
-        ncc_result_count(s, p) == 0 ==> ncc_reassign_primary(s, p, o1) == ncc_reassign_primary(
-            s,
-            p,
-            o2,
-        ),
-{
-}
-
-/// The chronology lookups made by the retraction collectors cannot panic in
-/// any state satisfying the (cascade-tolerant) invariants: rete.rs:2018
-/// `block_order(parent).expect(..)` after `primary_blocker(parent) ==
-/// Some(fact)`, and rete.rs:2523 `ncc.block_order[&parent]` after
-/// `primary_result.get(&parent) == Some(result)`.
-pub proof fn lemma_chronology_lookups_total(sn: NegMem, sc: NccMem, p: TokenId, f: FactId, r: TokenId)
-    requires
-        neg_wf(sn),
-        ncc_core(sc),
-    ensures
-        neg_primary_blocker(sn, p) == Some(f) ==> neg_block_order_of(sn, p) is Some,
-        sc.primary_result.get(p) == Some(r) ==> sc.block_order.contains_key(p),
+        neg_primary_blocker(s, p) == Some(f) ==> neg_block_order_of(s, p) is Some,
 {
 }
 
@@ -6681,221 +4180,6 @@ pub proof fn example_neg_node_scenario() {
     assert(neg_node_admissible(n0, m, seq![op1, op2]));
     assert(neg_node_admissible(n0, m, ops));
     theorem_neg_node_sequences(Set::empty(), 0, m, ops);
-}
-
-/// NCC-node scenario: an admitted parent without results propagates; its
-/// first subnetwork result retracts that pass-through.  The sequence is
-/// admissible, so `theorem_ncc_node_sequences` applies to it.
-pub proof fn example_ncc_node_scenario() {
-    let (p, r, pt1) = (1int, 2int, 100int);
-    let n0 = ncc_node_init(0);
-    let op1 = NccNodeOp::Left(p, pt1);
-    let op2 = NccNodeOp::Result(p, r);
-    theorem_ncc_node_sequences(0, Seq::empty());
-    assert(ncc_node_run(n0, Seq::empty()) == n0);
-    // 1. admission without results: Propagate(p, pt1)
-    let (n1, sig1) = ncc_node_step(n0, op1);
-    lemma_ncc_node_left(n0, p, pt1);
-    assert(sig1 == seq![Signal::Propagate(p, pt1)]);
-    // 2. first subnetwork result: Retract(p, pt1)
-    assert(n1.mem.result_owner.dom() =~= Set::empty());
-    assert(ncc_node_ok(n1, op2));
-    let (n2, sig2) = ncc_node_step(n1, op2);
-    lemma_ncc_node_partner(n1, p, r);
-    lemma_ncc_add_result(n1.mem, p, r, 0);
-    assert(sig2 == seq![Signal::Retract(p, pt1)]);
-    assert(!n2.mem.unblocked.contains_key(p));
-    // the sequence is admissible
-    let ops = seq![op1, op2];
-    assert(ops.drop_last() =~= seq![op1]);
-    assert(seq![op1].drop_last() =~= Seq::<NccNodeOp>::empty());
-    assert(ncc_node_run(n0, seq![op1]) == n1);
-    assert(seq![op1].last() == op1 && ops.last() == op2);
-    assert(ncc_node_admissible(n0, Seq::<NccNodeOp>::empty()));
-    assert(ncc_node_admissible(n0, seq![op1]));
-    assert(ncc_node_admissible(n0, ops));
-    theorem_ncc_node_sequences(0, ops);
-}
-
-/// NCC-node retraction-cascade scenario: an admitted parent without results
-/// propagates; two subnetwork results block it; retracting the primary result
-/// migrates the block to the survivor (no signal, primary = survivor);
-/// retracting the survivor unblocks the parent (a fresh pass-through
-/// propagates).  Both cascades are admissible and exercise both outcomes of
-/// `apply_ncc_result_retraction` (rete.rs:2564-2574: migrate, unblock), so
-/// `theorem_ncc_node_sequences` applies to a sequence with non-trivial
-/// cascades.
-pub proof fn example_ncc_cascade_scenario() {
-    let (p, r1, r2, pt1, pt2) = (1int, 2int, 3int, 100int, 200int);
-    let pts = |q: TokenId| pt2;
-    let n0 = ncc_node_init(0);
-    let op1 = NccNodeOp::Left(p, pt1);
-    let op2 = NccNodeOp::Result(p, r1);
-    let op3 = NccNodeOp::Result(p, r2);
-    let rs4 = seq![r1];
-    let ap4 = seq![(p, r1)];
-    let rs5 = seq![r2];
-    let ap5 = seq![(p, r2)];
-    let op4 = NccNodeOp::Retract(rs4, Seq::empty(), ap4, pts);
-    let op5 = NccNodeOp::Retract(rs5, Seq::empty(), ap5, pts);
-    theorem_ncc_node_sequences(0, Seq::empty());
-    assert(ncc_node_run(n0, Seq::empty()) == n0);
-    // 1. admission without results: Propagate(p, pt1)
-    let (n1, sig1) = ncc_node_step(n0, op1);
-    lemma_ncc_node_left(n0, p, pt1);
-    assert(n1.mem.result_owner.dom() =~= Set::empty());
-    // 2. first result r1: blocks p
-    assert(ncc_node_ok(n1, op2));
-    let (n2, sig2) = ncc_node_step(n1, op2);
-    lemma_ncc_node_partner(n1, p, r1);
-    lemma_ncc_add_result(n1.mem, p, r1, 0);
-    assert(n2.mem.result_owner.dom() =~= set![r1]);
-    assert(n2.mem.result_count.dom() =~= set![p]);
-    assert(n2.mem.unblocked.dom() =~= Set::empty());
-    // 3. second result r2: p stays blocked, r1 stays primary
-    assert(ncc_node_ok(n2, op3));
-    let (n3, sig3) = ncc_node_step(n2, op3);
-    lemma_ncc_node_partner(n2, p, r2);
-    lemma_ncc_add_result(n2.mem, p, r2, 0);
-    assert(n3.mem.result_count.dom() =~= set![p]);
-    assert(n3.mem.unblocked.dom() =~= Set::empty());
-    assert(n3.mem.primary_result[p] == r1);
-    assert(n3.mem.result_owner[r1] == p && n3.mem.result_owner[r2] == p);
-    assert(n3.abs.owner.dom() =~= set![r1, r2]);
-    assert(n3.admitted =~= set![p]);
-    // 4. retract r1 (the primary): collect records (p, r1), apply migrates
-    let s3 = n3.mem;
-    let s3b = ncc_remove_result_support(s3, r1).0;
-    assert(ncc_collect(s3b, rs4, 1) == (s3b, Seq::<(TokenId, TokenId)>::empty()));
-    assert(ncc_collect(s3, rs4, 0).1 =~= seq![(p, r1)]);
-    assert forall|e: (TokenId, TokenId)| #[trigger]
-        ncc_collect(s3, rs4, 0).1.contains(e) implies ap4.contains(e) by {
-        assert(ap4[0] == (p, r1));
-    }
-    assert(ncc_node_ok(n3, op4));
-    let (n4, sig4) = ncc_node_step(n3, op4);
-    lemma_ncc_node_retract(n3, rs4, Seq::empty(), ap4, pts);
-    theorem_ncc_cascade(s3, n3.abs, rs4, Seq::empty(), ap4, n3.next_order);
-    let b4 = ncc_abs_cascade(n3.abs, rs4, Seq::empty());
-    assert(ncc_abs_remove_seq(ncc_abs_remove(n3.abs, r1), rs4, 1) == ncc_abs_remove(n3.abs, r1));
-    assert(ncc_abs_remove_parents(ncc_abs_remove(n3.abs, r1), Seq::empty(), 0) == ncc_abs_remove(
-        n3.abs,
-        r1,
-    ));
-    assert(b4.owner.dom() =~= set![r2]);
-    assert(n4.abs == b4);
-    let us4 = ncc_cascade(s3, rs4, Seq::empty(), ap4, n3.next_order).1;
-    // p keeps a live result, so it stays blocked and no parent unblocks
-    lemma_ncc_pairs(b4, p, r2);
-    assert(ncc_pairs(b4).contains((p, r2)));
-    assert(scratch_fwd(ncc_pairs(b4)).dom().contains(p)) by {
-        assert(ncc_pairs(b4).map(|pr: (TokenId, TokenId)| pr.0).contains((p, r2).0));
-    }
-    assert(!ncc_gt_unblocked(n4, p));
-    assert forall|q: TokenId| !us4.contains(q) by {
-        if us4.contains(q) {
-            assert(s3.result_count.contains_key(q));
-            assert(q == p);
-        }
-    }
-    assert(n4.admitted =~= set![p]) by {
-        assert(us4.to_set() =~= Set::empty());
-    }
-    assert(sig4.len() == 0) by {
-        if sig4.len() > 0 {
-            assert(sig4.contains(sig4[0]));
-            assert(ncc_signals_exact(n3, n4, sig4));
-            match sig4[0] {
-                Signal::Propagate(q, x) => {
-                    assert(sig4.contains(Signal::Propagate(q, x)));
-                    assert(n4.admitted.contains(q));
-                },
-                Signal::Retract(q, x) => {
-                    assert(sig4.contains(Signal::Retract(q, x)));
-                    lemma_ncc_node_passthrough(n3, q);
-                    assert(n3.mem.unblocked.contains_key(q));
-                },
-            }
-        }
-    }
-    // the block migrated to the surviving result r2
-    let s4 = n4.mem;
-    lemma_ncc_from_scratch(s4, b4);
-    assert(s4.result_count.contains_key(p));
-    assert(s4.parent_results[p].contains(s4.parent_results[p][0]));
-    assert(ncc_fwd(s4, p, s4.parent_results[p][0]));
-    assert(ncc_owns(s4, p, s4.parent_results[p][0]));
-    assert(ncc_settled(s4, p));
-    assert(s4.primary_result[p] == r2);
-    // ... at the fresh position handed out by allocate_block_order (rete.rs:2560)
-    let c4 = ncc_collect(s3, rs4, 0).0;
-    assert(c4 == s3b);
-    assert(ncc_drop_parents(c4, Seq::empty(), 0) == c4);
-    let a4 = ncc_apply(c4, p, r1, true, 1);
-    assert(ncc_apply_all(a4.0, ap4, 1, Seq::empty(), 1) == (a4.0, Seq::<TokenId>::empty()));
-    assert(s4 == a4.0);
-    assert(s4.block_order[p] == 1);
-    assert(s4.result_owner.dom() =~= set![r2]);
-    assert(s4.result_owner[r2] == p);
-    // 5. retract r2 (the new primary): collect records (p, r2), apply unblocks p
-    let s4b = ncc_remove_result_support(s4, r2).0;
-    assert(ncc_collect(s4b, rs5, 1) == (s4b, Seq::<(TokenId, TokenId)>::empty()));
-    assert(ncc_collect(s4, rs5, 0).1 =~= seq![(p, r2)]);
-    assert forall|e: (TokenId, TokenId)| #[trigger]
-        ncc_collect(s4, rs5, 0).1.contains(e) implies ap5.contains(e) by {
-        assert(ap5[0] == (p, r2));
-    }
-    assert(ncc_node_ok(n4, op5));
-    let (n5, sig5) = ncc_node_step(n4, op5);
-    lemma_ncc_node_retract(n4, rs5, Seq::empty(), ap5, pts);
-    let b5 = ncc_abs_cascade(n4.abs, rs5, Seq::empty());
-    assert(ncc_abs_remove_seq(ncc_abs_remove(n4.abs, r2), rs5, 1) == ncc_abs_remove(n4.abs, r2));
-    assert(ncc_abs_remove_parents(ncc_abs_remove(n4.abs, r2), Seq::empty(), 0) == ncc_abs_remove(
-        n4.abs,
-        r2,
-    ));
-    assert(b5.owner.dom() =~= Set::empty());
-    assert(n5.abs == b5);
-    assert(!scratch_fwd(ncc_pairs(b5)).dom().contains(p)) by {
-        if scratch_fwd(ncc_pairs(b5)).dom().contains(p) {
-            let pr = choose|pr: (TokenId, TokenId)| #[trigger]
-                ncc_pairs(b5).contains(pr) && pr.0 == p;
-            lemma_ncc_pairs(b5, pr.0, pr.1);
-        }
-    }
-    assert(n5.admitted.contains(p));
-    assert(ncc_gt_unblocked(n5, p));
-    lemma_ncc_node_passthrough(n5, p);
-    assert(sig5.contains(Signal::Propagate(p, n5.mem.unblocked[p])));
-    // the propagated pass-through is the freshly created token
-    theorem_ncc_cascade(s4, n4.abs, rs5, Seq::empty(), ap5, n4.next_order);
-    let (c5, us5) = ncc_cascade(s4, rs5, Seq::empty(), ap5, n4.next_order);
-    assert(us5.contains(p));
-    assert forall|q: TokenId| #[trigger] us5.contains(q) implies !c5.result_count.contains_key(q)
-        && !c5.unblocked.contains_key(q) by {
-        assert(s4.result_count.contains_key(q));
-        assert(!s4.unblocked.contains_key(q));
-    }
-    lemma_ncc_left_all(c5, us5, pts);
-    assert(n5.mem.unblocked[p] == pt2);
-    // the sequence is admissible
-    let ops = seq![op1, op2, op3, op4, op5];
-    assert(ops.drop_last() =~= seq![op1, op2, op3, op4]);
-    assert(seq![op1, op2, op3, op4].drop_last() =~= seq![op1, op2, op3]);
-    assert(seq![op1, op2, op3].drop_last() =~= seq![op1, op2]);
-    assert(seq![op1, op2].drop_last() =~= seq![op1]);
-    assert(seq![op1].drop_last() =~= Seq::<NccNodeOp>::empty());
-    assert(ncc_node_run(n0, seq![op1]) == n1);
-    assert(ncc_node_run(n0, seq![op1, op2]) == n2);
-    assert(ncc_node_run(n0, seq![op1, op2, op3]) == n3);
-    assert(ncc_node_run(n0, seq![op1, op2, op3, op4]) == n4);
-    assert(ncc_node_admissible(n0, Seq::<NccNodeOp>::empty()));
-    assert(ncc_node_admissible(n0, seq![op1]));
-    assert(ncc_node_admissible(n0, seq![op1, op2]));
-    assert(ncc_node_admissible(n0, seq![op1, op2, op3]));
-    assert(ncc_node_admissible(n0, seq![op1, op2, op3, op4]));
-    assert(ncc_node_admissible(n0, ops));
-    theorem_ncc_node_sequences(0, ops);
 }
 
 /// Exists-node scenario: a parent arrives without support (no signal), a

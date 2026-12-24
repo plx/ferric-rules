@@ -1,0 +1,5 @@
+(deffacts seed (item 1) (item 2) (a) (b) (c))
+(defrule r1 (item ?x) (exists (a) (b)) => (printout t "r1 " ?x crlf))
+(defrule r2 (item ?x) (exists (a) (c)) => (printout t "r2 " ?x crlf))
+(defrule r3 (item ?x) => (printout t "r3 " ?x crlf))
+(defrule r4 (item ?x) (exists (a) (b)) => (printout t "r4 " ?x crlf))

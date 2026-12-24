@@ -2,6 +2,7 @@
 //! comparisons that the network evaluates itself.
 
 use super::activation_order_tests::{node, path, Network};
+use super::test_host::condition;
 use crate::alpha::AlphaMemoryId;
 use crate::{
     AtomKey, Comparison, ComparisonOp, CompilableCondition, CompilablePattern,
@@ -284,7 +285,7 @@ fn an_error_does_not_block_the_first_condition_of_a_rule() {
         positive(&CompilablePattern {
             negated,
             exists,
-            conditions: vec![0],
+            conditions: vec![condition(0)],
             ..item.clone()
         })
     };

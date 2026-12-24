@@ -3,8 +3,28 @@
 use super::{MatchHost, NetworkDrive, PredicateMatch, ReteNetwork};
 use crate::{
     AtomKey, ComparisonError, ExpressionKey, ExpressionToken, FactAddress, FactBase, FactId,
-    RuleId, TestOutcome, Value, VarId,
+    HostTests, MatchCondition, RuleId, RuleVariables, TestOutcome, TestOwner, Value, VarId,
 };
+
+/// A match-time condition that is the same expression in all rules that have it.
+pub(crate) fn condition(index: u32) -> MatchCondition {
+    let key = ExpressionToken::Constant(AtomKey::Integer(i64::from(index)));
+    MatchCondition {
+        index,
+        key: Some(ExpressionKey::new(key)),
+    }
+}
+
+/// One such condition of a rule as a node evaluates it.
+pub(crate) fn tests_of(rule: RuleId, condition: u32) -> HostTests {
+    HostTests {
+        owners: vec![TestOwner {
+            rule,
+            conditions: vec![condition],
+            variables: RuleVariables::default(),
+        }],
+    }
+}
 
 /// Owns a network and its facts. A match-time condition passes unless its rule
 /// and condition index are listed in `failing` or `erring`.
@@ -39,7 +59,7 @@ impl TestHost {
 
     pub(crate) fn retract(&mut self, fact: FactId) {
         let entry = self.facts.retract(fact).unwrap();
-        self.drive().retract_fact(fact, &entry.fact);
+        self.drive().retract_fact(&entry);
         self.rete.debug_assert_consistency();
     }
 
@@ -112,15 +132,6 @@ impl MatchHost for TestHost {
 
     fn comparison_error(&mut self, error: ComparisonError, rules: &[RuleId]) {
         self.errors.push((error.function, rules.to_vec()));
-    }
-
-    /// Tests with the same condition indices are the same expression.
-    fn test_identity(&self, _rule: RuleId, condition_indices: &[u32]) -> Option<ExpressionKey> {
-        let index = |&index| ExpressionToken::Constant(AtomKey::Integer(i64::from(index)));
-        let indices = condition_indices.iter().map(index);
-        Some(ExpressionKey::list(
-            indices.map(ExpressionKey::new).collect(),
-        ))
     }
 
     fn auto_focus(&mut self, rule: RuleId) {

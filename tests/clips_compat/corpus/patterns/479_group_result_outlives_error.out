@@ -1,0 +1,5 @@
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+[PRCCODE4] Execution halted during the actions of deffunction above.
+some 1
+some 2
+some 3

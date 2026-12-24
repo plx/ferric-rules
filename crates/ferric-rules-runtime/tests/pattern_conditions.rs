@@ -388,3 +388,60 @@ fn restoring_at_any_point_changes_nothing() {
         }
     }
 }
+
+/// Two rules for each kind of join, whose test CE they have in common under other
+/// names of the variables.
+const SHARED_TESTS: &str = "
+    (defrule join-1 (a ?x) (test (seen ?x)) => (printout t join-1 \" \" ?x crlf))
+    (defrule join-2 (a ?y) (test (seen ?y)) (go) => (printout t join-2 \" \" ?y crlf))
+    (defrule not-1 (k ?k) (b ?x) (not (z ?x)) (test (seen ?x)) => (printout t not-1 \" \" ?x crlf))
+    (defrule not-2 (k ?) (b ?y) (not (z ?y)) (test (seen ?y)) => (printout t not-2 \" \" ?y crlf))
+    (defrule some-1 (c ?x ?) (exists (z ?x) (go)) (test (seen ?x)) => (printout t some-1 \" \" ?x crlf))
+    (defrule some-2 (c ?a ?b) (exists (z ?a) (go)) (test (seen ?a)) => (printout t some-2 \" \" ?b crlf))";
+
+#[test]
+fn rules_with_the_same_test_ce_share_its_evaluation() {
+    let mut engine = load(TRACE);
+    engine.load_str(SHARED_TESTS).unwrap();
+    for fact in ["(k 1)", "(go)", "(z 5)", "(a 1)", "(b 2)", "(c 5 3)"] {
+        eval(&mut engine, &format!("(assert {fact})"));
+    }
+    assert_eq!(output(&mut engine), "seen 1\nseen 2\nseen 5\n");
+    run(&mut engine);
+    assert_eq!(
+        output(&mut engine),
+        "some-1 5\nsome-2 3\nnot-1 2\nnot-2 2\njoin-1 1\njoin-2 1\n"
+    );
+
+    // The rules that go take their form of the tests with them.
+    eval(&mut engine, "(undefrule join-1)");
+    eval(&mut engine, "(undefrule not-1)");
+    eval(&mut engine, "(undefrule some-1)");
+    for fact in ["(a 6)", "(b 7)", "(c 5 8)"] {
+        eval(&mut engine, &format!("(assert {fact})"));
+    }
+    assert_eq!(output(&mut engine), "seen 6\nseen 7\nseen 5\n");
+    run(&mut engine);
+    assert_eq!(output(&mut engine), "some-2 8\nnot-2 7\njoin-2 6\n");
+}
+
+#[test]
+fn an_error_in_a_shared_test_ce_names_all_its_rules() {
+    let source = SHARED_TESTS.replace("seen", "evenp");
+    let mut engine = load(&source);
+    let errors = |engine: &mut Engine, fact: &str| {
+        engine.load_str(&format!("(assert {fact})")).unwrap();
+        engine.debug_assert_consistency();
+        let rules = failed_rules(engine);
+        engine.clear_action_diagnostics();
+        rules
+    };
+    for fact in ["(k 1)", "(go)", "(z s)"] {
+        assert!(errors(&mut engine, fact).is_empty());
+    }
+    assert_eq!(errors(&mut engine, "(a t)"), [["join-1", "join-2"]]);
+    assert_eq!(errors(&mut engine, "(b t)"), [["not-1", "not-2"]]);
+    assert_eq!(errors(&mut engine, "(c s 1)"), [["some-1", "some-2"]]);
+    eval(&mut engine, "(undefrule not-1)");
+    assert_eq!(errors(&mut engine, "(b u)"), [["not-2"]]);
+}

@@ -10052,116 +10052,6 @@
       "strategy": "breadth"
     },
     {
-      "path": "patterns/400o_gap_shared_negative_assert_depth.clp",
-      "level": "interaction",
-      "covers": [
-        "activation-order",
-        "depth",
-        "not",
-        "shared-beta"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/400"
-        ],
-        "summary": "Documented scope boundary: identical negative joins are not shared, so equal-salience activation order differs from CLIPS 6.30.",
-        "observed": {
-          "phase": "complete",
-          "output": "r1\nr2\nr3\n",
-          "diagnostics": []
-        }
-      }
-    },
-    {
-      "path": "patterns/400o_gap_identical_ncc_depth.clp",
-      "level": "interaction",
-      "covers": [
-        "activation-order",
-        "depth",
-        "not",
-        "shared-beta",
-        "and",
-        "ncc"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/400"
-        ],
-        "summary": "Documented scope boundary: identical NCC joins are not shared, so equal-salience activation order differs from CLIPS 6.30.",
-        "observed": {
-          "phase": "complete",
-          "output": "r2\nr1\n",
-          "diagnostics": []
-        }
-      }
-    },
-    {
-      "path": "patterns/400o_gap_shared_negative_retract_depth.clp",
-      "level": "interaction",
-      "covers": [
-        "activation-order",
-        "depth",
-        "not",
-        "shared-beta"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/400"
-        ],
-        "summary": "Documented scope boundary: identical negative joins are not shared, so equal-salience activation order differs from CLIPS 6.30.",
-        "observed": {
-          "phase": "complete",
-          "output": "r3\nr1\nr2\n",
-          "diagnostics": []
-        }
-      }
-    },
-    {
-      "path": "patterns/400o_gap_independent_multi_exists_depth.clp",
-      "level": "interaction",
-      "covers": [
-        "activation-order",
-        "depth",
-        "exists",
-        "ncc"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/400"
-        ],
-        "summary": "Pre-existing scope boundary: independent multi-pattern exists is lowered through a separate double-NCC topology, producing a different equal-salience activation order from CLIPS 6.30. This is distinct from identical negative-join sharing.",
-        "observed": {
-          "phase": "complete",
-          "output": "3\n2\n1\n",
-          "diagnostics": []
-        }
-      }
-    },
-    {
-      "path": "patterns/400o_gap_nested_ncc_shared_entry_refire_depth.clp",
-      "level": "interaction",
-      "covers": [
-        "activation-order",
-        "depth",
-        "not",
-        "and",
-        "ncc",
-        "shared-beta",
-        "refraction"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/400"
-        ],
-        "summary": "Documented boundary: CLIPS visits a nested NCC before a shared subnetwork entry that is not its parent's newest successor, so a transient inner match refires the enclosing rule; Ferric settles the inner NCC after its entry and does not refire it.",
-        "observed": {
-          "phase": "complete",
-          "output": "nested\nadd-a\nhelper\nmid\n",
-          "diagnostics": []
-        }
-      }
-    },
-    {
       "path": "patterns/400_nested_exists_seed_only.clp",
       "level": "boundary",
       "covers": [
@@ -10657,31 +10547,6 @@
       ]
     },
     {
-      "path": "modules/398_gap_late_ncc_fresh_parent_first.clp",
-      "level": "interaction",
-      "covers": [
-        "auto-focus",
-        "defmodule",
-        "focus",
-        "build",
-        "ncc",
-        "activation-order"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/398",
-          "https://github.com/plx/ferric-rules/issues/400",
-          "https://github.com/plx/ferric-rules/issues/480"
-        ],
-        "summary": "Late-install topology boundary: a fresh blocked NCC installed after all facts exist, with its parent asserted before blocker supports, does not replay the transient historical auto-focus push retained by CLIPS 6.30 incremental reset.",
-        "observed": {
-          "phase": "complete",
-          "output": "before:(MAIN)\nbuilt:TRUE\ninstalled:(MAIN)\nreleased:(WATCH MAIN)\nlate1\n",
-          "diagnostics": []
-        }
-      }
-    },
-    {
       "path": "modules/398_auto_focus_late_ncc_shared_deferred.clp",
       "level": "interaction",
       "covers": [
@@ -11008,32 +10873,6 @@
         "get-focus-stack",
         "activation-order"
       ]
-    },
-    {
-      "path": "modules/398_gap_late_exists_conjunction_negation.clp",
-      "level": "interaction",
-      "covers": [
-        "auto-focus",
-        "defmodule",
-        "focus",
-        "build",
-        "exists",
-        "not",
-        "ncc",
-        "get-focus-stack"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/398",
-          "https://github.com/plx/ferric-rules/issues/480"
-        ],
-        "summary": "Late-install boundary: an auto-focus rule built online whose (exists (and ...)) conjunction holds a negation and is blocked at installation makes a transient focus push that CLIPS 6.30 does not; the outer NCC admits the token before the conjunction's subnetwork has been primed.",
-        "observed": {
-          "phase": "complete",
-          "output": "stack:(WATCH MAIN)\nplain\n",
-          "diagnostics": []
-        }
-      }
     },
     {
       "path": "patterns/405_assigned_or_issue.clp",
@@ -13732,29 +13571,6 @@
         "reset"
       ],
       "strategy": "breadth"
-    },
-    {
-      "path": "agenda/485_gap_redefined_first_join_depth.clp",
-      "level": "boundary",
-      "covers": [
-        "empty-lhs",
-        "not",
-        "redefinition",
-        "activation-order",
-        "depth",
-        "reset"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/479"
-        ],
-        "summary": "Join-sharing boundary: rules that share a first join are visited in its place on reset, which CLIPS 6.30 keeps for as long as any rule uses the join. Ferric takes the place of the oldest remaining rule, so redefining the oldest one moves the others behind joins defined after it.",
-        "observed": {
-          "phase": "complete",
-          "output": "n2\nn3\nn1\ne2\ne3\ne1\n",
-          "diagnostics": []
-        }
-      }
     },
     {
       "path": "modules/485_leading_tests_across_modules_breadth.clp",
@@ -19922,6 +19738,425 @@
           "diagnostics": []
         }
       }
+    },
+    {
+      "path": "patterns/400o_shared_negative_assert_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "depth",
+        "not",
+        "shared-beta"
+      ]
+    },
+    {
+      "path": "patterns/400o_identical_ncc_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "depth",
+        "not",
+        "shared-beta",
+        "and",
+        "ncc"
+      ]
+    },
+    {
+      "path": "patterns/400o_shared_negative_retract_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "depth",
+        "not",
+        "shared-beta"
+      ]
+    },
+    {
+      "path": "patterns/400o_independent_multi_exists_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "depth",
+        "exists",
+        "ncc"
+      ]
+    },
+    {
+      "path": "patterns/400o_nested_ncc_shared_entry_refire_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "depth",
+        "not",
+        "and",
+        "ncc",
+        "shared-beta",
+        "refraction"
+      ]
+    },
+    {
+      "path": "modules/398_late_ncc_fresh_parent_first.clp",
+      "level": "interaction",
+      "covers": [
+        "auto-focus",
+        "defmodule",
+        "focus",
+        "build",
+        "ncc",
+        "activation-order"
+      ]
+    },
+    {
+      "path": "modules/398_late_exists_conjunction_negation.clp",
+      "level": "interaction",
+      "covers": [
+        "auto-focus",
+        "defmodule",
+        "focus",
+        "build",
+        "exists",
+        "not",
+        "ncc",
+        "get-focus-stack"
+      ]
+    },
+    {
+      "path": "agenda/485_redefined_first_join_depth.clp",
+      "level": "boundary",
+      "covers": [
+        "empty-lhs",
+        "not",
+        "redefinition",
+        "activation-order",
+        "depth",
+        "reset"
+      ]
+    },
+    {
+      "path": "patterns/479_ncc_shared_prefix_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "depth",
+        "ncc",
+        "not",
+        "shared-beta"
+      ]
+    },
+    {
+      "path": "patterns/479_ncc_unblocks_shared_rules_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "depth",
+        "ncc",
+        "not",
+        "shared-beta",
+        "retract"
+      ]
+    },
+    {
+      "path": "patterns/479_shared_exists_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "depth",
+        "exists",
+        "shared-beta"
+      ]
+    },
+    {
+      "path": "patterns/479_shared_leading_not_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "depth",
+        "not",
+        "shared-beta"
+      ]
+    },
+    {
+      "path": "patterns/479_shared_prefix_multi_exists_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "depth",
+        "exists",
+        "shared-beta"
+      ]
+    },
+    {
+      "path": "patterns/479_join_shared_across_bindings_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "depth",
+        "join",
+        "shared-beta",
+        "template-pattern"
+      ]
+    },
+    {
+      "path": "patterns/479_test_is_part_of_join_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "breadth",
+        "test-ce",
+        "join",
+        "shared-beta"
+      ]
+    },
+    {
+      "path": "patterns/479_same_test_in_other_words_breadth.clp",
+      "level": "boundary",
+      "covers": [
+        "activation-order",
+        "breadth",
+        "test-ce",
+        "predicate-join",
+        "shared-beta"
+      ]
+    },
+    {
+      "path": "patterns/479_group_result_concerns_all_matches_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "breadth",
+        "ncc",
+        "retract",
+        "not-retract-unblocks"
+      ]
+    },
+    {
+      "path": "patterns/479_double_negation_is_one_exists_breadth.clp",
+      "level": "boundary",
+      "covers": [
+        "activation-order",
+        "breadth",
+        "exists",
+        "not",
+        "support-count"
+      ]
+    },
+    {
+      "path": "patterns/479_exists_that_opens_a_group_breadth.clp",
+      "level": "boundary",
+      "covers": [
+        "activation-order",
+        "breadth",
+        "exists",
+        "nested-ncc",
+        "auto-focus"
+      ]
+    },
+    {
+      "path": "patterns/479_negation_and_its_test_share_breadth.clp",
+      "level": "boundary",
+      "covers": [
+        "activation-order",
+        "breadth",
+        "not",
+        "exists",
+        "test-ce",
+        "shared-beta"
+      ]
+    },
+    {
+      "path": "patterns/480_late_two_pattern_rule_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "online-rule-installation",
+        "build",
+        "breadth",
+        "join"
+      ]
+    },
+    {
+      "path": "patterns/480_late_rules_keep_their_order_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "online-rule-installation",
+        "build",
+        "breadth",
+        "join",
+        "retract"
+      ]
+    },
+    {
+      "path": "patterns/480_late_or_rule_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "online-rule-installation",
+        "build",
+        "breadth",
+        "or",
+        "join"
+      ]
+    },
+    {
+      "path": "patterns/480_late_groups_replay_facts_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "online-rule-installation",
+        "build",
+        "breadth",
+        "ncc",
+        "exists",
+        "not"
+      ]
+    },
+    {
+      "path": "patterns/480_late_pattern_is_retracted_first_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "online-rule-installation",
+        "build",
+        "breadth",
+        "ncc",
+        "retract"
+      ]
+    },
+    {
+      "path": "patterns/480_gap_late_group_on_shared_subnetwork.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "online-rule-installation",
+        "build",
+        "ncc",
+        "exists",
+        "shared-beta"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "CLIPS 6.30 defect: if a late rule shares both the partial matches before a group and the whole conjunction of the group, CLIPS primes only the former. The rule with `not` fires although its group holds, and the one with `exists` does not. Ferric evaluates both logically.",
+        "observed": {
+          "phase": "complete",
+          "output": "e1 1\nold 1\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/480_gap_late_pattern_extends_another.clp",
+      "level": "boundary",
+      "covers": [
+        "activation-order",
+        "online-rule-installation",
+        "build",
+        "template-pattern",
+        "pattern-network"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "CLIPS 6.30 defect: a late pattern that goes on where an older one ends makes CLIPS store the matches of the older one twice, so a later rule on it fires twice for one fact.",
+        "observed": {
+          "phase": "complete",
+          "output": "n2\nn1 2\nold\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/479_removed_rule_leaves_shared_joins_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "breadth",
+        "undefrule",
+        "shared-beta",
+        "test-ce",
+        "ncc",
+        "redefinition"
+      ]
+    },
+    {
+      "path": "patterns/480_late_rule_reads_other_fields_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "online-rule-installation",
+        "build",
+        "breadth",
+        "join",
+        "shared-beta",
+        "fact-address",
+        "ncc"
+      ]
+    },
+    {
+      "path": "patterns/479_test_behind_condition_runs_when_match_changes.clp",
+      "level": "interaction",
+      "covers": [
+        "test-ce",
+        "not",
+        "exists",
+        "ncc",
+        "deffunction"
+      ],
+      "commands": [
+        "(assert (p 1) (p 2))",
+        "(printout t crlf \"c 1\" crlf)",
+        "(assert (c 1))",
+        "(printout t crlf \"b 1\" crlf)",
+        "(assert (b 1))",
+        "(printout t crlf \"b 2\" crlf)",
+        "(assert (b 2))",
+        "(printout t crlf \"b 3\" crlf)",
+        "(assert (b 3))",
+        "(printout t crlf \"c 2\" crlf)",
+        "(assert (c 2))",
+        "(printout t crlf \"retract\" crlf)",
+        "(retract 4)",
+        "(retract 5)",
+        "(retract 6)",
+        "(printout t crlf)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/479_group_result_outlives_error.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "ncc",
+        "test-ce",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(assert (p))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/480_late_rule_tests_fact_by_fact.clp",
+      "level": "interaction",
+      "covers": [
+        "online-rule-installation",
+        "predicate-constraint",
+        "test-ce",
+        "deffunction"
+      ],
+      "commands": [
+        "(defrule late (p ?x&:(called p ?x)) (q ?y&:(called q ?y)&:(called pq (+ ?x ?y))) (r ?z&:(called r ?z)) (test (called pqr (+ ?x ?y ?z))) => (printout t \"late \" ?x ?y ?z crlf))",
+        "(printout t crlf)",
+        "(run)",
+        "(defrule later (p ?x) (not (q ?y&:(called not (+ ?x ?y)))) (exists (r ?z) (test (called some (+ ?x ?z)))) => (printout t \"later \" ?x crlf))",
+        "(printout t crlf)",
+        "(run)"
+      ]
     }
   ]
 }

@@ -33,6 +33,7 @@ impl Network {
             path: None,
             walk: None,
             conditions: vec![],
+            comparison_key: None,
             entry_type: AlphaEntryType::OrderedRelation(self.symbol(relation)),
             fact_variable: address.map(|name| self.symbol(name)),
             constant_tests: vec![],

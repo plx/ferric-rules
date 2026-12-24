@@ -1,17 +1,11 @@
 //! Verus model of `BetaMemory` (crates/ferric-rules-core/src/beta.rs): token
-//! membership, the NCC parent-rank index and the variable-binding index.
+//! membership and the variable-binding index.
 //!
 //! What is proved (unbounded: any number of tokens, indexed variables and
 //! binding values, any history of operations):
 //!
-//! 1. NCC parent ranks: `enable_ncc_parent_ranks`, `insert`,
-//!    `insert_indexed`, `remove`, `remove_indexed` and `clear` preserve the
-//!    model of `validate_ncc_parent_ranks` (every member has a rank below the
-//!    counter, ranks strictly increase in insertion order, no stale ranks),
-//!    including the one-shot rebase when the counter reaches `u64::MAX`.
-//!    The rank conversions `u64::try_from(index).expect(..)` are modelled as
-//!    plain casts; that they cannot fail is not proved here but follows from
-//!    the physical bound assumed in `wf` (fewer than `u64::MAX` members).
+//! 1. Membership: `insert`, `insert_indexed`, `remove`, `remove_indexed` and
+//!    `clear` keep the members duplicate-free and in insertion order.
 //! 2. Variable index agrees with a naive scan: if every token is inserted and
 //!    removed through `insert_indexed` / `remove_indexed` with its own
 //!    bindings, then for every indexed variable `v` and key `k`,
@@ -23,8 +17,7 @@
 //!    maps, no entries for variables that are not indexed.
 //! 3. Late bindings: when the members gain a binding of one variable that none
 //!    of them had, one `index_late_binding` per member makes the index agree
-//!    with a naive scan of the new bindings, and leaves the members and their
-//!    ranks alone.
+//!    with a naive scan of the new bindings, and leaves the members alone.
 //!
 //! Model / abstractions (the trusted base besides Verus, vstd and Z3):
 //!
@@ -35,31 +28,33 @@
 //! * `TokenId` is `u64`, `VarId` is `u16`, `AtomKey` is an opaque `u64` (only
 //!   equality matters).
 //! * The bindings of a token in the token store change in one step only: while
-//!   a new rule is primed, `bind_matched_facts` (rete.rs) adds the address of a
-//!   matched fact. Between such steps they are fixed, so the model represents
+//!   a new rule is primed, `bind_late_values` (rete/install.rs) adds what the
+//!   rule reads from a shared join: a field of the matched fact or its address.
+//!   Between such steps they are fixed, so the model represents
 //!   `bindings.get(v).and_then(AtomKey::from_value)` for token `t` by an
 //!   uninterpreted function `key_of(t, v)`; every theorem holds for every such
 //!   function. The theorem about the step relates two of them: `key_of` for the
 //!   bindings after it and `before` for those up to it.
 //! * Caller protocol: `insert_indexed` and `remove_indexed` get the token's own
 //!   bindings (rete.rs always passes `token_store.get(id).bindings`).
-//!   `bind_matched_facts` covers every member of a memory, and none of them
-//!   binds the variable yet: the join did not bind its facts before, and the
-//!   tokens below it copy the binding from their parents.
-//! * `BetaMemoryId` and serde are omitted. Physical bound: fewer than
-//!   `u64::MAX` tokens are live.
+//!   `bind_late_values` covers every member of a memory, and none of them
+//!   binds the variable yet: the join did not bind it before, and the tokens
+//!   below it copy the binding from their parents.
+//! * `BetaMemoryId` and serde are omitted.
 //!
 //! Known gaps: model fidelity is checked by review (each spec function cites
 //! its production function and mirrors its branches), not mechanically. Mixing
 //! `insert` with `remove_indexed` (or vice versa) on a memory with indexed
-//! variables is outside the caller protocol and not covered. The bounded Kani
+//! variables is outside the caller protocol and not covered. `late_orders`, the
+//! order in which a node that was added later sees older tokens, is not modelled.
+//! The bounded Kani
 //! harnesses in crates/ferric-rules-core/src/beta/kani_proofs.rs exercise the
 //! production code.
 use vstd::prelude::*;
 
 verus! {
 
-/// Models `TokenId` (crates/ferric-rules-core/src/token.rs:18).
+/// Models `TokenId` (crates/ferric-rules-core/src/token.rs:20).
 pub type Tok = u64;
 
 /// Models `VarId` (crates/ferric-rules-core/src/binding.rs:19).
@@ -146,13 +141,8 @@ pub proof fn lemma_os_remove<K>(s: Seq<K>, k: K)
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-/// Models `struct NccParentRanks` (beta.rs:117).
-pub struct Ranks {
-    pub ranks: Map<Tok, u64>,
-    pub next: u64,
-}
-
-/// Models `struct BetaMemory` (beta.rs:131), without the `id` field.
+/// Models `struct BetaMemory` (beta.rs:202), without the `id` and
+/// `late_orders` fields.
 pub struct BetaMem {
     /// `tokens: OrderedSet<TokenId>`
     pub tokens: Seq<Tok>,
@@ -160,35 +150,13 @@ pub struct BetaMem {
     pub var_indices: Map<Var, Map<Key, Seq<Tok>>>,
     /// `indexed_vars: SmallVec<[VarId; 4]>`
     pub indexed_vars: Seq<Var>,
-    /// `ncc_parent_ranks: Option<Box<NccParentRanks>>`
-    pub ncc_parent_ranks: Option<Ranks>,
 }
 
 /// Representation facts: `OrderedSet` and `indexed_vars` (only extended
-/// after a `contains` check) are duplicate-free; fewer than `u64::MAX` tokens.
+/// after a `contains` check) are duplicate-free.
 pub open spec fn wf(m: BetaMem) -> bool {
     &&& m.tokens.no_duplicates()
     &&& m.indexed_vars.no_duplicates()
-    &&& m.tokens.len() < u64::MAX
-}
-
-/// Models `BetaMemory::validate_ncc_parent_ranks` (beta.rs:201). The loop
-/// compares each rank with its predecessor's.
-pub open spec fn validate_ncc_parent_ranks(m: BetaMem) -> bool {
-    match m.ncc_parent_ranks {
-        None => true,
-        Some(r) => {
-            // beta.rs:205-209
-            &&& r.ranks.len() == m.tokens.len()
-            // beta.rs:211-212: every member has a rank
-            &&& forall|i: int| 0 <= i < m.tokens.len() ==> #[trigger] r.ranks.dom().contains(m.tokens[i])
-            // beta.rs:213
-            &&& forall|i: int| 0 <= i < m.tokens.len() ==> #[trigger] r.ranks[m.tokens[i]] < r.next
-            // beta.rs:214-218: strictly increasing along the member order
-            &&& forall|i: int|
-                0 < i < m.tokens.len() ==> r.ranks[m.tokens[i - 1]] < #[trigger] r.ranks[m.tokens[i]]
-        },
-    }
 }
 
 /// `var_indices[v][k]` exists.
@@ -236,7 +204,7 @@ pub open spec fn index_agrees_with(m: BetaMem, key: spec_fn(Tok, Var) -> Option<
         m.tokens.contains(t) && key(t, v) == Some(k)))
 }
 
-/// Models `BetaMemory::lookup_by_var` (beta.rs:276).
+/// Models `BetaMemory::lookup_by_var` (beta.rs:286).
 pub open spec fn lookup_by_var(m: BetaMem, v: Var, k: Key) -> Option<Seq<Tok>> {
     if has(m.var_indices, v, k) {
         Some(m.var_indices[v][k])
@@ -248,83 +216,26 @@ pub open spec fn lookup_by_var(m: BetaMem, v: Var, k: Key) -> Option<Seq<Tok>> {
 // ---------------------------------------------------------------------------
 // Operations
 // ---------------------------------------------------------------------------
-/// Models `BetaMemory::new` (beta.rs:149).
+/// Models `BetaMemory::new` (beta.rs:222).
 pub open spec fn new_mem() -> BetaMem {
     BetaMem {
         tokens: Seq::empty(),
         var_indices: Map::empty(),
         indexed_vars: Seq::empty(),
-        ncc_parent_ranks: None,
     }
 }
 
-/// The ranks after `n` iterations of
-/// `for (index, &token) in self.tokens.iter().enumerate() { ranks.insert(token, index) }`
-/// (beta.rs:165-169 and 189-193).
-pub open spec fn index_ranks(tokens: Seq<Tok>, n: int) -> Map<Tok, u64>
-    decreases n,
-{
-    if n <= 0 {
-        Map::empty()
-    } else {
-        index_ranks(tokens, n - 1).insert(tokens[n - 1], (n - 1) as u64)
-    }
-}
-
-/// Models `BetaMemory::enable_ncc_parent_ranks` (beta.rs:162).
-pub open spec fn enable_ncc_parent_ranks(m: BetaMem) -> BetaMem {
-    if m.ncc_parent_ranks is None {
-        BetaMem {
-            ncc_parent_ranks: Some(
-                Ranks {
-                    ranks: index_ranks(m.tokens, m.tokens.len() as int),
-                    next: m.tokens.len() as u64,
-                },
-            ),
-            ..m
-        }
-    } else {
-        m
-    }
-}
-
-/// Models `BetaMemory::record_ncc_parent_rank` (beta.rs:181).
-pub open spec fn record_ncc_parent_rank(m: BetaMem, t: Tok) -> BetaMem {
-    match m.ncc_parent_ranks {
-        None => m,
-        Some(r) => if r.next == u64::MAX {
-            // rebase: clear, renumber members in order
-            BetaMem {
-                ncc_parent_ranks: Some(
-                    Ranks {
-                        ranks: index_ranks(m.tokens, m.tokens.len() as int),
-                        next: m.tokens.len() as u64,
-                    },
-                ),
-                ..m
-            }
-        } else {
-            BetaMem {
-                ncc_parent_ranks: Some(
-                    Ranks { ranks: r.ranks.insert(t, r.next), next: (r.next + 1) as u64 },
-                ),
-                ..m
-            }
-        },
-    }
-}
-
-/// Models `BetaMemory::insert` (beta.rs:283): `if self.tokens.insert(t) { record }`.
+/// Models `BetaMemory::insert` (beta.rs:293): `self.tokens.insert(t)`.
 pub open spec fn insert(m: BetaMem, t: Tok) -> BetaMem {
     if m.tokens.contains(t) {
         m
     } else {
-        record_ncc_parent_rank(BetaMem { tokens: m.tokens.push(t), ..m }, t)
+        BetaMem { tokens: m.tokens.push(t), ..m }
     }
 }
 
 /// `self.var_indices.entry(v).or_default().entry(k).or_default().push(t)`
-/// (beta.rs:301-306 and 245-250).
+/// (beta.rs:308-313 and 245-250).
 pub open spec fn push_entry(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, k: Key, t: Tok) -> Map<
     Var,
     Map<Key, Seq<Tok>>,
@@ -343,7 +254,7 @@ pub open spec fn push_entry(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, k: Key, t:
 }
 
 /// The `for &var_id in &self.indexed_vars` loop of `insert_indexed`
-/// (beta.rs:298-309), over `vars[i..]`.
+/// (beta.rs:305-316), over `vars[i..]`.
 pub open spec fn index_add(vi: Map<Var, Map<Key, Seq<Tok>>>, t: Tok, vars: Seq<Var>, i: int) -> Map<
     Var,
     Map<Key, Seq<Tok>>,
@@ -362,29 +273,25 @@ pub open spec fn index_add(vi: Map<Var, Map<Key, Seq<Tok>>>, t: Tok, vars: Seq<V
     }
 }
 
-/// Models `BetaMemory::insert_indexed` (beta.rs:293).
+/// Models `BetaMemory::insert_indexed` (beta.rs:301).
 pub open spec fn insert_indexed(m: BetaMem, t: Tok) -> BetaMem {
     if m.tokens.contains(t) {
         m
     } else {
-        let m1 = record_ncc_parent_rank(BetaMem { tokens: m.tokens.push(t), ..m }, t);
+        let m1 = BetaMem { tokens: m.tokens.push(t), ..m };
         BetaMem { var_indices: index_add(m1.var_indices, t, m1.indexed_vars, 0), ..m1 }
     }
 }
 
-/// Models `BetaMemory::remove` (beta.rs:315).
+/// Models `BetaMemory::remove` (beta.rs:339).
 pub open spec fn remove(m: BetaMem, t: Tok) -> BetaMem {
     BetaMem {
         tokens: os_remove(m.tokens, t),
-        ncc_parent_ranks: match m.ncc_parent_ranks {
-            None => None,
-            Some(r) => Some(Ranks { ranks: r.ranks.remove(t), next: r.next }),
-        },
         ..m
     }
 }
 
-/// The loop body of `remove_indexed` for one variable (beta.rs:329-345).
+/// The loop body of `remove_indexed` for one variable (beta.rs:350-366).
 pub open spec fn index_remove_one(vi: Map<Var, Map<Key, Seq<Tok>>>, t: Tok, v: Var) -> Map<
     Var,
     Map<Key, Seq<Tok>>,
@@ -429,26 +336,22 @@ pub open spec fn index_remove(vi: Map<Var, Map<Key, Seq<Tok>>>, t: Tok, vars: Se
     }
 }
 
-/// Models `BetaMemory::remove_indexed` (beta.rs:326).
+/// Models `BetaMemory::remove_indexed` (beta.rs:347).
 pub open spec fn remove_indexed(m: BetaMem, t: Tok) -> BetaMem {
     let m1 = remove(m, t);
     BetaMem { var_indices: index_remove(m1.var_indices, t, m1.indexed_vars, 0), ..m1 }
 }
 
-/// Models `BetaMemory::clear` (beta.rs:378).
+/// Models `BetaMemory::clear` (beta.rs:420).
 pub open spec fn clear(m: BetaMem) -> BetaMem {
     BetaMem {
         tokens: Seq::empty(),
         var_indices: Map::empty(),
-        ncc_parent_ranks: match m.ncc_parent_ranks {
-            None => None,
-            Some(r) => Some(Ranks { ranks: Map::empty(), next: 0 }),
-        },
         ..m
     }
 }
 
-/// The backfill loop of `request_var_index` (beta.rs:235-251), over `tokens[i..]`.
+/// The backfill loop of `request_var_index` (beta.rs:245-261), over `tokens[i..]`.
 pub open spec fn backfill(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, tokens: Seq<Tok>, i: int) -> Map<
     Var,
     Map<Key, Seq<Tok>>,
@@ -467,7 +370,7 @@ pub open spec fn backfill(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, tokens: Seq<
     }
 }
 
-/// Models `BetaMemory::request_var_index` (beta.rs:228).
+/// Models `BetaMemory::request_var_index` (beta.rs:238).
 pub open spec fn request_var_index(m: BetaMem, v: Var) -> BetaMem {
     if m.indexed_vars.contains(v) {
         m
@@ -480,7 +383,7 @@ pub open spec fn request_var_index(m: BetaMem, v: Var) -> BetaMem {
     }
 }
 
-/// Models `BetaMemory::request_var_index_empty` (beta.rs:255); the `assert!`
+/// Models `BetaMemory::request_var_index_empty` (beta.rs:265); the `assert!`
 /// becomes a precondition.
 pub open spec fn request_var_index_empty(m: BetaMem, v: Var) -> BetaMem {
     if !m.indexed_vars.contains(v) {
@@ -490,7 +393,7 @@ pub open spec fn request_var_index_empty(m: BetaMem, v: Var) -> BetaMem {
     }
 }
 
-/// Models `BetaMemory::index_late_binding` (beta.rs:291) with the value that `t`
+/// Models `BetaMemory::index_late_binding` (beta.rs:323) with the value that `t`
 /// is about to gain for `v`.
 pub open spec fn index_late_binding(m: BetaMem, t: Tok, v: Var) -> BetaMem {
     if !m.indexed_vars.contains(v) {
@@ -503,9 +406,9 @@ pub open spec fn index_late_binding(m: BetaMem, t: Tok, v: Var) -> BetaMem {
     }
 }
 
-/// The `for token_id in tokens` loop of `bind_matched_facts` (rete.rs:1325-1351)
-/// over the members `m.tokens[i..]`, oldest first. A member without an address
-/// to bind (`continue`) has no key for `v`.
+/// The `for token_id in tokens` loop of `bind_late_values` (rete/install.rs:131-154)
+/// over the members `m.tokens[i..]`, oldest first. A member without a value to
+/// bind (`continue`) has no key for `v`.
 pub open spec fn bind_late(m: BetaMem, v: Var, i: int) -> BetaMem
     decreases m.tokens.len() - i,
 {
@@ -517,325 +420,53 @@ pub open spec fn bind_late(m: BetaMem, v: Var, i: int) -> BetaMem
 }
 
 // ---------------------------------------------------------------------------
-// Rank proofs
+// Membership proofs
 // ---------------------------------------------------------------------------
-/// The production loop checks consecutive ranks; that implies all pairs.
-pub proof fn lemma_ranks_pairwise(m: BetaMem, r: Ranks, i: int, j: int)
-    requires
-        m.ncc_parent_ranks == Some(r),
-        validate_ncc_parent_ranks(m),
-        0 <= i < j < m.tokens.len(),
-    ensures
-        r.ranks[m.tokens[i]] < r.ranks[m.tokens[j]],
-    decreases j - i,
-{
-    if i + 1 < j {
-        lemma_ranks_pairwise(m, r, i, j - 1);
-    }
-}
-
-pub proof fn lemma_index_ranks(tokens: Seq<Tok>, n: int)
-    requires
-        0 <= n <= tokens.len(),
-        tokens.no_duplicates(),
-        tokens.len() < u64::MAX,
-    ensures
-        index_ranks(tokens, n).len() == n,
-        forall|t: Tok| #[trigger]
-            index_ranks(tokens, n).dom().contains(t) <==> tokens.subrange(0, n).contains(t),
-        forall|i: int| 0 <= i < n ==> #[trigger] index_ranks(tokens, n)[tokens[i]] == i,
-    decreases n,
-{
-    if n > 0 {
-        lemma_index_ranks(tokens, n - 1);
-        let prev = index_ranks(tokens, n - 1);
-        assert(!prev.dom().contains(tokens[n - 1])) by {
-            if prev.dom().contains(tokens[n - 1]) {
-                let j = choose|j: int|
-                    0 <= j < n - 1 && #[trigger] tokens.subrange(0, n - 1)[j] == tokens[n - 1];
-                assert(tokens[j] == tokens[n - 1]);
-            }
-        }
-        assert forall|t: Tok| #[trigger]
-            index_ranks(tokens, n).dom().contains(t) <==> tokens.subrange(0, n).contains(t) by {
-            if tokens.subrange(0, n).contains(t) {
-                let j = choose|j: int| 0 <= j < n && #[trigger] tokens.subrange(0, n)[j] == t;
-                if j < n - 1 {
-                    assert(tokens.subrange(0, n - 1)[j] == t);
-                }
-            }
-            if tokens.subrange(0, n - 1).contains(t) {
-                let j = choose|j: int| 0 <= j < n - 1 && #[trigger] tokens.subrange(0, n - 1)[j] == t;
-                assert(tokens.subrange(0, n)[j] == t);
-            }
-            if t == tokens[n - 1] {
-                assert(tokens.subrange(0, n)[n - 1] == t);
-            }
-        }
-        assert forall|i: int| 0 <= i < n implies #[trigger] index_ranks(tokens, n)[tokens[i]] == i by {
-            if i < n - 1 {
-                assert(tokens[i] != tokens[n - 1]);
-            }
-        }
-    }
-}
-
-/// Renumbering by position satisfies the rank invariant.
-pub proof fn lemma_renumbered_valid(m: BetaMem)
+pub proof fn theorem_insert(m: BetaMem, t: Tok)
     requires
         wf(m),
-        m.ncc_parent_ranks == Some(
-            Ranks { ranks: index_ranks(m.tokens, m.tokens.len() as int), next: m.tokens.len() as u64 },
-        ),
     ensures
-        validate_ncc_parent_ranks(m),
-{
-    lemma_index_ranks(m.tokens, m.tokens.len() as int);
-    assert(m.tokens.subrange(0, m.tokens.len() as int) =~= m.tokens);
-    assert forall|i: int| 0 <= i < m.tokens.len() implies #[trigger] index_ranks(
-        m.tokens,
-        m.tokens.len() as int,
-    ).dom().contains(m.tokens[i]) by {
-        assert(m.tokens.subrange(0, m.tokens.len() as int)[i] == m.tokens[i]);
-    }
-}
-
-/// Under the rank invariant the ranked tokens are exactly the members.
-pub proof fn lemma_rank_domain(m: BetaMem, r: Ranks)
-    requires
-        wf(m),
-        m.ncc_parent_ranks == Some(r),
-        validate_ncc_parent_ranks(m),
-    ensures
-        forall|t: Tok| #[trigger] r.ranks.dom().contains(t) <==> m.tokens.contains(t),
-{
-    m.tokens.to_set_ensures();
-    m.tokens.unique_seq_to_set();
-    let members = m.tokens.to_set();
-    assert(members.subset_of(r.ranks.dom())) by {
-        assert forall|t: Tok| members.contains(t) implies r.ranks.dom().contains(t) by {
-            let i = choose|i: int| 0 <= i < m.tokens.len() && m.tokens[i] == t;
-        }
-    }
-    if !(members =~= r.ranks.dom()) {
-        let x = choose|x: Tok| r.ranks.dom().contains(x) && !members.contains(x);
-        assert(members.subset_of(r.ranks.dom().remove(x)));
-        vstd::set_lib::lemma_len_subset(members, r.ranks.dom().remove(x));
-    }
-}
-
-pub proof fn theorem_enable_ranks(m: BetaMem)
-    requires
-        wf(m),
-        validate_ncc_parent_ranks(m),
-    ensures
-        validate_ncc_parent_ranks(enable_ncc_parent_ranks(m)),
-        enable_ncc_parent_ranks(m).ncc_parent_ranks is Some,
-{
-    if m.ncc_parent_ranks is None {
-        lemma_renumbered_valid(enable_ncc_parent_ranks(m));
-    }
-}
-
-pub proof fn lemma_record_after_push(m: BetaMem, t: Tok)
-    requires
-        wf(m),
-        validate_ncc_parent_ranks(m),
-        !m.tokens.contains(t),
-        m.tokens.len() + 1 < u64::MAX,
-    ensures
-        validate_ncc_parent_ranks(record_ncc_parent_rank(BetaMem { tokens: m.tokens.push(t), ..m }, t)),
-        wf(BetaMem { tokens: m.tokens.push(t), ..m }),
-{
-    let m1 = BetaMem { tokens: m.tokens.push(t), ..m };
-    assert(m1.tokens.no_duplicates()) by {
-        assert forall|a: int, b: int|
-            0 <= a < m1.tokens.len() && 0 <= b < m1.tokens.len() && a != b implies m1.tokens[a]
-            != m1.tokens[b] by {
-            if a == m.tokens.len() {
-                assert(m.tokens.contains(m1.tokens[b]) ==> m1.tokens[b] != t);
-            }
-            if b == m.tokens.len() {
-                assert(m.tokens.contains(m1.tokens[a]) ==> m1.tokens[a] != t);
-            }
-        }
-    }
-    match m.ncc_parent_ranks {
-        None => {},
-        Some(r) => {
-            if r.next == u64::MAX {
-                lemma_renumbered_valid(record_ncc_parent_rank(m1, t));
-            } else {
-                lemma_rank_domain(m, r);
-                let m2 = record_ncc_parent_rank(m1, t);
-                let r2 = m2.ncc_parent_ranks->Some_0;
-                assert(!r.ranks.dom().contains(t));
-                assert(r2.ranks.len() == m1.tokens.len());
-                assert forall|i: int| 0 <= i < m1.tokens.len() implies #[trigger] r2.ranks.dom().contains(
-                    m1.tokens[i],
-                ) && r2.ranks[m1.tokens[i]] < r2.next by {
-                    if i < m.tokens.len() {
-                        assert(m1.tokens[i] == m.tokens[i]);
-                        assert(m.tokens[i] != t);
-                    }
-                }
-                assert forall|i: int| 0 < i < m1.tokens.len() implies r2.ranks[m1.tokens[i - 1]]
-                    < #[trigger] r2.ranks[m1.tokens[i]] by {
-                    assert(m1.tokens[i - 1] == m.tokens[i - 1]);
-                    assert(m.tokens[i - 1] != t);
-                    if i < m.tokens.len() {
-                        assert(m.tokens[i] != t);
-                    }
-                }
-            }
-        },
-    }
-}
-
-pub proof fn theorem_insert_ranks(m: BetaMem, t: Tok)
-    requires
-        wf(m),
-        validate_ncc_parent_ranks(m),
-        m.tokens.len() + 1 < u64::MAX,
-    ensures
-        validate_ncc_parent_ranks(insert(m, t)),
         wf(insert(m, t)),
-        validate_ncc_parent_ranks(insert_indexed(m, t)),
         wf(insert_indexed(m, t)),
+        insert(m, t).tokens.contains(t),
         // a newly inserted token is the newest member
         !m.tokens.contains(t) ==> insert(m, t).tokens == m.tokens.push(t),
-        // with ranks enabled, the new token outranks every other member
-        !m.tokens.contains(t) && m.ncc_parent_ranks is Some ==> forall|i: int|
-            0 <= i < m.tokens.len() ==> (insert(m, t).ncc_parent_ranks->Some_0).ranks[m.tokens[i]]
-                < #[trigger] (insert(m, t).ncc_parent_ranks->Some_0).ranks.index(t),
 {
     if !m.tokens.contains(t) {
-        lemma_record_after_push(m, t);
-        let m2 = insert(m, t);
-        if m.ncc_parent_ranks is Some {
-            let r2 = m2.ncc_parent_ranks->Some_0;
-            assert(m2.tokens[m.tokens.len() as int] == t);
-            assert forall|i: int| 0 <= i < m.tokens.len() implies r2.ranks[m.tokens[i]]
-                < #[trigger] r2.ranks.index(t) by {
-                assert(m2.tokens[i] == m.tokens[i]);
-                lemma_ranks_pairwise(m2, r2, i, m.tokens.len() as int);
+        let tokens = m.tokens.push(t);
+        assert(tokens[m.tokens.len() as int] == t);
+        assert forall|a: int, b: int|
+            0 <= a < tokens.len() && 0 <= b < tokens.len() && a != b implies tokens[a]
+            != tokens[b] by {
+            if a == m.tokens.len() {
+                assert(m.tokens.contains(tokens[b]) ==> tokens[b] != t);
+            }
+            if b == m.tokens.len() {
+                assert(m.tokens.contains(tokens[a]) ==> tokens[a] != t);
             }
         }
     }
 }
 
-/// Removing a member keeps the remaining ranks valid.
-pub proof fn lemma_remove_ranks_present(m: BetaMem, r: Ranks, t: Tok)
+pub proof fn theorem_remove(m: BetaMem, t: Tok)
     requires
         wf(m),
-        m.ncc_parent_ranks == Some(r),
-        validate_ncc_parent_ranks(m),
-        m.tokens.contains(t),
     ensures
-        validate_ncc_parent_ranks(remove(m, t)),
-{
-    lemma_os_remove(m.tokens, t);
-    lemma_rank_domain(m, r);
-    let s0 = m.tokens;
-    let s1 = remove(m, t).tokens;
-    let r1 = Ranks { ranks: r.ranks.remove(t), next: r.next };
-    assert(remove(m, t).ncc_parent_ranks == Some(r1));
-    let k = s0.index_of(t);
-    assert(0 <= k < s0.len() && s0[k] == t);
-    assert(s1.len() == s0.len() - 1);
-    assert forall|i: int| 0 <= i < s1.len() implies #[trigger] s1[i] == s0[if i < k {
-        i
-    } else {
-        i + 1
-    }] && s1[i] != t by {
-        let j = if i < k {
-            i
-        } else {
-            i + 1
-        };
-        assert(s1[i] == s0[j]);
-        assert(j != k);
-    }
-    assert(r.ranks.dom().contains(t));
-    assert(r1.ranks.len() == s1.len());
-    assert forall|i: int| 0 <= i < s1.len() implies #[trigger] r1.ranks.dom().contains(s1[i])
-        && r1.ranks[s1[i]] < r1.next by {
-        let j = if i < k {
-            i
-        } else {
-            i + 1
-        };
-        assert(s1[i] == s0[j]);
-        assert(r.ranks.dom().contains(s0[j]));
-        assert(r.ranks[s0[j]] < r.next);
-    }
-    assert forall|i: int| 0 < i < s1.len() implies r1.ranks[s1[i - 1]] < #[trigger] r1.ranks[s1[i]] by {
-        let a = if i - 1 < k {
-            i - 1
-        } else {
-            i
-        };
-        let b = if i < k {
-            i
-        } else {
-            i + 1
-        };
-        assert(s1[i - 1] == s0[a]);
-        assert(s1[i] == s0[b]);
-        lemma_ranks_pairwise(m, r, a, b);
-    }
-}
-
-pub proof fn theorem_remove_ranks(m: BetaMem, t: Tok)
-    requires
-        wf(m),
-        validate_ncc_parent_ranks(m),
-    ensures
-        validate_ncc_parent_ranks(remove(m, t)),
         wf(remove(m, t)),
+        wf(remove_indexed(m, t)),
         !remove(m, t).tokens.contains(t),
+        remove_indexed(m, t).tokens == remove(m, t).tokens,
 {
     lemma_os_remove(m.tokens, t);
-    match m.ncc_parent_ranks {
-        None => {},
-        Some(r) => {
-            if m.tokens.contains(t) {
-                lemma_remove_ranks_present(m, r, t);
-            } else {
-                lemma_rank_domain(m, r);
-                assert(!r.ranks.dom().contains(t));
-                assert(r.ranks.remove(t) =~= r.ranks);
-                assert(remove(m, t).tokens =~= m.tokens);
-            }
-        },
-    }
 }
 
-/// `remove_indexed` changes members and ranks exactly like `remove`.
-pub proof fn theorem_remove_indexed_ranks(m: BetaMem, t: Tok)
-    requires
-        wf(m),
-        validate_ncc_parent_ranks(m),
-    ensures
-        validate_ncc_parent_ranks(remove_indexed(m, t)),
-        wf(remove_indexed(m, t)),
-{
-    theorem_remove_ranks(m, t);
-    let a = remove_indexed(m, t);
-    let b = remove(m, t);
-    assert(a.tokens == b.tokens && a.ncc_parent_ranks == b.ncc_parent_ranks && a.indexed_vars
-        == b.indexed_vars);
-}
-
-pub proof fn theorem_clear_ranks(m: BetaMem)
+pub proof fn theorem_clear(m: BetaMem)
     requires
         wf(m),
     ensures
-        validate_ncc_parent_ranks(clear(m)),
         wf(clear(m)),
         index_agrees(clear(m)),
         clear(m).indexed_vars == m.indexed_vars,
-        clear(m).ncc_parent_ranks is Some == m.ncc_parent_ranks is Some,
 {
 }
 
@@ -1073,7 +704,7 @@ pub proof fn lemma_index_remove(vi: Map<Var, Map<Key, Seq<Tok>>>, t: Tok, vars: 
     }
 }
 
-/// Models `SmallVec::retain(|tid| *tid != token_id)` (beta.rs:333): keeps
+/// Models `SmallVec::retain(|tid| *tid != token_id)` (beta.rs:354): keeps
 /// every other element, in order.
 pub open spec fn without(s: Seq<Tok>, t: Tok) -> Seq<Tok>
     decreases s.len(),
@@ -1182,7 +813,6 @@ pub proof fn theorem_insert_indexed_index(m: BetaMem, t: Tok)
     requires
         wf(m),
         index_agrees(m),
-        m.tokens.len() + 1 < u64::MAX,
     ensures
         index_agrees(insert_indexed(m, t)),
 {
@@ -1322,7 +952,7 @@ pub proof fn theorem_remove_indexed_index(m: BetaMem, t: Tok)
     }
 }
 
-/// Backfilling `v` over `tokens[i..]` (beta.rs:235-251) lists exactly the
+/// Backfilling `v` over `tokens[i..]` (beta.rs:245-261) lists exactly the
 /// tokens of `tokens[i..]` whose key for `v` is `k`, after what was already
 /// there, and leaves other variables alone.
 pub proof fn lemma_backfill(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, tokens: Seq<Tok>, i: int)
@@ -1614,7 +1244,6 @@ pub proof fn theorem_bind_late_index(
         index_agrees(bind_late(m, v, 0)),
         bind_late(m, v, 0).tokens == m.tokens,
         bind_late(m, v, 0).indexed_vars == m.indexed_vars,
-        bind_late(m, v, 0).ncc_parent_ranks == m.ncc_parent_ranks,
 {
     let r = bind_late(m, v, 0);
     let vi = m.var_indices;

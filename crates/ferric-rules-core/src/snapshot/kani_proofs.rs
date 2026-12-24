@@ -58,7 +58,7 @@
 //! constant test per call; address metadata, symbol ids, integers, budgets
 //! and costs are fully symbolic. The only assumptions are the fact base's
 //! own invariants (distinct timestamps below the counter, checked by
-//! `FactBase::validate_snapshot_checked`, snapshot.rs:244-251) and the
+//! `FactBase::validate_snapshot_checked`, snapshot.rs:254-261) and the
 //! epoch ordering that names each harness's case.
 //!
 //! Not covered by Kani, with the reason:
@@ -70,11 +70,10 @@
 //!   "Known gaps" in docs/verification.md: `BetaNetwork::new`'s single
 //!   node-map insertion ran out of memory after 318 s, and `ReteNetwork::new`
 //!   reaches `RandomState`'s `getrandom` through the std `HashSet` of
-//!   disabled rules and ran out of memory after about 420 s). The alpha-cache
-//!   and join-cache parts of `ReteCompiler::validate_snapshot_checked` are
-//!   modeled in verification/verus/core_compiler.rs and proved to accept
-//!   every state produced by `ensure_alpha_path` and `ensure_join_node`
-//!   (work budget and rule-ID checks omitted there).
+//!   disabled rules and ran out of memory after about 420 s). The checks of both
+//!   caches by `ReteCompiler::validate_snapshot_checked` are modeled in
+//!   verification/verus/core_compiler.rs and proved to accept every state that
+//!   compilation produces (work budget and rule-ID checks omitted there).
 //! * Nested values and nested disjunctions (`validate_snapshot_value_checked`
 //!   on multifields, the 32-level depth limit, nested `Any` in
 //!   `validate_constant`) and `constant_test_cost`: their worklists read
@@ -248,7 +247,7 @@ fn current_epoch_address_accepts_exactly_the_assigned_index() {
     let target_ts: u64 = kani::any();
     let next: u64 = kani::any();
     // FactBase invariants (checked by `FactBase::validate_snapshot_checked`,
-    // snapshot.rs:244-251): distinct timestamps below the counter.
+    // snapshot.rs:254-261): distinct timestamps below the counter.
     kani::assume(initial_ts != target_ts && initial_ts < next && target_ts < next);
     let mut facts = FactBase::new();
     let initial = insert_fact(&mut facts, initial_ts);
@@ -303,7 +302,7 @@ fn current_epoch_address_of_retracted_fact_accepts_exactly_the_assigned_index() 
     let initial_ts: u64 = kani::any();
     let target_ts: u64 = kani::any();
     let next: u64 = kani::any();
-    // FactBase invariants for the live initial fact (snapshot.rs:244-251),
+    // FactBase invariants for the live initial fact (snapshot.rs:254-261),
     // and the target's timestamp came from the same counter.
     kani::assume(initial_ts != target_ts && initial_ts < next);
     let mut facts = FactBase::new();

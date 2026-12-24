@@ -43,6 +43,9 @@ pub struct Token {
 /// - `parent_to_children`: Maps parent `TokenId` to all its children
 ///
 /// These indices enable efficient cascading deletion when facts are retracted.
+///
+/// Tokens also remember in which order they came, since CLIPS visits and retracts
+/// partial matches by age.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TokenStore {
     pub(crate) tokens: SlotMap<TokenId, Token>,
@@ -58,6 +61,9 @@ pub struct TokenStore {
         serde(with = "crate::serde_helpers::fx_hash_map_of_fx_hash_set")
     )]
     pub(crate) parent_to_children: HashMap<TokenId, HashSet<TokenId>>,
+    /// When each token was inserted, in tokens inserted before it.
+    pub(crate) births: slotmap::SecondaryMap<TokenId, u64>,
+    pub(crate) next_birth: u64,
 }
 
 impl TokenStore {
@@ -69,6 +75,8 @@ impl TokenStore {
             sequence_matches: slotmap::SparseSecondaryMap::default(),
             fact_to_tokens: HashMap::default(),
             parent_to_children: HashMap::default(),
+            births: slotmap::SecondaryMap::new(),
+            next_birth: 0,
         }
     }
 
@@ -82,6 +90,8 @@ impl TokenStore {
         let fact = token.fact;
 
         let id = self.tokens.insert(token);
+        self.births.insert(id, self.next_birth);
+        self.next_birth += 1;
 
         // Update fact_to_tokens index (single fact per token)
         if let Some(fact_id) = fact {
@@ -127,6 +137,7 @@ impl TokenStore {
     /// Returns the removed token if it existed, or `None` if not found.
     pub fn remove(&mut self, id: TokenId) -> Option<Token> {
         let token = self.tokens.remove(id)?;
+        self.births.remove(id);
         // Only sequence joins record split lengths; skip the lookup otherwise.
         if !self.sequence_matches.is_empty() {
             self.sequence_matches.remove(id);
@@ -168,27 +179,38 @@ impl TokenStore {
     pub fn remove_cascade(&mut self, root_id: TokenId) -> Vec<(TokenId, Token)> {
         debug_assert!(self.tokens.contains_key(root_id), "root token must exist");
 
-        let mut removed = Vec::new();
-        let mut stack = vec![root_id];
-
-        while let Some(id) = stack.pop() {
-            // Collect children before removing the token
-            if let Some(children) = self.parent_to_children.get(&id) {
-                stack.extend(children.iter().copied());
-            }
-
-            // Remove the token
+        let mut subtree = Vec::new();
+        self.collect_subtree(root_id, &mut subtree);
+        let mut removed = Vec::with_capacity(subtree.len());
+        for id in subtree {
             if let Some(token) = self.remove(id) {
                 removed.push((id, token));
             }
         }
-
         removed
+    }
+
+    /// Append a token and all its descendants to `subtree`, each token before
+    /// its children.
+    pub(crate) fn collect_subtree(&self, root_id: TokenId, subtree: &mut Vec<TokenId>) {
+        let mut next = subtree.len();
+        subtree.push(root_id);
+        while let Some(&id) = subtree.get(next) {
+            subtree.extend(self.children(id));
+            next += 1;
+        }
+    }
+
+    /// How many tokens were inserted before this one, removed ones included.
+    pub(crate) fn birth(&self, id: TokenId) -> u64 {
+        self.births.get(id).copied().unwrap_or_default()
     }
 
     /// Remove all tokens and clear all indices.
     pub fn clear(&mut self) {
         self.tokens.clear();
+        self.births.clear();
+        self.next_birth = 0;
         self.sequence_matches.clear();
         self.fact_to_tokens.clear();
         self.parent_to_children.clear();
@@ -365,7 +387,26 @@ impl TokenStore {
             }
         }
 
-        // 5. No empty sets exist in the index maps
+        // 5. Every token has a place in the order of insertion
+        let mut births = HashSet::default();
+        crate::snapshot::require!(
+            self.births.len() == self.tokens.len(),
+            "token births do not match the tokens"
+        );
+        crate::snapshot::require!(
+            self.next_birth <= crate::snapshot::MAX_TOKEN_COUNTER,
+            "token births are out of range"
+        );
+        for (token_id, &birth) in &self.births {
+            crate::snapshot::require!(
+                self.tokens.contains_key(token_id)
+                    && birth < self.next_birth
+                    && births.insert(birth),
+                "invalid birth of token {token_id:?}"
+            );
+        }
+
+        // 6. No empty sets exist in the index maps
         for (fact_id, tokens) in &self.fact_to_tokens {
             crate::snapshot::require!(
                 !tokens.is_empty(),
@@ -443,6 +484,29 @@ mod tests {
         );
         store.clear();
         assert!(store.match_lengths(final_token).is_none());
+    }
+
+    #[test]
+    fn births_follow_insertion_even_if_ids_are_reused() {
+        let mut store = TokenStore::new();
+        let first = store.insert(make_token(None, None, NodeId(0)));
+        let second = store.insert(make_token(None, None, NodeId(0)));
+        store.remove(first);
+        let third = store.insert(make_token(None, None, NodeId(0)));
+        assert!(store.birth(second) < store.birth(third));
+        store.debug_assert_consistency();
+
+        let births = store.births.clone();
+        store.births.remove(second);
+        store.validate_consistency().unwrap_err();
+        store.births.clone_from(&births);
+        store.births[third] = store.births[second];
+        store.validate_consistency().unwrap_err();
+        store.births.clone_from(&births);
+        for next in [store.birth(third), u64::MAX] {
+            store.next_birth = next;
+            store.validate_consistency().unwrap_err();
+        }
     }
 
     #[test]

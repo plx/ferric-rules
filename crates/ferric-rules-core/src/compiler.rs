@@ -2,8 +2,12 @@
 //!
 //! The compiler takes `CompilableRule` input (constructed by the runtime layer from
 //! parsed rule AST) and builds alpha network paths, beta join chains with variable
-//! binding tests, and terminal nodes. Node sharing is achieved through canonical
-//! alpha path and positive join caching.
+//! binding tests, and terminal nodes.
+//!
+//! Rules share a beta node wherever CLIPS shares a join (`FindShareableJoin` in
+//! `rulebld.c`): the node before it, what enters it from the right, its kind and
+//! its tests must be the same, test CEs included. What the rules call the fields
+//! that the node binds does not matter.
 
 use std::sync::Arc;
 
@@ -14,14 +18,19 @@ use crate::alpha::{
     constant_test_count, AlphaEntryType, AlphaMemoryId, AlphaNetwork, ConstantTest,
     ConstantTestType, SlotIndex,
 };
-use crate::beta::{BetaNetwork, BetaNode, JoinTest, JoinTestType, MatchSearch, RuleId, Salience};
+use crate::beta::{
+    BetaNode, HostTests, JoinTest, JoinTestType, MatchSearch, RuleId, RuleVariables, Salience,
+    TestOwner,
+};
 use crate::binding::{VarId, VarMap};
 use crate::fact::FactBase;
-use crate::pattern_network::{PatternEntry, PatternNodeId, PatternPath};
+use crate::pattern_network::{
+    ExpressionKey, ExpressionToken, PatternEntry, PatternNodeId, PatternPath,
+};
 use crate::pattern_walk::{OwnedExpression, PatternTest, PatternWalk, WalkOwner, WalkPlan};
 use crate::rete::{indexable_tests, ReteNetwork, RulePriming, UnmatchedFacts};
 use crate::sequence::SequencePattern;
-use crate::symbol::{Symbol, SymbolId};
+use crate::symbol::Symbol;
 use crate::token::NodeId;
 use crate::validation::{PatternValidationError, PatternViolation, ValidationStage};
 
@@ -59,6 +68,10 @@ pub struct CompilablePattern {
     /// These generate non-binding join tests against already-bound variables.
     /// Used for constraints like `~?x` and lowered predicate comparisons.
     pub negated_variable_slots: Vec<(SlotIndex, Symbol, JoinTestType)>,
+    /// What CLIPS compares of `negated_variable_slots`, which can come from
+    /// expressions that it does not take for the same. Without a key, the
+    /// comparisons themselves are compared.
+    pub comparison_key: Option<ExpressionKey>,
     /// If true, this pattern is a negated conditional element (not CE).
     /// Negated patterns create negative nodes instead of join nodes.
     pub negated: bool,
@@ -75,30 +88,42 @@ pub struct CompilablePattern {
     /// one of them is an expression, or if it has a sequence plan and a test
     /// here or on a variable of an earlier pattern can be an error.
     pub walk: Option<Box<PatternWalk>>,
-    /// The rule's match-time conditions that a negated or existential pattern
-    /// evaluates on each match, after its comparisons with earlier variables.
-    /// Those of a positive pattern are predicates that follow it.
-    pub conditions: Vec<u32>,
+    /// What the host evaluates on each match, after the comparisons with earlier
+    /// variables.
+    pub conditions: Vec<MatchCondition>,
+}
+
+/// A match-time condition of a rule: a test CE, or a field constraint that needs
+/// the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchCondition {
+    /// Rule-local index into the runtime's compiled match conditions.
+    pub index: u32,
+    /// The expression as CLIPS compares it. Variables that the conditions of the
+    /// rule bind are [`ExpressionToken::Variable`]s. Without a key, no other
+    /// rule shares the condition.
+    pub key: Option<ExpressionKey>,
 }
 
 /// A compilable conditional element in rule order.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(clippy::large_enum_variant)] // Short-lived, and mostly patterns.
+#[allow(clippy::large_enum_variant)] // Most conditions are patterns, and a rule has few.
 pub enum CompilableCondition {
     /// A single pattern CE (positive, not, or exists).
     Pattern(CompilablePattern),
     /// A runtime-owned predicate evaluated for each incoming partial match.
     Predicate {
-        /// Rule-local index into the runtime's compiled match conditions.
-        condition_index: u32,
+        condition: MatchCondition,
         /// Whether the condition has a join of its own in CLIPS, and so an
         /// absent position in the recency of the rule's activations. Any other
-        /// condition is part of the join before it.
+        /// condition is part of the join before it, if there is one in its group.
         own_join: bool,
     },
     /// A negated conjunction CE: `(not (and ...))`.
     /// May contain nested NCCs for deeply nested `not(and(...not(and(...))))`.
     Ncc(Vec<CompilableCondition>),
+    /// An existential conjunction CE: `(exists (and ...))`.
+    Exists(Vec<CompilableCondition>),
 }
 
 /// Result of compiling a rule.
@@ -148,15 +173,22 @@ impl ConditionCompilationPlan {
 }
 
 fn maximum_new_beta_nodes(conditions: &[CompilableCondition]) -> usize {
+    // An empty LHS takes a node too.
+    1 + maximum_condition_nodes(conditions).max(1)
+}
+
+fn maximum_condition_nodes(conditions: &[CompilableCondition]) -> usize {
     // Structural validation bounds both condition count and NCC nesting.
-    1 + conditions
+    conditions
         .iter()
         .map(|condition| match condition {
             CompilableCondition::Pattern(_) | CompilableCondition::Predicate { .. } => 1,
-            // The nested count includes a terminal; replace it with the NCC/partner pair.
-            CompilableCondition::Ncc(children) => 1 + maximum_new_beta_nodes(children),
+            // The NCC node and its partner.
+            CompilableCondition::Ncc(children) | CompilableCondition::Exists(children) => {
+                2 + maximum_condition_nodes(children)
+            }
         })
-        .sum::<usize>()
+        .sum()
 }
 
 /// Errors from compilation.
@@ -185,88 +217,265 @@ pub(crate) struct AlphaPathKey {
     pub(crate) walk: Option<Arc<WalkPlan>>,
 }
 
-/// Canonical key for positive join nodes, used for node sharing.
+/// What rules must have in common to share a beta node.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub(crate) struct JoinNodeKey {
+pub(crate) struct NodeKey {
     pub(crate) parent: NodeId,
+    pub(crate) kind: NodeKind,
+    /// The tests on each match as CLIPS compares them.
+    pub(crate) matching: Option<TestKey>,
+    /// The test CEs after a negated or existential condition.
+    pub(crate) passing: Option<TestKey>,
+}
+
+/// The kind of a shared node and what enters it from the right.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) enum NodeKind {
+    Join(PatternInput),
+    Negative(PatternInput),
+    Exists(PatternInput),
+    /// The node at the bottom of the subnetwork.
+    Ncc(NodeId),
+    ExistsNcc(NodeId),
+    Predicate,
+}
+
+/// A pattern that enters a node, and the comparisons with earlier variables.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct PatternInput {
     pub(crate) alpha_memory: AlphaMemoryId,
     pub(crate) pattern: PatternNodeId,
     pub(crate) tests: Vec<JoinTest>,
-    pub(crate) bindings: Vec<(SlotIndex, VarId)>,
     pub(crate) sequence: Option<SequencePattern>,
 }
 
-#[derive(Clone, Debug, Default)]
+/// The tests that the host evaluates at one place of a node.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-struct SymbolSet {
-    ascii: Vec<u8>,
-    utf8: Vec<u8>,
+pub(crate) enum TestKey {
+    /// As CLIPS compares them, joined into one expression.
+    Expression(ExpressionKey),
+    /// Tests of one rule that cannot be compared.
+    Own(RuleId, Vec<u32>),
 }
 
-impl SymbolSet {
-    fn contains(&self, key: Symbol) -> bool {
-        match key.0 {
-            SymbolId::Ascii(idx) => self.ascii.get(idx as usize).copied().unwrap_or(0) != 0,
-            SymbolId::Utf8(idx) => self.utf8.get(idx as usize).copied().unwrap_or(0) != 0,
-        }
-    }
-
-    fn insert(&mut self, key: Symbol) {
-        *self.slot_mut_or_grow(key) = 1;
-    }
-
-    fn extend<I>(&mut self, iter: I)
-    where
-        I: IntoIterator<Item = Symbol>,
-    {
-        for key in iter {
-            self.insert(key);
-        }
-    }
-
-    fn slot_mut_or_grow(&mut self, key: Symbol) -> &mut u8 {
-        match key.0 {
-            SymbolId::Ascii(idx) => {
-                let idx = idx as usize;
-                if idx >= self.ascii.len() {
-                    self.ascii.resize(idx + 1, 0);
-                }
-                &mut self.ascii[idx]
-            }
-            SymbolId::Utf8(idx) => {
-                let idx = idx as usize;
-                if idx >= self.utf8.len() {
-                    self.utf8.resize(idx + 1, 0);
-                }
-                &mut self.utf8[idx]
-            }
+impl TestKey {
+    /// A measure of the effort to compare it.
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Expression(key) => key.0.len(),
+            Self::Own(_, conditions) => conditions.len(),
         }
     }
 }
 
-/// What the patterns compiled so far have bound in their scope.
+/// What the conditions compiled so far have bound in their scope.
 #[derive(Clone, Default)]
 struct Scope {
-    /// Variables that hold a field of an earlier fact.
-    bound: SymbolSet,
+    /// The variables that hold a field of an earlier fact, by the name that the
+    /// rule has for them.
+    variables: HashMap<Symbol, VarId>,
     /// The join that matches each fact whose address has a name.
     facts: HashMap<Symbol, NodeId>,
+    /// Everything that a partial match can bind here, for this rule or another.
+    taken: HashSet<VarId>,
+}
+
+impl Scope {
+    /// The first variable from `start` on that is free here.
+    fn free_variable(&self, start: usize) -> VarId {
+        (start..usize::from(VarId::FIRST_FACT_ADDRESS))
+            .filter_map(|variable| u16::try_from(variable).ok())
+            .map(VarId)
+            .find(|variable| !self.taken.contains(variable))
+            .expect("sharing leaves enough variables")
+    }
+}
+
+/// A negated or existential group whose conditions are being compiled.
+struct OpenGroup {
+    /// What the conditions before the group can bind.
+    bound: HashSet<VarId>,
+    /// The number of facts that those match.
+    facts: u16,
+    /// Which of that the group reads.
+    correlated: Vec<VarId>,
+}
+
+/// A rule whose nodes are being built.
+struct RuleBuild<'a> {
+    rete: &'a mut ReteNetwork,
+    fact_base: &'a FactBase,
+    rule: RuleId,
+    var_map: &'a VarMap,
+    alpha_memories: Vec<AlphaMemoryId>,
+    unmatched: UnmatchedFacts,
+    /// The groups around the current condition, outermost first.
+    groups: Vec<OpenGroup>,
+}
+
+impl RuleBuild<'_> {
+    /// The rule's own number for a variable.
+    fn own_variable(&self, name: Symbol) -> VarId {
+        self.var_map
+            .lookup(name)
+            .expect("all rule variables must be prepared before node construction")
+    }
+
+    /// The variable to bind for a name at a new node.
+    fn new_variable(&self, name: Symbol, scope: &Scope) -> VarId {
+        let own = self.own_variable(name);
+        if scope.taken.contains(&own) {
+            scope.free_variable(self.var_map.len())
+        } else {
+            own
+        }
+    }
+
+    /// Note that the conditions of the current group read a variable.
+    fn note_read(&mut self, variable: VarId) {
+        for group in &mut self.groups {
+            let bound = match variable.fact_position() {
+                Some(position) => position < usize::from(group.facts),
+                None => group.bound.contains(&variable),
+            };
+            if bound && !group.correlated.contains(&variable) {
+                group.correlated.push(variable);
+            }
+        }
+    }
+
+    /// The variable for a name that an earlier condition binds, for a join test.
+    fn bound_variable(&mut self, name: Symbol, scope: &Scope) -> Option<VarId> {
+        let variable = match scope.facts.get(&name) {
+            Some(&join) => self.rete.beta.bind_fact(join),
+            None => *scope.variables.get(&name)?,
+        };
+        self.note_read(variable);
+        Some(variable)
+    }
+
+    /// Identify the tests at one place of a node as CLIPS does, those in
+    /// `compared` first, and note what the host reads to evaluate `conditions`.
+    /// `own` tells which variables the node itself binds.
+    fn test_key(
+        &mut self,
+        compared: Option<&ExpressionKey>,
+        conditions: &[&MatchCondition],
+        scope: &Scope,
+        own: impl Fn(Symbol) -> Option<ExpressionToken>,
+    ) -> Option<TestKey> {
+        if compared.is_none() && conditions.is_empty() {
+            return None;
+        }
+        let mut comparable = true;
+        for condition in conditions {
+            let names: Vec<Symbol> = match &condition.key {
+                Some(key) => key.variables().collect(),
+                None => scope
+                    .variables
+                    .keys()
+                    .chain(scope.facts.keys())
+                    .copied()
+                    .collect(),
+            };
+            comparable &= condition.key.is_some();
+            for name in names {
+                if own(name).is_some() {
+                    continue;
+                }
+                if let Some(&join) = scope.facts.get(&name) {
+                    let position = self.rete.beta.fact_position(join);
+                    if self.groups.iter().any(|group| position < group.facts) {
+                        self.bound_variable(name, scope);
+                    }
+                } else if self.bound_variable(name, scope).is_none() {
+                    comparable = false;
+                }
+            }
+        }
+        let beta = &self.rete.beta;
+        let keys = conditions.iter().map(|condition| condition.key.as_ref());
+        let resolved = compared.map(Some).into_iter().chain(keys).map(|key| {
+            key?.resolve(|name| {
+                own(name).or_else(|| {
+                    let variable = match scope.facts.get(&name) {
+                        Some(&join) => VarId::fact_address(beta.fact_position(join))?,
+                        None => *scope.variables.get(&name)?,
+                    };
+                    Some(ExpressionToken::Bound(variable))
+                })
+            })
+        });
+        let expression = resolved
+            .collect::<Option<Vec<_>>>()
+            .filter(|_| comparable)
+            .and_then(ExpressionKey::conjunction);
+        Some(expression.map_or_else(
+            || TestKey::Own(self.rule, conditions.iter().map(|it| it.index).collect()),
+            TestKey::Expression,
+        ))
+    }
+
+    /// Where the rule finds the variables of a scope.
+    fn rule_variables(&self, scope: &Scope) -> RuleVariables {
+        let count = self.var_map.len();
+        let same = scope
+            .variables
+            .iter()
+            .all(|(&name, &variable)| self.own_variable(name) == variable)
+            && scope
+                .taken
+                .iter()
+                .filter(|variable| usize::from(variable.0) < count)
+                .all(|&variable| {
+                    let name = self.var_map.name(variable);
+                    scope.variables.get(&name) == Some(&variable)
+                });
+        let renumbered = (!same).then(|| {
+            let mut variables: Vec<_> = scope
+                .variables
+                .iter()
+                .map(|(&name, &variable)| (self.own_variable(name), variable))
+                .collect();
+            variables.sort_unstable_by_key(|(own, _)| own.0);
+            variables.into()
+        });
+        RuleVariables {
+            count: u16::try_from(count).expect("a rule has fewer variables than fact addresses"),
+            renumbered,
+        }
+    }
+
+    /// The rule's own form of what the host evaluates at one place of a node.
+    fn host_tests(&self, conditions: &[&MatchCondition], scope: &Scope) -> Option<HostTests> {
+        (!conditions.is_empty()).then(|| HostTests {
+            owners: vec![TestOwner {
+                rule: self.rule,
+                conditions: conditions.iter().map(|condition| condition.index).collect(),
+                variables: self.rule_variables(scope),
+            }],
+        })
+    }
 }
 
 /// Compiles rule patterns into shared Rete network nodes.
 ///
 /// The compiler maintains caches to ensure that rules with identical alpha
-/// patterns share alpha network paths/memories, and identical positive join
-/// structures share join nodes. Sharing is keyed by canonical structural keys.
+/// patterns share alpha network paths/memories, and rules with the same joins
+/// share beta nodes. Sharing is keyed by canonical structural keys.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ReteCompiler {
     /// Cache: alpha path → memory ID. Ensures identical alpha paths share memory.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
     pub(crate) alpha_path_cache: HashMap<AlphaPathKey, AlphaMemoryId>,
-    /// Cache: join structure → join node ID. Ensures identical joins share nodes.
+    /// Cache: what identifies a beta node → its ID. Every node has an entry but
+    /// the terminals and those that had to stay apart from one with the same key.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
-    pub(crate) join_node_cache: HashMap<JoinNodeKey, NodeId>,
+    pub(crate) shared_nodes: HashMap<NodeKey, NodeId>,
     /// Next rule ID counter.
     pub(crate) next_rule_id: u32,
 }
@@ -276,7 +485,7 @@ impl ReteCompiler {
     pub fn new() -> Self {
         Self {
             alpha_path_cache: HashMap::default(),
-            join_node_cache: HashMap::default(),
+            shared_nodes: HashMap::default(),
             next_rule_id: 1, // Start from 1, reserve 0
         }
     }
@@ -306,12 +515,16 @@ impl ReteCompiler {
                 false
             }
         });
-        self.join_node_cache = self
-            .join_node_cache
+        self.shared_nodes = self
+            .shared_nodes
             .drain()
             .filter_map(|(mut key, node)| {
                 rete.beta.get_node(node)?;
-                key.alpha_memory = mapping[key.alpha_memory.0 as usize].unwrap();
+                if let NodeKind::Join(input) | NodeKind::Negative(input) | NodeKind::Exists(input) =
+                    &mut key.kind
+                {
+                    input.alpha_memory = mapping[input.alpha_memory.0 as usize].unwrap();
+                }
                 Some((key, node))
             })
             .collect();
@@ -471,7 +684,8 @@ impl ReteCompiler {
                     }
                 }
                 CompilableCondition::Predicate { .. } => {}
-                CompilableCondition::Ncc(subconditions) => {
+                CompilableCondition::Ncc(subconditions)
+                | CompilableCondition::Exists(subconditions) => {
                     for subcondition in subconditions {
                         register_condition(subcondition, var_map)?;
                     }
@@ -483,6 +697,19 @@ impl ReteCompiler {
         let mut var_map = VarMap::new();
         for condition in conditions {
             register_condition(condition, &mut var_map)?;
+        }
+        // The names of fact addresses go last: no join binds them under the
+        // rule's own numbers.
+        for condition in conditions {
+            if let CompilableCondition::Pattern(CompilablePattern {
+                fact_variable: Some(name),
+                ..
+            }) = condition
+            {
+                var_map
+                    .get_or_create(*name)
+                    .map_err(|_| CompileError::VarMapOverflow)?;
+            }
         }
         // The highest variables stand for fact addresses.
         if var_map.len() > usize::from(VarId::FIRST_FACT_ADDRESS) {
@@ -496,99 +723,87 @@ impl ReteCompiler {
         rete: &mut ReteNetwork,
         fact_base: &FactBase,
         rule_id: RuleId,
-        (salience, complexity): (Salience, u16),
+        terminal: (Salience, u16),
         conditions: &[CompilableCondition],
-        mut var_map: VarMap,
+        var_map: VarMap,
     ) -> (CompileResult, RulePriming) {
-        let mut alpha_memories = Vec::new();
-        let mut unmatched = UnmatchedFacts::default();
+        let root = rete.beta.root_id();
+        let first_new_node = rete.beta.next_node_id();
         let mut scope = Scope::default();
-        let mut current_parent = rete.beta.root_id();
-        let first_new_beta_node = rete.beta.next_node_id();
-        let root_only_runtime = fact_base.is_empty() && rete.token_store.len() == 1;
-        let existing_root_children = if root_only_runtime {
-            match rete.beta.get_node(rete.beta.root_id()) {
-                Some(BetaNode::Root { children, .. }) => children.len(),
-                _ => 0,
-            }
-        } else {
-            0
+        let mut build = RuleBuild {
+            rete,
+            fact_base,
+            rule: rule_id,
+            var_map: &var_map,
+            alpha_memories: Vec::new(),
+            unmatched: UnmatchedFacts::default(),
+            groups: Vec::new(),
         };
-
-        for condition in conditions {
-            match condition {
-                CompilableCondition::Pattern(pattern) => {
-                    current_parent = self.compile_pattern(
-                        rete,
-                        fact_base,
-                        rule_id,
-                        current_parent,
-                        pattern,
-                        &mut var_map,
-                        &mut scope,
-                        &mut alpha_memories,
-                        &mut unmatched,
-                    );
-                }
-                CompilableCondition::Predicate {
-                    condition_index,
-                    own_join,
-                } => {
-                    let (predicate, _) = rete.beta.create_predicate_node(
-                        current_parent,
-                        rule_id,
-                        *condition_index,
-                        *own_join,
-                    );
-                    current_parent = predicate;
-                }
-                CompilableCondition::Ncc(subpatterns) => {
-                    current_parent = self.compile_ncc_condition(
-                        rete,
-                        fact_base,
-                        rule_id,
-                        current_parent,
-                        subpatterns,
-                        &mut var_map,
-                        &scope,
-                        &mut alpha_memories,
-                        &mut unmatched,
-                        false,
-                    );
-                }
-            }
-        }
-
-        let terminal = rete.beta.create_terminal_node_with_complexity(
-            current_parent,
-            rule_id,
-            salience,
-            complexity,
-        );
-
-        // Cold-start compilation has no existing partial matches beyond the
-        // root token, so retain the direct root-child path. Online installation
-        // uses the wider frontier to seed descendants of populated old nodes.
-        let priming = if root_only_runtime {
-            RulePriming::root_children(match rete.beta.get_node(rete.beta.root_id()) {
-                Some(BetaNode::Root { children, .. }) => children
-                    .iter()
-                    .skip(existing_root_children)
-                    .copied()
-                    .collect(),
-                _ => Vec::new(),
-            })
+        let last = if conditions.is_empty() {
+            self.predicate_node(&mut build, root, &[], &scope)
         } else {
-            RulePriming::frontier(first_new_beta_node, unmatched)
+            self.build_sequence(&mut build, root, conditions, &mut scope)
         };
-
+        let variables = build.rule_variables(&scope);
+        let RuleBuild {
+            alpha_memories,
+            unmatched,
+            ..
+        } = build;
+        let terminal_node = rete
+            .beta
+            .create_rule_node(last, rule_id, terminal, variables);
         let result = CompileResult {
             rule_id,
-            terminal_node: terminal,
+            terminal_node,
             alpha_memories,
             var_map,
         };
+        let priming = RulePriming::new(first_new_node, terminal_node, unmatched);
         (result, priming)
+    }
+
+    /// Build the nodes for consecutive conditions of one group and return the
+    /// last one. A test CE without a join of its own belongs to the condition
+    /// before it.
+    fn build_sequence(
+        &mut self,
+        build: &mut RuleBuild<'_>,
+        parent: NodeId,
+        conditions: &[CompilableCondition],
+        scope: &mut Scope,
+    ) -> NodeId {
+        let mut last = parent;
+        let mut remaining = conditions;
+        while let Some((condition, after)) = remaining.split_first() {
+            let mut tests: Vec<&MatchCondition> = after
+                .iter()
+                .map_while(|condition| match condition {
+                    CompilableCondition::Predicate {
+                        condition,
+                        own_join: false,
+                    } => Some(condition),
+                    _ => None,
+                })
+                .collect();
+            remaining = &after[tests.len()..];
+            last = match condition {
+                CompilableCondition::Pattern(pattern) => {
+                    self.pattern_node(build, last, pattern, &tests, scope)
+                }
+                CompilableCondition::Predicate { condition, .. } => {
+                    tests.insert(0, condition);
+                    self.predicate_node(build, last, &tests, scope)
+                }
+                CompilableCondition::Ncc(group) => {
+                    self.group_node(build, last, group, false, &tests, scope)
+                }
+                CompilableCondition::Exists(group) => {
+                    self.group_node(build, last, group, true, &tests, scope)
+                }
+            };
+        }
+        last
     }
 
     fn validate_rule_patterns(patterns: &[CompilablePattern]) -> Result<(), CompileError> {
@@ -608,7 +823,9 @@ impl ReteCompiler {
         let mut count = 0usize;
         while let Some(condition) = pending.pop() {
             count += 1;
-            if let CompilableCondition::Ncc(children) = condition {
+            if let CompilableCondition::Ncc(children) | CompilableCondition::Exists(children) =
+                condition
+            {
                 pending.extend(children);
             }
         }
@@ -619,7 +836,9 @@ impl ReteCompiler {
                 CompilableCondition::Pattern(pattern) => {
                     Self::validate_pattern_tests(pattern)?;
                 }
-                CompilableCondition::Ncc(children) => pending.extend(children),
+                CompilableCondition::Ncc(children) | CompilableCondition::Exists(children) => {
+                    pending.extend(children);
+                }
                 CompilableCondition::Predicate { .. } => {}
             }
         }
@@ -631,7 +850,8 @@ impl ReteCompiler {
                     Self::validate_pattern_structure(pattern, &context, &mut errors);
                 }
                 CompilableCondition::Predicate { .. } => {}
-                CompilableCondition::Ncc(subconditions) => {
+                CompilableCondition::Ncc(subconditions)
+                | CompilableCondition::Exists(subconditions) => {
                     if subconditions.is_empty() {
                         Self::push_unsupported_structure_error(
                             &mut errors,
@@ -682,7 +902,7 @@ impl ReteCompiler {
                         }
                     }
                     CompilableCondition::Predicate { .. } => {}
-                    CompilableCondition::Ncc(children) => {
+                    CompilableCondition::Ncc(children) | CompilableCondition::Exists(children) => {
                         check(children, &mut bound.clone(), errors);
                     }
                 }
@@ -743,14 +963,10 @@ impl ReteCompiler {
     }
 
     fn validate_walk(pattern: &CompilablePattern) -> Result<(), CompileError> {
-        let positive = !pattern.negated && !pattern.exists;
-        if positive && !pattern.conditions.is_empty() {
-            return Err(Self::unsupported_pattern(
-                "a positive pattern cannot have match-time conditions",
-            ));
-        }
         let Some(walk) = &pattern.walk else {
-            if pattern.sequence.is_some() && !pattern.conditions.is_empty() {
+            // A quantified pattern tests one split after another.
+            let quantified = pattern.negated || pattern.exists;
+            if quantified && pattern.sequence.is_some() && !pattern.conditions.is_empty() {
                 return Err(Self::unsupported_pattern(
                     "match-time conditions on a sequence pattern need its walk",
                 ));
@@ -860,7 +1076,7 @@ impl ReteCompiler {
                     Self::validate_pattern_structure(pattern, &context, errors);
                 }
                 CompilableCondition::Predicate { .. } => {}
-                CompilableCondition::Ncc(inner) => {
+                CompilableCondition::Ncc(inner) | CompilableCondition::Exists(inner) => {
                     if inner.is_empty() {
                         Self::push_unsupported_structure_error(
                             errors,
@@ -972,17 +1188,14 @@ impl ReteCompiler {
 
     /// The memory of a walked pattern that ends at `node`, which is new if no
     /// rule has the same one. Priming the rule fills it.
-    #[allow(clippy::too_many_arguments)]
     fn ensure_walk(
         &mut self,
-        rete: &mut ReteNetwork,
-        rule: RuleId,
+        build: &mut RuleBuild<'_>,
         pattern: &CompilablePattern,
         walk: &PatternWalk,
         node: PatternNodeId,
-        var_map: &VarMap,
-        unmatched: &mut UnmatchedFacts,
     ) -> AlphaMemoryId {
+        let rete = &mut *build.rete;
         let keys = pattern.path.as_ref().map_or(&[][..], |path| &path.nodes);
         let path = &rete.beta.patterns.node(node).path;
         let plan = WalkPlan::new(node, path, keys, walk, pattern.sequence.as_ref());
@@ -996,281 +1209,445 @@ impl ReteCompiler {
         } else {
             let plan = key.walk.clone().expect("the key of a walk has its plan");
             let memory = rete.alpha.create_walk(key.entry_type.clone(), plan);
-            unmatched.walks.push((key.entry_type.clone(), memory));
+            build.unmatched.walks.push((key.entry_type.clone(), memory));
             self.alpha_path_cache.insert(key, memory);
             memory
-        };
-        let variable = |&(slot, symbol)| {
-            let variable = var_map
-                .lookup(symbol)
-                .expect("all rule variables must be prepared before node construction");
-            (slot, variable)
         };
         let expressions = walk
             .expressions()
             .map(|expression| OwnedExpression {
                 condition_index: expression.condition_index,
-                variables: expression.variables.iter().map(variable).collect(),
+                variables: expression
+                    .variables
+                    .iter()
+                    .map(|&(slot, name)| (slot, build.own_variable(name)))
+                    .collect(),
             })
             .collect();
-        rete.alpha
-            .add_walk_owner(memory, WalkOwner { rule, expressions });
+        let owner = WalkOwner {
+            rule: build.rule,
+            expressions,
+        };
+        build.rete.alpha.add_walk_owner(memory, owner);
         memory
     }
 
-    /// Ensure a positive join node exists for the given structure.
-    fn ensure_join_node(
+    /// Find or create the node for one pattern and the test CEs after it.
+    fn pattern_node(
         &mut self,
-        beta: &mut BetaNetwork,
+        build: &mut RuleBuild<'_>,
         parent: NodeId,
-        (alpha_memory, pattern): (AlphaMemoryId, PatternNodeId),
-        tests: Vec<JoinTest>,
-        bindings: Vec<(SlotIndex, VarId)>,
-        sequence: Option<SequencePattern>,
-    ) -> NodeId {
-        let key = JoinNodeKey {
-            parent,
-            alpha_memory,
-            pattern,
-            tests: tests.clone(),
-            bindings: bindings.clone(),
-            sequence: sequence.clone(),
-        };
-
-        if let Some(&join_id) = self.join_node_cache.get(&key) {
-            return join_id;
-        }
-
-        let entry = PatternEntry::new(alpha_memory, pattern);
-        let (join_id, _beta_mem) = beta.create_join_node(parent, entry, tests, bindings);
-        beta.set_sequence(join_id, sequence);
-        self.join_node_cache.insert(key, join_id);
-        join_id
-    }
-
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    fn compile_pattern(
-        &mut self,
-        rete: &mut ReteNetwork,
-        fact_base: &FactBase,
-        rule_id: RuleId,
-        current_parent: NodeId,
         pattern: &CompilablePattern,
-        var_map: &mut VarMap,
+        after: &[&MatchCondition],
         scope: &mut Scope,
-        alpha_memories: &mut Vec<AlphaMemoryId>,
-        unmatched: &mut UnmatchedFacts,
     ) -> NodeId {
         let placed = pattern.path.as_ref().map(|path| {
             let joined: SmallVec<[_; 4]> = path
                 .variables
                 .iter()
                 .filter(|(variable, _)| {
-                    scope.bound.contains(*variable) || scope.facts.contains_key(variable)
+                    scope.variables.contains_key(variable) || scope.facts.contains_key(variable)
                 })
                 .map(|&(_, field)| field)
                 .collect();
-            rete.beta
-                .patterns
-                .place_pattern(&pattern.entry_type, path, &joined)
+            let patterns = &mut build.rete.beta.patterns;
+            patterns.place_pattern(&pattern.entry_type, path, &joined)
         });
-        let alpha_mem = match (&pattern.walk, placed) {
-            (Some(walk), Some(node)) => {
-                self.ensure_walk(rete, rule_id, pattern, walk, node, var_map, unmatched)
-            }
-            _ => self.ensure_alpha_path(&mut rete.alpha, pattern, fact_base, unmatched),
-        };
-        alpha_memories.push(alpha_mem);
-
-        let mut join_tests = SmallVec::<[JoinTest; 8]>::new();
-        let mut binding_extractions = SmallVec::<[(SlotIndex, VarId); 8]>::new();
-        let mut new_bindings = SmallVec::<[Symbol; 8]>::new();
-
-        // The variable that a name stands for, and whether an earlier pattern
-        // binds it.
-        let mut resolve = |name: Symbol| match scope.facts.get(&name) {
-            Some(&join) => (rete.beta.bind_fact(join), true),
-            None => (
-                var_map
-                    .lookup(name)
-                    .expect("all rule variables must be prepared before node construction"),
-                scope.bound.contains(name),
+        let alpha_memory = match (&pattern.walk, placed) {
+            (Some(walk), Some(node)) => self.ensure_walk(build, pattern, walk, node),
+            _ => self.ensure_alpha_path(
+                &mut build.rete.alpha,
+                pattern,
+                build.fact_base,
+                &mut build.unmatched,
             ),
         };
+        build.alpha_memories.push(alpha_memory);
 
-        for &(slot, var_sym) in &pattern.variable_slots {
-            let (var_id, bound) = resolve(var_sym);
-            if bound {
-                join_tests.push(JoinTest {
+        let mut tests = Vec::new();
+        let mut fields = SmallVec::<[(SlotIndex, Symbol); 8]>::new();
+        for &(slot, name) in &pattern.variable_slots {
+            if let Some(variable) = build.bound_variable(name, scope) {
+                tests.push(JoinTest {
                     alpha_slot: slot,
-                    beta_var: var_id,
+                    beta_var: variable,
                     test_type: JoinTestType::Equal,
                 });
             } else {
-                binding_extractions.push((slot, var_id));
-                new_bindings.push(var_sym);
+                fields.push((slot, name));
             }
         }
-
         // Non-binding variable comparisons produce join tests.
-        for &(slot, var_sym, test_type) in &pattern.negated_variable_slots {
-            let (var_id, _) = resolve(var_sym);
-            join_tests.push(JoinTest {
+        for &(slot, name, test_type) in &pattern.negated_variable_slots {
+            let variable = build.bound_variable(name, scope);
+            tests.push(JoinTest {
                 alpha_slot: slot,
-                beta_var: var_id,
+                beta_var: variable.unwrap_or_else(|| build.own_variable(name)),
                 test_type,
             });
         }
+        Self::request_indexes(build, parent, alpha_memory, &tests, pattern);
 
-        // Index only equality selectors that identify physical fact fields.
-        // The same selection is used during left and right activation.
-        for (alpha_slot, _) in indexable_tests(&join_tests, pattern.sequence.as_ref()) {
-            if let Some(mem) = rete.alpha.get_memory_mut(alpha_mem) {
-                mem.request_index(alpha_slot, fact_base);
-            }
-        }
-
-        // Backfill parent indexes too, including when this rule is installed late.
-        if current_parent != rete.beta.root_id() {
-            if let Some(parent_mem_id) = rete.beta.memory_id_for_node(current_parent) {
-                for (_, beta_var) in indexable_tests(&join_tests, pattern.sequence.as_ref()) {
-                    if let Some(parent_mem) = rete.beta.get_memory_mut(parent_mem_id) {
-                        parent_mem.request_var_index(beta_var, &rete.token_store);
-                    }
-                }
-            }
-        }
-
-        let node = placed.unwrap_or_else(|| rete.beta.patterns.default_node(alpha_mem));
-        let entry = PatternEntry::new(alpha_mem, node);
-
+        let patterns = &mut build.rete.beta.patterns;
+        let input = PatternInput {
+            alpha_memory,
+            pattern: placed.unwrap_or_else(|| patterns.default_node(alpha_memory)),
+            tests,
+            sequence: pattern.sequence.clone(),
+        };
         if pattern.negated || pattern.exists {
-            // The splits of a sequence pattern are searched one by one exactly if
-            // a walk has kept them.
-            let searches = if pattern.sequence.is_some() {
-                pattern.walk.is_some()
-            } else {
-                !pattern.conditions.is_empty()
-                    || join_tests.iter().any(|test| test.test_type.can_err())
-            };
-            let search = searches.then(|| MatchSearch {
-                conditions: pattern.conditions.iter().map(|&it| (rule_id, it)).collect(),
-                bindings: if pattern.conditions.is_empty() {
-                    Vec::new()
-                } else {
-                    binding_extractions.into_vec()
-                },
-            });
-            let tests = join_tests.into_vec();
-            let node = if pattern.negated {
-                rete.beta
-                    .create_negative_node(current_parent, entry, tests)
-                    .0
-            } else {
-                rete.beta.create_exists_node(current_parent, entry, tests).0
-            };
-            rete.beta.set_sequence(node, pattern.sequence.clone());
-            rete.beta.set_search(node, search);
-            node
+            self.quantified_node(build, parent, pattern, input, &fields, after, scope)
         } else {
-            scope.bound.extend(new_bindings);
-            let join = self.ensure_join_node(
-                &mut rete.beta,
-                current_parent,
-                (alpha_mem, node),
-                join_tests.into_vec(),
-                binding_extractions.into_vec(),
-                pattern.sequence.clone(),
-            );
-            if let Some(name) = pattern.fact_variable {
-                scope.facts.insert(name, join);
-            }
-            join
+            self.join_node(build, parent, pattern, input, &fields, after, scope)
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn compile_ncc_condition(
-        &mut self,
-        rete: &mut ReteNetwork,
-        fact_base: &FactBase,
-        rule_id: RuleId,
-        current_parent: NodeId,
-        subconditions: &[CompilableCondition],
-        var_map: &mut VarMap,
+    /// Index only equality selectors that identify physical fact fields. The
+    /// same selection is used during left and right activation.
+    fn request_indexes(
+        build: &mut RuleBuild<'_>,
+        parent: NodeId,
+        alpha_memory: AlphaMemoryId,
+        tests: &[JoinTest],
+        pattern: &CompilablePattern,
+    ) {
+        let rete = &mut *build.rete;
+        for (alpha_slot, _) in indexable_tests(tests, pattern.sequence.as_ref()) {
+            if let Some(memory) = rete.alpha.get_memory_mut(alpha_memory) {
+                memory.request_index(alpha_slot, build.fact_base);
+            }
+        }
+        // Backfill parent indexes too, including when this rule is installed late.
+        if parent == rete.beta.root_id() {
+            return;
+        }
+        if let Some(memory) = rete.beta.memory_id_for_node(parent) {
+            for (_, variable) in indexable_tests(tests, pattern.sequence.as_ref()) {
+                if let Some(memory) = rete.beta.get_memory_mut(memory) {
+                    memory.request_var_index(variable, &rete.token_store);
+                }
+            }
+        }
+    }
+
+    /// Find the node of another rule for a pattern.
+    fn shared_node(
+        &self,
+        build: &RuleBuild<'_>,
+        key: &NodeKey,
+        input: &PatternInput,
+        fields: &[(SlotIndex, Symbol)],
+    ) -> Option<NodeId> {
+        if let Some(&node) = self.shared_nodes.get(key) {
+            return Some(node);
+        }
+        // `(a $? ?)` is `(a ? $?)` to CLIPS. That their fields have other places
+        // does not matter to a rule that reads none of them.
+        input.sequence.as_ref()?;
+        if !fields.is_empty() || !input.tests.is_empty() || key.matching.is_some() {
+            return None;
+        }
+        let beta = &build.rete.beta;
+        let subscribers = &beta.patterns.node(input.pattern).subscribers;
+        subscribers.iter().copied().find(|&node| {
+            let Some(
+                BetaNode::Join { sequence, .. }
+                | BetaNode::Negative { sequence, .. }
+                | BetaNode::Exists { sequence, .. },
+            ) = beta.get_node(node)
+            else {
+                return false;
+            };
+            let mut key = key.clone();
+            if let NodeKind::Join(input) | NodeKind::Negative(input) | NodeKind::Exists(input) =
+                &mut key.kind
+            {
+                input.sequence = sequence.as_deref().cloned();
+            }
+            self.shared_nodes.get(&key) == Some(&node)
+        })
+    }
+
+    /// Whether a rule can use a join of other rules and still find a variable
+    /// for everything it has to bind there and below. Only rules with tens of
+    /// thousands of variables cannot.
+    fn has_room(
+        build: &RuleBuild<'_>,
+        join: NodeId,
+        fields: &[(SlotIndex, Symbol)],
         scope: &Scope,
-        alpha_memories: &mut Vec<AlphaMemoryId>,
-        unmatched: &mut UnmatchedFacts,
-        nested: bool,
+    ) -> bool {
+        let beta = &build.rete.beta;
+        let Some(BetaNode::Join { bindings, .. }) = beta.get_node(join) else {
+            return false;
+        };
+        let own = build.var_map.len();
+        let known = fields
+            .iter()
+            .all(|&(slot, _)| beta.field_variable(join, slot).is_some());
+        let first = if known {
+            own
+        } else {
+            beta.first_free_variable(join).max(own)
+        };
+        first + own + scope.taken.len() + bindings.len() + fields.len()
+            <= usize::from(VarId::FIRST_FACT_ADDRESS)
+    }
+
+    /// Find or create the join for a positive pattern. It binds what any of its
+    /// rules needs.
+    #[allow(clippy::too_many_arguments)]
+    fn join_node(
+        &mut self,
+        build: &mut RuleBuild<'_>,
+        parent: NodeId,
+        pattern: &CompilablePattern,
+        input: PatternInput,
+        fields: &[(SlotIndex, Symbol)],
+        after: &[&MatchCondition],
+        scope: &mut Scope,
+    ) -> NodeId {
+        let conditions: Vec<_> = pattern
+            .conditions
+            .iter()
+            .chain(after.iter().copied())
+            .collect();
+        let address = VarId::fact_address(build.rete.beta.facts_through(parent));
+        let compared = pattern.comparison_key.as_ref();
+        let matching = build.test_key(compared, &conditions, scope, |name| {
+            if pattern.fact_variable == Some(name) {
+                return address.map(ExpressionToken::Bound);
+            }
+            captured(pattern, fields, name)
+        });
+        let key = NodeKey {
+            parent,
+            kind: NodeKind::Join(input.clone()),
+            matching,
+            passing: None,
+        };
+        let known = self.shared_node(build, &key, &input, fields);
+        let shared = known.filter(|&join| Self::has_room(build, join, fields, scope));
+        let join = shared.unwrap_or_else(|| {
+            let mut bindings: Vec<(SlotIndex, VarId)> = Vec::new();
+            for &(slot, name) in fields {
+                if bindings.iter().all(|&(bound, _)| bound != slot) {
+                    let variable = build.new_variable(name, scope);
+                    scope.taken.insert(variable);
+                    bindings.push((slot, variable));
+                }
+            }
+            let beta = &mut build.rete.beta;
+            let entry = PatternEntry::new(input.alpha_memory, input.pattern);
+            let (join, _) = beta.create_join_node(parent, entry, input.tests, bindings);
+            beta.set_sequence(join, input.sequence);
+            join
+        });
+        if known.is_none() {
+            self.shared_nodes.insert(key, join);
+        }
+
+        for &(slot, name) in fields {
+            let bound = build.rete.beta.field_variable(join, slot);
+            let variable = bound.unwrap_or_else(|| {
+                let first = build.rete.beta.first_free_variable(join);
+                let own = build.own_variable(name);
+                let variable = if usize::from(own.0) >= first && !scope.taken.contains(&own) {
+                    own
+                } else {
+                    scope.free_variable(first.max(build.var_map.len()))
+                };
+                build.rete.beta.bind_field(join, slot, variable);
+                variable
+            });
+            scope.variables.insert(name, variable);
+        }
+        if let Some(BetaNode::Join { bindings, .. }) = build.rete.beta.get_node(join) {
+            scope
+                .taken
+                .extend(bindings.iter().map(|&(_, variable)| variable));
+        }
+        if let Some(name) = pattern.fact_variable {
+            scope.facts.insert(name, join);
+        }
+        let tests = build.host_tests(&conditions, scope);
+        if shared.is_some() {
+            build.rete.beta.share_host_tests(join, &tests);
+        } else {
+            build.rete.beta.set_host_tests(join, tests);
+        }
+        join
+    }
+
+    /// Find or create the node for a negated or existential pattern.
+    #[allow(clippy::too_many_arguments)]
+    fn quantified_node(
+        &mut self,
+        build: &mut RuleBuild<'_>,
+        parent: NodeId,
+        pattern: &CompilablePattern,
+        input: PatternInput,
+        fields: &[(SlotIndex, Symbol)],
+        after: &[&MatchCondition],
+        scope: &Scope,
+    ) -> NodeId {
+        let conditions: Vec<_> = pattern.conditions.iter().collect();
+        let compared = pattern.comparison_key.as_ref();
+        let own = |name| captured(pattern, fields, name);
+        let matching = build.test_key(compared, &conditions, scope, own);
+        let passing = build.test_key(None, after, scope, |_| None);
+        let kind = if pattern.negated {
+            NodeKind::Negative
+        } else {
+            NodeKind::Exists
+        };
+        let key = NodeKey {
+            parent,
+            kind: kind(input.clone()),
+            matching,
+            passing,
+        };
+        let shared = self.shared_node(build, &key, &input, fields);
+
+        // The tests read the fields of the pattern beside earlier variables.
+        let mut inner = scope.clone();
+        let mut bindings: Vec<(SlotIndex, VarId)> = Vec::new();
+        if let Some(node) = shared.and_then(|node| build.rete.beta.get_node(node)) {
+            bindings.extend(node.search().into_iter().flat_map(|it| &it.bindings));
+        } else if !conditions.is_empty() {
+            for &(slot, name) in fields {
+                if bindings.iter().all(|&(bound, _)| bound != slot) {
+                    let variable = build.new_variable(name, &inner);
+                    inner.taken.insert(variable);
+                    bindings.push((slot, variable));
+                }
+            }
+        }
+        for &(slot, variable) in &bindings {
+            inner.taken.insert(variable);
+            let names = fields.iter().filter(|&&(field, _)| field == slot);
+            inner
+                .variables
+                .extend(names.map(|&(_, name)| (name, variable)));
+        }
+        let matching = build.host_tests(&conditions, &inner);
+        let passing = build.host_tests(after, scope);
+
+        let beta = &mut build.rete.beta;
+        if let Some(node) = shared {
+            beta.share_host_tests(node, matching.iter().chain(&passing));
+            return node;
+        }
+        // The splits of a sequence pattern are searched one by one exactly if a
+        // walk has kept them.
+        let one_by_one = if pattern.sequence.is_some() {
+            pattern.walk.is_some()
+        } else {
+            matching.is_some() || input.tests.iter().any(|test| test.test_type.can_err())
+        };
+        let search = (one_by_one || passing.is_some()).then_some(MatchSearch {
+            matching,
+            bindings,
+            passing,
+        });
+        let entry = PatternEntry::new(input.alpha_memory, input.pattern);
+        let node = if pattern.negated {
+            beta.create_negative_node(parent, entry, input.tests).0
+        } else {
+            beta.create_exists_node(parent, entry, input.tests).0
+        };
+        beta.set_sequence(node, input.sequence);
+        beta.set_search(node, search);
+        self.shared_nodes.insert(key, node);
+        node
+    }
+
+    /// Find or create the node for test CEs that no condition comes before.
+    fn predicate_node(
+        &mut self,
+        build: &mut RuleBuild<'_>,
+        parent: NodeId,
+        tests: &[&MatchCondition],
+        scope: &Scope,
+    ) -> NodeId {
+        let key = NodeKey {
+            parent,
+            kind: NodeKind::Predicate,
+            matching: build.test_key(None, tests, scope, |_| None),
+            passing: None,
+        };
+        let tests = build.host_tests(tests, scope);
+        if let Some(&node) = self.shared_nodes.get(&key) {
+            build.rete.beta.share_host_tests(node, &tests);
+            return node;
+        }
+        let (node, _) = build.rete.beta.create_predicate_node(parent, tests);
+        self.shared_nodes.insert(key, node);
+        node
+    }
+
+    /// Find or create the nodes for a negated or existential group: first those
+    /// of its conditions, then the one that watches them.
+    #[allow(clippy::too_many_arguments)]
+    fn group_node(
+        &mut self,
+        build: &mut RuleBuild<'_>,
+        parent: NodeId,
+        conditions: &[CompilableCondition],
+        exists: bool,
+        after: &[&MatchCondition],
+        scope: &Scope,
     ) -> NodeId {
         debug_assert!(
-            !subconditions.is_empty(),
+            !conditions.is_empty(),
             "NCC structure must be validated before node construction"
         );
+        build.groups.push(OpenGroup {
+            bound: scope.taken.clone(),
+            facts: build.rete.beta.facts_through(parent),
+            correlated: Vec::new(),
+        });
+        let bottom = self.build_sequence(build, parent, conditions, &mut scope.clone());
+        let correlated = build.groups.pop().map_or(Vec::new(), |it| it.correlated);
 
-        // Create the main-chain NCC node first, then wire its partner once the
-        // subnetwork bottom is known.
-        let ncc_memory_id = rete.beta.allocate_ncc_memory();
-        let placeholder_partner = rete.beta.root_id();
-        let (ncc_id, _ncc_beta_mem) =
-            rete.beta
-                .create_ncc_node(current_parent, placeholder_partner, ncc_memory_id);
-
-        let mut sub_parent = current_parent;
-        let mut sub_scope = scope.clone();
-        for subcondition in subconditions {
-            match subcondition {
-                CompilableCondition::Pattern(pattern) => {
-                    sub_parent = self.compile_pattern(
-                        rete,
-                        fact_base,
-                        rule_id,
-                        sub_parent,
-                        pattern,
-                        var_map,
-                        &mut sub_scope,
-                        alpha_memories,
-                        unmatched,
-                    );
-                }
-                CompilableCondition::Predicate {
-                    condition_index,
-                    own_join,
-                } => {
-                    let (predicate, _) = rete.beta.create_predicate_node(
-                        sub_parent,
-                        rule_id,
-                        *condition_index,
-                        *own_join,
-                    );
-                    sub_parent = predicate;
-                }
-                CompilableCondition::Ncc(inner_conditions) => {
-                    sub_parent = self.compile_ncc_condition(
-                        rete,
-                        fact_base,
-                        rule_id,
-                        sub_parent,
-                        inner_conditions,
-                        var_map,
-                        &sub_scope,
-                        alpha_memories,
-                        unmatched,
-                        true,
-                    );
-                }
-            }
+        let kind = if exists {
+            NodeKind::ExistsNcc
+        } else {
+            NodeKind::Ncc
+        };
+        let key = NodeKey {
+            parent,
+            kind: kind(bottom),
+            matching: None,
+            passing: build.test_key(None, after, scope, |_| None),
+        };
+        let passing = build.host_tests(after, scope);
+        if let Some(&node) = self.shared_nodes.get(&key) {
+            build.rete.beta.share_host_tests(node, &passing);
+            return node;
         }
-
-        let partner_id = rete
-            .beta
-            .create_ncc_partner(sub_parent, ncc_id, ncc_memory_id);
-        rete.beta.set_ncc_partner(ncc_id, partner_id);
-        rete.beta.link_ncc_after_subnetwork(ncc_id);
-        rete.beta.register_ncc_entry_wait(ncc_id, nested);
-
-        ncc_id
+        let beta = &mut build.rete.beta;
+        let (node, _, _) = beta.create_ncc_node(parent, bottom, exists, correlated, passing);
+        self.shared_nodes.insert(key, node);
+        node
     }
+}
+
+/// The field of a pattern that binds a name. CLIPS reads it in the same way
+/// whether a constraint of the pattern or a test CE after it refers to it.
+fn captured(
+    pattern: &CompilablePattern,
+    fields: &[(SlotIndex, Symbol)],
+    name: Symbol,
+) -> Option<ExpressionToken> {
+    let &(slot, _) = fields.iter().find(|&&(_, bound)| bound == name)?;
+    let mut variables = pattern.path.iter().flat_map(|path| &path.variables);
+    let access = variables.find(|(variable, _)| *variable == name);
+    Some(
+        access.map_or(ExpressionToken::Captured(slot), |&(_, field)| {
+            ExpressionToken::Field(field)
+        }),
+    )
 }
 
 impl Default for ReteCompiler {
@@ -1288,7 +1665,7 @@ mod tests {
     use crate::alpha::{AlphaEntryType, ConstantTest, ConstantTestType, SlotIndex};
     use crate::beta::BetaNode;
     use crate::fact::TemplateId;
-    use crate::rete::ReteNetwork;
+    use crate::rete::{test_host::condition, ReteNetwork};
     use crate::symbol::SymbolTable;
     use crate::value::AtomKey;
     use crate::StringEncoding;
@@ -1345,6 +1722,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
+                comparison_key: None,
             }],
         };
 
@@ -1413,6 +1791,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
+                comparison_key: None,
             }],
         };
         let result = compiler
@@ -1476,6 +1855,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let rule = CompilableRule {
@@ -1529,6 +1909,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let rule = CompilableRule {
@@ -1570,6 +1951,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let rule = CompilableRule {
@@ -1619,6 +2001,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -1633,6 +2016,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let rule = CompilableRule {
@@ -1678,6 +2062,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -1692,6 +2077,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let rule = CompilableRule {
@@ -1727,6 +2113,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         // Compile first rule
@@ -1777,6 +2164,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -1791,6 +2179,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         // Compile first rule
@@ -1842,6 +2231,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
         let pattern2 = CompilablePattern {
             fact_variable: None,
@@ -1855,6 +2245,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let rule_id1 = compiler.allocate_rule_id();
@@ -1910,7 +2301,7 @@ mod tests {
     }
 
     #[test]
-    fn test_join_node_not_shared_when_bindings_differ() {
+    fn a_join_binds_what_any_of_its_rules_reads() {
         let mut compiler = ReteCompiler::new();
         let mut rete = ReteNetwork::new();
         let fact_base = FactBase::new();
@@ -1934,6 +2325,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
+                comparison_key: None,
             }],
         };
 
@@ -1952,6 +2344,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
+                comparison_key: None,
             }],
         };
 
@@ -1962,12 +2355,12 @@ mod tests {
             .compile_rule(&mut rete, &fact_base, &rule2)
             .unwrap();
 
-        // Same alpha path, different join bindings => different join key.
+        // As in CLIPS, what a rule calls the fields does not matter.
         assert_eq!(result1.alpha_memories[0], result2.alpha_memories[0]);
 
         let join_id_1 = terminal_parent(&rete, result1.terminal_node);
         let join_id_2 = terminal_parent(&rete, result2.terminal_node);
-        assert_ne!(join_id_1, join_id_2);
+        assert_eq!(join_id_1, join_id_2);
     }
 
     #[test]
@@ -1992,6 +2385,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let rule_id = compiler.allocate_rule_id();
@@ -2026,7 +2420,7 @@ mod tests {
         let predicates = |n: u32| {
             (0..n)
                 .map(|condition_index| CompilableCondition::Predicate {
-                    condition_index,
+                    condition: condition(condition_index),
                     own_join: false,
                 })
                 .collect::<Vec<_>>()
@@ -2127,6 +2521,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let rule = CompilableRule {
@@ -2170,6 +2565,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let rule = CompilableRule {
@@ -2211,6 +2607,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -2225,6 +2622,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let pattern3 = CompilablePattern {
@@ -2239,6 +2637,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let rule = CompilableRule {
@@ -2283,6 +2682,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         // Compile first rule
@@ -2338,6 +2738,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -2355,6 +2756,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let rule = CompilableRule {
@@ -2411,6 +2813,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let negated_pattern = CompilablePattern {
@@ -2425,6 +2828,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let rule = CompilableRule {
@@ -2476,6 +2880,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -2490,6 +2895,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let rule = CompilableRule {
@@ -2542,6 +2948,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -2556,6 +2963,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let rule = CompilableRule {
@@ -2604,6 +3012,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
         let pattern2 = CompilablePattern {
             fact_variable: None,
@@ -2617,6 +3026,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
         let rule = CompilableRule {
             rule_id,
@@ -2660,6 +3070,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
         let pattern2 = CompilablePattern {
             fact_variable: None,
@@ -2673,6 +3084,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
         let rule = CompilableRule {
             rule_id,
@@ -2716,6 +3128,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
         let ncc_sub_1 = CompilablePattern {
             fact_variable: None,
@@ -2729,6 +3142,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
         let ncc_sub_2 = CompilablePattern {
             fact_variable: None,
@@ -2742,6 +3156,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let conditions = vec![
@@ -2800,6 +3215,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let result = compiler
@@ -2811,7 +3227,7 @@ mod tests {
                 &[CompilableCondition::Ncc(vec![
                     CompilableCondition::Pattern(pattern),
                     CompilableCondition::Predicate {
-                        condition_index: 3,
+                        condition: condition(3),
                         own_join: false,
                     },
                 ])],
@@ -2832,11 +3248,8 @@ mod tests {
         };
         assert!(matches!(
             rete.beta.get_node(predicate_id),
-            Some(BetaNode::Predicate {
-                rule,
-                condition_index: 3,
-                ..
-            }) if *rule == rule_id
+            Some(BetaNode::Join { host_tests: Some(tests), .. })
+                if tests.owners[0].rule == rule_id && tests.owners[0].conditions == [3]
         ));
     }
 
@@ -2859,6 +3272,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let plan = compiler
@@ -2957,6 +3371,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let ncc_negated = CompilablePattern {
@@ -2971,6 +3386,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         // Should succeed: NCC([item, neg(checked)]) is the forall(item, checked) desugaring.
@@ -3011,6 +3427,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let mut rule_compiler = ReteCompiler::new();
@@ -3075,6 +3492,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
         let pattern_2 = CompilablePattern {
             fact_variable: None,
@@ -3088,6 +3506,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         };
 
         let mut rule_compiler = ReteCompiler::new();
@@ -3194,6 +3613,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            comparison_key: None,
         }
     }
 
@@ -3418,6 +3838,7 @@ mod tests {
                         path: None,
                         walk: None,
                         conditions: Vec::new(),
+                        comparison_key: None,
                     }
                 })
                 .collect();
@@ -3478,6 +3899,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
+                comparison_key: None,
             }],
         };
         let result_a = compiler
@@ -3512,6 +3934,7 @@ mod tests {
                     path: None,
                     walk: None,
                     conditions: Vec::new(),
+                    comparison_key: None,
                 },
                 CompilablePattern {
                     fact_variable: None,
@@ -3525,6 +3948,7 @@ mod tests {
                     path: None,
                     walk: None,
                     conditions: Vec::new(),
+                    comparison_key: None,
                 },
             ],
         };

@@ -149,7 +149,7 @@ pub enum Resource {
     SourceBytes,
 }
 
-/// `LoadError::ResourceLimit` (loader.rs:537) without the diagnostic fields
+/// `LoadError::ResourceLimit` (loader.rs:565) without the diagnostic fields
 /// copied from the rule (name, line, column).
 pub struct ResourceLimit {
     pub resource: Resource,
@@ -423,7 +423,7 @@ pub open spec fn unit_c() -> spec_fn(Constraint) -> nat {
 // Reference enumerator: the or-free products of the choice expansion
 //
 // Written from the documented meaning of `(or ...)` CEs (one rule variant
-// per branch, several `or` CEs give the Cartesian product; loader.rs:2468-2470
+// per branch, several `or` CEs give the Cartesian product; loader.rs:2333-2335
 // and 4851-4857), applied to every pattern-level `or` wherever it occurs: a
 // product keeps one branch of every non-empty `or` (whose own node and
 // unchosen branches disappear) and every other element. An empty `(or)` has
@@ -1090,7 +1090,7 @@ fn push_patterns<'a>(pending: &mut Vec<Input<'a>>, children: &'a Vec<Pattern>)
 
 /// Spec of the diagnostics: a rejection names a resource whose estimate
 /// (in unbounded arithmetic) really exceeds its limit, with `required` a
-/// lower bound of that estimate ("requires at least", loader.rs:536).
+/// lower bound of that estimate ("requires at least", loader.rs:564).
 pub open spec fn error_justified(rule: Rule, budget: LoadBudget, e: ResourceLimit) -> bool {
     let a = ps_alt(rule.patterns@);
     let n = ps_nodes(rule.patterns@);
