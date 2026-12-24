@@ -2884,7 +2884,6 @@ impl crate::compiler::ReteCompiler {
     /// What identifies each node by which rules can find it.
     fn node_keys(
         &self,
-        rete: &ReteNetwork,
         symbols: &SymbolTable,
         work: &mut Work,
     ) -> Result<rustc_hash::FxHashMap<NodeId, &crate::compiler::NodeKey>, SnapshotValidationError>
@@ -2898,14 +2897,8 @@ impl crate::compiler::ReteCompiler {
             for tests in [&key.matching, &key.passing].into_iter().flatten() {
                 work.spend(tests.len())?;
                 let expression = tests.expression().into_iter();
-                for constant in expression.clone().flat_map(ExpressionKey::constants) {
+                for constant in expression.flat_map(ExpressionKey::constants) {
                     symbols.validate_snapshot_value_checked(&constant.to_value())?;
-                }
-                for join in expression.flat_map(ExpressionKey::bound_joins) {
-                    require!(
-                        matches!(rete.beta.nodes.get(&join), Some(BetaNode::Join { .. })),
-                        "cached beta node reads what is not bound"
-                    );
                 }
             }
             let of_pattern = matches!(
@@ -2931,6 +2924,36 @@ impl crate::compiler::ReteCompiler {
         Ok(keys)
     }
 
+    /// Check that the tests in a key read what is bound before the node. Those of one rule
+    /// have to belong to that rule at the node. If there are none, the key stands for a
+    /// group which the rule does not share.
+    fn validate_test_key(
+        rete: &ReteNetwork,
+        places: &NodePlaces,
+        id: NodeId,
+        key: &crate::compiler::TestKey,
+        tests: Option<&crate::beta::HostTests>,
+    ) -> Result<(), String> {
+        use crate::compiler::TestKey;
+
+        let is_join = |join| matches!(rete.beta.nodes.get(&join), Some(BetaNode::Join { .. }));
+        let valid = match (key, tests.map(|tests| &tests.owners[..])) {
+            (TestKey::Expression(key), _) => key
+                .bound_joins()
+                .all(|join| is_join(join) && places.is_behind(id, join)),
+            (TestKey::Own(rule, conditions), Some([owner])) => {
+                owner.rule == *rule && owner.conditions == *conditions
+            }
+            (TestKey::Own(..), Some(_)) => false,
+            (TestKey::Own(rule, conditions), None) => {
+                let terminal = rete.beta.terminals.get(rule);
+                conditions.is_empty() && terminal.is_some_and(|it| places.is_behind(*it, id))
+            }
+        };
+        require!(valid, "cached beta node reads what is not bound");
+        Ok(())
+    }
+
     /// Check that rules can find each node by what identifies it.
     fn validate_shared_nodes(
         &self,
@@ -2940,7 +2963,8 @@ impl crate::compiler::ReteCompiler {
     ) -> Result<(), SnapshotValidationError> {
         use crate::compiler::{NodeKey, NodeKind, PatternInput};
 
-        let mut keys = self.node_keys(rete, symbols, work)?;
+        let mut keys = self.node_keys(symbols, work)?;
+        let places = NodePlaces::new(&rete.beta);
         let input = |id: &NodeId| {
             let (pattern, alpha_memory) = rete.beta.pattern_entry(*id)?;
             Some(PatternInput {
@@ -2988,24 +3012,25 @@ impl crate::compiler::ReteCompiler {
                 parent: cached_parent,
                 kind: cached_kind,
                 tests: cached_tests,
+                covered,
                 matching: matching_key,
                 passing: passing_key,
             } = key;
             work.spend(cached_tests.len())?;
-            let tests = node.join_tests();
-            let compared = if cached_tests.is_empty() {
-                tests.is_empty() || matching_key.is_some()
-            } else {
-                cached_tests == tests
-            };
             require!(
                 *cached_parent == node_parent
                     && *cached_kind == kind
-                    && compared
-                    && (matching_key.is_some() || matching.is_none())
+                    && cached_tests == node.join_tests()
+                    && (matching_key.is_some()
+                        || matching.is_none() && (!covered || cached_tests.is_empty()))
                     && passing_key.is_some() == passing.is_some(),
                 "cached beta node mismatch"
             );
+            for (key, tests) in [(matching_key, matching), (passing_key, passing)] {
+                if let Some(key) = key {
+                    Self::validate_test_key(rete, &places, *id, key, tests)?;
+                }
+            }
         }
         require!(keys.is_empty(), "dangling cached beta node");
         Ok(())

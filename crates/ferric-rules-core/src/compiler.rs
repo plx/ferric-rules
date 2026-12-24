@@ -9,6 +9,7 @@
 //! its tests must be the same, test CEs included. What the rules call the fields
 //! that the node binds does not matter.
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -251,19 +252,50 @@ pub(crate) struct AlphaPathKey {
 
 /// What rules must have in common to share a beta node. Where the `$?` of a pattern
 /// stands is left out: see [`ReteCompiler::shared_node`].
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct NodeKey {
     pub(crate) parent: NodeId,
     pub(crate) kind: NodeKind,
-    /// The comparisons with earlier variables, unless `matching` covers them.
+    /// The comparisons with earlier variables, as the first rule at the node has them.
     pub(crate) tests: Vec<JoinTest>,
+    /// Whether `matching` tells what `tests` compare the fields with. If an earlier
+    /// variable has several fields, another rule can read a different one of them in the
+    /// same test, but that makes no difference.
+    pub(crate) covered: bool,
     /// The tests on each match as CLIPS compares them. For a group of conditions,
     /// what they read of the facts before the group, in the order in which CLIPS
     /// ties the results to it (`AddNandUnification` in `generate.c`).
     pub(crate) matching: Option<TestKey>,
     /// The test CEs after a negated or existential condition.
     pub(crate) passing: Option<TestKey>,
+}
+
+impl NodeKey {
+    /// All that has to be the same for two rules.
+    fn identity(&self) -> impl PartialEq + Hash + '_ {
+        let compared = |test: &JoinTest| {
+            let with = (!self.covered).then_some(test.beta_var);
+            (test.alpha_slot, test.test_type, with)
+        };
+        let tests: SmallVec<[_; 4]> = self.tests.iter().map(compared).collect();
+        (
+            (self.parent, &self.kind, tests, self.covered),
+            (&self.matching, &self.passing),
+        )
+    }
+}
+
+impl PartialEq for NodeKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+}
+
+impl Hash for NodeKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.identity().hash(state);
+    }
 }
 
 /// The kind of a shared node and what enters it from the right.
@@ -459,15 +491,14 @@ impl RuleBuild<'_> {
         }
     }
 
-    /// Identify the tests of a pattern in its join as CLIPS does. The first part of the
-    /// result is for tests without a key.
+    /// Identify the tests of a pattern in its join as CLIPS does. Also tells whether that
+    /// includes the comparisons.
     fn join_key(
         &mut self,
         pattern: &CompilablePattern,
         after: &[&MatchCondition],
-        tests: &[JoinTest],
         scope: &Scope,
-    ) -> (Vec<JoinTest>, Option<TestKey>) {
+    ) -> (Option<TestKey>, bool) {
         let conditions: Vec<_> = pattern
             .conditions
             .iter()
@@ -500,8 +531,7 @@ impl RuleBuild<'_> {
             {
                 self.note_reference(name, Reader::Constraint, scope);
             }
-            let matching = self.conditions_key(&conditions, scope, resolve);
-            return (tests.to_vec(), matching);
+            return (self.conditions_key(&conditions, scope, resolve), false);
         };
         let mut known = Some(Vec::new());
         let mut add = |key: Option<ExpressionKey>| match (&mut known, key) {
@@ -542,13 +572,10 @@ impl RuleBuild<'_> {
         for name in last.flat_map(ExpressionKey::variables) {
             self.note_reference(name, Reader::Test, scope);
         }
-        let Some(keys) = known else {
-            return (tests.to_vec(), Some(self.own_key(&conditions)));
-        };
-        (
-            Vec::new(),
-            ExpressionKey::all(keys).map(TestKey::Expression),
-        )
+        match known {
+            Some(keys) => (ExpressionKey::all(keys).map(TestKey::Expression), true),
+            None => (Some(self.own_key(&conditions)), false),
+        }
     }
 
     /// Identify test CEs that belong to no join test.
@@ -632,8 +659,7 @@ pub struct ReteCompiler {
     pub(crate) alpha_path_cache: HashMap<AlphaPathKey, AlphaMemoryId>,
     /// Cache: what identifies a beta node → the nodes that have it, oldest first.
     /// Every node but the terminals is in one list. There are several nodes only for
-    /// a pattern: they divide its facts differently, or a rule had no room at the
-    /// others.
+    /// a pattern: they divide its facts differently.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
     pub(crate) shared_nodes: HashMap<NodeKey, SmallVec<[NodeId; 1]>>,
     /// Next rule ID counter.
@@ -1463,7 +1489,7 @@ impl ReteCompiler {
         };
         let quantified = pattern.negated || pattern.exists;
         let on_match = if quantified { &[] } else { after };
-        let (key_tests, matching) = build.join_key(pattern, on_match, &tests, scope);
+        let (matching, covered) = build.join_key(pattern, on_match, scope);
         let passing = if quantified {
             build.test_key(after, scope)
         } else {
@@ -1472,12 +1498,13 @@ impl ReteCompiler {
         let key = NodeKey {
             parent,
             kind,
-            tests: key_tests,
+            tests: tests.clone(),
+            covered,
             matching,
             passing,
         };
         let entry = PatternEntry::new(input.alpha_memory, input.pattern);
-        let shared = self.shared_node(build, &key, pattern, &fields, &tests);
+        let shared = self.shared_node(build, &key, pattern, &fields);
         let node = shared.unwrap_or_else(|| {
             let beta = &mut build.rete.beta;
             let node = if pattern.negated {
@@ -1535,28 +1562,16 @@ impl ReteCompiler {
         key: &NodeKey,
         pattern: &CompilablePattern,
         fields: &[(SlotIndex, Symbol)],
-        tests: &[JoinTest],
     ) -> Option<NodeId> {
         let hands_on = matches!(key.kind, NodeKind::Join(_)) && !fields.is_empty();
-        let reads = hands_on || !tests.is_empty() || key.matching.is_some();
+        let reads = hands_on || !key.tests.is_empty() || key.matching.is_some();
         let nodes = self.shared_nodes.get(key)?;
-        let beta = &build.rete.beta;
         let plan = pattern.sequence.as_ref();
-        let mut other = None;
-        for &node in nodes {
-            // A join that tests something else would give the rule other matches.
-            let same = beta.has_tests_like(node, tests);
-            debug_assert!(same, "patterns with equal keys have the same tests");
-            if !same {
-                continue;
-            }
-            match beta.sequence(node) {
-                known if known == plan => return Some(node),
-                Some(_) => other = other.or(Some(node)),
-                None => {}
-            }
-        }
-        other.filter(|_| plan.is_some() && !reads)
+        let known = |node: &NodeId| build.rete.beta.sequence(*node);
+        let same = nodes.iter().find(|node| known(node) == plan);
+        let other = || nodes.iter().find(|node| known(node).is_some());
+        let other = || other().filter(|_| plan.is_some() && !reads);
+        same.or_else(other).copied()
     }
 
     /// Let the join of a positive pattern bind what a rule needs of it and evaluate the
@@ -1656,6 +1671,7 @@ impl ReteCompiler {
             parent,
             kind: NodeKind::Predicate,
             tests: Vec::new(),
+            covered: true,
             matching: build.test_key(tests, scope),
             passing: None,
         };
@@ -1711,6 +1727,7 @@ impl ReteCompiler {
             parent,
             kind: kind(bottom),
             tests: Vec::new(),
+            covered: true,
             matching,
             passing: build.test_key(after, scope),
         };

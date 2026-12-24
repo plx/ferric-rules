@@ -1157,13 +1157,6 @@ impl BetaNetwork {
         field
     }
 
-    /// Whether a node compares the same fields in the same way.
-    pub(crate) fn has_tests_like(&self, node: NodeId, tests: &[JoinTest]) -> bool {
-        let known = self.nodes.get(&node).map_or(&[][..], BetaNode::join_tests);
-        let compared = |test: &JoinTest| (test.alpha_slot, test.test_type);
-        known.iter().map(compared).eq(tests.iter().map(compared))
-    }
-
     /// Let a new negative or exists node look for one match at a time.
     pub(crate) fn set_search(&mut self, node: NodeId) {
         match self.nodes.get_mut(&node) {

@@ -3747,6 +3747,94 @@ mod tests {
         }
     }
 
+    /// The key of a node tells which rules can share it. A node that tests something else,
+    /// or a key that depends on other rules, would show only when rules come or go.
+    #[test]
+    fn snapshots_reject_nodes_that_do_not_fit_their_keys() {
+        type Change = fn(&mut serde_json::Value);
+
+        /// The second join of the rule `r`, which compares its field with that of the
+        /// first one.
+        fn join(state: &mut serde_json::Value) -> &mut serde_json::Value {
+            let nodes = state["rete"]["beta"]["nodes"].as_array_mut().unwrap();
+            let compares = |it: &&mut serde_json::Value| {
+                it[1]["Join"]["tests"]
+                    .as_array()
+                    .is_some_and(|it| !it.is_empty())
+            };
+            &mut nodes.iter_mut().find(compares).unwrap()[1]["Join"]
+        }
+        fn replace(
+            value: &mut serde_json::Value,
+            old: &serde_json::Value,
+            new: &serde_json::Value,
+        ) {
+            if value == old {
+                *value = new.clone();
+            } else if let Some(fields) = value.as_object_mut() {
+                fields.values_mut().for_each(|it| replace(it, old, new));
+            } else if let Some(items) = value.as_array_mut() {
+                items.iter_mut().for_each(|it| replace(it, old, new));
+            }
+        }
+
+        let engine = Engine::with_rules(
+            "(defglobal ?*on* = 1)
+             (defrule other (z ?w) =>)
+             (defrule r (p ?x ?z) (q ?y&:(> ?y ?x)) =>)
+             (defrule own (not (and (test (> ?*on* 0)) (q ?))) =>)
+             (deffacts d (p 5 0))",
+        )
+        .unwrap();
+        assert!(alter_state(&engine, |_| ()).is_ok());
+        let changes: &[(&str, Change)] = &[
+            ("a join without its comparison", |state| {
+                join(state)["tests"] = serde_json::json!([]);
+            }),
+            ("a join with another comparison", |state| {
+                let test = &mut join(state)["tests"][0]["test_type"];
+                assert_eq!(test["Compare"]["op"], "GreaterThan");
+                test["Compare"]["op"] = serde_json::json!("LessThan");
+            }),
+            ("a join that compares another value", |state| {
+                // The rule reads the second field of `p` nowhere, so let the join bind it.
+                let parent = join(state)["parent"].clone();
+                let nodes = state["rete"]["beta"]["nodes"].as_array_mut().unwrap();
+                let first = nodes.iter_mut().find(|it| it[0] == parent).unwrap();
+                let bindings = first[1]["Join"]["bindings"].as_array_mut().unwrap();
+                assert_eq!(bindings.len(), 2);
+                join(state)["tests"][0]["beta_var"][1] = serde_json::json!(1);
+            }),
+            ("a key that reads a join of another rule", |state| {
+                let parent = join(state)["parent"].clone();
+                let mut nodes = state["rete"]["beta"]["nodes"].as_array().unwrap().iter();
+                let other = nodes.find(|it| !it[1]["Join"].is_null() && it[0] != parent);
+                let other = other.unwrap()[0].clone();
+                let nodes = state["compiler"]["shared_nodes"].as_array_mut().unwrap();
+                let key = nodes
+                    .iter_mut()
+                    .find(|it| it[0]["parent"] == parent)
+                    .unwrap();
+                replace(&mut key[0]["matching"], &parent, &other);
+            }),
+            ("a group that another rule does not share", |state| {
+                let nodes = state["compiler"]["shared_nodes"].as_array_mut().unwrap();
+                let own = |it: &&mut serde_json::Value| !it[0]["matching"]["Own"].is_null();
+                let key = nodes.iter_mut().find(own).unwrap();
+                assert_eq!(key[0]["matching"]["Own"], serde_json::json!([3, []]));
+                key[0]["matching"]["Own"][0] = serde_json::json!(2);
+            }),
+        ];
+        for (change, alter) in changes {
+            let result = alter_state(&engine, alter);
+            assert!(
+                matches!(result, Err(SerializationError::InvalidState(_))),
+                "{change}: {:?}",
+                result.err()
+            );
+        }
+    }
+
     /// A rule that is added behind a shared join keeps the order in which it saw the
     /// matches there. That must not repeat what the rules before it keep.
     #[test]

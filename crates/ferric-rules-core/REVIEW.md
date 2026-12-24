@@ -144,10 +144,11 @@ regressions, and they rarely show up in a small test.
   the check is one branch.
 - **Equal keys mean equal tests.** Rules share a node by its `NodeKey` (`compiler.rs`),
   whose `matching` holds the tests of a join as CLIPS builds them
-  (`CompilablePattern::join_key`). The key does not say how a test runs, so its form,
-  native or evaluated, may depend only on what is in the key: not on whether a rule
-  writes it as a constraint or a test CE, on which field, or with which slots beside it.
-  `shared_node` asserts that and gives a rule a join of its own otherwise, which changes
+  (`CompilablePattern::join_key`). That does not say how a test runs, so its form,
+  native or evaluated, must follow from it alone: not from whether a rule writes it as a
+  constraint or a test CE, on which field, or with which slots beside it. The key holds
+  the native tests as well, and restoring a snapshot compares them with those of the
+  node. A rule with other native tests therefore gets a join of its own, which changes
   the order of ties. `tests/shared_joins.rs` in the runtime lists conditions that CLIPS
   shares or not; get new rows from `(watch compilations)` in CLIPS.
 - **Late nodes share what they copied.** The node of a rule that is added later has
