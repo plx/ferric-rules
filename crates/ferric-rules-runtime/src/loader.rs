@@ -1885,6 +1885,12 @@ impl Engine {
             .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
             self.validate_expression_query_declarations(&def.value, current_module, None)?;
             self.validate_fact_mutations(vec![&def.value], current_module, false)?;
+            self.validate_action_expr_as_expression(
+                &def.value,
+                current_module,
+                &format!("defglobal `{}`", def.name),
+                &HashSet::new(),
+            )?;
 
             // Translate the init-value expression.  This must happen before we
             // construct the EvalContext because from_action_expr also needs
@@ -2219,6 +2225,9 @@ impl Engine {
                         &call.name, &call.span, module, context,
                     )?;
                     Self::validate_fact_mutation(call, false)?;
+                    if call.name == "assert" {
+                        self.validate_asserted_facts(call, module)?;
+                    }
                     self.validate_builtin_call(call, module)?;
                     pending.extend(crate::effects::evaluated_arguments(self, module, call));
                 } else {
@@ -2264,58 +2273,14 @@ impl Engine {
             // so the relation name is data, not a callable. For template facts,
             // slot names are also data and only slot values are expressions.
             "assert" => {
-                for arg in &call.args {
-                    if let ActionExpr::FunctionCall(fact_pattern) = arg {
-                        if let Ok(template_id) =
-                            self.resolve_template_id(&fact_pattern.name, current_module)
-                        {
-                            let registered = &self.template_defs[template_id];
-                            let slots = self.validate_asserted_slots(
-                                registered,
-                                &fact_pattern.args,
-                                &fact_pattern.span,
-                            )?;
-                            for index in 0..registered.defaults.len() {
-                                if registered.requires_value(index)
-                                    && !slots.iter().any(|(slot, _)| *slot == index)
-                                {
-                                    return Err(Self::compile_error_at(
-                                        &fact_pattern.span,
-                                        &format!(
-                                            "slot `{}` in template `{}` requires a value because of its (default ?NONE) attribute",
-                                            registered.slot_names[index], registered.name
-                                        ),
-                                    ));
-                                }
-                            }
-                            for (_, slot_pair) in slots {
-                                for value_expr in &slot_pair.args {
-                                    self.validate_action_expr_as_expression(
-                                        value_expr,
-                                        current_module,
-                                        context,
-                                        query_members,
-                                    )?;
-                                }
-                            }
-                        } else {
-                            for field_expr in &fact_pattern.args {
-                                self.validate_action_expr_as_expression(
-                                    field_expr,
-                                    current_module,
-                                    context,
-                                    query_members,
-                                )?;
-                            }
-                        }
-                    } else {
-                        self.validate_action_expr_as_expression(
-                            arg,
-                            current_module,
-                            context,
-                            query_members,
-                        )?;
-                    }
+                self.validate_asserted_facts(call, current_module)?;
+                for value in crate::effects::evaluated_arguments(self, current_module, call) {
+                    self.validate_action_expr_as_expression(
+                        value,
+                        current_module,
+                        context,
+                        query_members,
+                    )?;
                 }
                 Ok(())
             }
@@ -2454,6 +2419,37 @@ impl Engine {
                     "[PRNTUTIL5] The slot {} has already been parsed",
                     slot.name
                 ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the template facts of an `assert` call. The values of their slots
+    /// are not checked as expressions.
+    fn validate_asserted_facts(
+        &self,
+        call: &FunctionCall,
+        module: crate::modules::ModuleId,
+    ) -> Result<(), LoadError> {
+        for argument in &call.args {
+            let ActionExpr::FunctionCall(fact) = argument else {
+                continue;
+            };
+            let Ok(template) = self.resolve_template_id(&fact.name, module) else {
+                continue;
+            };
+            let template = &self.template_defs[template];
+            let slots = self.validate_asserted_slots(template, &fact.args, &fact.span)?;
+            for (index, name) in template.slot_names.iter().enumerate() {
+                if template.requires_value(index) && !slots.iter().any(|(slot, _)| *slot == index) {
+                    return Err(Self::compile_error_at(
+                        &fact.span,
+                        &format!(
+                            "slot `{name}` in template `{}` requires a value because of its (default ?NONE) attribute",
+                            template.name
+                        ),
+                    ));
+                }
             }
         }
         Ok(())

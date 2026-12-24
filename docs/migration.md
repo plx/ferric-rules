@@ -189,6 +189,10 @@ These used to load and fail, or silently never match, when they ran:
   call has an unsuitable result type, or whose known fields already exceed the
   slot's cardinality (`[CSTRNCHK1]`), and a call that returns a multifield, or a
   `$?` variable, in a single-field slot (`[TMPLTDEF2]`).
+- An `assert` in a defglobal initializer or a condition that cannot suit its
+  template, and a call of an unknown function in an initializer
+  (`[EXPRNPSR3]`), also in a branch that does not run. An initializer is now
+  checked before any of it runs.
 - A `modify` or `duplicate` of a rule's own pattern address whose slots cannot
   suit the template: an unknown slot (`[TMPLTDEF1]`), a constant that violates
   a constraint (`[CSTRNCHK1]`), or not one value for a single-field slot

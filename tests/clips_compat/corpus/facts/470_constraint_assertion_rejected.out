@@ -1,0 +1,8 @@
+
+[TMPLTDEF1] Invalid slot nosuch not defined in corresponding deftemplate item.
+
+ERROR:
+(defrule MAIN::r
+   (x ?y&:(if FALSE
+      then
+      (assert (item (nosuch

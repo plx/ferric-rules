@@ -892,7 +892,7 @@ Overlapping attributes, incompatible types, reversed bounds, and invalid
 literal values are rejected. `?VARIABLE` removes the corresponding value or
 bound restriction, while duplicate and overlapping attributes remain invalid.
 
-As in CLIPS, loading checks what an `assert`, a `deffacts` or a
+As in CLIPS, loading checks what an `assert` in any construct, a `deffacts` or a
 `default-dynamic` attribute shows of a slot's value (`[CSTRNCHK1]`): its
 constants, the declared result types of its built-in calls, and the number of
 its fields. A call that returns a multifield, such as `create$`, may supply any
@@ -1202,8 +1202,9 @@ one `defglobal` group remain available to later initializers. If an initializer
 fails, including when a query in it names an unknown deftemplate, its name and
 later names in that group are not installed; earlier globals and following
 top-level constructs retain their incremental load behavior. An initializer
-that calls a rejected callable is itself rejected, even if the call would not
-have reached the fault.
+that calls an unknown or rejected callable, or asserts a fact that cannot suit
+its [template](#slots), is itself rejected before any of it runs, even if it
+would not have reached the fault.
 
 A rule, deffunction or defmethod that names a defglobal its module cannot see,
 because it is undefined, defined later or not imported, is rejected at load

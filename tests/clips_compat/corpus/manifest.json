@@ -15021,6 +15021,62 @@
         "bind",
         "fact-query"
       ]
+    },
+    {
+      "path": "facts/470_condition_assertion_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "test",
+        "assert",
+        "template-constraints",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/470_constraint_assertion_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "assert",
+        "template-slots",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/470_global_assertion_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "assert",
+        "template-constraints",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/470_global_unknown_function_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "if",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/470_dormant_assertions_load.clp",
+      "level": "interaction",
+      "covers": [
+        "defglobal",
+        "test",
+        "predicate-constraint",
+        "return-value-constraint",
+        "assert",
+        "template-constraints",
+        "deffunction"
+      ]
     }
   ]
 }
