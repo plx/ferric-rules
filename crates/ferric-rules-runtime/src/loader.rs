@@ -2487,6 +2487,18 @@ impl Engine {
             self.validate_fact_mutations(vec![expression], module, false)?;
             self.validate_action_expr_as_expression(expression, module, context, &HashSet::new())?;
             self.validate_global_references(vec![expression], module, true)?;
+            // CLIPS rejects a `break` outside every loop of the expression
+            // (PRCDRPSR2), and a `bind` of a loop variable (PRCDRPSR1, MULTIFUN2).
+            let body = std::slice::from_ref(expression);
+            let is_template = |name: &str| self.resolve_template_id(name, module).is_ok();
+            crate::callable_validation::validate_breaks_with_templates(body, &is_template)
+                .and_then(|()| {
+                    crate::callable_validation::validate_iterator_binds_with_templates(
+                        body,
+                        &is_template,
+                    )
+                })
+                .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
         }
         Ok(())
     }
@@ -3805,80 +3817,6 @@ impl Engine {
         }
     }
 
-    /// In test CEs and in `:`/`=` constraints CLIPS rejects a `break` outside
-    /// every loop of the expression (PRCDRPSR2), and a `bind` of a loop
-    /// variable (PRCDRPSR1, MULTIFUN2).
-    fn validate_lhs_control(
-        &self,
-        pattern: &Pattern,
-        module: crate::modules::ModuleId,
-    ) -> Result<(), LoadError> {
-        let constraints: Vec<&Constraint> = match pattern {
-            Pattern::Ordered(ordered) => ordered.constraints.iter().collect(),
-            Pattern::Template(template) => template
-                .slot_constraints
-                .iter()
-                .flat_map(|slot| &slot.constraints)
-                .collect(),
-            Pattern::Assigned { pattern, .. } => return self.validate_lhs_control(pattern, module),
-            Pattern::Not(inner, _) => return self.validate_lhs_control(inner, module),
-            Pattern::And(children, _)
-            | Pattern::Logical(children, _)
-            | Pattern::Exists(children, _)
-            | Pattern::Forall(children, _)
-            | Pattern::Or(children, _) => {
-                return children
-                    .iter()
-                    .try_for_each(|child| self.validate_lhs_control(child, module));
-            }
-            Pattern::Test(expression, _) => {
-                return self.validate_lhs_expression_control(expression, module)
-            }
-        };
-        constraints
-            .into_iter()
-            .try_for_each(|constraint| self.validate_constraint_control(constraint, module))
-    }
-
-    fn validate_constraint_control(
-        &self,
-        constraint: &Constraint,
-        module: crate::modules::ModuleId,
-    ) -> Result<(), LoadError> {
-        match constraint {
-            Constraint::Predicate(expression, _) | Constraint::ReturnValue(expression, _) => {
-                self.validate_lhs_expression_control(expression, module)
-            }
-            Constraint::Not(inner, _) => self.validate_constraint_control(inner, module),
-            Constraint::And(parts, _) | Constraint::Or(parts, _) => parts
-                .iter()
-                .try_for_each(|part| self.validate_constraint_control(part, module)),
-            _ => Ok(()),
-        }
-    }
-
-    fn validate_lhs_expression_control(
-        &self,
-        expression: &SExpr,
-        module: crate::modules::ModuleId,
-    ) -> Result<(), LoadError> {
-        // Expressions the action interpreter cannot read keep their existing
-        // translation diagnostics.
-        let Ok(expression) = self.interpret_expression(expression, module) else {
-            return Ok(());
-        };
-        let body = std::slice::from_ref(&expression);
-        let is_template = |name: &str| self.resolve_template_id(name, module).is_ok();
-        crate::callable_validation::validate_breaks_with_templates(body, &is_template)
-            .and_then(|()| {
-                crate::callable_validation::validate_iterator_binds_with_templates(
-                    body,
-                    &is_template,
-                )
-            })
-            .map_err(|(span, message)| Self::compile_error_at(&span, &message))
-    }
-
     fn collect_existential_local_variables(pattern: &Pattern, variables: &mut HashSet<String>) {
         match pattern {
             Pattern::Exists(children, _) | Pattern::Forall(children, _) => {
@@ -4296,9 +4234,6 @@ impl Engine {
         rule: &RuleConstruct,
         standalone_tests: &[usize],
     ) -> Result<TranslatedRule, LoadError> {
-        for pattern in &rule.patterns {
-            self.validate_lhs_control(pattern, self.module_registry.current_module())?;
-        }
         let mut conditions = Vec::new();
         let mut fact_address_vars = HashMap::new();
         let mut fact_index = 0usize;

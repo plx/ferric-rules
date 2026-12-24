@@ -18937,6 +18937,42 @@
         "compile-time-validation"
       ],
       "error": "load"
+    },
+    {
+      "path": "procedural/537_break_beside_named_slot_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "test-ce",
+        "break",
+        "assert",
+        "slot",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/537_rebound_variable_beside_named_slot_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "loop-for-count",
+        "bind",
+        "assert",
+        "slot",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/537_conditions_with_slots_named_like_control.clp",
+      "level": "boundary",
+      "covers": [
+        "test-ce",
+        "predicate-constraint",
+        "assert",
+        "slot",
+        "loop-for-count"
+      ]
     }
   ]
 }
