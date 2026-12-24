@@ -18,7 +18,7 @@ use crate::field_scanner::{FieldScanner, FieldToken};
 use ferric_rules_core::binding::{BindingSet, ValueRef, VarId, VarMap};
 use ferric_rules_core::string::FerricString;
 use ferric_rules_core::symbol::{InstanceName, Symbol, SymbolTable};
-use ferric_rules_core::value::Value;
+use ferric_rules_core::value::{Multifield, Value};
 use ferric_rules_core::{Fact, FactAddress, FactBase, FactId, StringEncoding};
 
 use crate::config::EngineConfig;
@@ -1528,7 +1528,7 @@ fn run_fact_query(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     let mut selected = Vec::new();
-    let mut found = ferric_rules_core::Multifield::new();
+    let mut found = Multifield::new();
     let mut result = clips_false(
         &mut ctx.engine.symbol_table,
         ctx.engine.config.string_encoding,
@@ -2645,7 +2645,7 @@ fn bind_callable_arguments(
     }
 
     if let Some(wildcard_name) = wildcard_parameter {
-        let mut extra_values = ferric_rules_core::Multifield::new();
+        let mut extra_values = Multifield::new();
         for value in &arg_values[parameters.len()..] {
             match value {
                 Value::Multifield(fields) => {
@@ -3773,9 +3773,7 @@ fn dispatch_global_bind(
     let (value, failure) = match value {
         // As in CLIPS, an error among several values leaves an empty multifield.
         Err(error) if values.len() > 1 => (
-            Some(Value::Multifield(
-                Box::<ferric_rules_core::value::Multifield>::default(),
-            )),
+            Some(Value::Multifield(Box::<Multifield>::default())),
             Some(error),
         ),
         value => (value?, None),
@@ -3936,7 +3934,7 @@ fn bound_value(
         [value] => Some(eval_inner(ctx, value)?),
         _ => {
             let values = eval_args(ctx, values)?;
-            let mut fields = ferric_rules_core::Multifield::new();
+            let mut fields = Multifield::new();
             for value in values {
                 match value {
                     Value::Multifield(multifield) => {
@@ -6037,7 +6035,7 @@ fn builtin_explode_mf(
         });
     };
     let mut scanner = FieldScanner::new(s.as_str().as_bytes());
-    let mut result = ferric_rules_core::value::Multifield::new();
+    let mut result = Multifield::new();
     loop {
         match scan_field(ctx, &mut scanner) {
             FieldToken::Stop => return Ok(Value::Multifield(Box::new(result))),
@@ -6141,7 +6139,7 @@ fn builtin_create_mf(
     _span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     let values = eval_args(ctx, args)?;
-    let mut result = ferric_rules_core::value::Multifield::new();
+    let mut result = Multifield::new();
     for val in values {
         match val {
             Value::Multifield(mf) => {
@@ -6208,18 +6206,9 @@ fn builtin_subseq_mf(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_exact("subseq$", args, 3, span)?;
-    let values = eval_args(ctx, args)?;
-
-    let Value::Multifield(mf) = &values[0] else {
-        return Err(EvalError::TypeError {
-            function: "subseq$".to_string(),
-            expected: "MULTIFIELD".to_string(),
-            actual: generic_value_type_name(&values[0]).to_string(),
-            span: span.cloned(),
-        });
-    };
-    let start_raw = expect_integer("subseq$", "start", &values[1], span)?;
-    let end_raw = expect_integer("subseq$", "end", &values[2], span)?;
+    let mf = multifield_argument(ctx, "subseq$", &args[0], span)?;
+    let start_raw = position_argument(ctx, "subseq$", "start", &args[1], span)?;
+    let end_raw = position_argument(ctx, "subseq$", "end", &args[2], span)?;
 
     #[allow(clippy::cast_possible_wrap)] // multifield length fits in i64 in practice
     let len = mf.len() as i64;
@@ -6240,7 +6229,7 @@ fn builtin_subseq_mf(
         return Ok(Value::Multifield(Box::default()));
     };
 
-    let mut out = ferric_rules_core::value::Multifield::new();
+    let mut out = Multifield::new();
     for value in &mf[start_idx..=end_idx_inclusive] {
         out.push(value.clone());
     }
@@ -6461,141 +6450,142 @@ fn builtin_subsetp(
 // Multifield modification built-ins
 // ---------------------------------------------------------------------------
 
+/// The multifield that the first argument of `function` must be.
+fn multifield_argument(
+    ctx: &mut EvalContext<'_>,
+    function: &str,
+    arg: &RuntimeExpr,
+    span: Option<&SourceSpan>,
+) -> Result<Multifield, EvalError> {
+    match eval_inner(ctx, arg)? {
+        Value::Multifield(fields) => Ok(*fields),
+        other => Err(EvalError::TypeError {
+            function: function.to_owned(),
+            expected: "MULTIFIELD".to_owned(),
+            actual: generic_value_type_name(&other).to_owned(),
+            span: span.cloned(),
+        }),
+    }
+}
+
+/// The INTEGER that the argument of `function` for `role` must be.
+fn position_argument(
+    ctx: &mut EvalContext<'_>,
+    function: &str,
+    role: &str,
+    arg: &RuntimeExpr,
+    span: Option<&SourceSpan>,
+) -> Result<i64, EvalError> {
+    let value = eval_inner(ctx, arg)?;
+    expect_integer(function, role, &value, span)
+}
+
+/// The error of CLIPS for positions of which one is not from 1 to `last`.
+fn multifield_range_error(
+    function: &str,
+    begin: i64,
+    end: i64,
+    last: usize,
+    span: Option<&SourceSpan>,
+) -> EvalError {
+    let index = if begin == end {
+        format!("index {begin}")
+    } else {
+        format!("index range {begin}..{end}")
+    };
+    EvalError::UnsupportedOperation {
+        operation: function.to_owned(),
+        reason: format!("[MULTIFUN1] Multifield {index} out of range 1..{last}"),
+        span: span.cloned(),
+    }
+}
+
+/// The fields from the 1-based `begin` to `end`, which must all be among `length`.
+fn field_range(
+    function: &str,
+    begin: i64,
+    end: i64,
+    length: usize,
+    span: Option<&SourceSpan>,
+) -> Result<std::ops::Range<usize>, EvalError> {
+    let start = usize::try_from(begin)
+        .ok()
+        .and_then(|begin| begin.checked_sub(1));
+    match (start, usize::try_from(end)) {
+        (Some(start), Ok(end)) if start < end && end <= length => Ok(start..end),
+        _ => Err(multifield_range_error(function, begin, end, length, span)),
+    }
+}
+
+/// `fields` with `values` in place of those in `range`. A multifield
+/// among the values contributes its fields.
+fn splice_fields(fields: &[Value], range: std::ops::Range<usize>, values: Vec<Value>) -> Value {
+    let mut result: Multifield = fields[..range.start].iter().cloned().collect();
+    for value in values {
+        match value {
+            Value::Multifield(inner) => result.extend(*inner),
+            value => result.push(value),
+        }
+    }
+    result.extend(fields[range.end..].iter().cloned());
+    Value::Multifield(Box::new(result))
+}
+
 /// `insert$` — insert values at a position in a multifield.
 ///
 /// `(insert$ <multifield> <integer-index> <value>+)` — 1-based index.
-/// Index 1 = before first element. Index > length = append.
-#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+/// Index 1 = before first element. Index > length = append. An index below 1 is
+/// an error.
 fn builtin_insert_mf(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_min("insert$", args, 3, span)?;
-    let values = eval_args(ctx, args)?;
-    let Value::Multifield(mf) = &values[0] else {
-        return Err(EvalError::TypeError {
-            function: "insert$".to_string(),
-            expected: "MULTIFIELD".to_string(),
-            actual: generic_value_type_name(&values[0]).to_string(),
-            span: span.cloned(),
-        });
-    };
-    let index = expect_integer("insert$", "index", &values[1], span)?;
-    // Convert 1-based to 0-based, clamping to valid range.
-    let insert_pos = (index.max(1) - 1) as usize;
-    let insert_pos = insert_pos.min(mf.len());
-    // Collect values to insert, splicing multifields.
-    let mut to_insert = Vec::new();
-    for v in &values[2..] {
-        match v {
-            Value::Multifield(inner) => to_insert.extend(inner.iter().cloned()),
-            _ => to_insert.push(v.clone()),
-        }
+    let fields = multifield_argument(ctx, "insert$", &args[0], span)?;
+    let index = position_argument(ctx, "insert$", "index", &args[1], span)?;
+    let values = eval_args(ctx, &args[2..])?;
+    if index < 1 {
+        let last = fields.len() + 1;
+        return Err(multifield_range_error("insert$", index, index, last, span));
     }
-    // Build result by splicing insert_pos prefix, new values, then suffix.
-    let mut result = ferric_rules_core::value::Multifield::new();
-    for v in mf[..insert_pos].iter().cloned() {
-        result.push(v);
-    }
-    for v in to_insert {
-        result.push(v);
-    }
-    for v in mf[insert_pos..].iter().cloned() {
-        result.push(v);
-    }
-    Ok(Value::Multifield(Box::new(result)))
+    let position = usize::try_from(index - 1).map_or(fields.len(), |index| index.min(fields.len()));
+    Ok(splice_fields(&fields, position..position, values))
 }
 
 /// `delete$` — remove a range from a multifield.
 ///
-/// `(delete$ <multifield> <begin> <end>)` — 1-based inclusive indices.
-#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+/// `(delete$ <multifield> <begin> <end>)` — 1-based inclusive indices. As in
+/// CLIPS, a range that is empty or not within the multifield is an error.
 fn builtin_delete_mf(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_exact("delete$", args, 3, span)?;
-    let values = eval_args(ctx, args)?;
-    let Value::Multifield(mf) = &values[0] else {
-        return Err(EvalError::TypeError {
-            function: "delete$".to_string(),
-            expected: "MULTIFIELD".to_string(),
-            actual: generic_value_type_name(&values[0]).to_string(),
-            span: span.cloned(),
-        });
-    };
-    let begin = expect_integer("delete$", "begin", &values[1], span)?;
-    let end = expect_integer("delete$", "end", &values[2], span)?;
-    let begin_0 = (begin.max(1) - 1) as usize;
-    let end_0 = end.max(0) as usize;
-    let mut result = ferric_rules_core::value::Multifield::new();
-    let end_clamped = end_0.min(mf.len());
-    if begin_0 < mf.len() && end_0 >= 1 && begin_0 < end_clamped {
-        for v in mf[..begin_0].iter().cloned() {
-            result.push(v);
-        }
-        for v in mf[end_clamped..].iter().cloned() {
-            result.push(v);
-        }
-    } else {
-        for v in mf.iter().cloned() {
-            result.push(v);
-        }
-    }
-    Ok(Value::Multifield(Box::new(result)))
+    let fields = multifield_argument(ctx, "delete$", &args[0], span)?;
+    let begin = position_argument(ctx, "delete$", "begin", &args[1], span)?;
+    let end = position_argument(ctx, "delete$", "end", &args[2], span)?;
+    let range = field_range("delete$", begin, end, fields.len(), span)?;
+    Ok(splice_fields(&fields, range, Vec::new()))
 }
 
 /// `replace$` — replace a range in a multifield with new values.
 ///
-/// `(replace$ <multifield> <begin> <end> <value>+)` — 1-based inclusive.
-#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+/// `(replace$ <multifield> <begin> <end> <value>+)` — 1-based inclusive, with the
+/// range errors of `delete$`, which come after the evaluation of the values.
 fn builtin_replace_mf(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     check_arity_min("replace$", args, 4, span)?;
-    let values = eval_args(ctx, args)?;
-    let Value::Multifield(mf) = &values[0] else {
-        return Err(EvalError::TypeError {
-            function: "replace$".to_string(),
-            expected: "MULTIFIELD".to_string(),
-            actual: generic_value_type_name(&values[0]).to_string(),
-            span: span.cloned(),
-        });
-    };
-    let begin = expect_integer("replace$", "begin", &values[1], span)?;
-    let end = expect_integer("replace$", "end", &values[2], span)?;
-    let begin_0 = (begin.max(1) - 1) as usize;
-    let end_0 = end.max(0) as usize;
-    // Collect replacement values, splicing multifields.
-    let mut replacements = Vec::new();
-    for v in &values[3..] {
-        match v {
-            Value::Multifield(inner) => replacements.extend(inner.iter().cloned()),
-            _ => replacements.push(v.clone()),
-        }
-    }
-    let end_clamped = end_0.min(mf.len());
-    let mut result = ferric_rules_core::value::Multifield::new();
-    if begin_0 <= end_clamped {
-        for v in mf[..begin_0].iter().cloned() {
-            result.push(v);
-        }
-        for v in replacements {
-            result.push(v);
-        }
-        for v in mf[end_clamped..].iter().cloned() {
-            result.push(v);
-        }
-    } else {
-        for v in mf.iter().cloned() {
-            result.push(v);
-        }
-    }
-    Ok(Value::Multifield(Box::new(result)))
+    let fields = multifield_argument(ctx, "replace$", &args[0], span)?;
+    let begin = position_argument(ctx, "replace$", "begin", &args[1], span)?;
+    let end = position_argument(ctx, "replace$", "end", &args[2], span)?;
+    let values = eval_args(ctx, &args[3..])?;
+    let range = field_range("replace$", begin, end, fields.len(), span)?;
+    Ok(splice_fields(&fields, range, values))
 }
 
 /// Delete or replace every scalar/subsequence search match in a multifield.
@@ -6633,12 +6623,10 @@ fn builtin_edit_members(
     let mut cursor = 0;
     while let Some((position, length)) = find_member_pattern(&fields, &patterns, cursor) {
         if length == 0 {
-            return Err(EvalError::TypeError {
-                function: name.into(),
-                expected: "nonempty search pattern for a nonempty multifield".into(),
-                actual: "empty MULTIFIELD".into(),
-                span: span.cloned(),
-            });
+            // CLIPS finds an empty multifield before a field and refuses the range.
+            let end = i64::try_from(position).unwrap_or(i64::MAX);
+            let begin = end.saturating_add(1);
+            return Err(multifield_range_error(name, begin, end, fields.len(), span));
         }
         fields.splice(position..position + length, replacement.iter().cloned());
         // Deletion can create a new match across the removed fields. Replacement
@@ -6664,6 +6652,10 @@ fn find_member_pattern(
                 Value::Multifield(values) => values.as_slice(),
                 value => std::slice::from_ref(value),
             };
+            // After a replacement, CLIPS finds an empty pattern one field later.
+            if expected.is_empty() && start > 0 && position == start {
+                continue;
+            }
             if fields[position..].len() >= expected.len()
                 && fields[position..position + expected.len()]
                     .iter()
@@ -6697,9 +6689,7 @@ fn builtin_first_mf(
         Some(v) => Ok(Value::Multifield(Box::new(
             std::iter::once(v.clone()).collect(),
         ))),
-        None => Ok(Value::Multifield(
-            Box::<ferric_rules_core::value::Multifield>::default(),
-        )),
+        None => Ok(Value::Multifield(Box::<Multifield>::default())),
     }
 }
 
@@ -6720,9 +6710,7 @@ fn builtin_rest_mf(
         });
     };
     if mf.len() <= 1 {
-        Ok(Value::Multifield(
-            Box::<ferric_rules_core::value::Multifield>::default(),
-        ))
+        Ok(Value::Multifield(Box::<Multifield>::default()))
     } else {
         Ok(Value::Multifield(Box::new(
             mf[1..].iter().cloned().collect(),
@@ -7612,7 +7600,7 @@ fn builtin_get_focus_stack(
     check_arity_exact("get-focus-stack", args, 0, span)?;
 
     let stack = ctx.engine.module_registry.focus_stack();
-    let mut result = ferric_rules_core::value::Multifield::new();
+    let mut result = Multifield::new();
 
     // Return in top-first order (reverse of internal stack order)
     for &module_id in stack.iter().rev() {
@@ -8090,7 +8078,7 @@ fn read_record_slot_value(
                     span: span.cloned(),
                 });
             }
-            let mf: ferric_rules_core::value::Multifield = of.fields.iter().cloned().collect();
+            let mf: Multifield = of.fields.iter().cloned().collect();
             Value::Multifield(Box::new(mf))
         }
     };
@@ -8127,7 +8115,7 @@ fn builtin_fact_slot_names(
     }
     match &entry.fact {
         ferric_rules_core::Fact::Template(tf) => {
-            let mut result = ferric_rules_core::value::Multifield::new();
+            let mut result = Multifield::new();
             if let Some(reg) = ctx.engine.template_defs.get(tf.template_id) {
                 for slot_name in &reg.slot_names {
                     let sym = ctx
@@ -8157,7 +8145,7 @@ fn builtin_fact_slot_names(
                     actual: "encoding error for \"implied\"".into(),
                     span: span.cloned(),
                 })?;
-            let mut result = ferric_rules_core::value::Multifield::new();
+            let mut result = Multifield::new();
             result.push(Value::Symbol(sym));
             Ok(Value::Multifield(Box::new(result)))
         }
@@ -8714,7 +8702,7 @@ mod tests {
                 ),
             )
             .unwrap();
-            let expected: ferric_rules_core::Multifield = (1..=4).map(Value::Integer).collect();
+            let expected: Multifield = (1..=4).map(Value::Integer).collect();
             assert!(result.structural_eq(&Value::Multifield(Box::new(expected))));
             assert!(eval(ctx, &local_read("$?values"))
                 .unwrap()
@@ -8989,22 +8977,21 @@ mod tests {
         let expr = expression_query("find-all-facts", &[("a", "item"), ("b", "item")], int(1));
         with_compact_context(&mut engine, None, |ctx| {
             let result = eval(ctx, &expr).unwrap();
-            let expected: ferric_rules_core::Multifield =
-                [first, first, first, second, second, first, second, second]
-                    .into_iter()
-                    .map(|fact| {
-                        Value::FactAddress(
-                            make_fact_address(
-                                &ctx.engine.fact_base,
-                                ctx.engine.initial_fact_id,
-                                ctx.engine.fact_epoch,
-                                ctx.engine.fact_index_starts_at_zero,
-                                fact,
-                            )
-                            .unwrap(),
+            let expected: Multifield = [first, first, first, second, second, first, second, second]
+                .into_iter()
+                .map(|fact| {
+                    Value::FactAddress(
+                        make_fact_address(
+                            &ctx.engine.fact_base,
+                            ctx.engine.initial_fact_id,
+                            ctx.engine.fact_epoch,
+                            ctx.engine.fact_index_starts_at_zero,
+                            fact,
                         )
-                    })
-                    .collect();
+                        .unwrap(),
+                    )
+                })
+                .collect();
             assert!(result.structural_eq(&Value::Multifield(Box::new(expected))));
         });
     }
@@ -11351,7 +11338,7 @@ mod tests {
 
     #[test]
     fn eval_multifieldp_true_for_multifield() {
-        use ferric_rules_core::value::Multifield;
+        use Multifield;
         let mf = Multifield::new();
         let (mut engine, vm, bs) = test_ctx();
         let mut ctx = EvalContext {
@@ -12741,7 +12728,7 @@ mod tests {
 
     /// Helper: create a MULTIFIELD `RuntimeExpr` literal from a `Vec` of `Value`s.
     fn mf_lit(values: Vec<Value>) -> RuntimeExpr {
-        let mf: ferric_rules_core::value::Multifield = values.into_iter().collect();
+        let mf: Multifield = values.into_iter().collect();
         RuntimeExpr::Literal(Value::Multifield(Box::new(mf)))
     }
 

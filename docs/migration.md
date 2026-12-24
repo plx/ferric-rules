@@ -875,6 +875,11 @@ silent before and still return the same values:
 - An ordered fact may have the name of a deftemplate that its module does not see,
   also one that the host asserts, for which the current module counts. It used to be
   rejected.
+- `delete$` and `replace$` with a range that is not within the multifield, and
+  `insert$` at a position below 1, are errors that stop the rule (`[MULTIFUN1]`).
+  They used to change the fields that exist, or none: `(delete$ (create$ a b) 1 5)`
+  returned `()`. Test the length first, or take the fields to keep with `subseq$`,
+  which still accepts any range.
 
 ## Pre-1.0 retract targets
 

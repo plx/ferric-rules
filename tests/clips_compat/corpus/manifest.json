@@ -15089,7 +15089,7 @@
           "phase": "load",
           "output": "",
           "diagnostics": [
-            "pattern validation failed: [E0001] nesting depth 5 exceeds maximum of 4 at 3:68-77 (Rete compilation) \u2014 suggestion: reduce nesting depth to 4 or fewer levels"
+            "pattern validation failed: [E0001] nesting depth 5 exceeds maximum of 4 at 3:68-77 (Rete compilation) — suggestion: reduce nesting depth to 4 or fewer levels"
           ]
         }
       }
@@ -19351,6 +19351,59 @@
         "(defmethod bad (?x (?y (assert (u1 1))) ($?z NOCLASS (assert (u2 1)))) (assert (u3 1)))",
         "(defmethod bad ((?x NOCLASS (assert (v1 1))) (?y INTEGER (assert (v2 1)))) (if))",
         "(printout t (get-deftemplate-list) crlf)"
+      ]
+    },
+    {
+      "path": "stdlib/544_multifield_positions_out_of_range.clp",
+      "level": "boundary",
+      "covers": [
+        "delete$",
+        "replace$",
+        "insert$",
+        "subseq$",
+        "nth$",
+        "replace-member$",
+        "printout"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(printout t \"delete \" (delete$ (create$ a b) 1 2) (delete$ (create$ a b) 2 2) crlf)",
+        "(printout t \"delete past the end\" crlf (delete$ (create$ a b) 1 5) crlf)",
+        "(printout t \"delete from zero\" crlf (delete$ (create$ a b) (id 0) (id 1)) crlf)",
+        "(printout t \"delete backwards\" crlf (delete$ (create$ a b) 2 1) crlf)",
+        "(printout t \"delete nothing\" crlf (delete$ (create$) 1 1) crlf)",
+        "(printout t \"replace \" (replace$ (create$ a b) 1 2 x) (replace$ (create$ a b) 2 2 (create$)) crlf)",
+        "(printout t \"replace backwards\" crlf (replace$ (create$ a b) 2 1 x) crlf)",
+        "(printout t \"replace past the end\" crlf (replace$ (create$ a b) (said 3) (said 3) (said x) (said y)) crlf)",
+        "(printout t \"replace a symbol\" crlf (replace$ (id a) (said 1) (said 1) (said x)) crlf)",
+        "(printout t \"insert \" (insert$ (create$ a b) 1 x) (insert$ (create$ a b) 9 x) crlf)",
+        "(printout t \"insert at zero\" crlf (insert$ (create$ a b) 0 x) crlf)",
+        "(printout t \"insert at a fraction\" crlf (insert$ (create$ a b) (id 0.9) (said x)) crlf)",
+        "(printout t \"subseq \" (subseq$ (create$ a b) 0 5) (subseq$ (create$ a b) 2 1) (nth$ 0 (create$ a b)) (nth$ 3 (create$ a b)) crlf)",
+        "(printout t \"replace members \" (replace-member$ (create$ a b) x a (create$)) crlf)",
+        "(printout t \"replace members again\" crlf (replace-member$ (create$ a b c) x a (create$)) crlf)"
+      ]
+    },
+    {
+      "path": "procedural/544_multifield_range_error_stops.clp",
+      "level": "boundary",
+      "covers": [
+        "delete$",
+        "insert$",
+        "deffunction",
+        "defrule",
+        "test",
+        "bind",
+        "agenda"
+      ],
+      "error": "run",
+      "commands": [
+        "(run)",
+        "(assert (count 0))",
+        "(run)",
+        "(assert (count 1))",
+        "(run)"
       ]
     }
   ]

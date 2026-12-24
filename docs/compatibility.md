@@ -2192,7 +2192,7 @@ load error.
 | `nth$` | Get nth element (1-indexed), `nil` if absent | `(nth$ 2 (create$ a b c))` => `b` |
 | `member$` | Find element position or contiguous subsequence range | `(member$ b (create$ a b c))` => `2` |
 | `subsetp` | Subset test | `(subsetp (create$ a) (create$ a b))` => `TRUE` |
-| `insert$` | Insert values at position | `(insert$ (create$ a c) 2 b)` => `(a b c)` |
+| `insert$` | Insert values before a position, or after the last field | `(insert$ (create$ a c) 2 b)` => `(a b c)` |
 | `delete$` | Remove range (1-indexed, inclusive) | `(delete$ (create$ a b c) 2 2)` => `(a c)` |
 | `replace$` | Replace range with values | `(replace$ (create$ a b c) 2 2 x)` => `(a x c)` |
 | `first$` | First element as multifield | `(first$ (create$ a b c))` => `(a)` |
@@ -2202,7 +2202,11 @@ load error.
 | `replace-member$` | Replace matching fields or subsequences | `(replace-member$ (create$ a b a) x a)` => `(x b x)` |
 | `sort` | Stable predicate sort of scalar and multifield arguments | `(sort > (create$ 3 1 2))` => `(1 2 3)` |
 
-`nth$` returns `nil` for a position that is zero, negative or past the end.
+`nth$` returns `nil` for a position that is zero, negative or past the end, and
+`subseq$` the fields that exist between its two positions. For `delete$` and
+`replace$`, a position outside the multifield or an end before the beginning is an
+error (`[MULTIFUN1]`), which stops the rule: `(delete$ (create$ a b) 1 5)`. So is a
+position below 1 for `insert$`, which appends if the position is past the end.
 `member$` returns an INTEGER for a single-field match and a `(start end)`
 pair for a longer contiguous one: `(member$ (create$ b c) (create$ a b c d))`
 is `(2 3)`.
