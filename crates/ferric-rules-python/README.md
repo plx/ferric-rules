@@ -159,12 +159,13 @@ An active `run()` checks the control signal before each chunk of at most 64
 rule firings. A chunk already in progress finishes first. An engine error or a
 natural `AGENDA_EMPTY`, `ACTION_ERROR`, or rule-side `HALT_REQUESTED` result
 fixed by that chunk is preserved, and so is a completed explicit limit: once the
-`limit`-th rule has fired without a rule-side `(halt)`, the result is
-`LIMIT_REACHED` even if a halt or close arrived during that chunk, and
-`run(limit=0)` always returns the native zero-limit result. Otherwise a halt or
-close observed at the next check returns a successful partial `RunResult` with
-`HaltReason.HALT_REQUESTED`. The bound is in rule firings, not wall-clock time:
-one rule action can itself take an unbounded amount of time.
+`limit`-th rule has fired, the result is `LIMIT_REACHED` even if a halt or close
+arrived during that chunk or that rule called `(halt)`, which still sets
+`is_halted`. `run(limit=0)` always returns the native zero-limit result.
+Otherwise a halt or close observed at the next check returns a successful
+partial `RunResult` with `HaltReason.HALT_REQUESTED`. The bound is in rule
+firings, not wall-clock time: one rule action can itself take an unbounded
+amount of time.
 
 `close()` and context-manager exit are synchronous lifecycle barriers.
 The first close marks the handle closing, signals an active run, and releases

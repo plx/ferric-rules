@@ -491,6 +491,10 @@ def run_case(case_id: str) -> Any:
         result, engine = run_fixture("halt.clp")
         engine.close()
         return result
+    if case_id == "execution.halt-at-limit":
+        result, engine = run_fixture("halt.clp", 1)
+        engine.close()
+        return result
     if case_id == "execution.diagnostic":
         return execution_diagnostic()
     if case_id == "execution.diagnostic.condition":

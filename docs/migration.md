@@ -1170,7 +1170,9 @@ idempotent destruction barrier. A `halt()` or `close()` that arrives after the
 last firing of an explicit `limit`, or during `run(limit=0)`, no longer changes
 the result: the run returns `LIMIT_REACHED` rather than `HALT_REQUESTED`, as the
 TypeScript and Swift bindings do, and as Go does for positive limits (a zero
-limit means unlimited there). Same-engine reentry during Python conversion is
+limit means unlimited there). The same holds when the last allowed firing itself
+calls `(halt)`: `run(limit=1)` of such a rule returns `LIMIT_REACHED` and leaves
+`is_halted` set, as in every other binding. Same-engine reentry during Python conversion is
 explicitly rejected. This pre-1.0 change removes the creator-thread
 requirement without adding an asynchronous operation queue.
 

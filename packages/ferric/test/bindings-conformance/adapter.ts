@@ -476,12 +476,11 @@ async function cancelledBeforeRun(limit: number): Promise<unknown> {
   }
 }
 
-async function batchBoundaryHalt(): Promise<unknown> {
-  const handle = await EngineHandle.create({
-    source: fixture("batch-boundary-halt.clp"),
-  });
+/** Run a fixture in a worker, whose batched run decides the reason. */
+async function workerRun(name: string, limit?: number): Promise<unknown> {
+  const handle = await EngineHandle.create({ source: fixture(name) });
   try {
-    return normalizeRun(await handle.run());
+    return normalizeRun(await handle.run({ limit }));
   } finally {
     await handle.close();
   }
@@ -605,7 +604,9 @@ async function runCase(caseId: string): Promise<unknown> {
     case "execution.host-cancel.zero-limit":
       return cancelledBeforeRun(0);
     case "execution.batch-boundary-halt":
-      return batchBoundaryHalt();
+      return workerRun("batch-boundary-halt.clp");
+    case "execution.halt-at-limit":
+      return workerRun("halt.clp", 1);
     case "snapshot.json-roundtrip":
       return snapshotRoundtrip();
     case "lifecycle.close":
