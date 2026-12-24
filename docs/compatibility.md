@@ -1421,6 +1421,9 @@ refused before any of it runs.
 (defglobal ?*label* = "default")
 ```
 
+In a call, `$?*name*` supplies the fields of the global
+[one by one](#multifield-functions).
+
 ### Module Scoping
 
 - Globals are scoped to the module in which they are defined: the one that is
@@ -2245,11 +2248,31 @@ is an action error. So is a syntax form such as `if`, which CLIPS accepts as a
 predicate with meaningless results.
 
 Explicit `expand$` operands are evaluated first, in source order; remaining
-operands keep their ordinary evaluation order and short-circuit behavior.
-Expansion applies to function argument lists, not standalone body actions or
-raw `assert` fact fields. Ordinary `progn` evaluates its expressions in order
-and returns the last value, or FALSE for an empty body; it does not accept
-sequence expansion directly in its body.
+operands keep their ordinary evaluation order and short-circuit behavior. An
+`expand$` inside a nested call is evaluated when that call runs. CLIPS evaluates it
+before the outer call if that one has an `expand$` operand too, so it misses what the
+outer call changes before.
+
+`$?*name*` is `(expand$ ?*name*)`: if `?*g*` holds `(1 2)`, `(+ $?*g* 3)` is `6` and
+`(create$ 0 $?*g*)` is `(0 1 2)`. The global has to hold a multifield, which may be
+empty. The `$?` of a local variable expands nothing: in a call, `$?x` is `?x`.
+
+Expansion applies to the argument lists of ordinary calls, wherever these stand, to
+the values of a `bind`, and to the operands of a fact query:
+`(do-for-all-facts ((?f $?*types*)) ...)` visits the facts of each template that the
+global names. It is a load error (`[EXPRNPSR4]`) as an action, as a field of an
+`assert`, `modify` or `duplicate`, and as an operand of `if`, `while`,
+`loop-for-count`, `switch`, `progn`, `progn$`, `foreach`, `return` or `expand$`. A
+template may have `(default-dynamic $?*name*)`, but an `assert` that needs this
+default is refused.
+
+In the place of a name or of a pattern field, as in `(bind $?*name* 1)`, `$?*name*`
+is a syntax error. Where an expression stands in no call, in the initializer of a
+global, a static default, a salience or a field of a `deffacts`, CLIPS 6.30 stops with
+a system error. Ferric reports an error, for a `deffacts` at each `(reset)`.
+
+Ordinary `progn` evaluates its expressions in order and returns the last value, or
+FALSE for an empty body.
 
 `funcall` evaluates all its operands before invoking the selected function,
 including operands of short-circuit targets such as `and` and `eq`. Argument

@@ -2413,7 +2413,7 @@ fn interpret_constraint(expr: &SExpr) -> Result<Constraint, InterpretError> {
             "wildcard next to a connective: `?` and `$?` are fields by themselves",
             expr.span(),
         )),
-        Atom::GlobalVar(_) => Err(InterpretError::invalid(
+        Atom::GlobalVar(_) | Atom::MultiGlobalVar(_) => Err(InterpretError::invalid(
             "global variables not supported in patterns",
             expr.span(),
         )),
@@ -2691,6 +2691,15 @@ fn interpret_function_call(
         name,
         args,
         span: expr.span(),
+    })
+}
+
+/// What `$?*name*` denotes, as in CLIPS: `(expand$ ?*name*)`.
+fn expanded_global(name: &str, span: Span) -> ActionExpr {
+    ActionExpr::FunctionCall(FunctionCall {
+        name: "expand$".to_owned(),
+        args: vec![ActionExpr::GlobalVariable(name.to_owned(), span)],
+        span,
     })
 }
 
@@ -3408,6 +3417,7 @@ fn interpret_action_expr_inner(
         })),
         Atom::SingleVar(_) | Atom::MultiVar(_) => interpret_variable_read(expr),
         Atom::GlobalVar(name) => Ok(ActionExpr::GlobalVariable(name.clone(), expr.span())),
+        Atom::MultiGlobalVar(name) => Ok(expanded_global(name, expr.span())),
         Atom::Connective(_) => Err(InterpretError {
             kind: InterpretErrorKind::ExpectedExpression,
             ..InterpretError::invalid("connectives not allowed in actions", expr.span())
@@ -3675,6 +3685,10 @@ fn interpret_fact_value(
             expr.span(),
         )),
         Atom::GlobalVar(name) => Ok(FactValue::GlobalVariable(name.clone(), expr.span())),
+        Atom::MultiGlobalVar(name) => {
+            let expansion = expanded_global(name, expr.span());
+            Ok(FactValue::Expression(Box::new(expansion)))
+        }
         Atom::Connective(_) => Err(InterpretError::invalid(
             "connectives not allowed in facts",
             expr.span(),
@@ -7671,6 +7685,60 @@ mod tests {
                 "{error:?}"
             );
             assert_eq!(error.span.start.offset, source.rfind("?f").unwrap());
+        }
+    }
+
+    #[test]
+    fn a_global_after_a_dollar_sign_is_an_expansion_of_it() {
+        let source = "(create$ 1 $?*M::g* ?*g*)";
+        let ActionExpr::FunctionCall(call) = slot_reference_expression(source) else {
+            panic!("expected a call");
+        };
+        let ActionExpr::FunctionCall(expansion) = &call.args[1] else {
+            panic!("expected an expansion: {:?}", call.args);
+        };
+        assert_eq!(expansion.name, "expand$");
+        assert!(
+            matches!(&expansion.args[..], [ActionExpr::GlobalVariable(name, span)]
+            if name == "M::g" && *span == expansion.span)
+        );
+        assert_eq!(
+            &source[expansion.span.start.offset..expansion.span.end.offset],
+            "$?*M::g*"
+        );
+        assert!(matches!(&call.args[2], ActionExpr::GlobalVariable(name, _) if name == "g"));
+    }
+
+    /// CLIPS reads a name there, or a value that is not a global.
+    #[test]
+    fn a_global_after_a_dollar_sign_names_nothing() {
+        for source in [
+            "(deffunction f ($?*g*) 1)",
+            "(defmethod f ($?*g*) 1)",
+            "(defmethod f (($?*g* INTEGER)) 1)",
+            "(defmethod f ((?x INTEGER $?*g*)) 1)",
+            "(defglobal $?*g* = 1)",
+            "(defrule r (a $?*g*) =>)",
+            "(defrule r (a ?x&$?*g*) =>)",
+            "(defrule r (a 1|~$?*g*) =>)",
+            "(defrule r (a = $?*g*) =>)",
+            "(defrule r (test $?*g*) =>)",
+            "(defrule r $?*g* <- (a) =>)",
+            "(defrule r => (assert $?*g*))",
+            "(defrule r => (assert ($?*g* 1)))",
+            "(defrule r => ($?*g* 1))",
+            "(defrule r => (foreach $?*g* (create$ 1) 1))",
+            "(defrule r => (progn$ ($?*g* (create$ 1)) 1))",
+            "(defrule r => (loop-for-count ($?*g* 1 2) 1))",
+            "(defrule r => (do-for-fact (($?*g* a)) TRUE 1))",
+            "(deftemplate t (slot a (type $?*g*)))",
+            "(deftemplate t (slot a (allowed-values $?*g*)))",
+        ] {
+            let parsed = parse_sexprs(source, file());
+            let result = interpret_constructs(&parsed.exprs, &InterpreterConfig::default());
+            assert!(!result.errors.is_empty(), "{source}");
+            let offset = result.errors[0].span.start.offset;
+            assert!(offset <= source.find("$?*g*").unwrap(), "{source}");
         }
     }
 

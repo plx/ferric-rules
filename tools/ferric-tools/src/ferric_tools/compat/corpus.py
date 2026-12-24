@@ -125,6 +125,7 @@ RELATION_NOTICE = re.compile(
     r"|\n\[EXPRNPSR1\] A function name must be a symbol\n"
     r"|\n\[EXPRNPSR2\] Expected a constant, variable, or expression\.\n"
     r"|\n\[EXPRNPSR3\] Missing function declaration for [A-Za-z0-9_:$-]+\.\n"
+    r"|\[EXPRNPSR4\] \$ Sequence operator not a valid argument for [a-z$-]+\.\n"
     r"|\n\[PRCDRPSR2\] The (?:return function is|break function) not valid in this context\.\n"
     r"|\n\[PRCDRPSR3\] Duplicate case found in switch function\.\n"
     r"|\n\[PRNTUTIL5\] The slot [A-Za-z0-9_-]+ has already been parsed\.\n"

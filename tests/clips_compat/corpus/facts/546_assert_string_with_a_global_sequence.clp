@@ -1,0 +1,20 @@
+; In the text of a fact too, an ordinary call takes $?*g*, and other forms refuse it.
+(defglobal ?*g* = (create$ 1 2))
+(deftemplate t (slot a) (slot b (default-dynamic $?*g*)))
+(defrule read
+   =>
+   (printout t (assert-string "(sum (+ $?*g*) (create$ $?*g* end))") crlf)
+   (printout t (assert-string "(t1 (progn $?*g*))") crlf)
+   (printout t (assert-string "(t2 (if $?*g* then 1))") crlf)
+   (printout t (assert-string "(t3 (if TRUE then $?*g*))") crlf)
+   (printout t (assert-string "(t4 (expand$ $?*g*))") crlf)
+   (printout t (assert-string "(t5 (assert (u $?*g*)))") crlf)
+   (printout t (assert-string "(t6 (assert (t (a 1))))") crlf)
+   (printout t (assert-string "(t7 (progn$ (?x $?*g*) 1))") crlf)
+   (printout t (assert-string "(t8 (foreach ?x $?*g* 1))") crlf)
+   (printout t (assert-string "(t9 (loop-for-count (?i 1 $?*g*) do 1))") crlf)
+   (printout t (assert-string "(t10 (switch $?*g* (case 1 then 2)))") crlf)
+   (printout t (assert-string "(t11 (while $?*g* do 1))") crlf)
+   (printout t (assert-string "(t (a 1) (b (nth$ 1 (create$ $?*g*))))") crlf))
+(defrule sum (sum $?v) => (printout t "sum " $?v crlf))
+(defrule t (t (a ?a) (b ?b)) => (printout t "t " ?a ?b crlf))

@@ -59,6 +59,16 @@ impl SExpr {
         }
     }
 
+    /// Whether this is an argument that supplies the fields of a multifield one by
+    /// one: `$?*name*` or an `(expand$ ...)` call.
+    #[must_use]
+    pub fn is_expansion(&self) -> bool {
+        match self {
+            Self::Atom(atom, _) => matches!(atom, Atom::MultiGlobalVar(_)),
+            Self::List(items, _) => items.first().and_then(Self::as_symbol) == Some("expand$"),
+        }
+    }
+
     pub(crate) fn nesting_depth_violation(&self) -> Option<(usize, Span)> {
         let mut pending = vec![(self, 0_usize)];
         while let Some((expr, parent_depth)) = pending.pop() {
@@ -111,6 +121,8 @@ pub enum Atom {
     MultiVar(String),
     /// Global variable (`?*name*`).
     GlobalVar(String),
+    /// Global variable whose fields become arguments of a call (`$?*name*`).
+    MultiGlobalVar(String),
     /// Connective operator.
     Connective(Connective),
     /// Instance-name literal, stored without brackets.
@@ -374,6 +386,7 @@ impl Parser {
                 Token::SingleVar(v) => Atom::SingleVar(v.clone()),
                 Token::MultiVar(v) => Atom::MultiVar(v.clone()),
                 Token::GlobalVar(v) => Atom::GlobalVar(v.clone()),
+                Token::MultiGlobalVar(v) => Atom::MultiGlobalVar(v.clone()),
                 Token::Ampersand => Atom::Connective(Connective::And),
                 Token::Pipe => Atom::Connective(Connective::Or),
                 Token::Tilde => Atom::Connective(Connective::Not),
@@ -495,9 +508,9 @@ mod tests {
 
     #[test]
     fn parse_variable_atoms() {
-        let result = parse_sexprs("?x $?rest ?*global*", file());
+        let result = parse_sexprs("?x $?rest ?*global* $?*global*", file());
         assert!(result.errors.is_empty());
-        assert_eq!(result.exprs.len(), 3);
+        assert_eq!(result.exprs.len(), 4);
         assert!(matches!(
             &result.exprs[0],
             SExpr::Atom(Atom::SingleVar(v), _) if v == "x"
@@ -510,6 +523,27 @@ mod tests {
             &result.exprs[2],
             SExpr::Atom(Atom::GlobalVar(v), _) if v == "global"
         ));
+        assert!(matches!(
+            &result.exprs[3],
+            SExpr::Atom(Atom::MultiGlobalVar(v), _) if v == "global"
+        ));
+    }
+
+    #[test]
+    fn an_expansion_is_a_call_or_a_global() {
+        for (source, expected) in [
+            ("$?*g*", true),
+            ("(expand$ ?x)", true),
+            ("(expand$)", true),
+            ("?*g*", false),
+            ("$?g", false),
+            ("expand$", false),
+            ("(create$ $?*g*)", false),
+            ("()", false),
+        ] {
+            let parsed = parse_sexprs(source, file());
+            assert_eq!(parsed.exprs[0].is_expansion(), expected, "{source}");
+        }
     }
 
     #[test]

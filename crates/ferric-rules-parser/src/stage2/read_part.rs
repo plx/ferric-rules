@@ -520,8 +520,8 @@ mod tests {
 
     fn arb_form() -> impl Strategy<Value = String> {
         let atom = prop::sample::select(vec![
-            "a", "1", "?x", "$?y", "?*g*", "?", "=", ":", "&", "~", "<-", "=>", "then", "do",
-            "else", "case", "default", "declare", "slot", "?ALL", "\"s\"",
+            "a", "1", "?x", "$?y", "?*g*", "$?*g*", "?", "=", ":", "&", "~", "<-", "=>", "then",
+            "do", "else", "case", "default", "declare", "slot", "?ALL", "\"s\"",
         ]);
         let head = prop::sample::select(vec![
             "a",

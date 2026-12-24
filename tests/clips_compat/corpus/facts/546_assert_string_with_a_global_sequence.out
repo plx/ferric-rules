@@ -1,0 +1,26 @@
+<Fact-1>
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn.
+FALSE
+[EXPRNPSR4] $ Sequence operator not a valid argument for if.
+FALSE
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn.
+FALSE
+[EXPRNPSR4] $ Sequence operator not a valid argument for expand$.
+FALSE
+[EXPRNPSR4] $ Sequence operator not a valid argument for assert.
+FALSE
+[EXPRNPSR4] $ Sequence operator not a valid argument for assert.
+FALSE
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn$.
+FALSE
+[EXPRNPSR4] $ Sequence operator not a valid argument for foreach.
+FALSE
+[EXPRNPSR4] $ Sequence operator not a valid argument for loop-for-count.
+FALSE
+[EXPRNPSR4] $ Sequence operator not a valid argument for switch.
+FALSE
+[EXPRNPSR4] $ Sequence operator not a valid argument for while.
+FALSE
+<Fact-2>
+t 11
+sum (3 1 2 end)

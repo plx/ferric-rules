@@ -70,19 +70,15 @@ fn located_source(source: &str, expr: &SExpr) -> SourceForm {
 #[derive(Debug)]
 pub(crate) struct Argument {
     pub form: SourceForm,
-    /// Whether `form` returns the fields of an `expand$` argument, each of
-    /// which is an argument of the command.
+    /// Whether `form` returns the fields of an `expand$` or `$?*global*` argument,
+    /// each of which is an argument of the command.
     pub expanded: bool,
 }
 
 fn argument(source: &str, expr: &SExpr) -> Argument {
-    // `expand$` needs a call around it. The added text shifts the columns of
+    // An expansion needs a call around it. The added text shifts the columns of
     // that call's own diagnostics on its first line.
-    let expanded = expr
-        .as_list()
-        .and_then(|items| items.first())
-        .and_then(SExpr::as_symbol)
-        == Some("expand$");
+    let expanded = expr.is_expansion();
     let mut form = located_source(source, expr);
     if expanded {
         form.text = format!("(create$ {})", form.text);

@@ -1,0 +1,119 @@
+3
+[EXPRNPSR4] $ Sequence operator not a valid argument for assert.
+[EXPRNPSR4] $ Sequence operator not a valid argument for assert.
+[EXPRNPSR4] $ Sequence operator not a valid argument for assert.
+[EXPRNPSR4] $ Sequence operator not a valid argument for assert.
+[EXPRNPSR4] $ Sequence operator not a valid argument for modify.
+[EXPRNPSR4] $ Sequence operator not a valid argument for duplicate.
+[ARGACCES5] Function modify expected argument #1 to be of type non-void return value
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for bind function.
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn.
+[EXPRNPSR4] $ Sequence operator not a valid argument for if.
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn.
+[EXPRNPSR4] $ Sequence operator not a valid argument for while.
+[EXPRNPSR4] $ Sequence operator not a valid argument for switch.
+[EXPRNPSR4] $ Sequence operator not a valid argument for switch.
+[EXPRNPSR4] $ Sequence operator not a valid argument for loop-for-count.
+[EXPRNPSR4] $ Sequence operator not a valid argument for loop-for-count.
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn$.
+[EXPRNPSR4] $ Sequence operator not a valid argument for foreach.
+[EXPRNPSR4] $ Sequence operator not a valid argument for expand$.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for fact-set query function.
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for fact-set query function.
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn.
+
+ERROR:
+(deffunction MAIN::one
+   ()
+   $?*g*
+   )
+[EXPRNPSR4] $ Sequence operator not a valid argument for return.
+
+ERROR:
+(deffunction MAIN::two
+   ()
+   (return $?*g*)
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for parameter list.
+
+ERROR:
+(deffunction MAIN::three
+   ($?*g*
+[GENRCPSR9] Expected a variable or '(' for parameter specification.
+
+ERROR:
+(defmethod MAIN::four
+   ($?*g*
+[GENRCPSR13] Expected a valid class name or query.
+
+ERROR:
+(defmethod MAIN::five
+   ((?x INTEGER $?*g*
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn.
+
+ERROR:
+(defrule MAIN::six
+   =>
+   $?*g*
+   )
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for defrule.
+
+ERROR:
+(defrule MAIN::seven
+   (u $?*g*
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for defrule.
+
+ERROR:
+(defrule MAIN::eight
+   (u ~$?*g*
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for function calls.
+
+ERROR:
+(defrule MAIN::nine
+   (test $?*g*
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for defrule.
+
+ERROR:
+(defrule MAIN::ten
+   $?*g*
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for function calls.
+
+ERROR:
+(defrule MAIN::eleven
+   (u =$?*g*
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for defglobal.
+
+ERROR:
+(defglobal MAIN $?*g*
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for type attribute.
+
+ERROR:
+(deftemplate MAIN::twelve
+   (slot a (type $?*g* 
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for range attribute.
+
+ERROR:
+(deftemplate MAIN::thirteen
+   (slot a (range $?*g*
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for allowed-values attribute.
+
+ERROR:
+(deftemplate MAIN::fourteen
+   (slot a (allowed-values $?*g* 
+[ARGACCES5] Function retract expected argument #3 to be of type fact-address, fact-index, or the symbol *
+(initial-fact t dynamic u)(start)(1 2)
+f-0     (initial-fact)
+For a total of 1 fact.

@@ -459,7 +459,7 @@ impl PathBuilder<'_> {
             SExpr::Atom(atom, _) => {
                 return match self.member_slot(expression)? {
                     Some(key) => Ok(key),
-                    None => Ok(ExpressionKey::new(self.atom(atom)?)),
+                    None => self.atom(atom),
                 };
             }
         };
@@ -596,24 +596,24 @@ impl PathBuilder<'_> {
         )))
     }
 
-    fn atom(&mut self, atom: &Atom) -> Result<ExpressionToken, LoadError> {
+    fn atom(&mut self, atom: &Atom) -> Result<ExpressionKey, LoadError> {
         let literal = match atom {
             Atom::SingleVar(name) | Atom::MultiVar(name) => {
                 let local = |local: &Local| local.name.as_ref() == Some(name);
                 if let Some(index) = self.locals.iter().rposition(local) {
-                    return Ok(ExpressionToken::Local(index));
+                    return Ok(ExpressionKey::new(ExpressionToken::Local(index)));
                 }
                 if let Some(&field) = self.bound.get(name) {
-                    return Ok(ExpressionToken::Field(field));
+                    return Ok(ExpressionKey::new(ExpressionToken::Field(field)));
                 }
                 // The key is dropped, so any token does.
                 self.joined = true;
-                return Ok(ExpressionToken::List(0));
+                return Ok(ExpressionKey::new(ExpressionToken::List(0)));
             }
-            Atom::GlobalVar(name) => {
-                let name = global_name(self.engine, self.module, name)
-                    .unwrap_or_else(|| self.unresolved(name));
-                return Ok(ExpressionToken::Global(name));
+            Atom::GlobalVar(name) => return Ok(self.global(name)),
+            // CLIPS turns this into the call.
+            Atom::MultiGlobalVar(name) => {
+                return Ok(ExpressionKey::call("expand$", vec![self.global(name)]));
             }
             Atom::Integer(value) => LiteralKind::Integer(*value),
             Atom::Float(value) => LiteralKind::Float(*value),
@@ -622,7 +622,15 @@ impl PathBuilder<'_> {
             Atom::InstanceName(value) => LiteralKind::InstanceName(value.clone()),
             Atom::Connective(connective) => LiteralKind::Symbol(connective.to_string()),
         };
-        Ok(ExpressionToken::Constant(self.constant(&literal)?))
+        Ok(ExpressionKey::new(ExpressionToken::Constant(
+            self.constant(&literal)?,
+        )))
+    }
+
+    fn global(&self, name: &str) -> ExpressionKey {
+        let name =
+            global_name(self.engine, self.module, name).unwrap_or_else(|| self.unresolved(name));
+        ExpressionKey::new(ExpressionToken::Global(name))
     }
 
     /// The name of a construct that is not defined yet, as if it will be in

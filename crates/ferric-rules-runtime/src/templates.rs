@@ -9,7 +9,7 @@ use ferric_rules_parser::{ActionExpr, FunctionCall, LiteralKind, SlotType, SlotV
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::builtin_validation::{supplied_fields, SuppliedFields, ValueTypes};
-use crate::evaluator::RuntimeExpr;
+use crate::evaluator::{is_expansion, RuntimeExpr};
 use crate::modules::ModuleId;
 pub(crate) use crate::slot_constraints::RuntimeSlotConstraints;
 
@@ -115,6 +115,14 @@ impl RegisteredTemplate {
 
     pub fn requires_value(&self, index: usize) -> bool {
         matches!(self.defaults[index], Value::Void) && self.dynamic_defaults[index].is_none()
+    }
+
+    /// Whether an `expand$` call is part of the dynamic default of a slot. CLIPS
+    /// loads the template, but refuses an `assert` that needs this default.
+    pub fn defaults_to_expansion(&self, index: usize) -> bool {
+        self.dynamic_defaults[index]
+            .as_ref()
+            .is_some_and(|default| default.expressions.iter().any(is_expansion))
     }
 
     /// Check the expressions that supply a slot as CLIPS does when it parses

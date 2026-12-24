@@ -1214,7 +1214,11 @@ fn eval_sequence(
     Ok(result)
 }
 
-fn query_error(name: &str, actual: impl Into<String>, span: Option<&SourceSpan>) -> EvalError {
+pub(crate) fn query_error(
+    name: &str,
+    actual: impl Into<String>,
+    span: Option<&SourceSpan>,
+) -> EvalError {
     EvalError::TypeError {
         function: name.into(),
         expected: "valid fact-query expression".into(),
@@ -1492,6 +1496,14 @@ fn eval_fact_query_inner(
         ));
     }
     validate_query_predicate(ctx, predicate, name, span, 0)?;
+    let expanded = crate::query_targets::expand_operands(name, predicate, members, |operand| {
+        eval_inner(ctx, operand)
+    })?;
+    let (predicate, members) = expanded
+        .as_ref()
+        .map_or((predicate, members), |(predicate, members)| {
+            (predicate, members)
+        });
     let resolved = crate::query_targets::prepare_query_members(members, |expression, span| {
         let value = eval_inner(ctx, expression)?;
         // A literal restriction names its template where the query was
@@ -3179,6 +3191,21 @@ fn sexpr_atom_to_runtime(
                 column: span.start.column,
             }),
         }),
+        ferric_rules_parser::Atom::MultiGlobalVar(name) => {
+            let span = Some(SourceSpan {
+                line: span.start.line,
+                column: span.start.column,
+            });
+            let global = RuntimeExpr::GlobalVar {
+                name: name.clone(),
+                span: span.clone(),
+            };
+            Ok(RuntimeExpr::Call {
+                name: "expand$".to_string(),
+                args: vec![global],
+                span,
+            })
+        }
         ferric_rules_parser::Atom::Connective(_) => Err(EvalError::UnknownFunction {
             name: "connective".to_string(),
             span: Some(SourceSpan {
@@ -4045,33 +4072,46 @@ fn expand_call_arguments(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
 ) -> Result<Option<Vec<RuntimeExpr>>, EvalError> {
-    if !args
-        .iter()
-        .any(|arg| matches!(arg, RuntimeExpr::Call { name, .. } if name == "expand$"))
-    {
+    if !args.iter().any(is_expansion) {
         return Ok(None);
     }
     let mut expanded = Vec::with_capacity(args.len());
     for arg in args {
-        if let RuntimeExpr::Call { name, args, span } = arg {
-            if name == "expand$" {
-                check_arity_exact("expand$", args, 1, span.as_ref())?;
-                let value = eval_inner(ctx, &args[0])?;
-                let Value::Multifield(fields) = value else {
-                    return Err(EvalError::TypeError {
-                        function: "expand$".into(),
-                        expected: "MULTIFIELD".into(),
-                        actual: generic_value_type_name(&value).into(),
-                        span: span.clone(),
-                    });
-                };
-                expanded.extend(fields.iter().cloned().map(RuntimeExpr::Literal));
-                continue;
-            }
+        match expanded_fields(arg, |argument| eval_inner(ctx, argument))? {
+            Some(fields) => expanded.extend(fields.iter().cloned().map(RuntimeExpr::Literal)),
+            None => expanded.push(arg.clone()),
         }
-        expanded.push(arg.clone());
     }
     Ok(Some(expanded))
+}
+
+/// Whether `argument` is an `expand$` call, which supplies its fields one by one.
+pub(crate) fn is_expansion(argument: &RuntimeExpr) -> bool {
+    matches!(argument, RuntimeExpr::Call { name, .. } if name == "expand$")
+}
+
+/// The fields that `argument` supplies if it is an `expand$` call.
+pub(crate) fn expanded_fields<E: From<EvalError>>(
+    argument: &RuntimeExpr,
+    evaluate: impl FnOnce(&RuntimeExpr) -> Result<Value, E>,
+) -> Result<Option<Box<Multifield>>, E> {
+    let RuntimeExpr::Call { args, span, .. } = argument else {
+        return Ok(None);
+    };
+    if !is_expansion(argument) {
+        return Ok(None);
+    }
+    check_arity_exact("expand$", args, 1, span.as_ref())?;
+    match evaluate(&args[0])? {
+        Value::Multifield(fields) => Ok(Some(fields)),
+        value => Err(EvalError::TypeError {
+            function: "expand$".into(),
+            expected: "MULTIFIELD".into(),
+            actual: generic_value_type_name(&value).into(),
+            span: span.clone(),
+        }
+        .into()),
+    }
 }
 
 pub(crate) fn validate_expanded_arity(

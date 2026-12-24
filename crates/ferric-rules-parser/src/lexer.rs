@@ -39,6 +39,8 @@ pub enum Token {
     MultiVar(String),
     /// Global variable: `?*name*`
     GlobalVar(String),
+    /// Global variable whose fields become arguments of a call: `$?*name*`
+    MultiGlobalVar(String),
     /// `&` (and connective)
     Ampersand,
     /// `|` (or connective)
@@ -348,9 +350,9 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// `?name`, `$?name`, `?*global*`, or a bare `?` or `$?`. Only a letter, a
-    /// non-ASCII character or `*` starts a name; after anything else, as in
-    /// `?1`, the wildcard is a token of its own.
+    /// `?name`, `$?name`, `?*global*`, `$?*global*`, or a bare `?` or `$?`. Only
+    /// a letter, a non-ASCII character or `*` starts a name; after anything else,
+    /// as in `?1`, the wildcard is a token of its own.
     fn lex_variable(&mut self, multiple: bool) {
         let start = self.position;
         if multiple {
@@ -370,9 +372,10 @@ impl<'a> Lexer<'a> {
             .strip_prefix('*')
             .and_then(|name| name.strip_suffix('*'));
         let token = match global {
-            Some(global) if !multiple => Token::GlobalVar(global.to_owned()),
-            _ if multiple => Token::MultiVar(name.to_owned()),
-            _ => Token::SingleVar(name.to_owned()),
+            Some(global) if multiple => Token::MultiGlobalVar(global.to_owned()),
+            Some(global) => Token::GlobalVar(global.to_owned()),
+            None if multiple => Token::MultiVar(name.to_owned()),
+            None => Token::SingleVar(name.to_owned()),
         };
         self.push_token(token, start);
     }
@@ -534,8 +537,8 @@ mod tests {
     fn token_limit_accepts_its_last_token_and_rejects_the_next() {
         // One token of each kind that the lexer builds in its own way.
         for token in [
-            "(", ")", "&", "|", "~", "<-", "?x", "?*g*", "$?x", "1", ".5", "1st", "a", "[a]",
-            "\"s\"",
+            "(", ")", "&", "|", "~", "<-", "?x", "?*g*", "$?x", "$?*g*", "1", ".5", "1st", "a",
+            "[a]", "\"s\"",
         ] {
             let source = format!("{token} {token} {token} ");
             let tokens = limited(&source, 3, 9, false).tokens.unwrap();
@@ -944,8 +947,8 @@ mod tests {
     }
 
     /// The print forms of the tokens of `source`, which the token kinds
-    /// distinguish: `sym:x`, `var:x`, `multi:x`, `global:x`, `inst:x`, `int:1`,
-    /// `float:1.5`, `str:x`, or the delimiter itself.
+    /// distinguish: `sym:x`, `var:x`, `multi:x`, `global:x`, `multiglobal:x`,
+    /// `inst:x`, `int:1`, `float:1.5`, `str:x`, or the delimiter itself.
     fn spell(source: &str) -> Vec<String> {
         let tokens = lex(source, file()).unwrap_or_else(|errors| panic!("{source:?}: {errors:?}"));
         let spell = |token: SpannedToken| match token.token {
@@ -961,6 +964,7 @@ mod tests {
             Token::SingleVar(value) => format!("var:{value}"),
             Token::MultiVar(value) => format!("multi:{value}"),
             Token::GlobalVar(value) => format!("global:{value}"),
+            Token::MultiGlobalVar(value) => format!("multiglobal:{value}"),
             Token::InstanceName(value) => format!("inst:{value}"),
         };
         tokens.into_iter().map(spell).collect()
@@ -1018,7 +1022,18 @@ mod tests {
                 "global:g global:a*b global:M::g global:",
             ),
             ("?* ?*g ?*g*= ?*g*x", "var:* var:*g var:*g*= var:*g*x"),
-            ("$?*g*", "multi:*g*"),
+            (
+                "$?*g* $?*a*b* $?*M::g* $?**",
+                "multiglobal:g multiglobal:a*b multiglobal:M::g multiglobal:",
+            ),
+            (
+                "$?* $?*g $?*g*3 $?g*",
+                "multi:* multi:*g multi:*g*3 multi:g*",
+            ),
+            (
+                "=$?*g* a$?*g* ~$?*g*\"s\"$?*g*;c",
+                "sym:=$?*g* sym:a$?*g* ~ multiglobal:g str:s multiglobal:g",
+            ),
             (
                 "[a] [] [a]b x[a] $[a]",
                 "inst:a sym:[] sym:[a]b sym:x[a] sym:$[a]",

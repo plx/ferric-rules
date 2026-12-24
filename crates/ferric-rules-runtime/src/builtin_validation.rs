@@ -266,9 +266,12 @@ fn result_types(name: &str) -> Option<ValueTypes> {
 /// An explicit sequence expansion settles the number and types of a call's
 /// arguments when it runs. CLIPS then knows nothing of the call's result.
 pub(crate) fn expands_sequence(call: &FunctionCall) -> bool {
-    call.args
-        .iter()
-        .any(|arg| matches!(arg, ActionExpr::FunctionCall(inner) if inner.name == "expand$"))
+    call.args.iter().any(is_expansion)
+}
+
+/// Whether an argument supplies the fields of a multifield one by one.
+pub(crate) fn is_expansion(argument: &ActionExpr) -> bool {
+    matches!(argument, ActionExpr::FunctionCall(expansion) if expansion.name == "expand$")
 }
 
 /// The types that the value of `expression` can have, or `None` if CLIPS does

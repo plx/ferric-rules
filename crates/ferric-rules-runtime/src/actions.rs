@@ -14,6 +14,7 @@ use ferric_rules_core::token::Token;
 use ferric_rules_core::{EncodingError, FactBase, FactId, SymbolTable, Value};
 use ferric_rules_parser::{Action, ActionExpr, FunctionCall, LiteralKind, LiteralValue};
 
+use crate::builtin_validation::is_expansion;
 use crate::evaluator::{CompactFactBinding, EvalError};
 use crate::query_cursor::{ActionQueryCursor, QueryCandidate};
 use crate::tracing_support::{ferric_event, ferric_span};
@@ -1262,10 +1263,6 @@ fn execute_single_action(
     }
 }
 
-fn is_expansion(argument: &ActionExpr) -> bool {
-    matches!(argument, ActionExpr::FunctionCall(expansion) if expansion.name == "expand$")
-}
-
 /// Clone the metadata used by temporary action binding frames.
 ///
 /// Clones the parts needed for loop body execution.  `runtime_actions` is
@@ -1546,6 +1543,12 @@ fn execute_query_action_inner(
         0,
     )
     .map_err(ActionError::from)?;
+    let expanded = crate::query_targets::expand_operands(name, query, bindings, |operand| {
+        eval_env.eval_runtime_expr(token, rule_info, operand, context)
+    })?;
+    let (query, bindings) = expanded
+        .as_ref()
+        .map_or((query, bindings), |(query, bindings)| (query, bindings));
     let members = crate::query_targets::prepare_query_members(bindings, |expression, span| {
         let value = eval_env.eval_runtime_expr(token, rule_info, expression, context)?;
         context

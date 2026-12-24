@@ -2897,15 +2897,20 @@ impl Engine {
             let template = &self.template_defs[template];
             let slots = self.validate_asserted_slots(template, &fact.args, &fact.span)?;
             for (index, name) in template.slot_names.iter().enumerate() {
-                if template.requires_value(index) && !slots.iter().any(|(slot, _)| *slot == index) {
-                    return Err(Self::compile_error_at(
-                        &fact.span,
-                        &format!(
-                            "slot `{name}` in template `{}` requires a value because of its (default ?NONE) attribute",
-                            template.name
-                        ),
-                    ));
+                if slots.iter().any(|(slot, _)| *slot == index) {
+                    continue;
                 }
+                let reason = if template.requires_value(index) {
+                    "requires a value because of its (default ?NONE) attribute"
+                } else if template.defaults_to_expansion(index) {
+                    "requires a value: its default is a sequence operator, which `assert` does not take ([EXPRNPSR4])"
+                } else {
+                    continue;
+                };
+                return Err(Self::compile_error_at(
+                    &fact.span,
+                    &format!("slot `{name}` in template `{}` {reason}", template.name),
+                ));
             }
         }
         Ok(())
@@ -3442,15 +3447,16 @@ impl Engine {
         Ok(())
     }
 
-    fn allows_sequence_arguments(name: &str) -> bool {
+    pub(crate) fn allows_sequence_arguments(name: &str) -> bool {
         !matches!(
             name,
             "progn" | "return" | "expand$" | "assert" | "modify" | "duplicate"
         )
     }
 
-    /// Explicit sequence operators are arguments of ordinary calls, never
-    /// body actions, control-form operands, or fact/slot syntax fields.
+    /// Explicit sequence operators are arguments of ordinary calls and operands of
+    /// queries, never body actions, operands of other control forms, or fact/slot
+    /// syntax fields.
     fn validate_sequence_expansion(
         &self,
         expression: &ActionExpr,
@@ -3481,9 +3487,11 @@ impl Engine {
                         .map(|child| (child, children_allowed, children_return_allowed)),
                 );
             } else {
+                // Of the control forms, only a query is an ordinary call to CLIPS.
+                let is_query = matches!(expression, ActionExpr::QueryAction { .. });
                 let (operands, body) = operands_and_body(expression);
                 pending.extend(body.into_iter().map(|child| (child, false, return_allowed)));
-                pending.extend(operands.into_iter().map(|child| (child, false, false)));
+                pending.extend(operands.into_iter().map(|child| (child, is_query, false)));
             }
         }
         Ok(())
@@ -5803,7 +5811,7 @@ impl Engine {
                     name: name.clone(),
                     offset: 0,
                 },
-                Atom::GlobalVar(_) | Atom::Connective(_) => return None,
+                Atom::GlobalVar(_) | Atom::MultiGlobalVar(_) | Atom::Connective(_) => return None,
             });
         }
         let [function, first, second] = expr.as_list()? else {

@@ -509,6 +509,7 @@ mod tests {
             Token::SingleVar(name) => FieldToken::Other(bytes(format!("?{name}"))),
             Token::MultiVar(name) => FieldToken::Other(bytes(format!("$?{name}"))),
             Token::GlobalVar(name) => FieldToken::Other(bytes(format!("?*{name}*"))),
+            Token::MultiGlobalVar(name) => FieldToken::Other(bytes(format!("$?*{name}*"))),
         }
     }
 

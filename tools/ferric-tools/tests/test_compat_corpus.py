@@ -699,6 +699,7 @@ RELATION_NOTICES = (
     "\n[EXPRNPSR1] A function name must be a symbol\n"
     "\n[EXPRNPSR2] Expected a constant, variable, or expression.\n"
     "\n[EXPRNPSR3] Missing function declaration for no::fun$.\n"
+    "[EXPRNPSR4] $ Sequence operator not a valid argument for progn$.\n"
     "\n[PRCDRPSR2] The return function is not valid in this context.\n"
     "\n[PRCDRPSR2] The break function not valid in this context.\n"
     "\n[PRCDRPSR3] Duplicate case found in switch function.\n"
@@ -729,6 +730,7 @@ def test_relation_notices_require_opt_in_and_remain_in_captured_output():
         "\n[PATTERN1] The symbol or has special meaning\nand may not be used as a rule name.\n",
         "\n[MODULDEF1] different notice\n",
         "\n[EXPRNPSR3] Missing function declaration for nofun. Another notice.\n",
+        "[EXPRNPSR4] $ Sequence operator is fine.\n",
         "[TMPLTDEF1] Invalid slot z not defined in corresponding deftemplate t.\n",
         "\n[PRNTUTIL2] Syntax Error:  Check appropriate syntax for RHS patterns.\n",
     ],

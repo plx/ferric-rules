@@ -7,11 +7,11 @@
 //! `lex_first` and `lex_at` on concrete sources (with a symbolic start line
 //! and column for `lex_at`). The independent specifications are: a
 //! line/column count from the documented line-ending rule (CR, LF and CRLF
-//! each end one line, lexer.rs:282 and docs/compatibility.md; a column
+//! each end one line, lexer.rs:284 and docs/compatibility.md; a column
 //! counts characters); CLIPS 6.30's symbol characters (printable ASCII
 //! except `<"()&|~;`, as documented for
 //! `numeric_scanner::is_symbol_continuation`); CLIPS 6.30 `ScanString`'s
-//! escape rule (a backslash makes the next character literal, as lexer.rs:326
+//! escape rule (a backslash makes the next character literal, as lexer.rs:328
 //! and docs/compatibility.md document); and declarative maximal-munch
 //! descriptions of each token.
 //!
@@ -50,10 +50,11 @@
 //!   `lex_variable_reads_multifield_names`: a name starts with a letter, a
 //!   non-ASCII character or `*`, and is then the maximal run of symbol
 //!   characters; after anything else the `?` or `$?` is a token of its own,
-//!   with an empty name. `?` before a run that starts and ends with `*`, two
-//!   characters at least, is the global of the text in between [the templates
-//!   `?ca`, `?a<c`, `?*acb*`, `?*a:cb`, `$?ca` and `$?a<c` for every `c` in a
-//!   letter, `*`, `:`, `<`, `-`, space, `é`; concrete].
+//!   with an empty name. A run that starts and ends with `*`, two characters
+//!   at least, is the global of the text in between: a `GlobalVar` after `?`,
+//!   a `MultiGlobalVar` after `$?` [the templates `?ca`, `?a<c`, `?*acb*`,
+//!   `?*a:cb`, `$?ca` and `$?a<c` for every `c` in a letter, `*`, `:`, `<`,
+//!   `-`, space, `é`; concrete].
 //! - `lex_symbol_spelling_is_the_maximal_source_text`: a symbol's spelling
 //!   is exactly the source text, its first character and the maximal run of
 //!   symbol characters after it, and is the `InstanceName` of the text between
@@ -72,7 +73,7 @@
 //!   count; and `lex_first` returns exactly the tokens of the first
 //!   expression (up to the first token at which the count of `(` minus `)`
 //!   is at most zero) [three concrete sources covering every token kind but
-//!   `Float`, CR, LF and CRLF, comments, escapes and `é`]. These do not
+//!   `Float` and `MultiGlobalVar`, CR, LF and CRLF, comments, escapes and `é`]. These do not
 //!   look at token kinds or values.
 //! - `lex_whole_source_nested_expression`: the same on `((a)b)c`, where
 //!   `lex_first` must track nesting depth (6 of 7 tokens).
@@ -182,7 +183,7 @@ fn as_source(bytes: &[u8]) -> &str {
 }
 
 /// Independent line/column count at byte `offset` of `bytes`, from the
-/// lexer's line-ending rule (CR, LF and CRLF each end one line: lexer.rs:282
+/// lexer's line-ending rule (CR, LF and CRLF each end one line: lexer.rs:284
 /// "CRLF is one line ending", docs/compatibility.md "Comments end at CR or
 /// LF, including files that use CR-only line endings"): the line is 1 plus
 /// the number of line endings before `offset`; the column is 1 plus the
@@ -333,7 +334,7 @@ fn comment_byte(b: u8) -> bool {
     matches!(b, b'a' | b' ' | b';' | b'"' | b'\n' | b'\r') || E_ACUTE.contains(&b)
 }
 
-/// After the dispatcher consumes `;` (lexer.rs:173), `skip_comment` stops at
+/// After the dispatcher consumes `;` (lexer.rs:175), `skip_comment` stops at
 /// the first CR or LF (which it leaves for the dispatcher) or at the end of
 /// input, emits nothing, and keeps the position consistent [every valid
 /// 5-byte source starting with `;` over the alphabet].
@@ -445,7 +446,7 @@ fn any_ascii_byte() -> u8 {
 }
 
 /// Runs `lex_string` on `source` (which starts with `"`, the dispatcher's
-/// precondition at lexer.rs:181) and checks the outcome against the oracle:
+/// precondition at lexer.rs:183) and checks the outcome against the oracle:
 /// a terminated literal yields one `String` token with the decoded content,
 /// spanning the opening through the closing quote; an unterminated one
 /// yields one `UnterminatedString` error spanning to the end of input;
@@ -617,12 +618,12 @@ fn lex_one<'a>(source: &'a str, method: fn(&mut Lexer<'a>)) -> (Lexer<'a>, usize
 }
 
 /// `lex_variable` on `source`, which starts with `?`, or with `$?` when
-/// `multiple` (the dispatcher's precondition at lexer.rs:185 and :186): one
+/// `multiple` (the dispatcher's precondition at lexer.rs:187 and :188): one
 /// token from the start to the lexer's next character. If the character after
 /// the `?` starts a name, the name is the maximal run of symbol characters from
 /// there; otherwise it is empty and the token ends after the `?`. A run of two
-/// characters or more that starts and ends with `*` is, after a lone `?`, the
-/// `GlobalVar` of what is in between.
+/// characters or more that starts and ends with `*` is the `GlobalVar`, or after
+/// `$?` the `MultiGlobalVar`, of what is in between.
 fn check_variable(source: &str, multiple: bool) -> usize {
     let bytes = source.as_bytes();
     let start = if multiple { 2 } else { 1 };
@@ -645,11 +646,15 @@ fn check_variable(source: &str, multiple: bool) -> usize {
             assert!(bytes_equal(name.as_bytes(), &bytes[start..end]));
         }
         Token::MultiVar(name) => {
-            assert!(multiple);
+            assert!(multiple && !starred);
             assert!(bytes_equal(name.as_bytes(), &bytes[start..end]));
         }
         Token::GlobalVar(name) => {
             assert!(!multiple && starred);
+            assert!(bytes_equal(name.as_bytes(), &bytes[start + 1..end - 1]));
+        }
+        Token::MultiGlobalVar(name) => {
+            assert!(multiple && starred);
             assert!(bytes_equal(name.as_bytes(), &bytes[start + 1..end - 1]));
         }
         _ => panic!("lex_variable emits a variable"),
@@ -719,7 +724,7 @@ fn lex_variable_reads_multifield_names() {
 }
 
 /// `lex_symbol` on `source`, whose first character is one the dispatcher
-/// hands it (a symbol character or `<`: lexer.rs:196 and :197): one token from
+/// hands it (a symbol character or `<`: lexer.rs:198 and :199): one token from
 /// the start to the lexer's next character, which ends the maximal run of
 /// symbol characters after the first one. It is the `InstanceName` of the text
 /// between the brackets exactly when it is longer than two bytes, starts with
@@ -765,7 +770,7 @@ fn lex_symbol_spelling_is_the_maximal_source_text() {
 
 /// The boundaries the templates above never reach: `?*` alone is a local
 /// variable, `?**` a global with an empty name, an inner `*` belongs to the
-/// name of a global and does not make one, `$?` never names a global, module
+/// name of a global and does not make one, `$?*a*` is a global to expand, module
 /// separators and operators are symbol text, and `[]` (two bytes) is a
 /// `Symbol`, not an empty `InstanceName` (see `check_variable` and
 /// `check_symbol`).

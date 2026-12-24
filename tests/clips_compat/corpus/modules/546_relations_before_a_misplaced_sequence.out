@@ -1,0 +1,83 @@
+[EXPRNPSR4] $ Sequence operator not a valid argument for assert.
+
+ERROR:
+(defrule MAIN::bad
+   (a1 1)
+   =>
+   (assert (a2 $?*g*))
+[EXPRNPSR4] $ Sequence operator not a valid argument for if.
+
+ERROR:
+(defrule MAIN::bad
+   (b1 1)
+   =>
+   (if $?*g*
+      then
+      (assert (b2 1))
+      else
+      (assert (b3 1)))
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for defrule.
+
+ERROR:
+(defrule MAIN::bad
+   (c1 $?*g*
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for bind function.
+
+ERROR:
+(defrule MAIN::bad
+   =>
+   (bind $?*g*
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn.
+
+ERROR:
+(defrule MAIN::bad
+   =>
+   $?*g*
+   (assert (e1 1))
+   )
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn.
+
+ERROR:
+(defrule MAIN::bad
+   =>
+   (progn
+      (assert (f1 1))
+      $?*g*)
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn.
+
+ERROR:
+(deffunction MAIN::bad
+   ()
+   (while TRUE do
+      $?*g*
+      (assert (g1 1))
+      )
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn.
+
+ERROR:
+(deffunction MAIN::bad
+   ()
+   $?*g*
+   (assert (h1 1))
+   )
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for fact-set query function.
+
+ERROR:
+(deffunction MAIN::bad
+   ()
+   (do-for-fact ((?f item))
+      (assert (i1 1))
+      $?*g*
+      (assert (i2 1)))
+[EXPRNPSR4] $ Sequence operator not a valid argument for assert.
+
+ERROR:
+(defrule MAIN::bad
+   =>
+   (assert (dynamic (n (assert (j1 1))))
+           (j2 1))
+(initial-fact item dynamic a1 a2 b1 b2 b3 c1 e1 f1 g1 h1 i1 i2 j1 j2 k1)

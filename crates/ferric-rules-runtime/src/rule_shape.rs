@@ -465,6 +465,8 @@ fn expression_complexity(expression: &SExpr) -> u16 {
         return 0;
     };
     match parts.first().and_then(SExpr::as_symbol) {
+        // CLIPS puts another call around one whose arguments it has to expand.
+        Some(_) if parts.iter().any(SExpr::is_expansion) => 1,
         Some("and" | "or" | "not") => parts[1..].iter().fold(0_u16, |cost, child| {
             cost.wrapping_add(expression_complexity(child)) & COMPLEXITY_MASK
         }),
@@ -536,6 +538,12 @@ mod tests {
             ("(u ?x) (test (> ?x 0))", 2),
             ("(u ?x) (test (> ?x 0)) (test (< ?x 10))", 3),
             ("(u ?x) (not (test (< ?x 0)))", 2),
+            // An expansion makes one call of a boolean combination.
+            ("(u ?x) (test (and TRUE ?*s*))", 1),
+            ("(u ?x) (test (and $?*s* (> ?x 0) (< ?x 5)))", 2),
+            ("(u ?x) (test (or (expand$ ?*s*) (> ?x 0) (< ?x 5)))", 2),
+            ("(u ?x) (test (not (and $?*s* (> ?x 2) (< ?x 2))))", 2),
+            ("(u ?x&:(and (> ?x 1) $?*s*)|1)", 3),
         ] {
             assert_eq!(complexity(lhs), expected, "{lhs}");
         }

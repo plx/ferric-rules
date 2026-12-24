@@ -1,0 +1,43 @@
+; $?*g* supplies the fields of ?*g* one by one, as (expand$ ?*g*) does.
+(defglobal ?*pair* = (create$ 1 2)
+           ?*none* = (create$)
+           ?*names* = (create$ x y)
+           ?*mixed* = (create$ a "b c" [d] 1.5)
+           ?*list* = (create$ $?*pair* 3 $?*none* $?*pair*)
+           ?*sum* = (+ $?*list*)
+           ?*kept* = 7)
+(deftemplate item (slot total (default-dynamic (+ $?*pair*))) (multislot rest (default (create$ 0 $?*pair*))))
+(deffunction second (?a ?b) ?b)
+(deffunction reversed (?first $?others) (create$ $?others ?first))
+(defmethod kind ((?a INTEGER) (?b INTEGER)) (create$ two $?*pair*))
+(defmethod kind ((?a MULTIFIELD)) one)
+(defmethod kind ((?a SYMBOL) ($?b LEXEME (= 3 (length$ (create$ ?a $?*pair*))))) lexemes)
+(deffacts start (values (create$ $?*pair* end)) (item))
+(defrule calls
+   (declare (salience (* 10 $?*pair*)))
+   =>
+   (printout t (+ $?*pair*) " " (create$ 0 $?*pair* 3) " " (- $?*pair* 5) " " ?*list* " " ?*sum* crlf)
+   (printout t (second $?*pair*) (reversed $?*mixed*) (kind $?*pair*) (kind ?*pair*) (kind $?*names*) crlf)
+   (printout t (create$ $?*none* $?*mixed* $?*none*) (str-cat $?*mixed*) (nth$ $?*none* 2 ?*mixed*) crlf)
+   (printout t $?*pair* ":" $?*none* ":" ?*pair* ":" $?*mixed* crlf)
+   (printout t (sort > $?*list*) (funcall + $?*pair*) (and TRUE $?*pair*) (< 0 $?*pair* 9) crlf))
+(defrule binds
+   (declare (salience 10))
+   =>
+   (bind ?x $?*pair*)
+   (bind ?y 0 $?*pair* 3)
+   (bind ?*list* $?*mixed* $?*pair*)
+   (bind ?*kept* 8)
+   (bind ?*kept* $?*none*)
+   (printout t ?x ?y ?*list* ?*kept* crlf)
+   (bind ?*pair* (rest$ ?*pair*))
+   (printout t (create$ $?*pair*) (create$ (bind ?*pair* 5 6) $?*pair*) (create$ $?*pair*) crlf))
+(defrule facts
+   (values $?v)
+   (item (total ?t) (rest $?r))
+   =>
+   (printout t $?v " " ?t " " $?r crlf)
+   (assert (item (rest (create$ $?*pair* $?*pair*))))
+   (assert (more (length$ (create$ $?*mixed*)) (create$ $?*mixed*))))
+(defrule more (more $?m) => (printout t "more " $?m crlf))
+(defrule item (item (total ?t&~3) (rest $?r)) => (printout t "item " ?t $?r crlf))

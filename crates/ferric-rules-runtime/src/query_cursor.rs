@@ -203,8 +203,8 @@ impl ActionQueryCursor {
         members: Vec<ResolvedQueryMember>,
         engine: &mut Engine,
     ) -> Result<Self, EvalError> {
-        if members.is_empty() || members.iter().any(|member| member.targets.is_empty()) {
-            return Err(invalid_query("query requires nonempty members and targets"));
+        if members.is_empty() {
+            return Err(invalid_query("query requires nonempty members"));
         }
         // Restrictions were all resolved before checking whether the product is empty.
         let finished = members.iter().any(|member| {

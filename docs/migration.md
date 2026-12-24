@@ -791,6 +791,9 @@ the earlier rules need changes:
 - `?1`, `?_x` and `?-x` are the wildcard `?` followed by another field. Start the
   name of a variable with a letter.
 - `?*a*b*` is one global. `?*a` is a local variable named `*a`, not a global.
+- `$?*a*` is the global `?*a*`, whose fields become arguments of the call around it.
+  It used to be a local variable named `*a*`, and is no longer accepted as a
+  parameter or in a pattern. Rename such a variable.
 - `?` and `$?` are rejected as an argument, as a field of a fact, and as the name
   of a parameter, a loop variable or a fact address.
 - `(& ...)`, `(| ...)` and `(~ ...)` no longer call `and`, `or` and `not`.
@@ -824,7 +827,8 @@ read as slots, so that a slot may be called `if` or `while`.
 
 In the parser, `Token` and `Connective` lost `Colon`, `Equals` and `LeftArrow` /
 `Assign`; these tokens are now `Symbol`s. A name such as `?x:n` is one
-`SingleVar` atom instead of three atoms.
+`SingleVar` atom instead of three atoms. `Token` and `Atom` have a new variant
+`MultiGlobalVar` for `$?*name*`.
 
 ## Pre-1.0 recoverable notices
 

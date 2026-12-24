@@ -199,7 +199,13 @@ fn is_literal(field: &SExpr) -> bool {
     match field.as_atom() {
         Some(Atom::Symbol(symbol)) => symbol != "=",
         Some(Atom::Integer(_) | Atom::Float(_) | Atom::String(_) | Atom::InstanceName(_)) => true,
-        Some(Atom::SingleVar(_) | Atom::MultiVar(_) | Atom::GlobalVar(_) | Atom::Connective(_))
+        Some(
+            Atom::SingleVar(_)
+            | Atom::MultiVar(_)
+            | Atom::GlobalVar(_)
+            | Atom::MultiGlobalVar(_)
+            | Atom::Connective(_),
+        )
         | None => false,
     }
 }
