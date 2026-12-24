@@ -998,6 +998,36 @@ fn the_splits_that_a_pattern_keeps_count() {
     assert_stopped(&mut engine, 100);
 }
 
+/// The matches of a pattern with multifields that count while nothing joins them, by
+/// the tests on its fields.
+#[test]
+fn a_pattern_keeps_its_splits_only_for_tests_that_need_them() {
+    for (condition, kept) in [
+        ("(seq $? ?y $?)", 0),
+        ("(seq $? ?y&~?x $?)", 0),
+        ("(seq $? ?y&:(> ?y ?x) $?)", 10),
+        ("(seq $? ?y $?) (test (> ?y ?x))", 10),
+        ("(seq $? ?y $?) (test (> ?y (+ ?x 1)))", 10),
+        ("(seq $? ?y&:(numberp ?y) $?)", 10),
+        ("(seq $? ?y&:(= ?y ?x) $?)", 0),
+        ("(seq $? ?y $?) (test (> (abs ?y) ?x))", 0),
+        ("(seq $? ?y $?) (test (neq ?y ?x))", 0),
+        ("(seq $? ?y $?) (test (> ?y 3))", 0),
+        ("(not (and (seq $? ?y $?) (test (neq ?y 3))))", 10),
+        ("(not (seq $? ?y&:(= ?y ?x) $?))", 10),
+        ("(not (seq $? ?x $?))", 0),
+    ] {
+        let mut engine = limited(100);
+        let rule = format!("(defrule r (never ?x) {condition} =>)");
+        engine.load_str(&rule).unwrap();
+        engine
+            .load_str("(assert (seq 0 1 2 3 4 5 6 7 8 9))")
+            .unwrap();
+        assert_eq!(engine.rete().partial_matches(), kept, "{condition}");
+        assert_consistent(&engine);
+    }
+}
+
 /// A late rule that needs matches of a known pattern in a memory of its own takes
 /// them over, or finds them, only as far as the limit allows.
 #[test]

@@ -11,8 +11,8 @@ For the exhaustive construct-by-construct specification, see [`docs/compatibilit
 
 Day-to-day verification relies on differential testing against a pinned CLIPS 6.30 reference container:
 
-- **Granular golden corpus ([`tests/clips_compat/corpus/`](https://github.com/plx/ferric-rules/blob/main/tests/clips_compat/corpus/README.md)):** Roughly 1,500 small `.clp` programs paired with exact CLIPS 6.30 output goldens. Around 1,245 conforming programs (including ~230 expected load or runtime error cases) must match CLIPS 6.30 output byte-for-byte on normal execution, and again after a CBOR and JSON snapshot round-trip.
-- **Pinned gap characterizations:** Roughly 24 corpus cases exercise known behavioral differences or stricter load-time boundaries. Each records `ferric-rules`'s exact current output or located load error so behavior cannot drift in either direction without an explicit review.
+- **Granular golden corpus ([`tests/clips_compat/corpus/`](https://github.com/plx/ferric-rules/blob/main/tests/clips_compat/corpus/README.md)):** Roughly 1,800 small `.clp` programs paired with exact CLIPS 6.30 output goldens. Around 1,780 conforming programs (including ~460 expected load or runtime error cases) must match CLIPS 6.30 output byte-for-byte on normal execution, and again after a CBOR and JSON snapshot round-trip.
+- **Pinned gap characterizations:** 20 corpus cases exercise known behavioral differences or stricter load-time boundaries. Each records `ferric-rules`'s exact current output or located load error so behavior cannot drift in either direction without an explicit review.
 - **Multi-step scenario checks:** A separate suite of 57 multi-step scenarios compares working-memory and execution observations directly against the CLIPS 6.30 container on every pull request.
 
 Passing these suites gives good regression coverage for the paths they exercise, though any existing CLIPS rule set being ported should still be checked against the exclusions and boundaries below.

@@ -497,6 +497,20 @@ earlier pattern, such as `(a ?x) (b ?y) (test (> ?y ?x))`, now runs as a native
 comparison, like the constraint `?y&:(> ?y ?x)`. The diagnostic of an error in it
 therefore no longer ends in a location such as `at line 1:33`.
 
+A test CE after a `not` or `exists` runs again when what decided the condition goes
+or, as long as the test fails, for every further fact that could decide it. A test
+that prints or counts can therefore do so more often than before, like in CLIPS
+([Test CEs after a negated or existential condition](compatibility.md#test-ces-after-a-negated-or-existential-condition)).
+
+The [limit on partial matches](compatibility.md#limit-on-partial-matches),
+`max_partial_matches`, counts more than before, so hosts may have to raise a tight
+one. It now includes what a `not` or `exists` over several conditions lists, and
+every way in which a fact matches a pattern with multifields if a test CE orders one
+of its fields and a variable of an earlier pattern, as in
+`(p ?x) (seq $? ?y $?) (test (> ?y ?x))`. Such a pattern now keeps these matches in
+memory as soon as the fact is there, as in CLIPS, but not for a test CE that is not
+just a comparison, such as `(test (> (abs ?y) ?x))`.
+
 Hosts that build `ferric_rules_core` rules themselves need these changes:
 
 - `CompilablePattern::conditions` holds `MatchCondition`s: the index of the
@@ -521,14 +535,22 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
 - `BetaNode::Join` has a new field, `host_tests`, `BetaNode::Predicate` has it
   instead of `rule`, `condition_index` and `own_join`, `BetaNode::Terminal` has
   `variables`, and `BetaNode::Ncc` has `exists`, `correlated` and `passing`.
+- `MatchSearch` has `matching` and `passing` instead of `conditions`: the tests on a
+  match of the pattern, and those that the partial match has to pass after that. Both
+  are `HostTests`, which list each rule that has the tests as a `TestOwner`.
 - `BetaNetwork::create_ncc_node` creates the partner and the memory as well, so
   `create_ncc_partner`, `set_ncc_partner`, `allocate_ncc_memory` and
   `link_ncc_after_subnetwork` are gone. `create_predicate_node` takes the tests as
-  `HostTests`.
+  `HostTests`. `create_terminal_node_with_complexity` is gone too, because a terminal
+  also records the variables of its rule. A rule has one terminal only.
 - `NccMemory` tracks which result holds which partial match, by the variables that
   they agree on, and has other methods.
 - `MatchHost::is_fixed` is a new method that tells whether the outcome of a
   condition can change. The default, `false`, is always right.
+- The hidden snapshot checks take more: `ReteNetwork::validate_snapshot_rules` and
+  `validate_snapshot_rules_checked` a closure that returns `RuleMetadata` instead of
+  a tuple, and `ReteCompiler::validate_snapshot` and `validate_snapshot_checked` the
+  symbol table.
 
 ## Pre-1.0 snapshot schema 23
 
@@ -1147,7 +1169,7 @@ Review your CLIPS codebase for features that Ferric does not support:
   cancel first, and `and`/`or` groups do not count.
   Snapshot validation allows eight compiled NCC dependency levels, enough for
   every rule within the four-level source limit (each `exists` compiles to a
-  double negation). See
+  double negation at most). See
   [the compatibility limits](compatibility.md#source-and-compiled-network-limits).
 
 If your rules use only `defrule`, `deftemplate`, `deffacts`, `deffunction`,

@@ -1,14 +1,14 @@
 # Granular CLIPS compatibility corpus
 
 This is a systematic discovery and characterization suite for Ferric's targeted
-CLIPS subset. Its 1845 small programs progress from individual features to
+CLIPS subset. Its 1848 small programs progress from individual features to
 boundary cases and controlled interactions. Each program has a nonempty,
-CLIPS-verified output oracle. There are 1822 clean conformance cases, 484 of which
+CLIPS-verified output oracle. There are 1825 clean conformance cases, 484 of which
 reproduce a CLIPS error, and 23 active characterizations of documented
 differences: CLIPS output that is not UTF-8, malformed `format` directives,
 conditions that CLIPS decides wrongly, sequence expansions that it handles wrongly,
-actions that it completes in spite of an evaluation error, and the limit of four
-nested quantifiers.
+actions that it completes in spite of an evaluation error, the limit of four nested
+quantifiers, and the order of rules that place the `$?` of one pattern differently.
 
 This is broad coverage, not a proof of complete CLIPS equivalence. The explicit
 [coverage matrix](COVERAGE.md) records what is exercised, excluded, or still needs

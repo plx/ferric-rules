@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1845
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1848
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -752,8 +752,8 @@ it, so rules that differ only in a test have joins of their own. The names of
 variables, and which fields are bound to variables at all, make no difference. A
 constraint `(b ?y&:(> ?y ?x))` is the same as `(b ?y) (test (> ?y ?x))`, and
 consecutive test CEs are the same as one `and` of them, but `(> ?y ?x)` and
-`(< ?x ?y)` are different tests. Of the rules that share a join, the newest is
-visited first.
+`(< ?x ?y)` are different tests. So is `(f ?y)` in two modules that each define their
+own `f`. Of the rules that share a join, the newest is visited first.
 
 There is one exception. If a slot has a single `$?` or `$?x`, CLIPS does not see
 where it stands among fields without a constraint, so `(a ? $?)` and `(a $? ?x)`
@@ -1243,12 +1243,12 @@ their field rather than to rule alternatives. The estimate may reject an
 unusually redundant `or` CE expression that could be optimized to less work;
 Ferric does not perform that optimization implicitly.
 
-Each compiled rule allows at most 64 condition nodes, counting predicates and
-nested NCC wrappers/children, and each alpha path allows at most 64 constant
-tests, including the children of compound field tests. When a pattern's
-field disjunctions would take it past that alpha budget, the widest ones are
-evaluated as calls instead. These bounds keep recursive propagation practical
-without adding a resumable execution subsystem.
+Each compiled rule allows at most 64 conditions, counting groups and what is in
+them. Test CEs after a positive pattern belong to it and do not count, but all others
+do. Each alpha path allows at most 64 constant tests, including the children of
+compound field tests. When a pattern's field disjunctions would take it past that
+alpha budget, the widest ones are evaluated as calls instead. These bounds keep
+recursive propagation practical without adding a resumable execution subsystem.
 Boundary regressions exercise combined alpha
 and beta depth, assertion, run, reset, and retraction on a 512 KiB native stack.
 Over-limit constructs fail before installation; previously installed rules and
@@ -1289,9 +1289,11 @@ rules or the facts. It counts what the match network holds at a time:
   take what they would take elsewhere. Rules whose test CEs after the `not` or
   `exists` differ share those conditions, but not the rest;
 - one for each way in which a fact matches a pattern with multifields, if the pattern
-  has a constraint that calls a function or orders numbers, or stands in a `not` or
-  `exists` with a test CE. Ferric keeps these like CLIPS, also while no other
-  condition of the rule holds.
+  has a constraint that orders numbers or that calls a function with its own fields
+  only, if a test CE after it orders one of its fields and a variable of an earlier
+  pattern, as in `(p ?x) (seq $? ?y $?) (test (> ?y ?x))`, or if it stands in a `not`
+  or `exists` and has a test CE or any constraint that calls a function. Ferric keeps
+  these like CLIPS, also while no other condition of the rule holds.
 
 An operation that needs more than the limit stops there, whether it asserts or
 retracts a fact, defines a rule, resets the engine or fires a rule:
@@ -1659,6 +1661,12 @@ built-in wherever it is visible.
 
 Defining a `deffunction` and `defgeneric` with the same name in the same
 module is a compile error with a diagnostic message.
+
+A module can still see one of each from two other modules. A call then runs the
+generic function, as in CLIPS. CLIPS decides this when it loads the call, but Ferric
+when the call runs. A generic function that is defined after a rule therefore takes
+over its calls, and also those of rules in other modules that share a test with it,
+even if they see only the deffunction.
 
 ---
 
@@ -2741,7 +2749,7 @@ The following features are explicitly out of scope.
 | `Simplicity` strategy | Deferred | Until fully specified |
 | `Complexity` strategy | Deferred | Until fully specified |
 | `Random` strategy | Deferred | Until fully specified |
-| General cross-engine tie equivalence | Partial | Depth/breadth traversal and blocker history match the covered cases; identical negative/NCC node sharing remains a documented boundary, shared by LEX/MEA ties whose recency and specificity are also equal |
+| General cross-engine tie equivalence | Partial | Depth/breadth traversal and blocker history match the covered cases, with rules that share positive, `not` and `exists` conditions and groups. Two boundaries remain, also for LEX/MEA ties whose recency and specificity are equal: the order in which a rule that is added over existing facts receives matches that CLIPS keeps in a hash table, and rules that place the `$?` of one pattern differently (see [Activation Ordering Contract](#activation-ordering-contract)) |
 | Truth maintenance (`logical` CE) | Explicitly rejected | Logical support is outside the current supported subset; no performance claim is implied |
 | More than four nested `not`/`exists`/`forall` operators | Not supported | Reduce combined source nesting depth |
 | File routers (`open` and file-backed logical-name I/O) | Not supported | `close` finds no open file and returns FALSE; use host I/O, captured output, `load-facts`, or `save-facts` |
