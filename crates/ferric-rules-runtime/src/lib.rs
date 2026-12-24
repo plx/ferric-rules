@@ -71,6 +71,7 @@ mod query_source_order;
 mod query_targets;
 mod query_validation;
 mod random;
+mod retired_facts;
 pub mod router;
 mod rule_shape;
 #[cfg(feature = "serde")]

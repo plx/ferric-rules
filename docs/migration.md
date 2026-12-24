@@ -241,9 +241,9 @@ Action queries return their last body value, `FALSE` when no body runs, or no
 value after `break`. Ordinary action queries stop selecting members after a
 reset; delayed queries retain their captured tuples and slot values. Old
 addresses remain stale. Mutation during rule match conditions remains
-unsupported, including through called functions. Modify/duplicate of already
-stale addresses cannot recover their old fact contents; retain field values
-explicitly when constructing a replacement.
+unsupported, including through called functions. Modify/duplicate can copy a
+fact that the same rule or top-level command has retracted. Later its contents
+are gone; retain field values explicitly when constructing a replacement then.
 
 ## Typed fact addresses
 
@@ -272,8 +272,8 @@ its targets at a negative index, and stops the rule for a wrong-type target
 after retracting the rest; later deffunction and generic-function targets are
 not called, while other targets are still retracted, including builtin targets
 such as `progn$`, `switch`, and `funcall` that CLIPS 6.30 skips. `modify` and
-`duplicate` given a missing index do nothing; negative indices, stale
-addresses, and wrong-type targets stop the rule.
+`duplicate` given a missing index do nothing; negative indices, wrong-type
+targets, and addresses of facts that an earlier rule retracted stop the rule.
 `FactAddress` equality uses the assertion identity and working-memory epoch, so
 stale addresses cannot alias facts created after reset.
 
@@ -536,6 +536,10 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
   names is in use, so it cannot be redefined.
 - Every new activation takes one draw from the stream that `random` reads, so
   asserting facts between `seed` and `random` changes the numbers.
+- `modify` and `duplicate` of an ordered fact return `FALSE` and do nothing.
+  `modify` used to retract and reassert the fact, which could fire its rule again
+  without end, and `(modify ?f (0 x))` replaced a field by position, which CLIPS
+  cannot parse. Retract the fact and assert a new one instead.
 - The new built-ins (`random`, `seed`, `time`, `eval`, `build`,
   `assert-string`, `str-assert`, `progn`, `expand$`, `delete-member$`,
   `replace-member$`, the `deftemplate-slot-*` functions,

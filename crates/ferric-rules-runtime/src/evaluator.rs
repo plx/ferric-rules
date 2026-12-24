@@ -731,7 +731,7 @@ fn eval_with_budget(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Val
     let result = { eval_inner(ctx, expr) };
 
     if owns_action_loop_budget {
-        ctx.engine.config.end_action_loop_budget();
+        ctx.engine.end_evaluation();
     }
     result
 }

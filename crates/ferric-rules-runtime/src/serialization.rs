@@ -270,6 +270,7 @@ impl EngineSnapshotOwned {
             source_load_depth: 0,
             built: None,
             active_fact_initializers: 0,
+            retired_facts: crate::retired_facts::RetiredFacts::default(),
             active_rules: Vec::new(),
             active_callables: Vec::new(),
             active_query_targets: Vec::new(),

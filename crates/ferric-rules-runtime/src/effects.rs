@@ -1,6 +1,6 @@
 //! Engine effects shared by RHS actions and ordinary expression evaluation.
 
-use ferric_rules_core::{Fact, FactId, OrderedFact, TemplateFact, Value};
+use ferric_rules_core::{Fact, FactAddress, FactId, OrderedFact, TemplateFact, Value};
 use ferric_rules_parser::{ActionExpr, FunctionCall, SlotType};
 
 use crate::engine::{Engine, EngineError, FactAssertionResult, FactIdentity};
@@ -8,6 +8,7 @@ use crate::evaluator::{self, EvalContext, EvalError, RuntimeExpr, SourceSpan};
 use crate::fact_address::{live_fact_id, make_fact_address};
 use crate::loader::TemplateLookupError;
 use crate::modules::ModuleId;
+use crate::retired_facts::RetiredFact;
 use crate::template_defaults;
 use crate::templates::RegisteredTemplate;
 
@@ -462,41 +463,47 @@ fn eval_syntax_inner(ctx: &mut EvalContext<'_>, call: &FunctionCall) -> Result<V
             // CLIPS 6.30 reports a missing index and continues without
             // evaluating or applying the slot overrides; other unresolved
             // targets stop execution.
-            let id = match resolve_target(ctx, &target) {
-                FactTarget::Live(id) => id,
+            let mut original = None;
+            let fact = match resolve_target(ctx, &target) {
+                FactTarget::Live(id) => {
+                    let engine = &*ctx.engine;
+                    original = make_fact_address(
+                        &engine.fact_base,
+                        engine.initial_fact_id,
+                        engine.fact_epoch,
+                        engine.fact_index_starts_at_zero,
+                        id,
+                    );
+                    match engine.fact_base.get(id).map(|entry| &entry.fact) {
+                        Some(Fact::Template(fact)) => RetiredFact::Template(fact.clone()),
+                        _ => RetiredFact::Ordered,
+                    }
+                }
                 FactTarget::InitialFact => return Err(protected_target(name, span)),
                 FactTarget::MissingIndex(index) => {
                     missing_fact_notice(ctx, index);
                     return boolean(ctx, false);
                 }
-                FactTarget::StaleAddress => {
-                    return Err(failure(name, "target fact does not exist", span))
+                // CLIPS copies a retracted fact like a live one.
+                FactTarget::StaleAddress => match &target {
+                    Value::FactAddress(address) => ctx.engine.retired_facts.get(address),
+                    _ => None,
                 }
+                .ok_or_else(|| failure(name, "target fact does not exist", span))?,
                 FactTarget::NegativeIndex => {
                     return Err(failure(name, "fact index must not be negative", span))
                 }
                 FactTarget::WrongType => return Err(wrong_target_type(name, &target, span)),
             };
-            let address = make_fact_address(
-                &ctx.engine.fact_base,
-                ctx.engine.initial_fact_id,
-                ctx.engine.fact_epoch,
-                ctx.engine.fact_index_starts_at_zero,
-                id,
-            )
-            .expect("resolved target is live");
-            let fact = ctx
-                .engine
-                .fact_base
-                .get(id)
-                .expect("resolved target is live")
-                .fact
-                .clone();
+            // Ordered facts have no slots to replace: CLIPS changes nothing and
+            // does not evaluate the overrides.
+            let RetiredFact::Template(fact) = fact else {
+                return boolean(ctx, false);
+            };
             // A slot expression may retract the original first, so the live
-            // fact alone does not keep its template or relation in use until
-            // publication.
-            with_active_fact(ctx, FactIdentity::of(&fact), |ctx| {
-                replace_fact(ctx, name, call, fact, &address, span)
+            // fact alone does not keep its template in use until publication.
+            with_active_fact(ctx, FactIdentity::Template(fact.template_id), |ctx| {
+                replace_fact(ctx, name, call, fact, original.as_ref(), span)
             })
         }
         _ => Err(failure(name, "unknown syntax effect", span)),
@@ -504,52 +511,37 @@ fn eval_syntax_inner(ctx: &mut EvalContext<'_>, call: &FunctionCall) -> Result<V
 }
 
 /// Apply `modify`/`duplicate` slot overrides to a copy of the target and
-/// publish it, retracting the original for `modify`.
+/// publish it, retracting a live `original` for `modify`.
 fn replace_fact(
     ctx: &mut EvalContext<'_>,
     name: &str,
     call: &FunctionCall,
-    mut fact: Fact,
-    address: &ferric_rules_core::FactAddress,
+    mut fact: TemplateFact,
+    original: Option<&FactAddress>,
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
-    match &mut fact {
-        Fact::Template(fact) => {
-            let template = ctx
-                .engine
-                .template_defs
-                .get(fact.template_id)
-                .cloned()
-                .ok_or_else(|| failure(name, "target has unknown template", span))?;
-            apply_slots(ctx, name, &template, &mut fact.slots, &call.args[1..], span)?;
-        }
-        Fact::Ordered(fact) => {
-            // Preserve Ferric's existing positional ordered-fact overrides.
-            for override_expression in &call.args[1..] {
-                if let ActionExpr::FunctionCall(field) = override_expression {
-                    if let (Ok(index), Some(value)) =
-                        (field.name.parse::<usize>(), field.args.first())
-                    {
-                        if index < fact.fields.len() {
-                            fact.fields[index] = eval_source(ctx, value)?;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let template = ctx
+        .engine
+        .template_defs
+        .get(fact.template_id)
+        .cloned()
+        .ok_or_else(|| failure(name, "target has unknown template", span))?;
+    apply_slots(ctx, name, &template, &mut fact.slots, &call.args[1..], span)?;
     if name == "modify" {
         ctx.engine
             .fact_base
             .ensure_assertion_capacity()
             .map_err(|error| failure(name, error.to_string(), span))?;
-        // A field expression may reset/retract the target. Never apply
-        // its old slot key to a replacement fact in the new epoch.
-        if let Some(id) = live_fact_id(&ctx.engine.fact_base, ctx.engine.fact_epoch, address) {
+        // A slot expression may have reset working memory or retracted the
+        // original. Never apply its old slot key to a fact of a new epoch.
+        let live = original.and_then(|address| {
+            live_fact_id(&ctx.engine.fact_base, ctx.engine.fact_epoch, address)
+        });
+        if let Some(id) = live {
             retract(ctx.engine, id);
         }
     }
-    assert_result(ctx, name, fact, span)
+    assert_result(ctx, name, Fact::Template(fact), span)
 }
 
 fn eval_assert(

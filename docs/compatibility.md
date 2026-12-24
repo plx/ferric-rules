@@ -695,8 +695,8 @@ activation order and the blocker history used for future activations.
 |--------|-------|
 | `assert` | Assert ordered or template facts; return the last address, or `FALSE` if that assertion is a duplicate |
 | `retract` | Retract by address or public index, or every fact with `*`; return no value |
-| `modify` | Retract the original template fact and assert its replacement; return the new address or `FALSE` for a duplicate |
-| `duplicate` | Assert a template copy with slot overrides; return its address or `FALSE` for a duplicate |
+| `modify` | Retract the original template fact and assert its replacement; return the new address, or `FALSE` for a duplicate or an ordered fact |
+| `duplicate` | Assert a template copy with slot overrides; return its address, or `FALSE` for a duplicate or an ordered fact |
 | `printout` | Write to a channel named by any expression (`t` for stdout) |
 | `halt` | Stop the run once the current RHS finishes (loops and queries in it run to completion) |
 | `focus` | Push one or more modules onto the focus stack, skipping a module already on top; return `TRUE`, or `FALSE` with a `[PRNTUTIL1]` notice for a missing module |
@@ -2083,9 +2083,17 @@ generic function reached through such a builtin, whether nested in it or called
 through `funcall`, still runs in Ferric; CLIPS 6.30 does not call it. `modify`
 and `duplicate` given a missing index do nothing, without evaluating their slot
 overrides, and the rule continues; a negative index or a target of another type
-stops the rule, as in CLIPS. Given a stale address, `modify` and `duplicate`
-also stop the rule, whereas CLIPS 6.30 asserts a new fact from the retracted
-fact's data.
+stops the rule, as in CLIPS. Given an ordered fact, both return `FALSE` and do
+nothing, without evaluating the overrides.
+
+As in CLIPS, `modify` and `duplicate` accept the address of a retracted fact and
+assert a new fact from its old slot values, so two `modify` actions on one
+address give two facts. Known difference: Ferric keeps the old values only for
+the rule or top-level command that retracted the fact, until it ends, and of a
+very large number of facts only the last 32,768, besides those that its last
+`reset` removed. Elsewhere, such as in another rule that reads the address from
+a global, a stale address stops the rule. CLIPS 6.30 still copies the fact, but
+can already have freed some of its values.
 
 As in CLIPS, each recoverable case prints a notice on `werror`. A missing
 index prints `[PRNTUTIL1] Unable to find fact f-N.` from `retract`, `modify`,

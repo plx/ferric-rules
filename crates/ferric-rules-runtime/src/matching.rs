@@ -148,12 +148,17 @@ impl Engine {
     /// Remove a live fact from working memory, then from the network. CLIPS
     /// unlinks a fact before it retracts the fact's matches, so a test CE that
     /// the retraction unblocks no longer sees it. Returns whether it was live.
+    /// The running evaluation can still copy its contents.
     pub(crate) fn retract_fact_internal(&mut self, id: FactId) -> bool {
         let Some(entry) = self.fact_base.retract(id) else {
             return false;
         };
         self.host.remove(id);
         self.drive().retract_fact(id, &entry.fact);
+        if self.config.action_loop_budget_is_active() {
+            self.retired_facts
+                .retire(self.fact_epoch, entry.timestamp, entry.fact);
+        }
         true
     }
 

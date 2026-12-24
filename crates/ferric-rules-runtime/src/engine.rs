@@ -134,15 +134,6 @@ pub(crate) enum FactIdentity {
     Ordered(Symbol),
 }
 
-impl FactIdentity {
-    pub(crate) fn of(fact: &Fact) -> Self {
-        match fact {
-            Fact::Template(fact) => Self::Template(fact.template_id),
-            Fact::Ordered(fact) => Self::Ordered(fact.relation),
-        }
-    }
-}
-
 /// The Ferric rules engine.
 ///
 /// This is the main entry point for embedding applications. The engine is
@@ -268,6 +259,9 @@ pub struct Engine {
     /// Nesting of `with_active_expressions` scopes. Unlike
     /// `active_expressions`, a source `clear` does not reset it.
     pub(crate) active_expression_scopes: usize,
+    /// Contents of the facts that the running evaluation has removed;
+    /// transient, and empty between evaluations.
+    pub(crate) retired_facts: crate::retired_facts::RetiredFacts,
     /// Currently executing RHS definitions; transient across snapshot transfer.
     pub(crate) active_rules: Vec<(ModuleId, Arc<CompiledRuleInfo>)>,
     /// Transient host/session tracing state; never restored from snapshots.
@@ -408,6 +402,7 @@ impl Engine {
             active_templates: Vec::new(),
             active_ordered_relations: Vec::new(),
             active_expressions: Vec::new(),
+            retired_facts: crate::retired_facts::RetiredFacts::default(),
             active_rules: Vec::new(),
             watch: crate::inspection::WatchState::default(),
             action_diagnostics: Vec::new(),
@@ -1645,8 +1640,8 @@ impl Engine {
     }
 
     fn reset_state(&mut self, preserve_output: bool, clear_halt: bool) -> Result<(), EngineError> {
-        self.fact_epoch = self
-            .fact_epoch
+        let previous_epoch = self.fact_epoch;
+        self.fact_epoch = previous_epoch
             .checked_add(1)
             .ok_or(EngineError::FactEpochExhausted)?;
         self.host.clear_facts();
@@ -1660,7 +1655,10 @@ impl Engine {
         self.trace_fact_removals();
 
         // Clear all runtime state
-        self.fact_base = FactBase::new();
+        let facts = std::mem::take(&mut self.fact_base);
+        if self.config.action_loop_budget_is_active() {
+            self.retired_facts.retire_all(previous_epoch, facts);
+        }
         self.initial_fact_id = None;
         self.fact_index_starts_at_zero = true;
         if clear_halt {
@@ -1877,6 +1875,7 @@ impl Engine {
         // clear recreates template keys, so stale entries would alias new ones.
         self.active_query_targets.clear();
         self.active_callables.clear();
+        self.retired_facts = crate::retired_facts::RetiredFacts::default();
         if !preserve_io {
             self.router.clear();
         }
@@ -1907,6 +1906,12 @@ impl Engine {
             self.active_expression_scopes = 0;
             self.root_cleared = false;
         }
+    }
+
+    /// End an activation or a root evaluation that owns the loop budget.
+    pub(crate) fn end_evaluation(&mut self) {
+        self.config.end_action_loop_budget();
+        self.retired_facts.end_evaluation();
     }
 
     /// Drain expression output before an effect can clear or replace globals.

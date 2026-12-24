@@ -662,6 +662,11 @@ impl FactBase {
         self.facts.iter()
     }
 
+    /// Take the facts out of a working memory that is no longer used.
+    pub fn into_entries(self) -> impl Iterator<Item = FactEntry> {
+        self.facts.into_iter().map(|(_, entry)| entry)
+    }
+
     /// Query facts by relation (ordered facts only).
     pub fn facts_by_relation(&self, relation: Symbol) -> impl Iterator<Item = FactId> + '_ {
         self.by_relation

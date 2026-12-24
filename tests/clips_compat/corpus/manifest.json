@@ -15995,6 +15995,66 @@
         "agenda"
       ],
       "resets": 2
+    },
+    {
+      "path": "facts/462_modify_stale_same_rhs.clp",
+      "level": "boundary",
+      "covers": [
+        "modify",
+        "duplicate",
+        "retract",
+        "deftemplate"
+      ]
+    },
+    {
+      "path": "facts/462_modify_stale_scopes.clp",
+      "level": "interaction",
+      "covers": [
+        "modify",
+        "duplicate",
+        "retract",
+        "deffunction",
+        "defglobal",
+        "do-for-all-facts",
+        "find-all-facts",
+        "progn$"
+      ]
+    },
+    {
+      "path": "facts/462_modify_ordered_fact.clp",
+      "level": "boundary",
+      "covers": [
+        "modify",
+        "duplicate",
+        "retract"
+      ]
+    },
+    {
+      "path": "lifecycle/462_modify_after_removal.clp",
+      "level": "boundary",
+      "covers": [
+        "modify",
+        "duplicate",
+        "clear",
+        "retract",
+        "reset"
+      ],
+      "recoverable_control_notices": true
+    },
+    {
+      "path": "lifecycle/462_modify_stale_command.clp",
+      "level": "boundary",
+      "covers": [
+        "modify",
+        "duplicate",
+        "retract"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(progn (bind ?f (nth$ 1 (find-fact ((?i item)) TRUE))) (retract ?f) (printout t (fact-existp ?f) (modify ?f (n 4)) (duplicate ?f) crlf))",
+        "(run)"
+      ]
     }
   ]
 }
