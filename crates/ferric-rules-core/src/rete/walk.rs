@@ -10,8 +10,8 @@ use smallvec::SmallVec;
 
 use super::{
     check_join_fields, check_split_join_test, get_slot_value, BetaNode, BindingSet, FactId,
-    JoinTest, JoinTestType, MatchHost, NetworkDrive, NodeId, Place, PredicateMatch, SlotIndex,
-    SplitLengths, TestOutcome, Token, TokenId, ValueRef, VarId,
+    JoinTest, JoinTestType, MatchHost, NetworkDrive, NodeId, PatternNodeId, Place, PredicateMatch,
+    SlotIndex, SplitLengths, TestOutcome, Token, TokenId, ValueRef, VarId,
 };
 use crate::alpha::{check_field_test, field_test_error, AlphaNetwork, AlphaNode};
 use crate::comparison::non_number;
@@ -209,6 +209,9 @@ impl<H: MatchHost> NetworkDrive<H> {
         if let Some(arriving) = &mut self.arriving {
             arriving.place.clone_from(place);
         }
+        // Nodes that need no walk can be entered from the same pattern. They read
+        // another memory, but take the match here too, in the order of all nodes.
+        let turn = self.take_turn(pattern, place);
         let mut index = self.beta.patterns.node(pattern).subscribers.len();
         while index > 0 {
             index -= 1;
@@ -218,8 +221,35 @@ impl<H: MatchHost> NetworkDrive<H> {
                     Some(lengths) => self.right_activate_split(node, fact_id, lengths),
                     None => self.right_activate(node, fact_id),
                 }
+            } else if turn {
+                if let Some(node) = self.pattern_subscriber(pattern, index, fact_id) {
+                    self.right_activate(node, fact_id);
+                }
+            } else {
+                while let Some(split) =
+                    self.next_split(|split| split.node == node && split.place == *place)
+                {
+                    self.enter_split(split, fact_id);
+                }
             }
         }
+    }
+
+    /// Take the turn of a pattern with one match, which comes at `place`, if it is
+    /// still to come.
+    fn take_turn(&mut self, pattern: PatternNodeId, place: &Place) -> bool {
+        let Some(arriving) = &mut self.arriving else {
+            return false;
+        };
+        // Those before it are over, so it is among the next ones.
+        let turns = &mut arriving.turns;
+        let next = turns.iter().rev().take_while(|turn| turn.place == *place);
+        let mut own = next.map(|turn| turn.pattern == pattern && turn.error.is_none());
+        let Some(before) = own.position(|own| own) else {
+            return false;
+        };
+        turns.remove(turns.len() - 1 - before);
+        true
     }
 
     /// Offer one split of a new fact to the partial matches on the left of a

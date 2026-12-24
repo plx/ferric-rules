@@ -20213,6 +20213,18 @@
         "exists",
         "retract"
       ]
+    },
+    {
+      "path": "patterns/488_plain_and_walked_nodes_of_one_pattern.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "multifield",
+        "exists",
+        "not",
+        "test-ce",
+        "retract"
+      ]
     }
   ]
 }
