@@ -174,6 +174,10 @@ pub struct Agenda {
     next_seq: ActivationSeq,
     /// Conflict resolution strategy.
     strategy: ConflictResolutionStrategy,
+    /// Activations added since the last [`Self::take_created`]. The host takes
+    /// them after every operation, so none are left to save in a snapshot.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    created: u64,
 }
 
 type RuleOrdering = HashMap<RuleId, BTreeMap<AgendaKey, ActivationId>>;
@@ -205,7 +209,23 @@ impl Agenda {
             token_to_activations: HashMap::default(),
             next_seq: ActivationSeq::ZERO,
             strategy,
+            created: 0,
         }
+    }
+
+    /// Remove every activation and return to the initial state, keeping the
+    /// strategy and the count of [`Self::take_created`].
+    pub(crate) fn renew(&mut self) {
+        *self = Self {
+            created: self.created,
+            ..Self::with_strategy(self.strategy)
+        };
+    }
+
+    /// The number of activations added since the last call, whether or not they
+    /// are still on the agenda.
+    pub fn take_created(&mut self) -> u64 {
+        std::mem::take(&mut self.created)
     }
 
     /// Build an `AgendaKey` for the given activation.
@@ -258,6 +278,7 @@ impl Agenda {
         }
         activation.activation_seq = self.next_seq;
         self.next_seq = self.next_seq.next();
+        self.created += 1;
 
         let key = self.build_key(&activation);
         let token = activation.token;
@@ -743,6 +764,36 @@ mod tests {
             }
             assert!(agenda.is_empty());
         }
+    }
+
+    #[test]
+    fn only_additions_count_as_created() {
+        let mut agenda = Agenda::new();
+        let mut tokens = SlotMap::<TokenId, ()>::with_key();
+        let mut add = |agenda: &mut Agenda| {
+            agenda.add(Activation {
+                id: ActivationId::default(),
+                rule: RuleId(1),
+                token: tokens.insert(()),
+                salience: Salience::DEFAULT,
+                timestamp: Timestamp::ZERO,
+                complexity: 0,
+                activation_seq: ActivationSeq::ZERO,
+                recency: SmallVec::new(),
+            });
+        };
+        add(&mut agenda);
+        agenda.next_seq = ActivationSeq::new(u64::MAX);
+        add(&mut agenda);
+        agenda.pop();
+        agenda.set_strategy(ConflictResolutionStrategy::Lex);
+        agenda.renew();
+        assert!(agenda.is_empty());
+        assert_eq!(agenda.strategy(), ConflictResolutionStrategy::Lex);
+        add(&mut agenda);
+        agenda.clear();
+        assert_eq!(agenda.take_created(), 3);
+        assert_eq!(agenda.take_created(), 0);
     }
 
     #[test]

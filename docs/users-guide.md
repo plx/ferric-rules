@@ -521,10 +521,8 @@ allowed values, bounds, and defaults. Asking for a dynamic default's value
 evaluates it, including its effects.
 
 `seed` and `random` provide an engine-owned random stream; `time` returns wall
-clock seconds. Snapshots preserve the random state. Explicit seeded draws
-match the pinned CLIPS reference, but agenda activation creation does not
-consume that stream, so interleaving activations and draws can differ from
-CLIPS. See [the compatibility reference](compatibility.md#1610-standard-library)
+clock seconds. Snapshots preserve the random state. Seeded draws match the
+pinned CLIPS reference; as there, each new activation also takes a draw. See [the compatibility reference](compatibility.md#1610-standard-library)
 for exact signatures and remaining boundaries.
 
 ---

@@ -1982,11 +1982,17 @@ explicit draws match the pinned glibc-based CLIPS 6.30 reference where its
 signed range arithmetic is defined. Ferric supports the full inclusive i64
 range using widened arithmetic. CLIPS 6.30 overflows when the inclusive width
 exceeds `i64::MAX`, and can crash; those ranges are not a conformance claim.
-CLIPS 6.30 also draws one value for every new activation, whatever the
-strategy; Ferric consumes the stream only for explicit `random` calls. A seeded
-sequence therefore matches only while no activation is created between `seed`
-and a draw (see §16.11). This does not add support for the Random conflict
-strategy.
+As in CLIPS, every new activation also takes one draw, whatever the strategy, so
+asserting a fact between `seed` and `random` changes the result. This does not
+add support for the Random conflict strategy.
+
+Known difference: CLIPS retracts the facts one at a time when it resets or
+clears, which can briefly satisfy a negation and create an activation that takes
+a draw. Ferric drops all matches at once. After a `reset` with a rule such as
+`(p ?x) (not (q ?x))` whose negation was blocked, or a `clear` with a rule whose
+leading negation was blocked, the streams can therefore differ. So they do
+wherever the two engines create a different number of transient activations.
+
 `time` is inherently nondeterministic. Reversed `random` bounds produce a
 recoverable `MISCFUN3` notice and return the unbounded draw. A wrong argument
 count that reaches execution likewise consumes and returns a draw, emits
@@ -2275,7 +2281,6 @@ The following features are explicitly out of scope.
 | Remaining `ppdef*`, `list-def*`, and `undef*` commands | Not supported | See [Prompt commands](#prompt-commands) for the implemented ones; construct-list getters are listed in §16.10 |
 | Legacy aliases `mv-append`, `str-implode`, `wordp`, `subset` | Not supported | Use `create$`, `implode$`, `symbolp`, and `subsetp` |
 | `set-salience-evaluation` | Not supported | Only definition-time salience evaluation is supported; when-activated/every-cycle modes are unavailable |
-| Random draws consumed by activation creation | Not supported | CLIPS 6.30 draws once per new activation; Ferric's seeded stream matches only when no activation is created between `seed` and a draw |
 | Load-time checks of the inferred types of variables | Not supported | CLIPS rejects a rule that passes a variable to a function that its slot types or other uses rule out (`RULECSTR1`-`RULECSTR3`); Ferric checks the value when evaluated, so the run stops there |
 | Reentrant `build` during construct initialization | Explicitly rejected | Invoke it after loading; the pinned reference crashes on these initializer cases |
 | Methods for system functions, such as `(defmethod + ...)` | Explicitly rejected | Give the generic function a name of its own; see [Names of system functions](#names-of-system-functions) |

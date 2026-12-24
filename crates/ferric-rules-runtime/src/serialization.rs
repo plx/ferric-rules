@@ -2444,7 +2444,8 @@ mod tests {
         "#,
             )
             .unwrap();
-        let expected = "(initial-fact a z never draw resume)|(second first report)|(z 7 \"a\" 2.5)|708592740\n";
+        // The activation of `report` takes the second draw, and `random` the third.
+        let expected = "(initial-fact a z never draw resume)|(second first report)|(z 7 \"a\" 2.5)|1483128881\n";
         for &format in SerializationFormat::ALL {
             let bytes = engine.serialize(format).unwrap();
             let mut restored = Engine::deserialize(&bytes, format).unwrap();

@@ -22,6 +22,13 @@ use crate::tracing_support::ferric_event;
 
 pub(crate) struct EngineHost<'e>(&'e mut Engine);
 
+impl Drop for EngineHost<'_> {
+    /// End the operation: nothing is pending between two of them.
+    fn drop(&mut self) {
+        self.0.settle_activation_draws();
+    }
+}
+
 impl MatchHost for EngineHost<'_> {
     fn network(&self) -> &ReteNetwork {
         &self.0.rete
@@ -148,6 +155,12 @@ impl Engine {
         self.host.remove(id);
         self.drive().retract_fact(id, &entry.fact);
         true
+    }
+
+    /// Advance the random stream by one draw for each activation created since
+    /// the last call, as CLIPS does when it creates them.
+    pub(crate) fn settle_activation_draws(&mut self) {
+        self.globals.random.skip(self.rete.agenda.take_created());
     }
 
     fn report_invariant_violation(&mut self, message: &str) {

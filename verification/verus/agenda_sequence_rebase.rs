@@ -45,8 +45,9 @@
 //!   `try_insert_with_key`). This does not affect the results: `rebase`
 //!   accepts every sorted permutation of the positions, and every invariant
 //!   and postcondition quantifies over all pairs of live activations.
-//!   Keys, the `ordering` / `id_to_key` / token / per-rule indexes and which
-//!   activation a removal path selects are not modeled here.
+//!   Keys, the `ordering` / `id_to_key` / token / per-rule indexes, the
+//!   `created` count and which activation a removal path selects are not
+//!   modeled here.
 //! - `rebase` receives `chron`, the slot order produced in production by
 //!   `collect` + `sort_unstable_by_key` (agenda.rs:278-283). The model does not
 //!   re-implement the standard sort; it takes the sort's contract as a

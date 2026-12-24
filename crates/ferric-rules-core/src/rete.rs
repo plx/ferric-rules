@@ -1413,8 +1413,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         self.next_block_order = 0;
         // Only a host that panicked during a drive leaves a batch behind.
         self.pending_ncc_results = None;
-        let strategy = self.agenda.strategy();
-        self.agenda = Agenda::with_strategy(strategy);
+        self.agenda.renew();
 
         let root_token = self.seed_root_token();
         let root_children: SmallVec<[NodeId; 8]> = match self.beta.get_node(self.beta.root_id()) {

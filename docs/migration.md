@@ -534,6 +534,8 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
   built-in with arguments that cannot be valid, is rejected at load even if the
   call would not run, and a deftemplate or ordered relation that an initializer
   names is in use, so it cannot be redefined.
+- Every new activation takes one draw from the stream that `random` reads, so
+  asserting facts between `seed` and `random` changes the numbers.
 - The new built-ins (`random`, `seed`, `time`, `eval`, `build`,
   `assert-string`, `str-assert`, `progn`, `expand$`, `delete-member$`,
   `replace-member$`, the `deftemplate-slot-*` functions,

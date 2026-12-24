@@ -15937,6 +15937,64 @@
         "readline",
         "reset"
       ]
+    },
+    {
+      "path": "stdlib/474_seed_assert_random.clp",
+      "level": "basic",
+      "covers": [
+        "random",
+        "seed",
+        "assert",
+        "agenda"
+      ]
+    },
+    {
+      "path": "stdlib/474_random_network_shapes.clp",
+      "level": "interaction",
+      "covers": [
+        "random",
+        "seed",
+        "agenda",
+        "or",
+        "exists",
+        "not",
+        "retract"
+      ]
+    },
+    {
+      "path": "stdlib/474_random_across_reset.clp",
+      "level": "interaction",
+      "covers": [
+        "random",
+        "seed",
+        "reset",
+        "deffacts",
+        "agenda"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "stdlib/474_random_in_condition.clp",
+      "level": "boundary",
+      "covers": [
+        "random",
+        "seed",
+        "test",
+        "agenda"
+      ]
+    },
+    {
+      "path": "lifecycle/474_random_reset_order.clp",
+      "level": "boundary",
+      "covers": [
+        "random",
+        "reset",
+        "defglobal",
+        "deffacts",
+        "not",
+        "agenda"
+      ],
+      "resets": 2
     }
   ]
 }
