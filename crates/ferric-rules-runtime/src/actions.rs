@@ -986,27 +986,14 @@ fn execute_single_action(
                 let (start_int, end_int) = {
                     let sv = eval_env.eval_runtime_expr(token, rule_info, start, context)?;
                     let ev = eval_env.eval_runtime_expr(token, rule_info, end, context)?;
-                    let si = match &sv {
-                        Value::Integer(n) => *n,
-                        #[allow(clippy::cast_possible_truncation)]
-                        Value::Float(f) => *f as i64,
-                        _ => {
-                            return Err(ActionError::EvalError(
-                                "loop-for-count: start value must be an integer".to_string(),
+                    let bound = |value: &Value, which: &str| {
+                        crate::evaluator::integer_argument(value).ok_or_else(|| {
+                            ActionError::EvalError(format!(
+                                "loop-for-count: {which} value must be an integer"
                             ))
-                        }
+                        })
                     };
-                    let ei = match &ev {
-                        Value::Integer(n) => *n,
-                        #[allow(clippy::cast_possible_truncation)]
-                        Value::Float(f) => *f as i64,
-                        _ => {
-                            return Err(ActionError::EvalError(
-                                "loop-for-count: end value must be an integer".to_string(),
-                            ))
-                        }
-                    };
-                    (si, ei)
+                    (bound(&sv, "start")?, bound(&ev, "end")?)
                 };
 
                 // A loop owns one lexical scope; RHS overrides survive its iterations.

@@ -11,8 +11,8 @@ use crate::effects::{
     check_partial_match_limit, dynamic_module, require_effects, with_depth_floor,
 };
 use crate::evaluator::{
-    self, argument_type_notice, eval_inner, missing_item_notice, EvalContext, EvalError,
-    RuntimeExpr, SourceSpan,
+    self, argument_type_notice, eval_inner, integer_argument, missing_item_notice, EvalContext,
+    EvalError, RuntimeExpr, SourceSpan,
 };
 use crate::execution::{HaltReason, RunLimit};
 use crate::inspection::ListingScope;
@@ -356,16 +356,6 @@ fn undeletable_notices(ctx: &mut EvalContext<'_>, kind: &str, names: &[String]) 
     }
 }
 
-/// An evaluated INTEGER argument. CLIPS truncates a computed FLOAT to one.
-fn integer(value: &Value) -> Option<i64> {
-    match *value {
-        Value::Integer(value) => Some(value),
-        #[allow(clippy::cast_possible_truncation)]
-        Value::Float(value) => Some(value as i64),
-        _ => None,
-    }
-}
-
 /// `(facts [MODULE] [START [END [MAXIMUM]]])`. Unlike the other listings, a
 /// bad argument stops the evaluation, as in CLIPS.
 fn facts(
@@ -399,7 +389,7 @@ fn facts(
     let later = limits[first_limit..].iter_mut().zip(args.iter().skip(1));
     for (offset, (limit, argument)) in later.enumerate() {
         let value = eval_inner(ctx, argument)?;
-        let number = integer(&value);
+        let number = integer_argument(&value);
         *limit = Some(fact_limit(
             number,
             &value,
@@ -448,7 +438,7 @@ fn run(
     let limit = match args.first() {
         Some(argument) => {
             let value = eval_inner(ctx, argument)?;
-            let Some(limit) = integer(&value) else {
+            let Some(limit) = integer_argument(&value) else {
                 return Err(EvalError::TypeError {
                     function: "run".to_owned(),
                     expected: "INTEGER".to_owned(),

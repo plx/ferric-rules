@@ -19074,6 +19074,40 @@
         "compile-time-validation"
       ],
       "error": "load"
+    },
+    {
+      "path": "stdlib/543_integer_arguments_cut_floats.clp",
+      "level": "boundary",
+      "covers": [
+        "evenp",
+        "oddp",
+        "str-compare",
+        "sub-string",
+        "subseq$",
+        "nth$",
+        "insert$",
+        "delete$",
+        "replace$",
+        "loop-for-count",
+        "format",
+        "deffunction",
+        "float"
+      ]
+    },
+    {
+      "path": "stdlib/543_integer_arguments_cut_floats_state.clp",
+      "level": "boundary",
+      "covers": [
+        "setgen",
+        "gensym",
+        "seed",
+        "random",
+        "call-specific-method",
+        "facts",
+        "run",
+        "deffunction",
+        "float"
+      ]
     }
   ]
 }

@@ -954,32 +954,8 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
         } => {
             let start_val = eval_inner(ctx, start)?;
             let end_val = eval_inner(ctx, end)?;
-            #[allow(clippy::cast_possible_truncation)] // intentional float-to-int for loop bounds
-            let start_int = match &start_val {
-                Value::Integer(n) => *n,
-                Value::Float(f) => *f as i64,
-                _ => {
-                    return Err(EvalError::TypeError {
-                        function: "loop-for-count".to_string(),
-                        expected: "integer start value".to_string(),
-                        actual: format!("{start_val:?}"),
-                        span: span.clone(),
-                    })
-                }
-            };
-            #[allow(clippy::cast_possible_truncation)] // intentional float-to-int for loop bounds
-            let end_int = match &end_val {
-                Value::Integer(n) => *n,
-                Value::Float(f) => *f as i64,
-                _ => {
-                    return Err(EvalError::TypeError {
-                        function: "loop-for-count".to_string(),
-                        expected: "integer end value".to_string(),
-                        actual: format!("{end_val:?}"),
-                        span: span.clone(),
-                    })
-                }
-            };
+            let start_int = expect_integer("loop-for-count", "start", &start_val, span.as_ref())?;
+            let end_int = expect_integer("loop-for-count", "end", &end_val, span.as_ref())?;
 
             let false_val = clips_false(
                 &mut ctx.engine.symbol_table,
@@ -2583,7 +2559,7 @@ fn dispatch_specific_method(
     // Resolve each selector before evaluating operands that CLIPS would skip on failure.
     let (module, generic) = specific_generic(ctx, &raw, span.as_ref())?;
     let value = eval_inner(ctx, &args[1])?;
-    let Value::Integer(index) = value else {
+    let Some(index) = integer_argument(&value) else {
         return Err(EvalError::TypeError {
             function: name.to_owned(),
             expected: "INTEGER method index".to_owned(),
@@ -5224,12 +5200,12 @@ fn builtin_multifieldp(
     ))
 }
 
-/// Numeric kernel of `evenp`, applied to its evaluated INTEGER operand.
+/// Numeric kernel of `evenp`, applied to its operand as an INTEGER.
 fn integer_is_even(n: i64) -> bool {
     n % 2 == 0
 }
 
-/// Numeric kernel of `oddp`, applied to its evaluated INTEGER operand.
+/// Numeric kernel of `oddp`, applied to its operand as an INTEGER.
 fn integer_is_odd(n: i64) -> bool {
     n % 2 != 0
 }
@@ -5241,13 +5217,13 @@ fn builtin_evenp(
 ) -> Result<Value, EvalError> {
     check_arity_exact("evenp", args, 1, span)?;
     let val = eval_inner(ctx, &args[0])?;
-    match val {
-        Value::Integer(n) => Ok(clips_bool(
+    match integer_argument(&val) {
+        Some(n) => Ok(clips_bool(
             integer_is_even(n),
             &mut ctx.engine.symbol_table,
             ctx.engine.config.string_encoding,
         )),
-        _ => Err(EvalError::TypeError {
+        None => Err(EvalError::TypeError {
             function: "evenp".to_string(),
             expected: "INTEGER".to_string(),
             actual: value_type_name(&val).to_string(),
@@ -5263,19 +5239,46 @@ fn builtin_oddp(
 ) -> Result<Value, EvalError> {
     check_arity_exact("oddp", args, 1, span)?;
     let val = eval_inner(ctx, &args[0])?;
-    match val {
-        Value::Integer(n) => Ok(clips_bool(
+    match integer_argument(&val) {
+        Some(n) => Ok(clips_bool(
             integer_is_odd(n),
             &mut ctx.engine.symbol_table,
             ctx.engine.config.string_encoding,
         )),
-        _ => Err(EvalError::TypeError {
+        None => Err(EvalError::TypeError {
             function: "oddp".to_string(),
             expected: "INTEGER".to_string(),
             actual: value_type_name(&val).to_string(),
             span: span.cloned(),
         }),
     }
+}
+
+/// The value of an argument that has to be an INTEGER. CLIPS cuts a computed
+/// FLOAT to one; a literal FLOAT is rejected at load. Out of range, the result
+/// saturates, as in `integer`.
+pub(crate) fn integer_argument(value: &Value) -> Option<i64> {
+    match *value {
+        Value::Integer(value) => Some(value),
+        #[allow(clippy::cast_possible_truncation)]
+        Value::Float(value) => Some(value as i64),
+        _ => None,
+    }
+}
+
+/// Like [`integer_argument`], or the error for `role`, an argument of `function`.
+fn expect_integer(
+    function: &str,
+    role: &str,
+    value: &Value,
+    span: Option<&SourceSpan>,
+) -> Result<i64, EvalError> {
+    integer_argument(value).ok_or_else(|| EvalError::TypeError {
+        function: function.to_owned(),
+        expected: format!("INTEGER ({role})"),
+        actual: generic_value_type_name(value).to_owned(),
+        span: span.cloned(),
+    })
 }
 
 fn builtin_to_integer(
@@ -5499,18 +5502,18 @@ fn builtin_setgen(
 ) -> Result<Value, EvalError> {
     check_arity_exact("setgen", args, 1, span)?;
     let value = eval_inner(ctx, &args[0])?;
-    match value {
-        Value::Integer(n) if n >= 1 => {
+    match integer_argument(&value) {
+        Some(n) if n >= 1 => {
             ctx.engine.globals.set_gensym_counter(n);
             Ok(Value::Integer(n))
         }
-        Value::Integer(_) => Err(EvalError::TypeError {
+        Some(_) => Err(EvalError::TypeError {
             function: "setgen".to_string(),
             expected: "positive INTEGER".to_string(),
             actual: "non-positive integer".to_string(),
             span: span.cloned(),
         }),
-        _ => Err(EvalError::TypeError {
+        None => Err(EvalError::TypeError {
             function: "setgen".to_string(),
             expected: "INTEGER".to_string(),
             actual: value_type_name(&value).to_string(),
@@ -5760,28 +5763,10 @@ fn builtin_sub_string(
 ) -> Result<Value, EvalError> {
     check_arity_exact("sub-string", args, 3, span)?;
 
-    let start = match eval_inner(ctx, &args[0])? {
-        Value::Integer(n) => n.max(1),
-        value => {
-            return Err(EvalError::TypeError {
-                function: "sub-string".to_string(),
-                expected: "INTEGER (start position)".to_string(),
-                actual: generic_value_type_name(&value).to_string(),
-                span: span.cloned(),
-            })
-        }
-    };
-    let end = match eval_inner(ctx, &args[1])? {
-        Value::Integer(n) => n,
-        value => {
-            return Err(EvalError::TypeError {
-                function: "sub-string".to_string(),
-                expected: "INTEGER (end position)".to_string(),
-                actual: generic_value_type_name(&value).to_string(),
-                span: span.cloned(),
-            })
-        }
-    };
+    let start = eval_inner(ctx, &args[0])?;
+    let start = expect_integer("sub-string", "start position", &start, span)?.max(1);
+    let end = eval_inner(ctx, &args[1])?;
+    let end = expect_integer("sub-string", "end position", &end, span)?;
 
     let make_empty_string = |ctx: &mut EvalContext<'_>| {
         FerricString::new("", ctx.engine.config.string_encoding).map_err(|e| EvalError::TypeError {
@@ -5981,18 +5966,7 @@ fn builtin_str_compare(
     let length = match values.get(2) {
         None => usize::MAX,
         Some(length) => {
-            let length = match length {
-                Value::Integer(length) => *length,
-                Value::Float(length) => *length as i64,
-                other => {
-                    return Err(EvalError::TypeError {
-                        function: "str-compare".to_owned(),
-                        expected: "INTEGER (length)".to_owned(),
-                        actual: generic_value_type_name(other).to_owned(),
-                        span: span.cloned(),
-                    })
-                }
-            };
+            let length = expect_integer("str-compare", "length", length, span)?;
             // CLIPS keeps the low 32 bits. A negative length is no limit.
             usize::try_from(length as i32).unwrap_or(usize::MAX)
         }
@@ -6244,22 +6218,8 @@ fn builtin_subseq_mf(
             span: span.cloned(),
         });
     };
-    let Value::Integer(start_raw) = values[1] else {
-        return Err(EvalError::TypeError {
-            function: "subseq$".to_string(),
-            expected: "INTEGER (start)".to_string(),
-            actual: generic_value_type_name(&values[1]).to_string(),
-            span: span.cloned(),
-        });
-    };
-    let Value::Integer(end_raw) = values[2] else {
-        return Err(EvalError::TypeError {
-            function: "subseq$".to_string(),
-            expected: "INTEGER (end)".to_string(),
-            actual: generic_value_type_name(&values[2]).to_string(),
-            span: span.cloned(),
-        });
-    };
+    let start_raw = expect_integer("subseq$", "start", &values[1], span)?;
+    let end_raw = expect_integer("subseq$", "end", &values[2], span)?;
 
     #[allow(clippy::cast_possible_wrap)] // multifield length fits in i64 in practice
     let len = mf.len() as i64;
@@ -6356,18 +6316,8 @@ fn eval_nth(
     function: &str,
 ) -> Result<Value, EvalError> {
     check_arity_exact(function, args, 2, span)?;
-    let index = match eval_inner(ctx, &args[0])? {
-        Value::Integer(index) => Numeric::Int(index),
-        Value::Float(index) => Numeric::Flt(index),
-        other => {
-            return Err(EvalError::TypeError {
-                function: function.to_string(),
-                expected: "INTEGER or FLOAT (index)".to_string(),
-                actual: generic_value_type_name(&other).to_string(),
-                span: span.cloned(),
-            });
-        }
-    };
+    let index = eval_inner(ctx, &args[0])?;
+    let index = expect_integer(function, "index", &index, span)?;
     // Even an absent numeric position must evaluate and validate the multifield.
     let value = eval_inner(ctx, &args[1])?;
     let Value::Multifield(mf) = value else {
@@ -6378,21 +6328,8 @@ fn eval_nth(
             span: span.cloned(),
         });
     };
-    let position = match index {
-        Numeric::Int(index) => index.checked_sub(1),
-        Numeric::Flt(index) => {
-            // Runtime FLOAT indices truncate toward zero. The exclusive upper
-            // bound is 2^63: i64::MAX rounds up to it when represented as f64.
-            if index.is_finite() && (1.0..9_223_372_036_854_775_808.0).contains(&index) {
-                #[allow(clippy::cast_possible_truncation)]
-                let integer = index as i64;
-                Some(integer - 1)
-            } else {
-                None
-            }
-        }
-    };
-    if let Some(value) = position
+    if let Some(value) = index
+        .checked_sub(1)
         .and_then(|position| usize::try_from(position).ok())
         .and_then(|position| mf.get(position))
     {
@@ -6544,16 +6481,9 @@ fn builtin_insert_mf(
             span: span.cloned(),
         });
     };
-    let Value::Integer(index) = &values[1] else {
-        return Err(EvalError::TypeError {
-            function: "insert$".to_string(),
-            expected: "INTEGER (index)".to_string(),
-            actual: generic_value_type_name(&values[1]).to_string(),
-            span: span.cloned(),
-        });
-    };
+    let index = expect_integer("insert$", "index", &values[1], span)?;
     // Convert 1-based to 0-based, clamping to valid range.
-    let insert_pos = ((*index).max(1) - 1) as usize;
+    let insert_pos = (index.max(1) - 1) as usize;
     let insert_pos = insert_pos.min(mf.len());
     // Collect values to insert, splicing multifields.
     let mut to_insert = Vec::new();
@@ -6596,24 +6526,10 @@ fn builtin_delete_mf(
             span: span.cloned(),
         });
     };
-    let Value::Integer(begin) = &values[1] else {
-        return Err(EvalError::TypeError {
-            function: "delete$".to_string(),
-            expected: "INTEGER (begin)".to_string(),
-            actual: generic_value_type_name(&values[1]).to_string(),
-            span: span.cloned(),
-        });
-    };
-    let Value::Integer(end) = &values[2] else {
-        return Err(EvalError::TypeError {
-            function: "delete$".to_string(),
-            expected: "INTEGER (end)".to_string(),
-            actual: generic_value_type_name(&values[2]).to_string(),
-            span: span.cloned(),
-        });
-    };
-    let begin_0 = ((*begin).max(1) - 1) as usize;
-    let end_0 = (*end).max(0) as usize;
+    let begin = expect_integer("delete$", "begin", &values[1], span)?;
+    let end = expect_integer("delete$", "end", &values[2], span)?;
+    let begin_0 = (begin.max(1) - 1) as usize;
+    let end_0 = end.max(0) as usize;
     let mut result = ferric_rules_core::value::Multifield::new();
     let end_clamped = end_0.min(mf.len());
     if begin_0 < mf.len() && end_0 >= 1 && begin_0 < end_clamped {
@@ -6650,24 +6566,10 @@ fn builtin_replace_mf(
             span: span.cloned(),
         });
     };
-    let Value::Integer(begin) = &values[1] else {
-        return Err(EvalError::TypeError {
-            function: "replace$".to_string(),
-            expected: "INTEGER (begin)".to_string(),
-            actual: generic_value_type_name(&values[1]).to_string(),
-            span: span.cloned(),
-        });
-    };
-    let Value::Integer(end) = &values[2] else {
-        return Err(EvalError::TypeError {
-            function: "replace$".to_string(),
-            expected: "INTEGER (end)".to_string(),
-            actual: generic_value_type_name(&values[2]).to_string(),
-            span: span.cloned(),
-        });
-    };
-    let begin_0 = ((*begin).max(1) - 1) as usize;
-    let end_0 = (*end).max(0) as usize;
+    let begin = expect_integer("replace$", "begin", &values[1], span)?;
+    let end = expect_integer("replace$", "end", &values[2], span)?;
+    let begin_0 = (begin.max(1) - 1) as usize;
+    let end_0 = end.max(0) as usize;
     // Collect replacement values, splicing multifields.
     let mut replacements = Vec::new();
     for v in &values[3..] {
@@ -7551,13 +7453,7 @@ fn render_format_value(
 
     match conversion {
         Conversion::Decimal | Conversion::Octal | Conversion::Hex | Conversion::Unsigned => {
-            let number = match value {
-                Value::Integer(i) => *i,
-                // C truncates toward zero; Rust's cast also saturates.
-                #[allow(clippy::cast_possible_truncation)]
-                Value::Float(f) => *f as i64,
-                _ => return Err("INTEGER or FLOAT"),
-            };
+            let number = integer_argument(value).ok_or("INTEGER or FLOAT")?;
             fmt::render_integer(out, conversion, number, spec);
         }
         Conversion::Fixed | Conversion::Scientific | Conversion::General => {
@@ -11574,12 +11470,6 @@ mod tests {
     }
 
     #[test]
-    fn eval_evenp_type_error_on_float() {
-        let result = eval_expr(&call("evenp", vec![float(2.0)]));
-        assert!(matches!(result, Err(EvalError::TypeError { .. })));
-    }
-
-    #[test]
     fn eval_evenp_arity_error() {
         let result = eval_expr(&call("evenp", vec![]));
         assert!(matches!(result, Err(EvalError::ArityMismatch { .. })));
@@ -11653,9 +11543,17 @@ mod tests {
     }
 
     #[test]
-    fn eval_oddp_type_error_on_float() {
-        let result = eval_expr(&call("oddp", vec![float(3.0)]));
-        assert!(matches!(result, Err(EvalError::TypeError { .. })));
+    fn an_integer_argument_cuts_a_float() {
+        for (value, expected) in [
+            (Value::Integer(-3), Some(-3)),
+            (Value::Float(2.9), Some(2)),
+            (Value::Float(-2.9), Some(-2)),
+            (Value::Float(1e30), Some(i64::MAX)),
+            (Value::Float(f64::NAN), Some(0)),
+            (Value::Void, None),
+        ] {
+            assert_eq!(integer_argument(&value), expected, "{value:?}");
+        }
     }
 
     #[test]

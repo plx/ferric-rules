@@ -42,15 +42,13 @@ fn integer(
     name: &str,
     span: Option<&SourceSpan>,
 ) -> Result<i64, EvalError> {
-    match evaluator::eval_inner(ctx, expression)? {
-        Value::Integer(value) => Ok(value),
-        value => Err(EvalError::TypeError {
-            function: name.to_owned(),
-            expected: "INTEGER".to_owned(),
-            actual: value.type_name().to_owned(),
-            span: span.cloned(),
-        }),
-    }
+    let value = evaluator::eval_inner(ctx, expression)?;
+    evaluator::integer_argument(&value).ok_or_else(|| EvalError::TypeError {
+        function: name.to_owned(),
+        expected: "INTEGER".to_owned(),
+        actual: value.type_name().to_owned(),
+        span: span.cloned(),
+    })
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

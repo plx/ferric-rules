@@ -2024,6 +2024,11 @@ FLOAT-to-INTEGER conversions (`integer`, the operands of `div`, and `round`,
 whose result is undefined. `round`, `ceiling` and `floor` return an INTEGER
 operand unchanged, so `(ceiling 9007199254740993)` is `9007199254740993`.
 
+An argument that has to be an INTEGER can be a computed FLOAT, as in CLIPS. The
+functions above, `evenp`, `oddp`, `random`, `sub-string`, `nth$` and the like cut
+it in the same way: with `?x` = `2.9`, `(oddp ?x)` is `FALSE` and
+`(sub-string ?x 4 abcdef)` is `"bcd"`. A literal FLOAT there is rejected at load.
+
 Domain errors in `sqrt`, `asin`, `acos`, `acosh`, `atanh`, `log`, `log10`,
 and `**` stop the current run with an `EMATHFUN1` diagnostic. Zero logarithm
 arguments report `EMATHFUN2`; a `tan` asymptote reports `EMATHFUN3`. Following
@@ -2186,8 +2191,7 @@ load error.
 | `sort` | Stable predicate sort of scalar and multifield arguments | `(sort > (create$ 3 1 2))` => `(1 2 3)` |
 
 `nth$` returns `nil` for a position that is zero, negative or past the end.
-Literal FLOAT positions are rejected at load; computed FLOAT positions are
-truncated at runtime, following CLIPS. `member$` returns an INTEGER for a single-field match and a `(start end)`
+`member$` returns an INTEGER for a single-field match and a `(start end)`
 pair for a longer contiguous one: `(member$ (create$ b c) (create$ a b c d))`
 is `(2 3)`.
 

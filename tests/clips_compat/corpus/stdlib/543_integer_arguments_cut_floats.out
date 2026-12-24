@@ -1,0 +1,11 @@
+TRUEFALSETRUETRUE
+FALSE TRUE
+abc bcd
+<>abcdef
+(a b)(b c d)
+b nil
+(a x y b c d)(a b z)
+(a d)(b c d)
+(a x d)
+0 -1
+1 2 3 12 0

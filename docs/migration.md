@@ -285,7 +285,10 @@ used to run the built-in. Where a module sees both a deffunction and a
 defgeneric of one name, a call now runs the defgeneric. Loading no longer looks
 into `(create$ ...)` in a slot: a fragment that violates the slot's constraints
 is reported when the fact is built, so an unused `default-dynamic` or a rule that
-never fires may hold one.
+never fires may hold one. `evenp`, `oddp`, `setgen`, `seed`, `random`,
+`sub-string`, `subseq$`, `insert$`, `delete$`, `replace$` and the index of
+`call-specific-method` take a computed FLOAT and cut it to an INTEGER; it used to
+be a type error.
 
 ## Expression effects and source lifecycle
 
