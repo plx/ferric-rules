@@ -816,6 +816,10 @@ computed at runtime are checked when used.
 **Non-fatal action diagnostics** are warnings from the most recent `run` or
 `step` — for example, division by zero during expression evaluation. The
 run stops with `HaltReason::ActionError`, and the engine remains usable.
+A `reset`, a load, an assertion or a retraction adds one for a condition that it
+could not evaluate. Such a reset leaves out the rest of the deffacts but succeeds,
+so the diagnostic is the only sign (see
+[Errors in conditions](compatibility.md#errors-in-conditions)).
 Inspect them after the run:
 
 <!-- example: 12-error-handling/src/main.rs -->
@@ -829,9 +833,9 @@ Inspect them after the run:
     }
 ```
 
-`run`, `step`, `reset`, and `clear` clear earlier diagnostics before doing
-new work. Inspect diagnostics before the next engine call if you need to
-log them.
+`reset` and `clear` clear earlier diagnostics before doing new work. `run` and
+`step` clear those of the run or step before them and keep what was added since,
+so one look after each run sees everything.
 
 ---
 
@@ -993,8 +997,9 @@ A non-exhaustive list worth internalizing:
   so encode precedence with salience, focus, or phase facts if order matters.
 - **Prefer `find_facts` and `facts()` to `printout` for machine output.**
   Printouts are strings; facts have types.
-- **`run`, `step`, and `reset` clear action diagnostics.** Inspect them
-  before the next engine call.
+- **A `reset` clears action diagnostics, and a `run` or `step` those of the
+  previous one.** Inspect them after each run, also for errors in the conditions
+  that a reset or an assertion has evaluated.
 - **Templates are module-scoped.** Export them from the module that owns
   the shape; import them from modules that need them.
 - **Symbols are interned per-engine.** Use `engine.symbol_value("foo")`

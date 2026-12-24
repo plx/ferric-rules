@@ -256,6 +256,12 @@ export interface EvaluateResult {
    * "stderr" maps to the CLIPS "stderr" channel.
    */
   readonly output: Readonly<Record<string, string>>;
+  /**
+   * Action diagnostics of the reset, the assertions and the run. An error in a
+   * condition can end the reset before all deffacts are asserted; this is the
+   * only sign of it.
+   */
+  readonly diagnostics: readonly string[];
 }
 
 // ---------------------------------------------------------------------------

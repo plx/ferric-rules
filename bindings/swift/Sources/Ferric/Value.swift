@@ -49,6 +49,8 @@ public struct RunResult: Sendable, Equatable {
   /// Why execution stopped.
   public let haltReason: HaltReason
   /// Owned action failures from this run, copied before another operation can clear them.
+  /// They follow the errors in conditions that a reset, load, assertion or retraction has met
+  /// since the previous run, which are reported only here.
   public let diagnostics: [String]
 }
 

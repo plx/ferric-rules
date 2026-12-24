@@ -194,6 +194,42 @@ fn an_error_ends_the_actions_and_the_run() {
 }
 
 #[test]
+fn a_run_reports_the_errors_that_came_before_it() {
+    let mut engine = load(
+        "(deffacts facts (item a) (item 1))
+         (defrule positive (item ?x&:(> ?x 0)) =>)
+         (defrule fails (go) => (assert (item b)))",
+    );
+    engine.reset().unwrap();
+    engine.assert_ordered("item", 1.5).unwrap();
+    let symbol = engine.symbol_value("c").unwrap();
+    engine.assert_ordered("item", symbol).unwrap();
+    assert_eq!(engine.action_diagnostics().len(), 2);
+    let result = engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(
+        (result.rules_fired, result.halt_reason),
+        (1, HaltReason::AgendaEmpty)
+    );
+    assert_eq!(engine.action_diagnostics().len(), 2, "still the only sign");
+    // The next run or step starts anew, but takes over what follows this one.
+    run(&mut engine);
+    assert!(engine.action_diagnostics().is_empty());
+    eval(&mut engine, "(assert (item d))");
+    engine.assert_ordered("go", ()).unwrap();
+    assert!(engine.step().unwrap().is_some());
+    assert_eq!(failed_rules(&engine).len(), 2);
+    assert!(engine.step().unwrap().is_none());
+    assert!(engine.action_diagnostics().is_empty());
+
+    // A reset forgets all of them, and clearing them leaves nothing to report.
+    engine.reset().unwrap();
+    assert_eq!(engine.action_diagnostics().len(), 1);
+    engine.clear_action_diagnostics();
+    run(&mut engine);
+    assert!(engine.action_diagnostics().is_empty());
+}
+
+#[test]
 fn an_error_while_a_rule_is_built_does_not_end_the_actions_around_it() {
     let mut engine = load(
         "(defrule go (initial-fact) =>

@@ -271,6 +271,9 @@ pub struct Engine {
     pub(crate) watch: crate::inspection::WatchState,
     /// Non-fatal action diagnostics captured during execution.
     pub(crate) action_diagnostics: Vec<ActionError>,
+    /// How many of `action_diagnostics`, from the start, belong to the latest run
+    /// or step. The next one drops those, but not what was added in between.
+    pub(crate) reported_diagnostics: usize,
     /// Whether a condition could not be evaluated, which ends the execution that
     /// has led to it: a reset, or the actions of a rule or callable and the run.
     /// This is CLIPS's `HaltExecution`. Transient: it lasts until the outermost
@@ -415,6 +418,7 @@ impl Engine {
             active_rules: Vec::new(),
             watch: crate::inspection::WatchState::default(),
             action_diagnostics: Vec::new(),
+            reported_diagnostics: 0,
             halted_by_condition: false,
             eval_depth_floor: (0, 0),
             suspended_module: None,
@@ -1433,11 +1437,12 @@ impl Engine {
     /// The `Result` return type is retained for API compatibility.
     pub fn step(&mut self) -> Result<Option<FiredRule>, EngineError> {
         ferric_span!(info_span, "engine_step");
-        self.action_diagnostics.clear();
+        self.drop_reported_diagnostics();
         self.ensure_focus();
 
         let Some(activation) = self.pop_next_focus_activation() else {
             ferric_event!(debug, "engine_step_no_activation");
+            self.reported_diagnostics = self.action_diagnostics.len();
             return Ok(None);
         };
 
@@ -1464,17 +1469,15 @@ impl Engine {
             action_error,
             "engine_step_activation_processed"
         );
-        self.finish_run();
-
-        self.halted_by_condition = false;
-        self.host.prune(&self.fact_base);
+        self.end_host_run();
         Ok(Some(fired))
     }
 
     /// Run the engine, firing rules until the agenda is empty, the limit is
     /// reached, halt is requested, or an activation reports an action error.
     ///
-    /// Clears any previous halt request before starting.
+    /// Clears any previous halt request, and the diagnostics of the previous run
+    /// or step, before starting.
     ///
     /// Rule selection is focus-aware: only activations belonging to the module
     /// at the top of the focus stack are eligible to fire. When no eligible
@@ -1486,9 +1489,7 @@ impl Engine {
     /// The `Result` return type is retained for API compatibility.
     pub fn run(&mut self, limit: RunLimit) -> Result<RunResult, EngineError> {
         let result = self.run_inner(limit, true);
-        self.finish_run();
-        self.halted_by_condition = false;
-        self.host.prune(&self.fact_base);
+        self.end_host_run();
         Ok(result)
     }
 
@@ -1511,10 +1512,25 @@ impl Engine {
             self.module_registry.set_current_module(module);
         }
         let result = self.run_inner(limit, false);
+        self.end_host_run();
+        Ok(result)
+    }
+
+    /// End a run or step of the host.
+    fn end_host_run(&mut self) {
         self.finish_run();
         self.halted_by_condition = false;
         self.host.prune(&self.fact_base);
-        Ok(result)
+        self.reported_diagnostics = self.action_diagnostics.len();
+    }
+
+    /// Forget the diagnostics of the previous run or step. Those that a reset,
+    /// an assertion or a load has added since then are the only sign of a
+    /// condition that could not be evaluated, so the next run reports them too.
+    fn drop_reported_diagnostics(&mut self) {
+        let reported = self.reported_diagnostics.min(self.action_diagnostics.len());
+        self.action_diagnostics.drain(..reported);
+        self.reported_diagnostics = 0;
     }
 
     /// Start a logical run: forget an earlier halt and default the focus to MAIN.
@@ -1527,7 +1543,7 @@ impl Engine {
     pub(crate) fn run_inner(&mut self, limit: RunLimit, clear_execution_state: bool) -> RunResult {
         ferric_span!(info_span, "engine_run", limit = ?limit);
         if clear_execution_state {
-            self.action_diagnostics.clear();
+            self.drop_reported_diagnostics();
             self.begin_run();
         }
 
@@ -1673,7 +1689,7 @@ impl Engine {
         self.flush_expression_output();
         if !preserve_output {
             self.router.clear();
-            self.action_diagnostics.clear();
+            self.clear_action_diagnostics();
         }
         self.trace_fact_removals();
 
@@ -1862,6 +1878,7 @@ impl Engine {
         if self.before_input.is_some() {
             let events = self.drain_output_events();
             let diagnostics = std::mem::take(&mut self.action_diagnostics);
+            self.reported_diagnostics = 0;
             if let Some(hook) = self.before_input.as_mut() {
                 hook(events, diagnostics);
             }
@@ -1935,7 +1952,7 @@ impl Engine {
         self.global_modules.clear();
         self.generic_modules.clear();
         self.initial_fact_id = None;
-        self.action_diagnostics.clear();
+        self.clear_action_diagnostics();
         self.eval_depth_floor = (0, 0);
         self.suspended_module = None;
         self.halted = false;
@@ -2062,7 +2079,13 @@ impl Engine {
         self.router.clear_channel(channel);
     }
 
-    /// Get non-fatal action diagnostics captured during the most recent run/step call.
+    /// Get the non-fatal diagnostics of the most recent run or step and of the
+    /// operations since the one before it.
+    ///
+    /// An error in a condition is reported only here, also when it has cut a
+    /// reset short. A run or step therefore keeps what a reset, an assertion, a
+    /// retraction or a load has recorded before it. The next reset, run or step
+    /// drops what a run or step has reported.
     #[must_use]
     pub fn action_diagnostics(&self) -> &[ActionError] {
         &self.action_diagnostics
@@ -2071,6 +2094,7 @@ impl Engine {
     /// Clear accumulated action diagnostics.
     pub fn clear_action_diagnostics(&mut self) {
         self.action_diagnostics.clear();
+        self.reported_diagnostics = 0;
     }
 
     /// Get the current value of a global variable by name.

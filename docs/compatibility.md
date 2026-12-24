@@ -446,7 +446,8 @@ rules whose condition it is, for example ``condition of rule `r`: expression
 evaluation error: type error in `>`: expected INTEGER or FLOAT, got SYMBOL``.
 CLIPS prints its message with the location in the pattern or join network
 instead. A host's `assert`, `retract`, `load_str` or `reset` does not fail for it:
-the diagnostics are the only sign.
+the diagnostics are the only sign. The next `run()` or `step()` keeps them, so
+they can also be read after it.
 
 Two differences concern when a condition is evaluated. For a rule that is built
 over existing facts, CLIPS runs the pattern and join tests fact by fact, while

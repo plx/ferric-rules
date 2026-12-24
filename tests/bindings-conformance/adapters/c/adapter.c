@@ -761,6 +761,44 @@ static bool execution_diagnostic(void) {
     return true;
 }
 
+/* An error in a condition ends the reset, but is reported by the next run. */
+static bool execution_condition_diagnostic(void) {
+    struct FerricEngine *engine = engine_from_fixture("condition-diagnostic.clp");
+    struct FerricValue value;
+    uint64_t fact_id = 0;
+    uint64_t fired = 0;
+    uint64_t next_fired = 0;
+    uintptr_t facts = 0;
+    uintptr_t count = 0;
+    uintptr_t next_count = 0;
+    enum FerricHaltReason reason = FERRIC_HALT_REASON_AGENDA_EMPTY;
+    enum FerricHaltReason next_reason = FERRIC_HALT_REASON_AGENDA_EMPTY;
+    bool success;
+    if (engine == NULL) {
+        return false;
+    }
+    value = ferric_value_string("worse");
+    success = ferric_engine_assert_ordered(engine, "reading", &value, 1U, &fact_id) == FERRIC_ERROR_OK &&
+              ferric_engine_fact_count(engine, &facts) == FERRIC_ERROR_OK &&
+              ferric_engine_run_ex(engine, -1, &fired, &reason) == FERRIC_ERROR_OK &&
+              ferric_engine_action_diagnostic_count(engine, &count) == FERRIC_ERROR_OK &&
+              ferric_engine_run_ex(engine, -1, &next_fired, &next_reason) == FERRIC_ERROR_OK &&
+              ferric_engine_action_diagnostic_count(engine, &next_count) == FERRIC_ERROR_OK;
+    if (success) {
+        printf("{\"diagnostic_count\":%" PRIuPTR ",\"facts\":%" PRIuPTR
+               ",\"next_diagnostic_count\":%" PRIuPTR
+               ",\"run\":{\"fired\":%" PRIu64 ",\"reason\":\"%s\"}}",
+               count,
+               facts,
+               next_count,
+               fired,
+               halt_reason_name(reason));
+    }
+    ferric_value_free(&value);
+    ferric_engine_free(engine);
+    return success;
+}
+
 static bool snapshot_roundtrip(void) {
     struct FerricEngine *engine = engine_from_fixture("snapshot.clp");
     struct FerricEngine *restored = NULL;
@@ -893,6 +931,9 @@ static bool run_case(const char *case_id) {
     }
     if (strcmp(case_id, "execution.diagnostic") == 0) {
         return execution_diagnostic();
+    }
+    if (strcmp(case_id, "execution.diagnostic.condition") == 0) {
+        return execution_condition_diagnostic();
     }
     if (strcmp(case_id, "execution.host-halt.idle") == 0) {
         return execution_idle_host_halt();

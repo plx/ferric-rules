@@ -627,7 +627,10 @@ enum FerricError ferric_engine_get_output_copy(const struct FerricEngine *engine
 //
 // Diagnostics are collected by `run`/`step` when action evaluation fails.
 // Such a failure stops the current activation and `run`, but does not
-// invalidate the engine.
+// invalidate the engine. A reset, load, assertion or retraction adds one for a
+// condition that it could not evaluate; such a reset succeeds, but leaves out
+// the rest of the deffacts. `run`/`step` keep what was added since the one
+// before them, and drop the rest.
 //
 // # Safety
 //

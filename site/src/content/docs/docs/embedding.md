@@ -40,7 +40,7 @@ See the repository's [host API notes](https://github.com/plx/ferric-rules/blob/m
 | `HaltRequested` | A rule action or host call requested `(halt)`.                                                      |
 | `ActionError`   | An expression on a rule's right-hand side failed; the remainder of that rule's actions was skipped. |
 
-Matching CLIPS behavior, a runtime error inside one rule's actions (such as dividing by zero) records diagnostics and halts the run as `Ok(RunResult { halt_reason: HaltReason::ActionError, .. })` rather than discarding earlier side effects. Inspect `engine.action_diagnostics()` before the next `run`, `step`, or `reset` call (which clear the buffer).
+Matching CLIPS behavior, a runtime error inside one rule's actions (such as dividing by zero) records diagnostics and halts the run as `Ok(RunResult { halt_reason: HaltReason::ActionError, .. })` rather than discarding earlier side effects. A condition that cannot be evaluated also ends the `reset` or the actions that led to it. Inspect `engine.action_diagnostics()` after each run: it holds the errors of the run and of what came before it since the previous one.
 
 Output from `printout` and `format` accumulates in named per-engine string buffers (`engine.get_output("t")`). Callers that need interleaved chronological ordering across multiple channels can opt into `enable_output_events()` and consume `drain_output_events()`.
 

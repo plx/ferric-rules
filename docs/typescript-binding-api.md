@@ -194,11 +194,14 @@ export enum Format {
 
 `ActionError` means the failing activation was consumed, its remaining RHS
 actions were skipped, and later activations remain queued for a subsequent
-`run()`. Read `engine.diagnostics` before starting that next run.
+`run()`. Read `engine.diagnostics` before starting that next run. It also holds
+the errors in conditions that a reset, load, assertion or retraction has met since
+the previous run.
 
 Every public `run()` invocation that reaches native execution starts a fresh
-logical run. Starting fresh clears any pending halt request and action
-diagnostics while leaving working memory and the agenda intact. Worker-backed
+logical run. Starting fresh clears any pending halt request and the action
+diagnostics of the previous run while leaving working memory and the agenda
+intact. Worker-backed
 APIs may split that one logical run into private continuation chunks for
 cancellation polling; those chunks do not start new logical runs.
 
@@ -571,6 +574,12 @@ export interface EvaluateResult {
    * "stdout" -> CLIPS "t" channel, "stderr" -> CLIPS "stderr" channel.
    */
   readonly output: Readonly<Record<string, string>>;
+  /**
+   * Action diagnostics of the reset, the assertions and the run. An error in a
+   * condition can end the reset before all deffacts are asserted; this is the
+   * only sign of it.
+   */
+  readonly diagnostics: readonly string[];
 }
 
 export interface EnginePoolOptions {

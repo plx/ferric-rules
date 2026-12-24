@@ -468,8 +468,9 @@ interface EnginePoolMetrics {
    - positive integer => max firings.
 3. These semantics `MUST` be documented and tested explicitly.
 4. Every uncanceled public run invocation `MUST` begin with one fresh native
-   run. Starting a fresh run clears the previous halt request and action
-   diagnostics, but does not otherwise clear working memory or the agenda.
+   run. Starting a fresh run clears the previous halt request and the action
+   diagnostics of the previous run, but keeps those recorded since and does not
+   otherwise clear working memory or the agenda.
 5. `EngineHandle.run({ limit: 0 })` and `EngineProxy.run({ limit: 0 })` `MUST`
    invoke a fresh native zero-limit run rather than synthesize a result. They
    `MUST` fire zero rules, return `LimitReached`, and perform the same fresh-run

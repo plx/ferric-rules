@@ -217,6 +217,7 @@ struct EngineSnapshotRef<'a> {
     fact_index_starts_at_zero: bool,
     suspended_module: Option<ModuleId>,
     action_diagnostics: &'a Vec<ActionError>,
+    reported_diagnostics: usize,
     halted: bool,
     input_buffer: &'a VecDeque<String>,
 }
@@ -256,6 +257,7 @@ struct EngineSnapshotOwned {
     fact_index_starts_at_zero: bool,
     suspended_module: Option<ModuleId>,
     action_diagnostics: Vec<ActionError>,
+    reported_diagnostics: usize,
     halted: bool,
     input_buffer: VecDeque<String>,
 }
@@ -309,6 +311,7 @@ impl EngineSnapshotOwned {
             fact_epoch: self.fact_epoch,
             fact_index_starts_at_zero: self.fact_index_starts_at_zero,
             action_diagnostics: self.action_diagnostics,
+            reported_diagnostics: self.reported_diagnostics,
             halted_by_condition: false,
             eval_depth_floor: (0, 0),
             suspended_module: self.suspended_module,
@@ -402,6 +405,7 @@ impl Engine {
             fact_index_starts_at_zero: self.fact_index_starts_at_zero,
             suspended_module: self.suspended_module,
             action_diagnostics: &self.action_diagnostics,
+            reported_diagnostics: self.reported_diagnostics,
             halted: self.halted,
             input_buffer: &self.input_buffer,
         };
@@ -2148,6 +2152,27 @@ mod tests {
             .unwrap();
         assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 4);
         assert!(engine.action_diagnostics().is_empty());
+    }
+
+    #[test]
+    fn a_restored_engine_knows_which_diagnostics_a_run_has_reported() {
+        let mut engine = Engine::with_rules(
+            "(deffacts facts (item a))
+             (defrule positive (item ?x&:(> ?x 0)) =>)",
+        )
+        .unwrap();
+        for &format in SerializationFormat::ALL {
+            engine.reset().unwrap();
+            for expected in [1, 0] {
+                engine = Engine::deserialize(&engine.serialize(format).unwrap(), format).unwrap();
+                engine.run(RunLimit::Unlimited).unwrap();
+                assert_eq!(engine.action_diagnostics().len(), expected);
+            }
+        }
+        let invalid = alter_state(&engine, |state| {
+            state["reported_diagnostics"] = serde_json::json!(1);
+        });
+        assert!(matches!(invalid, Err(SerializationError::InvalidState(_))));
     }
 
     #[test]

@@ -364,6 +364,10 @@ these changes:
   because of one. Exhaustive matches need both.
 - Text of an `EvalError` without a source location no longer ends in
   `at unknown location`.
+- `run` and `step` drop only the action diagnostics of the previous run or step.
+  Those of a reset, load, assertion or retraction since then used to be lost and
+  are now reported with the run, in every binding. The result of
+  `EnginePool.evaluate` in Node has a new field `diagnostics`.
 
 Hosts that build `ferric_rules_core` rules themselves also need these:
 
@@ -384,8 +388,8 @@ Hosts that build `ferric_rules_core` rules themselves also need these:
 Snapshots are written with schema 20. Schema 19 snapshots are rejected with
 `UnsupportedVersion(19)` because the network now stores the matches that
 constraints with calls have accepted, and the one match that decides about some
-negated and existential conditions. Restoring a snapshot does not evaluate those
-constraints again.
+negated and existential conditions. It also stores how many of the diagnostics a
+run has reported. Restoring a snapshot does not evaluate those constraints again.
 
 ## Pre-1.0 snapshot schema 19
 
