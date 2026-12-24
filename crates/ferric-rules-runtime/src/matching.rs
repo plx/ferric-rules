@@ -155,7 +155,7 @@ impl Engine {
         };
         self.host.remove(id);
         self.drive().retract_fact(id, &entry.fact);
-        self.retracted_facts.keep(self.fact_epoch, entry.clone());
+        self.retracted_facts.keep(self.fact_epoch, &entry);
         if self.config.action_loop_budget_is_active() {
             self.retired_facts
                 .retire(self.fact_epoch, entry.timestamp, entry.fact);

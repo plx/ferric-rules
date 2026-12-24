@@ -8046,7 +8046,7 @@ mod tests {
 
     fn retract(engine: &mut crate::Engine, fact: FactId) {
         let entry = engine.fact_base.retract(fact).unwrap();
-        engine.retracted_facts.keep(engine.fact_epoch, entry);
+        engine.retracted_facts.keep(engine.fact_epoch, &entry);
     }
 
     fn with_compact_context<T>(

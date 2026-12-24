@@ -23,8 +23,8 @@ pub(crate) type QueryCandidate = smallvec::SmallVec<[FactAddress; 2]>;
 /// Facts that were retracted while fact queries run.
 ///
 /// As in CLIPS, a query's predicate and body can read the slots of a selected
-/// fact (`?f:slot`) after it is retracted. Retraction moves such a fact here, so
-/// selecting a fact does not copy it.
+/// fact (`?f:slot`) after it is retracted. Retraction copies such a fact here, so
+/// selecting a fact does not.
 #[derive(Default)]
 pub(crate) struct RetractedFacts {
     /// For each running fact query, the outermost first, the epoch and
@@ -73,10 +73,10 @@ impl RetractedFacts {
     }
 
     /// Keep a fact that was just retracted in `epoch` if a query may read it.
-    pub(crate) fn keep(&mut self, epoch: u64, entry: FactEntry) {
+    pub(crate) fn keep(&mut self, epoch: u64, entry: &FactEntry) {
         let key = (epoch, entry.timestamp.get());
         if Some(key) <= self.latest_selected() {
-            self.facts.insert(key, entry.fact);
+            self.facts.insert(key, entry.fact.clone());
         }
     }
 
@@ -246,7 +246,7 @@ mod tests {
         };
         let retract_all = |retracted: &mut RetractedFacts| {
             for id in &ids {
-                retracted.keep(1, facts.get(*id).unwrap().clone());
+                retracted.keep(1, facts.get(*id).unwrap());
             }
         };
 
@@ -305,7 +305,7 @@ mod tests {
             while let Some(candidate) = cursor.next(&mut engine, query).unwrap() {
                 let id = candidate[0].fact_id().unwrap();
                 let entry = engine.fact_base.retract(id).unwrap();
-                engine.retracted_facts.keep(engine.fact_epoch, entry);
+                engine.retracted_facts.keep(engine.fact_epoch, &entry);
                 most_kept = most_kept.max(engine.retracted_facts.facts.len());
             }
             assert_eq!(most_kept, expected, "{query}");
