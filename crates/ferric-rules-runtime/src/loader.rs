@@ -1175,8 +1175,10 @@ impl Engine {
             // A condition that cannot be evaluated for the facts of one form
             // stops neither the later forms nor the actions that load them.
             let halted = std::mem::take(&mut self.halted_by_condition);
+            let failed_target = std::mem::take(&mut self.failed_target);
             self.with_retired_facts(|engine| engine.load_form(form, &mut load));
             self.halted_by_condition = halted;
+            self.failed_target = failed_target;
         }
 
         self.host.prune(&self.fact_base);

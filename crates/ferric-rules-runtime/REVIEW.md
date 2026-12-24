@@ -62,8 +62,13 @@ updating it, is a finding.
   registered, and reset has reinitialized globals and focus. A condition never
   starts another drive. An error in a condition is recorded with its rules and
   sets `halted_by_condition` until the host call or the top-level command is
-  over; it is never the `Err` of a host call. A new evaluation loop or callable
-  body checks for it with `check_halt`.
+  over; it is never the `Err` of a host call. An action that goes on after an
+  error of its own, as `retract` does, sets it too, and still returns that error.
+  The flag alone is no error of an expression: a new evaluation loop, sequence or
+  way to call a function or method stops for it (`is_halted`) with the value FALSE,
+  even if a `break` or `return` ends it. An action of a rule fails with it. As in
+  CLIPS, an `expand$` without a multifield lowers it (`Sequence::new`), so an action
+  asks for it anew after each part instead of remembering it.
 - **In-use holds and scope unwinding.**
   - Holds and scopes are opened through the closure helpers
     (`with_active_facts`, `with_active_expressions`, `with_active_callable`,

@@ -313,6 +313,7 @@ impl EngineSnapshotOwned {
             action_diagnostics: self.action_diagnostics,
             reported_diagnostics: self.reported_diagnostics,
             halted_by_condition: false,
+            failed_target: false,
             eval_depth_floor: (0, 0),
             suspended_module: self.suspended_module,
             halted: self.halted,

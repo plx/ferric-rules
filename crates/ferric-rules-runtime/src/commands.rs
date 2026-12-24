@@ -459,6 +459,9 @@ fn run(
             span,
         ));
     }
+    if ctx.engine.halted_by_condition {
+        return Ok(());
+    }
     // Each activation keeps and releases the facts that it retracts itself.
     let retired_facts = std::mem::take(&mut ctx.engine.retired_facts);
     let fired = with_depth_floor(ctx, |ctx| fire_rules(ctx, limit, span));

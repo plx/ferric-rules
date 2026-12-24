@@ -1,0 +1,15 @@
+; An error in a condition ends the actions, except the only action of the `if`
+; whose condition has led to the error. More than one action is a sequence.
+(defrule positive (item ?x&:(> ?x 0)) =>)
+(deffunction one (?x) (if (assert (item ?x)) then (assert (one ?x))) (assert (never)))
+(deffunction two (?x) (if (assert (item ?x)) then (assert (two ?x)) (assert (never))))
+(deffunction else (?x) (if (not (assert (item ?x))) then 0 else (assert (else ?x))) (assert (never)))
+(deffunction value (?x) (assert (value (if (assert (item ?x)) then ?x else none))) (assert (never)))
+(deffunction resets (?x) (if (assert (item ?x)) then (reset)) (assert (never)))
+(deffunction runs (?x) (if (assert (item ?x)) then (run)) (assert (never)))
+(defrule one (go one) => (if (assert (item a1)) then (assert (one a1))) (assert (never)))
+(defrule two (go two) => (if (assert (item a2)) then (assert (two a2)) (assert (never))))
+(defrule nested (go nested) => (if (assert (item a3)) then (if (assert (item a4)) then (assert (nested)))) (assert (never)))
+(defrule sequence (go sequence) => (if (assert (item a5)) then (progn (assert (never)))) (assert (never)))
+(defrule loop (go loop) => (if (assert (item a6)) then (loop-for-count 2 do (assert (never)))) (assert (never)))
+(defrule facts (go facts) => (if (assert (item a7)) then (assert (never) (never 2))) (assert (never)))

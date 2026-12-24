@@ -895,13 +895,17 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
             ..
         } => {
             let cond_value = eval_inner(ctx, condition)?;
-            check_halt(ctx)?;
             let branch = if is_truthy(&cond_value, &ctx.engine.symbol_table) {
                 then_branch
             } else {
                 else_branch
             };
-            eval_sequence(ctx, branch)
+            // CLIPS makes a `progn` of a longer branch only, so a single action
+            // runs even if the condition has halted the engine.
+            match &branch[..] {
+                [action] => eval_body_action(ctx, action),
+                _ => eval_sequence(ctx, branch),
+            }
         }
         RuntimeExpr::While {
             condition,
@@ -910,8 +914,7 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
         } => {
             loop {
                 let cond_value = eval_inner(ctx, condition)?;
-                check_halt(ctx)?;
-                if !is_truthy(&cond_value, &ctx.engine.symbol_table) || is_cut_short(ctx) {
+                if !is_truthy(&cond_value, &ctx.engine.symbol_table) || is_halted(ctx) {
                     break;
                 }
                 consume_action_loop_iteration(&ctx.engine.config, "while", span.clone())?;
@@ -934,6 +937,9 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
             span,
         } => {
             let start_val = eval_inner(ctx, start)?;
+            if ctx.engine.failed_target {
+                return Ok(boolean(ctx, false));
+            }
             let end_val = eval_inner(ctx, end)?;
             let start_int = expect_integer("loop-for-count", "start", &start_val, span.as_ref())?;
             let end_int = expect_integer("loop-for-count", "end", &end_val, span.as_ref())?;
@@ -943,8 +949,7 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
                 ctx.engine.config.string_encoding,
             );
 
-            check_halt(ctx)?;
-            if start_int > end_int || is_cut_short(ctx) {
+            if start_int > end_int || is_halted(ctx) {
                 return Ok(false_val);
             }
 
@@ -1003,6 +1008,7 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
                     };
 
                     match eval_sequence(&mut iter_ctx, body) {
+                        Ok(_) if is_halted(&iter_ctx) => break,
                         Ok(_) => {}
                         Err(EvalError::BreakControl { .. }) => break,
                         Err(error) => return Err(error),
@@ -1021,6 +1027,9 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
         } => {
             let function = ferric_rules_parser::field_loop_name(*foreach);
             let list_val = eval_inner(ctx, list_expr)?;
+            if ctx.engine.failed_target {
+                return Ok(boolean(ctx, false));
+            }
             let elements = loop_fields(&list_val, function, span.as_ref())?.to_vec();
 
             let false_val = clips_false(
@@ -1105,13 +1114,20 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
                             allow_engine_effects: ctx.allow_engine_effects,
                         };
 
-                        match eval_sequence(&mut iter_ctx, body) {
-                            Ok(value) => result = value,
-                            Err(EvalError::BreakControl { .. }) => {
-                                result = Value::Void;
-                                break;
+                        // CLIPS only looks whether it is halted after an action.
+                        for action in body {
+                            let value = eval_body_action(&mut iter_ctx, action);
+                            match false_if_halted(&mut iter_ctx, value) {
+                                Ok(value) => result = value,
+                                Err(EvalError::BreakControl { .. }) => {
+                                    result = break_value(&mut iter_ctx);
+                                    return Ok(());
+                                }
+                                Err(error) => return Err(error),
                             }
-                            Err(error) => return Err(error),
+                            if is_halted(&iter_ctx) {
+                                return Ok(());
+                            }
                         }
                     }
                     Ok(())
@@ -1126,7 +1142,9 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
             ..
         } => {
             let disc_value = eval_inner(ctx, expr)?;
-            check_halt(ctx)?;
+            if ctx.engine.failed_target {
+                return Ok(boolean(ctx, false));
+            }
             // Find matching case (equality comparison)
             for (test_val_expr, case_body) in cases {
                 let test_value = eval_inner(ctx, test_val_expr)?;
@@ -1221,45 +1239,73 @@ fn eval_expanded_call(
     result
 }
 
-/// Stop a sequence of effects after one of them has led to a condition that
-/// could not be evaluated.
-pub(crate) fn check_halt(ctx: &EvalContext<'_>) -> Result<(), EvalError> {
-    if ctx.engine.halted_by_condition && ctx.allow_engine_effects {
-        return Err(EvalError::HaltedByCondition);
-    }
-    Ok(())
+/// Whether an error has halted the engine. As in CLIPS, evaluation goes on, but
+/// sequences, loops, queries, output and the bodies of callables end, most of
+/// them with the value FALSE.
+pub(crate) fn is_halted(ctx: &EvalContext<'_>) -> bool {
+    ctx.engine.halted_by_condition
 }
 
-/// Whether `ctx` evaluates a condition after another one could not be. CLIPS
-/// goes on matching then, but calls of deffunctions and generic functions,
-/// queries and longer sequences return FALSE at once.
-fn is_cut_short(ctx: &EvalContext<'_>) -> bool {
-    ctx.engine.halted_by_condition && !ctx.allow_engine_effects
+/// An action of a structured body, translated unless that failed at load.
+type BodyAction = (ferric_rules_parser::ActionExpr, Option<Box<RuntimeExpr>>);
+
+fn eval_body_action(
+    ctx: &mut EvalContext<'_>,
+    (source, compiled): &BodyAction,
+) -> Result<Value, EvalError> {
+    if let Some(expression) = compiled {
+        return eval_inner(ctx, expression);
+    }
+    let expression = from_action_expr(source, &mut ctx.engine.symbol_table, &ctx.engine.config)?;
+    eval_inner(ctx, &expression)
 }
 
 /// Evaluate a structured body while preserving non-local control signals.
-fn eval_sequence(
+fn eval_sequence(ctx: &mut EvalContext<'_>, body: &[BodyAction]) -> Result<Value, EvalError> {
+    eval_progn(ctx, body, eval_body_action)
+}
+
+/// Evaluate expressions in turn and return the value of the last one, unless the
+/// engine is halted.
+fn eval_progn<T>(
     ctx: &mut EvalContext<'_>,
-    body: &[(ferric_rules_parser::ActionExpr, Option<Box<RuntimeExpr>>)],
+    body: &[T],
+    evaluate: impl Fn(&mut EvalContext<'_>, &T) -> Result<Value, EvalError>,
 ) -> Result<Value, EvalError> {
-    let mut result = clips_false(
-        &mut ctx.engine.symbol_table,
-        ctx.engine.config.string_encoding,
-    );
-    if body.len() > 1 && is_cut_short(ctx) {
-        return Ok(result);
+    let mut result = Ok(boolean(ctx, false));
+    for expression in body {
+        if is_halted(ctx) || result.is_err() {
+            break;
+        }
+        result = evaluate(ctx, expression);
     }
-    for (source, compiled) in body {
-        result = if let Some(expression) = compiled {
-            eval_inner(ctx, expression)?
-        } else {
-            let expression =
-                from_action_expr(source, &mut ctx.engine.symbol_table, &ctx.engine.config)?;
-            eval_inner(ctx, &expression)?
-        };
-        check_halt(ctx)?;
+    false_if_halted(ctx, result)
+}
+
+/// What a sequence or loop gives, also through a `return` in it: FALSE once the
+/// engine is halted.
+fn false_if_halted(
+    ctx: &mut EvalContext<'_>,
+    result: Result<Value, EvalError>,
+) -> Result<Value, EvalError> {
+    if !is_halted(ctx) {
+        return result;
     }
-    Ok(result)
+    let value = boolean(ctx, false);
+    match result {
+        Ok(_) => Ok(value),
+        Err(EvalError::ReturnControl { span, .. }) => Err(EvalError::ReturnControl { value, span }),
+        error => error,
+    }
+}
+
+/// What a `progn$`, `foreach` or query gives when a `break` ends it.
+fn break_value(ctx: &mut EvalContext<'_>) -> Value {
+    if is_halted(ctx) {
+        boolean(ctx, false)
+    } else {
+        Value::Void
+    }
 }
 
 pub(crate) fn query_error(
@@ -1608,14 +1654,14 @@ fn run_fact_query(
         ctx.engine.config.string_encoding,
     );
     while let Some(candidate) = cursor.next(ctx.engine, name)? {
-        if is_cut_short(ctx) {
-            break;
-        }
         frame.select(candidate);
         let matches = frame.evaluate(ctx, |ctx| {
             let value = eval_inner(ctx, predicate)?;
             Ok(is_truthy(&value, &ctx.engine.symbol_table))
         })?;
+        if is_halted(ctx) {
+            break;
+        }
         if !matches {
             continue;
         }
@@ -1632,21 +1678,24 @@ fn run_fact_query(
             "delayed-do-for-all-facts" => selected.push(candidate.clone()),
             _ => match frame.evaluate(ctx, |ctx| eval_sequence(ctx, body)) {
                 Ok(value) => result = value,
-                Err(EvalError::BreakControl { .. }) => return Ok(Value::Void),
+                Err(EvalError::BreakControl { .. }) => return Ok(break_value(ctx)),
                 Err(error) => return Err(error),
             },
         }
-        if matches!(name, "find-fact" | "do-for-fact") {
+        if matches!(name, "find-fact" | "do-for-fact") || is_halted(ctx) {
             break;
         }
     }
     for candidate in &selected {
+        if is_halted(ctx) {
+            break;
+        }
         // Each delayed body costs one action-loop iteration, as in the RHS form.
         consume_action_loop_iteration(&ctx.engine.config, name, span.cloned())?;
         frame.select(candidate);
         match frame.evaluate(ctx, |ctx| eval_sequence(ctx, body)) {
             Ok(value) => result = value,
-            Err(EvalError::BreakControl { .. }) => return Ok(Value::Void),
+            Err(EvalError::BreakControl { .. }) => return Ok(break_value(ctx)),
             Err(error) => return Err(error),
         }
     }
@@ -1881,24 +1930,17 @@ fn execute_callable_exprs(
     ctx: &mut EvalContext<'_>,
     body_exprs: &[RuntimeExpr],
 ) -> Result<Value, EvalError> {
-    let mut result = clips_false(
-        &mut ctx.engine.symbol_table,
-        ctx.engine.config.string_encoding,
-    );
-    for body_expr in body_exprs {
-        match eval_inner(ctx, body_expr) {
-            Ok(value) => {
-                result = value;
-                check_halt(ctx)?;
-            }
-            Err(EvalError::ReturnControl { value, .. }) => return Ok(value),
-            Err(EvalError::BreakControl { span }) => {
-                return Err(EvalError::BreakOutsideLoop { span })
-            }
-            Err(error) => return Err(error),
-        }
+    // As in an `if`, only a longer body is a `progn`. A single action runs even if
+    // an argument has halted the engine.
+    let result = match body_exprs {
+        [action] => eval_inner(ctx, action),
+        _ => eval_progn(ctx, body_exprs, eval_inner),
+    };
+    match result {
+        Err(EvalError::ReturnControl { value, .. }) => Ok(value),
+        Err(EvalError::BreakControl { span }) => Err(EvalError::BreakOutsideLoop { span }),
+        result => result,
     }
-    Ok(result)
 }
 
 fn unknown_callable(name: &str, span: Option<SourceSpan>) -> EvalError {
@@ -1946,7 +1988,8 @@ fn dispatch_user_function_inner(
 ) -> Result<Value, EvalError> {
     let span_ref = span.as_ref();
     let max_call_depth = ctx.engine.config.effective_max_call_depth();
-    if ctx.engine.halted_by_condition {
+    if is_halted(ctx) {
+        ctx.engine.failed_target = false;
         return Ok(boolean(ctx, false));
     }
 
@@ -2392,7 +2435,8 @@ fn dispatch_generic(
     args: &[RuntimeExpr],
     span: Option<SourceSpan>,
 ) -> Result<Value, EvalError> {
-    if ctx.engine.halted_by_condition {
+    if is_halted(ctx) {
+        ctx.engine.failed_target = false;
         return Ok(boolean(ctx, false));
     }
     let arg_values = eval_args(ctx, args)?;
@@ -2475,6 +2519,9 @@ fn dispatch_call_next_method(
             span,
         });
     }
+    if is_halted(ctx) {
+        return Ok(boolean(ctx, false));
+    }
     let Some(chain) = ctx.method_chain.clone() else {
         return Err(EvalError::TypeError {
             function: "call-next-method".to_string(),
@@ -2525,6 +2572,9 @@ pub(crate) fn dispatch_method_control(
             ))
         }
         "override-next-method" => {
+            if is_halted(ctx) {
+                return Ok(boolean(ctx, false));
+            }
             let mut chain = ctx
                 .method_chain
                 .clone()
@@ -2655,6 +2705,9 @@ fn dispatch_specific_method(
             reason: format!("unable to find method `{raw}` #{index}"),
             span: span.clone(),
         })?;
+    if is_halted(ctx) {
+        return Ok(boolean(ctx, false));
+    }
     let active = ActiveCallable::Generic(Arc::clone(&generic));
     with_active_callable(ctx, module, active, |ctx| {
         let values = eval_args(ctx, &args[2..])?;
@@ -3857,20 +3910,7 @@ fn dispatch_builtin(
 
         // Special forms
         "bind" => dispatch_bind(ctx, args, span_ref),
-        "progn" => {
-            let mut result = clips_false(
-                &mut ctx.engine.symbol_table,
-                ctx.engine.config.string_encoding,
-            );
-            if is_cut_short(ctx) {
-                return Ok(result);
-            }
-            for arg in args {
-                result = eval_inner(ctx, arg)?;
-                check_halt(ctx)?;
-            }
-            Ok(result)
-        }
+        "progn" => eval_progn(ctx, args, eval_inner),
 
         _ => Err(EvalError::UnknownFunction {
             name: name.to_string(),
@@ -7433,9 +7473,11 @@ fn builtin_printout(
 /// `println` — a Ferric extension that prints like `(printout t ... crlf)`.
 fn builtin_println(ctx: &mut EvalContext<'_>, args: &[RuntimeExpr]) -> Result<Value, EvalError> {
     print_arguments(ctx, "t", args)?;
-    ctx.engine
-        .globals
-        .push_printout_event("t".to_owned(), "\n".to_owned());
+    if !is_halted(ctx) {
+        ctx.engine
+            .globals
+            .push_printout_event("t".to_owned(), "\n".to_owned());
+    }
     Ok(Value::Void)
 }
 
@@ -7446,8 +7488,7 @@ fn print_arguments(
 ) -> Result<(), EvalError> {
     for expr in args {
         let value = eval_inner(ctx, expr)?;
-        check_halt(ctx)?;
-        if is_cut_short(ctx) {
+        if is_halted(ctx) {
             break;
         }
         let mut output = String::new();

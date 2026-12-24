@@ -440,7 +440,8 @@ these changes:
   `EvalError::HaltedByCondition` is a new variant for the actions that stop
   because of one, and `EvalError::EffectInCondition` for a change of the engine in
   a condition, which used to be an `UnsupportedOperation`. Exhaustive matches need
-  all three.
+  all three. An expression that stops because of one, as in `eval_str`, does not
+  fail but gives `FALSE`.
 - Text of an `EvalError` without a source location no longer ends in
   `at unknown location`.
 - `run` and `step` drop only the action diagnostics of the previous run or step.
@@ -1063,6 +1064,10 @@ silent before and still return the same values:
 - A `retract` target whose evaluation fails, or that names the protected
   initial fact, no longer keeps the later targets. They are retracted first and
   the rule then stops, as for a target of the wrong type.
+- After such a target, a deffunction, a generic function, a query, a loop or a
+  `progn` no longer runs in the later targets, nor in the conditions of a rule that
+  they lead to, where it gives FALSE. A rule whose condition needs one is then not
+  activated, even in the next run.
 
 ## Pre-1.0 void slot values
 

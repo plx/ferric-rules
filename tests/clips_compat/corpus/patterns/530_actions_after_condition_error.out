@@ -1,0 +1,164 @@
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item a)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule while.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item b)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule count.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item c)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule fields.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item d)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule switch.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item e)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule do-for.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item f)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule delayed.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item g)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule any.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item h)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule nested.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item i)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule sequence.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item j)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule bind.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item k)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule print.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item l)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule list.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item m)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule argument.
+f-0     (initial-fact)
+f-1     (one)
+f-2     (go while)
+f-3     (item a)
+f-4     (while-condition)
+f-5     (go count)
+f-6     (item b)
+f-7     (count-end)
+f-8     (go fields)
+f-9     (item c)
+f-10    (field 1)
+f-11    (go switch)
+f-12    (item d)
+f-13    (switched)
+f-14    (case)
+f-15    (go do-for)
+f-16    (item e)
+f-17    (query)
+f-18    (go delayed)
+f-19    (item f)
+f-20    (delayed-query)
+f-21    (go any)
+f-22    (item g)
+f-23    (any-query)
+f-24    (go nested)
+f-25    (item h)
+f-26    (inner)
+f-27    (inner-then)
+f-28    (go sequence)
+f-29    (item i)
+f-30    (longer)
+f-31    (go bind)
+f-32    (item j)
+f-33    (bound)
+f-34    (go print)
+f-35    (item k)
+f-36    (printed)
+f-37    (go list)
+f-38    (item l)
+f-39    (list-condition)
+f-40    (go argument)
+f-41    (item m)
+f-42    (value 1)
+f-43    (value 3)
+f-44    (argument FALSE FALSE FALSE)
+For a total of 45 facts.
+<Fact-33>

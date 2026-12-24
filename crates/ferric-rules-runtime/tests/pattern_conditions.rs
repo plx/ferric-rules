@@ -1,10 +1,10 @@
 //! Conditions that CLIPS evaluates in its pattern network run once for each
 //! fact, and an error in any condition ends the execution that led to it.
 //!
-//! The corpus cases `patterns/488_*` and `patterns/445_*` compare the results
-//! with CLIPS 6.30. These tests cover what a host sees of them.
+//! The corpus cases `patterns/488_*`, `patterns/445_*` and `*/530_*` compare the
+//! results with CLIPS 6.30. These tests cover what a host sees of them.
 
-use ferric_rules_runtime::{ActionError, Engine, EngineConfig, HaltReason, RunLimit};
+use ferric_rules_runtime::{ActionError, Engine, EngineConfig, HaltReason, RunLimit, Value};
 
 const TRACE: &str = "(deffunction seen (?x) (printout t \"seen \" ?x crlf) (neq ?x x))";
 
@@ -200,7 +200,8 @@ fn an_error_ends_an_assertion_of_several_facts() {
     assert_eq!(failed_rules(&engine), [["positive"]]);
 
     engine.reset().unwrap();
-    assert!(engine.eval_str(assertion).is_err());
+    let value = engine.eval_str(&format!("(if {assertion} then 1 else 2)"));
+    assert!(matches!(value.unwrap(), Value::Integer(2)));
     assert_eq!(engine.find_facts("item").unwrap().len(), 2);
     assert_eq!(failed_rules(&engine), [["positive"]]);
 }
@@ -232,6 +233,134 @@ fn an_error_ends_a_reset_without_failing_it() {
     assert_eq!(output(&mut engine), "free\n");
 }
 
+/// `patterns/530_*` has what CLIPS prints in such cases.
+#[test]
+fn an_error_in_an_action_halts_the_conditions_until_the_operation_ends() {
+    let mut engine = load(
+        "(deffunction say (?tag) (printout t ?tag crlf) TRUE)
+         (defrule no-b (key) (not (b)) (test (say no-b)) =>)
+         (defrule no-c (key) (not (c)) (test (say no-c)) =>)
+         (defrule r (go) ?f <- (b) => (retract none ?f) (printout t \"never\" crlf))",
+    );
+    engine.eval_str("(assert (b) (c) (d) (go) (key))").unwrap();
+    assert_eq!(run(&mut engine), HaltReason::ActionError);
+    assert!(engine.find_facts("b").unwrap().is_empty());
+    assert_eq!(output(&mut engine), "");
+    // The first error is the only one to report.
+    assert_eq!(engine.action_diagnostics().len(), 1);
+    assert!(failed_rules(&engine).is_empty());
+
+    // The host's next operation starts over, and so does one after an
+    // expression that failed.
+    let c = engine.find_facts("c").unwrap()[0].0;
+    engine.retract(c).unwrap();
+    assert_eq!(output(&mut engine), "no-c\n");
+    assert_eq!(engine.agenda_len(), 1);
+    engine.eval_str("(retract none 3)").unwrap_err();
+    assert!(engine.find_facts("d").unwrap().is_empty());
+    engine.eval_str("(assert (b))").unwrap();
+    // Evaluated for the fact that is about to block, and when it goes.
+    assert_eq!(output(&mut engine), "no-b\n");
+    let b = engine.find_facts("b").unwrap()[0].0;
+    engine.retract(b).unwrap();
+    assert_eq!(output(&mut engine), "no-b\n");
+}
+
+/// Only an error in a condition leaves the reset without an error of its own.
+#[test]
+fn a_reset_reports_the_error_of_a_retract_in_an_initializer() {
+    for (source, message) in [
+        (
+            "(deffunction drop (?x) (retract ?x) 5)
+             (deffacts d (a) (b =(drop none)) (c))",
+            "deffacts `d` initializer failed",
+        ),
+        (
+            "(deftemplate t (slot x))
+             (deffunction drop (?x) (retract ?x) 5)
+             (deffacts d (t (x =(drop none))) (c))",
+            "deffacts `d` initializer failed",
+        ),
+        (
+            "(deffunction drop (?x) 5)
+             (defglobal ?*x* = (drop none))
+             (deffunction drop (?x) (retract ?x) 5)
+             (deffacts d (c))",
+            "defglobal `x` initializer failed",
+        ),
+    ] {
+        let mut engine = load(source);
+        engine
+            .load_str("(defrule resets (go) => (reset) (assert (never)))")
+            .unwrap();
+        let error = engine.reset().unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+        assert!(error.contains("type error in `retract`"), "{error}");
+        assert!(engine.find_facts("c").unwrap().is_empty());
+
+        engine.load_str("(assert (go))").unwrap();
+        assert_eq!(run(&mut engine), HaltReason::ActionError);
+        let messages = engine.action_diagnostics();
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        let error = messages[0].to_string();
+        assert!(error.contains(message), "{error}");
+        assert!(engine.find_facts("never").unwrap().is_empty());
+    }
+}
+
+/// `facts/530_retract_expansion_after_error` has what CLIPS does in such cases.
+#[test]
+fn an_error_of_a_retract_is_reported_once_whether_or_not_the_rule_goes_on() {
+    for (target, goes_on) in [
+        ("(nth$ 1 (create$ (expand$ (create$ 1 2))))", false),
+        (
+            "(if (and FALSE (expand$ (create$ 1 2))) then 1 else 2)",
+            true,
+        ),
+    ] {
+        let mut engine = load(&format!(
+            "(defrule r (go) => (retract none {target} 3) (assert (on)))"
+        ));
+        eval(&mut engine, "(assert (a) (b) (c) (go))");
+        let reason = if goes_on {
+            HaltReason::AgendaEmpty
+        } else {
+            HaltReason::ActionError
+        };
+        assert_eq!(run(&mut engine), reason, "{target}");
+        let facts = |relation| engine.find_facts(relation).unwrap().len();
+        assert_eq!(facts("a"), 1);
+        assert_eq!(facts("b"), usize::from(!goes_on), "{target}");
+        assert_eq!(facts("c"), 0, "{target}");
+        assert_eq!(facts("on"), usize::from(goes_on), "{target}");
+        let [error] = engine.action_diagnostics() else {
+            panic!("{target}: {:?}", engine.action_diagnostics());
+        };
+        assert!(error.to_string().contains("type error in `retract`"));
+    }
+}
+
+#[test]
+fn a_clear_after_an_error_changes_nothing() {
+    let mut engine = load(
+        "(defrule positive (item ?x&:(> ?x 0)) =>)
+         (defrule clears ?go <- (go ?x) => (retract ?go) (if (assert (item ?x)) then (clear)))",
+    );
+    for (item, reason, left) in [
+        ("a", HaltReason::ActionError, 1),
+        // Without an error, the rule at least loses the facts.
+        ("1", HaltReason::AgendaEmpty, 0),
+    ] {
+        eval(&mut engine, &format!("(assert (go {item}))"));
+        assert_eq!(run(&mut engine), reason);
+        let notice = engine.get_output("werror").unwrap_or_default().to_owned();
+        engine.clear_output_channel("werror");
+        assert!(notice.starts_with("[CONSTRCT1] "), "{notice}");
+        assert_eq!(engine.find_facts("item").unwrap().len(), left);
+        assert_eq!(engine.rules().len(), 2);
+    }
+}
+
 #[test]
 fn an_error_ends_the_actions_and_the_run() {
     let mut engine = load(
@@ -257,6 +386,42 @@ fn an_error_ends_the_actions_and_the_run() {
     assert_eq!(output(&mut engine), "1");
     assert_eq!(engine.action_diagnostics().len(), 2);
     assert_eq!(run(&mut engine), HaltReason::AgendaEmpty);
+}
+
+/// `patterns/530_break_*` and `agenda/530_*` have what CLIPS does in such cases.
+#[test]
+fn a_break_or_return_after_an_error_does_not_let_the_run_go_on() {
+    for action in [
+        "(while TRUE do (if (assert (item a)) then (break)))",
+        "(loop-for-count 3 do (if (assert (item a)) then (break)))",
+        "(progn$ (?i (create$ 1 2)) (if (assert (item a)) then (break)))",
+        "(foreach ?i (create$ 1 (assert (item a))) (break))",
+        "(do-for-all-facts ((?f go)) TRUE (if (assert (item a)) then (break)))",
+        "(delayed-do-for-all-facts ((?f go)) TRUE (if (assert (item a)) then (break)))",
+        "(if (assert (item a)) then (return))",
+        "(while TRUE do (if (assert (item a)) then (if TRUE then (return))))",
+        "(progn$ (?i (create$ 1 (assert (item a)))) (return))",
+    ] {
+        for rest in ["", "(assert (never))"] {
+            let mut engine = load(&format!(
+                "(defrule positive (item ?x&:(> ?x 0)) =>)
+                 (defrule next (go) => (printout t \"next\" crlf))
+                 (defrule first (declare (salience 1)) (go) => {action} {rest})"
+            ));
+            eval(&mut engine, "(assert (go))");
+            assert_eq!(run(&mut engine), HaltReason::ActionError, "{action}");
+            assert_eq!(engine.agenda_len(), 1, "{action}");
+            assert!(engine.find_facts("never").unwrap().is_empty(), "{action}");
+            assert_eq!(failed_rules(&engine), [["positive"]]);
+            let [_, stopped] = engine.action_diagnostics() else {
+                panic!("{action}: {:?}", engine.action_diagnostics());
+            };
+            assert!(stopped.to_string().contains("execution stopped"));
+
+            assert_eq!(run(&mut engine), HaltReason::AgendaEmpty);
+            assert_eq!(output(&mut engine), "next\n");
+        }
+    }
 }
 
 #[test]

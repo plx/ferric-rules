@@ -1,0 +1,104 @@
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item a1)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction item.
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item a2)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction item.
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item a3)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction item.
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item a4)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item a5)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item a6)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction item.
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+[PRCCODE4] Execution halted during the actions of defrule needed.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item a7)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of defrule expanded.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item a8)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of defrule called.
+f-0     (initial-fact)
+f-1     (go skipped)
+f-2     (item a1)
+f-3     (found FALSE)
+f-4     (after skipped)
+f-5     (go before)
+f-6     (item a2)
+f-7     (found <Fact-6> TRUE)
+f-8     (after before)
+f-9     (go function)
+f-10    (item a3)
+f-11    (skipped a3)
+f-12    (found done)
+f-13    (after function)
+f-14    (go list)
+f-15    (item a4)
+f-16    (list 1)
+f-17    (list 2)
+f-18    (item 4)
+f-19    (after list)
+f-20    (go loop)
+f-21    (item a5)
+f-22    (loop)
+f-23    (item 5)
+f-24    (after loop)
+f-25    (go needed)
+f-26    (item a6)
+f-27    (go expanded)
+f-28    (item a7)
+f-29    (found 1 <Fact-28>)
+f-30    (go called)
+f-31    (item a8)
+For a total of 32 facts.

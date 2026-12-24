@@ -1,0 +1,22 @@
+; After a target that has failed, a loop or `switch` in a later one does not even get
+; its values, until a fact comes or goes or a function is called. From then on,
+; `progn$` gets as far as its first action again. A retracted fact changes nothing.
+(deffunction bad (?x) (+ 1 ?x))
+(deffunction called () 1)
+(defgeneric method)
+(defmethod method () 1)
+(deffacts d (key abc) (one) (old))
+(defrule type (go type) (key ?x) => (retract ?x (progn$ (?i (create$ 1 2)) (assert (never)))))
+(defrule nth (go nth) (key ?x) => (retract (nth$ ?x (create$ 1)) (foreach ?i (create$ 1 2) (assert (never)))))
+(defrule function (go function) (key ?x) => (retract (bad ?x) (progn$ (?i (create$ 1 2)) (assert (never)))))
+(defrule type-later (go type-later) (key ?x) ?f <- (one) => (retract ?f ?x (progn$ (?i (create$ 1 2)) (assert (never)))))
+(defrule gone (go gone) (key ?x) ?o <- (old) => (retract ?o) (retract ?x ?o (progn$ (?i (create$ 1 2)) (assert (never)))))
+(defrule retracted (go retracted) (key ?x) ?f <- (one) => (retract (bad ?x) ?f (progn$ (?i (create$ 1 2)) (assert (step ?i)) (assert (never)))))
+(defrule asserted (go asserted) (key ?x) ?o <- (old) => (retract ?o) (retract ?x (if (assert (new)) then ?o) (foreach ?i (create$ 1 2) (assert (step ?i)))))
+(defrule duplicate (go duplicate) (key ?x) ?o <- (old) => (retract ?o) (retract ?x (if (assert (one)) then ?o else ?o) (progn$ (?i (create$ 1 2)) (assert (never)))))
+(defrule called (go called) (key ?x) ?o <- (old) => (retract ?o) (retract ?x (if (called) then 1 else ?o) (progn$ (?i (create$ 1 2)) (assert (step ?i)))))
+(defrule generic (go generic) (key ?x) ?o <- (old) => (retract ?o) (retract (bad ?x) (if (method) then 1 else ?o) (progn$ (?i (create$ 1 2)) (assert (step ?i)))))
+(defrule inside (go inside) (key ?x) => (retract ?x (progn$ (?i (create$ (called) 2)) (assert (step ?i)) (assert (never)))))
+(defrule count (go count) (key ?x) => (retract ?x (loop-for-count 1 (length$ (create$ (assert (never)))) do (assert (never)))))
+(defrule cases (go cases) (key ?x) => (retract ?x (switch 1 (case (assert (never)) then 1) (case 1 then (assert (never))))))
+(defrule nested (go nested) (key ?x) ?f <- (one) => (retract ?x (if (retract ?f) then ?f) (progn$ (?i (create$ 1 2)) (assert (step ?i)))))

@@ -289,11 +289,18 @@ pub struct Engine {
     /// How many of `action_diagnostics`, from the start, belong to the latest run
     /// or step. The next one drops those, but not what was added in between.
     pub(crate) reported_diagnostics: usize,
-    /// Whether a condition could not be evaluated, which ends the execution that
-    /// has led to it: a reset, or the actions of a rule or callable and the run.
-    /// This is CLIPS's `HaltExecution`. Transient: it lasts until the outermost
-    /// operation has ended.
+    /// CLIPS's `HaltExecution`. An error in a condition sets it, which ends the
+    /// execution that has led to it: a reset, or the actions of a rule or callable
+    /// and the run. An error in an action ends these itself, so it sets this only
+    /// where the action goes on: a `retract` with further targets. Transient: it
+    /// lasts until the outermost operation has ended.
     pub(crate) halted_by_condition: bool,
+    /// CLIPS's `EvaluationError` while a `retract` goes on after a target that has
+    /// failed. A loop or `switch` in a later target does not get its values then.
+    /// A fact that comes or goes and a call to a deffunction or generic function
+    /// end this, but not [`Self::halted_by_condition`].
+    /// An `expand$` that has no multifield to expand ends both.
+    pub(crate) failed_target: bool,
     /// Evaluator depth `(call_depth, expression_depth)` of the active engine
     /// effect. Evaluation roots that an effect opens (match conditions,
     /// deffacts and defglobal initializers) start here instead of at zero, so
@@ -522,6 +529,7 @@ impl Engine {
             action_diagnostics: Vec::new(),
             reported_diagnostics: 0,
             halted_by_condition: false,
+            failed_target: false,
             eval_depth_floor: (0, 0),
             suspended_module: None,
             halted: false,
@@ -673,6 +681,7 @@ impl Engine {
                 .try_assert_fact(fact, self.fact_duplication())?
             {
                 FactInsertionResult::Inserted(fact_id) => {
+                    self.failed_target = false;
                     self.trace_fact(fact_id, true);
                     self.drive().assert_fact(fact_id);
                     self.check_match_limits()?;
@@ -1821,6 +1830,15 @@ impl Engine {
     /// callable resets afterwards.
     pub(crate) fn reset_for_evaluation(&mut self) -> Result<(), EngineError> {
         self.flush_expression_output();
+        if self.halted_by_condition && !self.reset_in_progress {
+            if !self.active_rules.is_empty() || !self.active_callables.is_empty() {
+                let main = self.module_registry.main_module_id();
+                self.module_registry.set_current_module(main);
+                return Ok(());
+            }
+            // Only a reset at the top level starts over after an error.
+            self.halted_by_condition = false;
+        }
         self.reset_with_output(true, false)
     }
 
@@ -1909,7 +1927,7 @@ impl Engine {
                 self.module_registry.set_current_module(definition.module);
             }
             for initializer in definition.facts {
-                let seeded = self.with_active_fact(initializer.identity(), |engine| {
+                self.with_active_fact(initializer.identity(), |engine| {
                     let fact = engine
                         .evaluate_prepared_fact(&initializer, definition.module)
                         .map_err(|reason| EngineError::FactInitialization {
@@ -1917,11 +1935,10 @@ impl Engine {
                             reason,
                         })?;
                     engine.assert_fact_internal(fact)
-                });
+                })?;
                 if self.halted_by_condition {
                     return Ok(());
                 }
-                seeded?;
             }
         }
 
@@ -1960,14 +1977,14 @@ impl Engine {
                 }
             };
             self.globals.set(global.module, &global.name, value);
-            if self.halted_by_condition {
-                break;
-            }
             if let Some(reason) = failure {
                 return Err(EngineError::GlobalInitialization {
                     global: global.name,
                     reason: reason.to_string(),
                 });
+            }
+            if self.halted_by_condition {
+                break;
             }
         }
         self.module_registry.set_current_module(caller_module);
@@ -2167,7 +2184,9 @@ impl Engine {
     /// module context. In-use constructs retain their existing refraction state.
     pub(crate) fn clear_for_evaluation(&mut self) -> Result<bool, EngineError> {
         self.flush_expression_output();
-        if self.active_fact_initializers != 0
+        // Nor does CLIPS clear anything after an error.
+        if self.halted_by_condition
+            || self.active_fact_initializers != 0
             || !self.active_templates.is_empty()
             || !self.active_ordered_relations.is_empty()
             || self.active_expressions_name_facts()

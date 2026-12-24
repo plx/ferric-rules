@@ -423,7 +423,7 @@ pub open spec fn unit_c() -> spec_fn(Constraint) -> nat {
 // Reference enumerator: the or-free products of the choice expansion
 //
 // Written from the documented meaning of `(or ...)` CEs (one rule variant
-// per branch, several `or` CEs give the Cartesian product; loader.rs:2461-2463
+// per branch, several `or` CEs give the Cartesian product; loader.rs:2463-2465
 // and 4851-4857), applied to every pattern-level `or` wherever it occurs: a
 // product keeps one branch of every non-empty `or` (whose own node and
 // unchosen branches disappear) and every other element. An empty `(or)` has

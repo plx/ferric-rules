@@ -495,15 +495,28 @@ or a division by zero, has the effects that it has in CLIPS (`patterns/445_*`,
 - When the match that blocks a `not` or supports an `exists` is retracted, a
   later fact can take its place, and there an error counts as a match for both.
 - The error ends what led to it. The rest of the actions does not run, with the
-  loops and callables that they are in, and `run()` returns
-  `HaltReason::ActionError`. An `assert` of several facts stops after the first
-  with an error. An asserted fact stays, a retracted one is gone, and
-  the next `run()` goes on with the agenda. A reset stops after the fact that it
-  asserted; `reset()` succeeds, and the facts that would have followed are
-  missing. Building a rule with `build` is the exception: the actions go on.
+  loops, queries and callables that they are in, which give FALSE even through a
+  `break` or `return`, and `run()` returns `HaltReason::ActionError`. The calls
+  around them still go on with that value (`patterns/530_*`): if the body of `f` is
+  stopped, `(assert (found (f a)))` asserts `(found FALSE)`, and
+  `(if (f a) then 1 else (assert (b)))` asserts `(b)`, because that is a single
+  action. In the same way, a deffunction or method whose argument has led to the
+  error runs only if its body is a single action (`generics/530_*`). No other
+  function or method starts there. A loop or query that starts there gets as far as
+  its first condition, and `progn$` as far as its first action. `printout` writes
+  nothing more. An `expand$` whose operand is no multifield ends this state if the
+  call around it does not evaluate the argument, as in `(and FALSE (expand$ (f a)))`.
+  Then everything goes on as if there had been no error. A `run` or `clear` there does
+  nothing, and neither does a `reset` in a rule or callable. An `assert` of several
+  facts stops after the first with an error. An asserted fact stays, a retracted one is
+  gone, and the next `run()` goes on with the agenda. A reset stops after the fact that
+  it asserted; `reset()` succeeds, and the facts that would have followed are missing.
+  Building a rule with `build` is the exception: the actions go on.
 - In the rest of the assertion, retraction or reset, comparisons are still
   evaluated, but a call to a deffunction or generic function in a condition gives
-  FALSE without running it.
+  FALSE without running it, and so does a query, a loop, a `progn` or a `switch`.
+  The same applies to the conditions that a `retract` leads to when it
+  [goes on after an error](#fact-addresses) in one of its targets.
 
 The error is added to `action_diagnostics()` as `ActionError::Condition`, with
 the rules whose condition it is, for example ``condition of rule `r`: expression
@@ -1051,6 +1064,7 @@ one with the error. With `(deffunction half (?x) (/ ?x 2))`:
 | `(modify ?f (a (half x)))` | replaces the fact with one that has `(a FALSE)` | keeps the fact |
 | `(modify ?f (tags (delete$ ?tags 1 5)))`, two tags | empties the slot | keeps the fact |
 | `(bind ?*g* (half x))` | sets the global to `FALSE` | keeps its value |
+| `(while (assert (turn (gensym*))) do (retract none))` | looks at the condition once more, which asserts a second fact | stops at once |
 
 In CLIPS, an ordered fact or multislot loses all of its fields if one of them is an
 error, and later multislots of the fact can lose theirs. A single-field slot or global
@@ -2672,17 +2686,24 @@ in `(retract 0 ?f)`, also stops the rule after the remaining targets, including
 a later `*`; CLIPS retracts the fact and continues. After some failures of a
 numeric function, such as `(div 1 0)` or `(+ 1 ?symbol)`, CLIPS 6.30 instead
 retracts the fact whose index equals the partial result; Ferric retracts nothing
-for that target. As in CLIPS, after a failed or wrong-type target, a later
-target that calls a deffunction or generic function is not called and retracts
-nothing, while variables, literals, and builtin calls are still evaluated and
-retracted. CLIPS 6.30 also fails some builtin targets in that state, such as
-`progn$`, `switch`, `funcall`, or `(nth$ 1 (create$ ?f))`, and keeps their
-facts, whereas Ferric still evaluates and retracts them. A deffunction or
-generic function reached through such a builtin, whether nested in it or called
-through `funcall`, still runs in Ferric; CLIPS 6.30 does not call it. `modify`
-and `duplicate` given a missing index do nothing, without evaluating their slot
-overrides, and the rule continues; a negative index or a target of another type
-stops the rule, as in CLIPS. Given an ordered fact, both return `FALSE` and do
+for that target.
+
+As in CLIPS, deffunctions, generic functions, queries, loops, `progn`, `switch` and
+the longer branches of an `if` do not run in the rest of a `retract` call after a
+failed or wrong-type target. They give FALSE there, in a later target as in a
+[condition](#errors-in-conditions) that it leads to (`facts/530_*`,
+`patterns/530_*`), so `(retract none (if (f) then 1 else ?f))` retracts `?f`. Only
+`progn$` and `foreach` still run their first action, if a fact has been asserted or
+retracted or a function called since the failed target. Until then, an `expand$` has
+nothing to expand, so the target fails, or goes on without the error as described
+there. Variables, literals, and other builtin calls are still evaluated and retracted.
+CLIPS 6.30 also fails some of these, such as `eval` or `(nth$ 1 (create$ ?f))`, and
+keeps their facts, or asserts an ordered fact without its fields, whereas Ferric
+evaluates them as usual.
+
+`modify` and `duplicate` given a missing index do nothing, without evaluating their
+slot overrides, and the rule continues; a negative index or a target of another
+type stops the rule, as in CLIPS. Given an ordered fact, both return `FALSE` and do
 nothing, without evaluating the overrides.
 
 As in CLIPS, `modify` and `duplicate` accept the address of a retracted fact and
