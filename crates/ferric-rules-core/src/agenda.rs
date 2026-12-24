@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::beta::{RuleId, Salience};
 use crate::fact::Timestamp;
+use crate::ordered_set::OrderedSet;
 use crate::strategy::ConflictResolutionStrategy;
 use crate::token::TokenId;
 use crate::tracing_support::ferric_span;
@@ -86,25 +87,13 @@ impl RecencyTag {
 }
 
 fn remove_from_token_index(
-    token_index: &mut HashMap<TokenId, SmallVec<[ActivationId; 2]>>,
+    token_index: &mut HashMap<TokenId, OrderedSet<ActivationId>>,
     token_id: TokenId,
     activation_id: ActivationId,
 ) {
     let mut remove_entry = false;
     if let Some(acts) = token_index.get_mut(&token_id) {
-        // Rules mostly fire in the order of their activations or in the opposite one.
-        let both_ends = acts.iter().zip(acts.iter().rev());
-        let found =
-            both_ends
-                .enumerate()
-                .find_map(|(position, (&first, &last))| match activation_id {
-                    id if id == first => Some(position),
-                    id if id == last => Some(acts.len() - 1 - position),
-                    _ => None,
-                });
-        if let Some(position) = found {
-            acts.remove(position);
-        }
+        acts.remove(&activation_id);
         remove_entry = acts.is_empty();
     }
 
@@ -179,9 +168,10 @@ pub struct Agenda {
     activations: SlotMap<ActivationId, Activation>,
     /// Reverse index: `ActivationId` -> `AgendaKey` for removal.
     id_to_key: SecondaryMap<ActivationId, AgendaKey>,
-    /// Reverse index: `TokenId` -> `ActivationId`s for retraction.
+    /// Reverse index: `TokenId` -> `ActivationId`s for retraction, oldest first. Any
+    /// number of rules can share a match, and they fire in any order.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
-    token_to_activations: HashMap<TokenId, SmallVec<[ActivationId; 2]>>,
+    token_to_activations: HashMap<TokenId, OrderedSet<ActivationId>>,
     /// Next activation sequence number.
     next_seq: ActivationSeq,
     /// Conflict resolution strategy.
@@ -307,7 +297,8 @@ impl Agenda {
         self.id_to_key.insert(id, key);
 
         // Update token reverse index
-        self.token_to_activations.entry(token).or_default().push(id);
+        let indexed = self.token_to_activations.entry(token).or_default();
+        indexed.insert(id);
 
         id
     }
@@ -471,7 +462,7 @@ impl Agenda {
 
         let mut removed = Vec::new();
 
-        for id in act_ids {
+        for &id in &act_ids {
             if let Some(key) = self.id_to_key.remove(id) {
                 self.ordering.remove(&key);
                 if let Some(index) = &mut self.rule_ordering {
@@ -645,11 +636,6 @@ impl Agenda {
                 "token_to_activations contains empty entry for token {token_id:?}"
             );
 
-            let unique: rustc_hash::FxHashSet<_> = activation_ids.iter().collect();
-            crate::snapshot::require!(
-                unique.len() == activation_ids.len(),
-                "duplicate token activation index entry"
-            );
             for activation_id in activation_ids {
                 let activation = self.activations.get(*activation_id);
                 crate::snapshot::require!(

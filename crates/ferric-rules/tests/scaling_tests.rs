@@ -774,6 +774,32 @@ fn test_scaling_shared_join_firing() {
         },
         8.0,
     );
+    // The rules can fire in any order, and share the node of a condition like `not`.
+    assert_scaling(
+        "shared_join_firing (saliences in another order)",
+        (1000, 4000),
+        |n| {
+            let mut source = String::new();
+            for rule in 0..n {
+                let salience = rule * 1999 % n;
+                writeln!(
+                    source,
+                    "(defrule same-{rule} (declare (salience {salience}))
+                       (item ?x) (not (stop)) =>)"
+                )
+                .unwrap();
+            }
+            Engine::with_rules(&source).unwrap()
+        },
+        |n, mut engine| {
+            for item in 0..4 {
+                engine.assert_ordered("item", item).unwrap();
+                assert_run(&mut engine, n);
+            }
+            engine
+        },
+        8.0,
+    );
 }
 
 /// A rule that is added over existing facts sees the older matches of a join that it
