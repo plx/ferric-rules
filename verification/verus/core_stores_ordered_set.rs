@@ -70,7 +70,7 @@ pub struct OrderedSetModel<K> {
     pub last: Option<K>,
 }
 
-/// Models `Iter<'_, K>` (crates/ferric-rules-core/src/ordered_set.rs:166).
+/// Models `Iter<'_, K>` (crates/ferric-rules-core/src/ordered_set.rs:176).
 /// The `set` reference is passed separately to the step functions.
 pub struct IterModel<K> {
     pub front: Option<K>,
@@ -326,7 +326,7 @@ impl<K> OrderedSetModel<K> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/ordered_set.rs:133 fn len.
+    /// Models crates/ferric-rules-core/src/ordered_set.rs:143 fn len.
     pub open spec fn len(self) -> nat {
         if self.zero_capacity {
             (if self.first is Some {
@@ -343,12 +343,12 @@ impl<K> OrderedSetModel<K> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/ordered_set.rs:141 fn is_empty.
+    /// Models crates/ferric-rules-core/src/ordered_set.rs:151 fn is_empty.
     pub open spec fn is_empty(self) -> bool {
         self.first is None
     }
 
-    /// Models crates/ferric-rules-core/src/ordered_set.rs:145 fn clear.
+    /// Models crates/ferric-rules-core/src/ordered_set.rs:160 fn clear.
     /// `zero_capacity_after`: `HashMap::clear` keeps any allocation; the
     /// reported capacity is left unconstrained.
     pub open spec fn clear(self, zero_capacity_after: bool) -> Self {
@@ -360,12 +360,12 @@ impl<K> OrderedSetModel<K> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/ordered_set.rs:151 fn iter.
+    /// Models crates/ferric-rules-core/src/ordered_set.rs:166 fn iter.
     pub open spec fn iter(self) -> IterModel<K> {
         IterModel { front: self.first, back: self.last, remaining: self.len() }
     }
 
-    /// Models crates/ferric-rules-core/src/ordered_set.rs:175 Iterator::next.
+    /// Models crates/ferric-rules-core/src/ordered_set.rs:185 Iterator::next.
     pub open spec fn iter_next(self, it: IterModel<K>) -> (IterModel<K>, Option<K>) {
         if it.remaining == 0 {
             (it, None)
@@ -431,7 +431,7 @@ impl<K> OrderedSetModel<K> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/ordered_set.rs:204
+    /// Models crates/ferric-rules-core/src/ordered_set.rs:214
     /// DoubleEndedIterator::next_back.
     pub open spec fn iter_next_back(self, it: IterModel<K>) -> (IterModel<K>, Option<K>) {
         if it.remaining == 0 {
@@ -962,7 +962,7 @@ impl<K> OrderedSetModel<K> {
     }
 
     /// `Deserialize` of a snapshot sequence: models
-    /// crates/ferric-rules-core/src/ordered_set.rs:245.
+    /// crates/ferric-rules-core/src/ordered_set.rs:255.
     pub proof fn lemma_deserialize(values: Seq<K>)
         ensures
             Self::default_model().insert_all(values) is Some <==> values.no_duplicates(),

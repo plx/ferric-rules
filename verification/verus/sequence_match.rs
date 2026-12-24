@@ -471,7 +471,7 @@ impl<'a> SplitView<'a> {
     }
 }
 
-// Models crates/ferric-rules-core/src/value.rs:310 fn structural_eq, on
+// Models crates/ferric-rules-core/src/value.rs:311 fn structural_eq, on
 // integers and multifields.
 fn value_eq(a: &Val, b: &Val) -> (r: bool)
     ensures
@@ -516,7 +516,7 @@ fn value_eq(a: &Val, b: &Val) -> (r: bool)
     }
 }
 
-// Models crates/ferric-rules-core/src/value.rs:260 fn eq (`impl PartialEq for
+// Models crates/ferric-rules-core/src/value.rs:262 fn eq (`impl PartialEq for
 // Multifield`): equal lengths and pairwise `structural_eq`.
 fn values_eq(xs: &[Val], ys: &[Val]) -> (r: bool)
     ensures
@@ -542,8 +542,8 @@ fn values_eq(xs: &[Val], ys: &[Val]) -> (r: bool)
 }
 
 // Models the `slot_value.structural_eq(other_value)` comparison of the
-// `EqualSlot` arm, crates/ferric-rules-core/src/alpha.rs:888 (in fn
-// evaluate_field_test_inner), on the values crates/ferric-rules-core/src/
+// `EqualSlot` arm, crates/ferric-rules-core/src/alpha.rs:1185 (in fn
+// check_field_test), on the values crates/ferric-rules-core/src/
 // sequence.rs:810 fn get returns: a capture reads as the multifield of its
 // values (sequence.rs:823 fn capture).
 fn field_eq(a: FieldRef, b: FieldRef) -> (r: bool)
@@ -559,7 +559,7 @@ fn field_eq(a: FieldRef, b: FieldRef) -> (r: bool)
     }
 }
 
-// Models crates/ferric-rules-core/src/alpha.rs:851 fn evaluate_field_test_inner
+// Models crates/ferric-rules-core/src/alpha.rs:1154 fn check_field_test
 // for the modelled test types, with `field` = `split.get`.
 fn evaluate_field_test(test: &Test, split: &SplitView) -> (r: bool)
     ensures
@@ -1593,7 +1593,7 @@ fn copy_lengths(lengths: &Vec<usize>) -> (r: Vec<usize>)
     out
 }
 
-/// A concrete `visit` callback (the `visit` argument of sequence.rs:292
+/// A concrete `visit` callback (the `visit` argument of sequence.rs:297
 /// fn search_with_prefix): records every match's capture lengths and, at
 /// every `Step`, how many matches preceded it. It breaks on a match when
 /// `stop_on_match` (as `admits` does) and on a step once `step_budget`
@@ -1628,7 +1628,7 @@ pub open spec fn visit_ok(pat: Pattern, fact: Fact, v0: Visitor, v1: Visitor, le
 
 impl Visitor {
     // Models the `SplitEvent::Match` arm of a caller's `visit` closure, e.g.
-    // crates/ferric-rules-core/src/sequence.rs:445 (in fn admits) and
+    // crates/ferric-rules-core/src/sequence.rs:493 (in fn admits) and
     // crates/ferric-rules-core/src/rete.rs:2987 (in fn sequence_matches).
     pub fn on_match(&mut self, lengths: &Vec<usize>) -> (stop: bool)
         ensures
@@ -1680,7 +1680,7 @@ pub open spec fn measure(segs: Seq<Segment>, s: int, f: int) -> int {
     width(segs) - fields_upto(segs, s) - f + segs.len() - s
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:521 struct Position.
+// Models crates/ferric-rules-core/src/sequence.rs:588 struct Position.
 pub struct Position {
     pub segment: usize,
     pub field: usize,
@@ -1689,7 +1689,7 @@ pub struct Position {
     pub checked: usize,
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:535 struct CaptureChoice.
+// Models crates/ferric-rules-core/src/sequence.rs:602 struct CaptureChoice.
 #[derive(Clone, Copy)]
 pub struct CaptureChoice {
     pub segment: usize,
@@ -1701,7 +1701,7 @@ pub struct CaptureChoice {
     pub captures: usize,
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:559 struct SplitSearch
+// Models crates/ferric-rules-core/src/sequence.rs:620 struct SplitSearch
 // (without the `prefix` filter, i.e. as used by `search`). `work` is ghost
 // instrumentation with no production counterpart: it counts the iterations
 // of `place_up_to_choice`'s loop, i.e. the search effort that the work-bound
@@ -2920,7 +2920,7 @@ impl<'a> SplitSearch<'a> {
         (false, None)
     }
 
-    // Models crates/ferric-rules-core/src/sequence.rs:624 fn
+    // Models crates/ferric-rules-core/src/sequence.rs:685 fn
     // place_up_to_choice. The result is production's `is_break()`.
     fn place_up_to_choice(
         &mut self,

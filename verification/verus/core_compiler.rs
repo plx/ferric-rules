@@ -131,7 +131,7 @@
 //!   only one rule can have belongs to that rule (`validate_test_key`).
 //! * Unsigned counters: `create_entry_node`/`create_constant_test_node`
 //!   require `next_node_id < u32::MAX` and `create_memory` requires
-//!   `memory_count < u32::MAX` (production uses unchecked `+= 1`, alpha.rs:495,
+//!   `memory_count < u32::MAX` (production uses unchecked `+= 1`, alpha.rs:610,
 //!   516, 541); callers carry these as preconditions.
 //!
 //! # Trusted base

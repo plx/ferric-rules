@@ -121,7 +121,7 @@ verus! {
 // Values, atom keys and join equality
 // ===========================================================================
 
-/// Models crates/ferric-rules-core/src/value.rs:279 enum `Value`, restricted to the variants whose behaviour the
+/// Models crates/ferric-rules-core/src/value.rs:280 enum `Value`, restricted to the variants whose behaviour the
 /// index theorems depend on. Floats are represented by their bit pattern
 /// (the only way production compares them for equality), strings by their
 /// bytes. Multifields hold atoms only (CLIPS multifields are flat).
@@ -1096,7 +1096,7 @@ pub enum MemOp {
 }
 
 /// `base` models the fact base: `request_index` backfills only facts it can
-/// find there (crates/ferric-rules-core/src/alpha.rs:336).
+/// find there (crates/ferric-rules-core/src/alpha.rs:337).
 pub open spec fn apply(m: AlphaMem, op: MemOp, base: Set<int>) -> AlphaMem {
     match op {
         MemOp::Insert(f) => insert(m, f),
@@ -1230,7 +1230,7 @@ pub struct Net {
 /// the Kani harnesses, here it is uninterpreted.
 pub uninterp spec fn passes(f: int, test: int) -> bool;
 
-/// The entry type of a fact (crates/ferric-rules-core/src/alpha.rs:894).
+/// The entry type of a fact (crates/ferric-rules-core/src/alpha.rs:44).
 pub uninterp spec fn entry_of(f: int) -> int;
 
 /// Nodes are created parent-first (crates/ferric-rules-core/src/alpha.rs:629
@@ -1281,7 +1281,7 @@ pub open spec fn child_count(net: Net, node: int) -> int {
     }
 }
 
-/// The child loop of `propagate` (crates/ferric-rules-core/src/alpha.rs:1057-1064) over the first `k`
+/// The child loop of `propagate` (crates/ferric-rules-core/src/alpha.rs:1058-1065) over the first `k`
 /// children of `node`.
 pub open spec fn propagate_children(net: Net, node: int, f: int, k: int) -> Seq<int>
     decreases net.nodes.len() - node, k,
@@ -1301,7 +1301,7 @@ pub open spec fn propagate_children(net: Net, node: int, f: int, k: int) -> Seq<
     }
 }
 
-/// Inserting `f` into each accepted memory, in order (crates/ferric-rules-core/src/alpha.rs:1045-1049).
+/// Inserting `f` into each accepted memory, in order (crates/ferric-rules-core/src/alpha.rs:1049-1054).
 pub open spec fn insert_all(mems: Seq<AlphaMem>, accepted: Seq<int>, f: int, n: int) -> Seq<AlphaMem>
     decreases n,
 {
@@ -2148,7 +2148,7 @@ pub enum SeqSource {
     TemplateScalar(int),
 }
 
-/// Models crates/ferric-rules-core/src/sequence.rs:42 struct `SequenceSegment`.
+/// Models crates/ferric-rules-core/src/sequence.rs:53 struct `SequenceSegment`.
 pub struct Segment {
     pub source: SeqSource,
     pub fields: Seq<SeqField>,

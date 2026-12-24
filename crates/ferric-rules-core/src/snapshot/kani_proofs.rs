@@ -21,11 +21,11 @@
 //!   base satisfying its own invariants (distinct timestamps below the
 //!   counter), an address of the current epoch for a live fact carrying that
 //!   fact's timestamp is accepted exactly when its public index is the one
-//!   the runtime assigns (0 for the initial fact; the timestamp when
-//!   numbering is zero-based or the initial fact came first; otherwise the
-//!   timestamp plus one), for every timestamp, index, epoch and mode. So
-//!   every address captured during normal operation is accepted, and no
-//!   other index is.
+//!   the runtime assigns (the timestamp when numbering is zero-based, also
+//!   for the initial fact; otherwise 0 for the initial fact, the timestamp
+//!   if that came first, and the timestamp plus one if not), for every
+//!   timestamp, index, epoch and mode. So every address captured during
+//!   normal operation is accepted, and no other index is.
 //! * `current_epoch_address_of_retracted_fact_accepts_exactly_the_assigned_index`:
 //!   the same for an address whose fact has since been retracted (its key no
 //!   longer resolves; retained query members keep such addresses): accepted
@@ -123,20 +123,24 @@ fn insert_fact(facts: &mut FactBase, timestamp: u64) -> FactId {
 }
 
 /// Reference for the public index of a live fact, written from the runtime's
-/// documented rule (runtime `fact_address.rs`: "CLIPS reserves index zero
-/// for `initial-fact`; application facts start at one. Host-created facts can
-/// precede the protected fact in assertion chronology."): the initial fact is
-/// 0; with zero-based numbering, or when the initial fact was asserted before
-/// it, a fact's index is its timestamp; otherwise it is its timestamp plus one.
+/// documented rule (runtime `fact_address.rs`: "CLIPS numbers facts in assertion
+/// order, so `initial-fact` is normally f-0. Facts the host asserts before it are
+/// numbered as if they came after. In a zero-based chronology every index is the
+/// timestamp: there is no initial fact, or defglobal initializers asserted facts
+/// before it."): with zero-based numbering, a fact's index is its timestamp;
+/// otherwise it is 0 for the initial fact, the timestamp of a fact that came after
+/// it, and the timestamp plus one of any other.
 fn reference_public_index(
     is_initial: bool,
     initial_precedes: bool,
     zero_based: bool,
     ts: u64,
 ) -> u64 {
-    if is_initial {
+    if zero_based {
+        ts
+    } else if is_initial {
         0
-    } else if zero_based || initial_precedes {
+    } else if initial_precedes {
         ts
     } else {
         ts + 1
@@ -272,8 +276,12 @@ fn current_epoch_address_accepts_exactly_the_assigned_index() {
         facts.validate_snapshot_fact_address_checked(&address, epoch, initial_id, zero_based);
     assert_eq!(result.is_ok(), index == expected);
     kani::cover!(
-        result.is_ok() && address_is_initial,
+        result.is_ok() && address_is_initial && !zero_based,
         "initial fact accepted"
+    );
+    kani::cover!(
+        result.is_ok() && address_is_initial && zero_based && ts > 0,
+        "initial fact after others accepted"
     );
     kani::cover!(
         result.is_ok() && !address_is_initial && initial_precedes,

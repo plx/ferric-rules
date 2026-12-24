@@ -99,7 +99,7 @@
 //!   pattern nodes and to unblocking transitions is not modelled: it orders
 //!   activations but does not change memory contents.
 //! * Index narrowing (`collect_candidate_facts` /
-//!   `indexed_parent_tokens`, rete.rs:2691/2794) is modelled by the
+//!   `indexed_parent_tokens`, rete.rs:2691/2720) is modelled by the
 //!   full-scan fallback. The indexed path gives the same result only if an
 //!   index lookup returns every entry that passes the indexed equality test;
 //!   that index property is not proved here. Nor is it modelled that production
@@ -508,7 +508,7 @@ pub open spec fn accepting<V>(net: Net<V>, f: FactId, v: V) -> Set<nat> {
 /// Models `NetworkDrive::assert_fact` (crates/ferric-rules-core/src/rete.rs:1157)
 /// for a chain of joins without sequence patterns. `s.wm` already holds `f` (the
 /// engine inserts the fact into the `FactBase` first:
-/// crates/ferric-rules-runtime/src/engine.rs:711). The order among the pattern
+/// crates/ferric-rules-runtime/src/engine.rs:681). The order among the pattern
 /// nodes is a scheduler choice (any order is covered, including production's).
 pub open spec fn assert_fact<V>(net: Net<V>, sc: Sched, s: St<V>, f: FactId) -> St<V> {
     let ps = (sc.ord)(s.clock, accepting(net, f, s.wm[f]));
@@ -570,7 +570,7 @@ pub open spec fn removed_by<V>(toks: Map<TokenId, Tok<V>>, f: FactId) -> Set<Tok
 /// (crates/ferric-rules-runtime/src/matching.rs:160, which runs first; the
 /// drive receives the removed fact): steps 1-3 (tokens
 /// containing the fact, retraction roots, cascades), removal of each removed
-/// token from its owner's beta memory (`remove_indexed`, rete/retract.rs:338), and
+/// token from its owner's beta memory (`remove_indexed`, rete/retract.rs:341), and
 /// `AlphaNetwork::retract_fact` (alpha.rs:911; removing `f` from a memory
 /// that does not hold it is a no-op).
 ///
@@ -3055,7 +3055,7 @@ pub enum Op<V> {
 /// One engine operation. An assertion carries a fresh fact id (`FactBase`
 /// issues SlotMap keys; an id already present is treated as a no-op, which
 /// the engine never issues); retracting an absent id is rejected by the
-/// engine (`EngineError::FactNotFound`, engine.rs:1148-1165), modelled as a
+/// engine (`EngineError::FactNotFound`, engine.rs:1156-1178), modelled as a
 /// no-op.
 pub open spec fn step<V>(net: Net<V>, sc: Sched, s: St<V>, op: Op<V>) -> St<V> {
     match op {

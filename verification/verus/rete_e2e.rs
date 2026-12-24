@@ -167,7 +167,7 @@ pub open spec fn oracle(shape: Shape, wm: Wm, t: Seq<nat>) -> bool {
 }
 
 /// Network right after compilation, or after `clear_working_memory`
-/// (rete.rs:1486): the root token reaches the first join, whose alpha memory
+/// (rete.rs:1487): the root token reaches the first join, whose alpha memory
 /// is empty, so nothing else is populated.
 pub open spec fn empty_net() -> Net {
     Net {
@@ -799,8 +799,8 @@ pub enum Op {
 /// (`FactBase` insertion, then `NetworkDrive::assert_fact`), engine.rs:1156
 /// `Engine::retract` (`FactBase::retract`, then `NetworkDrive::retract_fact`
 /// with the removed fact; an unknown handle is an error, here a no-op), and
-/// engine.rs:1809 `Engine::reset` (engine.rs:1854 `reset_state`:
-/// `FactBase::new()` and, at engine.rs:1885, `clear_matches`, the half of
+/// engine.rs:1821 `Engine::reset` (engine.rs:1865 `reset_state`:
+/// `FactBase::new()` and, at engine.rs:1896, `clear_matches`, the half of
 /// `clear_working_memory` that matters here, since no modelled shape can
 /// match without a fact; the facts asserted afterwards are not modelled).
 pub open spec fn step(shape: Shape, st: (Net, Wm), op: Op) -> (Net, Wm) {

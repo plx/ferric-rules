@@ -32,7 +32,7 @@
 //! * `remove_parent_token` deletes every entry of that parent in every map
 //!   and leaves all other parents' entries unchanged.
 //! * Per-memory block-list positions stay unique given fresh orders; the
-//!   dummy `0` orders passed by callers (rete.rs:2095, 2222) are
+//!   dummy `0` orders passed by callers (rete.rs:2095, 2158) are
 //!   provably unused.  The `expect` at rete.rs:2151 cannot fail (chronology
 //!   domain = blocked).
 //! * The model of `validate_consistency` holds: for NegativeMemory at memory
@@ -132,7 +132,7 @@ pub open spec fn os_remove<K>(s: Seq<K>, k: K) -> Seq<K> {
     }
 }
 
-/// Models `OrderedSet::iter().next()` (ordered_set.rs:166, 168).
+/// Models `OrderedSet::iter().next()` (ordered_set.rs:166, 173).
 pub open spec fn os_first<K>(s: Seq<K>) -> Option<K> {
     if s.len() > 0 {
         Some(s[0])
@@ -1267,7 +1267,7 @@ pub open spec fn neg_abs_step(a: NegAbs, op: NegOp) -> NegAbs {
 /// (rete.rs:2102) or when it has none (rete.rs:1998);
 /// it is marked unblocked only when it has no blockers (`pass_on`, rete.rs:2310);
 /// every block-list position that is actually stored comes from
-/// `allocate_block_order` (rete.rs:1995, 2161, 2336).
+/// `allocate_block_order` (rete.rs:1995, 2097, 2272).
 pub open spec fn neg_pre(s: NegMem, op: NegOp) -> bool {
     match op {
         NegOp::AddBlocker(p, f, o) => !s.unblocked.contains_key(p) && (!s.blocked.contains_key(p)
@@ -2410,7 +2410,7 @@ pub proof fn lemma_neg_node_right(n: NegNode, m: JoinRel, f: FactId, ps: Seq<Tok
 }
 
 // ----------------------------- fact retraction -------------------------
-/// rete.rs:2143-2161: for each parent the fact blocks, a nonprimary blocker
+/// rete.rs:2144-2162: for each parent the fact blocks, a nonprimary blocker
 /// is dropped at once; a primary one becomes an event.
 pub open spec fn neg_rf_collect(s: NegMem, f: FactId, ps: Seq<TokenId>) -> (NegMem, Seq<TokenId>)
     decreases ps.len(),

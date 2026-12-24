@@ -48,7 +48,7 @@
 //!   source lexer scans a `&str` from a char boundary at `0-9 . + -`
 //!   (lexer.rs:194-195, 385) and the field scanner scans a suffix, starting
 //!   at `0-9 - + .`, of `str::as_bytes` truncated at NUL
-//!   (field_scanner.rs:91-92, 108, 243; evaluator.rs:6150, 6177, 7751);
+//!   (field_scanner.rs:91-92, 108, 243; evaluator.rs:6175, 6177, 7751);
 //! * for all other inputs the boundary is characterized exactly too: it is
 //!   `is_token_end` unless the longest numeric prefix (`viable`) is
 //!   followed by a UTF-8 byte that number scanning treats as a delimiter

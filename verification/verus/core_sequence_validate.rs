@@ -5,13 +5,13 @@
 //! What is proved (unbounded: any number of segments and fields, any slot
 //! indices, any number and nesting depth of tests):
 //!
-//! * `validate_sources` (an executable model of sequence.rs:212-239)
+//! * `validate_sources` (an executable model of sequence.rs:210-234)
 //!   returns `true` exactly when `sources_valid` holds: the plan has a
 //!   segment, and either it is a single ordered segment, or every segment
 //!   is a template multislot source or a scalar template source projecting
 //!   exactly one single field, with no template slot used twice.
 //! * `check_tests` (an executable model of the selector loop,
-//!   sequence.rs:243-268, line by line: a `Vec<&TestE>` worklist collected
+//!   sequence.rs:238-258, line by line: a `Vec<&TestE>` worklist collected
 //!   from the tests, `pop`, the selector check, `extend` with the flattened
 //!   branches of a disjunction, rejection of whole-fact constraints and of
 //!   slot pairs with an invalid other selector) returns `true` exactly when
@@ -322,7 +322,7 @@ pub proof fn lemma_check_decreases(pending: Seq<TestT>)
     }
 }
 
-/// The selector loop of `validate` (crates/ferric-rules-core/src/sequence.rs:243-268):
+/// The selector loop of `validate` (crates/ferric-rules-core/src/sequence.rs:238-258):
 /// pop the last pending test; reject an invalid selector; queue the tests
 /// of every branch of a disjunction; reject whole-fact constraints and slot
 /// pairs whose other selector is invalid. `true` stands for `Ok(())`.
@@ -545,7 +545,7 @@ pub proof fn theorem_check_pending(ordered: bool, width: nat, pending: Seq<TestT
 
 /// An executable test tree in the shape `validate` walks: `Any` holds its
 /// branches as vectors of tests, as `ConstantTestType::Any(Vec<Vec<ConstantTest>>)`
-/// (crates/ferric-rules-core/src/alpha.rs:55) does.
+/// (crates/ferric-rules-core/src/alpha.rs:94) does.
 pub enum TestE {
     Atom(Slot),
     Pair(Slot, Slot),
@@ -656,7 +656,7 @@ pub fn valid_slot_exec(ordered: bool, width: usize, slot: &Slot) -> (r: bool)
 }
 
 /// Models the selector loop of `SequencePattern::validate`
-/// (crates/ferric-rules-core/src/sequence.rs:243-268) line by line:
+/// (crates/ferric-rules-core/src/sequence.rs:238-258) line by line:
 /// `pending` is collected from the tests, each iteration pops the last
 /// pending test, rejects an invalid selector, queues a disjunction's
 /// branches with `extend(branches.iter().flatten())`, rejects whole-fact
@@ -817,7 +817,7 @@ pub open spec fn spec_width(segs: Seq<SegmentV>) -> nat
 /// `logical_slot_validator` (`is_ordered()`, `logical_width()`). `width`
 /// is `logical_width()`, passed in (Kani proves `logical_width` exact:
 /// `projection_helpers_are_exact`), and `within_limit` stands for
-/// `constant_test_count(&self.tests) <= MAX_ALPHA_TESTS` (sequence.rs:240),
+/// `constant_test_count(&self.tests) <= MAX_ALPHA_TESTS` (sequence.rs:235),
 /// which is not modelled. `true` stands for `Ok(())`.
 pub fn validate(segments: &Vec<Segment>, tests: &Vec<TestE>, width: usize, within_limit: bool) -> (r:
     bool)
