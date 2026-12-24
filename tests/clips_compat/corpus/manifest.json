@@ -16480,6 +16480,16 @@
         "predicate-constraint",
         "variable-scope"
       ]
+    },
+    {
+      "path": "patterns/463_address_own_test_ties.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-address",
+        "field-constraints",
+        "join",
+        "activation-order"
+      ]
     }
   ]
 }

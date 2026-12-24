@@ -324,3 +324,25 @@ fn an_address_kept_across_a_reset_joins_none_of_the_new_facts() {
         engine.reset().unwrap();
     }
 }
+
+#[test]
+fn a_test_against_the_own_address_keeps_the_join_of_the_pattern_apart() {
+    // Both tests always hold. CLIPS 6.30 orders the ties the same with either.
+    for test in ["~?f", "~none"] {
+        let mut engine = Engine::with_rules(&format!(
+            r#"
+            (deffacts seed (i 1) (i 2) (go))
+            (defrule tested ?f <- (i ?n&{test}) (go) => (printout t "tested " ?n crlf))
+            (defrule plain (i ?n) (go) => (printout t "plain " ?n crlf))
+            (defrule tested-too ?f <- (i ?n&{test}) (go) => (printout t "too " ?n crlf))
+            "#
+        ))
+        .unwrap();
+        run_clean(&mut engine);
+        assert_eq!(
+            engine.get_output("t"),
+            Some("tested 1\ntoo 1\ntested 2\ntoo 2\nplain 1\nplain 2\n"),
+            "{test}"
+        );
+    }
+}

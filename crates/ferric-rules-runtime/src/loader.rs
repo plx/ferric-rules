@@ -4834,7 +4834,13 @@ impl Engine {
                 Constraint::Variable(name, _) | Constraint::MultiVariable(name, _) => {
                     let sym = self.compile_symbol(name)?;
                     if rule_variables.own_address == Some(sym) {
-                        // No fact holds its own address, so every field passes.
+                        // No fact holds its own address, so every field passes. As
+                        // in CLIPS, the pattern still differs from one without the
+                        // test and shares no join with it, which decides ties.
+                        constant_tests.push(ConstantTest {
+                            slot,
+                            test_type: ConstantTestType::EqualSlot(slot),
+                        });
                     } else if let Some(previous_slot) = seen_variable_slots.get(&sym).copied() {
                         // `?x&~?x` on the same slot is unsatisfiable, and a distinct
                         // previously-bound slot is the normal inequality case.
