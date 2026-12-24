@@ -80,4 +80,38 @@ ERROR:
    =>
    (assert (dynamic (n (assert (j1 1))))
            (j2 1))
-(initial-fact item dynamic a1 a2 b1 b2 b3 c1 e1 f1 g1 h1 i1 i2 j1 j2 k1)
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn.
+
+ERROR:
+(defrule MAIN::bad
+   =>
+   (switch 1
+      (case 1 then
+         $?*g*
+         (assert (l1 1))
+         )
+[EXPRNPSR4] $ Sequence operator not a valid argument for switch.
+
+ERROR:
+(defrule MAIN::bad
+   =>
+   (switch 1
+      (case $?*g* then
+         (assert (m1 1)))
+      (default 
+         (assert (m2 1))))
+[ARGACCES5] Function modify expected argument #1 to be of type non-void return value
+
+ERROR:
+(defrule MAIN::bad
+   ?f <- (item)
+   =>
+   (modify $?*g*
+[ARGACCES5] Function duplicate expected argument #1 to be of type non-void return value
+
+ERROR:
+(defrule MAIN::bad
+   ?f <- (item)
+   =>
+   (duplicate (
+(initial-fact item dynamic a1 a2 b1 b2 b3 c1 e1 f1 g1 h1 i1 i2 j1 j2 l1 m1 m2 k1)

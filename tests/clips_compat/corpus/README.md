@@ -166,6 +166,7 @@ and retain failure artifacts as well as successful results.
     it refuses: `[MODULDEF1]` and `[PATTERN1]` for a relation that has a module
     qualifier or the name of a conditional element, `[EXPRNPSR1]`,
     `[EXPRNPSR2]`, `[EXPRNPSR3]` and `[EXPRNPSR4]` for a call or an operand,
+    `[ARGACCES5]` for what a `modify` or `duplicate` takes for a fact,
     `[PRCDRPSR2]` for a `return` or `break`, `[PRCDRPSR3]` for a repeated `case`, and `[TMPLTDEF1]`,
     `[TMPLTDEF2]`, `[TMPLTRHS1]` and `[PRNTUTIL5]` for the slots.
 - Any golden may hold the two `[SCANNER1]` scanner notices (integer overflow,

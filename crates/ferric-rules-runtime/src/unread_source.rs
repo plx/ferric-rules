@@ -22,8 +22,8 @@ use std::collections::HashSet;
 
 use ferric_rules_parser::{
     field_loop_name, interpret_action_expr_before, Action, ActionExpr, Constraint, FactBody,
-    FunctionCall, InterpretError, MethodConstruct, Pattern, RuleConstruct, SExpr, SlotConstraint,
-    SlotType, Span, TemplatePattern,
+    FunctionCall, InterpretError, LiteralKind, MethodConstruct, Pattern, RuleConstruct, SExpr,
+    SlotConstraint, SlotType, Span, TemplatePattern,
 };
 
 use crate::asserted_facts::misplaced_equals;
@@ -598,14 +598,25 @@ impl<'a> Reader<'a> {
     }
 
     /// Refuse an `expand$` call as an operand or action of a control form that ends
-    /// at `end`. A query takes one as an operand.
+    /// at `end`, or as an action of one of its cases. A query takes one as an operand.
     fn expansions_in_form(&mut self, form: &ActionExpr, end: usize) {
         let (operands, body) = operands_and_body(form);
         let name = match form {
             ActionExpr::If { .. } => "if",
             ActionExpr::While { .. } => "while",
             ActionExpr::LoopForCount { .. } => "loop-for-count",
-            ActionExpr::Switch { .. } => "switch",
+            ActionExpr::Switch { cases, default, .. } => {
+                let bodies = cases.iter().map(|(_, body)| body).chain(default);
+                for body in bodies {
+                    if let Some(last) = body.last() {
+                        // At the parenthesis that ends the case.
+                        let end = expression_span(last).end.offset + 1;
+                        let body: Vec<_> = body.iter().collect();
+                        self.refuse_expansion(&body, "progn", end);
+                    }
+                }
+                "switch"
+            }
             ActionExpr::Progn { foreach, .. } => field_loop_name(*foreach),
             ActionExpr::QueryAction { .. } if body.iter().any(|action| is_expansion(action)) => {
                 // The syntax error of the query follows.
@@ -715,7 +726,19 @@ impl<'a> Reader<'a> {
     /// The target and the names of the slots of a `modify` or `duplicate`.
     fn mutation(&mut self, call: &FunctionCall) {
         if Engine::validate_mutation_target(call, self.top_level).is_err() {
-            self.refuse_unworded_at(call.span.start.offset);
+            let error = match call.args.first() {
+                Some(ActionExpr::Literal(literal))
+                    if matches!(literal.value, LiteralKind::Integer(_)) =>
+                {
+                    None
+                }
+                // This error starts no line of its own.
+                _ => Some(format!(
+                    "[ARGACCES5] Function {} expected argument #1 to be of type non-void return value\n",
+                    call.name
+                )),
+            };
+            self.stop_at(call.span.start.offset, ReadError::Refused(error));
         }
         let mut supplied = HashSet::new();
         for slot in call.args.iter().skip(1) {

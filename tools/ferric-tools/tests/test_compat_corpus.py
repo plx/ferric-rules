@@ -702,6 +702,7 @@ RELATION_NOTICES = (
     "\n[EXPRNPSR2] Expected a constant, variable, or expression.\n"
     "\n[EXPRNPSR3] Missing function declaration for no::fun$.\n"
     "[EXPRNPSR4] $ Sequence operator not a valid argument for progn$.\n"
+    "[ARGACCES5] Function modify expected argument #1 to be of type non-void return value\n"
     "\n[PRCDRPSR2] The return function is not valid in this context.\n"
     "\n[PRCDRPSR2] The break function not valid in this context.\n"
     "\n[PRCDRPSR3] Duplicate case found in switch function.\n"
@@ -733,6 +734,7 @@ def test_relation_notices_require_opt_in_and_remain_in_captured_output():
         "\n[MODULDEF1] different notice\n",
         "\n[EXPRNPSR3] Missing function declaration for nofun. Another notice.\n",
         "[EXPRNPSR4] $ Sequence operator is fine.\n",
+        "[ARGACCES5] Function modify expected argument #2 to be of type non-void return value\n",
         "[TMPLTDEF1] Invalid slot z not defined in corresponding deftemplate t.\n",
         "\n[PRNTUTIL2] Syntax Error:  Check appropriate syntax for RHS patterns.\n",
     ],

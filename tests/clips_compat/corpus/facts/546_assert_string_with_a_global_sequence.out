@@ -21,6 +21,14 @@ FALSE
 FALSE
 [EXPRNPSR4] $ Sequence operator not a valid argument for while.
 FALSE
+[EXPRNPSR4] $ Sequence operator not a valid argument for progn.
+FALSE
+[ARGACCES5] Function modify expected argument #1 to be of type non-void return value
+FALSE
+[ARGACCES5] Function duplicate expected argument #1 to be of type non-void return value
+FALSE
+[ARGACCES5] Function modify expected argument #1 to be of type non-void return value
+FALSE
 <Fact-2>
 t 11
 sum (3 1 2 end)

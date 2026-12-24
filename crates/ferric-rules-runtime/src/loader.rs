@@ -2850,7 +2850,7 @@ impl Engine {
                 matches!(literal.value, LiteralKind::Integer(_))
             }
             Some(ActionExpr::Variable(variable, _)) => !variable.starts_with("$?"),
-            Some(_) => true,
+            Some(target) => !crate::builtin_validation::is_expansion(target),
             None => false,
         };
         if !valid_target {
