@@ -204,6 +204,11 @@ These used to load and fail, or silently never match, when they ran:
 - A `:` between a variable and a call, such as `(a ?x:(> ?x 1))`. A pattern used to
   take it for a second field and never match. Write `?x&:(> ?x 1)` for a predicate.
 
+- A second `defmodule` for a module (`[CSTRCPSR4]`). It used to replace the
+  import and export lists and make the module current. Only `MAIN` can be defined
+  again, until it has an import or export list. To return to a module, define the
+  next construct with its qualified name, such as `(defrule A::r ...)`, or
+  evaluate `(set-current-module A)`.
 These used to load, and such rules could fire. CLIPS rejects them too:
 
 - A pattern address whose name another pattern address (`[ANALYSIS1]`) or an
@@ -879,6 +884,11 @@ the focused module current, as in CLIPS (see
   MAIN first, to work in MAIN.
 - A run that stops early, `step` included, pops the focuses that have nothing
   left to fire, so `get_focus_stack()` may be shorter, or empty, afterwards.
+- `(return)` on the RHS of a rule also removes the topmost entry of the rule's
+  module from the focus stack, so that module's other rules wait until it is
+  focused again. It previously only ended the RHS. To skip the remaining actions
+  without leaving the module, put them in an `if`.
+- `(get-focus)` returns `FALSE` for an empty focus stack, not `MAIN`.
 - A test CE resolves a computed template or function name in the module of the
   rule, callable or `deffacts` that changed the fact, instead of its rule's
   module. Its globals are its rule's, which `ferric run` previously looked up in

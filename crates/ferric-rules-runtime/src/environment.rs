@@ -453,14 +453,11 @@ pub(crate) fn load_source(
         return Ok(true);
     };
     for error in errors {
-        let text = match error {
-            crate::LoadError::Compile(reason)
-                if crate::Engine::is_active_definition_error(&reason) =>
-            {
-                reason
-            }
-            error => error.to_string(),
+        let notice = match &error {
+            crate::LoadError::Compile(reason) => crate::Engine::definition_notice(reason),
+            _ => None,
         };
+        let text = notice.map_or_else(|| error.to_string(), ToOwned::to_owned);
         evaluator::notice(ctx, format!("{text}\n"));
     }
     Ok(false)

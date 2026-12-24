@@ -27,13 +27,17 @@ pub(crate) fn is_builtin(name: &str) -> bool {
     matches!(
         name,
         "agenda"
+            | "clear-focus-stack"
             | "facts"
+            | "get-current-module"
             | "list-defrules"
             | "list-focus-stack"
             | "load"
+            | "pop-focus"
             | "ppdefrule"
             | "rules"
             | "run"
+            | "set-current-module"
             | "undeffacts"
             | "undefrule"
     )
@@ -65,6 +69,20 @@ pub(crate) fn eval(
             let text = ctx.engine.focus_listing();
             display(ctx, text);
         }
+        "clear-focus-stack" => {
+            require_effects(ctx, name, span)?;
+            while ctx.engine.module_registry.pop_focus().is_some() {}
+        }
+        "pop-focus" => {
+            require_effects(ctx, name, span)?;
+            let popped = ctx.engine.module_registry.pop_focus();
+            return module_symbol(ctx, name, popped, span);
+        }
+        "get-current-module" => {
+            let current = dynamic_module(ctx);
+            return module_symbol(ctx, name, Some(current), span);
+        }
+        "set-current-module" => return set_current_module(ctx, args, span),
         "facts" => facts(ctx, args, span)?,
         "run" => run(ctx, args, span)?,
         "load" => return load(ctx, args, span),
@@ -96,6 +114,51 @@ pub(crate) fn eval(
         }
     }
     Ok(Value::Void)
+}
+
+/// The name of `module`, or FALSE for none.
+pub(crate) fn module_symbol(
+    ctx: &mut EvalContext<'_>,
+    function: &str,
+    module: Option<ModuleId>,
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
+    let engine = &mut *ctx.engine;
+    let name = module
+        .and_then(|module| engine.module_registry.module_name(module))
+        .unwrap_or("FALSE");
+    engine
+        .symbol_table
+        .intern_symbol(name, engine.config.string_encoding)
+        .map(Value::Symbol)
+        .map_err(|error| unsupported(function, &error.to_string(), span))
+}
+
+/// `(set-current-module NAME)` returns the module that was current. As in
+/// CLIPS, an unknown name changes nothing and evaluation continues.
+fn set_current_module(
+    ctx: &mut EvalContext<'_>,
+    args: &[RuntimeExpr],
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
+    let function = "set-current-module";
+    require_effects(ctx, function, span)?;
+    let previous = dynamic_module(ctx);
+    let value = eval_inner(ctx, &args[0])?;
+    let Some(name) = symbol_text(ctx, &value) else {
+        return Err(EvalError::TypeError {
+            function: function.to_owned(),
+            expected: "SYMBOL module name".to_owned(),
+            actual: value.type_name().to_owned(),
+            span: span.cloned(),
+        });
+    };
+    if let Some(module) = ctx.engine.module_registry.get_by_name(&name) {
+        ctx.engine.module_registry.set_current_module(module);
+    } else {
+        missing_item_notice(ctx, "defmodule", &name);
+    }
+    module_symbol(ctx, function, Some(previous), span)
 }
 
 /// Queue a listing on the channel of the CLIPS display router.

@@ -147,12 +147,14 @@ and retain failure artifacts as well as successful results.
     `[PRNTUTIL1]` for a missing defrule or deffacts, `[PRNTUTIL4]` for one in
     use, and `[ARGACCES2]` for a file that `load` cannot open.
   - `recoverable_build_notices`: CLIPS's rejection of a `build` that would
-    redefine a deftemplate or deffacts in use, `[CSTRCPSR4] Cannot redefine
-    deftemplate NAME while it is in use.` with its leading newline and the
-    `ERROR:` echo of the construct up to its module-qualified name. Ferric prints
-    no echo and words a deftemplate's rejection differently, so the runner
-    compares both as one message line in place: the number, order and names of
-    rejected builds must still agree.
+    redefine a deftemplate, deffacts or defmodule in use, `[CSTRCPSR4] Cannot
+    redefine deftemplate NAME while it is in use.`, or define a deftemplate,
+    deffunction, defgeneric or defglobal in spite of an import/export conflict
+    (`[CSTRCPSR3]`), with its leading newline and the `ERROR:` echo of the
+    construct up to its name. Ferric prints no echo and words the rejection of a
+    deftemplate in use differently, so the runner compares both as one message
+    line in place: the number, order and names of rejected builds must still
+    agree.
   - `recoverable_relation_notices`: `[MODULDEF1]` and `[PATTERN1]` for an
     `assert-string` of a fact whose relation has a module qualifier or the name of
     a conditional element.

@@ -66,12 +66,23 @@ CONTROL_NOTICE = re.compile(
 )
 RANDOM_NOTICE = "[MISCFUN3] Function random expected argument #1 to be less than argument #2\n"
 RANDOM_ARITY_NOTICE = "[MISCFUN2] Function random expected either 0 or 2 arguments\n"
-# A build that would redefine a deftemplate or deffacts in use: the CSTRCPSR4
-# message and the parser's echo of the construct up to its module-qualified name.
+# A build that would redefine a deftemplate, deffacts or defmodule in use, or
+# define a name that conflicts with an import or export: the CSTRCPSR message and
+# the parser's echo of the construct up to its name.
 BUILD_NOTICE = re.compile(
-    r"\n\[CSTRCPSR4\] Cannot redefine (deftemplate|deffacts) ([A-Za-z0-9_-]+) "
+    r"\n(?:"
+    r"\[CSTRCPSR4\] Cannot redefine (deftemplate|deffacts) ([A-Za-z0-9_-]+) "
     r"while it is in use\.\n"
     r"\nERROR:\n\(\1 [A-Za-z0-9_-]+::\2\n"
+    r"|\[CSTRCPSR4\] Cannot redefine defmodule ([A-Za-z0-9_-]+) while it is in use\.\n"
+    r"\nERROR:\n\(defmodule \3\n"
+    r"|\[CSTRCPSR3\] Cannot define (deftemplate|deffunction|defgeneric) ([A-Za-z0-9_-]+) "
+    r"because of an import/export conflict\.\n"
+    r"\nERROR:\n\(\4 [A-Za-z0-9_-]+::\5\n"
+    r"|\[CSTRCPSR3\] Cannot define defglobal ([A-Za-z0-9_-]+) "
+    r"because of an import/export conflict\.\n"
+    r"\nERROR:\n\(defglobal [A-Za-z0-9_-]+ \?\*\6\* \n"
+    r")"
 )
 # A missing deftemplate, a first argument to template or construct
 # introspection that does not name a deftemplate or defmodule, a funcall name

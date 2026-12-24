@@ -1455,8 +1455,9 @@ the return value; an empty body returns `FALSE`. `(return)` and
 `(return <expression>)` immediately unwind the current deffunction or
 generic-method call; an inner callable's return does not
 unwind its caller. A top-level return is an evaluation error. On a rule RHS,
-`return` follows CLIPS behavior and stops only the remaining actions in that
-activation.
+`return`, with or without a value, skips the remaining actions and, as in CLIPS,
+removes the topmost entry of the rule's module from the
+[focus stack](#focus-stack).
 
 Loop bodies support `break`, which exits their nearest loop and continues the
 current call. Unknown function calls in deffunction and method bodies are
@@ -1744,6 +1745,11 @@ CLIPS does. `?NONE` stands for no construct. Another type, a type without a name
 `?ALL` or `?NONE`, and anything beside `?ALL` or `?NONE` reject the `defmodule`,
 which then does not become current.
 
+As in CLIPS, a module can be defined only once: a second `defmodule` for it is
+rejected (`[CSTRCPSR4]`) and changes neither the module nor the current one. Only
+`MAIN` can be defined again, until it has an import or export list, and once more
+after `clear`.
+
 ### Module-Qualified Names
 
 Constructs can be defined and referenced with `MODULE::name` syntax:
@@ -1778,6 +1784,9 @@ A portable program imports the construct and writes `reading` and `?*base-value*
 - Only rules in the current focus-stack module are eligible to fire.
 - When a module's agenda is empty, it is popped and the next module resumes. A
   run that stops early, `step` included, has popped such modules too.
+- A `return` on the RHS of a rule removes the topmost entry of the rule's own
+  module, even below another one. If the actions leave the stack empty, the run
+  focuses on `MAIN` again before it looks for the next rule.
 
 ### Current Module
 
@@ -1789,7 +1798,7 @@ Constructs loaded without a module, dynamic source (`build`, `eval`,
 its defglobals included, stays bound to the module that defines it.
 
 - `defmodule` selects its module, and so does a construct with a module-qualified
-  name; `reset` and `clear` select `MAIN`.
+  name; `reset` and `clear` select `MAIN`. `set-current-module` selects any.
 - `focus`, an auto-focus push and the host focus APIs select the focused module,
   even if it is already on top. Popping a focus selects the one below it, and a
   run that stops with modules left in the focus stack selects the top one.
@@ -2467,8 +2476,12 @@ the live event queue or observation setting.
 
 | Function | Description |
 |----------|-------------|
-| `get-focus` | Return the current focus module name |
+| `get-focus` | Return the name of the module on top of the focus stack, or `FALSE` for an empty stack, as after a run that ended by itself |
 | `get-focus-stack` | Return the focus stack as a multifield |
+| `pop-focus` | Remove the top of the focus stack and return its module name, or `FALSE` for an empty stack |
+| `clear-focus-stack` | Remove every entry of the focus stack; return no value |
+| `get-current-module` | Return the name of the [current module](#current-module) |
+| `set-current-module` | Make a module current and return the name of the previous one; an unknown name prints `[PRNTUTIL1]` and changes nothing |
 | `get-strategy` | Return the current conflict-resolution strategy symbol |
 | `set-strategy` | Select `depth`, `breadth`, `lex`, or `mea`, reorder pending activations, and return the previous strategy (see [Conflict Resolution Strategies](#conflict-resolution-strategies)) |
 | `watch` | Trace `facts`, `rules`, or `all`; other CLIPS 6.30 items are accepted no-ops; return no value |

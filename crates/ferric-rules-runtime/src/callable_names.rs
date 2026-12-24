@@ -34,7 +34,7 @@ pub(crate) fn is_extension(name: &str) -> bool {
 }
 
 /// A CLIPS 6.30 system function that Ferric implements. A deffunction may still
-/// take the name of any other, such as `get-current-module`: CLIPS rejects it,
+/// take the name of any other, such as `get-defmodule-list`: CLIPS rejects it,
 /// but here it can supply the missing function.
 fn is_system_function(name: &str) -> bool {
     (name == "call-next-method"
@@ -163,7 +163,7 @@ mod tests {
         ] {
             assert!(is_system_function(name), "{name}");
         }
-        for name in ["get-current-module", "my-function", "else", "defrule"] {
+        for name in ["get-defmodule-list", "my-function", "else", "defrule"] {
             assert!(!is_system_function(name), "{name}");
         }
     }

@@ -533,7 +533,7 @@ fn source_reset_selects_main_for_the_shell_and_remaining_root_operands() {
     assert_eq!(engine.current_module(), "A");
     engine.reset().unwrap();
     assert_eq!(engine.current_module(), "MAIN");
-    engine.load_str("(defmodule A)").unwrap();
+    engine.eval_str("(set-current-module A)").unwrap();
     engine
         .eval_str(r#"(progn (reset) (build "(deffunction after () 7)"))"#)
         .unwrap();
@@ -736,7 +736,7 @@ fn root_reset_moves_global_reads_but_not_binds() {
         Value::Integer(9)
     ));
     assert_eq!(engine.current_module(), "MAIN");
-    engine.load_str("(defmodule A)").unwrap();
+    engine.eval_str("(set-current-module A)").unwrap();
     assert!(matches!(engine.get_global("g"), Some(Value::Integer(9))));
 }
 

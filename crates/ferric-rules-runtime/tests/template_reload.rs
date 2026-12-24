@@ -164,8 +164,9 @@ fn reload_identity_is_module_and_local_name_with_stable_host_spelling() {
         (defmodule B) (deftemplate B::record (slot obsolete))",
     )
     .unwrap();
+    engine.eval_str("(set-current-module B)").unwrap();
     engine
-        .load_str("(defmodule B) (deftemplate record (slot current))")
+        .load_str("(deftemplate record (slot current))")
         .unwrap();
     assert_eq!(
         engine.template_slot_names("B::record"),

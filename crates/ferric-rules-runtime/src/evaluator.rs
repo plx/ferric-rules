@@ -7414,7 +7414,8 @@ fn builtin_readline(
 // Agenda/focus query builtins
 // ---------------------------------------------------------------------------
 
-/// `get-focus` — return the current focus module name as a symbol.
+/// `get-focus` — return the current focus module name as a symbol, or FALSE if
+/// the focus stack is empty.
 ///
 /// (get-focus)  ; takes no arguments
 fn builtin_get_focus(
@@ -7424,22 +7425,8 @@ fn builtin_get_focus(
 ) -> Result<Value, EvalError> {
     check_arity_exact("get-focus", args, 0, span)?;
 
-    let focus_id = ctx.engine.module_registry.current_focus();
-    let module_name = focus_id
-        .and_then(|id| ctx.engine.module_registry.module_name(id))
-        .unwrap_or("MAIN");
-
-    let sym = ctx
-        .engine
-        .symbol_table
-        .intern_symbol(module_name, ctx.engine.config.string_encoding)
-        .map_err(|_| EvalError::TypeError {
-            function: "get-focus".to_string(),
-            expected: "valid module name".to_string(),
-            actual: format!("cannot intern `{module_name}`"),
-            span: span.cloned(),
-        })?;
-    Ok(Value::Symbol(sym))
+    let focus = ctx.engine.module_registry.current_focus();
+    crate::commands::module_symbol(ctx, "get-focus", focus, span)
 }
 
 /// `get-focus-stack` — return the focus stack as a multifield of module name symbols.

@@ -520,9 +520,30 @@ BUILD_NOTICE = (
 )
 
 
-@pytest.mark.parametrize("kind", ["deftemplate", "deffacts"])
-def test_build_notice_requires_opt_in_and_remains_in_captured_output(kind):
-    output = f"before{BUILD_NOTICE.replace('deftemplate', kind)}<Fact-1>\n"
+CONFLICT_NOTICE = (
+    "\n[CSTRCPSR3] Cannot define deftemplate p because of an import/export conflict.\n"
+    "\nERROR:\n(deftemplate MAIN::p\n"
+)
+
+
+@pytest.mark.parametrize(
+    "notice",
+    [
+        BUILD_NOTICE,
+        BUILD_NOTICE.replace("deftemplate", "deffacts"),
+        BUILD_NOTICE.replace("deftemplate MAIN::p", "defmodule p").replace(
+            "deftemplate", "defmodule"
+        ),
+        CONFLICT_NOTICE,
+        CONFLICT_NOTICE.replace("deftemplate", "deffunction"),
+        CONFLICT_NOTICE.replace("deftemplate", "defgeneric"),
+        CONFLICT_NOTICE.replace("deftemplate MAIN::p", "defglobal MAIN ?*p* ").replace(
+            "deftemplate", "defglobal"
+        ),
+    ],
+)
+def test_build_notice_requires_opt_in_and_remains_in_captured_output(notice):
+    output = f"before{notice}<Fact-1>\n"
     assert (
         extract_output(f"BEGIN\n{output}END\n", "", "BEGIN", "END", recoverable_build_notices=True)
         == output
@@ -542,6 +563,11 @@ def test_build_notice_requires_opt_in_and_remains_in_captured_output(kind):
         BUILD_NOTICE.replace("deftemplate p", "deffacts p"),
         BUILD_NOTICE.replace("deftemplate", "defrule"),
         "\n[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.\n",
+        BUILD_NOTICE.replace("deftemplate", "defmodule"),
+        CONFLICT_NOTICE.replace("MAIN::p", "MAIN::q"),
+        CONFLICT_NOTICE.replace("deftemplate", "deffacts"),
+        CONFLICT_NOTICE.replace("deftemplate p", "deffunction p"),
+        CONFLICT_NOTICE.replace("deftemplate p", "implied deftemplate p"),
         "[PRCCODE4] Execution halted.\n",
     ],
 )

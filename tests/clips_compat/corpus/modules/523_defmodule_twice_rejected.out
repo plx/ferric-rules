@@ -1,0 +1,5 @@
+
+[CSTRCPSR4] Cannot redefine defmodule A while it is in use.
+
+ERROR:
+(defmodule A

@@ -1387,7 +1387,7 @@ impl Engine {
         let caller_module = self.module_registry.current_module();
         self.module_registry.set_current_module(current_module);
         self.active_rules.push((current_module, Arc::clone(&info)));
-        let (fired, mut errors) = {
+        let (returned, mut errors) = {
             let mut action_context = actions::ActionExecutionContext {
                 engine: self,
                 current_module,
@@ -1404,14 +1404,20 @@ impl Engine {
         ferric_event!(
             debug,
             rule = rule_id.0,
-            fired,
+            returned,
             diagnostics = errors.len(),
             "activation_actions_complete"
         );
         self.module_registry.set_current_module(caller_module);
+        if returned {
+            self.module_registry.remove_focus(current_module);
+        }
+        // CLIPS looks for the next activation after each firing, and focuses on
+        // MAIN if the actions left no focus.
+        self.ensure_focus();
         let action_error = !errors.is_empty();
         self.action_diagnostics.extend(errors);
-        (fired, action_error)
+        (true, action_error)
     }
 
     /// Pop the next activation eligible under current focus semantics.

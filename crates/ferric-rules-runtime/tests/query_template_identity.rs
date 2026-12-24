@@ -122,13 +122,13 @@ fn qualified_template_defaults_resolve_literal_queries_in_the_owner_module() {
             r"
         (defmodule A)
         (deftemplate p (slot x))
-        (defmodule MAIN)
+        (defglobal MAIN ?*here* = 0)
         (deftemplate A::holder (slot n (default-dynamic (length$ (find-all-facts ((?f p)) TRUE)))))
     ",
         )
         .unwrap();
     engine
-        .load_str("(defmodule A) (assert (p (x 7))) (assert (holder))")
+        .load_str("(assert (p (x 7))) (assert (holder))")
         .unwrap();
     let count = engine
         .facts()

@@ -1372,7 +1372,7 @@ mod tests {
 
     #[test]
     fn module_allocator_must_match_dense_registry() {
-        let engine = Engine::with_rules("(defmodule A) (defmodule B) (defmodule A)").unwrap();
+        let engine = Engine::with_rules("(defmodule A) (defmodule B)").unwrap();
         for next in [1, 1000, u32::MAX - 1, u32::MAX] {
             let result = alter_state(&engine, |state| {
                 state["module_registry"]["next_id"] = serde_json::json!(next);

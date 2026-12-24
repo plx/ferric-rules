@@ -17661,6 +17661,113 @@
         "any-factp",
         "variable-names"
       ]
+    },
+    {
+      "path": "modules/523_defmodule_twice_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "defmodule",
+        "redefinition"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/523_main_redefined_twice_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "redefinition"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/523_main_redefined.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "redefinition",
+        "import"
+      ]
+    },
+    {
+      "path": "modules/523_refused_defmodule_changes_nothing.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "redefinition",
+        "build",
+        "modules"
+      ],
+      "recoverable_build_notices": true
+    },
+    {
+      "path": "modules/523_rhs_return_pops_the_module.clp",
+      "level": "basic",
+      "covers": [
+        "return",
+        "focus"
+      ]
+    },
+    {
+      "path": "modules/523_rhs_return_removes_topmost_entry.clp",
+      "level": "boundary",
+      "covers": [
+        "return",
+        "focus"
+      ]
+    },
+    {
+      "path": "modules/523_rhs_return_in_main.clp",
+      "level": "boundary",
+      "covers": [
+        "return",
+        "focus",
+        "deffunction"
+      ]
+    },
+    {
+      "path": "modules/523_current_module_functions.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "deffunction",
+        "build"
+      ],
+      "recoverable_control_notices": true,
+      "commands": [
+        "(printout t (get-current-module) (set-current-module A) (get-current-module) crlf)",
+        "(defrule typed =>)",
+        "(printout t (get-defrule-list) crlf)",
+        "(set-current-module (sym-cat NO PE))",
+        "(focus B)",
+        "(run)",
+        "(printout t (get-current-module) crlf)"
+      ]
+    },
+    {
+      "path": "modules/523_focus_stack_functions.clp",
+      "level": "basic",
+      "covers": [
+        "focus",
+        "modules"
+      ]
+    },
+    {
+      "path": "modules/523_focus_functions_after_run.clp",
+      "level": "basic",
+      "covers": [
+        "focus",
+        "modules"
+      ],
+      "commands": [
+        "(printout t (get-focus) \" \" (get-focus-stack) \" \" (pop-focus) crlf)",
+        "(clear-focus-stack)",
+        "(if (get-focus) then (printout t \"focused\" crlf) else (printout t \"no focus\" crlf))",
+        "(focus A)",
+        "(printout t (get-focus) \" \" (get-current-module) crlf)",
+        "(run)",
+        "(printout t (get-focus) \" \" (get-current-module) crlf)"
+      ]
     }
   ]
 }

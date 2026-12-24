@@ -47,7 +47,7 @@ fn callables_cannot_take_reserved_names() {
         "(deffunction defrules () 1)",
         "(defgeneric str-cat)",
         "(defgeneric floor)",
-        "(deffunction get-current-module () MAIN)",
+        "(deffunction get-defmodule-list () MAIN)",
     ] {
         Engine::with_rules(source).unwrap();
     }

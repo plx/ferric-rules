@@ -125,7 +125,7 @@ fn unknown_modules_and_malformed_names_are_rejected() {
     assert!(engine
         .load_str("(deffunction NOPE::f () (missing))")
         .is_err());
-    engine.load_str("(defmodule B)").unwrap();
+    engine.eval_str("(set-current-module B)").unwrap();
     assert_eq!(print(&mut engine, "(f)"), "kept");
 }
 
@@ -161,15 +161,8 @@ fn qualified_callables_are_known_by_their_local_names() {
 
     let mut engine = engine(DEFINED);
     for module in ["USER", "LIB"] {
-        let current = if module == "LIB" {
-            "(defmodule LIB (export ?ALL))"
-        } else {
-            ""
-        };
         engine
-            .load_str(&format!(
-                "{current} (defrule {module}::show => (printout t {CALLS}))"
-            ))
+            .load_str(&format!("(defrule {module}::show => (printout t {CALLS}))"))
             .unwrap();
         assert_eq!(print(&mut engine, CALLS), EXPECTED, "top level of {module}");
         engine.reset().unwrap();

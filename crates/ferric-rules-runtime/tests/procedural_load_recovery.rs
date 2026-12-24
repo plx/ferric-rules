@@ -176,8 +176,8 @@ fn a_rejected_body_empties_a_function_in_use() {
         "(defrule user (declare (salience (length$ (create$ (f 1))))) =>)",
         "(deffacts user (seed (f 1)))",
         "(deftemplate user (slot x (default-dynamic (f 1))))",
-        "(defmodule OTHER (import MAIN deffunction f)) (deffunction user (?x) (f ?x)) (defmodule MAIN (export ?ALL))",
-        "(defmodule OTHER (import MAIN deffunction f)) (deffunction user (?x) (MAIN::f ?x)) (defmodule MAIN (export ?ALL))",
+        "(defmodule OTHER (import MAIN deffunction f)) (deffunction user (?x) (f ?x)) (defglobal MAIN ?*here* = 0)",
+        "(defmodule OTHER (import MAIN deffunction f)) (deffunction user (?x) (MAIN::f ?x)) (defglobal MAIN ?*here* = 0)",
     ] {
         let mut engine = Engine::new(EngineConfig::default());
         engine
@@ -203,7 +203,7 @@ fn a_rejected_body_empties_a_function_in_use() {
         .load_str(
             "(defmodule MAIN (export ?ALL)) (deffunction f () old)
              (defmodule OTHER) (deffunction f () other) (deffunction user () (f))
-             (defmodule MAIN)",
+             (defglobal MAIN ?*here* = 0)",
         )
         .unwrap();
     assert!(engine.load_str("(deffunction f () (missing))").is_err());
@@ -383,10 +383,7 @@ fn rejected_kind_does_not_grant_kind_specific_import_visibility() {
         )
         .is_err());
     assert_eq!(call(&mut engine, "(accepted 7)"), "207\n");
-    engine
-        .load_str("(defmodule B (import A deffunction ?ALL))")
-        .unwrap();
-    assert!(engine.load_str("(defrule bad => (rejected 7))").is_err());
+    assert!(engine.load_str("(defrule B::bad => (rejected 7))").is_err());
 }
 
 #[cfg(feature = "serde")]
@@ -411,14 +408,11 @@ fn snapshots_keep_only_surviving_callable_definitions_after_load_errors() {
 #[test]
 fn selected_kind_cascades_settle_callees_before_forward_callers() {
     let definitions = [
-        "(defmodule C (export ?ALL))
-         (defmethod h () TRUE)
-         (deffunction h () FALSE)",
-        "(defmodule B (import C deffunction ?ALL) (export ?ALL))
-         (defmethod g () (h))
-         (deffunction g () TRUE)",
-        "(defmodule A (import B deffunction ?ALL))
-         (deffunction f () (g))",
+        "(defmethod C::h () TRUE)
+         (deffunction C::h () FALSE)",
+        "(defmethod B::g () (h))
+         (deffunction B::g () TRUE)",
+        "(deffunction A::f () (g))",
     ];
     for order in [
         [0, 1, 2],
@@ -439,42 +433,29 @@ fn selected_kind_cascades_settle_callees_before_forward_callers() {
             source.push('\n');
         }
         assert!(engine.load_str(&source).is_err());
-        engine
-            .load_str("(defmodule A (import B deffunction ?ALL))")
-            .unwrap();
+        engine.eval_str("(set-current-module A)").unwrap();
         assert_eq!(call(&mut engine, "(f)"), "TRUE\n", "order {order:?}");
     }
 }
 
-/// Two modules define a method and then a deffunction of one name, and each
-/// method calls the other module's name. Source order decides which kind each
-/// name gets, and with it whether A, which imports deffunctions, sees `g`.
+/// B defines a method that waits for `helper` and then a deffunction of the same
+/// name. Source order decides which of them gets the name, and with it whether A,
+/// which imports deffunctions, sees `g`.
 #[test]
 fn source_order_selects_the_kind_a_forward_caller_sees() {
-    let modules = "(defmodule B (export ?ALL))
-        (defmodule D (import B deffunction ?ALL) (export ?ALL))
-        (defmodule B (import D deffunction ?ALL) (export ?ALL))
-        (defmodule A (import B deffunction ?ALL))\n";
-    let g = "(defmodule B (import D deffunction ?ALL) (export ?ALL))
-        (defmethod g () (j))
-        (deffunction g () TRUE)\n";
-    let j = "(defmodule D (import B deffunction ?ALL) (export ?ALL))
-        (defmethod j () (g))
-        (deffunction j () TRUE)\n";
-    let f = "(defmodule A (import B deffunction ?ALL))
-        (deffunction f () (g))\n";
+    let modules = "(defmodule B (export ?ALL)) (defmodule A (import B deffunction ?ALL))\n";
+    let g = "(defmethod B::g () (helper)) (deffunction B::g () TRUE)\n";
+    let helper = "(deffunction B::helper () FALSE)\n";
+    let f = "(deffunction A::f () (g))\n";
 
-    // `j` is not defined when the method of `g` is read, so the deffunction
-    // takes the name. The method of `j` then finds it and takes `j`.
+    // `helper` is not defined when the method is read, so the deffunction takes
+    // the name.
     let mut engine = Engine::new(EngineConfig::default());
-    assert!(engine.load_str(&[modules, g, j, f].concat()).is_err());
+    assert!(engine.load_str(&[modules, g, helper, f].concat()).is_err());
     assert_eq!(call(&mut engine, "(f)"), "TRUE\n");
 
     // The other way round, `g` is generic, which A does not import.
     let mut engine = Engine::new(EngineConfig::default());
-    assert!(engine.load_str(&[modules, f, j, g].concat()).is_err());
-    engine
-        .load_str("(defmodule A (import B deffunction ?ALL))")
-        .unwrap();
-    assert!(engine.load_str("(defrule probe => (f))").is_err());
+    assert!(engine.load_str(&[modules, f, helper, g].concat()).is_err());
+    assert!(engine.load_str("(defrule A::probe => (f))").is_err());
 }

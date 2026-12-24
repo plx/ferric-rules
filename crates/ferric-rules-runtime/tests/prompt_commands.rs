@@ -327,7 +327,8 @@ fn load_refuses_executing_constructs_in_the_module_each_form_selects() {
     for (select, refused) in [
         ("(deftemplate MAIN::fresh (slot x))", true),
         ("(defglobal MAIN ?*fresh* = 1)", true),
-        ("(defmodule MAIN (export ?ALL))", true),
+        // The rejected rule before it selects MAIN too.
+        ("", true),
         // CLIPS rejects this one for its import conflict instead.
         ("(defrule A::fresh =>)", false),
     ] {

@@ -1093,15 +1093,20 @@ impl Engine {
         Some(reason)
     }
 
-    /// Whether [`LoadError::Compile`] holds the notice CLIPS prints for a
-    /// definition of an executing construct, or of a deffacts that a reset
-    /// keeps, which is worded exactly as there.
-    pub(crate) fn is_active_definition_error(reason: &str) -> bool {
-        (["defrule", "deffacts"].iter().any(|construct| {
-            reason.starts_with(&format!("[CSTRCPSR4] Cannot redefine {construct} "))
-        }) && reason.ends_with(" while it is in use."))
-            || reason.starts_with("[DFNXPSR4] ")
-            || reason.starts_with("[GENRCFUN1] ")
+    /// The notice CLIPS prints for a [`LoadError::Compile`] that is worded as
+    /// there, without the location that Ferric adds: the name is that of a
+    /// construct that cannot be replaced now.
+    pub(crate) fn definition_notice(reason: &str) -> Option<&str> {
+        let in_use = ["defrule", "deffacts", "defmodule"]
+            .iter()
+            .any(|construct| {
+                reason.starts_with(&format!("[CSTRCPSR4] Cannot redefine {construct} "))
+            });
+        if !in_use && !reason.starts_with("[DFNXPSR4] ") && !reason.starts_with("[GENRCFUN1] ") {
+            return None;
+        }
+        // Names hold no spaces, so the first match is the location.
+        Some(reason.split(" at line ").next().unwrap_or(reason))
     }
 
     /// Drop the definition that a deffunction whose body was rejected would
@@ -1179,25 +1184,37 @@ impl Engine {
                     load.result.globals.push(global);
                 }
                 Construct::Module(module) => {
-                    self.module_registry
-                        .validate_imports(&module.imports)
-                        .map_err(|message| Self::compile_error_at(&module.span, &message))?;
-                    // Register the module (or update its exports/imports if it already
-                    // exists). Re-defining a module (including MAIN) is allowed in CLIPS
-                    // to set up imports and exports; only truly conflicting definitions
-                    // (handled elsewhere) are rejected.
-                    let module_id = self.module_registry.register(
-                        &module.name,
-                        module.exports.clone(),
-                        module.imports.clone(),
-                    );
-                    self.module_registry.set_current_module(module_id);
+                    self.define_module(&module)?;
                     load.result.modules.push(module);
                 }
                 Construct::Generic(generic) => self.load_generic(generic, load)?,
                 Construct::Method(method) => self.load_method(method, load)?,
             }
         }
+        Ok(())
+    }
+
+    /// Define a module and make it current. A rejected definition changes
+    /// neither the module it names nor the current one.
+    fn define_module(&mut self, module: &ModuleConstruct) -> Result<(), LoadError> {
+        if !self.module_registry.can_define(&module.name) {
+            return Err(Self::compile_error_at(
+                &module.span,
+                &format!(
+                    "[CSTRCPSR4] Cannot redefine defmodule {} while it is in use.",
+                    module.name
+                ),
+            ));
+        }
+        self.module_registry
+            .validate_imports(&module.imports)
+            .map_err(|message| Self::compile_error_at(&module.span, &message))?;
+        let id = self.module_registry.register(
+            &module.name,
+            module.exports.clone(),
+            module.imports.clone(),
+        );
+        self.module_registry.set_current_module(id);
         Ok(())
     }
 
@@ -5810,9 +5827,10 @@ mod tests {
                 format!("unknown template `{name}`")
             );
         }
-        engine.load_str("(defmodule NONE (import A ?ALL))").unwrap();
+        let imports = engine.module_registry.get(one).unwrap().imports.clone();
+        engine.module_registry.register("NONE", vec![], imports);
         assert_eq!(engine.resolve_template_reference("item", none), Ok(a_item));
-        engine.load_str("(defmodule NONE)").unwrap();
+        engine.module_registry.register("NONE", vec![], vec![]);
         assert_eq!(
             engine.resolve_template_reference("item", none).unwrap_err(),
             "template `item` is not visible from module `NONE`"
@@ -7579,34 +7597,38 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_defmodule_is_allowed_as_update() {
-        // Re-defining a module updates its import/export specs rather than erroring.
-        // This follows CLIPS semantics where (defmodule MAIN (import X ...)) is a
-        // standard way to set up module visibility.
+    fn duplicate_defmodule_is_rejected_and_changes_nothing() {
         let mut engine = new_utf8_engine();
-        let result = engine.load_str(
-            r"
-            (defmodule SENSOR)
-            (defmodule SENSOR (export ?ALL))
-        ",
+        let errors = engine
+            .load_str(
+                "(defmodule A (export ?ALL)) (deftemplate A::p (slot x)) (defmodule B)
+                 (defmodule A)
+                 (defrule in-b =>)
+                 (defmodule C (import A ?ALL))
+                 (defrule C::uses-p (p (x 1)) =>)",
+            )
+            .unwrap_err();
+        let messages: Vec<_> = errors.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            messages,
+            ["compile error: [CSTRCPSR4] Cannot redefine defmodule A while it is in use. at line 2, column 18"]
         );
-        assert!(
-            result.is_ok(),
-            "re-defining a module should succeed, got: {result:?}"
-        );
-        // Verify the module's exports were updated to the last definition.
-        let sensor_id = engine
-            .module_registry
-            .get_by_name("SENSOR")
-            .expect("SENSOR should be registered");
-        let sensor = engine
-            .module_registry
-            .get(sensor_id)
-            .expect("SENSOR module should be found");
-        assert!(
-            matches!(sensor.exports[0], ferric_rules_parser::ModuleSpec::All),
-            "expected SENSOR to export ?ALL after re-definition"
-        );
+        let b = engine.module_registry.get_by_name("B").unwrap();
+        assert_eq!(engine.rule_declarations[0], (b, "in-b".to_owned()));
+    }
+
+    #[test]
+    fn main_can_be_redefined_until_it_has_ports_and_again_after_clear() {
+        let mut engine = new_utf8_engine();
+        for _ in 0..2 {
+            engine.load_str("(defmodule MAIN)").unwrap();
+            engine.load_str("(defmodule MAIN (export ?ALL))").unwrap();
+            for source in ["(defmodule MAIN)", "(defmodule MAIN (export ?ALL))"] {
+                let errors = engine.load_str(source).unwrap_err();
+                assert!(errors[0].to_string().contains("[CSTRCPSR4]"), "{errors:?}");
+            }
+            engine.clear();
+        }
     }
 
     // -----------------------------------------------------------------------

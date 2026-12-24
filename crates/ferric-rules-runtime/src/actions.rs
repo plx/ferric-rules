@@ -28,6 +28,8 @@ pub(crate) struct ActionExecutionContext<'a> {
 
 struct ActionEvalEnv {
     allow_engine_effects: bool,
+    /// Whether the actions reached a `return`, even one whose value failed.
+    returned: bool,
     /// Query membership has lexical scope independent of ordinary loop values.
     compact_facts: crate::evaluator::CompactFactBindings,
     runtime_bindings: RuntimeBindingEnv,
@@ -42,6 +44,7 @@ impl Default for ActionEvalEnv {
     fn default() -> Self {
         Self {
             allow_engine_effects: true,
+            returned: false,
             compact_facts: HashMap::default(),
             runtime_bindings: HashMap::default(),
             index_names: HashSet::default(),
@@ -499,8 +502,8 @@ impl ActionError {
 ///
 /// This is called with all the data needed pre-extracted to avoid borrow issues.
 ///
-/// Returns `(fired, errors)` where:
-/// - `fired` is `true` once the already-matched activation reaches execution.
+/// Returns `(returned, errors)` where:
+/// - `returned` tells whether a `return` of the RHS itself ended the actions.
 /// - `errors` is a list of non-fatal action errors that occurred during execution.
 #[allow(clippy::too_many_lines)] // Sequential action/test evaluation flow with explicit error branches.
 pub(crate) fn execute_actions(
@@ -588,7 +591,7 @@ pub(crate) fn execute_actions(
         "execute_actions_complete"
     );
     context.engine.end_evaluation();
-    (true, errors)
+    (eval_env.returned, errors)
 }
 
 /// Evaluate one rule-local predicate for an incoming partial match.
@@ -792,8 +795,12 @@ fn execute_single_action(
             }
         }
         "return" => match call.args.as_slice() {
-            [] => Err(ActionError::RuleReturn),
+            [] => {
+                eval_env.returned = true;
+                Err(ActionError::RuleReturn)
+            }
             [value_expr] => {
+                eval_env.returned = true;
                 let _ =
                     eval_env.eval_expr(token, rule_info, value_expr, context, collected_facts)?;
                 Err(ActionError::RuleReturn)
