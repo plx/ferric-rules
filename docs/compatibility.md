@@ -984,6 +984,9 @@ introspection functions remain unsupported.
   replacing a called function affects the next reset. Template slot
   expressions run in slot declaration order, as for `assert`. Local variables
   and unknown calls are rejected during loading.
+- As in CLIPS, a definition cannot be replaced while a reset is running. When an
+  expression that the reset evaluates tries to, with `build` or `load`, the
+  definition stays and `[CSTRCPSR4]` is printed.
 - An evaluation error during reset stops the reset at that fact. Facts already
   asserted, including those of earlier definitions, remain; later facts and
   definitions are not asserted. CLIPS 6.30 behaves the same, except that it
@@ -1253,7 +1256,9 @@ Known differences from CLIPS 6.30:
   negation holds.
 - What an initializer defines during the reset, through `build`, takes effect
   once. CLIPS evaluates such a global again if its place in the order comes
-  later, and activates such a rule twice if it needs no fact.
+  later, and activates such a rule twice if it needs no fact. CLIPS also asserts
+  a new deffacts that a deffacts field defines, which Ferric does only from the
+  next reset on.
 
 ---
 

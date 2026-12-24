@@ -66,11 +66,12 @@ CONTROL_NOTICE = re.compile(
 )
 RANDOM_NOTICE = "[MISCFUN3] Function random expected argument #1 to be less than argument #2\n"
 RANDOM_ARITY_NOTICE = "[MISCFUN2] Function random expected either 0 or 2 arguments\n"
-# A build that would redefine a deftemplate in use: the CSTRCPSR4 message and
-# the parser's echo of the construct up to its module-qualified name.
+# A build that would redefine a deftemplate or deffacts in use: the CSTRCPSR4
+# message and the parser's echo of the construct up to its module-qualified name.
 BUILD_NOTICE = re.compile(
-    r"\n\[CSTRCPSR4\] Cannot redefine deftemplate ([A-Za-z0-9_-]+) while it is in use\.\n"
-    r"\nERROR:\n\(deftemplate [A-Za-z0-9_-]+::\1\n"
+    r"\n\[CSTRCPSR4\] Cannot redefine (deftemplate|deffacts) ([A-Za-z0-9_-]+) "
+    r"while it is in use\.\n"
+    r"\nERROR:\n\(\1 [A-Za-z0-9_-]+::\2\n"
 )
 # A missing deftemplate, a first argument to template or construct
 # introspection that does not name a deftemplate or defmodule, a funcall name

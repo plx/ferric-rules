@@ -148,11 +148,12 @@ and retain failure artifacts as well as successful results.
     `[PRNTUTIL1]` for a missing defrule or deffacts, `[PRNTUTIL4]` for one in
     use, and `[ARGACCES2]` for a file that `load` cannot open.
   - `recoverable_build_notices`: CLIPS's rejection of a `build` that would
-    redefine a deftemplate in use, `[CSTRCPSR4] Cannot redefine deftemplate NAME
-    while it is in use.` with its leading newline and the `ERROR:` echo of the
-    construct up to its module-qualified name. Ferric words this rejection
-    differently, so the runner compares both as one message line in place: the
-    number, order and names of rejected builds must still agree.
+    redefine a deftemplate or deffacts in use, `[CSTRCPSR4] Cannot redefine
+    deftemplate NAME while it is in use.` with its leading newline and the
+    `ERROR:` echo of the construct up to its module-qualified name. Ferric prints
+    no echo and words a deftemplate's rejection differently, so the runner
+    compares both as one message line in place: the number, order and names of
+    rejected builds must still agree.
 - Any golden may hold the two `[SCANNER1]` scanner notices (integer overflow,
   unterminated string) without a flag. They are compared in place too, except
   those written while the program loads, which precede the oracle's frame.

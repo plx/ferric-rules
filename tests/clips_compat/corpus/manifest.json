@@ -16068,6 +16068,45 @@
         "reset"
       ],
       "resets": 2
+    },
+    {
+      "path": "lifecycle/451_reset_keeps_deffacts.clp",
+      "level": "boundary",
+      "covers": [
+        "reset",
+        "defglobal",
+        "deffacts",
+        "build"
+      ],
+      "recoverable_build_notices": true,
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(facts)",
+        "(printout t ?*seed* \" \" ?*more* crlf)",
+        "(build \"(deffacts seed (item new))\")",
+        "(undeffacts more)",
+        "(reset)",
+        "(facts)"
+      ]
+    },
+    {
+      "path": "modules/451_refused_deffacts_module.clp",
+      "level": "interaction",
+      "covers": [
+        "reset",
+        "defglobal",
+        "deffacts",
+        "build",
+        "defmodule",
+        "rules"
+      ],
+      "recoverable_build_notices": true,
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(rules *)"
+      ]
     }
   ]
 }

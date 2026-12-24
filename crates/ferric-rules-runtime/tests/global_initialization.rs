@@ -145,6 +145,63 @@ fn a_failing_initializer_stops_the_reset() {
     assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 2);
 }
 
+/// CLIPS 6.30 keeps every deffacts as it is while a reset runs, including one
+/// that the reset itself has defined.
+#[test]
+fn a_reset_refuses_to_replace_a_deffacts() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("seeds.clp");
+    std::fs::write(
+        &path,
+        "(deffacts seed (item loaded))
+         (deffacts late (late first))
+         (deffacts late (late second))",
+    )
+    .unwrap();
+    let mut engine = Engine::new(EngineConfig::utf8());
+    engine
+        .load_str(&format!(
+            r#"(deffacts seed (item old))
+               (defglobal ?*resetting* = FALSE)
+               (defglobal
+                 ?*built* = (if ?*resetting* then (build "(deffacts seed (item new))") else none)
+                 ?*loaded* = (if ?*resetting* then (load {path:?}) else none))
+               (defglobal ?*resetting* = TRUE)"#
+        ))
+        .unwrap();
+    for refused_late in 1..=2 {
+        engine.reset().unwrap();
+        let refused = |name: &str| {
+            format!("[CSTRCPSR4] Cannot redefine deffacts {name} while it is in use.\n")
+        };
+        assert_eq!(
+            engine.get_output("werror").unwrap(),
+            refused("seed").repeat(2) + &refused("late").repeat(refused_late)
+        );
+        for (relation, expected) in [("item", "old"), ("late", "first")] {
+            let facts = engine.eval_str(&format!(
+                "(length$ (find-all-facts ((?f {relation})) (eq ?f:implied (create$ {expected}))))"
+            ));
+            assert!(matches!(facts, Ok(Value::Integer(1))), "{facts:?}");
+            assert_eq!(engine.find_facts(relation).unwrap().len(), 1);
+        }
+        for global in ["built", "loaded"] {
+            assert!(
+                matches!(engine.get_global(global), Some(Value::Symbol(symbol))
+                    if engine.resolve_core_symbol(*symbol) == Some("FALSE")),
+                "{global}"
+            );
+        }
+    }
+    // Outside a reset the same definition replaces the old one.
+    engine
+        .load_str("(deffacts seed (item new) (item newer))")
+        .unwrap();
+    engine.load_str("(defglobal ?*resetting* = FALSE)").unwrap();
+    engine.reset().unwrap();
+    assert_eq!(engine.find_facts("item").unwrap().len(), 2);
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn a_stopped_reset_survives_a_snapshot() {

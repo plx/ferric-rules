@@ -1272,6 +1272,17 @@ impl Engine {
                 "the built-in initial-fact definition is protected".to_string(),
             ));
         }
+        // CLIPS keeps every deffacts as it is until the running reset has ended.
+        if self.reset_in_progress
+            && self
+                .registered_deffacts
+                .iter()
+                .any(|entry| entry.module == module && entry.name == name)
+        {
+            return Err(LoadError::Compile(format!(
+                "[CSTRCPSR4] Cannot redefine deffacts {name} while it is in use."
+            )));
+        }
         let checkpoint = self.symbol_table.checkpoint();
         let facts = match definition
             .facts
@@ -1294,6 +1305,13 @@ impl Engine {
                 facts,
             });
         Ok(())
+    }
+
+    /// Whether [`LoadError::Compile`] holds the notice CLIPS prints for a
+    /// deffacts that a reset keeps, which is worded exactly as there.
+    pub(crate) fn is_active_definition_error(reason: &str) -> bool {
+        reason.starts_with("[CSTRCPSR4] Cannot redefine deffacts ")
+            && reason.ends_with(" while it is in use.")
     }
 
     /// Queue the notice that the CLIPS scanner writes for an integer outside

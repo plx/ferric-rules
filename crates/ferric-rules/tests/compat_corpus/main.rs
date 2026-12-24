@@ -168,33 +168,34 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
     (output, diagnostics)
 }
 
-/// CLIPS rejects a `build` that would redefine a deftemplate in use with
-/// CSTRCPSR4 and echoes the construct up to its module-qualified name.
-/// Return the block's length and the deftemplate name.
-fn build_notice(bytes: &[u8]) -> Option<(usize, &[u8])> {
-    const MESSAGE: &[u8] = b"\n[CSTRCPSR4] Cannot redefine deftemplate ";
-    const ECHO: &[u8] = b" while it is in use.\n\nERROR:\n(deftemplate ";
+/// CLIPS rejects a `build` that would redefine a deftemplate or deffacts in use
+/// with CSTRCPSR4 and echoes the construct up to its module-qualified name.
+/// Return the block's length and its notice line.
+fn build_notice(bytes: &[u8]) -> Option<(usize, Vec<u8>)> {
     let is_name = |name: &[u8]| {
         !name.is_empty()
             && name
                 .iter()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(byte))
     };
-    let rest = bytes.strip_prefix(MESSAGE)?;
-    let name = &rest[..rest.iter().position(|&byte| byte == b' ')?];
-    let echo = rest[name.len()..].strip_prefix(ECHO)?;
-    let line = &echo[..echo.iter().position(|&byte| byte == b'\n')?];
-    let module = line.strip_suffix(name)?.strip_suffix(b"::")?;
-    (is_name(name) && is_name(module)).then_some((
-        MESSAGE.len() + name.len() + ECHO.len() + line.len() + 1,
-        name,
-    ))
+    ["deftemplate", "deffacts"].into_iter().find_map(|kind| {
+        let message = bytes.strip_prefix(b"\n[CSTRCPSR4] Cannot redefine ")?;
+        let named = message.strip_prefix(kind.as_bytes())?.strip_prefix(b" ")?;
+        let name = &named[..named.iter().position(|&byte| byte == b' ')?];
+        let notice = build_notice_line(kind, name);
+        let echo = bytes[1..].strip_prefix(notice.as_slice())?;
+        let echo = echo.strip_prefix(format!("\nERROR:\n({kind} ").as_bytes())?;
+        let end = echo.iter().position(|&byte| byte == b'\n')?;
+        let module = echo[..end].strip_suffix(name)?.strip_suffix(b"::")?;
+        let length = bytes.len() - echo.len() + end + 1;
+        (is_name(name) && is_name(module)).then_some((length, notice))
+    })
 }
 
 /// The notice a recoverable build rejection is compared as.
-fn build_notice_line(name: &[u8]) -> Vec<u8> {
+fn build_notice_line(kind: &str, name: &[u8]) -> Vec<u8> {
     [
-        b"[CSTRCPSR4] Cannot redefine deftemplate ".as_slice(),
+        format!("[CSTRCPSR4] Cannot redefine {kind} ").as_bytes(),
         name,
         b" while it is in use.\n",
     ]
@@ -207,8 +208,8 @@ fn normalize_clips_build_notices(bytes: &[u8]) -> Vec<u8> {
     let mut output = Vec::new();
     let mut rest = bytes;
     while let Some((&first, tail)) = rest.split_first() {
-        if let Some((length, name)) = build_notice(rest) {
-            output.extend(build_notice_line(name));
+        if let Some((length, notice)) = build_notice(rest) {
+            output.extend(notice);
             rest = &rest[length..];
         } else {
             output.push(first);
@@ -218,7 +219,7 @@ fn normalize_clips_build_notices(bytes: &[u8]) -> Vec<u8> {
     output
 }
 
-/// Ferric reports a rejected `build` with its own load error text, one line
+/// Ferric reports a rejected deftemplate with its own load error text, one line
 /// per rejection. Compare each such line as CLIPS's notice for the same
 /// deftemplate, so the count, order and names must still agree.
 fn normalize_ferric_build_notices(output: &str) -> String {
@@ -242,7 +243,9 @@ fn normalize_ferric_build_notices(output: &str) -> String {
         .map(|line| {
             rejected_name(line).map_or_else(
                 || line.to_owned(),
-                |name| String::from_utf8(build_notice_line(name.as_bytes())).unwrap(),
+                |name| {
+                    String::from_utf8(build_notice_line("deftemplate", name.as_bytes())).unwrap()
+                },
             )
         })
         .collect()
@@ -1212,13 +1215,19 @@ fn only_declared_diagnostics_are_allowed_in_goldens() {
 
 #[test]
 fn golden_build_notices_normalize_in_place() {
-    let block = b"\n[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.\n\nERROR:\n(deftemplate MAIN::p\n";
-    let line = b"[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.\n".as_slice();
-    let golden = |notice: &[u8]| [b"before", notice, b"<Fact-1>\n", notice, b"after\n"].concat();
-    assert_eq!(normalize_clips_build_notices(&golden(block)), golden(line));
+    for kind in ["deftemplate", "deffacts"] {
+        let line = format!("[CSTRCPSR4] Cannot redefine {kind} p while it is in use.\n");
+        let block = format!("\n{line}\nERROR:\n({kind} MAIN::p\n");
+        let golden = |notice: &str| format!("before{notice}<Fact-1>\n{notice}after\n");
+        assert_eq!(
+            normalize_clips_build_notices(golden(&block).as_bytes()),
+            golden(&line).as_bytes()
+        );
+    }
     for near_match in [
         b"\n[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.\n\nERROR:\n(deftemplate MAIN::q\n".as_slice(),
         b"\n[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.\n\nERROR:\n(deftemplate p\n",
+        b"\n[CSTRCPSR4] Cannot redefine deffacts p while it is in use.\n\nERROR:\n(deftemplate MAIN::p\n",
         b"\n[CSTRCPSR4] Cannot redefine defrule p while it is in use.\n\nERROR:\n(defrule MAIN::p\n",
         b"\n[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.\n",
     ] {
