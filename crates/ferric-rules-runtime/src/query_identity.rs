@@ -3,30 +3,45 @@
 
 use std::borrow::Cow;
 
-use ferric_rules_parser::{ActionExpr, LiteralKind};
+use ferric_rules_parser::{ActionExpr, FunctionCall, LiteralKind};
 use rustc_hash::FxHashMap;
 
 use crate::functions::RegisteredMethod;
 
-/// Whether two different names, both called in queries of the same generic,
-/// name one deffunction or defgeneric.
-pub(crate) type SameCallable<'a> = &'a dyn Fn(&str, &str) -> bool;
+/// What names in the queries of a generic stand for.
+#[derive(Clone, Copy)]
+pub(crate) struct QueryNames<'a> {
+    /// Whether two different names, both called, name one deffunction or
+    /// defgeneric.
+    pub(crate) same_callable: &'a dyn Fn(&str, &str) -> bool,
+    /// Whether the relation of an asserted fact is a deftemplate, whose slots
+    /// look like calls.
+    pub(crate) is_template: &'a dyn Fn(&str) -> bool,
+}
+
+impl QueryNames<'_> {
+    /// Take every name as written, without an engine to ask.
+    pub(crate) const AS_WRITTEN: QueryNames<'static> = QueryNames {
+        same_callable: &|_, _| false,
+        is_template: &|_| false,
+    };
+}
 
 /// The queries of a new method, to compare with those of existing methods.
 pub(crate) struct MethodQueries<'a> {
     method: &'a RegisteredMethod,
     /// The position of each parameter of `method`.
     positions: FxHashMap<&'a str, usize>,
-    same_callable: SameCallable<'a>,
+    names: QueryNames<'a>,
 }
 
 impl<'a> MethodQueries<'a> {
-    pub(crate) fn new(method: &'a RegisteredMethod, same_callable: SameCallable<'a>) -> Self {
+    pub(crate) fn new(method: &'a RegisteredMethod, names: QueryNames<'a>) -> Self {
         let parameters = parameters(method).enumerate();
         Self {
             method,
             positions: parameters.map(|(i, name)| (name, i)).collect(),
-            same_callable,
+            names,
         }
     }
 
@@ -124,8 +139,7 @@ impl<'a> Comparison<'a> {
                 new == existing
             }
             (ActionExpr::FunctionCall(new), ActionExpr::FunctionCall(existing)) => {
-                (new.name == existing.name || (self.new.same_callable)(&new.name, &existing.name))
-                    && self.same_all(&new.args, &existing.args)
+                self.same_call(new, existing)
             }
             (
                 ActionExpr::If {
@@ -274,11 +288,59 @@ impl<'a> Comparison<'a> {
     }
 
     fn same_all(&mut self, new: &'a [ActionExpr], existing: &'a [ActionExpr]) -> bool {
+        self.each(new, existing, Self::same)
+    }
+
+    fn each(
+        &mut self,
+        new: &'a [ActionExpr],
+        existing: &'a [ActionExpr],
+        same: fn(&mut Self, &'a ActionExpr, &'a ActionExpr) -> bool,
+    ) -> bool {
         new.len() == existing.len()
             && new
                 .iter()
                 .zip(existing)
-                .all(|(new, existing)| self.same(new, existing))
+                .all(|(new, existing)| same(self, new, existing))
+    }
+
+    fn same_call(&mut self, new: &'a FunctionCall, existing: &'a FunctionCall) -> bool {
+        if new.name != existing.name {
+            return (self.new.names.same_callable)(&new.name, &existing.name)
+                && self.same_all(&new.args, &existing.args);
+        }
+        match new.name.as_str() {
+            "assert" => self.each(&new.args, &existing.args, Self::same_fact),
+            "modify" | "duplicate" => match (new.args.split_first(), existing.args.split_first()) {
+                (Some((new, new_slots)), Some((existing, slots))) => {
+                    self.same(new, existing) && self.each(new_slots, slots, Self::same_slot)
+                }
+                (new, existing) => new.is_none() && existing.is_none(),
+            },
+            _ => self.same_all(&new.args, &existing.args),
+        }
+    }
+
+    /// Compare what `assert` takes, where a relation and slots are no calls.
+    fn same_fact(&mut self, new: &'a ActionExpr, existing: &'a ActionExpr) -> bool {
+        let (ActionExpr::FunctionCall(new), ActionExpr::FunctionCall(existing)) = (new, existing)
+        else {
+            return self.same(new, existing);
+        };
+        let field = if (self.new.names.is_template)(&new.name) {
+            Self::same_slot
+        } else {
+            Self::same
+        };
+        new.name == existing.name && self.each(&new.args, &existing.args, field)
+    }
+
+    fn same_slot(&mut self, new: &'a ActionExpr, existing: &'a ActionExpr) -> bool {
+        let (ActionExpr::FunctionCall(new), ActionExpr::FunctionCall(existing)) = (new, existing)
+        else {
+            return self.same(new, existing);
+        };
+        new.name == existing.name && self.same_all(&new.args, &existing.args)
     }
 
     /// Compare the actions after a `then` or an `else`.
@@ -381,7 +443,11 @@ mod tests {
                 names_compared.set(names_compared.get() + 1);
                 false
             };
-            generic.placement(None, &method(queries), &same_callable);
+            let names = QueryNames {
+                same_callable: &same_callable,
+                ..QueryNames::AS_WRITTEN
+            };
+            generic.placement(None, &method(queries), names);
             assert_eq!(names_compared.get(), compared, "{queries:?}");
         }
     }

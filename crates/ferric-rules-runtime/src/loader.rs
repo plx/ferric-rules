@@ -35,6 +35,7 @@ use crate::functions::{
     UserFunction,
 };
 use crate::pattern_path::PatternSlot;
+use crate::query_identity::QueryNames;
 use crate::templates::RegisteredTemplate;
 use crate::tracing_support::{ferric_event, ferric_span};
 use crate::variable_validation::{variable_name, CheckedReads, InvalidBody};
@@ -485,8 +486,8 @@ impl Engine {
             self.generics
                 .get(module, &method.name)
                 .map_or(MethodPlacement::FIRST, |generic| {
-                    generic.placement(method.index, &registered, &|a, b| {
-                        self.same_callable(module, a, b)
+                    self.with_query_names(module, |names| {
+                        generic.placement(method.index, &registered, names)
                     })
                 });
         Arc::make_mut(self.generics.generic_mut(module, &method.name))
@@ -518,11 +519,22 @@ impl Engine {
         method: &MethodConstruct,
         module: crate::modules::ModuleId,
     ) -> Option<i32> {
-        self.generics.get(module, &method.name)?.method_to_replace(
-            method.index,
-            &Self::registered_method(method),
-            &|a, b| self.same_callable(module, a, b),
-        )
+        let generic = self.generics.get(module, &method.name)?;
+        self.with_query_names(module, |names| {
+            generic.method_to_replace(method.index, &Self::registered_method(method), names)
+        })
+    }
+
+    /// Tell `compare` what the names in a method query of `module` stand for.
+    fn with_query_names<T>(
+        &self,
+        module: crate::modules::ModuleId,
+        compare: impl FnOnce(QueryNames<'_>) -> T,
+    ) -> T {
+        compare(QueryNames {
+            same_callable: &|a, b| self.same_callable(module, a, b),
+            is_template: &|name| self.resolve_template_id(name, module).is_ok(),
+        })
     }
 
     /// Publish a deffunction, or the generic of a defmethod, so that its own

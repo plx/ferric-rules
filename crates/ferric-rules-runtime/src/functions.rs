@@ -14,7 +14,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use crate::evaluator::{from_action_expr, EvalError, RuntimeExpr};
 use crate::modules::ModuleId;
-use crate::query_identity::{MethodQueries, SameCallable};
+use crate::query_identity::{MethodQueries, QueryNames};
 
 pub(crate) type LocalNameMap<T> = HashMap<Box<str>, T>;
 pub(crate) type ModuleNameMap<T> = HashMap<ModuleId, LocalNameMap<T>>;
@@ -505,7 +505,7 @@ impl GenericFunction {
         index: Option<i32>,
         method: RegisteredMethod,
     ) -> Result<i32, IndistinguishableMethod> {
-        let placement = self.placement(index, &method, &|_, _| false);
+        let placement = self.placement(index, &method, QueryNames::AS_WRITTEN);
         self.place_method(placement, index, method)
     }
 
@@ -546,9 +546,9 @@ impl GenericFunction {
         &self,
         index: Option<i32>,
         method: &RegisteredMethod,
-        same_callable: SameCallable<'_>,
+        names: QueryNames<'_>,
     ) -> Option<i32> {
-        let position = match self.placement(index, method, same_callable) {
+        let position = match self.placement(index, method, names) {
             MethodPlacement::Replace(position) => Some(position),
             MethodPlacement::Insert { replaced, .. } => replaced,
         };
@@ -559,11 +559,11 @@ impl GenericFunction {
         &self,
         index: Option<i32>,
         method: &RegisteredMethod,
-        same_callable: SameCallable<'_>,
+        names: QueryNames<'_>,
     ) -> MethodPlacement {
         use crate::evaluator::{compare_method_restrictions, RestrictionPrecedence};
 
-        let queries = MethodQueries::new(method, same_callable);
+        let queries = MethodQueries::new(method, names);
         let mut position = self.methods.len();
         for (candidate, existing) in self.methods.iter().enumerate() {
             match compare_method_restrictions(method, existing) {

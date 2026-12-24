@@ -305,3 +305,39 @@ fn a_qualified_call_in_a_query_is_the_unqualified_one_if_both_reach_the_same_cal
         );
     }
 }
+
+/// The relation and the slots of a fact look like calls in the source. A slot
+/// can have the name of a function, or a name with colons.
+#[test]
+fn the_slots_of_a_fact_in_a_query_are_no_calls() {
+    let definitions = "(deftemplate item (slot foo) (slot MAIN::foo))
+                       (deffunction foo (?x) ?x)";
+    for (first, second, same) in [
+        ("(item (foo ?x))", "(item (foo ?x))", true),
+        ("(item (foo ?x))", "(item (MAIN::foo ?x))", false),
+        ("(item (foo (foo ?x)))", "(item (foo (MAIN::foo ?x)))", true),
+        // In an ordered fact the same syntax is a call.
+        ("(row (foo ?x))", "(row (MAIN::foo ?x))", true),
+        ("(row (foo ?x))", "(foo (foo ?x))", false),
+    ] {
+        for effect in ["(assert @)", "(progn (assert @))"] {
+            let query = |fact| format!("((?x {}))", effect.replace('@', fact));
+            assert_eq!(
+                is_same_method_after(definitions, &query(first), &query(second)),
+                same,
+                "{effect} {first} {second}"
+            );
+        }
+    }
+    for (first, second, same) in [
+        ("(foo 1)", "(MAIN::foo 1)", false),
+        ("(foo (foo 1))", "(foo (MAIN::foo 1))", true),
+    ] {
+        let query = |slot| format!("((?x (modify (MAIN::foo ?x) {slot})))");
+        assert_eq!(
+            is_same_method_after(definitions, &query(first), &query(second)),
+            same,
+            "{first} {second}"
+        );
+    }
+}
