@@ -390,12 +390,6 @@ impl Engine {
         let Some(owners) = self.template_declaration_owners.get(local) else {
             return false;
         };
-        let explicit = |owner: ModuleId| {
-            self.template_local_ids.get(local).is_some_and(|ids| {
-                ids.iter()
-                    .any(|id| self.template_modules.get(*id) == Some(&owner))
-            })
-        };
         owners.iter().any(|owner| {
             parsed.module_name().map_or_else(
                 || {
@@ -403,7 +397,26 @@ impl Engine {
                         .is_construct_visible(module, *owner, "deftemplate", local)
                 },
                 |wanted| self.module_registry.module_name(*owner) == Some(wanted),
-            ) && !explicit(*owner)
+            ) && !self.defines_template(*owner, local)
+        })
+    }
+
+    /// Whether any module has the ordered relation `local`.
+    pub(crate) fn has_ordered_relation(&self, local: &str) -> bool {
+        self.template_declaration_owners
+            .get(local)
+            .is_some_and(|owners| {
+                owners
+                    .iter()
+                    .any(|owner| !self.defines_template(*owner, local))
+            })
+    }
+
+    /// Whether `module` has an explicit deftemplate `local` of its own.
+    fn defines_template(&self, module: ModuleId, local: &str) -> bool {
+        self.template_local_ids.get(local).is_some_and(|ids| {
+            ids.iter()
+                .any(|id| self.template_modules.get(*id) == Some(&module))
         })
     }
 }

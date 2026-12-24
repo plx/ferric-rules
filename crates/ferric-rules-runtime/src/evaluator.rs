@@ -2017,13 +2017,18 @@ fn type_superclasses(type_name: &str) -> &'static [&'static str] {
     }
 }
 
+/// Whether CLIPS 6.30 defines a class of this name itself.
+pub(crate) fn is_system_class(name: &str) -> bool {
+    name == "OBJECT" || !type_superclasses(name).is_empty()
+}
+
 /// Check the classes of one parameter restriction as CLIPS 6.30 does when it
 /// parses the method: each names a system class, and none repeats or includes
 /// another.
 pub(crate) fn validate_restriction_classes(classes: &[String]) -> Result<(), String> {
     for (index, class) in classes.iter().enumerate() {
         let superclasses = type_superclasses(class);
-        if superclasses.is_empty() && class != "OBJECT" {
+        if !is_system_class(class) {
             return Err(format!("[GENRCPSR14] Unknown class in method: `{class}`"));
         }
         for earlier in &classes[..index] {
@@ -5954,22 +5959,46 @@ fn builtin_lowcase(
     convert_case(ctx, args, span, "lowcase", str::to_ascii_lowercase)
 }
 
-/// `str-compare` — lexicographic comparison, returns -1, 0, or 1.
+/// `str-compare` — lexicographic comparison of two strings, or of as many of
+/// their first bytes as a third argument says. Returns -1, 0, or 1.
 fn builtin_str_compare(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
-    check_arity_exact("str-compare", args, 2, span)?;
+    if !(2..=3).contains(&args.len()) {
+        return Err(EvalError::ArityMismatch {
+            name: "str-compare".to_owned(),
+            expected: "2 or 3".to_owned(),
+            actual: args.len(),
+            span: span.cloned(),
+        });
+    }
     let values = eval_args(ctx, args)?;
-    let a = as_lexeme_str(&values[0], &ctx.engine.symbol_table, "str-compare", span)?;
-    let b = as_lexeme_str(&values[1], &ctx.engine.symbol_table, "str-compare", span)?;
-    let result = match a.cmp(&b) {
-        std::cmp::Ordering::Less => -1i64,
-        std::cmp::Ordering::Equal => 0,
-        std::cmp::Ordering::Greater => 1,
+    let a = lexeme_text(&values[0], &ctx.engine.symbol_table, "str-compare", span)?;
+    let b = lexeme_text(&values[1], &ctx.engine.symbol_table, "str-compare", span)?;
+    #[allow(clippy::cast_possible_truncation)]
+    let length = match values.get(2) {
+        None => usize::MAX,
+        Some(length) => {
+            let length = match length {
+                Value::Integer(length) => *length,
+                Value::Float(length) => *length as i64,
+                other => {
+                    return Err(EvalError::TypeError {
+                        function: "str-compare".to_owned(),
+                        expected: "INTEGER (length)".to_owned(),
+                        actual: generic_value_type_name(other).to_owned(),
+                        span: span.cloned(),
+                    })
+                }
+            };
+            // CLIPS keeps the low 32 bits. A negative length is no limit.
+            usize::try_from(length as i32).unwrap_or(usize::MAX)
+        }
     };
-    Ok(Value::Integer(result))
+    let [a, b] = [a, b].map(|text| &text.as_bytes()[..text.len().min(length)]);
+    Ok(Value::Integer(a.cmp(b) as i64))
 }
 
 /// `string-to-field` — the first CLIPS field of a STRING, SYMBOL or
@@ -7269,16 +7298,21 @@ fn builtin_close(
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
-    // No file is ever open, so there is nothing to close without a name.
-    if args.is_empty() {
-        return Ok(clips_false(
-            &mut ctx.engine.symbol_table,
-            ctx.engine.config.string_encoding,
-        ));
+    // No file is ever open, so there is nothing to close. CLIPS takes any
+    // logical name but that of the default router.
+    if !args.is_empty() {
+        check_arity_exact("close", args, 1, span)?;
+        let name = eval_inner(ctx, &args[0])?;
+        if output_channel_name(&name, &ctx.engine.symbol_table, "close", span)? == "t" {
+            return Err(EvalError::TypeError {
+                function: "close".to_owned(),
+                expected: "logical name of a file".to_owned(),
+                actual: "t".to_owned(),
+                span: span.cloned(),
+            });
+        }
     }
-    check_arity_exact("close", args, 1, span)?;
-    let _ = eval_inner(ctx, &args[0])?;
-    Ok(clips_true(
+    Ok(clips_false(
         &mut ctx.engine.symbol_table,
         ctx.engine.config.string_encoding,
     ))
@@ -12532,9 +12566,46 @@ mod tests {
     }
 
     #[test]
-    fn close_returns_boolean_symbol() {
-        let result = eval_expr(&call("close", vec![str_lit("t")])).unwrap();
-        assert!(matches!(result, Value::Symbol(_)));
+    fn close_finds_no_open_file() {
+        let mut engine = crate::Engine::new(EngineConfig::default());
+        for source in ["(close)", "(close out)", "(close stdin)", "(close 1)"] {
+            let value = engine.eval_str(&format!("(eq {source} FALSE)")).unwrap();
+            assert!(is_truthy(&value, &engine.symbol_table), "{source}");
+        }
+        for source in ["(close t)", "(close T)", "(close (create$ out))"] {
+            assert!(engine.eval_str(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn str_compare_stops_after_the_length_in_bytes() {
+        let mut engine = crate::Engine::new(EngineConfig::default());
+        for (arguments, expected) in [
+            ("abcd abxy 2", 0),
+            ("abcd abxy 3", -1),
+            ("abxy ab 2", 0),
+            ("abxy ab 100", 1),
+            (r#""é" "è" 1"#, 0),
+            (r#""é" "è" 2"#, 1),
+            ("a b 0", 0),
+            ("a b -1", -1),
+            ("a b (nth$ 1 (create$ 1.0))", -1),
+            // CLIPS keeps the low 32 bits of the length.
+            ("a b 4294967296", 0),
+            ("a b 2147483648", -1),
+        ] {
+            let value = engine
+                .eval_str(&format!("(str-compare {arguments})"))
+                .unwrap();
+            assert!(
+                matches!(value, Value::Integer(value) if value == expected),
+                "{arguments}: {value:?}"
+            );
+        }
+        for arguments in ["a", "a b 1 2", "a b x", "a b (nth$ 1 (create$ x))"] {
+            let source = format!("(str-compare {arguments})");
+            assert!(engine.eval_str(&source).is_err(), "{arguments}");
+        }
     }
 
     #[test]

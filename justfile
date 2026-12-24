@@ -380,8 +380,9 @@ bat-convert *args:
 harness-gen *args:
     just _uv ferric-harness-gen {{args}}
 
-# Run segment check against extracted segments
+# Run segment check against extracted segments (relative paths start at the repository root)
 segment-check *args:
+    cargo build -p ferric-rules-cli
     just _uv ferric-segment-check {{args}}
 
 # ── Performance assessment ─────────────────────────────────────────────────

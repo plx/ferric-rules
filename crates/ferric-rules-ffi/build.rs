@@ -583,6 +583,27 @@ const BOUNDS_ANNOTATIONS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Tell Cargo which files below `directory` decide the header. cbindgen skips the
+/// tests and proofs, and a change to them needs no new build of the library. A
+/// new module comes with a change to the file that declares it.
+fn watch_sources(directory: &std::path::Path) {
+    let entries = std::fs::read_dir(directory).expect("Failed to list the sources");
+    for entry in entries {
+        let path = entry.expect("Failed to list the sources").path();
+        if path.is_dir() {
+            if path.file_name() != Some("tests".as_ref()) {
+                watch_sources(&path);
+            }
+        } else if path.extension() == Some("rs".as_ref())
+            && !["tests.rs", "kani_proofs.rs"]
+                .map(std::ffi::OsStr::new)
+                .contains(&path.file_name().expect("a directory entry has a name"))
+        {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+}
+
 fn main() {
     // Keep cbindgen's source parser on the authored `extern "C"` signatures
     // while Rust compilation expands those same items into generated panic
@@ -599,6 +620,9 @@ fn main() {
 
     let crate_dir =
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set by Cargo");
+
+    println!("cargo:rerun-if-changed={crate_dir}/cbindgen.toml");
+    watch_sources(&std::path::Path::new(&crate_dir).join("src"));
 
     let config = cbindgen::Config::from_file(format!("{crate_dir}/cbindgen.toml"))
         .expect("Failed to read cbindgen.toml");

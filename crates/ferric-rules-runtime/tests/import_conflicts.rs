@@ -116,6 +116,42 @@ fn a_definition_that_waited_for_a_function_is_checked_again() {
 }
 
 #[test]
+fn a_function_that_waits_for_another_can_be_imported_by_name() {
+    // `A::f`, `A::h` and `B::g` call each other across modules, and `C` imports
+    // through `B`.
+    let mut engine = engine(
+        "(defmodule A (export ?ALL))
+         (deffunction A::f (?x) (B::g ?x))
+         (defmethod A::h ((?x INTEGER)) (B::g ?x))
+         (defmodule B (import A deffunction f) (import A defgeneric h) (export ?ALL))
+         (defmodule C (import B deffunction f))
+         (deffunction B::g (?x) (+ ?x 1))",
+    );
+    assert_eq!(print(&mut engine, "(f 1)"), "2");
+    engine
+        .load_str("(defmodule B2 (import A defgeneric h))")
+        .unwrap();
+    assert_eq!(print(&mut engine, "(h 2)"), "3");
+
+    // It has to be exported, and a rule that waits defines nothing to import.
+    for (export, import) in [("?NONE", "deffunction f"), ("?ALL", "deffunction r")] {
+        let mut engine = Engine::new(EngineConfig::default());
+        let source = format!(
+            "(defmodule A (export {export}))
+             (deffunction A::f () (g))
+             (defrule A::r => (g))
+             (defmodule B (import A {import}))
+             (deffunction A::g () 1)"
+        );
+        let errors = errors(&mut engine, &source);
+        assert!(
+            matches!(errors.as_slice(), [error] if error.contains("[MODULPSR1] Module A does not export")),
+            "{source}: {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn modules_that_do_not_see_each_other_share_the_facts_of_a_relation() {
     let mut engine = engine(
         "(defmodule A) (deffacts A::d (p 1))
@@ -275,11 +311,94 @@ fn a_rejected_construct_declares_the_relations_before_the_error() {
             "(deffunction atan2 (?y) (atan2 1) (assert (a 1)) (nofun) (assert (b 1)))",
             "a",
         ),
+        (
+            "(deffunction f () (loop-for-count (?i 2) (bind ?i 1) (assert (a 1))) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (progn$ (?i (create$ 1)) (if TRUE then (bind ?i 1)) (assert (a 1))) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (do-for-fact ((?f p)) TRUE (bind ?f 1) (assert (a 1))) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(defrule r (test (do-for-fact ((?f p)) TRUE (bind ?f 1) (assert (a 1)))) (b 1) =>)",
+            "a",
+        ),
+        (
+            "(deffunction f () (any-factp ((?f p)) (progn (bind ?x 1) (assert (a 1)))) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(defmethod m ((?x INTEGER (progn (bind ?y 1) (assert (a 1)))) (?z (assert (b 1)))))",
+            "a",
+        ),
+        (
+            "(deffunction f () (assert (a 1)) (assert) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(defrule r (a 1) => (bind 3 (assert (b 1))) (assert (c 1)))",
+            "a",
+        ),
+        (
+            "(defrule r (a 1) => (bind) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f (?x) (switch ?x (case 1 then (assert (a 1))) (case 1 then (assert (b 1)))))",
+            "a",
+        ),
+        (
+            "(deffunction f (?x) (switch ?x (case (assert (a 1)) then (assert (b 1))) (case (assert (a 1)) then (assert (c 1)))))",
+            "a b",
+        ),
+        (
+            "(deffunction f () (assert (a 1)) (HID::hf) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (assert (a 1) (initial-fact (assert (b 1))) (c 1)))",
+            "a",
+        ),
+        (
+            "(defrule r (a 1) (initial-fact 1) (b 1) =>)",
+            "a",
+        ),
+        (
+            "(deffacts d (a 1) (initial-fact 1) (b 1))",
+            "a",
+        ),
+        (
+            "(deffunction f () (assert (p (s (assert (a 1)) (assert (b 1))))) (assert (c 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (assert (p (i (create$ (assert (a 1)))))) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (assert (p (m (assert (a 1)) = 3))) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (modify 1 (s = 2)) (assert (a 1)))",
+            "",
+        ),
+        (
+            "(defrule r ?f <- (p) => (modify ?f (m (assert (a 1)) = 3)) (assert (b 1)))",
+            "a",
+        ),
     ] {
         let mut engine = engine(
             "(deftemplate p (slot s) (slot i (type INTEGER)) (multislot m) (multislot if))
              (deffunction one (?x) ?x)
-             (defmethod g 1 ((?x INTEGER)) 1)",
+             (defmethod g 1 ((?x INTEGER)) 1)
+             (defmodule HID)
+             (deffunction HID::hf () 1)
+             (deffunction MAIN::two () 2)",
         );
         let errors = errors(&mut engine, source);
         assert_eq!(errors.len(), 1, "{source}: {errors:?}");
@@ -379,5 +498,48 @@ fn a_restored_engine_finds_the_same_conflicts() {
             "{errors:?}"
         );
         restored.load_str("(defrule C::r (p ?x) =>)").unwrap();
+    }
+}
+
+/// CLIPS 6.30 refuses each of these the same way (MODULPSR1).
+#[test]
+fn a_module_imports_only_what_is_there() {
+    const MODULES: &str = "(defmodule A (export deftemplate shown early) (export deffunction ?ALL))
+         (deftemplate A::shown (slot v))
+         (deftemplate A::hidden (slot v))
+         (deffunction A::f () 1)
+         (defmethod A::g () 1)";
+    for (import, what) in [
+        ("A deftemplate nosuch", "the deftemplate nosuch"),
+        ("A deftemplate early", "the deftemplate early"),
+        ("A deftemplate early shown", "the deftemplate early"),
+        ("A deftemplate shown hidden", "the deftemplate hidden"),
+        ("A deftemplate A::shown", "the deftemplate A::shown"),
+        ("A deffunction g", "the deffunction g"),
+        ("A defgeneric g", "the defgeneric g"),
+        ("A defglobal ?ALL", "any defglobal constructs"),
+    ] {
+        let mut engine = engine(MODULES);
+        let errors = errors(&mut engine, &format!("(defmodule C (import {import}))"));
+        let expected = format!("[MODULPSR1] Module A does not export {what}. at line 1, column 14");
+        assert_eq!(errors.len(), 1, "{import}: {errors:?}");
+        assert!(errors[0].contains(&expected), "{import}: {errors:?}");
+        assert_eq!(engine.current_module(), "A", "{import}");
+    }
+    for import in [
+        "A deftemplate shown",
+        // Only the last name has to be exported.
+        "A deftemplate hidden shown",
+        "A deffunction f",
+        "A deffunction ?ALL",
+        "A defglobal ?NONE",
+        "A ?NONE",
+        "A ?ALL",
+    ] {
+        let mut engine = engine(MODULES);
+        engine
+            .load_str(&format!("(defmodule C (import {import}))"))
+            .unwrap_or_else(|errors| panic!("{import}: {errors:?}"));
+        assert_eq!(engine.current_module(), "C", "{import}");
     }
 }

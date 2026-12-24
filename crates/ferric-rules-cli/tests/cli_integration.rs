@@ -446,18 +446,14 @@ fn check_conflict_source_shows_phase4_conflict_diagnostic() {
 }
 
 #[test]
-fn run_phase4_visibility_warning_is_surfaced() {
+fn run_action_warning_is_surfaced() {
     use std::io::Write;
 
     let mut temp = tempfile::NamedTempFile::new().expect("create temp clp");
     writeln!(
         temp,
         r"
-        (defmodule MATH (export ?NONE))
-        (deffunction add (?x ?y) (+ ?x ?y))
-
-        (defmodule MAIN)
-        (defrule test-call (go) => (printout t (MATH::add 3 4) crlf))
+        (defrule test-call (go) => (printout t (/ 3 0) crlf))
         (deffacts startup (go))
         "
     )
@@ -469,13 +465,11 @@ fn run_phase4_visibility_warning_is_surfaced() {
     let stderr = stderr_str(&output);
     assert!(
         stderr.contains("warning"),
-        "expected warning output for visibility diagnostic: {stderr}"
+        "expected warning output for the diagnostic: {stderr}"
     );
     assert!(
-        stderr.contains("not visible")
-            || stderr.contains("not accessible")
-            || stderr.contains("NotVisible"),
-        "expected visibility diagnostic wording in stderr: {stderr}"
+        stderr.contains("division by zero"),
+        "expected the diagnostic in stderr: {stderr}"
     );
 }
 

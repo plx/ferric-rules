@@ -10,9 +10,10 @@ use ferric_rules_parser::{
 
 use crate::engine::{Engine, FactIdentity};
 use crate::evaluator::{self, EvalContext, RuntimeExpr};
-use crate::loader::{LoadError, TemplateLookupError};
+use crate::loader::LoadError;
 use crate::modules::ModuleId;
 use crate::query_source_order::Source;
+use crate::unread_source::ReadError;
 use crate::variable_validation::CheckedReads;
 
 /// Fact identity is fixed when a definition is registered. Values are evaluated
@@ -224,7 +225,8 @@ impl Engine {
                         false,
                     );
                 }
-                self.check_relation_qualifier(&fact.relation, module, &fact.span)?;
+                let has_fields = !fact.values.is_empty();
+                self.check_relation(&fact.relation, has_fields, module, &fact.span)?;
                 let fields = fact
                     .values
                     .iter()
@@ -251,7 +253,7 @@ impl Engine {
                         .collect::<Result<Vec<_>, LoadError>>()?;
                     self.prepare_template_initializer(template_id, &slots, fact.span, module, false)
                 } else {
-                    self.check_relation_qualifier(&fact.template, module, &fact.span)?;
+                    self.check_relation(&fact.template, true, module, &fact.span)?;
                     if literal_only {
                         // `load-facts` has no ordered-expression reading of slot lists.
                         return Err(invalid_at(
@@ -293,9 +295,10 @@ impl Engine {
             return stop_at(relation);
         };
         let Some(template) = template.map(|id| &self.template_defs[id]) else {
+            let has_slots = self.is_initial_fact(name, self.module_registry.current_module());
             return fields
                 .iter()
-                .find(|field| !is_literal(field))
+                .find(|field| has_slots || !is_literal(field))
                 .and_then(stop_at);
         };
         let mut seen = HashSet::new();
@@ -368,7 +371,7 @@ impl Engine {
                 .collect::<Result<Vec<_>, LoadError>>()?;
             self.prepare_template_initializer(template_id, &slots, expression.span(), module, true)
         } else {
-            self.check_relation_qualifier(name, module, &fields[0].span())?;
+            self.check_relation(name, fields.len() > 1, module, &fields[0].span())?;
             let values = interpret_asserted_fields(&fields[1..], &templates)
                 .map_err(LoadError::Interpret)?;
             self.prepare_ordered_initializer(name, &values, module, true)
@@ -380,13 +383,9 @@ impl Engine {
         name: &str,
         module: ModuleId,
     ) -> Result<Option<TemplateId>, LoadError> {
-        match self.resolve_template_id(name, module) {
-            Ok(id) => Ok(Some(id)),
-            Err(TemplateLookupError::Unknown) => Ok(None),
-            Err(_) => Err(LoadError::Compile(
-                self.resolve_template_reference(name, module).unwrap_err(),
-            )),
-        }
+        self.asserted_template(name, module).map_err(|_| {
+            LoadError::Compile(self.resolve_template_reference(name, module).unwrap_err())
+        })
     }
 
     pub(crate) fn prepare_default_expressions(
@@ -409,15 +408,17 @@ impl Engine {
         })
     }
 
+    /// Prepare the text of an `eval` or `assert-string`. If CLIPS finds an error
+    /// while it reads the text, also tell what kind of error comes first.
     pub(crate) fn prepare_eval_expression(
         &mut self,
         expression: &ActionExpr,
         module: ModuleId,
-    ) -> Result<RuntimeExpr, LoadError> {
+    ) -> Result<RuntimeExpr, (LoadError, Option<ReadError>)> {
         // As when loading source, parsing an assertion declares its implied
         // template, whether or not the assertion runs.
         let source = Source::Expressions(std::slice::from_ref(expression));
-        self.reading(source, module, |engine| {
+        self.reading_first_error(source, module, |engine| {
             engine.validate_source_default_control(expression, module, "eval")?;
             engine.prepare_field(expression, module, false)
         })
@@ -466,9 +467,8 @@ impl Engine {
         .map_err(|(span, message)| invalid_at(span, &message))?;
         self.validate_expression_query_declarations(expression, module, None)?;
         self.validate_fact_mutations(vec![expression], module, top_level)?;
-        if !top_level {
-            self.validate_global_references(vec![expression], module, false)?;
-        }
+        // As in a fact initializer, only a `bind` needs the global at once.
+        self.validate_global_references(vec![expression], module, false)?;
         crate::variable_validation::check_body(
             self,
             module,

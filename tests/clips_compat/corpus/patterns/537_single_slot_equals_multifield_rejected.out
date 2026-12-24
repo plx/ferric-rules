@@ -1,0 +1,9 @@
+
+[RULECSTR1] Pattern #2 slot s
+has constraint conflicts which make the pattern unmatchable.
+
+ERROR:
+(defrule MAIN::r
+   (t (m $?y))
+   (t (s :(eq 1 1)&$?y))
+   =>)

@@ -1,0 +1,6 @@
+
+[TMPLTDEF1] Invalid slot + not defined in corresponding deftemplate initial-fact.
+
+ERROR:
+(deffacts MAIN::d
+   (initial-fact (+

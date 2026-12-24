@@ -1,0 +1,23 @@
+; What CLIPS refuses in the text gives a notice and FALSE, and the actions go on.
+(deftemplate t (slot a) (multislot m))
+(deftemplate required (slot a (default ?NONE)))
+(defrule r
+  =>
+  (printout t (assert-string "(b (nofun))") crlf)
+  (printout t (assert-string "(t (z 1))") crlf)
+  (printout t (assert-string "(t (a (nofun)))") crlf)
+  (printout t (assert-string "(b (assert (c (nofun))))") crlf)
+  (printout t (assert-string "(t (a 1) (a 2))") crlf)
+  (printout t (assert-string "(t (a 1 2))") crlf)
+  (printout t (assert-string "(t (a))") crlf)
+  (printout t (assert-string "(t (a (create$ 1)))") crlf)
+  (printout t (assert-string "(required)") crlf)
+  (printout t (assert-string "(b (3 4))") crlf)
+  (printout t (assert-string "(b (+ 1 ?))") crlf)
+  (printout t (assert-string "(b (return 1))") crlf)
+  (printout t (assert-string "(b (break))") crlf)
+  (printout t (assert-string "(b (switch 1 (case 1 then 1) (case 1 then 2)))") crlf)
+  (printout t (assert-string "(b ?x (nofun))") crlf)
+  (printout t (assert-string "(b (assert-string \"(c (nofun))\"))") crlf)
+  (printout t (assert-string "(t (m a b))") crlf))
+(defrule show (t (m $?m)) => (printout t ?m crlf))

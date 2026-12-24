@@ -124,6 +124,27 @@ impl<'a> ForwardReferences<'a> {
         }
     }
 
+    /// The modules in which a waiting deffunction or defmethod will define `name`,
+    /// a deffunction or defgeneric.
+    pub(crate) fn modules_awaiting<'s>(
+        &'s self,
+        construct: &'s str,
+        name: &'s str,
+    ) -> impl Iterator<Item = ModuleId> + 's {
+        let defines = move |callable: &CallableDefinition| {
+            let kind = match callable {
+                CallableDefinition::Function(_) => "deffunction",
+                CallableDefinition::Method(_) => "defgeneric",
+            };
+            kind == construct && Engine::template_ref_parts(callable.name()).1 == name
+        };
+        self.waiting
+            .values()
+            .flatten()
+            .filter(move |deferred| deferred.callable().is_some_and(defines))
+            .map(|deferred| deferred.module)
+    }
+
     pub(crate) fn start_form(&mut self, index: usize) {
         self.form = index;
         self.set_aside = false;

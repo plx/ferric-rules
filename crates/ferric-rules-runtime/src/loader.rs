@@ -293,6 +293,11 @@ struct PatternTests {
     slot_runtime_vars: HashMap<SlotIndex, String>,
     /// The nodes of the pattern's path that test its fields.
     nodes: HashMap<SlotIndex, usize>,
+    /// Whether the field that is being translated belongs to an ordered pattern
+    /// or a multislot without any multifield. CLIPS then compares it with a `$?`
+    /// variable as a multifield of one value. Any other single value equals no
+    /// multifield.
+    in_fixed_fields: bool,
 }
 
 /// A construct that CLIPS rejects unless every function it calls is declared.
@@ -1313,7 +1318,7 @@ impl Engine {
                     load.result.globals.push(global);
                 }
                 Construct::Module(module) => {
-                    self.define_module(&module)?;
+                    self.define_module(&module, &load.forward)?;
                     load.result.modules.push(module);
                 }
                 Construct::Generic(generic) => self.load_generic(generic, load)?,
@@ -1325,7 +1330,11 @@ impl Engine {
 
     /// Define a module and make it current. A rejected definition changes
     /// neither the module it names nor the current one.
-    fn define_module(&mut self, module: &ModuleConstruct) -> Result<(), LoadError> {
+    fn define_module(
+        &mut self,
+        module: &ModuleConstruct,
+        forward: &ForwardReferences<'_>,
+    ) -> Result<(), LoadError> {
         if !self.module_registry.can_define(&module.name) {
             return Err(Self::compile_error_at(
                 &module.span,
@@ -1335,10 +1344,7 @@ impl Engine {
                 ),
             ));
         }
-        self.module_registry
-            .validate_imports(&module.imports)
-            .map_err(|message| Self::compile_error_at(&module.span, &message))?;
-        self.check_imports(module)?;
+        self.check_imports(module, forward)?;
         let id = self.module_registry.register(
             &module.name,
             module.exports.clone(),
@@ -1412,7 +1418,6 @@ impl Engine {
         let callable = CallableDefinition::Function(Box::new(function));
         let declared = self.template_declarations.len();
         self.reading(Source::Callable(&callable), module, |engine| {
-            engine.check_facts_of_body(written.body.iter(), module)?;
             engine.prepare_callable_expressions(
                 &written.body.iter().collect::<Vec<_>>(),
                 &written.span,
@@ -1475,7 +1480,6 @@ impl Engine {
         let declared = self.template_declarations.len();
         self.reading(Source::Callable(&callable), module, |engine| {
             let expressions: Vec<_> = method_queries(&written).chain(&written.body).collect();
-            engine.check_facts_of_body(expressions.iter().copied(), module)?;
             engine.prepare_callable_expressions(&expressions, &written.span, module)?;
             engine.validate_callable_locals(
                 &format!("method of `{}`", written.name),
@@ -1504,6 +1508,9 @@ impl Engine {
         for expression in expressions {
             crate::evaluator::validate_action_depth(expression)
                 .map_err(|error| Self::compile_error_at(span, &error.to_string()))?;
+        }
+        for expression in expressions {
+            self.check_asserted_facts(expression, module)?;
         }
         for expression in expressions {
             self.validate_expression_query_structure(expression, module)?;
@@ -1971,6 +1978,22 @@ impl Engine {
         Ok((value, None))
     }
 
+    fn check_new_slot(
+        template: &RegisteredTemplate,
+        slot: &ferric_rules_parser::SlotDefinition,
+    ) -> Result<(), LoadError> {
+        if template.slot_index(&slot.name).is_none() {
+            return Ok(());
+        }
+        Err(Self::compile_error_at(
+            &slot.span,
+            &format!(
+                "[PRNTUTIL5] The slot {} has already been parsed.",
+                slot.name
+            ),
+        ))
+    }
+
     /// Install a validated new template or replace an unused definition in place.
     fn register_template(
         &mut self,
@@ -1996,8 +2019,7 @@ impl Engine {
             return Err(Self::ordered_template_conflict(template));
         }
         let slot_count = template.slots.len();
-        let mut slot_index = HashMap::default();
-        slot_index.reserve(slot_count);
+        let slot_index = HashMap::with_capacity_and_hasher(slot_count, rustc_hash::FxBuildHasher);
         let mut registered = RegisteredTemplate {
             name: template.name.clone(),
             slot_names: Vec::with_capacity(slot_count),
@@ -2009,6 +2031,7 @@ impl Engine {
             dynamic_defaults: Vec::with_capacity(slot_count),
         };
         for (index, slot) in template.slots.iter().enumerate() {
+            Self::check_new_slot(&registered, slot)?;
             let constraints = crate::slot_constraints::compile_constraints(
                 &slot.constraints,
                 &mut self.symbol_table,
@@ -2336,6 +2359,9 @@ impl Engine {
         if expanded_rules.is_empty() {
             return Err(LoadError::Compile("empty or-expansion".to_string()));
         }
+        for variant in &expanded_rules {
+            crate::pattern_checks::validate_constraints(self, module, variant)?;
+        }
 
         // Translation interns symbols, so include that table in the detached
         // planning transaction. No compiler, Rete, rule ID, or metadata state is
@@ -2465,21 +2491,21 @@ impl Engine {
             self.check_asserted_facts(expression, module)?;
             self.validate_sequence_expansion(expression, module, true, false)?;
             self.validate_expression_query_declarations(expression, module, None)?;
-            let mut pending = vec![expression];
-            while let Some(expression) = pending.pop() {
-                if let ActionExpr::FunctionCall(call) = expression {
-                    self.validate_called_function(call, module, context)?;
-                    Self::validate_fact_mutation(call, false)?;
-                    if call.name == "assert" {
-                        self.validate_asserted_facts(call, module)?;
-                    }
-                    self.validate_builtin_call(call, module)?;
-                    pending.extend(crate::effects::evaluated_arguments(self, module, call));
-                } else {
-                    expression.push_children(&mut pending);
-                }
-            }
+            self.validate_fact_mutations(vec![expression], module, false)?;
+            self.validate_action_expr_as_expression(expression, module, context, &HashSet::new())?;
             self.validate_global_references(vec![expression], module, true)?;
+            // CLIPS rejects a `break` outside every loop of the expression
+            // (PRCDRPSR2), and a `bind` of a loop variable (PRCDRPSR1, MULTIFUN2).
+            let body = std::slice::from_ref(expression);
+            let is_template = |name: &str| self.resolve_template_id(name, module).is_ok();
+            crate::callable_validation::validate_breaks_with_templates(body, &is_template)
+                .and_then(|()| {
+                    crate::callable_validation::validate_iterator_binds_with_templates(
+                        body,
+                        &is_template,
+                    )
+                })
+                .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
         }
         Ok(())
     }
@@ -3317,6 +3343,7 @@ impl Engine {
                 ));
             } else {
                 crate::builtin_validation::validate_iteration(expr)
+                    .and_then(|()| self.duplicate_case(expr, current_module))
                     .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
                 expr.push_children(&mut pending);
             }
@@ -3504,7 +3531,16 @@ impl Engine {
                 .module_registry
                 .get_by_name(&module)
                 .is_some_and(|owner| {
-                    self.functions.contains(owner, &name) || self.generics.contains(owner, &name)
+                    let callable = |construct| {
+                        self.module_registry.is_callable_by_qualified_name(
+                            current_module,
+                            owner,
+                            construct,
+                            &name,
+                        )
+                    };
+                    self.functions.contains(owner, &name) && callable("deffunction")
+                        || self.generics.contains(owner, &name) && callable("defgeneric")
                 }),
             Ok(QualifiedName::Unqualified(name)) => {
                 self.functions.modules_for_name(&name).iter().any(|owner| {
@@ -3786,80 +3822,6 @@ impl Engine {
             | Constraint::ReturnValue(_, _)
             | Constraint::Not(_, _) => {}
         }
-    }
-
-    /// In test CEs and in `:`/`=` constraints CLIPS rejects a `break` outside
-    /// every loop of the expression (PRCDRPSR2), and a `bind` of a loop
-    /// variable (PRCDRPSR1, MULTIFUN2).
-    fn validate_lhs_control(
-        &self,
-        pattern: &Pattern,
-        module: crate::modules::ModuleId,
-    ) -> Result<(), LoadError> {
-        let constraints: Vec<&Constraint> = match pattern {
-            Pattern::Ordered(ordered) => ordered.constraints.iter().collect(),
-            Pattern::Template(template) => template
-                .slot_constraints
-                .iter()
-                .flat_map(|slot| &slot.constraints)
-                .collect(),
-            Pattern::Assigned { pattern, .. } => return self.validate_lhs_control(pattern, module),
-            Pattern::Not(inner, _) => return self.validate_lhs_control(inner, module),
-            Pattern::And(children, _)
-            | Pattern::Logical(children, _)
-            | Pattern::Exists(children, _)
-            | Pattern::Forall(children, _)
-            | Pattern::Or(children, _) => {
-                return children
-                    .iter()
-                    .try_for_each(|child| self.validate_lhs_control(child, module));
-            }
-            Pattern::Test(expression, _) => {
-                return self.validate_lhs_expression_control(expression, module)
-            }
-        };
-        constraints
-            .into_iter()
-            .try_for_each(|constraint| self.validate_constraint_control(constraint, module))
-    }
-
-    fn validate_constraint_control(
-        &self,
-        constraint: &Constraint,
-        module: crate::modules::ModuleId,
-    ) -> Result<(), LoadError> {
-        match constraint {
-            Constraint::Predicate(expression, _) | Constraint::ReturnValue(expression, _) => {
-                self.validate_lhs_expression_control(expression, module)
-            }
-            Constraint::Not(inner, _) => self.validate_constraint_control(inner, module),
-            Constraint::And(parts, _) | Constraint::Or(parts, _) => parts
-                .iter()
-                .try_for_each(|part| self.validate_constraint_control(part, module)),
-            _ => Ok(()),
-        }
-    }
-
-    fn validate_lhs_expression_control(
-        &self,
-        expression: &SExpr,
-        module: crate::modules::ModuleId,
-    ) -> Result<(), LoadError> {
-        // Expressions the action interpreter cannot read keep their existing
-        // translation diagnostics.
-        let Ok(expression) = self.interpret_expression(expression, module) else {
-            return Ok(());
-        };
-        let body = std::slice::from_ref(&expression);
-        let is_template = |name: &str| self.resolve_template_id(name, module).is_ok();
-        crate::callable_validation::validate_breaks_with_templates(body, &is_template)
-            .and_then(|()| {
-                crate::callable_validation::validate_iterator_binds_with_templates(
-                    body,
-                    &is_template,
-                )
-            })
-            .map_err(|(span, message)| Self::compile_error_at(&span, &message))
     }
 
     fn collect_existential_local_variables(pattern: &Pattern, variables: &mut HashSet<String>) {
@@ -4279,9 +4241,6 @@ impl Engine {
         rule: &RuleConstruct,
         standalone_tests: &[usize],
     ) -> Result<TranslatedRule, LoadError> {
-        for pattern in &rule.patterns {
-            self.validate_lhs_control(pattern, self.module_registry.current_module())?;
-        }
         let mut conditions = Vec::new();
         let mut fact_address_vars = HashMap::new();
         let mut fact_index = 0usize;
@@ -4567,6 +4526,7 @@ impl Engine {
                 let (path, placements) =
                     self.pattern_path(ordered_fields.as_slice(), ordered_fields.is_some())?;
                 let mut tests = PatternTests::default();
+                let fixed_fields = Self::are_single_fields(&ordered.constraints);
                 for (i, (constraint, placement)) in ordered
                     .constraints
                     .iter()
@@ -4577,25 +4537,22 @@ impl Engine {
                         constraint,
                         placement,
                         SlotIndex::Ordered(i),
+                        fixed_fields,
                         &mut tests,
                         rule_variables,
                     )?;
                 }
 
-                let segments = ordered
-                    .constraints
-                    .iter()
-                    .any(Self::constraint_is_multifield)
-                    .then(|| {
-                        vec![SequenceSegment {
-                            source: SequenceSource::Ordered,
-                            fields: ordered
-                                .constraints
-                                .iter()
-                                .map(Self::sequence_field)
-                                .collect(),
-                        }]
-                    });
+                let segments = (!fixed_fields).then(|| {
+                    vec![SequenceSegment {
+                        source: SequenceSource::Ordered,
+                        fields: ordered
+                            .constraints
+                            .iter()
+                            .map(Self::sequence_field)
+                            .collect(),
+                    }]
+                });
                 let (mut compiled, expressions) = self.finish_pattern(
                     entry_type,
                     path,
@@ -4776,9 +4733,9 @@ impl Engine {
                             }
                         });
                     }
-                    for (constraint, placement) in
-                        slot_constraint.constraints.iter().zip(placements)
-                    {
+                    let constraints = &slot_constraint.constraints;
+                    let fixed_fields = is_multi && Self::are_single_fields(constraints);
+                    for (constraint, placement) in constraints.iter().zip(placements) {
                         let slot = SlotIndex::Template(if needs_sequence {
                             logical_offset
                         } else {
@@ -4788,6 +4745,7 @@ impl Engine {
                             constraint,
                             placement,
                             slot,
+                            fixed_fields,
                             &mut tests,
                             rule_variables,
                         )?;
@@ -4929,13 +4887,12 @@ impl Engine {
         )
     }
 
-    /// Check that a pattern constrains a single-field slot by one field.
+    /// Check that a pattern constrains a single-field slot by one field. As in
+    /// CLIPS, `$?x` and `$?x&...` are not one, but `$?x|...` is.
     pub(crate) fn validate_single_field(constraints: &[Constraint]) -> Result<(), &'static str> {
         match constraints {
-            [Constraint::MultiWildcard(_)] => Ok(()),
-            [constraint] if Self::constraint_is_multifield(constraint) => {
-                Err("cannot bind a multifield variable")
-            }
+            [Constraint::And(parts, _)] => Self::validate_single_field(&parts[..1]),
+            [Constraint::MultiVariable(..)] => Err("cannot bind a multifield variable"),
             [_] => Ok(()),
             _ => Err("requires exactly one field constraint"),
         }
@@ -5002,11 +4959,15 @@ impl Engine {
         sequence
     }
 
+    fn are_single_fields(constraints: &[Constraint]) -> bool {
+        !constraints.iter().any(Self::constraint_is_multifield)
+    }
+
     pub(crate) fn constraint_is_multifield(constraint: &Constraint) -> bool {
         match constraint {
             Constraint::MultiVariable(_, _) | Constraint::MultiWildcard(_) => true,
             Constraint::And(parts, _) | Constraint::Or(parts, _) => {
-                parts.iter().any(Self::constraint_is_multifield)
+                parts.first().is_some_and(Self::constraint_is_multifield)
             }
             Constraint::Not(inner, _) => Self::constraint_is_multifield(inner),
             Constraint::Literal(_)
@@ -5023,9 +4984,11 @@ impl Engine {
         constraint: &Constraint,
         placement: &FieldPlacement,
         slot: SlotIndex,
+        in_fixed_fields: bool,
         tests: &mut PatternTests,
         rule_variables: &mut RuleVariables,
     ) -> Result<(), LoadError> {
+        tests.in_fixed_fields = in_fixed_fields;
         if let Some(node) = placement.node {
             tests.nodes.insert(slot, node);
         }
@@ -5075,6 +5038,11 @@ impl Engine {
                     _ if rule_variables.own_address == Some(variable) => {
                         constant(ConstantTestType::NotEqualSlot(slot));
                     }
+                    _ if tests.in_fixed_fields
+                        && matches!(constraint, Constraint::MultiVariable(..)) =>
+                    {
+                        self.evaluate_constraint(constraint, key, slot, tests, rule_variables)?;
+                    }
                     Some(previous) if previous != slot => {
                         constant(ConstantTestType::EqualSlot(previous));
                     }
@@ -5105,6 +5073,10 @@ impl Engine {
                         // in CLIPS, the pattern still differs from one without the
                         // test and shares no join with it, which decides ties.
                         constant(ConstantTestType::EqualSlot(slot));
+                    } else if tests.in_fixed_fields
+                        && matches!(inner.as_ref(), Constraint::MultiVariable(..))
+                    {
+                        self.evaluate_constraint(constraint, key, slot, tests, rule_variables)?;
                     } else if let Some(previous_slot) =
                         tests.seen_variable_slots.get(&variable).copied()
                     {
@@ -5236,6 +5208,7 @@ impl Engine {
         for sub in alternatives {
             let mut branch = PatternTests {
                 seen_variable_slots: tests.seen_variable_slots.clone(),
+                in_fixed_fields: tests.in_fixed_fields,
                 ..PatternTests::default()
             };
             self.translate_constraint(sub, false, None, slot, &mut branch, rule_variables)?;
@@ -5303,7 +5276,7 @@ impl Engine {
             let name = self.ensure_slot_runtime_variable(slot, tests, rule_variables)?;
             (name, None)
         };
-        let test = self.constraint_runtime_expr(constraint, &name)?;
+        let test = self.constraint_runtime_expr(constraint, &name, tests.in_fixed_fields)?;
         Self::add_expression(test, field, key, slot, tests);
         Ok(())
     }
@@ -5406,7 +5379,8 @@ impl Engine {
             } = disjunction;
             tests.constant_tests.remove(index);
             let field = self.compile_symbol(FIELD_VARIABLE)?;
-            let expression = self.constraint_runtime_expr(&constraint, FIELD_VARIABLE)?;
+            // No alpha test compares one value of a multifield with a `$?` variable.
+            let expression = self.constraint_runtime_expr(&constraint, FIELD_VARIABLE, false)?;
             let before = tests.expressions.partition_point(|it| it.after <= index);
             for later in &mut tests.expressions[before..] {
                 later.after -= 1;
@@ -5432,6 +5406,7 @@ impl Engine {
         &mut self,
         constraint: &Constraint,
         slot_var: &str,
+        in_fixed_fields: bool,
     ) -> Result<crate::evaluator::RuntimeExpr, LoadError> {
         use crate::evaluator::RuntimeExpr;
         let call = |name: &str, args| RuntimeExpr::Call {
@@ -5453,26 +5428,31 @@ impl Engine {
                 .map_err(|error| LoadError::Compile(format!("field constraint: {error}")))?;
                 call("eq", vec![field(), value])
             }
-            Constraint::Variable(name, _) | Constraint::MultiVariable(name, _) => call(
-                "eq",
-                vec![
-                    field(),
-                    RuntimeExpr::BoundVar {
-                        name: name.clone(),
-                        span: None,
-                    },
-                ],
-            ),
+            Constraint::Variable(name, _) | Constraint::MultiVariable(name, _) => {
+                let variable = RuntimeExpr::BoundVar {
+                    name: name.clone(),
+                    span: None,
+                };
+                let as_multifield =
+                    in_fixed_fields && matches!(constraint, Constraint::MultiVariable(..));
+                let field = if as_multifield {
+                    call("create$", vec![field()])
+                } else {
+                    field()
+                };
+                call("eq", vec![field, variable])
+            }
             Constraint::Wildcard(_) | Constraint::MultiWildcard(_) => {
                 RuntimeExpr::Literal(Value::Symbol(self.compile_symbol("TRUE")?))
             }
             Constraint::Not(inner, _) => {
-                call("not", vec![self.constraint_runtime_expr(inner, slot_var)?])
+                let inner = self.constraint_runtime_expr(inner, slot_var, in_fixed_fields)?;
+                call("not", vec![inner])
             }
             Constraint::And(parts, _) | Constraint::Or(parts, _) => {
                 let args = parts
                     .iter()
-                    .map(|part| self.constraint_runtime_expr(part, slot_var))
+                    .map(|part| self.constraint_runtime_expr(part, slot_var, in_fixed_fields))
                     .collect::<Result<Vec<_>, _>>()?;
                 call(
                     if matches!(constraint, Constraint::And(..)) {

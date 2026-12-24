@@ -97,9 +97,9 @@ is visible in the calling module: defined there, or exported by its module and
 imported by the caller (see [Export/Import](compatibility.md#exportimport)).
 Previously the loader accepted an unqualified call to a callable defined in
 any module. A module-qualified call such as `(OTHER::f)` needs only the export; one
-to a nonexistent module or callable also fails during loading instead of at run
-time. Add the missing `export`/`import` declarations to programs that relied on
-the old lookup.
+to a nonexistent module or callable, or to one that its module does not export,
+also fails during loading instead of at run time. Add the missing
+`export`/`import` declarations to programs that relied on the old lookup.
 
 A rule that binds the variable of a surrounding `loop-for-count`, `progn$` or
 `foreach` is now a load error, in its actions and conditions, as in CLIPS and as
@@ -256,6 +256,20 @@ These used to load, and such rules could fire. CLIPS rejects them too:
   `red&blue`, for which `red|blue` is probably meant. It never matched.
 - A fact or deftemplate named `and`, `or`, `not`, `test`, `exists`, `forall`, `logical`
   or `object` (`[PATTERN1]`), also in a `load-facts` file. Rename it.
+- An import by name of a construct that does not exist yet or that the module does
+  not export (`[MODULPSR1]`), such as `(import A deftemplate nosuch)`. It used to
+  import nothing. Define the constructs of the exporting module before the importing
+  `defmodule`. The errors for an unknown module and for a missing export have the
+  wording of CLIPS now.
+- A deftemplate with two slots of one name (`[PRNTUTIL5]`). Its facts used to have
+  both.
+- A `switch` with two cases of one expression (`[PRCDRPSR3]`), an `assert` without a
+  fact, a `bind` without a variable (`[PRNTUTIL2]`), and a condition that binds the
+  member of a surrounding fact query (`[FACTQPSR3]`).
+- A pattern or fact `initial-fact` with a field. It used to declare an ordered
+  relation.
+- A pattern in which a single-valued slot has to equal a `$?` variable of a
+  multislot (`[RULECSTR1]`). It never matched.
 - A module qualifier on the relation of an ordered fact or pattern (`[MODULDEF1]`).
   `(assert (MAIN::item 9))` used to assert a fact that was named `MAIN::item` and that
   a pattern `(item ?)` did not match. Drop the qualifier; ordered facts are global.
@@ -780,8 +794,14 @@ it: for `parse_sexprs` and `lex` it is a symbol character.
 `foreach`: whether the loop was written with that name, which its errors now use.
 Snapshots do not contain it.
 
-`InterpretErrorKind` has a new variant, `ReservedName`, for a relation or deftemplate
-with the name of a conditional element. Exhaustive matches must handle it.
+`InterpretErrorKind` has new variants: `ReservedName` for a relation or deftemplate
+with the name of a conditional element, `FunctionName` for a call that does not start
+with a symbol, `ExpectedExpression` for an operand that is none, and
+`DuplicateQueryMember`. Exhaustive matches must handle them.
+
+`interpret_constructs_with` and `interpret_action_expr_with` take a function that
+tells which names are deftemplates. The lists in an asserted fact of such a name are
+read as slots, so that a slot may be called `if` or `while`.
 
 In the parser, `Token` and `Connective` lost `Colon`, `Equals` and `LeftArrow` /
 `Assign`; these tokens are now `Symbol`s. A name such as `?x:n` is one
@@ -818,6 +838,30 @@ silent before and still return the same values:
 - `load-facts` ends the file at a lexical error between two facts and returns
   `TRUE`, printing `[SCANNER1]` for an unterminated string. It previously stopped
   the rule.
+
+- `assert-string` of a fact that CLIPS refuses when it reads it, such as one with an
+  unknown function, an unknown slot or a slot given twice, prints the error and
+  returns `FALSE`. Only a syntax error or a local variable still stops the rule.
+
+## Pre-1.0 results that changed
+
+- `(close NAME)` returns `FALSE`, since no file is open; it returned `TRUE`.
+  `(close t)` is an error.
+- `str-compare` takes a third argument, the number of bytes to compare.
+- `foreach` has no `do` keyword. In `(foreach ?x ?list do ...)` the `do` is now an
+  action, a symbol without effect. Only a loop without other actions returns a
+  different value: `do` instead of `FALSE`.
+- A top-level command that binds an undefined global, such as
+  `(progn (assert (a)) (bind ?*none* 1))`, does nothing. It used to run up to the
+  `bind`. In Rust, `eval_str` then returns a load error instead of an evaluation
+  error.
+- In a multislot or ordered pattern without a multifield, a field such as
+  `:(> ?n 1)&$?y` equals a `$?y` that holds just this value. It used to match
+  nothing, and `~$?y` every value. In a single-valued slot, a field that starts
+  with a test or a `~` may now name a `$?` variable; it used to be rejected.
+- An ordered fact may have the name of a deftemplate that its module does not see,
+  also one that the host asserts, for which the current module counts. It used to be
+  rejected.
 
 ## Pre-1.0 retract targets
 

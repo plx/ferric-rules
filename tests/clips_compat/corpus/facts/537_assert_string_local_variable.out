@@ -1,0 +1,4 @@
+before
+
+[PRNTUTIL6] Local variables can not be accessed by the assert-string function.
+[PRCCODE4] Execution halted during the actions of defrule r.

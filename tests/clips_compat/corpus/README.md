@@ -1,9 +1,9 @@
 # Granular CLIPS compatibility corpus
 
 This is a systematic discovery and characterization suite for Ferric's targeted
-CLIPS subset. Its 1714 small programs progress from individual features to
+CLIPS subset. Its 1761 small programs progress from individual features to
 boundary cases and controlled interactions. Each program has a nonempty,
-CLIPS-verified output oracle. There are 1691 clean conformance cases, 424 of which
+CLIPS-verified output oracle. There are 1738 clean conformance cases, 455 of which
 reproduce a CLIPS error, and 23 active characterizations of documented
 differences: CLIPS output that is not UTF-8, malformed `format` directives,
 conditions that CLIPS decides wrongly, equal-salience ties involving identical
@@ -115,8 +115,8 @@ and retain failure artifacts as well as successful results.
   diagnostics. The runner strips only the run-time diagnostics listed in
   `diagnostic_offset` in
   [`compat_corpus/main.rs`](../../../crates/ferric-rules/tests/compat_corpus/main.rs),
-  from the diagnostic to the end of its line, or of its indented location for
-  `[DRIVE1]` and `[FACTMCH1]`; if it follows partially printed output, that
+  from the diagnostic to the end of its line, of the next line for `[GLOBLPSR1]`,
+  or of its indented location for `[DRIVE1]` and `[FACTMCH1]`; if it follows partially printed output, that
   program prefix is kept. Other bracketed text stays output, so a run-error
   golden with a new code needs that list extended after CLIPS verification.
   Ferric's own diagnostic text is never compared.
@@ -157,9 +157,12 @@ and retain failure artifacts as well as successful results.
     deftemplate in use differently, so the runner compares both as one message
     line in place: the number, order and names of rejected builds must still
     agree.
-  - `recoverable_relation_notices`: `[MODULDEF1]` and `[PATTERN1]` for an
-    `assert-string` of a fact whose relation has a module qualifier or the name of
-    a conditional element.
+  - `recoverable_relation_notices`: what `assert-string` prints for a fact that
+    it refuses: `[MODULDEF1]` and `[PATTERN1]` for a relation that has a module
+    qualifier or the name of a conditional element, `[EXPRNPSR1]`,
+    `[EXPRNPSR2]` and `[EXPRNPSR3]` for a call or an operand, `[PRCDRPSR2]` for a
+    `return` or `break`, `[PRCDRPSR3]` for a repeated `case`, and `[TMPLTDEF1]`,
+    `[TMPLTDEF2]`, `[TMPLTRHS1]` and `[PRNTUTIL5]` for the slots.
 - Any golden may hold the two `[SCANNER1]` scanner notices (integer overflow,
   unterminated string) without a flag. They are compared in place too, except
   those written while the program loads, which precede the oracle's frame.

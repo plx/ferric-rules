@@ -1,0 +1,11 @@
+[FACTQPSR3] Cannot rebind fact-set member variable f in function do-for-all-facts.
+
+ERROR:
+(defrule MAIN::r
+   (tt (v ?x&:(do-for-all-facts ((?f tt))
+      TRUE
+      (do-for-fact ((?g tt))
+         TRUE
+         (if (eq ?g ?f)
+            then
+            (bind ?f 1))))

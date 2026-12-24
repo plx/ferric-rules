@@ -696,6 +696,16 @@ def test_introspection_notice_flag_requires_success_and_boolean(tmp_path, value,
 RELATION_NOTICES = (
     "\n[MODULDEF1] Illegal use of the module specifier.\n"
     "\n[PATTERN1] The symbol or has special meaning\nand may not be used as a relation name.\n"
+    "\n[EXPRNPSR1] A function name must be a symbol\n"
+    "\n[EXPRNPSR2] Expected a constant, variable, or expression.\n"
+    "\n[EXPRNPSR3] Missing function declaration for no::fun$.\n"
+    "\n[PRCDRPSR2] The return function is not valid in this context.\n"
+    "\n[PRCDRPSR2] The break function not valid in this context.\n"
+    "\n[PRCDRPSR3] Duplicate case found in switch function.\n"
+    "\n[PRNTUTIL5] The slot a has already been parsed.\n"
+    "\n[TMPLTDEF1] Invalid slot z not defined in corresponding deftemplate t.\n"
+    "\n[TMPLTDEF2] The single field slot a can only contain a single field value.\n"
+    "\n[TMPLTRHS1] Slot a requires a value because of its (default ?NONE) attribute.\n"
 )
 
 
@@ -718,6 +728,8 @@ def test_relation_notices_require_opt_in_and_remain_in_captured_output():
     [
         "\n[PATTERN1] The symbol or has special meaning\nand may not be used as a rule name.\n",
         "\n[MODULDEF1] different notice\n",
+        "\n[EXPRNPSR3] Missing function declaration for nofun. Another notice.\n",
+        "[TMPLTDEF1] Invalid slot z not defined in corresponding deftemplate t.\n",
         "\n[PRNTUTIL2] Syntax Error:  Check appropriate syntax for RHS patterns.\n",
     ],
 )

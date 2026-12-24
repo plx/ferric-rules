@@ -117,10 +117,23 @@ INTROSPECTION_NOTICE = re.compile(
     r"(?:function name, deffunction name, or defgeneric name"
     r"|(?:def)?function name expecting two arguments)\n"
 )
-# An assert-string of a fact whose relation has a module qualifier or the name of
-# a conditional element.
+# An assert-string of a fact that CLIPS refuses: its relation has a module
+# qualifier or the name of a conditional element, or its text names an unknown
+# function or slot or has another error than a syntax error.
 RELATION_NOTICE = re.compile(
     r"\n\[MODULDEF1\] Illegal use of the module specifier\.\n"
+    r"|\n\[EXPRNPSR1\] A function name must be a symbol\n"
+    r"|\n\[EXPRNPSR2\] Expected a constant, variable, or expression\.\n"
+    r"|\n\[EXPRNPSR3\] Missing function declaration for [A-Za-z0-9_:$-]+\.\n"
+    r"|\n\[PRCDRPSR2\] The (?:return function is|break function) not valid in this context\.\n"
+    r"|\n\[PRCDRPSR3\] Duplicate case found in switch function\.\n"
+    r"|\n\[PRNTUTIL5\] The slot [A-Za-z0-9_-]+ has already been parsed\.\n"
+    r"|\n\[TMPLTDEF1\] Invalid slot [A-Za-z0-9_-]+ not defined in corresponding deftemplate "
+    r"[A-Za-z0-9_-]+\.\n"
+    r"|\n\[TMPLTDEF2\] The single field slot [A-Za-z0-9_-]+ can only contain a single "
+    r"field value\.\n"
+    r"|\n\[TMPLTRHS1\] Slot [A-Za-z0-9_-]+ requires a value because of its "
+    r"\(default \?NONE\) attribute\.\n"
     r"|\n\[PATTERN1\] The symbol (?:and|or|not|test|exists|forall|logical|object) "
     r"has special meaning\nand may not be used as a relation name\.\n"
 )

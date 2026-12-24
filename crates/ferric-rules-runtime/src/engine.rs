@@ -714,21 +714,23 @@ impl Engine {
         Ok(fields.into_iter().map(|value| value.value).collect())
     }
 
-    fn validate_ordered_host_relation(&self, relation: &str) -> Result<(), EngineError> {
-        // Ordered identities are global in the current RETE representation.
-        // Match the loader's inverse guard by local name, including private
-        // and module-qualified template definitions.
+    /// Let a new ordered host fact have the name `relation`. As in source text, it
+    /// cannot be that of a deftemplate that the current module sees.
+    fn admit_host_relation(&mut self, relation: &str) -> Result<(), EngineError> {
         let local = relation.rsplit("::").next().unwrap_or(relation);
-        if self
-            .template_defs
-            .values()
-            .any(|definition| definition.name.rsplit("::").next() == Some(local))
-        {
+        // Almost no relation shares its name with a deftemplate.
+        if !self.template_local_ids.contains_key(local) {
+            return Ok(());
+        }
+        let module = self.module_registry.current_module();
+        // A qualified name can only mean a deftemplate, even one of another module.
+        if relation != local || !matches!(self.asserted_template(relation, module), Ok(None)) {
             return Err(EngineError::InvalidHostValue(format!(
                 "ordered relation `{relation}` conflicts with an explicit template; use assert_template_slots"
             )));
         }
-        Ok(())
+        self.declare_implicit_template(relation, module)
+            .map_err(EngineError::InvalidHostValue)
     }
 
     fn host_assertion_result(
@@ -766,6 +768,7 @@ impl Engine {
     ///
     /// Returns an error if:
     /// - The relation name violates encoding constraints (e.g., non-ASCII in ASCII mode)
+    /// - The current module sees a deftemplate of that name
     pub fn assert_ordered<F: IntoHostFields>(
         &mut self,
         relation: &str,
@@ -783,7 +786,8 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns an error if the relation violates encoding constraints.
+    /// Returns an error if the relation violates encoding constraints, or if the
+    /// current module sees a deftemplate of that name.
     pub fn assert_ordered_with_result<F: IntoHostFields>(
         &mut self,
         relation: &str,
@@ -791,8 +795,8 @@ impl Engine {
     ) -> Result<FactAssertionResult, EngineError> {
         ferric_span!(info_span, "engine_assert_ordered", relation);
 
-        self.validate_ordered_host_relation(relation)?;
         let fields_small = self.host_fields(fields)?;
+        self.admit_host_relation(relation)?;
         let relation_sym = self
             .symbol_table
             .intern_symbol(relation, self.config.string_encoding)?;
@@ -819,12 +823,6 @@ impl Engine {
         if fact.owner != self.host.owner {
             return Err(EngineError::ForeignHandle);
         }
-        if let Fact::Ordered(ordered) = &fact.fact {
-            let relation = self
-                .resolve_core_symbol(ordered.relation)
-                .ok_or(EngineError::ForeignHandle)?;
-            self.validate_ordered_host_relation(relation)?;
-        }
         if let Fact::Template(template) = &fact.fact {
             let definition = self
                 .template_defs
@@ -848,6 +846,17 @@ impl Engine {
         let mut remaining = HOST_VALUE_MAX_ITEMS;
         for value in fields {
             HostValue::validate_contents(value, true, self.config.string_encoding, &mut remaining)?;
+        }
+        if let Fact::Ordered(ordered) = &fact.fact {
+            let relation = self
+                .resolve_core_symbol(ordered.relation)
+                .ok_or(EngineError::ForeignHandle)?;
+            // A relation that a module still has can get its fact back, whichever
+            // module is current.
+            if !self.has_ordered_relation(relation) {
+                let relation = relation.to_owned();
+                self.admit_host_relation(&relation)?;
+            }
         }
         let result = self.assert_fact_internal(fact.fact)?;
         Ok(self.host_assertion_result(result))

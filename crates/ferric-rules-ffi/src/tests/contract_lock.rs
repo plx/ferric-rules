@@ -464,14 +464,10 @@ fn contract_lock_action_diagnostics_lifecycle() {
     unsafe {
         let engine = ferric_engine_new();
 
-        // A program that produces a runtime action diagnostic: calling a
-        // function in a module that exports nothing.
+        // A program that produces a runtime action diagnostic.
         let source = std::ffi::CString::new(
             r"
-            (defmodule MATH (export ?NONE))
-            (deffunction add (?x ?y) (+ ?x ?y))
-            (defmodule MAIN)
-            (defrule trigger (go) => (printout t (MATH::add 1 2) crlf))
+            (defrule trigger (go) => (printout t (/ 1 0) crlf))
             (deffacts startup (go))
             ",
         )
@@ -495,7 +491,7 @@ fn contract_lock_action_diagnostics_lifecycle() {
         );
         assert!(
             count >= 1,
-            "at least one action diagnostic must be captured after visibility error"
+            "at least one action diagnostic must be captured after the error"
         );
 
         // Size query for diagnostic at index 0.

@@ -1,0 +1,7 @@
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for assert command.
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (assert)

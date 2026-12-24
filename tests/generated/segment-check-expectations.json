@@ -16,9 +16,10 @@
     "bug-00.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "deffunction requires at least one body expression"
+        "invalid unsupported slot type; expected SYMBOL, STRING, INTEGER, FLOAT, NUMBER, LEXEME, INSTANCE-NAME, FACT-ADDRESS, or EXTERNAL-ADDRESS",
+        "cannot define deffunction `foo`: a defgeneric with the same name already exists"
       ],
-      "note": "Contains a known-invalid deffunction form at the end of the cycle."
+      "note": "CLIPS 6.30 refuses the same two constructs (PRNTUTIL2, DFFNXPSR3)."
     },
     "jnftrght-01.clp": {
       "category": "intentional-invalid-fixture",
@@ -58,11 +59,11 @@
         "template `bar` is not visible from module `B2`",
         "template `foo` is not visible from module `D2`",
         "template `bar` is not visible from module `D2`",
-        "template `foo` is not visible from module `F2`",
-        "template `bar` is not visible from module `F2`",
+        "[MODULPSR1] Module F1 does not export the deftemplate foo.",
+        "[PRNTUTIL1] Unable to find defmodule F2.",
         "template `bar` is not visible from module `G2`"
       ],
-      "note": "modlmisc cycle 05 two-level import/re-export case with intentional visibility failures."
+      "note": "CLIPS 6.30 refuses the same 8 constructs (PRNTUTIL2, MODULPSR1, PRNTUTIL1)."
     },
     "modlmisc-07.clp": {
       "category": "intentional-invalid-fixture",
@@ -76,10 +77,10 @@
       "contains": [
         "template `bar` is not visible from module `C`",
         "template `yak` is not visible from module `B`",
-        "template `yak` is not visible from module `A`",
-        "template `bar` is not visible from module `A`"
+        "[CSTRCPSR3] Cannot define implied deftemplate yak because of an import/export conflict.",
+        "[CSTRCPSR3] Cannot define implied deftemplate bar because of an import/export conflict."
       ],
-      "note": "modlmisc cycle 09 intentionally probes imported-template LHS visibility errors."
+      "note": "CLIPS 6.30 refuses the same 4 constructs (PRNTUTIL2, CSTRCPSR3)."
     },
     "co-drtest03-08.clp": {
       "category": "intentional-invalid-fixture",
@@ -227,6 +228,501 @@
         "nothing can follow ?ALL or ?NONE"
       ],
       "note": "CLIPS rejects both export specifications."
+    },
+    "co-drtest03-14.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[ARGACCES5] Function > expected argument #2 to be of type integer or float"
+      ],
+      "note": "CLIPS 6.30 refuses the same 2 constructs (ARGACCES5)."
+    },
+    "co-drtest05-11.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[PRCCODE3] Undefined variable a referenced in RHS of defrule `one`"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (PRCCODE3)."
+    },
+    "co-drtest05-12.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[PRCCODE3] Undefined variable h referenced in RHS of defrule `a`"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (PRCCODE3)."
+    },
+    "co-drtest07-70.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[GENRCPSR16] The system function assert cannot be overloaded",
+        "[GENRCPSR16] The system function bind cannot be overloaded",
+        "[GENRCPSR16] The system function break cannot be overloaded",
+        "[GENRCPSR16] The system function call-next-method cannot be overloaded",
+        "[GENRCPSR16] The system function duplicate cannot be overloaded",
+        "[GENRCPSR16] The system function expand$ cannot be overloaded",
+        "[GENRCPSR16] The system function if cannot be overloaded",
+        "[GENRCPSR16] The system function modify cannot be overloaded",
+        "[GENRCPSR16] The system function next-methodp cannot be overloaded",
+        "[GENRCPSR16] The system function progn cannot be overloaded",
+        "[GENRCPSR16] The system function return cannot be overloaded",
+        "[GENRCPSR16] The system function while cannot be overloaded"
+      ],
+      "note": "CLIPS 6.30 refuses these too, and the functions of its object system, which Ferric does not have."
+    },
+    "co-drtest07-74.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[PRCCODE3] Undefined variable linktag referenced in RHS of defrule `foo`"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (PRCCODE3)."
+    },
+    "co-drtest08-33.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "invalid unsupported slot attribute `allowed-instance-names`"
+      ],
+      "note": "CLIPS 6.30 knows the attribute and refuses its conflict with the type (CSTRNPSR1). Without instances, Ferric does not support it."
+    },
+    "co-drtest08-35.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "invalid [CSTRNPSR1] type conflicts with allowed-values attribute"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRNPSR1)."
+    },
+    "co-misclns1-00.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[ANALYSIS4] rule `bar` variable ?x is referenced before being bound"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (ANALYSIS4)."
+    },
+    "co-misclns1-01.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "rule `foo` salience: unbound global variable `?*my-salience*`"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (GLOBLDEF1)."
+    },
+    "co-misclns1-13.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "invalid [CSTRNPSR5] cardinality requires a multifield slot",
+        "expected integer cardinality or ?VARIABLE",
+        "invalid [CSTRNPSR2] minimum cardinality must not exceed maximum cardinality"
+      ],
+      "note": "CLIPS 6.30 refuses the same 3 constructs (CSTRNPSR5, PRNTUTIL2, CSTRNPSR2)."
+    },
+    "co-misclns4-00.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[CSTRCPSR3] Cannot define deftemplate foo because of an import/export conflict."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRCPSR3)."
+    },
+    "co-misclns4-01.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[PRNTUTIL2] Syntax Error: Check appropriate syntax for module specifier."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (PRNTUTIL2)."
+    },
+    "co-misclns4-08.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[CSTRCPSR3] Cannot define deftemplate foo because of an import/export conflict."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRCPSR3)."
+    },
+    "co-misclns4-09.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[CSTRCPSR3] Cannot define defmodule YAK because of an import/export conflict caused by the deftemplate foo."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRCPSR3)."
+    },
+    "co-modulprt-01.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[MODULPSR1] Module A does not export the deftemplate foo.",
+        "[MODULPSR1] Module A does not export the defglobal foo.",
+        "[MODULPSR1] Module A does not export the defclass FOO.",
+        "[MODULPSR1] Module A does not export the defgeneric foo."
+      ],
+      "note": "CLIPS 6.30 refuses the same 4 constructs (MODULPSR1)."
+    },
+    "co-modulprt-05.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[CSTRCPSR4] Cannot redefine defmodule MAIN while it is in use."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRCPSR4)."
+    },
+    "co-modulprt-08.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[MODULPSR1] Module MAIN does not export any constructs."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (MODULPSR1)."
+    },
+    "co-modulprt-09.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[MODULPSR1] Module MAIN does not export any constructs."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (MODULPSR1)."
+    },
+    "co-modulprt-10.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[MODULPSR1] Module MAIN does not export any constructs."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (MODULPSR1)."
+    },
+    "co-modulprt-11.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[MODULPSR1] Module MAIN does not export any constructs."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (MODULPSR1)."
+    },
+    "co-modulprt-14.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[MODULPSR1] Module FOO does not export the deftemplate bar.",
+        "[MODULPSR1] Module FOO does not export the deftemplate pif.",
+        "[MODULPSR1] Module FIB does not export any constructs.",
+        "[MODULPSR1] Module FIB1 does not export any deftemplate constructs."
+      ],
+      "note": "CLIPS 6.30 refuses the same 4 constructs (MODULPSR1)."
+    },
+    "drtest04-05.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "invalid [DEFAULT1] single-field default requires one scalar value"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (DEFAULT1)."
+    },
+    "drtest04-08.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "invalid unsupported slot attribute `max-number-of-elements`"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (PRNTUTIL2)."
+    },
+    "focusexe-03.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "expected one literal TRUE or FALSE for auto-focus"
+      ],
+      "note": "CLIPS 6.30 refuses the same 3 constructs (PRNTUTIL2)."
+    },
+    "misclns2-23.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[CSTRCPSR4] cannot redefine template `foo` while it is in use by facts or constructs"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRCPSR4)."
+    },
+    "modlmisc-00.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[MODULPSR1] Module A does not export any constructs.",
+        "[PRNTUTIL1] Unable to find defmodule B."
+      ],
+      "note": "CLIPS 6.30 refuses the same 2 constructs (MODULPSR1, PRNTUTIL1)."
+    },
+    "modlmisc-06.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[PRNTUTIL1] Unable to find defmodule A."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (PRNTUTIL1)."
+    },
+    "modlmisc-10.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[CSTRCPSR3] Cannot define defmodule C because of an import/export conflict caused by the deftemplate foo.",
+        "[PRNTUTIL1] Unable to find defmodule C."
+      ],
+      "note": "CLIPS 6.30 refuses the same 2 constructs (CSTRCPSR3, PRNTUTIL1)."
+    },
+    "modlmisc-12.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[CSTRCPSR3] Cannot define deftemplate foo because of an import/export conflict."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRCPSR3)."
+    },
+    "t63x-drtest10-39.clp": {
+      "category": "documented-difference",
+      "contains": [
+        "rule `foo` action `if`"
+      ],
+      "note": "CLIPS 6.30 loads it. Ferric limits the depth of an expression (docs/compatibility.md, Recursive Calls)."
+    },
+    "t63x-drtest10-41.clp": {
+      "category": "documented-difference",
+      "contains": [
+        "unsupported pattern form `logical`"
+      ],
+      "note": "CLIPS 6.30 loads it. Ferric has no truth maintenance and refuses `logical` (docs/compatibility.md, 16.11)."
+    },
+    "t63x-drtest10-42.clp": {
+      "category": "documented-difference",
+      "contains": [
+        "unsupported pattern form `logical`"
+      ],
+      "note": "CLIPS 6.30 loads it. Ferric has no truth maintenance and refuses `logical` (docs/compatibility.md, 16.11)."
+    },
+    "t63x-drtest10-46.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[PRNTUTIL6] Local variables can not be accessed by a deffacts construct: a slot that a fact omits defaults to a fact address"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (PRNTUTIL6)."
+    },
+    "t63x-misclns1-00.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[ANALYSIS4] rule `bar` variable ?x is referenced before being bound"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (ANALYSIS4)."
+    },
+    "t63x-misclns1-01.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "rule `foo` salience: unbound global variable `?*my-salience*`"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (GLOBLDEF1)."
+    },
+    "t63x-misclns1-13.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "invalid [CSTRNPSR5] cardinality requires a multifield slot",
+        "expected integer cardinality or ?VARIABLE",
+        "invalid [CSTRNPSR2] minimum cardinality must not exceed maximum cardinality"
+      ],
+      "note": "CLIPS 6.30 refuses the same 3 constructs (CSTRNPSR5, PRNTUTIL2, CSTRNPSR2)."
+    },
+    "t63x-misclns4-00.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[CSTRCPSR3] Cannot define deftemplate foo because of an import/export conflict."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRCPSR3)."
+    },
+    "t63x-misclns4-01.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[PRNTUTIL2] Syntax Error: Check appropriate syntax for module specifier."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (PRNTUTIL2)."
+    },
+    "t63x-misclns4-08.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[CSTRCPSR3] Cannot define deftemplate foo because of an import/export conflict."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRCPSR3)."
+    },
+    "t63x-misclns4-09.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[CSTRCPSR3] Cannot define defmodule YAK because of an import/export conflict caused by the deftemplate foo."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRCPSR3)."
+    },
+    "t63x-modulprt-01.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[MODULPSR1] Module A does not export the deftemplate foo.",
+        "[MODULPSR1] Module A does not export the defglobal foo.",
+        "[MODULPSR1] Module A does not export the defclass FOO.",
+        "[MODULPSR1] Module A does not export the defgeneric foo."
+      ],
+      "note": "CLIPS 6.30 refuses the same 4 constructs (MODULPSR1)."
+    },
+    "t63x-modulprt-05.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[CSTRCPSR4] Cannot redefine defmodule MAIN while it is in use."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRCPSR4)."
+    },
+    "t63x-modulprt-08.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[MODULPSR1] Module MAIN does not export any constructs."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (MODULPSR1)."
+    },
+    "t63x-modulprt-09.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[MODULPSR1] Module MAIN does not export any constructs."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (MODULPSR1)."
+    },
+    "t63x-modulprt-10.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[MODULPSR1] Module MAIN does not export any constructs."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (MODULPSR1)."
+    },
+    "t63x-modulprt-11.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[MODULPSR1] Module MAIN does not export any constructs."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (MODULPSR1)."
+    },
+    "t63x-modulprt-14.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[MODULPSR1] Module FOO does not export the deftemplate bar.",
+        "[MODULPSR1] Module FOO does not export the deftemplate pif.",
+        "[MODULPSR1] Module FIB does not export any constructs.",
+        "[MODULPSR1] Module FIB1 does not export any deftemplate constructs."
+      ],
+      "note": "CLIPS 6.30 refuses the same 4 constructs (MODULPSR1)."
+    },
+    "t64x-drtest03-14.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[ARGACCES5] Function > expected argument #2 to be of type integer or float"
+      ],
+      "note": "CLIPS 6.30 refuses the same 2 constructs (ARGACCES5)."
+    },
+    "t64x-drtest05-11.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[PRCCODE3] Undefined variable a referenced in RHS of defrule `one`"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (PRCCODE3)."
+    },
+    "t64x-drtest05-12.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[PRCCODE3] Undefined variable h referenced in RHS of defrule `a`"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (PRCCODE3)."
+    },
+    "t64x-drtest07-68.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[GENRCPSR16] The system function assert cannot be overloaded",
+        "[GENRCPSR16] The system function bind cannot be overloaded",
+        "[GENRCPSR16] The system function break cannot be overloaded",
+        "[GENRCPSR16] The system function call-next-method cannot be overloaded",
+        "[GENRCPSR16] The system function duplicate cannot be overloaded",
+        "[GENRCPSR16] The system function expand$ cannot be overloaded",
+        "[GENRCPSR16] The system function if cannot be overloaded",
+        "[GENRCPSR16] The system function modify cannot be overloaded",
+        "[GENRCPSR16] The system function next-methodp cannot be overloaded",
+        "[GENRCPSR16] The system function progn cannot be overloaded",
+        "[GENRCPSR16] The system function return cannot be overloaded",
+        "[GENRCPSR16] The system function while cannot be overloaded"
+      ],
+      "note": "CLIPS 6.30 refuses these too, and the functions of its object system, which Ferric does not have."
+    },
+    "t64x-drtest07-72.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[PRCCODE3] Undefined variable linktag referenced in RHS of defrule `foo`"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (PRCCODE3)."
+    },
+    "t64x-drtest08-33.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "invalid unsupported slot attribute `allowed-instance-names`"
+      ],
+      "note": "CLIPS 6.30 knows the attribute and refuses its conflict with the type (CSTRNPSR1). Without instances, Ferric does not support it."
+    },
+    "t64x-drtest08-35.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "invalid [CSTRNPSR1] type conflicts with allowed-values attribute"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRNPSR1)."
+    },
+    "t64x-drtest10-40.clp": {
+      "category": "documented-difference",
+      "contains": [
+        "rule `foo` action `if`"
+      ],
+      "note": "CLIPS 6.30 loads it. Ferric limits the depth of an expression (docs/compatibility.md, Recursive Calls)."
+    },
+    "t64x-drtest10-42.clp": {
+      "category": "documented-difference",
+      "contains": [
+        "unsupported pattern form `logical`"
+      ],
+      "note": "CLIPS 6.30 loads it. Ferric has no truth maintenance and refuses `logical` (docs/compatibility.md, 16.11)."
+    },
+    "t64x-drtest10-43.clp": {
+      "category": "documented-difference",
+      "contains": [
+        "unsupported pattern form `logical`"
+      ],
+      "note": "CLIPS 6.30 loads it. Ferric has no truth maintenance and refuses `logical` (docs/compatibility.md, 16.11)."
+    },
+    "t64x-drtest10-52.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[PRNTUTIL6] Local variables can not be accessed by a deffacts construct: a slot that a fact omits defaults to a fact address"
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (PRNTUTIL6)."
+    },
+    "t64x-misclns4-00.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[CSTRCPSR3] Cannot define deftemplate foo because of an import/export conflict."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRCPSR3)."
+    },
+    "t64x-misclns4-01.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[PRNTUTIL2] Syntax Error: Check appropriate syntax for module specifier."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (PRNTUTIL2)."
+    },
+    "t64x-misclns4-08.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[CSTRCPSR3] Cannot define deftemplate foo because of an import/export conflict."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRCPSR3)."
+    },
+    "t64x-misclns4-09.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[CSTRCPSR3] Cannot define defmodule YAK because of an import/export conflict caused by the deftemplate foo."
+      ],
+      "note": "CLIPS 6.30 refuses the same construct (CSTRCPSR3)."
+    },
+    "t65x-drtest10-40.clp": {
+      "category": "documented-difference",
+      "contains": [
+        "rule `foo` action `if`"
+      ],
+      "note": "CLIPS 6.30 loads it. Ferric limits the depth of an expression (docs/compatibility.md, Recursive Calls)."
+    },
+    "tmplv640-02.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[PRCCODE3] Undefined variable p:x referenced in RHS of defrule `munge`"
+      ],
+      "note": "CLIPS 6.30 refuses the rule for `println` (EXPRNPSR3), which is an extension of Ferric."
+    },
+    "tmplv640-03.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "[PRCCODE3] Undefined variable p:x referenced in RHS of defrule `munge`"
+      ],
+      "note": "CLIPS 6.30 refuses both rules, the first for `println` (EXPRNPSR3), which is an extension of Ferric."
     }
   }
 }

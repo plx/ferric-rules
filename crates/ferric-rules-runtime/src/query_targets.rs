@@ -33,7 +33,9 @@ impl Engine {
         }
         match self.template_resolver().resolve_id(name, module) {
             Ok(id) => Ok(Some(id)),
-            Err(TemplateLookupError::Unknown) if self.has_implicit_template(name, module) => {
+            Err(TemplateLookupError::Unknown | TemplateLookupError::NotVisible)
+                if self.has_implicit_template(name, module) =>
+            {
                 Ok(None)
             }
             Err(_) => self

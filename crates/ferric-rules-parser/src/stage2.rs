@@ -209,7 +209,7 @@ pub enum ActionExpr {
     },
     /// CLIPS `(progn$ (?var <multifield-expr>) <action>*)` /
     /// `(progn$ <multifield-expr> <action>*)` /
-    /// `(foreach ?var <multifield-expr> do <action>*)` form.
+    /// `(foreach ?var <multifield-expr> <action>*)` form.
     ///
     /// Iterates over each element of a multifield value, binding `var_name`
     /// to each element and `<var_name>-index` to the 1-based iteration index.
@@ -3078,7 +3078,7 @@ fn interpret_progn_dollar_expr(
     })
 }
 
-/// Interpret a CLIPS `(foreach ?var <expr> do <action>*)` form.
+/// Interpret a CLIPS `(foreach ?var <expr> <action>*)` form.
 ///
 /// `rest` is the elements after the `foreach` keyword.
 /// This is semantically equivalent to `progn$` but uses a different syntax.
@@ -3087,7 +3087,7 @@ fn interpret_foreach_expr(
     span: Span,
     templates: Templates<'_>,
 ) -> Result<ActionExpr, InterpretError> {
-    // foreach ?var <expr> do <action>*
+    // foreach ?var <expr> <action>*
     if rest.is_empty() {
         return Err(InterpretError::missing(
             "?variable and list expression in (foreach ...)",
@@ -3104,9 +3104,8 @@ fn interpret_foreach_expr(
         .ok_or_else(|| InterpretError::missing_operand("list expression in foreach", span))?;
     let list_expr = interpret_action_expr_inner(list_expr, templates)?;
 
-    // Find optional `do` keyword (some CLIPS variants include it, some don't).
-    let has_do = rest.get(2).and_then(SExpr::as_symbol) == Some("do");
-    let mut body = interpret_action_expr_sequence(&rest[2 + usize::from(has_do)..], templates)?;
+    // As in progn$, there is no `do` before the actions.
+    let mut body = interpret_action_expr_sequence(&rest[2..], templates)?;
     bind_loop_variable(&mut body, &var_name, true);
 
     Ok(ActionExpr::Progn {
@@ -4923,7 +4922,6 @@ mod tests {
     fn compact_slot_reference_multifield_loop_operands_preserve_body() {
         for source in [
             "(progn$ (?item ?f:items) ?f:first (printout t ?item) ?f:last)",
-            "(foreach ?item ?f:items do ?f:first (printout t ?item) ?f:last)",
             "(foreach ?item ?f:items ?f:first (printout t ?item) ?f:last)",
         ] {
             let expression = slot_reference_expression(source);
@@ -4941,6 +4939,16 @@ mod tests {
             assert_eq!(body.len(), 3);
             assert_slot_reference(&body[0], "f", "first");
             assert_slot_reference(&body[2], "f", "last");
+        }
+        // Unlike `while` and `loop-for-count`, these loops have no `do` keyword.
+        for source in ["(progn$ (?v ?l) do ?v)", "(foreach ?v ?l do ?v)"] {
+            let ActionExpr::Progn { body, .. } = slot_reference_expression(source) else {
+                panic!("expected multifield loop");
+            };
+            let [ActionExpr::Literal(first), ActionExpr::Variable(..)] = body.as_slice() else {
+                panic!("{source}: {body:?}");
+            };
+            assert!(matches!(&first.value, LiteralKind::Symbol(symbol) if symbol == "do"));
         }
     }
 

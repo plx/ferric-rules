@@ -11,6 +11,7 @@ use ferric_rules_parser::{
 
 use crate::loader::{method_queries, CallableDefinition, LoadError};
 use crate::modules::ModuleId;
+use crate::unread_source::ReadError;
 use crate::Engine;
 
 /// Source whose relations are declared together before it is checked.
@@ -46,16 +47,17 @@ impl Engine {
         module: ModuleId,
     ) -> Result<(), LoadError> {
         self.declare_relations_until(source, module, usize::MAX)
+            .map_err(|(error, _)| error)
     }
 
     /// Like [`Self::declare_relations`], for the part of `source` before the
-    /// offset `end`.
+    /// offset `end`. Also tell how CLIPS reports the error, if that is known.
     pub(crate) fn declare_relations_until(
         &mut self,
         source: Source<'_>,
         module: ModuleId,
         end: usize,
-    ) -> Result<(), LoadError> {
+    ) -> Result<(), (LoadError, Option<ReadError>)> {
         let mut events = Vec::new();
         match source {
             Source::Rule(rule) => self.collect_rule_events(rule, module, &mut events),
@@ -178,18 +180,26 @@ impl Engine {
         &mut self,
         mut events: Vec<Event>,
         module: ModuleId,
-    ) -> Result<(), LoadError> {
+    ) -> Result<(), (LoadError, Option<ReadError>)> {
         events.sort_by_key(|event| event.span.start.offset);
         for event in events {
             match event.kind {
                 EventKind::DeclareOrdered(name) => self
                     .declare_implicit_template(&name, module)
-                    .map_err(|message| Self::compile_error_at(&event.span, &message))?,
+                    .map_err(|message| {
+                        let error = Self::compile_error_at(&event.span, &message);
+                        (error, Some(ReadError::refused(&message)))
+                    })?,
                 EventKind::QueryLiteral(name) => {
-                    self.query_reference(&name, module)
-                        .map_err(|message| Self::compile_error_at(&event.span, &message))?;
+                    self.query_reference(&name, module).map_err(|message| {
+                        let error = Self::compile_error_at(&event.span, &message);
+                        let text = format!("[PRNTUTIL1] Unable to find deftemplate {name}.\n");
+                        (error, Some(ReadError::Refused(Some(text))))
+                    })?;
                 }
-                EventKind::InvalidExpression(error) => return Err(LoadError::Interpret(error)),
+                EventKind::InvalidExpression(error) => {
+                    return Err((LoadError::Interpret(error), None));
+                }
             }
         }
         Ok(())

@@ -82,6 +82,7 @@ mod rule_shape;
 pub mod serialization;
 pub(crate) mod slot_constraints;
 mod source_limits;
+mod switch_cases;
 pub use source_limits::MAX_SOURCE_BYTES;
 mod template_defaults;
 mod template_identity;

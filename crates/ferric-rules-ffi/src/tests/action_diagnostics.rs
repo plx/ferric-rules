@@ -8,15 +8,10 @@ use crate::engine::{
 use crate::error::FerricError;
 use std::ffi::CString;
 
-fn load_visibility_warning_program(engine: *mut crate::engine::FerricEngine) {
-    // Runtime warning: MAIN cannot call non-exported MATH::add.
+fn load_warning_program(engine: *mut crate::engine::FerricEngine) {
     let source = CString::new(
         r"
-        (defmodule MATH (export ?NONE))
-        (deffunction add (?x ?y) (+ ?x ?y))
-
-        (defmodule MAIN)
-        (defrule test-call (go) => (printout t (MATH::add 3 4) crlf))
+        (defrule test-call (go) => (printout t (/ 3 0) crlf))
         (deffacts startup (go))
         ",
     )
@@ -59,10 +54,10 @@ fn action_diagnostic_copy_returns_not_found_when_empty() {
 }
 
 #[test]
-fn action_diagnostics_capture_phase4_visibility_warning() {
+fn action_diagnostics_capture_a_warning() {
     unsafe {
         let engine = ferric_engine_new();
-        load_visibility_warning_program(engine);
+        load_warning_program(engine);
 
         let mut fired: u64 = 0;
         assert_eq!(ferric_engine_run(engine, -1, &mut fired), FerricError::Ok);
@@ -101,10 +96,8 @@ fn action_diagnostics_capture_phase4_visibility_warning() {
             .to_str()
             .unwrap();
         assert!(
-            msg.contains("not visible")
-                || msg.contains("not accessible")
-                || msg.contains("NotVisible"),
-            "expected visibility diagnostic message, got: {msg}"
+            msg.contains("division by zero"),
+            "expected the message of the division, got: {msg}"
         );
 
         ferric_engine_free(engine);
@@ -115,7 +108,7 @@ fn action_diagnostics_capture_phase4_visibility_warning() {
 fn clear_action_diagnostics_resets_count() {
     unsafe {
         let engine = ferric_engine_new();
-        load_visibility_warning_program(engine);
+        load_warning_program(engine);
         let mut fired: u64 = 0;
         assert_eq!(ferric_engine_run(engine, -1, &mut fired), FerricError::Ok);
 
@@ -146,7 +139,7 @@ fn clear_action_diagnostics_resets_count() {
 fn clear_action_diagnostics_after_thread_transfer() {
     unsafe {
         let engine = ferric_engine_new();
-        load_visibility_warning_program(engine);
+        load_warning_program(engine);
         let mut fired: u64 = 0;
         assert_eq!(ferric_engine_run(engine, -1, &mut fired), FerricError::Ok);
 

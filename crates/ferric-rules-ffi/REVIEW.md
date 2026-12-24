@@ -99,7 +99,9 @@ than elsewhere.
   `ferric.h` and the Go copy. A build script that writes into the source tree
   rewrites tracked files on ordinary builds, breaks read-only and vendored
   builds, and races between parallel profile builds. CI cannot see this, because
-  the bytes it writes match the committed header.
+  the bytes it writes match the committed header. The script also tells Cargo
+  which files decide the header (`rerun-if-changed`). Without an entry for a new
+  input, `check` and `generate` use an old header in a tree that is built.
 - **Test-only panic injection.** `maybe_inject_test_panic` in `src/boundary.rs`
   stays behind `cfg(ferric_ffi_test_panic_injection)`. `build.rs` sets that cfg
   only when `FERRIC_FFI_TEST_PANIC_INJECTION_BUILD=1`, as

@@ -84,13 +84,16 @@ This is a deliberate API break: `Engine::assert` accepts an owned `HostFact`,
 not an arbitrary core `Fact`; use `assert_ordered` or `assert_template_slots`
 for new facts. Use `()` for empty ordered fields. Template slot/value pairs
 avoid mismatched parallel arrays, and duplicate slots are rejected. Scalar
-values for multislots become one-element multifields. Ordered assertion and
-owned ordered reassertion reject names belonging to explicit templates. The
-current ordered relation identity is global, so this guard also covers private
-and module-qualified templates by local name; use the template assertion API.
-Any other name is accepted, also one that source text cannot give a relation: a
-name that contains `::`, or that of a conditional element such as `test`. No rule
-can match such a fact, and `load-facts` refuses it in a file that `save-facts` wrote.
+values for multislots become one-element multifields. Ordered assertion
+rejects the name of a deftemplate that the current module sees, as source text does,
+and a qualified name whose last part names a deftemplate; use the template assertion
+API. A deftemplate that the current module does not see leaves its name free for an
+ordered relation. An owned ordered fact can be reasserted, whichever module is
+current, as long as any module has its relation; if only a deftemplate has the name
+now, the rule for new facts applies. Any other name is accepted, also one that source
+text cannot give a relation: a name that contains `::`, or that of a conditional
+element such as `test`. No rule can match such a fact, and `load-facts` refuses it in
+a file that `save-facts` wrote.
 
 The `core` crate and borrowed RETE inspection remain low-level facilities.
 `resolve_core_symbol` is an explicit adapter for a raw key obtained from the

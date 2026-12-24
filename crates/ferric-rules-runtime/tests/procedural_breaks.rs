@@ -408,6 +408,55 @@ fn a_loop_over_a_value_that_is_not_a_multifield_stops_the_rule() {
     }
 }
 
+/// The slots of an asserted fact are not control flow, whatever their names are.
+#[test]
+fn lhs_control_is_checked_beside_slots_named_like_special_forms() {
+    const TEMPLATE: &str =
+        "(deftemplate item (slot if) (slot while) (slot break) (slot bind) (slot v))";
+    for (expression, code) in [
+        ("(progn (assert (item (if 1))) (break))", Some("PRCDRPSR2")),
+        (
+            "(progn (assert (item (while 1) (v (break)))))",
+            Some("PRCDRPSR2"),
+        ),
+        ("(progn (assert (item (break (break)))))", Some("PRCDRPSR2")),
+        (
+            "(loop-for-count (?i 1 2) do (assert (item (if 1))) (bind ?i 3))",
+            Some("PRCDRPSR1"),
+        ),
+        (
+            "(progn$ (?i (create$ 1 2)) (assert (item (while 1))) (bind ?i 3))",
+            Some("MULTIFUN2"),
+        ),
+        (
+            "(loop-for-count (?i 1 2) do (assert (item (if ?i))) (break))",
+            None,
+        ),
+        ("(assert (item (break 1)))", None),
+        (
+            "(loop-for-count (?i 1 2) do (assert (item (bind ?i))))",
+            None,
+        ),
+    ] {
+        for condition in [
+            format!("(test (progn {expression} TRUE))"),
+            format!("(a ?x&:(progn {expression} TRUE))"),
+            format!("(a ?x) (not (and (a) (b ~=(progn {expression} 1))))"),
+        ] {
+            let mut engine = Engine::new(EngineConfig::default());
+            engine.load_str(TEMPLATE).unwrap();
+            let result = engine.load_str(&format!("(defrule r {condition} =>)"));
+            match code {
+                None => assert!(result.is_ok(), "{condition}: {result:?}"),
+                Some(code) => {
+                    let message = result.expect_err(&condition)[0].to_string();
+                    assert!(message.contains(code), "{condition}: {message}");
+                }
+            }
+        }
+    }
+}
+
 /// CLIPS reports PRCDRPSR1 for `loop-for-count` and MULTIFUN2 for `progn$` and
 /// `foreach`, in a rule's actions and conditions as in a deffunction.
 #[test]

@@ -1,0 +1,11 @@
+
+[PRCDRPSR2] The break function not valid in this context.
+
+ERROR:
+(defrule MAIN::r
+   (a ?x)
+   (test (progn
+      (if FALSE
+         then
+         (assert (task (if 1))))
+      (

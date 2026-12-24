@@ -128,53 +128,68 @@ impl ModuleRegistry {
         id
     }
 
-    /// Check import declarations before installing the importing module.
-    pub(crate) fn validate_imports(&self, imports: &[ImportSpec]) -> Result<(), String> {
-        for import in imports {
-            let Some(module_id) = self.get_by_name(&import.module_name) else {
-                return Err(format!("unknown imported module `{}`", import.module_name));
-            };
-            let module = &self.modules[&module_id];
-            let exports_type = |requested_type: Option<&str>| {
-                module.exports.iter().any(|spec| match spec {
-                    ModuleSpec::All => true,
-                    ModuleSpec::None => false,
-                    ModuleSpec::Specific {
-                        construct_type,
-                        names,
-                    } => {
-                        requested_type.map_or(true, |requested| requested == construct_type)
-                            && names.iter().any(|name| name != "?NONE")
-                    }
-                })
-            };
-            if !exports_type(None) {
-                return Err(format!(
-                    "module `{}` does not export any constructs",
-                    module.name
-                ));
-            }
-            if let ModuleSpec::Specific {
-                construct_type,
-                names,
-            } = &import.spec
-            {
-                for name in names {
-                    let available = match name.as_str() {
-                        "?NONE" => true,
-                        "?ALL" => exports_type(Some(construct_type)),
-                        name => self.module_exports_construct(module_id, construct_type, name),
-                    };
-                    if !available {
-                        return Err(format!(
-                            "module `{}` does not export {construct_type} `{name}`",
-                            module.name
-                        ));
-                    }
+    /// Check what an import takes from another module, which `finds` tells
+    /// whether it has or imports a construct.
+    ///
+    /// CLIPS 6.30 compares only the last name of a list with the exports of the
+    /// module (MODULPSR1), but looks there for each construct.
+    pub(crate) fn validate_import(
+        &self,
+        import: &ImportSpec,
+        finds: impl Fn(ModuleId, &str, &str) -> bool,
+    ) -> Result<(), String> {
+        let Some(module_id) = self.get_by_name(&import.module_name) else {
+            return Err(format!(
+                "[PRNTUTIL1] Unable to find defmodule {}.",
+                import.module_name
+            ));
+        };
+        let module = &self.modules[&module_id];
+        let refuse = |what: String| {
+            Err(format!(
+                "[MODULPSR1] Module {} does not export {what}.",
+                module.name
+            ))
+        };
+        let exports_type = |requested_type: Option<&str>| {
+            module.exports.iter().any(|spec| match spec {
+                ModuleSpec::All => true,
+                ModuleSpec::None => false,
+                ModuleSpec::Specific {
+                    construct_type,
+                    names,
+                } => {
+                    requested_type.map_or(true, |requested| requested == construct_type)
+                        && names.iter().any(|name| name != "?NONE")
                 }
-            }
+            })
+        };
+        if !exports_type(None) {
+            return refuse("any constructs".to_owned());
         }
-        Ok(())
+        let ModuleSpec::Specific {
+            construct_type,
+            names,
+        } = &import.spec
+        else {
+            return Ok(());
+        };
+        let missing = match names.last().map(String::as_str) {
+            None | Some("?NONE") => None,
+            Some("?ALL") if exports_type(Some(construct_type)) => None,
+            Some("?ALL") => return refuse(format!("any {construct_type} constructs")),
+            Some(last) if !self.module_exports_construct(module_id, construct_type, last) => {
+                Some(last)
+            }
+            Some(_) => names
+                .iter()
+                .map(String::as_str)
+                .find(|name| !finds(module_id, construct_type, name)),
+        };
+        match missing {
+            None => Ok(()),
+            Some(name) => refuse(format!("the {construct_type} {name}")),
+        }
     }
 
     /// Get a module by ID.

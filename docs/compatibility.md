@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1714
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1761
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -174,18 +174,26 @@ the same fact. A `=` before anything else is an error, and so is one in a
 `load-facts` file. A list in an ordered fact is a call, so that in
 `(data (str-cat =(+ 1 2)))` the `=` is an argument, and the field is `"=3"`.
 
+The slots of a deftemplate may have any name: `(assert (task (if 1) (while 2)))`
+sets the slots `if` and `while` where the deftemplate `task` is visible. Where it
+is not, because it is in a module whose constructs are not imported, a fact of
+that name is an ordered one.
+
 As in CLIPS, neither a relation nor a deftemplate can be named `and`, `or`, `not`,
 `test`, `exists`, `forall`, `logical` or `object` (`[PATTERN1]`), and an ordered
 relation has no module: `(assert (MAIN::item 9))` is refused in facts and patterns
 (`[MODULDEF1]`). Both errors reject the construct and stop `load-facts`, while
-`assert-string` prints the notice and returns `FALSE`. The same goes for the
-qualified name of a deftemplate that the module cannot see, except that the error
-for a construct or a fact file says so instead of `[MODULDEF1]`.
+[`assert-string`](#dynamic-source-randomness-and-time) prints the notice and
+returns `FALSE`. The same goes for the qualified name of a deftemplate that the
+module cannot see, except that the error for a construct or a fact file says so
+instead of `[MODULDEF1]`.
 
 As in CLIPS, every fact of an `assert` command is parsed before any is
 asserted. A statically invalid field (an unknown function, an unknown slot, or
-a static multifield in a single slot) rejects the whole command. An evaluation
-error, such as `(/ 1 0)`, an unbound local variable or an undefined global,
+a static multifield in a single slot) rejects the whole command, and so does an
+`assert` without a fact (`[PRNTUTIL2]`) or a `bind` of an undefined global
+(`[GLOBLPSR1]`). An evaluation error, such as `(/ 1 0)` or a read of an unbound
+local variable or an undefined global,
 stops the command and keeps the facts it completed earlier. CLIPS 6.30 still
 inserts the failing fact: an ordered fact loses all of its fields (`(bad)`),
 and a template fact keeps its other slots while the failing slot holds an
@@ -222,7 +230,9 @@ slot's `cardinality` rejects the rule (`[CSTRNCHK1]`). As in CLIPS 6.30, an
 empty `(tags)` still loads when the minimum cardinality is above zero; it can
 never match a valid fact, so its `(not ...)` form is always satisfied. Ambiguous splits in multiple multislots produce every valid
 combination, in written slot-constraint order. Single-valued slots require one
-field constraint and cannot bind a named multifield capture.
+field constraint, which cannot start with a `$?` variable (`[TMPLTDEF2]` in
+CLIPS), but can compare with one, as described
+[below](#constraint-connectives).
 
 RHS assertions resolve declared templates in the rule's module, evaluate supplied
 values and missing dynamic defaults in template slot declaration order, and
@@ -287,7 +297,7 @@ that calls a function defined later. Ferric accepts it if a later form of the
 same load defines that function: it sets the caller aside and defines it right
 after that form, as if it had been written there. Nothing evaluated in between
 can use the caller, or a relation that only the caller names after the missing
-function. A previous deffunction of its name is dropped at once as for a
+function, but a `defmodule` can import it by name. A previous deffunction of its name is dropped at once as for a
 [rejected body](#rejected-redefinitions), and a rule set aside this way is
 installed after the rules it was written before. If another form defines the
 same deffunction, defrule or method while one is set aside, the newer definition
@@ -306,9 +316,10 @@ do not return it, and it cannot be retracted, modified, or duplicated, except
 that `(retract *)` removes it with every other fact until the next reset, as in
 CLIPS. Its fact index is 0, or higher after facts that defglobal initializers
 assert, and, as for CLIPS's slotless `initial-fact` deftemplate, `fact-slot-names` and
-`deftemplate-slot-names` of it are `()`. An `initial-fact` the host asserts
-through the engine API is an ordinary user fact with an ordinary index; CLIPS
-gives it index 0.
+`deftemplate-slot-names` of it are `()`. A pattern or fact that gives it a field,
+such as `(initial-fact 1)`, is therefore rejected. An `initial-fact` the host
+asserts through the engine API is an ordinary user fact with an ordinary index;
+CLIPS gives it index 0.
 
 ### Behavioral Notes
 
@@ -395,6 +406,25 @@ such as `nth$` or `if`, and every deffunction and generic agree with both. A fie
 whose literals leave it no value is rejected too, in every kind of condition
 (`[RULECSTR1]`): `1&2`, `1&1.0`, `?x&a&~a`, or `~a&~b` in a slot that allows only
 `a` and `b`. With alternatives, as in `a&b|c`, every one has to conflict.
+
+As in CLIPS, the first term of a field decides which of the two it is. A field that
+starts with `$?y` or `~$?y` is a multifield: `(o ~$?y)` matches any number of values
+that are not those of `$?y`. A field that starts with a test, also after a `~`, is one
+value, but may compare it with a `$?` variable of an earlier pattern, as in
+`:(> ?n 1)&~$?y`:
+
+- In a multislot or an ordered pattern that has no multifield, the value equals a
+  multifield that holds just this value.
+- Next to a multifield, no value equals a multifield, so that this `~$?y` always
+  holds.
+
+In a single-valued slot, every field is one value and equals no multifield. There
+`~$?y` always holds, and `$?y` is rejected, also with `&` after it. As the first of
+several alternatives it is accepted and never holds: `$?y|:(> ?n 1)` matches where
+the test does. A field that would have to equal a multifield, as in
+`:(> ?n 1)&$?y`, is rejected too (`[RULECSTR1]`) where a multislot has bound the
+variable: not if the multislot is only in another branch of an `or`, or inside an
+earlier `not`, `exists` or `forall`.
 
 ### Predicate and return-value constraints
 
@@ -796,8 +826,8 @@ activation order and the blocker history used for future activations.
 | `if`/`then`/`else` | Conditional execution; an unmatched condition without `else` returns `FALSE`. As in every condition, only the symbol `FALSE` is false: a void result is true |
 | `while` | Conditional loop with `do`, which is optional if a function call follows; returns `FALSE` and shares the configured per-activation action-loop budget |
 | `loop-for-count` | Inclusive count loop with a bare literal, variable, or expression bound, or `(?i end)` / `(?i start end)`, and a `do` as for `while`; returns `FALSE` and shares the configured per-activation action-loop budget |
-| `progn$` / `foreach` | Multifield iteration with element and index binding, or without either as `(progn$ <expression> <action>*)`; returns the last body value, `FALSE` for an empty collection, or no value after `break`; a value that is not a multifield is an error |
-| `switch`/`case`/`default` | Multi-branch dispatch; an unmatched value without `default` returns `FALSE` |
+| `progn$` / `foreach` | Multifield iteration with element and index binding, or without either as `(progn$ <expression> <action>*)`; there is no `do` keyword, so that a `do` before the actions is a SYMBOL without effect; returns the last body value, `FALSE` for an empty collection, or no value after `break`; a value that is not a multifield is an error |
+| `switch`/`case`/`default` | Multi-branch dispatch; an unmatched value without `default` returns `FALSE`. Two cases with the same expression, such as `1` and `01` but not `1` and `1.0`, are rejected at load (`[PRCDRPSR3]`). To CLIPS, an asserted fact that omits a slot is the same as one that spells out its default; Ferric does not see this if the default is dynamic or empty |
 | `break` | Exit the nearest enclosing loop or action fact query and continue after it |
 | `do-for-fact` | Iterate first matching fact |
 | `do-for-all-facts` | Iterate all matching facts |
@@ -846,7 +876,8 @@ multifield collection expressions, and query predicates cannot contain
 placement is rejected at load, including a `break` outside a loop in a rule's
 `test` CE or `:`/`=` pattern constraint (`[PRCDRPSR2]`). So is a `bind` of the
 variable of a surrounding `loop-for-count` (`[PRCDRPSR1]`), `progn$` or `foreach`
-(`[MULTIFUN2]`). `while` and `loop-for-count` return `FALSE`
+(`[MULTIFUN2]`), or of a member in the body of its fact query
+(`[FACTQPSR3]`), in conditions too. `while` and `loop-for-count` return `FALSE`
 after `break` as well as after normal completion.
 
 ### Prompt commands
@@ -1355,7 +1386,8 @@ A rule, deffunction or defmethod that names a defglobal its module cannot see,
 because it is undefined, defined later or not imported, is rejected at load
 (`[GLOBLPSR1]`). Deffacts fields and dynamic slot defaults may read a defglobal
 that is defined later, since they are evaluated later, but a `bind` in one needs
-its defglobal to exist already.
+its defglobal to exist already. So does a `bind` in a top-level command, which is
+refused before any of it runs.
 
 ```clp
 (defglobal ?*count* = 0)
@@ -1493,7 +1525,8 @@ values. Read-only matching contexts do not permit engine mutation.
 
 - Functions are registered in their defining module.
 - Calls from another module require `import`/`export`. As in CLIPS, a call with a
-  qualified name, such as `(UTILS::square 5)`, requires only the export:
+  qualified name, such as `(UTILS::square 5)`, requires only the export. Without
+  it, the construct is rejected at load (`[EXPRNPSR3]`):
 
 ```clp
 (defmodule UTILS (export deffunction ?ALL))
@@ -1759,6 +1792,7 @@ visibility, and focus-stack-driven execution.
 
 ```clp
 (defmodule SENSORS (export deftemplate reading))
+(deftemplate reading (slot value))
 (defmodule MAIN (import SENSORS deftemplate reading))
 ```
 
@@ -1774,6 +1808,12 @@ Supported construct types for import/export: `deftemplate`, `deffunction`,
 CLIPS does. `?NONE` stands for no construct. Another type, a type without a name,
 `?ALL` or `?NONE`, and anything beside `?ALL` or `?NONE` reject the `defmodule`,
 which then does not become current.
+
+As in CLIPS, an import by name needs the construct to exist and to be exported when
+the `defmodule` is loaded (`[MODULPSR1]`), so define the exporting module's
+constructs first. CLIPS checks only the last name of a list against the exports, and
+Ferric does the same: `(import A deftemplate hidden shown)` loads if A defines both
+and exports `shown`. The module still does not see `hidden`.
 
 As in CLIPS, a module can be defined only once: a second `defmodule` for it is
 rejected (`[CSTRCPSR4]`) and changes neither the module nor the current one. Only
@@ -2049,7 +2089,7 @@ NaN, and `=` is FALSE.
 | `str-index` | First substring position (1-indexed), FALSE if not found; empty needle returns length + 1 | `(str-index "" "abc")` => `4` |
 | `upcase` | Convert ASCII letters to uppercase (preserves type) | `(upcase [abc])` => `[ABC]`; `(upcase "é")` => `"é"` |
 | `lowcase` | Convert ASCII letters to lowercase (preserves type) | `(lowcase "HELLO")` => `"hello"` |
-| `str-compare` | Lexicographic comparison (-1, 0, or 1) | `(str-compare "a" "b")` => `-1` |
+| `str-compare` | Lexicographic comparison (-1, 0, or 1); an optional third argument limits it to that many leading bytes | `(str-compare "a" "b")` => `-1`; `(str-compare abcd abxy 2)` => `0` |
 | `string-to-field` | First CLIPS field of a STRING, SYMBOL or INSTANCE-NAME | `(string-to-field "42 rest")` => `42` |
 | `explode$` | Every CLIPS field of a STRING, as a multifield | `(explode$ "a \"b c\" 3")` => `(a "b c" 3)` |
 | `symbol-to-instance-name` | SYMBOL to INSTANCE-NAME | `(symbol-to-instance-name x)` => `[x]` |
@@ -2233,10 +2273,16 @@ not a SYMBOL stops the rule.
 |----------|----------|
 | `eval` | Evaluate the first expression in a STRING or SYMBOL and return its value |
 | `build` | Load the first construct in a STRING or SYMBOL; return TRUE or FALSE |
-| `assert-string`, `str-assert` | Assert the first fact in a STRING; return its address, or FALSE for a suppressed duplicate or, with a notice, a [conflicting](#exportimport) relation |
+| `assert-string`, `str-assert` | Assert the first fact in a STRING; return its address, FALSE for a suppressed duplicate, or FALSE after a notice for a fact that is refused |
 | `seed` | Set the random stream from one INTEGER seed; returns VOID |
 | `random` | Return an INTEGER, optionally within inclusive INTEGER bounds |
 | `time` | Return wall-clock seconds since the Unix epoch as a FLOAT |
+
+As in CLIPS, `assert-string` prints a notice on `werror` and returns FALSE if its
+text calls an unknown function, names an unknown slot, gives one slot twice or a
+single-valued slot not one value, or has another error that CLIPS finds when it
+reads the fact. A syntax error (`[PRNTUTIL2]`), a local variable (`[PRNTUTIL6]`) and
+an error while the fields are evaluated stop the rule instead.
 
 Dynamic source uses the active module and does not capture surrounding local
 variables or method-chain state. Normal expression, source-size, and execution
@@ -2580,7 +2626,7 @@ The following features are explicitly out of scope.
 | General cross-engine tie equivalence | Partial | Depth/breadth traversal and blocker history match the covered cases; identical negative/NCC node sharing remains a documented boundary, shared by LEX/MEA ties whose recency and specificity are also equal |
 | Truth maintenance (`logical` CE) | Explicitly rejected | Logical support is outside the current supported subset; no performance claim is implied |
 | More than four nested `not`/`exists`/`forall` operators | Not supported | Reduce combined source nesting depth |
-| File routers (`open` and file-backed logical-name I/O) | Not supported | `close` is a compatibility stub; use host I/O, captured output, `load-facts`, or `save-facts` |
+| File routers (`open` and file-backed logical-name I/O) | Not supported | `close` finds no open file and returns FALSE; use host I/O, captured output, `load-facts`, or `save-facts` |
 | Environment commands `load*`, `batch*`, `ppfact`, and `exit` outside the command line | Not supported | Drive loading, batching, and process lifetime from the host |
 | Remaining `ppdef*`, `list-def*`, and `undef*` commands | Not supported | See [Prompt commands](#prompt-commands) for the implemented ones; construct-list getters are listed in §16.10 |
 | Legacy aliases `mv-append`, `str-implode`, `wordp`, `subset` | Not supported | Use `create$`, `implode$`, `symbolp`, and `subsetp` |
