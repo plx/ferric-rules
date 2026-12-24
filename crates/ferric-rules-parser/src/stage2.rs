@@ -2463,16 +2463,17 @@ fn interpret_slot_override(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
 ///
 /// If it is a template fact, its fields are slots, and a `=` in one of them
 /// introduces a call. In an ordered fact the same list is a call, in which `=`
-/// is an argument. Only the loader knows the templates, so the symbol stays.
+/// is an argument, and a `=` before the list introduces it. Only the loader knows
+/// the templates, so the symbol stays in both places.
 fn interpret_asserted_fact(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
     let Some([relation, fields @ ..]) = expr.as_list() else {
         return Err(InterpretError::expected("fact (list)", expr.span()));
     };
-    let fields = asserted_values(fields)?;
+    asserted_values(fields)?;
     Ok(ActionExpr::FunctionCall(FunctionCall {
         name: asserted_relation(relation)?.to_owned(),
         args: fields
-            .into_iter()
+            .iter()
             .map(interpret_asserted_field)
             .collect::<Result<_, _>>()?,
         span: expr.span(),
@@ -6436,7 +6437,7 @@ mod tests {
             (call.name, call.args.len())
         };
         let assertion = call("(assert (t (v =(f)) =(g)))");
-        assert_eq!(slot(&assertion, &[0]), ("t".to_owned(), 2));
+        assert_eq!(slot(&assertion, &[0]), ("t".to_owned(), 3));
         assert_eq!(slot(&assertion, &[0, 0]), ("v".to_owned(), 2));
         // An `assert` that holds no facts can only be a slot of that name.
         for values in ["1", "=(f)", "(and TRUE FALSE)"] {

@@ -4,8 +4,9 @@
 //! **The `=` before a call in a slot.** CLIPS reads `(assert (t (v =(f))))` as the
 //! slot `v` with the value of `(f)` if `t` is a template, and otherwise as an
 //! ordered fact with the value that `v` returns for the arguments `=` and `(f)`.
-//! The parser keeps the symbol, and it is dropped here. Wherever a list can only
-//! be a slot, the parser has dropped it already.
+//! The parser keeps the symbol, and it is dropped here. So is one before a field of
+//! an ordered fact, which no slot can have. Wherever a list can only be a slot,
+//! the parser has dropped it already.
 //!
 //! **Module qualifiers.** CLIPS refuses every `(assert (M::r ...))`. Ferric accepts
 //! one that names a deftemplate. An ordered relation has no module, so that no
@@ -34,7 +35,7 @@ pub(crate) enum RefusedRelation {
 
 impl Engine {
     /// Check the facts that `expression` asserts, and drop the `=` before each
-    /// call that supplies a slot of one.
+    /// call that supplies a value of one.
     pub(crate) fn read_asserted_facts<'a>(
         &self,
         expression: &'a ActionExpr,
@@ -217,7 +218,14 @@ impl Engine {
                 continue;
             };
             if self.resolve_template_id(&fact.name, module).is_err() {
+                drop_equals(&mut fact.args)?;
                 continue;
+            }
+            if let Some(span) = fact.args.iter().find_map(equals_sign) {
+                return Err(Self::compile_error_at(
+                    &span,
+                    "[PRNTUTIL2] Syntax Error: Check appropriate syntax for deftemplate pattern: template facts require named slots",
+                ));
             }
             for slot in &mut fact.args {
                 if let ActionExpr::FunctionCall(slot) = slot {
@@ -239,7 +247,8 @@ fn asserted_facts(call: &FunctionCall) -> impl Iterator<Item = &FunctionCall> {
     })
 }
 
-/// Drop each `=` in the values of a slot. Only a call may follow one.
+/// Drop each `=` in the values of an ordered fact or slot. Only a call may follow
+/// one.
 fn drop_equals(values: &mut Vec<ActionExpr>) -> Result<(), LoadError> {
     let misplaced = values.iter().enumerate().find_map(|(index, value)| {
         let span = equals_sign(value)?;

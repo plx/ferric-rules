@@ -17632,6 +17632,16 @@
         "progn$",
         "any-factp"
       ]
+    },
+    {
+      "path": "facts/527_equals_before_a_slot_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "assert",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
     }
   ]
 }
