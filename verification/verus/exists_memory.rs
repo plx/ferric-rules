@@ -8,7 +8,7 @@
 //!    `remove_parent_token` preserve it; `remove_support` preserves it unless
 //!    it reports the N->0 transition for a satisfied parent, and the rete's
 //!    reaction to that report (`remove_satisfied`, rete.rs
-//!    `exists_handle_retraction`) restores it.
+//!    `apply_exists_retraction`) restores it.
 //! 2. Counts: `add_support` returns `|support(p) + {f}|`, `remove_support`
 //!    returns `(|support(p) - {f}|, f in support(p))`, `support_count`
 //!    returns `|support(p)|` (0 for an untracked parent).
@@ -35,7 +35,7 @@
 //!
 //! Caller protocol (precondition, enforced by `ReteNetwork`): `set_satisfied`
 //! is only called for a parent with non-empty support (rete.rs
-//! `exists_left_activate` / `exists_right_activate` call it right after
+//! `exists_left_activate` / `support_parent` call it right after
 //! `add_support`).
 //!
 //! Known gaps: model fidelity is checked by review (each spec function cites

@@ -64,6 +64,7 @@ mod introspection;
 pub mod loader;
 mod matching;
 pub mod modules;
+mod pattern_path;
 pub mod qualified_name;
 mod query_cursor;
 mod query_source_order;

@@ -52,8 +52,8 @@
 //!   `fields[index]`. For the four ordered key comparisons, the slot-pair
 //!   and offset tests and `Any`, the read bound (and `test_extent` of
 //!   `Any`) is by inspection of `alpha::evaluate_field_test` and
-//!   sequence.rs:380-402.
-//! * `needs[t] >= 1` (`test_extent` saturating-adds one, sequence.rs:401).
+//!   sequence.rs:407-429.
+//! * `needs[t] >= 1` (`test_extent` saturating-adds one, sequence.rs:428).
 //!
 //! Model abstractions (each fixed by the production code it stands for):
 //!
@@ -105,7 +105,7 @@ pub open spec fn is_multi(f: Field) -> bool {
 }
 
 /// Models one logical field of a split, `FieldRef`
-/// (crates/ferric-rules-core/src/sequence.rs:520), by position: the values
+/// (crates/ferric-rules-core/src/sequence.rs:547), by position: the values
 /// `offset..offset + length` of segment `segment`'s source
 /// (`FieldRef::Single(&values[offset])` has `length == 1`, `multi == false`).
 pub struct Placed {
@@ -115,7 +115,7 @@ pub struct Placed {
     pub multi: bool,
 }
 
-/// Models `SplitEvent` (crates/ferric-rules-core/src/sequence.rs:372);
+/// Models `SplitEvent` (crates/ferric-rules-core/src/sequence.rs:399);
 /// `Match` carries the split's capture lengths (`SplitView::lengths`) and
 /// the logical fields of the view handed to the visitor (the `FieldRef`
 /// part of `SplitView::fields`, which `SplitView::get` and `capture` read).
@@ -124,7 +124,7 @@ pub ghost enum Ev {
     Match(Seq<usize>, Seq<Placed>),
 }
 
-/// Models `SplitSearch` (crates/ferric-rules-core/src/sequence.rs:415).
+/// Models `SplitSearch` (crates/ferric-rules-core/src/sequence.rs:442).
 /// `segments[s]` is `plan.segments[s].fields`, `needs` is `needs`,
 /// `sources[s]` is `(values.len(), extra)` of `sources[s]`, `fields` is the
 /// `FieldRef` part of `split.fields` and `lengths` is `split.lengths`.
@@ -168,7 +168,7 @@ pub open spec fn pfx_computes<P: Fn(&Vec<Placed>, usize, bool) -> bool>(
         call_ensures(pfx, (s, c, d), r) ==> r == pf(s@, c as nat, d)
 }
 
-/// Spec of `ready_tests_pass` (crates/ferric-rules-core/src/sequence.rs:432).
+/// Spec of `ready_tests_pass` (crates/ferric-rules-core/src/sequence.rs:459).
 pub open spec fn ready(
     needs: Seq<usize>,
     holds: spec_fn(nat, Seq<Placed>) -> bool,
@@ -216,7 +216,7 @@ pub open spec fn all_single_from(fs: Seq<Field>, from: int) -> bool {
 
 /// Events emitted by `place(seg, field, offset, extra, checked)` from a
 /// split holding `fields` and `lengths`; follows the loop of
-/// crates/ferric-rules-core/src/sequence.rs:450 `place`, one recursive step
+/// crates/ferric-rules-core/src/sequence.rs:462 `place`, one recursive step
 /// per loop iteration.
 pub open spec fn spec_place(
     segs: Seq<Seq<Field>>,
@@ -304,7 +304,7 @@ pub open spec fn spec_place(
 }
 
 /// Events of the capture loop `for length in (shortest..=extra).rev()`
-/// (crates/ferric-rules-core/src/sequence.rs:491), from `length` down.
+/// (crates/ferric-rules-core/src/sequence.rs:518), from `length` down.
 pub open spec fn spec_tries(
     segs: Seq<Seq<Field>>,
     srcs: Seq<(usize, usize)>,
@@ -395,7 +395,7 @@ pub open spec fn singles_from(fs: Seq<Field>, from: int) -> nat
 impl SplitSearch {
     /// What `search_with_prefix` establishes before calling `place`: one
     /// source per segment, each with the `extra` that `segment_extra`
-    /// (crates/ferric-rules-core/src/sequence.rs:406) reported for it.
+    /// (crates/ferric-rules-core/src/sequence.rs:433) reported for it.
     pub open spec fn wf(&self) -> bool {
         &&& self.segments@.len() == self.sources@.len()
         &&& forall|s: int|
@@ -407,7 +407,7 @@ impl SplitSearch {
     }
 
     /// Models `SplitSearch::ready_tests_pass`
-    /// (crates/ferric-rules-core/src/sequence.rs:432): the `all` over the
+    /// (crates/ferric-rules-core/src/sequence.rs:459): the `all` over the
     /// zipped tests and needs is the loop, and the call of `prefix` follows
     /// a passing loop (`&&` short-circuit).
     pub fn ready_tests_pass<E: Fn(usize, &Vec<Placed>) -> bool, P: Fn(
@@ -462,7 +462,7 @@ impl SplitSearch {
     }
 
     /// Models `fields[field + 1..].iter().all(|field| *field == Single)`
-    /// (crates/ferric-rules-core/src/sequence.rs:487).
+    /// (crates/ferric-rules-core/src/sequence.rs:514).
     pub fn last_capture(fields: &Vec<Field>, from: usize) -> (r: bool)
         ensures
             r == all_single_from(fields@, from as int),
@@ -485,7 +485,7 @@ impl SplitSearch {
         true
     }
 
-    /// Models `SplitSearch::place` (crates/ferric-rules-core/src/sequence.rs:450).
+    /// Models `SplitSearch::place` (crates/ferric-rules-core/src/sequence.rs:477).
     /// The visitor is abstracted to appending events to the ghost `log`
     /// (it never breaks); see the module documentation.
     pub fn place<E: Fn(usize, &Vec<Placed>) -> bool, P: Fn(&Vec<Placed>, usize, bool) -> bool>(
@@ -2142,7 +2142,7 @@ pub proof fn lemma_tries(
 // `segment_extra`, `search_with_prefix`, and the main theorem
 // ===========================================================================
 
-/// Spec of `segment_extra` (crates/ferric-rules-core/src/sequence.rs:406):
+/// Spec of `segment_extra` (crates/ferric-rules-core/src/sequence.rs:433):
 /// the values a segment's captures share, or `None` when its single fields
 /// cannot fit (or, without captures, do not fill) the source.
 pub open spec fn spec_segment_extra(fs: Seq<Field>, len: usize) -> Option<usize> {
@@ -2172,7 +2172,7 @@ pub proof fn lemma_singles_bound(fs: Seq<Field>, f: int)
     }
 }
 
-/// Models `segment_extra` (crates/ferric-rules-core/src/sequence.rs:406);
+/// Models `segment_extra` (crates/ferric-rules-core/src/sequence.rs:433);
 /// `len` is `values.len()` and the `filter(..).count()` is the loop.
 pub fn segment_extra(fields: &Vec<Field>, len: usize) -> (r: Option<usize>)
     ensures
@@ -2276,7 +2276,7 @@ pub proof fn theorem_search(
 )
     requires
         local(needs, holds),
-        // `test_extent` is at least 1 (crates/ferric-rules-core/src/sequence.rs:401).
+        // `test_extent` is at least 1 (crates/ferric-rules-core/src/sequence.rs:428).
         forall|t: int| 0 <= t < needs.len() ==> #[trigger] needs[t] >= 1,
     ensures
         ({
@@ -2360,7 +2360,7 @@ pub proof fn theorem_search(
 }
 
 /// Models `SequencePattern::search_with_prefix`
-/// (crates/ferric-rules-core/src/sequence.rs:265). `source_lens[s]` stands
+/// (crates/ferric-rules-core/src/sequence.rs:292). `source_lens[s]` stands
 /// for `segment_values(segments[s].source, fact)` (its length, or `None`);
 /// `needs` is the plan's tests mapped through `test_extent`.
 pub fn search_with_prefix<E: Fn(usize, &Vec<Placed>) -> bool, P: Fn(&Vec<Placed>, usize, bool) -> bool>(

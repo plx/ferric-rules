@@ -1,10 +1,7 @@
 //! A [`MatchHost`] for core tests: scripted test CEs and a log of the calls.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-
 use super::{MatchHost, NetworkDrive, PredicateMatch, ReteNetwork};
-use crate::{FactBase, FactId, RuleId};
+use crate::{AtomKey, ExpressionKey, ExpressionToken, FactBase, FactId, RuleId};
 
 /// Owns a network and its facts. A test CE passes unless its rule and
 /// condition index are listed in `failing`.
@@ -84,10 +81,12 @@ impl MatchHost for TestHost {
     }
 
     /// Tests with the same condition indices are the same expression.
-    fn test_identity(&self, _rule: RuleId, condition_indices: &[u32]) -> Option<u64> {
-        let mut state = DefaultHasher::new();
-        condition_indices.hash(&mut state);
-        Some(state.finish())
+    fn test_identity(&self, _rule: RuleId, condition_indices: &[u32]) -> Option<ExpressionKey> {
+        let index = |&index| ExpressionToken::Constant(AtomKey::Integer(i64::from(index)));
+        let indices = condition_indices.iter().map(index);
+        Some(ExpressionKey::list(
+            indices.map(ExpressionKey::new).collect(),
+        ))
     }
 
     fn auto_focus(&mut self, rule: RuleId) {

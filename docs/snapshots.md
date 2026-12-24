@@ -25,7 +25,14 @@ of persisting a handle. See [host-api.md](host-api.md).
 
 ## Versions and application updates
 
-The current schema is 15. Native comparison tests store the CLIPS function they
+The current schema is 16. The compiled network retains its pattern nodes: where
+each pattern belongs in CLIPS's pattern network, how old its branches are, and
+which conditions a fact enters from it. Facts asserted and rules added after
+restoring therefore activate rules in the same order as uninterrupted execution.
+Schema 15 lacks these nodes and is rejected with
+`UnsupportedVersion(15)`.
+
+Native comparison tests store the CLIPS function they
 replace and an integer offset for each operand, and each test CE stores whether
 it has a recency position of its own. Schema 14 stored tests with other results
 and lacks these positions, and is rejected with `UnsupportedVersion(14)`.
@@ -133,7 +140,7 @@ Every format uses the same binary envelope, including JSON:
 | Bytes | Meaning |
 | --- | --- |
 | 0–7 | Magic `FERRIC\0S` |
-| 8–9 | Little-endian schema version (`15`) |
+| 8–9 | Little-endian schema version (`16`) |
 | 10 | Codec: JSON `1`, CBOR `2` (`0`, `3`, `4` were removed codecs) |
 | 11 | Capability flags (`0`; unknown flags are rejected) |
 | 12–19 | Little-endian payload byte length |
@@ -212,8 +219,9 @@ and indexes; template slot types, allowed values, ranges, cardinalities, default
 and indexes; module and construct
 ownership; runtime rule metadata; graph ancestry and memory ownership; exact
 positive joins and their bindings; complete negative/exists support and NCC
-ownership; token reverse indexes; activation identity, chronology, recency and
-strategy keys; and compiler-cache references. It rejects unfinished predicate
+ownership; the numbers, branches and subscribers of pattern nodes; token reverse
+indexes; activation identity, chronology, recency and strategy keys; and
+compiler-cache references. It rejects unfinished predicate
 work. Historical predicate outcomes are retained, since re-evaluating a predicate
 against globals changed later would alter refraction and resume behavior.
 Dynamic default expressions receive the same value-identity and depth checks as

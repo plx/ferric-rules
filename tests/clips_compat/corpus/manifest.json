@@ -15544,6 +15544,278 @@
           "diagnostics": []
         }
       }
+    },
+    {
+      "path": "patterns/478_later_rule_on_older_pattern_depth.clp",
+      "level": "basic",
+      "covers": [
+        "pattern-network",
+        "ordered",
+        "activation-order",
+        "depth"
+      ]
+    },
+    {
+      "path": "patterns/478_later_rule_on_older_pattern_breadth.clp",
+      "level": "basic",
+      "covers": [
+        "pattern-network",
+        "ordered",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_two_field_pattern_nodes_depth.clp",
+      "level": "boundary",
+      "covers": [
+        "pattern-network",
+        "ordered",
+        "activation-order",
+        "depth"
+      ]
+    },
+    {
+      "path": "patterns/478_two_field_pattern_nodes_breadth.clp",
+      "level": "boundary",
+      "covers": [
+        "pattern-network",
+        "ordered",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_ordered_pattern_tree_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "pattern-network",
+        "ordered",
+        "multifield",
+        "activation-order",
+        "depth"
+      ]
+    },
+    {
+      "path": "patterns/478_ordered_pattern_tree_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "pattern-network",
+        "ordered",
+        "multifield",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_template_slot_source_order_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "pattern-network",
+        "deftemplate",
+        "template-slot-order",
+        "multislot",
+        "activation-order",
+        "depth"
+      ]
+    },
+    {
+      "path": "patterns/478_template_slot_source_order_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "pattern-network",
+        "deftemplate",
+        "template-slot-order",
+        "multislot",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_joined_variable_has_its_own_pattern_breadth.clp",
+      "level": "boundary",
+      "covers": [
+        "pattern-network",
+        "join-shared-variable",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_pattern_awaits_its_turn_breadth.clp",
+      "level": "boundary",
+      "covers": [
+        "pattern-network",
+        "not",
+        "exists",
+        "join",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_retraction_reverses_pattern_order_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "pattern-network",
+        "not",
+        "retract",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_constraint_expressions_tell_patterns_apart_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "pattern-network",
+        "predicate-constraint",
+        "return-value-constraint",
+        "or-constraint",
+        "not-constraint",
+        "deffunction",
+        "defglobal",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_same_fact_comparisons_tell_patterns_apart_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "pattern-network",
+        "deftemplate",
+        "multislot",
+        "repeated-template-variable",
+        "predicate-constraint",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_empty_multislot_pattern_order_breadth.clp",
+      "level": "boundary",
+      "covers": [
+        "pattern-network",
+        "deftemplate",
+        "multislot",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_redefined_rule_renews_its_pattern_breadth.clp",
+      "level": "boundary",
+      "covers": [
+        "pattern-network",
+        "redefinition",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_leading_negations_share_equal_patterns_breadth.clp",
+      "level": "boundary",
+      "covers": [
+        "pattern-network",
+        "not",
+        "return-value-constraint",
+        "multifield",
+        "activation-order",
+        "breadth",
+        "reset"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_split_matches_interleave_rules_breadth.clp",
+      "level": "basic",
+      "covers": [
+        "pattern-network",
+        "multifield-split",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_split_matches_interleave_patterns_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "pattern-network",
+        "multifield-split",
+        "multifield-join",
+        "not",
+        "exists",
+        "activation-order",
+        "depth"
+      ]
+    },
+    {
+      "path": "patterns/478_template_split_matches_interleave_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "pattern-network",
+        "deftemplate",
+        "multislot",
+        "multifield-split",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_split_retraction_order_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "pattern-network",
+        "multifield-split",
+        "not",
+        "ncc",
+        "retract",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_query_and_loop_variable_names_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "pattern-network",
+        "predicate-constraint",
+        "fact-query",
+        "progn$",
+        "foreach",
+        "loop-for-count",
+        "activation-order",
+        "breadth"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/478_query_templates_tell_patterns_apart_depth.clp",
+      "level": "interaction",
+      "covers": [
+        "pattern-network",
+        "predicate-constraint",
+        "fact-query",
+        "defmodule",
+        "auto-focus",
+        "activation-order",
+        "depth"
+      ]
     }
   ]
 }

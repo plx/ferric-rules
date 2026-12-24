@@ -130,15 +130,22 @@ suspended in that module and leaves MAIN current. The resume test continues the
 run after restoration and checks that it ends in the module it was suspended in.
 Schema 13 bytes remain unchanged and are explicitly rejected.
 
-`schema-15.cbor` is the current format. Its source adds dormant rules whose
+`schema-15.cbor` preserves the previous format. Its source adds dormant rules whose
 comparisons compile to a join test and to a slot test. New facts after
 restoration check that both keep their function and the offset of each operand.
 Another dormant rule has a test CE with an absence position of its own, which
 the LEX/MEA order of the restored rules depends on.
 Schema 14 bytes remain unchanged and are explicitly rejected.
 
-Regenerate schema 15 only after an intentional change to its unreleased layout:
+`schema-16.cbor` is the current format. Its source adds dormant rules with
+different patterns over one relation, two of which match a fact in several ways
+and one of which queries another template.
+The resume test asserts such facts, installs a rule that shares a restored
+pattern, and checks that the rules activate in the CLIPS order.
+Schema 15 bytes remain unchanged and are explicitly rejected.
+
+Regenerate schema 16 only after an intentional change to its unreleased layout:
 
 ```sh
-cargo test -p ferric-rules-runtime --features serde regenerate_schema_fifteen_fixture -- --ignored
+cargo test -p ferric-rules-runtime --features serde regenerate_schema_sixteen_fixture -- --ignored
 ```

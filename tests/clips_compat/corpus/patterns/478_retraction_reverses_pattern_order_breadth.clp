@@ -1,0 +1,7 @@
+(defrule r1 (go) (not (b ?)) => (printout t "r1" crlf))
+(defrule r2 (go) (not (b 1)) => (printout t "r2" crlf))
+(defrule r3 (k ?v) (not (b ?v)) => (printout t "r3" crlf))
+(defrule r4 (go) (not (b ~5)) => (printout t "r4" crlf))
+(defrule r5 (k ?v) (not (b 1)) => (printout t "r5" crlf))
+(defrule zap (declare (salience 5)) ?f <- (b 1) => (retract ?f))
+(deffacts d (go) (k 1) (b 1))

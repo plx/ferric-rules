@@ -7,7 +7,10 @@
 
 use std::ops::ControlFlow;
 
-use super::{capture_join_matches, evaluate_join_fields, evaluate_pattern, ready_join_tests};
+use super::{
+    capture_join_matches, evaluate_join_fields, evaluate_pattern, first_split, ready_join_tests,
+    SplitLengths,
+};
 use crate::alpha::get_slot_value;
 use crate::beta::{JoinTest, JoinTestType};
 use crate::binding::BindingSet;
@@ -48,33 +51,39 @@ pub(super) fn evaluate_negated_pattern(
 ) -> bool {
     match sequence {
         _ if !can_be_error(tests) => evaluate_pattern(fact, token, tests, sequence),
-        Some(sequence) => any_negated_split_matches(fact, token, tests, sequence),
+        Some(sequence) => first_blocking_split(fact, token, tests, sequence).is_some(),
         None => evaluate_negated_join(fact, token, tests),
     }
 }
 
-fn any_negated_split_matches(
+/// The capture lengths of the first split of `fact` that blocks `token` at a
+/// negated pattern: [`first_split`] with the errors of join tests as matches.
+pub(super) fn first_blocking_split(
     fact: &Fact,
     token: &Token,
     tests: &[JoinTest],
     sequence: &SequencePattern,
-) -> bool {
+) -> Option<SplitLengths> {
+    if !can_be_error(tests) {
+        return first_split(fact, token, tests, sequence);
+    }
     let bindings = &token.bindings;
-    sequence
-        .search_with_prefix(
-            fact,
-            &mut |split, checked, complete| {
-                ready_join_tests(split, checked, complete, tests)
-                    .all(|test| negated_split_can_match(split, bindings, tests, test))
-            },
-            &mut |event| match event {
-                SplitEvent::Match(split) if negated_split_matches(split, bindings, tests) => {
-                    ControlFlow::Break(())
-                }
-                SplitEvent::Match(_) | SplitEvent::Step => ControlFlow::Continue(()),
-            },
-        )
-        .is_break()
+    match sequence.search_with_prefix(
+        fact,
+        &mut |split, checked, complete| {
+            ready_join_tests(split, checked, complete, tests)
+                .all(|test| negated_split_can_match(split, bindings, tests, test))
+        },
+        &mut |event| match event {
+            SplitEvent::Match(split) if negated_split_matches(split, bindings, tests) => {
+                ControlFlow::Break(split.lengths.clone())
+            }
+            SplitEvent::Match(_) | SplitEvent::Step => ControlFlow::Continue(()),
+        },
+    ) {
+        ControlFlow::Break(lengths) => Some(lengths),
+        ControlFlow::Continue(()) => None,
+    }
 }
 
 /// [`evaluate_negated_pattern`] for a pattern without a sequence plan.

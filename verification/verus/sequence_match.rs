@@ -111,7 +111,7 @@
 //! * This is a model: no theorem here is about the production code. The Kani
 //!   refinement in kani_refinement.rs links only the helpers listed above,
 //!   on bounded inputs; the search loop itself is not machine-linked.
-//! * `validate`, `project` (sequence.rs:302), `physical_selector`/
+//! * `validate`, `project` (sequence.rs:329), `physical_selector`/
 //!   `physical_test` and the copy-on-read capture cache are not modelled.
 //! * `Step` events are specified only through the work bound, not by their
 //!   exact positions; when the visitor breaks, the matches already reported
@@ -427,7 +427,7 @@ impl<'a> SplitView<'a> {
         lvals(self.fields@)
     }
 
-    // Models crates/ferric-rules-core/src/sequence.rs:544 fn get (minus the
+    // Models crates/ferric-rules-core/src/sequence.rs:571 fn get (minus the
     // capture copy: the borrowed field is returned and compared in place).
     pub fn get(&self, slot: &Slot) -> (r: Option<FieldRef<'a>>)
         ensures
@@ -522,8 +522,8 @@ fn values_eq(xs: &[Val], ys: &[Val]) -> (r: bool)
 // Models the `slot_value.structural_eq(other_value)` comparison of the
 // `EqualSlot` arm, crates/ferric-rules-core/src/alpha.rs:881 (in fn
 // evaluate_field_test_inner), on the values crates/ferric-rules-core/src/
-// sequence.rs:544 fn get returns: a capture reads as the multifield of its
-// values (sequence.rs:602 fn capture).
+// sequence.rs:571 fn get returns: a capture reads as the multifield of its
+// values (sequence.rs:629 fn capture).
 fn field_eq(a: FieldRef, b: FieldRef) -> (r: bool)
     ensures
         r == lval_eq(a.lval(), b.lval()),
@@ -649,7 +649,7 @@ fn evaluate_field_test(test: &Test, split: &SplitView) -> (r: bool)
     }
 }
 
-// Models the `index` closure of crates/ferric-rules-core/src/sequence.rs:381
+// Models the `index` closure of crates/ferric-rules-core/src/sequence.rs:408
 // (in fn test_extent).
 fn index(slot: &Slot) -> (r: usize)
     ensures
@@ -661,7 +661,7 @@ fn index(slot: &Slot) -> (r: usize)
     }
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:380 fn test_extent.
+// Models crates/ferric-rules-core/src/sequence.rs:407 fn test_extent.
 fn test_extent(test: &Test) -> (r: usize)
     ensures
         r == sat(extent(*test)),
@@ -728,7 +728,7 @@ fn test_extent(test: &Test) -> (r: usize)
 // Spec: the declarative meaning of a split
 // ===================================================================
 
-// What `segment_values` (sequence.rs:606) yields for a source.
+// What `segment_values` (sequence.rs:633) yields for a source.
 pub open spec fn seg_values(source: Source, fact: Fact) -> Option<Seq<Val>> {
     match source {
         Source::Ordered => match fact {
@@ -853,7 +853,7 @@ pub open spec fn proj_segs_from(segs: Seq<Segment>, fact: Fact, s: int, lens: Se
 
 /// The logical projection of `fact` under the capture lengths `lens`, or
 /// `None` when `lens` is not a split of `fact` (the meaning of
-/// sequence.rs:302 fn project).
+/// sequence.rs:329 fn project).
 pub open spec fn project(pat: Pattern, fact: Fact, lens: Seq<usize>) -> Option<Seq<LVal>> {
     if pat.segments@.len() == 0 {
         None
@@ -1446,7 +1446,7 @@ proof fn lemma_prune(tests: Seq<Test>, needs: Seq<usize>, ordered: bool, p: Seq<
 
 // TRUSTED: vstd has no specification for `core::slice::from_ref`. This
 // wrapper only states its documented std behaviour (a one-element slice
-// aliasing `value`); production uses it at sequence.rs:612 and :616.
+// aliasing `value`); production uses it at sequence.rs:639 and :616.
 #[verifier::external_body]
 fn slice_from_ref<'a>(value: &'a Val) -> (r: &'a [Val])
     ensures
@@ -1455,7 +1455,7 @@ fn slice_from_ref<'a>(value: &'a Val) -> (r: &'a [Val])
     std::slice::from_ref(value)
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:606 fn segment_values.
+// Models crates/ferric-rules-core/src/sequence.rs:633 fn segment_values.
 fn segment_values<'a>(source: &Source, fact: &'a Fact) -> (r: Option<&'a [Val]>)
     ensures
         r matches Some(values) ==> seg_values(*source, *fact) == Some(values@),
@@ -1485,7 +1485,7 @@ fn segment_values<'a>(source: &Source, fact: &'a Fact) -> (r: Option<&'a [Val]>)
     }
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:406 fn segment_extra.
+// Models crates/ferric-rules-core/src/sequence.rs:433 fn segment_extra.
 fn segment_extra(fields: &Vec<Field>, values: &[Val]) -> (r: Option<usize>)
     ensures
         r matches Some(e) ==> e + singles_from(fields@, 0) == values@.len() && (multis_from(
@@ -1525,7 +1525,7 @@ fn segment_extra(fields: &Vec<Field>, values: &[Val]) -> (r: Option<usize>)
     }
 }
 
-// Models the `last` computation of crates/ferric-rules-core/src/sequence.rs:487
+// Models the `last` computation of crates/ferric-rules-core/src/sequence.rs:514
 // (in fn place): `fields[start..].iter().all(|field| *field == Single)`.
 fn only_singles_after(fields: &Vec<Field>, start: usize) -> (r: bool)
     requires
@@ -1549,7 +1549,7 @@ fn only_singles_after(fields: &Vec<Field>, start: usize) -> (r: bool)
 }
 
 // Models the `split.lengths.clone()` a recording visitor makes (e.g.
-// crates/ferric-rules-core/src/rete.rs:2951, in fn sequence_matches).
+// crates/ferric-rules-core/src/rete.rs:3279, in fn sequence_matches).
 fn copy_lengths(lengths: &Vec<usize>) -> (r: Vec<usize>)
     ensures
         r@ == lengths@,
@@ -1570,7 +1570,7 @@ fn copy_lengths(lengths: &Vec<usize>) -> (r: Vec<usize>)
     out
 }
 
-/// A concrete `visit` callback (the `visit` argument of sequence.rs:265
+/// A concrete `visit` callback (the `visit` argument of sequence.rs:292
 /// fn search_with_prefix): records every match's capture lengths and, at
 /// every `Step`, how many matches preceded it. It breaks on a match when
 /// `stop_on_match` (as `admits` does) and on a step once `step_budget`
@@ -1605,8 +1605,8 @@ pub open spec fn visit_ok(pat: Pattern, fact: Fact, v0: Visitor, v1: Visitor, le
 
 impl Visitor {
     // Models the `SplitEvent::Match` arm of a caller's `visit` closure, e.g.
-    // crates/ferric-rules-core/src/sequence.rs:343 (in fn admits) and
-    // crates/ferric-rules-core/src/rete.rs:2944 (in fn sequence_matches).
+    // crates/ferric-rules-core/src/sequence.rs:370 (in fn admits) and
+    // crates/ferric-rules-core/src/rete.rs:3272 (in fn sequence_matches).
     pub fn on_match(&mut self, lengths: &Vec<usize>) -> (stop: bool)
         ensures
             final(self).matches@.len() == old(self).matches@.len() + 1,
@@ -1657,7 +1657,7 @@ pub open spec fn measure(segs: Seq<Segment>, s: int, f: int) -> int {
     width(segs) - fields_upto(segs, s) - f + segs.len() - s
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:415 struct SplitSearch
+// Models crates/ferric-rules-core/src/sequence.rs:442 struct SplitSearch
 // (without the `prefix` filter, i.e. as used by `search`). `work` is ghost
 // instrumentation with no production counterpart: it counts the iterations
 // of `place`'s loop, i.e. the search effort that the work-bound theorem
@@ -1714,7 +1714,7 @@ impl<'a> SplitSearch<'a> {
         &&& linked(*self.plan, *self.split.fact, self.split.lengths@, p, s, f, o)
     }
 
-    // Models crates/ferric-rules-core/src/sequence.rs:432 fn ready_tests_pass
+    // Models crates/ferric-rules-core/src/sequence.rs:459 fn ready_tests_pass
     // (the `prefix` filter is absent, i.e. always true, as in `search`).
     fn ready_tests_pass(&self, checked: usize, complete: bool) -> (r: bool)
         requires
@@ -1986,7 +1986,7 @@ proof fn lemma_measure_pos(segs: Seq<Segment>, s: int, f: int)
 // ===================================================================
 
 impl<'a> SplitSearch<'a> {
-    // Models crates/ferric-rules-core/src/sequence.rs:450 fn place.
+    // Models crates/ferric-rules-core/src/sequence.rs:477 fn place.
     fn place(
         &mut self,
         segment0: usize,
@@ -2460,8 +2460,8 @@ impl<'a> SplitSearch<'a> {
 // Entry points and theorems
 // ===================================================================
 
-// Models crates/ferric-rules-core/src/sequence.rs:265 fn search_with_prefix
-// with the always-true prefix filter, i.e. sequence.rs:250 fn search. The
+// Models crates/ferric-rules-core/src/sequence.rs:292 fn search_with_prefix
+// with the always-true prefix filter, i.e. sequence.rs:277 fn search. The
 // result is production's `ControlFlow::is_break()` paired with a ghost
 // component (erased; no production counterpart): the number of `place`
 // loop iterations the search ran.
@@ -2574,7 +2574,7 @@ pub fn search(plan: &Pattern, fact: &Fact, visitor: &mut Visitor) -> (r: (bool, 
 }
 
 /// Every matching split, in the order the search reports them.
-// Models crates/ferric-rules-core/src/sequence.rs:359 fn matches (the
+// Models crates/ferric-rules-core/src/sequence.rs:386 fn matches (the
 // collect-everything visitor over `search`).
 pub fn search_all(plan: &Pattern, fact: &Fact) -> (r: Vec<Vec<usize>>)
     requires
@@ -2609,7 +2609,7 @@ pub fn search_all(plan: &Pattern, fact: &Fact) -> (r: Vec<Vec<usize>>)
     visitor.matches
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:341 fn admits.
+// Models crates/ferric-rules-core/src/sequence.rs:368 fn admits.
 pub fn admits(plan: &Pattern, fact: &Fact) -> (r: bool)
     requires
         width(plan.segments@) < usize::MAX,

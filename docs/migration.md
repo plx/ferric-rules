@@ -293,9 +293,39 @@ TypeScript `FerricFactAddress` (a new member of the `ClipsValue` union) and Swif
 of them reject an address as fact input. See
 [Host values and fact handles](host-api.md) for what the index means.
 
+## Pre-1.0 activation order between patterns
+
+Equal-salience ties between rules with different patterns over the same facts now
+follow the pattern network of CLIPS 6.30, for assertion and for retraction. Rules
+whose patterns match one fact in several ways, such as `(a $? ?x $?)`, now take
+turns match by match. The
+[activation ordering contract](compatibility.md#activation-ordering-contract)
+describes the order. Programs that need a particular order between rules should
+use salience, `focus` or phase facts.
+
+Hosts that build `ferric_rules_core` rules themselves need these changes:
+
+- `CompilablePattern` has a new public field, `path`, with the pattern's place in
+  that network. `path: None` gives all patterns with the same alpha path one
+  place, as old as the first of them whose path chooses no capture lengths.
+- The `Join`, `Negative` and `Exists` variants of `BetaNode` have a new field,
+  `pattern`, which names the pattern node that they are entered from.
+- `BetaNetwork::create_join_node`, `create_negative_node` and
+  `create_exists_node` take an `impl Into<PatternEntry>` instead of an
+  `AlphaMemoryId`. An `AlphaMemoryId` still works as an argument.
+- `BetaNetwork::subscribers_for_alpha` replaces `join_nodes_for_alpha`,
+  `negative_nodes_for_alpha` and `exists_nodes_for_alpha`.
+- `MatchHost::test_identity` returns an `ExpressionKey` instead of a hash.
+
+## Pre-1.0 snapshot schema 16
+
+Snapshots are written with schema 16. Schema 15 snapshots are rejected with
+`UnsupportedVersion(15)` because the compiled network now persists its pattern
+nodes, which decide the order in which a fact enters the patterns it matches.
+
 ## Pre-1.0 snapshot schema 15
 
-Snapshots are written with schema 15. Schema 14 snapshots are rejected with
+Schema 14 snapshots are rejected with
 `UnsupportedVersion(14)` because the native tests that replace comparisons in
 field constraints now store the CLIPS function and one integer offset per
 operand, and because test CEs store whether they add an absent recency position
@@ -971,12 +1001,12 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 15); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 16); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
-  schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13 and
-  schema-14 snapshots are rejected explicitly. Export durable application data
-  through the producing version before upgrading; see
+  schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13,
+  schema-14 and schema-15 snapshots are rejected explicitly. Export durable
+  application data through the producing version before upgrading; see
   [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.

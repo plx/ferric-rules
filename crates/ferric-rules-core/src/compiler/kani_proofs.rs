@@ -139,6 +139,7 @@ fn plain_pattern(negated: bool, exists: bool) -> CompilablePattern {
         negated_variable_slots: Vec::new(),
         negated,
         exists,
+        path: None,
     }
 }
 

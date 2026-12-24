@@ -210,6 +210,7 @@ fn bench_compiler_bound_var_cycle(c: &mut Criterion) {
             negated: false,
             exists: false,
             negated_variable_slots: Vec::new(),
+            path: None,
         }));
     }
 
@@ -229,6 +230,7 @@ fn bench_compiler_bound_var_cycle(c: &mut Criterion) {
                 negated: false,
                 exists: false,
                 negated_variable_slots: Vec::new(),
+                path: None,
             }),
             CompilableCondition::Pattern(CompilablePattern {
                 sequence: None,
@@ -243,6 +245,7 @@ fn bench_compiler_bound_var_cycle(c: &mut Criterion) {
                 negated: false,
                 exists: false,
                 negated_variable_slots: Vec::new(),
+                path: None,
             }),
             CompilableCondition::Pattern(CompilablePattern {
                 sequence: None,
@@ -257,6 +260,7 @@ fn bench_compiler_bound_var_cycle(c: &mut Criterion) {
                 negated: false,
                 exists: false,
                 negated_variable_slots: Vec::new(),
+                path: None,
             }),
         ]),
     );
@@ -335,6 +339,7 @@ fn bench_compiler_validation_symbol_slot_cycle(c: &mut Criterion) {
         negated: false,
         exists: false,
         negated_variable_slots: Vec::new(),
+        path: None,
     })];
 
     c.bench_function("compiler_validation_symbol_slot_cycle", |b| {
@@ -715,18 +720,10 @@ fn bench_beta_fanout_index_cycle(c: &mut Criterion) {
 
                 for _ in 0..4096 {
                     for &alpha_mem in &alpha_mems {
-                        let join_nodes: SmallVec<[NodeId; 4]> =
-                            SmallVec::from_slice(beta.join_nodes_for_alpha(alpha_mem));
-                        let negative_nodes: SmallVec<[NodeId; 4]> =
-                            SmallVec::from_slice(beta.negative_nodes_for_alpha(alpha_mem));
-                        let exists_nodes: SmallVec<[NodeId; 4]> =
-                            SmallVec::from_slice(beta.exists_nodes_for_alpha(alpha_mem));
-
-                        total += join_nodes.len() + negative_nodes.len() + exists_nodes.len();
-
-                        black_box(join_nodes.last().copied());
-                        black_box(negative_nodes.last().copied());
-                        black_box(exists_nodes.last().copied());
+                        for node in beta.subscribers_for_alpha(alpha_mem) {
+                            total += 1;
+                            black_box(node);
+                        }
                     }
                 }
 

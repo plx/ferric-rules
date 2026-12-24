@@ -2,10 +2,34 @@
 use super::test_host::TestHost;
 use crate::{
     AlphaEntryType, AtomKey, CompilableCondition, CompilablePattern, ConflictResolutionStrategy,
-    ConstantTest, ConstantTestType, Fact, FactId, ReteCompiler, ReteNetwork, RuleId, Salience,
-    SequenceField, SequencePattern, SequenceSegment, SequenceSource, SlotIndex, StringEncoding,
-    SymbolTable, Value,
+    ConstantTest, ConstantTestType, ExpressionKey, ExpressionToken, Fact, FactId, PatternNodeKey,
+    PatternPath, ReteCompiler, ReteNetwork, RuleId, Salience, SequenceField, SequencePattern,
+    SequenceSegment, SequenceSource, SlotIndex, StringEncoding, SymbolTable, Value,
 };
+
+const STRATEGIES: [ConflictResolutionStrategy; 2] = [
+    ConflictResolutionStrategy::Depth,
+    ConflictResolutionStrategy::Breadth,
+];
+
+/// A pattern node for the `field`-th field, which must equal `value` if there
+/// is one.
+fn node(field: usize, value: Option<i64>) -> PatternNodeKey {
+    let test = |value| ExpressionKey::new(ExpressionToken::Constant(AtomKey::Integer(value)));
+    PatternNodeKey {
+        field,
+        tests: value.map(test).into_iter().collect(),
+        ..PatternNodeKey::relation()
+    }
+}
+
+fn path(nodes: Vec<PatternNodeKey>) -> PatternPath {
+    PatternPath {
+        nodes,
+        variables: vec![],
+        shared: true,
+    }
+}
 
 struct Network {
     host: TestHost,
@@ -48,7 +72,58 @@ impl Network {
             negated_variable_slots: vec![],
             negated: false,
             exists: false,
+            path: None,
         }
+    }
+
+    /// `(item 1 $?)`, or `(item ?x $?)` without a value.
+    fn item(&mut self, value: Option<i64>) -> CompilablePattern {
+        let mut pattern = self.pattern("item", value.is_none());
+        pattern
+            .constant_tests
+            .extend(value.map(|value| ConstantTest {
+                slot: SlotIndex::Ordered(0),
+                test_type: ConstantTestType::Equal(AtomKey::Integer(value)),
+            }));
+        pattern.path = Some(path(vec![node(1, value)]));
+        pattern
+    }
+
+    /// `(item $? ?x $?)`, or `(item $? 1 $?)` with a value.
+    fn any_item(&mut self, value: Option<i64>) -> CompilablePattern {
+        let mut pattern = self.pattern("item", false);
+        let field = SlotIndex::Ordered(1);
+        if value.is_none() {
+            let variable = self.symbols.intern_symbol("x", StringEncoding::Ascii);
+            pattern.variable_slots.push((field, variable.unwrap()));
+        }
+        pattern.sequence = Some(SequencePattern {
+            segments: vec![SequenceSegment {
+                source: SequenceSource::Ordered,
+                fields: vec![
+                    SequenceField::Multi,
+                    SequenceField::Single,
+                    SequenceField::Multi,
+                ],
+            }],
+            tests: value
+                .map(|value| ConstantTest {
+                    slot: field,
+                    test_type: ConstantTestType::Equal(AtomKey::Integer(value)),
+                })
+                .into_iter()
+                .collect(),
+        });
+        let capture = |field, ends_slot| PatternNodeKey {
+            multifield: Some(2 - field / 2),
+            ends_slot,
+            ..node(field, None)
+        };
+        let mut nodes = vec![capture(1, false)];
+        nodes.extend(value.map(|value| node(2, Some(value))));
+        nodes.push(capture(3, true));
+        pattern.path = Some(path(nodes));
+        pattern
     }
 
     fn install(&mut self, id: u32, patterns: Vec<CompilablePattern>) {
@@ -126,6 +201,15 @@ impl Network {
             results.push((activation.rule.0, fields));
         }
         results
+    }
+
+    /// The rules of all activations, oldest activation first.
+    fn creation_order(&mut self) -> Vec<u32> {
+        let mut rules = self.rules();
+        if self.host.rete.agenda.strategy() == ConflictResolutionStrategy::Depth {
+            rules.reverse();
+        }
+        rules
     }
 
     fn rules(&mut self) -> Vec<u32> {
@@ -211,6 +295,125 @@ fn shared_alpha_paths_keep_each_successor_group_in_creation_order() {
     }
     network.assert("item", &[1]);
     assert_eq!(network.rules(), vec![1, 3, 2, 4]);
+}
+
+#[test]
+fn a_later_rule_joins_the_turn_of_its_older_pattern() {
+    for strategy in STRATEGIES {
+        let mut network = Network::new(strategy);
+        let go = network.pattern("go", false);
+        let (one, any) = (network.item(Some(1)), network.item(None));
+        network.install(1, vec![one.clone()]);
+        network.install(2, vec![any]);
+        network.install(3, vec![go, one]);
+        network.assert("go", &[]);
+        network.assert("item", &[1]);
+        // The newer pattern goes first, then the older one, newest rule first.
+        assert_eq!(network.creation_order(), [2, 3, 1]);
+    }
+}
+
+#[test]
+fn a_pattern_without_a_path_joins_a_fact_once_beside_split_matches() {
+    let mut network = Network::new(ConflictResolutionStrategy::Breadth);
+    // `(item $? ? $?)` orders its matches; `(item) (item)` reads the same
+    // alpha memory without a path.
+    let split = network.any_item(None);
+    let plain = network.pattern("item", false);
+    network.install(1, vec![split]);
+    network.install(2, vec![plain.clone(), plain]);
+    network.assert("item", &[1]);
+    network.assert("item", &[2]);
+    let mut rules = network.rules();
+    rules.sort_unstable();
+    assert_eq!(rules, [1, 1, 2, 2, 2, 2]);
+}
+
+#[test]
+fn a_pattern_does_not_see_the_fact_before_its_turn() {
+    for strategy in STRATEGIES {
+        let mut network = Network::new(strategy);
+        let (one, any) = (network.item(Some(1)), network.item(None));
+        // The first condition of rule 2 has its turn before the second one,
+        // whose pattern is older. Its new match must wait for that turn.
+        network.install(1, vec![one.clone()]);
+        network.install(2, vec![any, one]);
+        network.assert("item", &[2]);
+        network.assert("item", &[1]);
+        let mut expected = vec![(2, vec![1, 1]), (2, vec![2, 1]), (1, vec![1])];
+        if strategy == ConflictResolutionStrategy::Depth {
+            expected.reverse();
+        }
+        assert_eq!(network.drain(), expected);
+    }
+}
+
+#[test]
+fn patterns_take_turns_for_every_way_they_match_a_fact() {
+    for strategy in STRATEGIES {
+        let mut network = Network::new(strategy);
+        let go = network.pattern("go", false);
+        let (any, two) = (network.any_item(None), network.any_item(Some(2)));
+        network.install(1, vec![any.clone()]);
+        network.install(2, vec![go.clone(), any]);
+        network.install(3, vec![go, two]);
+        network.assert("go", &[]);
+        network.assert("item", &[1, 2, 3]);
+        // The longest first capture comes first, so ?x is 3, then 2, then 1.
+        assert_eq!(network.creation_order(), [2, 1, 3, 2, 1, 2, 1]);
+    }
+}
+
+#[test]
+fn a_fact_matched_in_several_ways_blocks_and_supports_once() {
+    for exists in [false, true] {
+        let mut network = Network::new(ConflictResolutionStrategy::Breadth);
+        let go = network.pattern("go", true);
+        let mut condition = network.any_item(None);
+        condition.variable_slots.clear();
+        condition.negated = !exists;
+        condition.exists = exists;
+        // Rule 2 gets its second condition from the same matches as rule 1.
+        network.install(1, vec![go.clone(), condition.clone()]);
+        let any = network.any_item(None);
+        network.install(2, vec![any, condition]);
+        let matched = |network: &mut Network| network.drain().len();
+        let old = network.assert("go", &[1]);
+        assert_eq!(matched(&mut network), usize::from(!exists));
+        let item = network.assert("item", &[1, 2, 3]);
+        assert_eq!(matched(&mut network), if exists { 1 + 3 } else { 0 });
+        network.assert("go", &[2]);
+        assert_eq!(matched(&mut network), usize::from(exists));
+        network.retract(old);
+        network.retract(item);
+        assert_eq!(matched(&mut network), usize::from(!exists));
+    }
+}
+
+#[test]
+fn retraction_reverses_the_order_in_which_patterns_matched() {
+    for strategy in STRATEGIES {
+        let mut network = Network::new(strategy);
+        let go = network.pattern("go", false);
+        let [mut one, mut any] = [network.item(Some(1)), network.item(None)];
+        (one.negated, any.negated) = (true, true);
+        let [mut two, mut each] = [network.any_item(Some(2)), network.any_item(None)];
+        (two.negated, each.negated) = (true, true);
+        for (id, condition) in (1..).zip([one, any, two, each]) {
+            network.install(id, vec![go.clone(), condition]);
+        }
+        network.assert("go", &[]);
+        assert_eq!(network.rules().len(), 4);
+        let single = network.assert("item", &[1]);
+        network.retract(single);
+        // Rule 3 never lost its activation.
+        assert_eq!(network.creation_order(), [1, 2, 4]);
+        let list = network.assert("item", &[1, 2, 3]);
+        network.retract(list);
+        // `(item $? ?x $?)` was blocked by its first match, whose first capture
+        // is longer than that of `(item $? 2 $?)`.
+        assert_eq!(network.creation_order(), [1, 2, 3, 4]);
+    }
 }
 
 #[test]
@@ -317,7 +520,8 @@ fn reset_groups_leading_negations_by_their_structure() {
     let mut network = Network::new(ConflictResolutionStrategy::Breadth);
     let [a, b, c] = ["a", "b", "c"].map(|relation| network.pattern(relation, false));
     // Every pattern over `a` selects its facts through the same alpha memory.
-    let fields = |fields: &[SequenceField]| CompilablePattern {
+    let fields = |fields: &[SequenceField], path: PatternPath| CompilablePattern {
+        path: Some(path),
         sequence: Some(SequencePattern {
             segments: vec![SequenceSegment {
                 source: SequenceSource::Ordered,
@@ -327,9 +531,18 @@ fn reset_groups_leading_negations_by_their_structure() {
         }),
         ..a.clone()
     };
-    let some = fields(&[SequenceField::Single, SequenceField::Multi]);
-    let pair = fields(&[SequenceField::Single, SequenceField::Single]);
-    let any = fields(&[SequenceField::Multi]);
+    let [single, multi] = [SequenceField::Single, SequenceField::Multi];
+    let some = fields(&[single, multi], path(vec![node(1, None)]));
+    // `(a $? ?)` accepts what `(a ? $?)` does, and CLIPS treats them alike.
+    let some_reversed = fields(&[multi, single], path(vec![node(1, None)]));
+    let pair = fields(&[single, single], path(vec![node(2, None)]));
+    let any = fields(
+        &[multi],
+        PatternPath {
+            shared: false,
+            ..path(vec![])
+        },
+    );
     let positive = |pattern: &CompilablePattern| CompilableCondition::Pattern(pattern.clone());
     let negated = |pattern: &CompilablePattern| {
         CompilableCondition::Pattern(CompilablePattern {
@@ -343,7 +556,7 @@ fn reset_groups_leading_negations_by_their_structure() {
         negated(&b),
         negated(&pair),
         // As rule 1.
-        negated(&some),
+        negated(&some_reversed),
         // CLIPS never shares a pattern that any fact of the relation matches.
         negated(&any),
         negated(&c),

@@ -4,7 +4,7 @@
 //! drive them and own their pass-through tokens.
 //!
 //! Check: `verus --crate-type=lib verification/verus/support_counting.rs`
-//! (128 functions verified, 0 errors, about 10 s).
+//! (126 functions verified, 0 errors, about 10 s).
 //!
 //! # What is modelled
 //! Sections 1-3: every operation of the three memories (including
@@ -12,9 +12,9 @@
 //! code branch by branch; each cites `file:line`.  Sections 4-6: the rete.rs
 //! callers that keep pass-through tokens and propagate/retract downstream
 //! ("signals"): `negative_left_activate`, `negative_right_activate`,
-//! `retract_fact` (`collect_negative_retractions`, parent cleanup,
+//! `retract_fact` (`collect_match_retractions`, parent cleanup,
 //! `apply_negative_retraction`), `exists_left_activate`,
-//! `exists_right_activate`, `exists_handle_retraction`,
+//! `exists_right_activate`, `apply_exists_retraction`,
 //! `ncc_left_activate`, `ncc_partner_apply_result`, and the two-phase NCC
 //! cascade (`collect_ncc_result_retractions`, parent cleanup,
 //! `apply_ncc_result_retraction`, then `ncc_left_activate`).
@@ -29,8 +29,8 @@
 //! * Order: negative blocker lists and NCC result lists are ordered by first
 //!   insertion; the primary blocker / primary result is the oldest survivor.
 //! * Return values are exact transitions: `remove_blocker`'s `now_unblocked`,
-//!   the caller tests on `add_support` (rete.rs:2382), `remove_support`
-//!   (rete.rs:2446) and `add_result` (rete.rs:2085), and `remove_result`'s
+//!   the caller tests on `add_support` (rete.rs:2713), `remove_support`
+//!   (rete.rs:2766) and `add_result` (rete.rs:2444), and `remove_result`'s
 //!   new count being 0 (only test callers), hold exactly when the parent's
 //!   ground-truth set goes non-empty <-> empty.
 //! * Counts: NCC `*count += 1` stays <= `usize::MAX` given the bound on
@@ -44,9 +44,9 @@
 //!   reports as unblocked are exactly the surviving parents whose result set
 //!   became empty, each once.
 //! * Per-memory block-list positions stay unique given fresh orders; the
-//!   dummy `0` orders passed by callers (rete.rs:1641, 1710, 2076, 2203) are
-//!   provably unused.  The `expect` at rete.rs:1704 and the index at
-//!   rete.rs:2164 cannot fail (chronology domain = blocked / primary domain).
+//!   dummy `0` orders passed by callers (rete.rs:1965, 2025, 2083, 2210) are
+//!   provably unused.  The `expect` at rete.rs:2018 and the index at
+//!   rete.rs:2523 cannot fail (chronology domain = blocked / primary domain).
 //! * The model of `validate_consistency` holds: for NegativeMemory at memory
 //!   level (given the caller obligations in `neg_pre`); for ExistsMemory and
 //!   NccMemory the cross-checks (satisfied => supported; unblocked => no
@@ -65,7 +65,7 @@
 //!   keeps its pass-through token (no silent replacement).
 //!   `validate_consistency` holds after every step.
 //!
-//! Section 7 replays production unit tests (negative.rs:408; ncc.rs tests),
+//! Section 7 replays production unit tests (negative.rs:403; ncc.rs tests),
 //! proves the dummy-order and chronology-lookup facts above, and shows on
 //! concrete scenarios that the node theorems have satisfiable preconditions
 //! and emit the expected signals: negative (Propagate, Retract, Propagate),
@@ -96,7 +96,7 @@
 //!   used, which this preserves.  Pass-through ids are inputs.
 //! * NCC `admitted` (parents whose admission ran) also grows when a cascade
 //!   unblocks a parent, because production then calls `ncc_left_activate`
-//!   (rete.rs:2215) even if that parent's own left activation has not run
+//!   (rete.rs:2574) even if that parent's own left activation has not run
 //!   yet; for such a parent "unblocked" is defined by that production call.
 //! * Signals stand for `propagate_token` / `retract_token_cascade` calls; their
 //!   downstream effects are assumed not to touch the same node's memory within
@@ -112,7 +112,7 @@
 //!   immediate path.
 //! * Network-wide uniqueness of block orders across memories
 //!   (`validate_block_orders`) and the renumbering in `allocate_block_order`.
-//! * Node-level ordering (blockers in fact-assertion order, snapshot.rs:1582-1601);
+//! * Node-level ordering (blockers in fact-assertion order, snapshot.rs:1602-1621);
 //!   only insertion order is proved, at memory level.
 //! * Node-level `clear`, serde snapshots, and the beta-memory / token-store side
 //!   of pass-through tokens.
@@ -545,7 +545,7 @@ pub proof fn lemma_scratch_rev<A, B>(m: Map<B, Set<A>>, pairs: Set<(A, B)>)
 }
 
 /// A block-list chronology value not used by any parent of this memory
-/// (what rete.rs:331 `allocate_block_order` hands out).
+/// (what rete.rs:376 `allocate_block_order` hands out).
 pub open spec fn fresh_order(m: Map<TokenId, u64>, o: u64) -> bool {
     forall|q: TokenId| #[trigger] m.contains_key(q) ==> m[q] != o
 }
@@ -724,7 +724,7 @@ pub open spec fn neg_valid(s: NegMem) -> bool {
     neg_wf(s) && neg_disjoint(s)
 }
 
-/// Literal model of negative.rs:249 `validate_consistency` returning `Ok(())`.
+/// Literal model of negative.rs:244 `validate_consistency` returning `Ok(())`.
 pub open spec fn neg_validate_consistency(s: NegMem) -> bool {
     // 250-258
     &&& s.block_order.len() == s.blocked.len()
@@ -986,8 +986,8 @@ pub proof fn lemma_neg_clear(s: NegMem)
     lemma_neg_new();
 }
 
-/// Callers pass a dummy order (0) where it cannot be used: rete.rs:1641 adds a
-/// blocker to an already blocked parent; rete.rs:1710 removes a nonprimary
+/// Callers pass a dummy order (0) where it cannot be used: rete.rs:1965 adds a
+/// blocker to an already blocked parent; rete.rs:2025 removes a nonprimary
 /// blocker.  Both are order-independent.
 pub proof fn lemma_neg_order_irrelevant(s: NegMem, p: TokenId, f: FactId, o1: u64, o2: u64)
     requires
@@ -1286,10 +1286,10 @@ pub open spec fn neg_abs_step(a: NegAbs, op: NegOp) -> NegAbs {
 
 /// Caller obligations, discharged by the rete.rs call sites (see Section 4):
 /// a parent gains blockers only after its pass-through entry is removed
-/// (rete.rs:1664-1665) or when it has none (rete.rs:1575-1579, 1640-1642);
-/// it is marked unblocked only when it has no blockers (rete.rs:1555-1566,
+/// (rete.rs:1971-1972) or when it has none (rete.rs:1885-1889, 1965);
+/// it is marked unblocked only when it has no blockers (rete.rs:1865-1876,
 /// 1483-1507); every block-list position that is actually stored comes from
-/// `allocate_block_order` (rete.rs:1574, 1662, 1738).
+/// `allocate_block_order` (rete.rs:1884, 1969, 1745).
 pub open spec fn neg_pre(s: NegMem, op: NegOp) -> bool {
     match op {
         NegOp::AddBlocker(p, f, o) => !s.unblocked.contains_key(p) && (!s.blocked.contains_key(p)
@@ -1802,8 +1802,8 @@ pub open spec fn ex_abs_run(ops: Seq<ExOp>) -> Set<(TokenId, FactId)>
 
 /// One step preserves wf and refinement.  The values returned by
 /// `add_support` / `remove_support` are the from-scratch counts, and the
-/// caller's transition tests (rete.rs:2382 `old == 0 && new > 0`,
-/// rete.rs:2446 `was_removed && new == 0`) hold exactly on the
+/// caller's transition tests (rete.rs:2713 `old == 0 && new > 0`,
+/// rete.rs:2766 `was_removed && new == 0`) hold exactly on the
 /// empty <-> non-empty transitions of the ground-truth support set.
 pub proof fn lemma_ex_step(s: ExMem, pairs: Set<(TokenId, FactId)>, op: ExOp)
     requires
@@ -2161,7 +2161,7 @@ pub open spec fn ncc_owns(s: NccMem, p: TokenId, r: TokenId) -> bool {
 }
 
 /// Holds in every state, including in the middle of the two-phase cascade
-/// (rete.rs:2131-2216) when a removed primary is still recorded.
+/// (rete.rs:2490-2575) when a removed primary is still recorded.
 pub open spec fn ncc_core(s: NccMem) -> bool {
     &&& s.result_count.dom() == s.parent_results.dom()
     &&& s.block_order.dom() == s.primary_result.dom()
@@ -2911,8 +2911,8 @@ pub proof fn lemma_ncc_refines_remove_parent(s: NccMem, a: NccAbs, p: TokenId)
     }
 }
 
-// ------ two-phase result retraction (rete.rs:1770-1790, 989-1039) -------
-/// rete.rs:2131 `collect_ncc_result_retractions`, restricted to this memory,
+// ------ two-phase result retraction (rete.rs:2129-2149, 1269-1312) -------
+/// rete.rs:2490 `collect_ncc_result_retractions`, restricted to this memory,
 /// over the removed tokens `rs[k..]` in order: a removed primary records a
 /// `(parent, result)` transition (1978-1986), then its support is dropped
 /// (1987).  The memory is left with dangling primaries.
@@ -2940,7 +2940,7 @@ pub open spec fn ncc_collect(s: NccMem, rs: Seq<TokenId>, k: int) -> (NccMem, Se
     }
 }
 
-/// rete.rs:1774-1787 / 1022-1030: `cleanup_negative_memories_for_token` calls
+/// rete.rs:2133-2146 / 1022-1030: `cleanup_negative_memories_for_token` calls
 /// `remove_parent_token` for every removed token (the dead parents).
 pub open spec fn ncc_drop_parents(s: NccMem, dead: Seq<TokenId>, k: int) -> NccMem
     decreases dead.len() - k,
@@ -2952,7 +2952,7 @@ pub open spec fn ncc_drop_parents(s: NccMem, dead: Seq<TokenId>, k: int) -> NccM
     }
 }
 
-/// rete.rs:2178 `apply_ncc_result_retraction`, memory effects; the boolean
+/// rete.rs:2537 `apply_ncc_result_retraction`, memory effects; the boolean
 /// is true exactly when production goes on to `ncc_left_activate` (2036).
 pub open spec fn ncc_apply(s: NccMem, p: TokenId, r: TokenId, alive: bool, order: u64) -> (
     NccMem,
@@ -2976,7 +2976,7 @@ pub open spec fn ncc_apply(s: NccMem, p: TokenId, r: TokenId, alive: bool, order
 }
 
 /// The transitions `apply[k..]` applied in order (production sorts them,
-/// rete.rs:1773 / 1031; any order is allowed here).  `allocate_block_order`
+/// rete.rs:2132 / 1031; any order is allowed here).  `allocate_block_order`
 /// is modelled as handing out `next + i` for the i-th transition.  Returns
 /// the parents that unblock, in order.
 pub open spec fn ncc_apply_all(
@@ -3431,7 +3431,7 @@ pub open spec fn ncc_abs_step(a: NccAbs, op: NccOp) -> NccAbs {
 /// Caller obligations: fresh block orders where they are stored, every
 /// recorded cascade transition is applied, and the number of tracked result
 /// tokens stays below `usize::MAX`.  The last holds because tracked results
-/// are live tokens (snapshot.rs:1500-1504) and a slotmap holds fewer than
+/// are live tokens (snapshot.rs:1520-1524) and a slotmap holds fewer than
 /// `u32::MAX` elements (slotmap 1.1.1 basic.rs:413), i.e. at most
 /// `u32::MAX - 1 <= usize::MAX - 1` on 32- and 64-bit targets.
 pub open spec fn ncc_pre(s: NccMem, op: NccOp) -> bool {
@@ -3485,7 +3485,7 @@ pub open spec fn ncc_counts_fit(s: NccMem) -> bool {
 
 /// One step preserves the invariant and refinement; `add_result` cannot
 /// overflow its `usize` counter, and its `(old, new)` result satisfies the
-/// caller's blocking test (rete.rs:2085 `old == 0 && new == 1`) exactly when
+/// caller's blocking test (rete.rs:2444 `old == 0 && new == 1`) exactly when
 /// the parent's ground-truth result set goes from empty to non-empty.
 pub proof fn lemma_ncc_step(s: NccMem, a: NccAbs, op: NccOp)
     requires
@@ -3701,8 +3701,8 @@ pub open spec fn one_per_parent(sig: Seq<Signal>) -> bool {
 }
 
 /// The join tests of a node, as a fixed relation between (immutable) parent
-/// tokens and facts.  Abstracts `evaluate_pattern` (rete.rs:1550, 1639,
-/// 1386, 2106, 2206).
+/// tokens and facts.  Abstracts `evaluate_pattern` (rete.rs:1933)
+/// in `matching_parents`, and in the left activations the same test.
 pub type JoinRel = spec_fn(TokenId, FactId) -> bool;
 
 /// Ground truth: the facts of the alpha memory that match `p`.
@@ -3717,7 +3717,7 @@ pub struct NegNode {
     pub parents: Set<TokenId>,
     /// facts in the node's alpha memory
     pub facts: Set<FactId>,
-    /// `ReteNetwork::next_block_order` (rete.rs:293)
+    /// `ReteNetwork::next_block_order` (rete.rs:338)
     pub next_order: nat,
 }
 
@@ -3860,7 +3860,7 @@ pub proof fn lemma_neg_signals_from_concrete(n: NegNode, n2: NegNode, m: JoinRel
 }
 
 // ----------------------------- left activation -------------------------
-/// rete.rs:1576-1578 `for fact_id in blocking_facts { add_blocker(p, fact_id, order) }`
+/// rete.rs:1886-1888 `for fact_id in blocking_facts { add_blocker(p, fact_id, order) }`
 pub open spec fn neg_add_blockers(s: NegMem, p: TokenId, fs: Seq<FactId>, order: u64) -> NegMem
     decreases fs.len(),
 {
@@ -3871,7 +3871,7 @@ pub open spec fn neg_add_blockers(s: NegMem, p: TokenId, fs: Seq<FactId>, order:
     }
 }
 
-/// rete.rs:1494 `negative_left_activate`: `bfs` are the blocking facts found
+/// rete.rs:1796 `negative_left_activate`: `bfs` are the blocking facts found
 /// by `collect_candidate_facts` + `evaluate_pattern`; `pt` is the
 /// pass-through token inserted into the token store (1287).
 pub open spec fn neg_left_activate(n: NegNode, p: TokenId, bfs: Seq<FactId>, pt: TokenId) -> (
@@ -4007,66 +4007,43 @@ pub proof fn lemma_neg_node_left(n: NegNode, m: JoinRel, p: TokenId, bfs: Seq<Fa
 }
 
 // ----------------------------- right activation ------------------------
-/// rete.rs:1635-1644: already blocked parents record the new fact too.
-pub open spec fn neg_ra_blocked(s: NegMem, f: FactId, ps: Seq<TokenId>) -> NegMem
-    decreases ps.len(),
-{
-    if ps.len() == 0 {
-        s
-    } else {
-        neg_add_blocker(neg_ra_blocked(s, f, ps.drop_last()), ps.last(), f, 0)
-    }
-}
-
-/// rete.rs:1660-1672: newly blocked parents leave `unblocked`, attach to the
-/// fact's block list at a fresh order, and their pass-through is retracted.
-pub open spec fn neg_ra_unblocked(s: NegMem, f: FactId, ps: Seq<TokenId>, next: nat) -> (
-    NegMem,
-    Seq<Signal>,
-)
+/// rete.rs:1946 `block_parent` for each matching parent: an unblocked one
+/// leaves `unblocked`, attaches to the fact's block list at a fresh order and
+/// its pass-through is retracted; a blocked one records the new fact too.
+pub open spec fn neg_ra(s: NegMem, f: FactId, ps: Seq<TokenId>, next: nat) -> (NegMem, Seq<Signal>)
     decreases ps.len(),
 {
     if ps.len() == 0 {
         (s, Seq::empty())
     } else {
-        let (s1, sig) = neg_ra_unblocked(s, f, ps.drop_last(), next);
+        let (s1, sig) = neg_ra(s, f, ps.drop_last(), next);
         let p = ps.last();
-        let order = (next + ps.len() - 1) as u64;  // 1394
-        let pt = s1.unblocked[p];  // captured with the parent (1355-1361)
-        let s2 = neg_remove_unblocked(s1, p).0;  // 1396
-        (neg_add_blocker(s2, p, f, order), sig.push(Signal::Retract(p, pt)))  // 1397, 1403
-
+        match s1.unblocked.get(p) {  // `get_passthrough`
+            None => (neg_add_blocker(s1, p, f, 0), sig),
+            Some(pt) => {
+                let order = (next + sig.len()) as u64;  // `allocate_block_order`
+                let s2 = neg_remove_unblocked(s1, p).0;
+                (neg_add_blocker(s2, p, f, order), sig.push(Signal::Retract(p, pt)))
+            },
+        }
     }
 }
 
-/// rete.rs:1590 `negative_right_activate` for a newly asserted fact `f`:
-/// `bps` are the blocked parents it matches, `ups` the unblocked ones.
-pub open spec fn neg_right_activate(
-    n: NegNode,
-    f: FactId,
-    bps: Seq<TokenId>,
-    ups: Seq<TokenId>,
-) -> (NegNode, Seq<Signal>) {
-    let s1 = neg_ra_blocked(n.mem, f, bps);
-    let (s2, sig) = neg_ra_unblocked(s1, f, ups, n.next_order);
-    (NegNode { mem: s2, facts: n.facts.insert(f), next_order: n.next_order + ups.len(), ..n }, sig)
+/// rete.rs:1895 `negative_right_activate` for a newly asserted fact `f`:
+/// `ps` are the parents it matches (`matching_parents`), blocked or not.
+pub open spec fn neg_right_activate(n: NegNode, f: FactId, ps: Seq<TokenId>) -> (
+    NegNode,
+    Seq<Signal>,
+) {
+    let (s, sig) = neg_ra(n.mem, f, ps, n.next_order);
+    (NegNode { mem: s, facts: n.facts.insert(f), next_order: n.next_order + sig.len(), ..n }, sig)
 }
 
-pub open spec fn neg_right_ok(
-    n: NegNode,
-    m: JoinRel,
-    f: FactId,
-    bps: Seq<TokenId>,
-    ups: Seq<TokenId>,
-) -> bool {
+pub open spec fn neg_right_ok(n: NegNode, m: JoinRel, f: FactId, ps: Seq<TokenId>) -> bool {
     &&& !n.facts.contains(f)
-    &&& bps.no_duplicates()
-    &&& forall|p: TokenId| #[trigger]
-        bps.contains(p) <==> (n.mem.blocked.contains_key(p) && m(p, f))
-    &&& ups.no_duplicates()
-    &&& forall|p: TokenId| #[trigger]
-        ups.contains(p) <==> (n.mem.unblocked.contains_key(p) && m(p, f))
-    &&& n.next_order + ups.len() <= u64::MAX
+    &&& ps.no_duplicates()
+    &&& forall|p: TokenId| #[trigger] ps.contains(p) <==> (n.parents.contains(p) && m(p, f))
+    &&& n.next_order + ps.len() <= u64::MAX
 }
 
 pub proof fn lemma_seq_contains_drop_last<A>(s: Seq<A>, x: A)
@@ -4090,51 +4067,17 @@ pub proof fn lemma_seq_contains_drop_last<A>(s: Seq<A>, x: A)
     }
 }
 
-pub proof fn lemma_neg_ra_blocked(s: NegMem, f: FactId, ps: Seq<TokenId>)
-    requires
-        neg_wf(s),
-        forall|p: TokenId| #[trigger] ps.contains(p) ==> s.blocked.contains_key(p),
-    ensures
-        ({
-            let t = neg_ra_blocked(s, f, ps);
-            &&& neg_wf(t)
-            &&& forall|q: TokenId, g: FactId| #[trigger]
-                neg_fwd(t, q, g) <==> (neg_fwd(s, q, g) || (g == f && ps.contains(q)))
-            &&& t.unblocked == s.unblocked
-            &&& t.blocked.dom() == s.blocked.dom()
-            &&& t.block_order == s.block_order
-        }),
-    decreases ps.len(),
-{
-    if ps.len() > 0 {
-        let prev = neg_ra_blocked(s, f, ps.drop_last());
-        assert forall|p: TokenId| #[trigger] ps.drop_last().contains(p) implies s.blocked.contains_key(
-            p,
-        ) by {
-            lemma_seq_contains_drop_last(ps, p);
-        }
-        lemma_neg_ra_blocked(s, f, ps.drop_last());
-        lemma_seq_contains_drop_last(ps, ps.last());
-        lemma_neg_add_blocker(prev, ps.last(), f, 0);
-        let t = neg_ra_blocked(s, f, ps);
-        assert(t.blocked.dom() =~= s.blocked.dom());
-        assert forall|q: TokenId, g: FactId| #[trigger]
-            neg_fwd(t, q, g) <==> (neg_fwd(s, q, g) || (g == f && ps.contains(q))) by {
-            lemma_seq_contains_drop_last(ps, q);
-        }
-    }
-}
-
-pub proof fn lemma_neg_ra_unblocked(s: NegMem, f: FactId, ps: Seq<TokenId>, next: nat)
+pub proof fn lemma_neg_ra(s: NegMem, f: FactId, ps: Seq<TokenId>, next: nat)
     requires
         neg_valid(s),
         ps.no_duplicates(),
-        forall|p: TokenId| #[trigger] ps.contains(p) ==> s.unblocked.contains_key(p),
+        forall|p: TokenId| #[trigger]
+            ps.contains(p) ==> s.blocked.contains_key(p) || s.unblocked.contains_key(p),
         neg_orders_below(s, next as int),
         next + ps.len() <= u64::MAX + 1,
     ensures
         ({
-            let (t, sig) = neg_ra_unblocked(s, f, ps, next);
+            let (t, sig) = neg_ra(s, f, ps, next);
             &&& neg_valid(t)
             &&& forall|q: TokenId, g: FactId| #[trigger]
                 neg_fwd(t, q, g) <==> (neg_fwd(s, q, g) || (g == f && ps.contains(q)))
@@ -4144,13 +4087,14 @@ pub proof fn lemma_neg_ra_unblocked(s: NegMem, f: FactId, ps: Seq<TokenId>, next
                 t.unblocked.contains_key(q) ==> t.unblocked[q] == s.unblocked[q]
             &&& forall|q: TokenId| #[trigger]
                 t.blocked.contains_key(q) <==> (s.blocked.contains_key(q) || ps.contains(q))
-            &&& neg_orders_below(t, next + ps.len() as int)
-            &&& sig.len() == ps.len()
-            &&& forall|i: int|
-                0 <= i < ps.len() ==> #[trigger] sig[i] == Signal::Retract(
-                    ps[i],
-                    s.unblocked[ps[i]],
-                )
+            &&& neg_orders_below(t, next + sig.len() as int)
+            &&& sig.len() <= ps.len()
+            &&& one_per_parent(sig)
+            &&& forall|i: int| 0 <= i < sig.len() ==> ps.contains(sig_parent(#[trigger] sig[i]))
+            &&& forall|q: TokenId, x: TokenId| !(#[trigger] sig.contains(Signal::Propagate(q, x)))
+            &&& forall|q: TokenId, x: TokenId| #[trigger]
+                sig.contains(Signal::Retract(q, x)) <==> (ps.contains(q)
+                    && s.unblocked.contains_key(q) && x == s.unblocked[q])
         }),
     decreases ps.len(),
 {
@@ -4158,83 +4102,94 @@ pub proof fn lemma_neg_ra_unblocked(s: NegMem, f: FactId, ps: Seq<TokenId>, next
         let pl = ps.drop_last();
         let p = ps.last();
         assert(pl.no_duplicates());
-        assert forall|q: TokenId| #[trigger] pl.contains(q) implies s.unblocked.contains_key(q) by {
+        assert forall|q: TokenId| #[trigger] ps.contains(q) <==> (pl.contains(q) || q == p) by {
             lemma_seq_contains_drop_last(ps, q);
         }
-        lemma_neg_ra_unblocked(s, f, pl, next);
-        let (s1, sig1) = neg_ra_unblocked(s, f, pl, next);
-        lemma_seq_contains_drop_last(ps, p);
+        assert forall|q: TokenId| #[trigger] pl.contains(q) implies s.blocked.contains_key(q)
+            || s.unblocked.contains_key(q) by {
+            assert(ps.contains(q));
+        }
+        lemma_neg_ra(s, f, pl, next);
+        let (s1, sig1) = neg_ra(s, f, pl, next);
         assert(!pl.contains(p)) by {
             if pl.contains(p) {
                 let i = choose|i: int| 0 <= i < pl.len() && pl[i] == p;
                 assert(ps[i] == ps[ps.len() - 1]);
             }
         }
-        assert(s1.unblocked.contains_key(p));
-        assert(!s1.blocked.contains_key(p));
-        let order = (next + ps.len() - 1) as u64;
-        let s2 = neg_remove_unblocked(s1, p).0;
-        assert(forall|q: TokenId, g: FactId| #[trigger] neg_fwd(s2, q, g) == neg_fwd(s1, q, g));
-        assert(fresh_order(s2.block_order, order));
-        lemma_neg_add_blocker(s2, p, f, order);
-        let (t, sig) = neg_ra_unblocked(s, f, ps, next);
-        assert forall|q: TokenId, g: FactId| #[trigger]
-            neg_fwd(t, q, g) <==> (neg_fwd(s, q, g) || (g == f && ps.contains(q))) by {
-            lemma_seq_contains_drop_last(ps, q);
-        }
-        assert forall|q: TokenId| #[trigger]
-            t.unblocked.contains_key(q) <==> (s.unblocked.contains_key(q) && !ps.contains(q)) by {
-            lemma_seq_contains_drop_last(ps, q);
-        }
-        assert forall|q: TokenId| #[trigger]
-            t.blocked.contains_key(q) <==> (s.blocked.contains_key(q) || ps.contains(q)) by {
-            lemma_seq_contains_drop_last(ps, q);
-        }
-        assert forall|i: int|
-            0 <= i < ps.len() implies #[trigger] sig[i] == Signal::Retract(
-            ps[i],
-            s.unblocked[ps[i]],
-        ) by {
-            if i < ps.len() - 1 {
-                assert(sig[i] == sig1[i]);
-                assert(pl[i] == ps[i]);
+        let (t, sig) = neg_ra(s, f, ps, next);
+        if s1.unblocked.contains_key(p) {
+            let order = (next + sig1.len()) as u64;
+            let s2 = neg_remove_unblocked(s1, p).0;
+            assert(forall|q: TokenId, g: FactId| #[trigger] neg_fwd(s2, q, g) == neg_fwd(s1, q, g));
+            assert(neg_wf(s2));
+            assert(fresh_order(s2.block_order, order));
+            lemma_neg_add_blocker(s2, p, f, order);
+            assert(sig == sig1.push(Signal::Retract(p, s.unblocked[p])));
+            assert(sig.drop_last() == sig1);
+            assert forall|q: TokenId, x: TokenId| !(#[trigger] sig.contains(
+                Signal::Propagate(q, x),
+            )) by {
+                lemma_seq_contains_drop_last(sig, Signal::Propagate(q, x));
             }
+            assert forall|q: TokenId, x: TokenId| #[trigger]
+                sig.contains(Signal::Retract(q, x)) <==> (ps.contains(q)
+                    && s.unblocked.contains_key(q) && x == s.unblocked[q]) by {
+                lemma_seq_contains_drop_last(sig, Signal::Retract(q, x));
+            }
+            assert forall|i: int, j: int|
+                0 <= i < sig.len() && 0 <= j < sig.len() && i != j implies sig_parent(
+                #[trigger] sig[i],
+            ) != sig_parent(#[trigger] sig[j]) by {
+                if i == sig.len() - 1 {
+                    assert(pl.contains(sig_parent(sig1[j])));
+                } else if j == sig.len() - 1 {
+                    assert(pl.contains(sig_parent(sig1[i])));
+                } else {
+                    assert(sig[i] == sig1[i] && sig[j] == sig1[j]);
+                }
+            }
+            assert forall|i: int| 0 <= i < sig.len() implies ps.contains(
+                sig_parent(#[trigger] sig[i]),
+            ) by {
+                if i < sig.len() - 1 {
+                    assert(sig[i] == sig1[i]);
+                }
+            }
+        } else {
+            // The dummy order is not used: `p` is blocked already.
+            assert(ps.contains(p));
+            assert(s1.blocked.contains_key(p));
+            lemma_neg_add_blocker(s1, p, f, 0);
+            assert(t == neg_add_blocker(s1, p, f, 0) && sig == sig1);
         }
+        assert forall|q: TokenId, g: FactId| #[trigger]
+            neg_fwd(t, q, g) <==> (neg_fwd(s, q, g) || (g == f && ps.contains(q))) by {}
     }
 }
 
-pub proof fn lemma_neg_node_right(
-    n: NegNode,
-    m: JoinRel,
-    f: FactId,
-    bps: Seq<TokenId>,
-    ups: Seq<TokenId>,
-)
+pub proof fn lemma_neg_node_right(n: NegNode, m: JoinRel, f: FactId, ps: Seq<TokenId>)
     requires
         neg_node_inv(n, m),
-        neg_right_ok(n, m, f, bps, ups),
+        neg_right_ok(n, m, f, ps),
     ensures
-        neg_node_inv(neg_right_activate(n, f, bps, ups).0, m),
+        neg_node_inv(neg_right_activate(n, f, ps).0, m),
         neg_signals_exact(
             n,
-            neg_right_activate(n, f, bps, ups).0,
+            neg_right_activate(n, f, ps).0,
             m,
-            neg_right_activate(n, f, bps, ups).1,
+            neg_right_activate(n, f, ps).1,
         ),
 {
-    let s1 = neg_ra_blocked(n.mem, f, bps);
-    lemma_neg_ra_blocked(n.mem, f, bps);
-    assert(neg_disjoint(s1));
-    assert forall|p: TokenId| #[trigger] ups.contains(p) implies s1.unblocked.contains_key(p) by {}
-    assert(neg_orders_below(s1, n.next_order as int));
-    lemma_neg_ra_unblocked(s1, f, ups, n.next_order);
-    let (n2, sig) = neg_right_activate(n, f, bps, ups);
+    assert forall|p: TokenId| #[trigger] ps.contains(p) implies n.mem.blocked.contains_key(p)
+        || n.mem.unblocked.contains_key(p) by {
+        assert(n.parents.contains(p));
+    }
+    lemma_neg_ra(n.mem, f, ps, n.next_order);
+    let (n2, sig) = neg_right_activate(n, f, ps);
     assert forall|q: TokenId, g: FactId| #[trigger]
         neg_fwd(n2.mem, q, g) <==> (n2.parents.contains(q) && n2.facts.contains(g) && m(q, g)) by {
         assert(neg_fwd(n.mem, q, g) <==> (n.parents.contains(q) && n.facts.contains(g) && m(q, g)));
-        if g == f && n.parents.contains(q) && m(q, f) {
-            assert(n.mem.blocked.contains_key(q) || n.mem.unblocked.contains_key(q));
-        }
         if neg_fwd(n.mem, q, g) {
             assert(g != f);
         }
@@ -4242,41 +4197,11 @@ pub proof fn lemma_neg_node_right(
     assert forall|q: TokenId| #[trigger]
         n2.mem.unblocked.contains_key(q) <==> (n2.parents.contains(q)
             && !n2.mem.blocked.contains_key(q)) by {}
-    // signals
-    assert forall|i: int, j: int|
-        0 <= i < sig.len() && 0 <= j < sig.len() && i != j implies sig_parent(#[trigger] sig[i])
-        != sig_parent(#[trigger] sig[j]) by {
-        assert(sig[i] == Signal::Retract(ups[i], s1.unblocked[ups[i]]));
-        assert(sig[j] == Signal::Retract(ups[j], s1.unblocked[ups[j]]));
-    }
-    assert forall|q: TokenId, x: TokenId| #[trigger]
-        sig.contains(Signal::Propagate(q, x)) <==> (!n.mem.unblocked.contains_key(q)
-            && n2.mem.unblocked.contains_key(q) && n2.mem.unblocked[q] == x) by {
-        if sig.contains(Signal::Propagate(q, x)) {
-            let i = choose|i: int| 0 <= i < sig.len() && sig[i] == Signal::Propagate(q, x);
-            assert(sig[i] == Signal::Retract(ups[i], s1.unblocked[ups[i]]));
-        }
-    }
-    assert forall|q: TokenId, x: TokenId| #[trigger]
-        sig.contains(Signal::Retract(q, x)) <==> (n.mem.unblocked.contains_key(q)
-            && !n2.mem.unblocked.contains_key(q) && n2.parents.contains(q) && n.mem.unblocked[q]
-            == x) by {
-        if sig.contains(Signal::Retract(q, x)) {
-            let i = choose|i: int| 0 <= i < sig.len() && sig[i] == Signal::Retract(q, x);
-            assert(sig[i] == Signal::Retract(ups[i], s1.unblocked[ups[i]]));
-            assert(ups.contains(ups[i]));
-        }
-        if n.mem.unblocked.contains_key(q) && !n2.mem.unblocked.contains_key(q) {
-            assert(ups.contains(q));
-            let i = choose|i: int| 0 <= i < ups.len() && ups[i] == q;
-            assert(sig[i] == Signal::Retract(q, s1.unblocked[q]));
-        }
-    }
     lemma_neg_signals_from_concrete(n, n2, m, sig);
 }
 
 // ----------------------------- fact retraction -------------------------
-/// rete.rs:1694-1712: for each parent the fact blocks, a nonprimary blocker
+/// rete.rs:2011-2027: for each parent the fact blocks, a nonprimary blocker
 /// is dropped at once; a primary one becomes an event.
 pub open spec fn neg_rf_collect(s: NegMem, f: FactId, ps: Seq<TokenId>) -> (NegMem, Seq<TokenId>)
     decreases ps.len(),
@@ -4296,7 +4221,7 @@ pub open spec fn neg_rf_collect(s: NegMem, f: FactId, ps: Seq<TokenId>) -> (NegM
     }
 }
 
-/// rete.rs:1022-1030: `remove_parent_token` for the parent tokens removed by
+/// rete.rs:1292-1300: `remove_parent_token` for the parent tokens removed by
 /// the same retraction cascade.
 pub open spec fn neg_drop_parents(s: NegMem, dead: Seq<TokenId>) -> NegMem
     decreases dead.len(),
@@ -4308,7 +4233,7 @@ pub open spec fn neg_drop_parents(s: NegMem, dead: Seq<TokenId>) -> NegMem
     }
 }
 
-/// rete.rs:1718 `apply_negative_retraction` for each event, in the order
+/// rete.rs:2077 `apply_negative_retraction` for each event, in the order
 /// production sorts them (any permutation is allowed here); `pts(p)` is the
 /// pass-through token inserted for `p` (1492).
 pub open spec fn neg_rf_apply(
@@ -4343,7 +4268,7 @@ pub open spec fn neg_rf_apply(
     }
 }
 
-/// rete.rs:959 `retract_fact`, restricted to one negative node: `ps`
+/// rete.rs:1230 `retract_fact`, restricted to one negative node: `ps`
 /// enumerates `tokens_blocked_by(f)`, `dead` the parent tokens removed by the
 /// fact's positive cascade, `apply` the sorted events.
 pub open spec fn neg_retract_fact(
@@ -4832,7 +4757,7 @@ pub proof fn lemma_neg_node_retract_fact(
     lemma_neg_signals_from_concrete(n, n2, m, sig);
 }
 
-/// rete.rs:1796-1834 `cleanup_negative_memories_for_token` when a parent token
+/// rete.rs:2155-2193 `cleanup_negative_memories_for_token` when a parent token
 /// is removed; its pass-through token, a descendant, goes in the same
 /// `remove_cascade`, so the node itself emits no signal.
 pub open spec fn neg_retract_parent(n: NegNode, p: TokenId) -> NegNode {
@@ -4864,7 +4789,7 @@ pub proof fn lemma_neg_node_retract_parent(n: NegNode, m: JoinRel, p: TokenId)
 // --------------------- node operation sequences -------------------------
 pub enum NegNodeOp {
     Left(TokenId, Seq<FactId>, TokenId),
-    Right(FactId, Seq<TokenId>, Seq<TokenId>),
+    Right(FactId, Seq<TokenId>),
     RetractFact(FactId, Seq<TokenId>, Seq<TokenId>, Seq<TokenId>, spec_fn(TokenId) -> TokenId),
     RetractParent(TokenId),
 }
@@ -4872,7 +4797,7 @@ pub enum NegNodeOp {
 pub open spec fn neg_node_step(n: NegNode, op: NegNodeOp) -> (NegNode, Seq<Signal>) {
     match op {
         NegNodeOp::Left(p, bfs, pt) => neg_left_activate(n, p, bfs, pt),
-        NegNodeOp::Right(f, bps, ups) => neg_right_activate(n, f, bps, ups),
+        NegNodeOp::Right(f, ps) => neg_right_activate(n, f, ps),
         NegNodeOp::RetractFact(f, ps, dead, apply, pts) => neg_retract_fact(
             n,
             f,
@@ -4888,7 +4813,7 @@ pub open spec fn neg_node_step(n: NegNode, op: NegNodeOp) -> (NegNode, Seq<Signa
 pub open spec fn neg_node_ok(n: NegNode, m: JoinRel, op: NegNodeOp) -> bool {
     match op {
         NegNodeOp::Left(p, bfs, _) => neg_left_ok(n, m, p, bfs),
-        NegNodeOp::Right(f, bps, ups) => neg_right_ok(n, m, f, bps, ups),
+        NegNodeOp::Right(f, ps) => neg_right_ok(n, m, f, ps),
         NegNodeOp::RetractFact(f, ps, dead, apply, _) => neg_retract_ok(n, f, ps, dead, apply),
         NegNodeOp::RetractParent(_) => true,
     }
@@ -4962,7 +4887,7 @@ pub proof fn theorem_neg_node_sequences(
         let n = neg_node_run(n0, ops.drop_last());
         match ops.last() {
             NegNodeOp::Left(p, bfs, pt) => lemma_neg_node_left(n, m, p, bfs, pt),
-            NegNodeOp::Right(f, bps, ups) => lemma_neg_node_right(n, m, f, bps, ups),
+            NegNodeOp::Right(f, ps) => lemma_neg_node_right(n, m, f, ps),
             NegNodeOp::RetractFact(f, ps, dead, apply, pts) => lemma_neg_node_retract_fact(
                 n,
                 m,
@@ -5132,7 +5057,7 @@ pub proof fn lemma_ex_signals_from_concrete(n: ExNode, n2: ExNode, m: JoinRel, s
 }
 
 // ----------------------------- left activation -------------------------
-/// rete.rs:2285-2289 `for &fact_id in &supporting_facts { add_support(p, fact_id) }`
+/// rete.rs:2652-2656 `for &fact_id in &supporting_facts { add_support(p, fact_id) }`
 pub open spec fn ex_add_supports(s: ExMem, p: TokenId, fs: Seq<FactId>) -> ExMem
     decreases fs.len(),
 {
@@ -5143,7 +5068,7 @@ pub open spec fn ex_add_supports(s: ExMem, p: TokenId, fs: Seq<FactId>) -> ExMem
     }
 }
 
-/// rete.rs:2222 `exists_left_activate`
+/// rete.rs:2581 `exists_left_activate`
 pub open spec fn ex_left_activate(n: ExNode, p: TokenId, sfs: Seq<FactId>, pt: TokenId) -> (
     ExNode,
     Seq<Signal>,
@@ -5262,7 +5187,7 @@ pub proof fn lemma_ex_node_left(n: ExNode, m: JoinRel, p: TokenId, sfs: Seq<Fact
 }
 
 // ----------------------------- right activation ------------------------
-/// rete.rs:2363-2405: each matching parent gains `f`; a 0 -> 1 support
+/// rete.rs:2693 `support_parent`: each matching parent gains `f`; a 0 -> 1 support
 /// transition creates and propagates a pass-through `pts(p)`.
 pub open spec fn ex_ra(s: ExMem, f: FactId, ps: Seq<TokenId>, pts: spec_fn(TokenId) -> TokenId) -> (
     ExMem,
@@ -5286,8 +5211,8 @@ pub open spec fn ex_ra(s: ExMem, f: FactId, ps: Seq<TokenId>, pts: spec_fn(Token
     }
 }
 
-/// rete.rs:2317 `exists_right_activate`: `ps` are the parent tokens the new
-/// fact matches (`collect_candidate_parent_tokens` + `evaluate_pattern`).
+/// rete.rs:2680 `exists_right_activate`: `ps` are the parent tokens the new
+/// fact matches (`matching_parents`).
 pub open spec fn ex_right_activate(
     n: ExNode,
     f: FactId,
@@ -5469,8 +5394,8 @@ pub proof fn lemma_ex_node_right(
 }
 
 // ----------------------------- fact retraction -------------------------
-/// rete.rs:1022-1030: `remove_parent_token` for parent tokens removed by the
-/// same retraction, which runs before `exists_handle_retraction` (457).
+/// rete.rs:1292-1300: `remove_parent_token` for parent tokens removed by the
+/// same retraction, which runs before `apply_exists_retraction`.
 pub open spec fn ex_drop_parents(s: ExMem, dead: Seq<TokenId>) -> ExMem
     decreases dead.len(),
 {
@@ -5481,7 +5406,7 @@ pub open spec fn ex_drop_parents(s: ExMem, dead: Seq<TokenId>) -> ExMem
     }
 }
 
-/// rete.rs:2438-2452: drop `f`'s support; an N -> 0 transition retracts the
+/// rete.rs:2747 `apply_exists_retraction`: drop `f`'s support; an N -> 0 transition retracts the
 /// pass-through.
 pub open spec fn ex_rf(s: ExMem, f: FactId, ps: Seq<TokenId>) -> (ExMem, Seq<Signal>)
     decreases ps.len(),
@@ -5505,8 +5430,9 @@ pub open spec fn ex_rf(s: ExMem, f: FactId, ps: Seq<TokenId>) -> (ExMem, Seq<Sig
     }
 }
 
-/// rete.rs:959 `retract_fact` restricted to one exists node: dead parents
-/// are cleaned up first, then `ps` enumerates `parents_supported_by(f)`.
+/// rete.rs:1230 `retract_fact` restricted to one exists node: `ps` enumerates
+/// `parents_supported_by(f)` (`collect_match_retractions`) before dead parents
+/// are cleaned up; `apply_exists_retraction` then finds no support for those.
 pub open spec fn ex_retract_fact(n: ExNode, f: FactId, dead: Seq<TokenId>, ps: Seq<TokenId>) -> (
     ExNode,
     Seq<Signal>,
@@ -5523,7 +5449,7 @@ pub open spec fn ex_retract_ok(n: ExNode, f: FactId, dead: Seq<TokenId>, ps: Seq
     &&& n.facts.contains(f)
     &&& ps.no_duplicates()
     &&& forall|p: TokenId| #[trigger]
-        ps.contains(p) <==> ex_parents_supported_by(ex_drop_parents(n.mem, dead), f).contains(p)
+        ps.contains(p) <==> ex_parents_supported_by(n.mem, f).contains(p)
 }
 
 pub proof fn lemma_ex_drop_parents(s: ExMem, dead: Seq<TokenId>)
@@ -5700,8 +5626,8 @@ pub proof fn lemma_ex_node_retract_fact(
     lemma_ex_rf(s1, f, ps);
     let (n2, sig) = ex_retract_fact(n, f, dead, ps);
     let t = n2.mem;
-    assert forall|q: TokenId| #[trigger] ps.contains(q) <==> in_rel(s1.support, q, f) by {
-        assert(in_rel(s1.support, q, f) <==> in_rel(s1.fact_to_parents, f, q));
+    assert forall|q: TokenId| #[trigger] ps.contains(q) <==> in_rel(n.mem.support, q, f) by {
+        assert(in_rel(n.mem.support, q, f) <==> in_rel(n.mem.fact_to_parents, f, q));
     }
     assert forall|q: TokenId, g: FactId| #[trigger]
         in_rel(t.support, q, g) <==> (n2.parents.contains(q) && n2.facts.contains(g) && m(q, g)) by {
@@ -5758,7 +5684,7 @@ pub proof fn lemma_ex_node_retract_fact(
     lemma_ex_signals_from_concrete(n, n2, m, sig);
 }
 
-/// rete.rs:1825-1830 cleanup for a removed parent token (its pass-through
+/// rete.rs:2184-2189 cleanup for a removed parent token (its pass-through
 /// is a descendant removed by the same cascade).
 pub open spec fn ex_retract_parent(n: ExNode, p: TokenId) -> ExNode {
     ExNode { mem: ex_remove_parent_token(n.mem, p), parents: n.parents.remove(p), ..n }
@@ -5983,7 +5909,7 @@ pub proof fn lemma_ncc_signals_from_concrete(n: NccNode, n2: NccNode, sig: Seq<S
 }
 
 // ----------------------------- left activation -------------------------
-/// rete.rs:1841 `ncc_left_activate` (the immediate path, without a batch).
+/// rete.rs:2200 `ncc_left_activate` (the immediate path, without a batch).
 pub open spec fn ncc_left_activate(n: NccNode, p: TokenId, pt: TokenId) -> (NccNode, Seq<Signal>) {
     let admitted = n.admitted.insert(p);
     // 1657: result_count == 0 && get_passthrough(p).is_none()
@@ -6039,7 +5965,7 @@ pub proof fn lemma_ncc_node_left(n: NccNode, p: TokenId, pt: TokenId)
 }
 
 // ----------------------------- partner result --------------------------
-/// rete.rs:2044 `ncc_partner_apply_result` with no reserved order; `p` is the
+/// rete.rs:2403 `ncc_partner_apply_result` with no reserved order; `p` is the
 /// owner found by `find_ncc_owner_parent_token` (trusted).
 pub open spec fn ncc_partner_result(n: NccNode, p: TokenId, r: TokenId) -> (NccNode, Seq<Signal>) {
     let first = ncc_result_count(n.mem, p) == 0;
@@ -6188,7 +6114,7 @@ pub proof fn lemma_ncc_node_partner(n: NccNode, p: TokenId, r: TokenId)
 }
 
 // --------------------------- result retraction --------------------------
-/// rete.rs:2215 `ncc_left_activate` for each parent the cascade unblocked,
+/// rete.rs:2574 `ncc_left_activate` for each parent the cascade unblocked,
 /// each creating pass-through `pts(p)` (same logic as the left activation).
 pub open spec fn ncc_left_all(s: NccMem, us: Seq<TokenId>, pts: spec_fn(TokenId) -> TokenId) -> (
     NccMem,
@@ -6209,7 +6135,7 @@ pub open spec fn ncc_left_all(s: NccMem, us: Seq<TokenId>, pts: spec_fn(TokenId)
     }
 }
 
-/// rete.rs:1770-1790 `retract_token_cascade` (and the NCC part of
+/// rete.rs:2129-2149 `retract_token_cascade` (and the NCC part of
 /// `retract_fact`, 399-456): the two-phase memory cascade, then admission of
 /// every unblocked parent.
 pub open spec fn ncc_retract(
@@ -6502,7 +6428,7 @@ pub proof fn theorem_ncc_node_sequences(next_order: nat, ops: Seq<NccNodeOp>)
 // Section 7. Fidelity checks: production unit tests replayed on the model
 // (these also show that the theorems' preconditions are satisfiable)
 // =====================================================================
-/// negative.rs:408 `oldest_blocker_migration_uses_a_new_position_and_retains_support_order`
+/// negative.rs:403 `oldest_blocker_migration_uses_a_new_position_and_retains_support_order`
 pub proof fn example_neg_oldest_blocker_migration() {
     let (p, f0, f1, f2) = (1int, 10int, 11int, 12int);
     let s0 = neg_new();
@@ -6640,8 +6566,8 @@ pub proof fn example_ncc_counts() {
 }
 
 /// The NCC call sites pass a dummy order 0 where it cannot be stored:
-/// rete.rs:2076 (`add_result` for a parent that already has results) and
-/// rete.rs:2203 (`reassign_primary` for a parent with no results left).
+/// rete.rs:2435 (`add_result` for a parent that already has results) and
+/// rete.rs:2562 (`reassign_primary` for a parent with no results left).
 pub proof fn lemma_ncc_order_irrelevant(s: NccMem, p: TokenId, r: TokenId, o1: u64, o2: u64)
     requires
         ncc_core(s),
@@ -6656,9 +6582,9 @@ pub proof fn lemma_ncc_order_irrelevant(s: NccMem, p: TokenId, r: TokenId, o1: u
 }
 
 /// The chronology lookups made by the retraction collectors cannot panic in
-/// any state satisfying the (cascade-tolerant) invariants: rete.rs:1704
+/// any state satisfying the (cascade-tolerant) invariants: rete.rs:2018
 /// `block_order(parent).expect(..)` after `primary_blocker(parent) ==
-/// Some(fact)`, and rete.rs:2164 `ncc.block_order[&parent]` after
+/// Some(fact)`, and rete.rs:2523 `ncc.block_order[&parent]` after
 /// `primary_result.get(&parent) == Some(result)`.
 pub proof fn lemma_chronology_lookups_total(sn: NegMem, sc: NccMem, p: TokenId, f: FactId, r: TokenId)
     requires
@@ -6685,7 +6611,7 @@ pub proof fn example_neg_node_scenario() {
     let pts = |q: TokenId| pt2;
     let n0 = neg_node_init(Set::empty(), 0);
     let op1 = NegNodeOp::Left(p, Seq::empty(), pt1);
-    let op2 = NegNodeOp::Right(f, Seq::empty(), seq![p]);
+    let op2 = NegNodeOp::Right(f, seq![p]);
     let op3 = NegNodeOp::RetractFact(f, seq![p], Seq::empty(), seq![p], pts);
     theorem_neg_node_sequences(Set::empty(), 0, m, Seq::empty());
     assert(neg_node_run(n0, Seq::empty()) == n0);
@@ -6704,9 +6630,10 @@ pub proof fn example_neg_node_scenario() {
     }
     assert(neg_node_ok(n1, m, op2));
     let (n2, sig2) = neg_node_step(n1, op2);
-    lemma_neg_node_right(n1, m, f, Seq::empty(), seq![p]);
-    lemma_neg_ra_blocked(n1.mem, f, Seq::empty());
-    lemma_neg_ra_unblocked(neg_ra_blocked(n1.mem, f, Seq::empty()), f, seq![p], 0);
+    lemma_neg_node_right(n1, m, f, seq![p]);
+    lemma_neg_ra(n1.mem, f, seq![p], 0);
+    assert(sig2.contains(Signal::Retract(p, pt1)));
+    assert(sig2.len() == 1);
     assert(sig2 =~= seq![Signal::Retract(p, pt1)]);
     // 3. the fact is retracted: Propagate(p, pt2)
     assert forall|q: TokenId| #[trigger]
@@ -6793,7 +6720,7 @@ pub proof fn example_ncc_node_scenario() {
 /// migrates the block to the survivor (no signal, primary = survivor);
 /// retracting the survivor unblocks the parent (a fresh pass-through
 /// propagates).  Both cascades are admissible and exercise both outcomes of
-/// `apply_ncc_result_retraction` (rete.rs:2205-2215: migrate, unblock), so
+/// `apply_ncc_result_retraction` (rete.rs:2564-2574: migrate, unblock), so
 /// `theorem_ncc_node_sequences` applies to a sequence with non-trivial
 /// cascades.
 pub proof fn example_ncc_cascade_scenario() {
@@ -6898,7 +6825,7 @@ pub proof fn example_ncc_cascade_scenario() {
     assert(ncc_owns(s4, p, s4.parent_results[p][0]));
     assert(ncc_settled(s4, p));
     assert(s4.primary_result[p] == r2);
-    // ... at the fresh position handed out by allocate_block_order (rete.rs:2201)
+    // ... at the fresh position handed out by allocate_block_order (rete.rs:2560)
     let c4 = ncc_collect(s3, rs4, 0).0;
     assert(c4 == s3b);
     assert(ncc_drop_parents(c4, Seq::empty(), 0) == c4);

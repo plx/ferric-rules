@@ -66,7 +66,8 @@ regressions, and they rarely show up in a small test.
   rebases every live holder, suspended ones included, or panics with a
   documented message.
   - Beta `NodeId`s are never recycled: they are the creation chronology behind
-    "newest subscriber first" and `installation_frontier`.
+    "newest subscriber first" and `installation_frontier`. Neither are the
+    numbers in `pattern_network.rs`, which order patterns.
   - User-input and restore paths use the `try_*` forms (for example
     `FactBase::try_assert_fact`, because `assert_fact` panics).
 - **Complete cleanup.** Any new structure that holds a `TokenId`, `FactId`,

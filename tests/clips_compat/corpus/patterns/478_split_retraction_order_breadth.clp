@@ -1,0 +1,6 @@
+(defrule r1 (go ?n) (not (a $? 2 $?)) => (printout t "r1 " ?n crlf))
+(defrule r2 (go ?n) (not (a $? ?n $?)) => (printout t "r2 " ?n crlf))
+(defrule r3 (go ?n) (not (and (a $? ?x ? $?) (b ?x))) => (printout t "r3 " ?n crlf))
+(defrule r4 (go ?n) (not (a $? ? 3 $?)) => (printout t "r4 " ?n crlf))
+(defrule zap (declare (salience 5)) ?f <- (a 1 2 3) (ready) => (retract ?f) (printout t "retracted" crlf))
+(deffacts d (go 1) (go 3) (b 1) (b 2) (a 1 2 3) (ready))

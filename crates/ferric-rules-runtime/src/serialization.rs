@@ -117,7 +117,7 @@ pub enum SnapshotFileError {
 pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"FERRIC\0S";
 const HEADER_LEN: usize = 52;
-const SCHEMA_VERSION: u16 = 15;
+const SCHEMA_VERSION: u16 = 16;
 
 /// Envelope codec byte. IDs 0 (bincode), 3 (`MessagePack`) and 4 (Postcard)
 /// belonged to removed codecs and must not be reused.
@@ -2013,11 +2013,11 @@ mod tests {
         }
     }
 
-    /// Source of the committed schema-15 fixture: ordered and template splits,
+    /// Source of the committed schema-16 fixture: ordered and template splits,
     /// one fired, dormant field disjunctions, and executable seed initializers.
     fn split_fixture_engine() -> Engine {
         let mut engine =
-            Engine::with_rules(include_str!("../tests/fixtures/snapshots/schema-15.clp")).unwrap();
+            Engine::with_rules(include_str!("../tests/fixtures/snapshots/schema-16.clp")).unwrap();
         // The limited run suspends in this module and leaves MAIN current.
         engine.load_str("(defmodule FIXTURE-SUSPENDED)").unwrap();
         assert_eq!(engine.run(RunLimit::Count(1)).unwrap().rules_fired, 1);
@@ -2240,8 +2240,17 @@ mod tests {
     }
 
     #[test]
-    fn a_run_continued_after_restore_keeps_its_module() {
+    fn committed_schema_fifteen_snapshot_is_explicitly_rejected() {
         let bytes = include_bytes!("../tests/fixtures/snapshots/schema-15.cbor");
+        assert!(matches!(
+            Engine::deserialize(bytes, SerializationFormat::Cbor),
+            Err(SerializationError::UnsupportedVersion(15))
+        ));
+    }
+
+    #[test]
+    fn a_run_continued_after_restore_keeps_its_module() {
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
         let mut original = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         for &format in SerializationFormat::ALL {
             let mut restored =
@@ -2267,9 +2276,9 @@ mod tests {
     }
 
     #[test]
-    fn committed_schema_fifteen_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
+    fn committed_schema_sixteen_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
     ) {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-15.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
         let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         assert_eq!(integer_rows(&engine, "seed-number"), [[8]]);
         assert_eq!(integer_rows(&engine, "random-first"), [[71_876_166]]);
@@ -2437,7 +2446,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_preserves_blocker_migration_order() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-15.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
         for format in SerializationFormat::ALL {
             for (relation, prefix) in [
                 ("fixture-blocker", "negative"),
@@ -2464,8 +2473,172 @@ mod tests {
     }
 
     #[test]
+    fn committed_snapshot_keeps_the_order_of_patterns_and_their_matches() {
+        // CLIPS 6.30 prints both parts. The rule that the restored engine adds
+        // shares its pattern with `fixture-pattern-positive`.
+        let expected = [
+            "exact\nlater exact\nsplit 1\nlater split 1\nsplit 2\nlater split 2\npositive\n",
+            "newest\nsplit 1\nlater split 1\nsplit 2\nlater split 2\nsplit 3\nlater split 3\n",
+        ]
+        .concat();
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
+        for &format in SerializationFormat::ALL {
+            let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
+            engine.run(RunLimit::Unlimited).unwrap();
+            engine.assert_ordered("fixture-pattern-ready", ()).unwrap();
+            engine
+                .assert_ordered("fixture-pattern", vec![1_i64, 2])
+                .unwrap();
+            let bytes = engine.serialize(format).unwrap();
+            let mut restored = Engine::deserialize(&bytes, format).unwrap();
+            assert_eq!(restored.run(RunLimit::Unlimited).unwrap().rules_fired, 7);
+            restored
+                .load_str(
+                    r#"(defrule newest
+                         (fixture-pattern-ready) (fixture-pattern ?x&:(> ?x 0) ?)
+                         => (printout t "newest" crlf))"#,
+                )
+                .unwrap();
+            assert_eq!(restored.run(RunLimit::Unlimited).unwrap().rules_fired, 1);
+            restored
+                .assert_ordered("fixture-pattern", vec![1_i64, 2, 3])
+                .unwrap();
+            assert_eq!(restored.run(RunLimit::Unlimited).unwrap().rules_fired, 6);
+            assert_eq!(restored.get_output("t"), Some(expected.as_str()));
+        }
+    }
+
+    /// `(a $? ?x $?)` chooses a length at its first pattern node.
+    fn pattern_node_engine() -> Engine {
+        Engine::with_rules(
+            "(defrule split (a $? ?x $?) =>)
+             (defrule exact (go) (a 1 2) =>)
+             (defrule other (b ?x) =>)",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn snapshots_reject_inconsistent_pattern_nodes() {
+        type Corruption = fn(&mut serde_json::Value);
+
+        fn split_node(patterns: &mut serde_json::Value) -> &mut serde_json::Value {
+            patterns["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .map(|entry| &mut entry[1])
+                .find(|node| !node["path"][0]["choice"].is_null())
+                .unwrap()
+        }
+
+        let engine = pattern_node_engine();
+        let cases: [(&str, Corruption); 9] = [
+            ("path ends at another node", |patterns| {
+                let path = split_node(patterns)["path"].as_array_mut().unwrap();
+                path.pop();
+            }),
+            ("path does not follow the tree", |patterns| {
+                split_node(patterns)["path"][0]["choice"] = serde_json::json!(null);
+            }),
+            ("path does not follow the tree", |patterns| {
+                let edges = patterns["tree"].as_array_mut().unwrap();
+                let edge = edges
+                    .iter_mut()
+                    .find(|edge| edge[0]["parent"].get("Node").is_some())
+                    .unwrap();
+                edge[0]["parent"]["Node"] = serde_json::json!(999);
+            }),
+            ("allocation order", |patterns| {
+                patterns["next_number"] = serde_json::json!(1);
+            }),
+            ("nearly exhausted", |patterns| {
+                patterns["next_number"] = serde_json::json!(u64::MAX);
+            }),
+            ("two pattern nodes have one number", |patterns| {
+                let edges = patterns["tree"].as_array_mut().unwrap();
+                edges[0][1] = edges[1][1].clone();
+            }),
+            ("unused pattern tree node", |patterns| {
+                let edges = patterns["tree"].as_array_mut().unwrap();
+                let mut unused = edges[0].clone();
+                unused[0]["key"]["slot"] = serde_json::json!(7);
+                unused[1] = serde_json::json!(999);
+                edges.push(unused);
+            }),
+            ("subscriptions do not match", |patterns| {
+                split_node(patterns)["subscribers"] = serde_json::json!([]);
+            }),
+            ("missing pattern node", |patterns| {
+                patterns["nodes"].as_array_mut().unwrap().pop();
+            }),
+        ];
+        for (expected_error, corrupt) in cases {
+            let result = alter_state(&engine, |state| {
+                corrupt(&mut state["rete"]["beta"]["patterns"]);
+            });
+            assert!(
+                matches!(&result, Err(SerializationError::InvalidState(message))
+                    if message.contains(expected_error)),
+                "{expected_error}: {:?}",
+                result.err()
+            );
+        }
+    }
+
+    #[test]
+    fn snapshots_reject_pattern_nodes_that_do_not_fit_their_matches() {
+        let engine = pattern_node_engine();
+        // Swap the relations of the two one-step trees.
+        let result = alter_state(&engine, |state| {
+            let edges = state["rete"]["beta"]["patterns"]["tree"]
+                .as_array_mut()
+                .unwrap();
+            let relations: Vec<_> = edges
+                .iter()
+                .filter_map(|edge| edge[0]["parent"].get("Relation").cloned())
+                .collect();
+            for edge in edges {
+                if let Some(relation) = edge[0]["parent"].get_mut("Relation") {
+                    let other = relations.iter().find(|other| *other != relation);
+                    *relation = other.unwrap().clone();
+                }
+            }
+        });
+        assert!(
+            matches!(&result, Err(SerializationError::InvalidState(message))
+                if message.contains("different relations")),
+            "{:?}",
+            result.err()
+        );
+
+        // A plan without the capture that the path orders.
+        let result = alter_state(&engine, |state| {
+            let shorten = |sequence: &mut serde_json::Value| {
+                if let Some(segments) = sequence.get_mut("segments") {
+                    segments[0]["fields"] = serde_json::json!(["Single", "Single", "Multi"]);
+                }
+            };
+            for entry in state["rete"]["beta"]["nodes"].as_array_mut().unwrap() {
+                if let Some(join) = entry[1].get_mut("Join") {
+                    shorten(&mut join["sequence"]);
+                }
+            }
+            for entry in state["compiler"]["join_node_cache"].as_array_mut().unwrap() {
+                shorten(&mut entry[0]["sequence"]);
+            }
+        });
+        assert!(
+            matches!(&result, Err(SerializationError::InvalidState(message))
+                if message.contains("orders captures")),
+            "{:?}",
+            result.err()
+        );
+    }
+
+    #[test]
     fn committed_snapshot_restores_auto_focus_and_resolved_salience() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-15.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
         let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         engine.run(RunLimit::Unlimited).unwrap();
         assert!(engine.get_focus_stack().is_empty());
@@ -2486,7 +2659,7 @@ mod tests {
     fn committed_snapshot_retains_specificity_and_absent_recency_positions() {
         use ferric_rules_core::{Agenda, ConflictResolutionStrategy};
 
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-15.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
         for (strategy, expected) in [
             (
                 ConflictResolutionStrategy::Lex,
@@ -2516,7 +2689,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_retains_the_functions_and_offsets_of_native_comparisons() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-15.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -2560,7 +2733,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_resumes_dynamic_queries_and_typed_lhs_without_evaluation_on_restore() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-15.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-16.cbor");
         for &format in SerializationFormat::ALL {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 8);
@@ -2684,11 +2857,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "regenerates the committed schema-15 fixture; run explicitly after a schema change"]
-    fn regenerate_schema_fifteen_fixture() {
+    #[ignore = "regenerates the committed schema-16 fixture; run explicitly after a schema change"]
+    fn regenerate_schema_sixteen_fixture() {
         let engine = split_fixture_engine();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/snapshots/schema-15.cbor");
+            .join("tests/fixtures/snapshots/schema-16.cbor");
         std::fs::write(path, engine.serialize(SerializationFormat::Cbor).unwrap()).unwrap();
     }
 
@@ -3192,7 +3365,7 @@ mod tests {
     #[test]
     fn template_sequence_sources_are_checked_against_slot_definitions() {
         let engine = Engine::with_rules(
-            "(deftemplate bag (slot tag) (multislot items)) (defrule observe (bag (items $?left $?right)) =>)"
+            "(deftemplate bag (slot tag) (multislot items)) (defrule observe (bag (items ?first $?rest)) =>)"
         ).unwrap();
         for (source, expected_error) in [
             (999, "invalid physical template slot"),
@@ -3688,11 +3861,11 @@ mod tests {
                     }
                 }
             }
-            for entry in state["rete"]["beta"]["alpha_to_joins"]
+            for entry in state["rete"]["beta"]["patterns"]["nodes"]
                 .as_array_mut()
                 .unwrap()
             {
-                for node in entry[1].as_array_mut().unwrap() {
+                for node in entry[1]["subscribers"].as_array_mut().unwrap() {
                     swap(node);
                 }
             }
