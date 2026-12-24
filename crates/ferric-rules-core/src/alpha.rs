@@ -744,6 +744,23 @@ impl AlphaNetwork {
         }
     }
 
+    /// How many splits walked sequence patterns keep, for all facts.
+    pub(crate) fn kept_splits(&self) -> usize {
+        self.memories
+            .iter()
+            .filter_map(|memory| memory.walk.as_ref())
+            .flat_map(|walk| walk.splits.values())
+            .map(SmallVec::len)
+            .sum()
+    }
+
+    /// Forget the splits of walked sequence patterns, but not the facts.
+    pub(crate) fn drop_splits(&mut self) {
+        for walk in self.memories.iter_mut().filter_map(|it| it.walk.as_mut()) {
+            walk.splits = HashMap::default();
+        }
+    }
+
     /// The splits of a fact that a walked sequence pattern has accepted, or
     /// `None` if the memory belongs to any other pattern.
     pub(crate) fn accepted_splits(

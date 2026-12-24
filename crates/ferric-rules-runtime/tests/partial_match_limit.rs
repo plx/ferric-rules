@@ -543,6 +543,11 @@ const RULES: &str = "
     (defrule pair (exists (and (a ?x) (b ?x))) (b ?) =>)
     (defrule test (a ?x) (test (called ?x)) (b ?y) =>)
     (defrule either (or (a 1) (b 2) (not (c 1 1))) (a ?) =>)
+    (defrule walk (a ?x) (seq $? ?y&:(called ?y) $?) =>)
+    (defrule walk-not (a ?x) (not (list (items $? ?y&:(called ?y) $?) (tag ?x))) =>)
+    (defrule search-not (a ?x) (not (b ?y&:(> ?y ?x))) =>)
+    (defrule search-exists (a ?x) (exists (b ?y) (test (called ?y))) =>)
+    (defrule search-first (not (seq $? ?y&:(> ?y 5) $?)) =>)
     (defrule empty =>)
     (defmodule OTHER (import MAIN ?ALL))
     (defrule OTHER::focus (declare (auto-focus TRUE)) (a ?) (b ?) =>)";
@@ -658,4 +663,43 @@ fn every_limit_stops_cleanly_or_changes_nothing() {
         stopped_at.len() >= 5,
         "only the changes {stopped_at:?} reach a limit"
     );
+}
+
+/// A pattern with a call keeps the splits of a fact, also while nothing joins
+/// them, and it stops looking for more at the limit.
+#[test]
+fn the_splits_that_a_pattern_keeps_count() {
+    let mut engine = limited(100);
+    engine
+        .load_str(
+            "(deffunction any (?x) TRUE)
+             (defrule r (never) (seq $?a $?b $?c ?x&:(any ?x)) =>)",
+        )
+        .unwrap();
+    // The three captures share the four values before `?x` in 15 ways.
+    let fact = engine
+        .load_str("(assert (seq 1 2 3 4 5))")
+        .unwrap()
+        .asserted_facts[0];
+    assert_eq!(engine.rete().partial_matches(), 15);
+    assert_consistent(&engine);
+    engine.retract(fact).unwrap();
+    assert_eq!(engine.rete().partial_matches(), 0);
+    engine.load_str("(assert (seq 1 2 3 4 5))").unwrap();
+    engine.eval_str("(undefrule r)").unwrap();
+    assert_eq!(engine.rete().partial_matches(), 0);
+    assert_consistent(&engine);
+
+    engine
+        .load_str("(defrule r (never) (seq $?a $?b $?c $?d $?e $?f $?g ?x&:(any ?x)) =>)")
+        .unwrap_err();
+    assert_stopped(&mut engine, 100);
+    let wide = format!("(assert (seq {}))", "1 ".repeat(60));
+    engine.eval_str("(undefrule r)").unwrap();
+    engine.reset().unwrap();
+    engine
+        .load_str("(defrule r (never) (seq $?a $?b $?c $?d $?e $?f $?g ?x&:(any ?x)) =>)")
+        .unwrap();
+    engine.load_str(&wide).unwrap_err();
+    assert_stopped(&mut engine, 100);
 }

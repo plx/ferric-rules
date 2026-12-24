@@ -424,7 +424,8 @@ pub struct ReteNetwork {
     #[cfg_attr(feature = "serde", serde(skip, default))]
     partial_match_limit_exceeded: bool,
     /// How many facts the negative and exists memories list for their partial
-    /// matches. Only kept while there is a limit.
+    /// matches, and how many splits the alpha memories keep. Only counted while
+    /// there is a limit.
     #[cfg_attr(feature = "serde", serde(skip, default))]
     listed_facts: usize,
 }
@@ -469,8 +470,9 @@ impl ReteNetwork {
 
     /// Bound the partial matches that the network holds at a time: its tokens,
     /// without the one that stands for the empty LHS prefix, and activations.
-    /// A negative or exists node lists all facts that match a token, which can
-    /// take as much memory as a join would, so each of those counts as well.
+    /// A negative or exists node lists facts that match a token, and a pattern
+    /// with a call keeps every split of a fact that it accepts. Both can take as
+    /// much memory as a join would, so each of those counts as well.
     /// `None` lifts the bound.
     ///
     /// An operation that would exceed the limit does not say so. Ask
@@ -481,7 +483,7 @@ impl ReteNetwork {
     pub fn set_partial_match_limit(&mut self, limit: Option<NonZeroUsize>) {
         self.partial_match_limit = limit;
         self.listed_facts = match limit {
-            Some(_) => self.beta.listed_facts(),
+            Some(_) => self.beta.listed_facts() + self.alpha.kept_splits(),
             None => 0,
         };
     }
@@ -496,7 +498,8 @@ impl ReteNetwork {
     }
 
     /// What counts towards the limit: tokens, activations and, while there is a
-    /// limit, the facts that negative and exists nodes list for a token.
+    /// limit, the facts that negative and exists nodes list for a token and the
+    /// splits that patterns keep.
     #[must_use]
     pub fn partial_matches(&self) -> usize {
         // The token of the empty LHS prefix is always there.
@@ -559,6 +562,7 @@ impl ReteNetwork {
         self.partial_match_limit_exceeded = true;
         self.token_store = TokenStore::new();
         self.beta.clear_all_runtime();
+        self.alpha.drop_splits();
         self.agenda.renew();
         self.listed_facts = 0;
         self.next_block_order = 0;
@@ -853,6 +857,13 @@ impl ReteNetwork {
             self.release_listed_facts(dropped);
         }
         let alpha_memories = self.beta.retain_nodes(&retained);
+        if self.partial_match_limit.is_some() {
+            let kept = self.alpha.kept_splits();
+            let mapping = self.alpha.retain_memories(&alpha_memories, &removed);
+            self.release_listed_facts(kept - self.alpha.kept_splits());
+            self.beta.remap_alpha_memories(&mapping);
+            return mapping;
+        }
         let mapping = self.alpha.retain_memories(&alpha_memories, &removed);
         self.beta.remap_alpha_memories(&mapping);
         mapping
@@ -1166,8 +1177,9 @@ impl ReteNetwork {
         }
 
         crate::snapshot::require!(
-            self.partial_match_limit.is_none() || self.listed_facts == self.beta.listed_facts(),
-            "miscounted the facts at negative and exists nodes"
+            self.partial_match_limit.is_none()
+                || self.listed_facts == self.beta.listed_facts() + self.alpha.kept_splits(),
+            "miscounted the facts at negative and exists nodes, or the splits"
         );
         if self.partial_match_limit_exceeded {
             crate::snapshot::require!(
@@ -1596,6 +1608,14 @@ impl<H: MatchHost> NetworkDrive<H> {
                 .filter(|memory| memory.walk.is_some() || self.is_searched(memory.id))
                 .map(|memory| memory.withdraw(fact_id, fact))
                 .collect();
+        }
+        if self.partial_match_limit.is_some() {
+            let splits = affected_alpha_mems
+                .iter()
+                .filter_map(|&memory| self.alpha.accepted_splits(memory, fact_id))
+                .map(SmallVec::len)
+                .sum();
+            self.release_listed_facts(splits);
         }
         self.alpha.retract_fact(fact_id, fact);
 

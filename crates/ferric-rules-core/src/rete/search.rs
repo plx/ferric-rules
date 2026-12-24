@@ -332,6 +332,9 @@ impl<H: MatchHost> NetworkDrive<H> {
 
     /// Note the match that decides about a partial match not passed on yet.
     fn record_decision(&mut self, node: SearchNode, parent: TokenId, fact_id: FactId) {
+        if !self.admits_listed_facts(1, |_| None) {
+            return;
+        }
         let order = self.allocate_block_order();
         match self.beta.get_node(node.id) {
             Some(BetaNode::Negative { neg_memory, .. }) => {

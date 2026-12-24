@@ -1157,7 +1157,11 @@ rules or the facts. It counts what the match network holds at a time:
   three;
 - one for each fact that a `not` or `exists` lists for a partial match. CLIPS keeps
   only the first fact that matches there, but Ferric lists all of them: 1,000 `(a)`
-  and 1,000 `(b)` facts take 1,001,000 at `(a ?) (not (b ?))`.
+  and 1,000 `(b)` facts take 1,001,000 at `(a ?) (not (b ?))`. A condition that calls
+  a function or orders numbers, as in `(not (b ?y&:(> ?y ?x)))`, lists one, like CLIPS;
+- one for each way in which a fact matches a pattern with multifields and a
+  constraint that calls a function. Ferric keeps these like CLIPS, also while no
+  other condition of the rule holds.
 
 An operation that needs more than the limit stops there, whether it asserts or
 retracts a fact, defines a rule, resets the engine or fires a rule:
