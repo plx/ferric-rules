@@ -173,12 +173,6 @@ These used to load and fail, or silently never match, when they ran:
 - A predicate, return-value or connected field constraint that reads a variable
   nothing before it binds (`[ANALYSIS4]`), such as `(a ?x&~?y)` or `(a 5&?y)`
   without an earlier `?y`.
-- A pattern address whose name another pattern address (`[ANALYSIS1]`) or an
-  earlier pattern field (`[ANALYSIS2]`) in the same scope has, such as
-  `(a ?f) ?f <- (b)`. Rename one of them; to match only a fact whose address is
-  `?f`, write `?g <- (b) (test (eq ?g ?f))`.
-- A rule whose pattern fields spell one variable both `?x` and `$?x`
-  (`[ANALYSIS3]`), such as `(a $?x) (b ?x)`, which never matched.
 - A rule that binds the variable of a surrounding `loop-for-count`
   (`[PRCDRPSR1]`), `progn$` or `foreach` (`[MULTIFUN2]`). Callables already
   rejected it.
@@ -210,6 +204,17 @@ These used to load and fail, or silently never match, when they ran:
 - A `:` that touches a variable but forms no name that Ferric can read, such as
   `(a ?x:(> ?x 1))`, which CLIPS rejects too, or `(a ?x:01)`. A pattern used to take
   it for a second field and never match. Write `?x&:(> ?x 1)` for a predicate.
+
+These used to load, and such rules could fire. CLIPS rejects them too:
+
+- A pattern address whose name another pattern address (`[ANALYSIS1]`) or an
+  earlier pattern field (`[ANALYSIS2]`) in the same scope has, such as
+  `?f <- (a) ?f <- (b)` or `(a ?f) ?f <- (b)`. Rename one of them; to match only
+  a fact whose address is `?f`, write `?g <- (b) (test (eq ?g ?f))`.
+- A rule whose pattern fields spell one variable both `?x` and `$?x`
+  (`[ANALYSIS3]`). No single field equals a multifield, so after `(a $?x)` the
+  pattern `(b ?x)` never matched, but `(b ~?x)` matched every `(b ?)` and
+  `(not (b ?x))` always held. Rename one of the variables or drop the comparison.
 
 A rule may now read a local above its `bind`, which was rejected before. In a
 `progn$` or `foreach` over `?x`, a rule's `(bind ?x-index ...)` no longer changes
