@@ -19841,6 +19841,23 @@
         "run-error"
       ],
       "error": "run"
+    },
+    {
+      "path": "queries/546_type_of_a_query_with_a_sequence.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "any-factp",
+        "find-fact",
+        "find-all-facts",
+        "compile-time-validation",
+        "run-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(run)"
+      ]
     }
   ]
 }

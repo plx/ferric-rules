@@ -286,7 +286,19 @@ pub(crate) fn expression_types(expression: &ActionExpr) -> Option<ValueTypes> {
             LiteralKind::InstanceName(_) => ValueTypes::INSTANCE_NAME,
         }),
         ActionExpr::FunctionCall(call) if !expands_sequence(call) => result_types(&call.name),
-        ActionExpr::QueryAction { name, .. } => result_types(name),
+        // An expansion among the operands of a query has the same effect.
+        ActionExpr::QueryAction {
+            name,
+            bindings,
+            query,
+            ..
+        } if !is_expansion(query)
+            && !bindings
+                .iter()
+                .any(|member| member.restrictions.iter().any(is_expansion)) =>
+        {
+            result_types(name)
+        }
         _ => None,
     }
 }
@@ -472,6 +484,9 @@ mod tests {
             ("(> 1 2)", Some(ValueTypes::SYMBOL)),
             ("(any-factp ((?f p)) TRUE)", Some(ValueTypes::SYMBOL)),
             ("(find-fact ((?f p)) TRUE)", Some(ValueTypes::MULTIFIELD)),
+            ("(any-factp ((?f $?*names*)) TRUE)", None),
+            ("(any-factp ((?f p) (?g q (expand$ ?x))) TRUE)", None),
+            ("(find-fact ((?f p)) (expand$ ?x))", None),
             ("(printout t a)", Some(ValueTypes::VOID)),
             ("[i]", Some(ValueTypes::INSTANCE_NAME)),
             ("(str-cat (expand$ ?x))", None),
