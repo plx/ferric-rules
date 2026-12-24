@@ -2654,12 +2654,12 @@ impl ReteNetwork {
     /// Validate while retaining the distinction between malformed state and resource limits.
     ///
     /// `finds` checks that the given variables of a rule are all that its actions read,
-    /// or with an index all that one of its match-time conditions reads.
+    /// or with indices all that these match-time conditions of it read.
     #[doc(hidden)]
     pub fn validate_snapshot_rules_checked(
         &self,
         metadata: impl Fn(RuleId) -> Option<RuleMetadata>,
-        finds: impl Fn(RuleId, Option<u32>, &[VarId]) -> Result<(), SnapshotValidationError>,
+        finds: impl Fn(RuleId, Option<&[u32]>, &[VarId]) -> Result<(), SnapshotValidationError>,
     ) -> Result<(), SnapshotValidationError> {
         let metadata = |rule| metadata(rule).ok_or("rule lacks runtime metadata");
         let condition = |rule, index: u32| -> Result<(), SnapshotValidationError> {
@@ -2684,11 +2684,15 @@ impl ReteNetwork {
                 finds(*rule, None, &variables.iter().collect::<Vec<_>>())?;
             }
             for owner in node.host_tests().flat_map(|tests| &tests.owners) {
-                let variables: Vec<_> = owner.variables.iter().collect();
+                require!(
+                    same_members(&owner.conditions, &owner.conditions),
+                    "rule has the same condition twice"
+                );
                 for &index in &owner.conditions {
                     condition(owner.rule, index)?;
-                    finds(owner.rule, Some(index), &variables)?;
                 }
+                let variables: Vec<_> = owner.variables.iter().collect();
+                finds(owner.rule, Some(&owner.conditions), &variables)?;
             }
         }
         let walks = self.alpha.memories.iter().filter_map(|it| it.walk.as_ref());
@@ -2698,7 +2702,7 @@ impl ReteNetwork {
                 let index = expression.condition_index;
                 condition(owner.rule, index)?;
                 let variables = expression.variables.iter().map(|&(_, variable)| variable);
-                finds(owner.rule, Some(index), &variables.collect::<Vec<_>>())?;
+                finds(owner.rule, Some(&[index]), &variables.collect::<Vec<_>>())?;
             }
         }
         Ok(())

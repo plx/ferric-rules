@@ -203,7 +203,7 @@ impl Engine {
                         conditions: info.test_conditions.len(),
                     })
             },
-            |rule, condition, variables| self.validate_rule_reads(rule, condition, variables),
+            |rule, conditions, variables| self.validate_rule_reads(rule, conditions, variables),
         )?;
         ensure(
             live_rules == terminal_rules.len(),
@@ -522,11 +522,11 @@ impl Engine {
     }
 
     /// Check that `variables` holds all that a rule's actions read of its match, or
-    /// with an index all that one of its match-time conditions reads.
+    /// with indices all that these match-time conditions of it read.
     fn validate_rule_reads(
         &self,
         rule: RuleId,
-        condition: Option<u32>,
+        conditions: Option<&[u32]>,
         variables: &[VarId],
     ) -> Result<(), SnapshotValidationError> {
         let slot = rule.0 as usize;
@@ -539,29 +539,34 @@ impl Engine {
                 .all(|variable| usize::from(variable.0) < info.var_map.len()),
             "rule reads a variable that it does not have",
         )?;
-        let names: std::collections::HashSet<String> = variables
-            .iter()
-            .filter_map(|&variable| {
-                self.symbol_table
-                    .resolve_symbol_str(info.var_map.name(variable))
-            })
-            .chain(info.fact_address_vars.keys().map(String::as_str))
-            .map(|name| variable_name(name).to_owned())
-            .collect();
-        let found = if let Some(condition) = condition {
-            let CompiledTestCondition::Expr(expression) = info
-                .test_conditions
-                .get(condition as usize)
-                .ok_or("dangling predicate condition")?;
+        let addresses = info.fact_address_vars.keys().map(String::as_str);
+        let found = if let Some(conditions) = conditions {
+            let bound: rustc_hash::FxHashSet<VarId> = variables.iter().copied().collect();
+            let addresses: std::collections::HashSet<&str> = addresses.map(variable_name).collect();
             let encoding = self.config.string_encoding;
-            let read = variables_read(&self.symbol_table, expression);
-            read.iter().all(|name| {
+            let finds = |name: &str| {
                 let symbol = self.symbol_table.find_symbol(name, encoding);
                 let variable = symbol.and_then(|symbol| info.var_map.lookup(symbol));
                 // The expression defines other variables itself.
-                variable.is_none() || names.contains(name.as_ref())
-            })
+                variable.map_or(true, |it| bound.contains(&it) || addresses.contains(name))
+            };
+            let mut found = true;
+            for &condition in conditions {
+                let CompiledTestCondition::Expr(expression) = info
+                    .test_conditions
+                    .get(condition as usize)
+                    .ok_or("dangling predicate condition")?;
+                let read = variables_read(&self.symbol_table, expression);
+                found &= read.iter().all(|name| finds(name));
+            }
+            found
         } else {
+            let names = variables.iter().filter_map(|&variable| {
+                self.symbol_table
+                    .resolve_symbol_str(info.var_map.name(variable))
+            });
+            let names = names.chain(addresses);
+            let names = names.map(|name| variable_name(name).to_owned()).collect();
             check_actions(self, module, &info.actions, &[], &names).is_ok()
         };
         ensure(found, "rule reads a variable that is not bound")

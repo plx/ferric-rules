@@ -3747,6 +3747,46 @@ mod tests {
         }
     }
 
+    /// A rule can have thousands of test CEs at one join. The check of what they read goes
+    /// through the variables there once for all of them, and none can be listed twice.
+    #[test]
+    fn the_tests_of_a_join_are_checked_together() {
+        let variables: String = (0..300).map(|it| format!(" ?v{it}")).collect();
+        let tests: String = (0..300)
+            .map(|it| format!("(test (evenp ?v{it}))"))
+            .collect();
+        let engine = Engine::with_rules(&format!("(defrule r (a{variables}) {tests} =>)")).unwrap();
+        let checks = std::cell::Cell::new(0);
+        let info = engine.rule_info.iter().flatten().next().unwrap();
+        engine
+            .rete
+            .validate_snapshot_rules_checked(
+                |_| {
+                    Some(ferric_rules_core::RuleMetadata {
+                        salience: info.salience,
+                        complexity: info.complexity,
+                        conditions: info.test_conditions.len(),
+                    })
+                },
+                |_, conditions, variables| {
+                    checks.set(checks.get() + 1);
+                    assert_eq!(variables.len(), 300);
+                    assert!(conditions.map_or(true, |it| it.len() == 300));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(checks.get(), 2, "one for the actions and one for the tests");
+
+        let result = alter_state(&engine, |state| {
+            let nodes = state["rete"]["beta"]["nodes"].as_array_mut().unwrap();
+            let join = nodes.iter_mut().find(|it| !it[1]["Join"].is_null());
+            let owner = &mut join.unwrap()[1]["Join"]["host_tests"]["owners"][0];
+            owner["conditions"] = serde_json::json!(vec![0; 1000]);
+        });
+        assert!(matches!(result, Err(SerializationError::InvalidState(_))));
+    }
+
     /// The key of a node tells which rules can share it. A node that tests something else,
     /// or a key that depends on other rules, would show only when rules come or go.
     #[test]
