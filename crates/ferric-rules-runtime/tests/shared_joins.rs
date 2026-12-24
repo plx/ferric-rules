@@ -86,6 +86,23 @@ const SAME: &[[&str; 2]] = &[
         "(l ?x ?w) (not (and (k) (m ?y&:(and (> ?y ?x) (> ?y ?w)))))",
         "(l ?x ?w) (not (and (k) (m ?y) (test (> ?y ?x)) (test (> ?y ?w))))",
     ],
+    // Two names for the field that the tests read, each on the other field.
+    [
+        "(l ?x) (not (m ?y ?y&:(> (abs ?y) ?x)))",
+        "(l ?x) (not (m ?a ?b&?a&:(> (abs ?b) ?x)))",
+    ],
+    [
+        "(l ?x) (exists (t (a ?y) (b ?y&:(> (abs ?y) ?x))))",
+        "(l ?x) (exists (t (a ?z) (b ?w&?z&:(> (abs ?w) ?x))))",
+    ],
+    [
+        "(l ?x) (not (t (c ?y ?y&:(> (abs ?y) ?x) $?)))",
+        "(l ?x) (not (t (c ?a ?b&?a&:(> (abs ?b) ?x) $?)))",
+    ],
+    [
+        "(l ?x) (not (and (k) (not (m ?y ?y&:(> (abs ?y) ?x)))))",
+        "(l ?x) (not (and (k) (not (m ?a ?b&?a&:(> (abs ?b) ?x)))))",
+    ],
     // `~?x` is a call of `neq` except between single fields at a fixed place.
     [
         "(l ?x) (m $? ?y&~?x $?)",
@@ -212,6 +229,68 @@ fn conditions_with_other_tests_in_clips_are_not_shared() {
     for [one, other] in DIFFERENT {
         for conditions in [[*one, *other], [*other, *one]] {
             assert_ne!(own_nodes(&conditions), 0, "{conditions:?}");
+        }
+    }
+}
+
+/// Every rule reads what it shares with others under its own names, also after they
+/// are gone.
+#[test]
+fn a_rule_finds_its_variables_without_the_rules_that_it_shares_with() {
+    let facts = [
+        "(l 1)",
+        "(k)",
+        "(p 5)",
+        "(m 0 0)",
+        "(m 5 5)",
+        "(m 5)",
+        "(t (a 5) (b 5) (c 5 5 6))",
+        "(l 2)",
+        "(l 7)",
+    ];
+    let load = |rules: &[(&str, &str)]| {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        engine.load_str(TEMPLATES).unwrap();
+        for (name, conditions) in rules {
+            let rule = format!("(defrule {name} {conditions} => (assert (fired {name} ?x)))");
+            let rule = if conditions.contains("(l ?x") {
+                rule
+            } else {
+                rule.replace("?x)))", "0)))")
+            };
+            engine.load_str(&rule).unwrap();
+        }
+        engine
+    };
+    let fired = |engine: &mut Engine, facts: &[&str]| {
+        for fact in facts {
+            engine.load_str(&format!("(assert {fact})")).unwrap();
+        }
+        engine.debug_assert_consistency();
+        engine
+            .run(ferric_rules_runtime::RunLimit::Unlimited)
+            .unwrap();
+        assert!(engine.action_diagnostics().is_empty());
+        engine.find_facts("fired").unwrap().len()
+    };
+    for [one, other] in SAME {
+        for [first, second] in [[one, other], [other, one]] {
+            let expected = fired(&mut load(&[("second", second)]), &facts);
+            for before in [0, facts.len()] {
+                let mut engine = load(&[("first", first), ("second", second)]);
+                for fact in &facts[..before] {
+                    engine.load_str(&format!("(assert {fact})")).unwrap();
+                }
+                #[cfg(feature = "serde")]
+                {
+                    let format = ferric_rules_runtime::SerializationFormat::Cbor;
+                    let snapshot = engine.serialize(format).unwrap();
+                    engine = Engine::deserialize(&snapshot, format).unwrap();
+                }
+                engine.eval_str("(undefrule first)").unwrap();
+                let fired = fired(&mut engine, &facts[before..]);
+                assert_eq!(fired, expected, "{second} after {first}");
+            }
         }
     }
 }

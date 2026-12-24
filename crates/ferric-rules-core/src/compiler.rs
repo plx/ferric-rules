@@ -1623,21 +1623,20 @@ impl ReteCompiler {
             _ => false,
         };
         if new {
-            let slots = fields.iter().filter(|_| !conditions.is_empty());
-            let bindings = slots.map(|&(slot, _)| Some(slot)).collect();
-            build.rete.beta.set_search(node, bindings);
+            build.rete.beta.set_search(node);
         }
 
-        // The tests read the fields of the pattern beside earlier variables.
+        // The tests read the fields of the pattern beside earlier variables. Another
+        // rule that shares the node can have its variables on other fields.
         let matching = if conditions.is_empty() {
             None
         } else {
+            let read = conditions.iter().flat_map(|it| &it.variables);
+            let read: HashSet<Symbol> = read.copied().collect();
             let mut inner = scope.clone();
-            let search = build.rete.beta.get_node(node).and_then(BetaNode::search);
-            for &(slot, name) in fields {
-                if let Some(index) = search.and_then(|it| it.bindings.place(Some(slot))) {
-                    inner.variables.insert(name, BoundField { node, index });
-                }
+            for &(slot, name) in fields.iter().filter(|(_, name)| read.contains(name)) {
+                let field = build.rete.beta.bind_search(node, slot);
+                inner.variables.insert(name, field);
             }
             build.host_tests(&conditions, &inner)
         };

@@ -20549,6 +20549,19 @@
         "repeated-field-variable",
         "shared-beta"
       ]
+    },
+    {
+      "path": "patterns/479_shared_condition_outlives_a_rule.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "not",
+        "exists",
+        "ncc",
+        "undefrule",
+        "repeated-field-variable",
+        "shared-beta"
+      ]
     }
   ]
 }

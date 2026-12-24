@@ -1164,19 +1164,36 @@ impl BetaNetwork {
         known.iter().map(compared).eq(tests.iter().map(compared))
     }
 
-    /// Let a new negative or exists node look for one match at a time, which binds
-    /// these slots for the tests on it.
-    pub(crate) fn set_search(&mut self, node: NodeId, bindings: BoundSlots) {
+    /// Let a new negative or exists node look for one match at a time.
+    pub(crate) fn set_search(&mut self, node: NodeId) {
         match self.nodes.get_mut(&node) {
             Some(BetaNode::Negative { search, .. } | BetaNode::Exists { search, .. }) => {
-                *search = Some(Arc::new(MatchSearch {
-                    matching: None,
-                    bindings,
-                    passing: None,
-                }));
+                *search = Some(Arc::default());
             }
             _ => panic!("only negative and exists nodes search for a match"),
         }
+    }
+
+    /// Make a node that searches bind a slot of each match for the tests on it, if it
+    /// does not do so already. No match keeps such a value.
+    pub(crate) fn bind_search(&mut self, node: NodeId, slot: SlotIndex) -> BoundField {
+        let Some(
+            BetaNode::Negative {
+                search: Some(search),
+                ..
+            }
+            | BetaNode::Exists {
+                search: Some(search),
+                ..
+            },
+        ) = self.nodes.get_mut(&node)
+        else {
+            panic!("only a search binds what it tests");
+        };
+        let slot = Some(slot);
+        let index = search.bindings.place(slot);
+        let index = index.unwrap_or_else(|| Arc::make_mut(search).bindings.add(slot).0);
+        BoundField { node, index }
     }
 
     /// Let the host evaluate a rule's tests at a node: those on each match, and those
