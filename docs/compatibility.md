@@ -50,7 +50,8 @@ direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
 ten record CLIPS defects that Ferric does not copy (see
-[CLIPS 6.30 condition defects](#clips-630-condition-defects)), one records what an
+[CLIPS 6.30 condition defects](#clips-630-condition-defects)), two record
+[expansions](#multifield-functions) that CLIPS handles wrongly, one records what an
 [evaluation error](#rhs-evaluation-errors) leaves behind, and eight track
 network topology and installation-history differences: five equal-salience ties described with
 [#400](https://github.com/plx/ferric-rules/issues/400), one tracked in
@@ -62,7 +63,9 @@ auto-focus histories from late installation tracked in
 |------|----------------------------|-------|
 | Output that is not UTF-8 | CLIPS emits raw bytes for `%c` of a byte of 128 or more, for `%.Ns` that cuts a multibyte character, and for a scanned string that ends in an escaped end of input. Ferric strings are always UTF-8 and hold U+FFFD instead. | `stdlib/121_format_character_nul_and_bytes`, `stdlib/116_format_unicode_width_and_precision`, `io/read-unterminated-terminal-backslash` |
 | Malformed `format` directives | CLIPS adds its `ll` length modifier and passes a directive such as `%5-3d` to `printf`, which on glibc prints it back as `%5-3lld`; Ferric reports a format error. | `stdlib/120_format_repeated_and_misordered_modifiers` |
-| Actions with an evaluation error | CLIPS completes the `assert`, `modify`, `duplicate` or `bind` around the error with `FALSE` or no fields; Ferric leaves the facts and globals as they were. | `procedural/546_gap_action_with_an_error` |
+| Actions with an evaluation error | CLIPS completes the `assert`, `modify`, `duplicate` or `bind` of one value around the error with `FALSE` or no fields; Ferric leaves the facts and globals as they were. | `procedural/546_gap_action_with_an_error` |
+| Nested `expand$` and `$?*name*` | If an operand of a call or fact query is expanded, CLIPS expands those nested in its other operands, condition and actions once, before it runs; Ferric expands them each time their own call runs. | `stdlib/546_gap_nested_sequence` |
+| Fact queries with an empty expansion | CLIPS takes a template for a condition that expands to nothing, and drops a member whose templates do; Ferric finds no fact. | `queries/546_gap_empty_sequence_in_a_query` |
 | Identical negative/NCC joins | CLIPS shares these joins across rules; Ferric compiles them separately, changing selected equal-salience ties (under LEX/MEA, only when recency and specificity are also equal). | `patterns/400o_gap_shared_negative_assert_depth`, `patterns/400o_gap_shared_negative_retract_depth`, `patterns/400o_gap_identical_ncc_depth` |
 | Redefined leading conditions | On reset, CLIPS visits rules with the same leading condition where the first of them was defined, even after that rule is gone; Ferric goes by the oldest rule that is left. | `agenda/485_gap_redefined_first_join_depth` |
 | Multi-pattern `exists` | Lowering a conjunction through nested NCC nodes can visit independent supports in a different order. | `patterns/400o_gap_independent_multi_exists_depth` |
@@ -990,7 +993,7 @@ gets what the failed call returned: `FALSE` from a deffunction, but `1.0` from
 computed them, and the next `run` would match them like any others. The same goes for
 `duplicate`, and for facts that a top-level command, `assert-string` or a `deffacts`
 asserts. Facts that the same `assert` completed before the error stay in both engines.
-A `bind` with several values leaves an empty multifield in both. The case
+A `bind` with several values replaces the old value with an empty multifield in both. The case
 `procedural/546_gap_action_with_an_error` records the difference
 ([#546](https://github.com/plx/ferric-rules/issues/546)).
 
@@ -2283,7 +2286,27 @@ global names. It is a load error (`[EXPRNPSR4]`) as an action, as a field of an
 `assert`, `modify` or `duplicate`, and as an operand of `if`, `while`,
 `loop-for-count`, `switch`, `progn`, `progn$`, `foreach`, `return` or `expand$`. A
 template may have `(default-dynamic $?*name*)`, but an `assert` that needs this
-default is refused.
+default is refused. So is an expansion as the fact of a `modify` or `duplicate`
+(`[ARGACCES5]`).
+
+Known differences ([#546](https://github.com/plx/ferric-rules/issues/546)): CLIPS 6.30
+goes wrong in two cases, and Ferric does not copy this.
+
+- When a call has an `expand$` operand, CLIPS also evaluates each `expand$` nested in
+  its other operands, once and before the call. Ferric evaluates it when its own call
+  runs. If `?*g*` holds `(0)`, `(create$ $?*g* (progn (bind ?*g* 8 9) (create$ $?*g*)))`
+  is `(0 0)` in CLIPS and `(0 8 9)` in Ferric. The condition and the actions of a query
+  are operands too: if its templates or its condition are expanded, CLIPS reads every
+  `$?*g*` in them before the first fact, so
+  `(do-for-all-facts ((?f $?*types*)) TRUE (bind ?*g* $?*g* ?f:v))` adds only the value
+  of the last fact. CLIPS crashes if such a nested `expand$` reads a slot of the query's
+  fact, or a variable of a loop around it. The case is `stdlib/546_gap_nested_sequence`.
+- A query whose condition expands to nothing, or that has a member whose templates do,
+  finds no fact in Ferric. CLIPS takes the first template for the missing condition, so
+  that `(any-factp ((?f a b)) $?*none*)` is `TRUE` if there is a `b`, and it drops the
+  member. A condition that expands to several values is an error in Ferric, while CLIPS
+  takes the others for templates. The case is
+  `queries/546_gap_empty_sequence_in_a_query`.
 
 In the place of a name or of a pattern field, as in `(bind $?*name* 1)`, `$?*name*`
 is a syntax error. Where an expression stands in no call, in the initializer of a

@@ -19862,6 +19862,50 @@
       "commands": [
         "(run)"
       ]
+    },
+    {
+      "path": "stdlib/546_gap_nested_sequence.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "create$",
+        "do-for-all-facts",
+        "find-all-facts"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/546"
+        ],
+        "summary": "CLIPS defect that Ferric does not copy ([reason](../../../docs/compatibility.md#multifield-functions)): when a call expands an operand, CLIPS also expands those nested in its other operands before the call, so they miss what the call changes; Ferric expands them when their own call runs.",
+        "observed": {
+          "phase": "complete",
+          "output": "(0 9 9)\n(0 1)(0 1)\n(0 1 2)(0 1 2)\n(0 1 2 3)(0 1 2 3)\n3\n(0 1)(0 1)\n(0 1 2)(0 1 2)\n(0 1 2 3)(0 1 2 3)\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "queries/546_gap_empty_sequence_in_a_query.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "any-factp",
+        "find-all-facts",
+        "do-for-all-facts"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/546"
+        ],
+        "summary": "CLIPS defect that Ferric does not copy ([reason](../../../docs/compatibility.md#multifield-functions)): if the condition of a query expands to nothing, CLIPS takes the next template for it, and it drops a member whose templates do; Ferric finds no fact.",
+        "observed": {
+          "phase": "complete",
+          "output": "()FALSE\nFALSE\n0FALSE\n()\n",
+          "diagnostics": []
+        }
+      }
     }
   ]
 }

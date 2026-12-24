@@ -6,11 +6,11 @@ boundary cases and controlled interactions. Each program has a nonempty,
 CLIPS-verified output oracle. There are 1767 clean conformance cases, 476 of which
 reproduce a CLIPS error, and 23 active characterizations of documented
 differences: CLIPS output that is not UTF-8, malformed `format` directives,
-conditions that CLIPS decides wrongly, actions that CLIPS completes in spite of an
-evaluation error, equal-salience ties involving identical negative/NCC joins,
-multi-pattern `exists` or a redefined leading condition, a transient nested NCC
-refire, two late-installed auto-focus NCC rules, and the limit of four nested
-quantifiers.
+conditions that CLIPS decides wrongly, sequence expansions that it handles wrongly,
+actions that it completes in spite of an evaluation error, equal-salience ties
+involving identical negative/NCC joins, multi-pattern `exists` or a redefined leading
+condition, a transient nested NCC refire, two late-installed auto-focus NCC rules, and
+the limit of four nested quantifiers.
 
 This is broad coverage, not a proof of complete CLIPS equivalence. The explicit
 [coverage matrix](COVERAGE.md) records what is exercised, excluded, or still needs
