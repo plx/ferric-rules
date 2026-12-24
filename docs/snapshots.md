@@ -212,6 +212,11 @@ or small integers. The step limit mainly bounds forged payloads of one-byte
 elements. `Engine::serialize` reports either limit as `LimitExceeded`.
 Declared collection lengths do not control allocation capacity, and one above the
 byte cap is rejected before any element is read.
+
+A snapshot has the tests of a condition twice: as the rule evaluates them, and as
+CLIPS compares them, which decides what a rule that is loaded later can share. The
+second form is compact, but rules with many test CEs and constraints reach the byte cap
+at a smaller size of source than others.
 Regression tests cover 50,000 runtime-asserted two-slot
 template facts, 5,000 pending indexed join matches, and a 2,500-rule base in both
 JSON and CBOR, and facts of repeated symbols close to the byte cap in both.

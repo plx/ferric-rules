@@ -590,7 +590,9 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
 
 Snapshots are written with schema 23. Schema 22 snapshots are rejected with
 `UnsupportedVersion(22)` because rules now share the joins that they share in
-CLIPS, so a network of schema 22 has other nodes.
+CLIPS, so a network of schema 22 has other nodes. The snapshot of a rule base with many
+test CEs is larger than before, because each join holds the tests that rules must have
+in common to share it.
 
 ## Pre-1.0 snapshot schema 22
 

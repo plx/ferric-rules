@@ -30,7 +30,6 @@ use crate::value::AtomKey;
 /// Slots count from 0 in declaration order; an ordered fact is one multifield
 /// slot. CLIPS compares these positions, not the values they yield.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FieldAccess {
     /// The value of a single-field slot.
     Slot(usize),
@@ -47,7 +46,6 @@ pub enum FieldAccess {
 
 /// One token of an [`ExpressionKey`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ExpressionToken {
     Constant(AtomKey),
     /// A field of the fact that is being matched.
@@ -97,6 +95,170 @@ pub enum ExpressionToken {
         minimum: usize,
         exact: bool,
     },
+}
+
+/// Snapshots hold the tests of every node that rules can share, token by token. Without
+/// the names of variants and fields, that is a small part of what they hold of a rule.
+#[cfg(feature = "serde")]
+mod stored {
+    use serde::de::{Deserialize, Deserializer, Error, IgnoredAny, SeqAccess, Visitor};
+    use serde::ser::{Serialize, Serializer};
+
+    use super::{AtomKey, ExpressionToken, FieldAccess};
+
+    impl Serialize for FieldAccess {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            match *self {
+                Self::Slot(slot) => (0, slot).serialize(serializer),
+                Self::Offset { slot, begin, end } => (1, slot, begin, end).serialize(serializer),
+                Self::Constraint { slot, field } => (2, slot, field).serialize(serializer),
+            }
+        }
+    }
+
+    impl Serialize for ExpressionToken {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            match self {
+                // Most constants are of this type.
+                Self::Constant(AtomKey::Integer(number)) => (13, number).serialize(serializer),
+                Self::Constant(constant) => (0, constant).serialize(serializer),
+                Self::Field(field) => (1, field).serialize(serializer),
+                Self::Variable(name) => (2, name).serialize(serializer),
+                Self::Bound { join, field } => (3, join, field).serialize(serializer),
+                Self::Address => (4,).serialize(serializer),
+                Self::Global(name) => (5, name).serialize(serializer),
+                Self::Local(place) => (6, place).serialize(serializer),
+                Self::Call {
+                    function,
+                    arguments,
+                } => (7, function, arguments).serialize(serializer),
+                Self::List(items) => (8, items).serialize(serializer),
+                Self::Template(template) => (9, template).serialize(serializer),
+                Self::FieldConstant {
+                    field,
+                    constant,
+                    negated,
+                } => (10, field, constant, negated).serialize(serializer),
+                Self::SlotComparison {
+                    slot,
+                    other,
+                    negated,
+                } => (11, slot, other, negated).serialize(serializer),
+                Self::FieldCount {
+                    slot,
+                    minimum,
+                    exact,
+                } => (12, slot, minimum, exact).serialize(serializer),
+            }
+        }
+    }
+
+    /// The parts of a list after the number that tells what they are.
+    struct Parts<A>(A);
+
+    impl<'de, A: SeqAccess<'de>> Parts<A> {
+        fn next<T: Deserialize<'de>>(&mut self) -> Result<T, A::Error> {
+            let part = self.0.next_element()?;
+            part.ok_or_else(|| A::Error::custom("a test lacks a part"))
+        }
+
+        fn end<T>(mut self, value: T) -> Result<T, A::Error> {
+            match self.0.next_element::<IgnoredAny>()? {
+                None => Ok(value),
+                Some(_) => Err(A::Error::custom("a test has too many parts")),
+            }
+        }
+    }
+
+    impl<'de> Deserialize<'de> for FieldAccess {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct Access;
+
+            impl<'de> Visitor<'de> for Access {
+                type Value = FieldAccess;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a field")
+                }
+
+                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<FieldAccess, A::Error> {
+                    let mut parts = Parts(seq);
+                    let access = match parts.next::<u8>()? {
+                        0 => FieldAccess::Slot(parts.next()?),
+                        1 => FieldAccess::Offset {
+                            slot: parts.next()?,
+                            begin: parts.next()?,
+                            end: parts.next()?,
+                        },
+                        2 => FieldAccess::Constraint {
+                            slot: parts.next()?,
+                            field: parts.next()?,
+                        },
+                        _ => return Err(A::Error::custom("unknown kind of field")),
+                    };
+                    parts.end(access)
+                }
+            }
+
+            deserializer.deserialize_seq(Access)
+        }
+    }
+
+    impl<'de> Deserialize<'de> for ExpressionToken {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct Token;
+
+            impl<'de> Visitor<'de> for Token {
+                type Value = ExpressionToken;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a part of a test")
+                }
+
+                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<ExpressionToken, A::Error> {
+                    let mut parts = Parts(seq);
+                    let token = match parts.next::<u8>()? {
+                        0 => ExpressionToken::Constant(parts.next()?),
+                        13 => ExpressionToken::Constant(AtomKey::Integer(parts.next()?)),
+                        1 => ExpressionToken::Field(parts.next()?),
+                        2 => ExpressionToken::Variable(parts.next()?),
+                        3 => ExpressionToken::Bound {
+                            join: parts.next()?,
+                            field: parts.next()?,
+                        },
+                        4 => ExpressionToken::Address,
+                        5 => ExpressionToken::Global(parts.next()?),
+                        6 => ExpressionToken::Local(parts.next()?),
+                        7 => ExpressionToken::Call {
+                            function: parts.next()?,
+                            arguments: parts.next()?,
+                        },
+                        8 => ExpressionToken::List(parts.next()?),
+                        9 => ExpressionToken::Template(parts.next()?),
+                        10 => ExpressionToken::FieldConstant {
+                            field: parts.next()?,
+                            constant: parts.next()?,
+                            negated: parts.next()?,
+                        },
+                        11 => ExpressionToken::SlotComparison {
+                            slot: parts.next()?,
+                            other: parts.next()?,
+                            negated: parts.next()?,
+                        },
+                        12 => ExpressionToken::FieldCount {
+                            slot: parts.next()?,
+                            minimum: parts.next()?,
+                            exact: parts.next()?,
+                        },
+                        _ => return Err(A::Error::custom("unknown part of a test")),
+                    };
+                    parts.end(token)
+                }
+            }
+
+            deserializer.deserialize_seq(Token)
+        }
+    }
 }
 
 /// What CLIPS compares to decide whether two network expressions are the same.

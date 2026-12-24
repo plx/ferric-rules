@@ -254,7 +254,6 @@ pub(crate) struct AlphaPathKey {
 /// What rules must have in common to share a beta node. Where the `$?` of a pattern
 /// stands is left out: see [`ReteCompiler::shared_node`].
 #[derive(Clone, Debug, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct NodeKey {
     pub(crate) parent: NodeId,
     pub(crate) kind: NodeKind,
@@ -287,6 +286,31 @@ impl NodeKey {
     }
 }
 
+/// Every node has a key in a snapshot, so its parts go without their names.
+#[cfg(feature = "serde")]
+impl serde::Serialize for NodeKey {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let tests = (&self.tests, self.covered, &self.matching, &self.passing);
+        (self.parent, &self.kind, tests).serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for NodeKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (parent, kind, (tests, covered, matching, passing)) =
+            serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            parent,
+            kind,
+            tests,
+            covered,
+            matching,
+            passing,
+        })
+    }
+}
+
 impl PartialEq for NodeKey {
     fn eq(&self, other: &Self) -> bool {
         self.identity() == other.identity()
@@ -315,9 +339,31 @@ pub(crate) enum NodeKind {
 /// A pattern that enters a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(
+        from = "(AlphaMemoryId, PatternNodeId)",
+        into = "(AlphaMemoryId, PatternNodeId)"
+    )
+)]
 pub(crate) struct PatternInput {
     pub(crate) alpha_memory: AlphaMemoryId,
     pub(crate) pattern: PatternNodeId,
+}
+
+impl From<(AlphaMemoryId, PatternNodeId)> for PatternInput {
+    fn from((alpha_memory, pattern): (AlphaMemoryId, PatternNodeId)) -> Self {
+        Self {
+            alpha_memory,
+            pattern,
+        }
+    }
+}
+
+impl From<PatternInput> for (AlphaMemoryId, PatternNodeId) {
+    fn from(input: PatternInput) -> Self {
+        (input.alpha_memory, input.pattern)
+    }
 }
 
 /// The tests that the host evaluates at one place of a node.

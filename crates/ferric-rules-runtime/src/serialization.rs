@@ -3728,6 +3728,18 @@ mod tests {
             let mut nodes = nodes.unwrap().iter_mut().map(|node| &mut node[1]["late"]);
             nodes.find(|late| !late.is_null()).unwrap()
         }
+        /// Let the first template in the keys of tests be an unknown one.
+        fn forget_template(keys: &mut serde_json::Value) -> bool {
+            if keys[0] == 9 && !keys[1]["idx"].is_null() {
+                keys[1]["idx"] = serde_json::json!(9);
+                return true;
+            }
+            match keys {
+                serde_json::Value::Object(fields) => fields.values_mut().any(forget_template),
+                serde_json::Value::Array(items) => items.iter_mut().any(forget_template),
+                _ => false,
+            }
+        }
         /// Change the first value under a name in the keys of tests.
         fn change(keys: &mut serde_json::Value, name: &str, new: &serde_json::Value) -> bool {
             match keys {
@@ -3810,15 +3822,13 @@ mod tests {
             }),
             ("a join test with an unknown template", |state| {
                 let keys = &mut state["compiler"]["shared_nodes"];
-                let unknown = serde_json::json!({"idx": 9, "version": 1});
-                assert!(change(keys, "Template", &unknown));
+                assert!(forget_template(keys));
             }),
             ("a pattern test with an unknown template", |state| {
                 let keys = &mut state["rete"]["beta"]["patterns"]["tree"];
-                let unknown = serde_json::json!({"idx": 9, "version": 1});
                 let keys = keys.as_array_mut().unwrap().iter_mut();
                 let mut tests = keys.map(|edge| &mut edge[0]["key"]["tests"]);
-                assert!(tests.any(|tests| change(tests, "Template", &unknown)));
+                assert!(tests.any(forget_template));
             }),
         ];
         for (change, alter) in changes {
@@ -3835,10 +3845,11 @@ mod tests {
     /// through the variables there once for all of them, and none can be listed twice.
     #[test]
     fn the_tests_of_a_join_are_checked_together() {
-        let variables: String = (0..300).map(|it| format!(" ?v{it}")).collect();
-        let tests: String = (0..300)
+        let variables: Vec<_> = (0..300).map(|it| format!(" ?v{it}")).collect();
+        let tests: Vec<_> = (0..300)
             .map(|it| format!("(test (evenp ?v{it}))"))
             .collect();
+        let (variables, tests) = (variables.concat(), tests.concat());
         let engine = Engine::with_rules(&format!("(defrule r (a{variables}) {tests} =>)")).unwrap();
         let checks = std::cell::Cell::new(0);
         let info = engine.rule_info.iter().flatten().next().unwrap();
@@ -3871,6 +3882,107 @@ mod tests {
         assert!(matches!(result, Err(SerializationError::InvalidState(_))));
     }
 
+    /// Snapshots hold the tests of all nodes that rules can share as lists without names.
+    #[test]
+    fn every_part_of_a_test_is_read_back() {
+        use ferric_rules_core::{
+            AtomKey, ExpressionToken, FieldAccess, NodeId, StringEncoding, SymbolTable, TemplateId,
+        };
+
+        let mut symbols = SymbolTable::new();
+        let name = symbols.intern_symbol("x", StringEncoding::Ascii).unwrap();
+        let template = slotmap::SlotMap::<TemplateId, ()>::with_key().insert(());
+        let fields = [
+            FieldAccess::Slot(3),
+            FieldAccess::Offset {
+                slot: 1,
+                begin: Some(2),
+                end: None,
+            },
+            FieldAccess::Constraint { slot: 4, field: 5 },
+        ];
+        let mut tokens = vec![
+            ExpressionToken::Constant(AtomKey::Integer(-7)),
+            ExpressionToken::Constant(AtomKey::FloatBits(7)),
+            ExpressionToken::Variable(name),
+            ExpressionToken::Address,
+            ExpressionToken::Global("M::g".to_owned()),
+            ExpressionToken::Local(2),
+            ExpressionToken::Call {
+                function: "+".to_owned(),
+                arguments: 3,
+            },
+            ExpressionToken::List(2),
+            ExpressionToken::Template(template),
+            ExpressionToken::SlotComparison {
+                slot: 1,
+                other: 2,
+                negated: true,
+            },
+            ExpressionToken::FieldCount {
+                slot: 1,
+                minimum: 2,
+                exact: false,
+            },
+            ExpressionToken::Bound {
+                join: NodeId(100_001),
+                field: None,
+            },
+        ];
+        for field in fields {
+            tokens.push(ExpressionToken::Field(field));
+            tokens.push(ExpressionToken::Bound {
+                join: NodeId(100_002),
+                field: Some(field),
+            });
+            tokens.push(ExpressionToken::FieldConstant {
+                field,
+                constant: AtomKey::Integer(1),
+                negated: false,
+            });
+        }
+        for token in tokens {
+            let text = serde_json::to_string(&token).unwrap();
+            let read: ExpressionToken = serde_json::from_str(&text).unwrap();
+            assert_eq!(read, token, "{text}");
+        }
+        for wrong in [
+            "[]",
+            "[13]",
+            "[14,1]",
+            "[4,0]",
+            "[7,\"+\"]",
+            "[1,[3,0]]",
+            "[1,[0]]",
+            "{}",
+        ] {
+            serde_json::from_str::<ExpressionToken>(wrong).unwrap_err();
+        }
+    }
+
+    /// The form in which rules compare their tests takes no more than two thirds of the
+    /// room in a snapshot that the rules with the form that they evaluate take.
+    #[test]
+    fn the_tests_that_rules_compare_take_little_room() {
+        let rules: Vec<_> = (0..50)
+            .map(|it| {
+                format!(
+                    "(defrule r{it} (order ?id ?t&:(or (evenp (+ ?t {it})) (oddp (+ ?t 1))))
+                       (test (and (> (+ ?t {it}) 100) (< (- ?t {it}) 900))) =>)"
+                )
+            })
+            .collect();
+        let engine = Engine::with_rules(&rules.concat()).unwrap();
+        for &format in SerializationFormat::ALL {
+            let compared = encode(&engine.compiler, format).unwrap().len();
+            let evaluated = encode(&engine.rule_info, format).unwrap().len();
+            assert!(
+                3 * compared < 2 * evaluated,
+                "{compared} and {evaluated} bytes"
+            );
+        }
+    }
+
     /// The key of a node tells which rules can share it. A node that tests something else,
     /// or a key that depends on other rules, would show only when rules come or go.
     #[test]
@@ -3895,10 +4007,15 @@ mod tests {
         ) {
             if value == old {
                 *value = new.clone();
-            } else if let Some(fields) = value.as_object_mut() {
-                fields.values_mut().for_each(|it| replace(it, old, new));
-            } else if let Some(items) = value.as_array_mut() {
-                items.iter_mut().for_each(|it| replace(it, old, new));
+                return;
+            }
+            if let Some(fields) = value.as_object_mut() {
+                for field in fields.values_mut() {
+                    replace(field, old, new);
+                }
+            }
+            for item in value.as_array_mut().into_iter().flatten() {
+                replace(item, old, new);
             }
         }
 
@@ -3935,18 +4052,15 @@ mod tests {
                 let other = nodes.find(|it| !it[1]["Join"].is_null() && it[0] != parent);
                 let other = other.unwrap()[0].clone();
                 let nodes = state["compiler"]["shared_nodes"].as_array_mut().unwrap();
-                let key = nodes
-                    .iter_mut()
-                    .find(|it| it[0]["parent"] == parent)
-                    .unwrap();
-                replace(&mut key[0]["matching"], &parent, &other);
+                let key = nodes.iter_mut().find(|it| it[0][0] == parent).unwrap();
+                replace(&mut key[0][2][2], &parent, &other);
             }),
             ("a group that another rule does not share", |state| {
                 let nodes = state["compiler"]["shared_nodes"].as_array_mut().unwrap();
-                let own = |it: &&mut serde_json::Value| !it[0]["matching"]["Own"].is_null();
+                let own = |it: &&mut serde_json::Value| !it[0][2][2]["Own"].is_null();
                 let key = nodes.iter_mut().find(own).unwrap();
-                assert_eq!(key[0]["matching"]["Own"], serde_json::json!([3, []]));
-                key[0]["matching"]["Own"][0] = serde_json::json!(2);
+                assert_eq!(key[0][2][2]["Own"], serde_json::json!([3, []]));
+                key[0][2][2]["Own"][0] = serde_json::json!(2);
             }),
         ];
         for (change, alter) in changes {
@@ -4765,8 +4879,7 @@ mod tests {
             if message.contains("invalid logical field"))
         );
         let invalid_cache = alter_state(&engine, |state| {
-            state["compiler"]["shared_nodes"][0][0]["kind"]["Join"]["pattern"] =
-                serde_json::json!(99);
+            state["compiler"]["shared_nodes"][0][0][1]["Join"][1] = serde_json::json!(99);
         });
         assert!(
             matches!(invalid_cache, Err(SerializationError::InvalidState(message))
@@ -5393,7 +5506,7 @@ mod tests {
                 }
             }
             for entry in state["compiler"]["shared_nodes"].as_array_mut().unwrap() {
-                swap(&mut entry[0]["parent"]);
+                swap(&mut entry[0][0]);
                 entry[1].as_array_mut().unwrap().iter_mut().for_each(swap);
             }
         });
