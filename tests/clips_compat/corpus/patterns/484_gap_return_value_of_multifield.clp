@@ -1,0 +1,6 @@
+(deffacts d (go) (m 3 2))
+(defrule equal (declare (salience 5)) (m $?y&=(create$ 3 2)) => (printout t "equal" crlf))
+(defrule different (declare (salience 4)) (m $?y&~=(create$ 3 2)) => (printout t "different" crlf))
+(defrule absent (declare (salience 3)) (go) (not (m $?y&=(create$ 3 2))) => (printout t "absent" crlf))
+(defrule present (declare (salience 2)) (go) (exists (m $?y&=(create$ 3 2))) => (printout t "present" crlf))
+(defrule predicate (declare (salience 1)) (m $?y&:(eq ?y (create$ 3 2))) => (printout t "predicate" crlf))

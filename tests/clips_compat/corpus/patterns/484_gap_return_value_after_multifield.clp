@@ -1,0 +1,7 @@
+(deffacts d (go) (m 3 2))
+(defrule equal (declare (salience 6)) (m $? =(+ 1 2) ?) => (printout t "equal" crlf))
+(defrule different (declare (salience 5)) (m $? ~=(+ 1 2) ?) => (printout t "different" crlf))
+(defrule absent (declare (salience 4)) (go) (not (m $? =(+ 1 2) ?)) => (printout t "absent" crlf))
+(defrule present (declare (salience 3)) (go) (exists (m $? =(+ 1 2) ?)) => (printout t "present" crlf))
+(defrule predicate (declare (salience 2)) (m $? ?x&:(eq ?x (+ 1 2)) ?) => (printout t "predicate" crlf))
+(defrule before (declare (salience 1)) (m =(+ 1 2) $?) => (printout t "before" crlf))

@@ -15502,6 +15502,48 @@
           ]
         }
       }
+    },
+    {
+      "path": "patterns/484_gap_return_value_of_multifield.clp",
+      "level": "boundary",
+      "covers": [
+        "return-value-constraint",
+        "multifield",
+        "not",
+        "exists"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS compares the result of a return-value constraint on a multifield variable with another part of the fact; Ferric compares the captured fields.",
+        "observed": {
+          "phase": "complete",
+          "output": "equal\npresent\npredicate\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_return_value_after_multifield.clp",
+      "level": "boundary",
+      "covers": [
+        "return-value-constraint",
+        "multifield",
+        "not",
+        "exists"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS can compare the result of a return-value constraint on a field after a `$?` with another part of the fact; Ferric compares the field.",
+        "observed": {
+          "phase": "complete",
+          "output": "equal\npresent\npredicate\nbefore\n",
+          "diagnostics": []
+        }
+      }
     }
   ]
 }

@@ -49,7 +49,7 @@ exact current output, so the test fails if the behavior changes in either
 direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
-seven record CLIPS defects that Ferric does not copy (see
+nine record CLIPS defects that Ferric does not copy (see
 [CLIPS 6.30 condition defects](#clips-630-condition-defects)), two track errors
 in conditions for [#445](https://github.com/plx/ferric-rules/issues/445), and
 eight track network topology and installation-history differences: five
@@ -87,6 +87,7 @@ difference is permanent, and a `gap` case records each form:
 | An `exists` or a double negation that holds two or more nested groups sharing a variable of an earlier pattern, such as `(p ?x) (exists (a ?x) (or (b ?x) (c ?x)))`, where the `or` makes two groups | Also fires for an `?x` whose condition is false. | `patterns/484_gap_exists_or_*`, `patterns/484_gap_double_not_two_groups` |
 | Two `(not (and ...))` or `(exists ... ...)` groups in one rule that share a variable of an earlier pattern | Ties only the first group to the variable, so facts for another value satisfy or block the second one. | `patterns/484_gap_second_group_not_joined` |
 | A literal joined with other tests of its field by `&`, such as `?x&5&:(> ?x 10)` | Tests only the literal. A field that joins two equal literals, such as `1&1`, never matches. | `patterns/484_gap_literal_drops_field_tests` |
+| A return-value constraint on a multifield variable, or on a field after a `$?`, such as `$?y&=(create$ 3 2)` and `(m $? ~=(+ 1 2) ?)` | Can compare the result with another part of the fact, so the constraint and its `~` give the opposite answer. It decides the predicate `:(eq ?y (create$ 3 2))` correctly. | `patterns/484_gap_return_value_of_multifield`, `patterns/484_gap_return_value_after_multifield` |
 | A rule that starts with `(not (and (test ...) (not ...)))`, which `(forall (test ...) (P))` stands for | Fires although the group holds. | `patterns/484_gap_leading_test_in_group` |
 
 A single nested group, and groups without a shared variable, agree
@@ -384,7 +385,9 @@ of a `|` field, and after `~`, which holds when the constraint does not:
 
 The call is part of the match. A `data` fact that fails it neither blocks a
 `not` nor supports an `exists`, and asserting or retracting a fact that passes
-it updates the agenda at once (`patterns/446_*`).
+it updates the agenda at once (`patterns/446_*`). CLIPS can test the wrong value
+with an `=(call)` at or after a `$?`; see
+[CLIPS 6.30 condition defects](#clips-630-condition-defects).
 
 Ferric runs simple comparisons as native tests, with the result that calling
 the function would give. A native test replaces one call of `eq`, `neq`, `<>`,
