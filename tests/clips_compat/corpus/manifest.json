@@ -19301,6 +19301,32 @@
         "(printout t (eval \"(create$ (assert (c1 1)) (if) (assert (c2 1)))\") \" after\" crlf)",
         "(printout t (get-deftemplate-list) crlf)"
       ]
+    },
+    {
+      "path": "lifecycle/543_defaults_before_a_syntax_error.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "default",
+        "defrule",
+        "ordered-fact",
+        "printout",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "commands": [
+        "(deftemplate order (multislot tags (default (assert (audit created)) (if))))",
+        "(run)",
+        "(deftemplate order (slot id (default (assert (audit numbered)))) (multislot tags (default (assert (audit tagged)) (if))))",
+        "(run)",
+        "(deftemplate bad (multislot b (default (say 1) (say 2) (if))) (slot c (default (say 3))))",
+        "(deftemplate bad (slot a (default (say 4))) (multislot b (default (say 5) ?NONE)))",
+        "(deftemplate bad (multislot b (default (say 6) (say (while)))))",
+        "(deftemplate bad (multislot b (default (say 7) ())))",
+        "(deftemplate bad (slot b (default (say 8)) (type SYMBOL) (range)))",
+        "(deftemplate bad (multislot b (default-dynamic (say 9)) (default (say 10))))",
+        "(facts)"
+      ]
     }
   ]
 }

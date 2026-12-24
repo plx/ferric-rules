@@ -295,11 +295,12 @@ position, which a `defmodule` or a
 Of a rejected form, what comes before the first error counts, as in CLIPS, also if
 it is a syntax error. The ordered relations named there stay declared, so that a
 later fact query can name them, the globals stay defined, and the salience of a
-rule and the static defaults of a deftemplate have been evaluated. Known
-difference: CLIPS reads all patterns of a `not` that has more than one, and all
-values of a default for a single-field slot, before it rejects them; Ferric takes
-in only the first pattern and none of the values. An unbalanced parenthesis or an
-invalid character rejects the whole source instead.
+rule and the static defaults of a deftemplate have been evaluated, except a default
+with the error among its values. Known difference: CLIPS reads all patterns of a
+`not` that has more than one, and all values of a default for a single-field slot,
+before it rejects them; Ferric takes in only the first pattern and none of the
+values. An unbalanced parenthesis or an invalid character rejects the whole source
+instead.
 
 Known difference: CLIPS 6.30 also rejects a deffunction, defmethod or defrule
 that calls a function defined later. Ferric accepts it if a later form of the

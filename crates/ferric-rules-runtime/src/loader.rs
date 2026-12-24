@@ -39,6 +39,7 @@ use crate::functions::{
 use crate::pattern_path::{FieldPlacement, PatternSlot};
 use crate::query_identity::QueryNames;
 use crate::query_source_order::Source;
+use crate::slot_constraints::RuntimeSlotConstraints;
 use crate::templates::RegisteredTemplate;
 use crate::tracing_support::{ferric_event, ferric_span};
 use crate::variable_validation::{variable_name, CheckedReads, InvalidBody};
@@ -1441,14 +1442,28 @@ impl Engine {
                 }
             }
             Construct::Template(mut template) => {
+                // CLIPS compares the attributes of a slot at its end, but evaluates a
+                // static default at the end of the attribute. One that has not been
+                // read to its end is a dynamic default here.
                 let read = template
                     .slots
-                    .partition_point(|slot| !default_expressions(slot).iter().any(is_cut_off));
+                    .partition_point(|slot| slot.span.end.offset <= end);
                 let cut_off = template.slots.split_off(read);
-                self.prepare_template(&template, &mut load.result)?;
+                let (registered, existing) = self.prepare_template(&template, &mut load.result)?;
                 if let [slot] = &cut_off[..] {
+                    Self::check_new_slot(&registered, slot)?;
                     let default = default_expressions(slot);
-                    self.declare_part(Source::Expressions(default), module, end);
+                    if default.iter().any(is_cut_off) {
+                        self.declare_part(Source::Expressions(default), module, end);
+                    } else if !default.is_empty() {
+                        self.template_slot_default(
+                            slot,
+                            &RuntimeSlotConstraints::default(),
+                            module,
+                            existing,
+                            &mut load.result,
+                        )?;
+                    }
                 }
             }
             Construct::Module(_) | Construct::Generic(_) => {}
@@ -2032,7 +2047,7 @@ impl Engine {
     fn template_slot_default(
         &mut self,
         slot: &SlotDefinition,
-        constraints: &crate::slot_constraints::RuntimeSlotConstraints,
+        constraints: &RuntimeSlotConstraints,
         module: crate::modules::ModuleId,
         redefining: Option<ferric_rules_core::TemplateId>,
         result: &mut LoadResult,

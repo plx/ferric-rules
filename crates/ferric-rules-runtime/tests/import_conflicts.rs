@@ -499,6 +499,8 @@ fn a_construct_with_a_syntax_error_declares_the_relations_before_it() {
         ("(defglobal ?*g* = (assert (a 1)) ?*h* = (progn (assert (b 1)) ()) ?*i* = (assert (c 1)))", "a b"),
         ("(deftemplate t (slot s (default-dynamic (assert (a 1)))) (slot u (default-dynamic (progn (assert (b 1)) ()))))", "a b"),
         ("(deftemplate t (slot s (default-dynamic (nofun))) (slot u (default-dynamic (progn (assert (b 1)) ()))))", ""),
+        ("(deftemplate t (multislot s (default (assert (a 1)) (one) (assert (b 1)) ())))", "a"),
+        ("(deftemplate t (multislot s (default (assert (a 1)) (one (assert (b 1)) ()))))", "a b"),
         ("(deffacts d (a 1) (b (assert (c 1)) (if (assert (d 1)))) (e 1))", "a b c d"),
         ("(deffacts d (a (one 1) (while (assert (b 1)))) (c 1))", "a b"),
         ("(deffacts d (p (if 1) (m (assert (a 1)) ())) (b 1))", "a"),
@@ -525,6 +527,47 @@ fn globals_before_a_syntax_error_are_defined() {
         "23(a b)"
     );
     assert_eq!(print(&mut engine, "(any-factp ((?f r)) TRUE)"), "FALSE");
+}
+
+#[test]
+fn a_default_that_is_not_read_to_its_end_is_not_evaluated() {
+    let mut engine = engine("(deftemplate unused (slot v (default 1)))");
+    for (source, error, facts) in [
+        (
+            "(deftemplate t (slot a (default (assert (a 1)))) (multislot b (default (assert (b 1)) (if))))",
+            "missing condition in (if ...)",
+            1,
+        ),
+        (
+            "(deftemplate t (slot a (default (assert (c 1)) ?NONE)))",
+            "?NONE and ?DERIVE must be the entire static default",
+            1,
+        ),
+        // CLIPS compares the default with the type once it has read the slot.
+        (
+            "(deftemplate t (slot a (type INTEGER) (default (progn (assert (d 1)) x)) (range)))",
+            "range requires two endpoints",
+            2,
+        ),
+        // The default comes after an error that the loader finds.
+        (
+            "(deftemplate t (slot a) (slot a (default (assert (e 1))) (range)))",
+            "[PRNTUTIL5]",
+            2,
+        ),
+        (
+            "(deftemplate unused (slot a (default (assert (f 1)) (if))))",
+            "missing condition in (if ...)",
+            2,
+        ),
+    ] {
+        let errors = errors(&mut engine, source);
+        assert!(
+            matches!(errors.as_slice(), [found] if found.contains(error)),
+            "{source}: {errors:?}"
+        );
+        assert_eq!(engine.facts().unwrap().count(), facts, "{source}");
+    }
 }
 
 #[test]

@@ -4,7 +4,9 @@
 //! error follows: relations are declared and globals are defined. Interpretation
 //! of a form returns only the error. To get the part before it, the source is cut
 //! off there and interpreted again. A special form that ends too early for this is
-//! completed with a keyword, or left out if nothing in it has been read.
+//! completed with a keyword, or left out if nothing in it has been read. A static
+//! default that is cut off becomes a dynamic one, because CLIPS evaluates it only
+//! once it has read the whole attribute.
 
 use super::{
     interpret_action_expr_with, interpret_constructs_with, single_variable, ActionExpr, Atom,
@@ -280,6 +282,9 @@ fn complete(role: Role, items: &mut Vec<SExpr>, span: Span) -> bool {
         Role::Members => !items.is_empty(),
         Role::Binding | Role::Attributes => items.len() > 1,
         Role::Attribute => {
+            if head == "default" {
+                items[0] = symbol("default-dynamic");
+            }
             items.len() > 1 && matches!(&*head, "default" | "default-dynamic" | "salience")
         }
         Role::Parameters => true,
@@ -439,7 +444,15 @@ mod tests {
             ),
             (
                 "(deftemplate t (slot a) (slot b (default (f 1 ())) (type SYMBOL)))",
-                "(deftemplate t (slot a) (slot b (default (f 1))))",
+                "(deftemplate t (slot a) (slot b (default-dynamic (f 1))))",
+            ),
+            (
+                "(deftemplate t (multislot a (default (f 1) (g) ?NONE)) (slot b))",
+                "(deftemplate t (multislot a (default-dynamic (f 1) (g))))",
+            ),
+            (
+                "(deftemplate t (slot a (default (f 1)) (range)))",
+                "(deftemplate t (slot a (default (f 1))))",
             ),
             ("(defmodule M (export ?ALL) (import))", ""),
             ("(defrule)", ""),

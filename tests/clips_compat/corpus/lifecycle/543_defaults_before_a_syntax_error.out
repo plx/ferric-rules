@@ -1,0 +1,56 @@
+
+[EXPRNPSR2] Expected a constant, variable, or expression.
+
+ERROR:
+(deftemplate MAIN::order
+   (multislot tags (default (assert (audit created)) (if )
+
+[EXPRNPSR2] Expected a constant, variable, or expression.
+
+ERROR:
+(deftemplate MAIN::order
+   (slot id (default (assert (audit numbered))))
+   (multislot tags (default (assert (audit tagged)) (if )
+audited numbered
+
+[EXPRNPSR2] Expected a constant, variable, or expression.
+
+ERROR:
+(deftemplate MAIN::bad
+   (multislot b (default (say 1) (say 2) (if )
+say 4
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for default attribute.
+
+ERROR:
+(deftemplate MAIN::bad
+   (slot a (default (say 4)))
+   (multislot b (default (say 5) ?NONE
+
+[EXPRNPSR2] Expected a constant, variable, or expression.
+
+ERROR:
+(deftemplate MAIN::bad
+   (multislot b (default (say 6) (say (while )
+
+[EXPRNPSR1] A function name must be a symbol
+
+ERROR:
+(deftemplate MAIN::bad
+   (multislot b (default (say 7) ()
+say 8
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for range attribute.
+
+ERROR:
+(deftemplate MAIN::bad
+   (slot b (default (say 8)) (type SYMBOL) (range )
+
+[PRNTUTIL5] The default attribute has already been parsed.
+
+ERROR:
+(deftemplate MAIN::bad
+   (multislot b (default-dynamic (say 9)) (default
+f-0     (initial-fact)
+f-1     (audit numbered)
+For a total of 2 facts.
