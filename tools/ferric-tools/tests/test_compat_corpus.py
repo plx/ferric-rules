@@ -632,6 +632,7 @@ INTROSPECTION_NOTICES = (
     "[ARGACCES5] Function list-defrules expected argument #1 to be of type defmodule name\n"
     "[ARGACCES5] Function load expected argument #1 to be of type file name\n"
     "[ARGACCES2] Function load was unable to open file no/such.clp.\n"
+    "[ARGACCES5] Function expand$ expected argument #1 to be of type multifield\n"
 )
 
 
@@ -663,6 +664,7 @@ def test_introspection_notice_requires_opt_in_and_remains_in_captured_output():
         "[ARGACCES5] Function funcall expected argument #2 to be of type function without "
         "specialized parser\n",
         "[ARGACCES5] Function sort expected argument #1 to be of type symbol\n",
+        "[ARGACCES5] Function expand$ expected argument #2 to be of type multifield\n",
         "[PRNTUTIL1] Unable to find defmodule missing.\n",
         "[PRNTUTIL4] Unable to delete deftemplate busy.\n",
         "[ARGACCES5] Function undefrule expected argument #1 to be of type symbol\n",
@@ -699,6 +701,8 @@ RELATION_NOTICES = (
     "\n[EXPRNPSR1] A function name must be a symbol\n"
     "\n[EXPRNPSR2] Expected a constant, variable, or expression.\n"
     "\n[EXPRNPSR3] Missing function declaration for no::fun$.\n"
+    "[EXPRNPSR4] $ Sequence operator not a valid argument for progn$.\n"
+    "[ARGACCES5] Function modify expected argument #1 to be of type non-void return value\n"
     "\n[PRCDRPSR2] The return function is not valid in this context.\n"
     "\n[PRCDRPSR2] The break function not valid in this context.\n"
     "\n[PRCDRPSR3] Duplicate case found in switch function.\n"
@@ -729,6 +733,8 @@ def test_relation_notices_require_opt_in_and_remain_in_captured_output():
         "\n[PATTERN1] The symbol or has special meaning\nand may not be used as a rule name.\n",
         "\n[MODULDEF1] different notice\n",
         "\n[EXPRNPSR3] Missing function declaration for nofun. Another notice.\n",
+        "[EXPRNPSR4] $ Sequence operator is fine.\n",
+        "[ARGACCES5] Function modify expected argument #2 to be of type non-void return value\n",
         "[TMPLTDEF1] Invalid slot z not defined in corresponding deftemplate t.\n",
         "\n[PRNTUTIL2] Syntax Error:  Check appropriate syntax for RHS patterns.\n",
     ],

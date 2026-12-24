@@ -78,6 +78,7 @@ mod random;
 mod retired_facts;
 pub mod router;
 mod rule_shape;
+mod sequence_expansion;
 #[cfg(feature = "serde")]
 pub mod serialization;
 pub(crate) mod slot_constraints;

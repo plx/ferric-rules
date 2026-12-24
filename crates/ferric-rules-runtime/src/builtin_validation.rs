@@ -266,9 +266,12 @@ fn result_types(name: &str) -> Option<ValueTypes> {
 /// An explicit sequence expansion settles the number and types of a call's
 /// arguments when it runs. CLIPS then knows nothing of the call's result.
 pub(crate) fn expands_sequence(call: &FunctionCall) -> bool {
-    call.args
-        .iter()
-        .any(|arg| matches!(arg, ActionExpr::FunctionCall(inner) if inner.name == "expand$"))
+    call.args.iter().any(is_expansion)
+}
+
+/// Whether an argument supplies the fields of a multifield one by one.
+pub(crate) fn is_expansion(argument: &ActionExpr) -> bool {
+    matches!(argument, ActionExpr::FunctionCall(expansion) if expansion.name == "expand$")
 }
 
 /// The types that the value of `expression` can have, or `None` if CLIPS does
@@ -283,7 +286,19 @@ pub(crate) fn expression_types(expression: &ActionExpr) -> Option<ValueTypes> {
             LiteralKind::InstanceName(_) => ValueTypes::INSTANCE_NAME,
         }),
         ActionExpr::FunctionCall(call) if !expands_sequence(call) => result_types(&call.name),
-        ActionExpr::QueryAction { name, .. } => result_types(name),
+        // An expansion among the operands of a query has the same effect.
+        ActionExpr::QueryAction {
+            name,
+            bindings,
+            query,
+            ..
+        } if !is_expansion(query)
+            && !bindings
+                .iter()
+                .any(|member| member.restrictions.iter().any(is_expansion)) =>
+        {
+            result_types(name)
+        }
         _ => None,
     }
 }
@@ -469,6 +484,9 @@ mod tests {
             ("(> 1 2)", Some(ValueTypes::SYMBOL)),
             ("(any-factp ((?f p)) TRUE)", Some(ValueTypes::SYMBOL)),
             ("(find-fact ((?f p)) TRUE)", Some(ValueTypes::MULTIFIELD)),
+            ("(any-factp ((?f $?*names*)) TRUE)", None),
+            ("(any-factp ((?f p) (?g q (expand$ ?x))) TRUE)", None),
+            ("(find-fact ((?f p)) (expand$ ?x))", None),
             ("(printout t a)", Some(ValueTypes::VOID)),
             ("[i]", Some(ValueTypes::INSTANCE_NAME)),
             ("(str-cat (expand$ ?x))", None),

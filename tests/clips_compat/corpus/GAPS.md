@@ -12,7 +12,12 @@ ten [CLIPS 6.30 condition defects](../../../docs/compatibility.md#clips-630-cond
 that Ferric does not copy ([#484](https://github.com/plx/ferric-rules/issues/484), and
 [#522](https://github.com/plx/ferric-rules/issues/522) for
 [two multislots with two multifields each](patterns/522_gap_two_multislots_with_two_multifields.clp)),
-and six equal-salience tie cases. Three involving identical negative/NCC joins record the explicit
+one case of [an action with an evaluation error](procedural/546_gap_action_with_an_error.clp),
+which CLIPS completes and Ferric [does not](../../../docs/compatibility.md#rhs-evaluation-errors),
+two of [sequence expansions that CLIPS handles wrongly](../../../docs/compatibility.md#multifield-functions),
+[nested in an operand](stdlib/546_gap_nested_sequence.clp) and
+[empty in a fact query](queries/546_gap_empty_sequence_in_a_query.clp)
+([#546](https://github.com/plx/ferric-rules/issues/546) for all three), and six equal-salience tie cases. Three involving identical negative/NCC joins record the explicit
 node-sharing boundary left out of [#400](https://github.com/plx/ferric-rules/issues/400);
 the supported shared-positive and blocker-history ordering cases conform. One
 further pre-existing multi-pattern `exists` case records a different network

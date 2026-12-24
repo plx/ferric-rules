@@ -1,15 +1,16 @@
 # Granular CLIPS compatibility corpus
 
 This is a systematic discovery and characterization suite for Ferric's targeted
-CLIPS subset. Its 1790 small programs progress from individual features to
+CLIPS subset. Its 1806 small programs progress from individual features to
 boundary cases and controlled interactions. Each program has a nonempty,
-CLIPS-verified output oracle. There are 1767 clean conformance cases, 476 of which
-reproduce a CLIPS error, and 23 active characterizations of documented
+CLIPS-verified output oracle. There are 1780 clean conformance cases, 482 of which
+reproduce a CLIPS error, and 26 active characterizations of documented
 differences: CLIPS output that is not UTF-8, malformed `format` directives,
-conditions that CLIPS decides wrongly, equal-salience ties involving identical
-negative/NCC joins, multi-pattern `exists` or a redefined leading condition, a
-transient nested NCC refire, two late-installed auto-focus NCC rules, and the
-limit of four nested quantifiers.
+conditions that CLIPS decides wrongly, sequence expansions that it handles wrongly,
+actions that it completes in spite of an evaluation error, equal-salience ties
+involving identical negative/NCC joins, multi-pattern `exists` or a redefined leading
+condition, a transient nested NCC refire, two late-installed auto-focus NCC rules, and
+the limit of four nested quantifiers.
 
 This is broad coverage, not a proof of complete CLIPS equivalence. The explicit
 [coverage matrix](COVERAGE.md) records what is exercised, excluded, or still needs
@@ -146,7 +147,9 @@ and retain failure artifacts as well as successful results.
     those for a `sort` predicate that reaches no function or cannot take two
     arguments, and the notices for a `funcall` with the wrong number of arguments
     for a deffunction (`[ARGACCES4]` with `[MISCFUN4]`) or for `undefrule`,
-    `undeffacts` and `ppdefrule`. Also the notices of `agenda`, `rules`, `undefrule`, `undeffacts`,
+    `undeffacts` and `ppdefrule`, and the `[ARGACCES5]` notice for an `expand$` operand
+    that has no multifield and that the call does not evaluate. Also the notices of
+    `agenda`, `rules`, `undefrule`, `undeffacts`,
     `ppdefrule` and `load`: `[ARGACCES5]` for a first argument of the wrong kind,
     `[PRNTUTIL1]` for a missing defrule or deffacts, `[PRNTUTIL4]` for one in
     use, and `[ARGACCES2]` for a file that `load` cannot open.
@@ -162,8 +165,9 @@ and retain failure artifacts as well as successful results.
   - `recoverable_relation_notices`: what `assert-string` prints for a fact that
     it refuses: `[MODULDEF1]` and `[PATTERN1]` for a relation that has a module
     qualifier or the name of a conditional element, `[EXPRNPSR1]`,
-    `[EXPRNPSR2]` and `[EXPRNPSR3]` for a call or an operand, `[PRCDRPSR2]` for a
-    `return` or `break`, `[PRCDRPSR3]` for a repeated `case`, and `[TMPLTDEF1]`,
+    `[EXPRNPSR2]`, `[EXPRNPSR3]` and `[EXPRNPSR4]` for a call or an operand,
+    `[ARGACCES5]` for what a `modify` or `duplicate` takes for a fact,
+    `[PRCDRPSR2]` for a `return` or `break`, `[PRCDRPSR3]` for a repeated `case`, and `[TMPLTDEF1]`,
     `[TMPLTDEF2]`, `[TMPLTRHS1]` and `[PRNTUTIL5]` for the slots.
 - Any golden may hold the two `[SCANNER1]` scanner notices (integer overflow,
   unterminated string) without a flag. They are compared in place too, except

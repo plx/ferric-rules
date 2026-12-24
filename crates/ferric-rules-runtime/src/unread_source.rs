@@ -21,13 +21,13 @@
 use std::collections::HashSet;
 
 use ferric_rules_parser::{
-    interpret_action_expr_before, ActionExpr, Constraint, FactBody, FunctionCall, InterpretError,
-    MethodConstruct, Pattern, RuleConstruct, SExpr, SlotConstraint, SlotType, Span,
-    TemplatePattern,
+    field_loop_name, interpret_action_expr_before, Action, ActionExpr, Constraint, FactBody,
+    FunctionCall, InterpretError, LiteralKind, MethodConstruct, Pattern, RuleConstruct, SExpr,
+    SlotConstraint, SlotType, Span, TemplatePattern,
 };
 
 use crate::asserted_facts::misplaced_equals;
-use crate::builtin_validation::{supplied_fields, SuppliedFields};
+use crate::builtin_validation::{is_expansion, supplied_fields, SuppliedFields};
 use crate::callable_names::validate_defmethod_name;
 use crate::effects::{evaluated_arguments, is_effect};
 use crate::evaluator::validate_restriction_classes;
@@ -287,6 +287,21 @@ impl<'a> Reader<'a> {
         );
     }
 
+    /// Refuse an `expand$` call among the `operands` of a `function` that takes none
+    /// and whose form ends at `end`.
+    fn refuse_expansion(&mut self, operands: &[&ActionExpr], function: &str, end: usize) {
+        if operands.iter().any(|operand| is_expansion(operand)) {
+            self.refuse_sequence(function, end);
+        }
+    }
+
+    fn refuse_sequence(&mut self, function: &str, end: usize) {
+        // This error starts no line of its own.
+        let text =
+            format!("[EXPRNPSR4] $ Sequence operator not a valid argument for {function}.\n");
+        self.stop_at(end, ReadError::Refused(Some(text)));
+    }
+
     fn syntax_error_at(&mut self, offset: usize) {
         self.stop_at(offset, ReadError::Syntax);
     }
@@ -330,13 +345,13 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        for action in &rule.actions {
-            if Engine::is_rule_action_wrapper(&action.call.name) {
-                for expression in &action.call.args {
-                    self.expression(expression, ACTION);
+        for Action { call } in &rule.actions {
+            match &call.args[..] {
+                // The parser wraps a control form, constant or variable in a call.
+                [action] if expression_span(action) == call.span => {
+                    self.expression(action, ACTION);
                 }
-            } else {
-                self.call(&action.call, ACTION);
+                _ => self.call(call, ACTION),
             }
         }
     }
@@ -566,6 +581,7 @@ impl<'a> Reader<'a> {
         };
         let outer = self.fixed.len();
         let end = expression_span(expression).end.offset;
+        self.expansions_in_form(expression, end);
         self.fixed.extend(fixed.into_iter().map(|name| (name, end)));
         let read = self.end.min(end);
         for action in body {
@@ -581,9 +597,43 @@ impl<'a> Reader<'a> {
         self.fixed.truncate(outer);
     }
 
+    /// Refuse an `expand$` call as an operand or action of a control form that ends
+    /// at `end`, or as an action of one of its cases. A query takes one as an operand.
+    fn expansions_in_form(&mut self, form: &ActionExpr, end: usize) {
+        let (operands, body) = operands_and_body(form);
+        let name = match form {
+            ActionExpr::If { .. } => "if",
+            ActionExpr::While { .. } => "while",
+            ActionExpr::LoopForCount { .. } => "loop-for-count",
+            ActionExpr::Switch { cases, default, .. } => {
+                let bodies = cases.iter().map(|(_, body)| body).chain(default);
+                for body in bodies {
+                    if let Some(last) = body.last() {
+                        // At the parenthesis that ends the case.
+                        let end = expression_span(last).end.offset + 1;
+                        let body: Vec<_> = body.iter().collect();
+                        self.refuse_expansion(&body, "progn", end);
+                    }
+                }
+                "switch"
+            }
+            ActionExpr::Progn { foreach, .. } => field_loop_name(*foreach),
+            ActionExpr::QueryAction { .. } if body.iter().any(|action| is_expansion(action)) => {
+                // The syntax error of the query follows.
+                return self.syntax_error_at(end);
+            }
+            _ => return,
+        };
+        self.refuse_expansion(&operands, name, end);
+        self.refuse_expansion(&body, "progn", end);
+    }
+
     fn call(&mut self, call: &FunctionCall, place: Place) {
         let Span { start, end, .. } = call.span;
         let name = call.name.as_str();
+        // An assertion that stands for the fact of a deffacts or `assert-string` is
+        // no call to CLIPS.
+        let is_call = !matches!(call.args.first(), Some(ActionExpr::FunctionCall(fact)) if name == "assert" && fact.span == call.span);
         match (name, call.args.first()) {
             ("return", _) if !place.returns => self.refuse_at(
                 start.offset,
@@ -612,7 +662,7 @@ impl<'a> Reader<'a> {
             ("assert", _) => {
                 for fact in &call.args {
                     if let ActionExpr::FunctionCall(fact) = fact {
-                        self.fact(fact);
+                        self.fact(fact, is_call.then_some(end.offset));
                     }
                 }
             }
@@ -659,20 +709,36 @@ impl<'a> Reader<'a> {
         if wrong_count || calls_itself.is_none() && refused() {
             self.refuse_unworded_at(end.offset);
         }
-        let arguments = if name == "progn" {
+        let arguments = evaluated_arguments(self.engine, self.module, call);
+        if is_call && !Engine::allows_sequence_arguments(name) {
+            self.refuse_expansion(&arguments, name, end.offset);
+        }
+        let place = if name == "progn" {
             place
         } else {
             place.operand()
         };
-        for argument in evaluated_arguments(self.engine, self.module, call) {
-            self.expression(argument, arguments);
+        for argument in arguments {
+            self.expression(argument, place);
         }
     }
 
     /// The target and the names of the slots of a `modify` or `duplicate`.
     fn mutation(&mut self, call: &FunctionCall) {
         if Engine::validate_mutation_target(call, self.top_level).is_err() {
-            self.refuse_unworded_at(call.span.start.offset);
+            let error = match call.args.first() {
+                Some(ActionExpr::Literal(literal))
+                    if matches!(literal.value, LiteralKind::Integer(_)) =>
+                {
+                    None
+                }
+                // This error starts no line of its own.
+                _ => Some(format!(
+                    "[ARGACCES5] Function {} expected argument #1 to be of type non-void return value\n",
+                    call.name
+                )),
+            };
+            self.stop_at(call.span.start.offset, ReadError::Refused(error));
         }
         let mut supplied = HashSet::new();
         for slot in call.args.iter().skip(1) {
@@ -702,7 +768,8 @@ impl<'a> Reader<'a> {
     }
 
     /// The relation of a fact, and its slots if a deftemplate is defined for it.
-    fn fact(&mut self, fact: &FunctionCall) {
+    /// `assert` is the end of the call that asserts it, if there is one.
+    fn fact(&mut self, fact: &FunctionCall, assert: Option<usize>) {
         let engine = self.engine;
         let name = fact.name.as_str();
         let Ok(template) = engine.resolve_template_id(name, self.module) else {
@@ -752,9 +819,13 @@ impl<'a> Reader<'a> {
                 self.refuse_unworded_at(end);
             }
         }
-        let missing = (0..template.slot_names.len())
-            .find(|index| template.requires_value(*index) && !supplied.contains(index));
-        if let Some(index) = missing {
+        let omitted = || (0..template.slot_names.len()).filter(|index| !supplied.contains(index));
+        if let Some(end) = assert {
+            if omitted().any(|index| template.defaults_to_expansion(index)) {
+                self.refuse_sequence("assert", end);
+            }
+        }
+        if let Some(index) = omitted().find(|index| template.requires_value(*index)) {
             self.refuse_at(
                 fact.span.end.offset,
                 &format!(

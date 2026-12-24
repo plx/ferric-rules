@@ -15,6 +15,7 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::evaluator::{from_action_expr, EvalError, RuntimeExpr};
 use crate::modules::ModuleId;
 use crate::query_identity::{MethodQueries, QueryNames};
+use crate::sequence_expansion::{FailedExpansion, NO_MULTIFIELD};
 
 pub(crate) type LocalNameMap<T> = HashMap<Box<str>, T>;
 pub(crate) type ModuleNameMap<T> = HashMap<ModuleId, LocalNameMap<T>>;
@@ -350,6 +351,10 @@ pub struct GlobalStore {
     pub(crate) gensym_counter: i64,
     pub(crate) random: crate::random::RandomState,
     printout_events: Vec<(String, String)>,
+    /// Failed `expand$` calls, each with the number of events queued before it.
+    /// Whether one needs its notice shows only when the call around it has run.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    expansion_notices: Vec<(usize, Arc<FailedExpansion>)>,
 }
 
 impl Default for GlobalStore {
@@ -359,6 +364,7 @@ impl Default for GlobalStore {
             gensym_counter: 1,
             random: crate::random::RandomState::default(),
             printout_events: Vec::new(),
+            expansion_notices: Vec::new(),
         }
     }
 }
@@ -414,15 +420,38 @@ impl GlobalStore {
         self.printout_events.push((channel, text));
     }
 
+    /// Queue the notice of a failed `expand$` call. It is left out if the call around
+    /// it has raised the error by the time the output is written.
+    pub(crate) fn push_expansion_notice(&mut self, failed: Arc<FailedExpansion>) {
+        let position = self.printout_events.len();
+        self.expansion_notices.push((position, failed));
+    }
+
     /// Drain queued deferred `printout` events in FIFO order.
     pub fn take_printout_events(&mut self) -> Vec<(String, String)> {
-        std::mem::take(&mut self.printout_events)
+        let events = std::mem::take(&mut self.printout_events);
+        if self.expansion_notices.is_empty() {
+            return events;
+        }
+        let mut merged = Vec::with_capacity(events.len() + self.expansion_notices.len());
+        let mut events = events.into_iter();
+        let mut before = 0;
+        for (position, failed) in self.expansion_notices.drain(..) {
+            merged.extend(events.by_ref().take(position - before));
+            before = position;
+            if !failed.is_raised() {
+                merged.push(("werror".to_owned(), NO_MULTIFIELD.to_owned()));
+            }
+        }
+        merged.extend(events);
+        merged
     }
 
     /// Clear all global variables and queued output.
     pub fn clear(&mut self) {
         self.values.clear();
         self.printout_events.clear();
+        self.expansion_notices.clear();
     }
 
     /// Debug-only structural checks for global store bookkeeping.

@@ -501,7 +501,8 @@ and dynamic source. For example, this rule prints `3 (b c) 6`:
         (+ (expand$ (create$ 1 2 3))) crlf))
 ```
 
-`expand$` supplies a multifield's fields as individual function arguments.
+`expand$` supplies a multifield's fields as individual function arguments, and
+`$?*name*` those of a global: `(+ $?*scores*)`.
 `replace-member$` replaces matching fields or subsequences. Ordinary `progn`
 evaluates a sequence and returns its last value; `progn$` still iterates over
 a multifield. `eq` and `neq` accept two or more values and short-circuit;

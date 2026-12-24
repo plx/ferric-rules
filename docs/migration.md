@@ -791,6 +791,9 @@ the earlier rules need changes:
 - `?1`, `?_x` and `?-x` are the wildcard `?` followed by another field. Start the
   name of a variable with a letter.
 - `?*a*b*` is one global. `?*a` is a local variable named `*a`, not a global.
+- `$?*a*` is the global `?*a*`, whose fields become arguments of the call around it.
+  It used to be a local variable named `*a*`, and is no longer accepted as a
+  parameter or in a pattern. Rename such a variable.
 - `?` and `$?` are rejected as an argument, as a field of a fact, and as the name
   of a parameter, a loop variable or a fact address.
 - `(& ...)`, `(| ...)` and `(~ ...)` no longer call `and`, `or` and `not`.
@@ -824,7 +827,8 @@ read as slots, so that a slot may be called `if` or `while`.
 
 In the parser, `Token` and `Connective` lost `Colon`, `Equals` and `LeftArrow` /
 `Assign`; these tokens are now `Symbol`s. A name such as `?x:n` is one
-`SingleVar` atom instead of three atoms.
+`SingleVar` atom instead of three atoms. `Token` and `Atom` have a new variant
+`MultiGlobalVar` for `$?*name*`.
 
 ## Pre-1.0 recoverable notices
 
@@ -854,6 +858,11 @@ silent before and still return the same values:
   `ppdefrule` prints `[ARGACCES4]`. Many other built-ins now run with a count that a
   direct call rejects: `(funcall +)` is `0`. All of these previously stopped the
   rule.
+- `expand$` of a value that is not a multifield is an error only if the call around it
+  evaluates the argument. If `?x` is `1`, `(or TRUE (expand$ ?x))` prints `[ARGACCES5]`
+  and is `TRUE`, and `(create$ (f) (expand$ ?x))` calls `f` before it fails. Both used to
+  fail at once. An error inside an `expand$` that the call does not evaluate is reported
+  as a diagnostic, and the rule continues.
 - `load-facts` ends the file at a lexical error between two facts and returns
   `TRUE`, printing `[SCANNER1]` for an unterminated string. It previously stopped
   the rule.
@@ -999,6 +1008,9 @@ the focused module current, as in CLIPS (see
   focused again. It previously only ended the RHS. To skip the remaining actions
   without leaving the module, put them in an `if`.
 - `(get-focus)` returns `FALSE` for an empty focus stack, not `MAIN`.
+- An action fact query on the RHS of a rule looks up template names that it computes,
+  as in `((?f (create$ a)))`, in the current module, as queries elsewhere do. It used
+  the module of the rule.
 - A test CE resolves a computed template or function name in the module of the
   rule, callable or `deffacts` that changed the fact, instead of its rule's
   module. Its globals are its rule's, which `ferric run` previously looked up in

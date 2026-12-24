@@ -1,0 +1,10 @@
+; $?*g* sees the same defglobal as ?*g*.
+(defmodule SETS (export ?ALL))
+(defglobal SETS ?*g* = (create$ 1 2))
+(deffunction SETS::total () (+ $?*g*))
+(defmodule MAIN (import SETS ?ALL))
+(defglobal MAIN ?*mine* = (create$ $?*g* 3))
+(defrule MAIN::start => (printout t (+ $?*g*) ?*mine* crlf) (bind ?*g* 4 5 6) (printout t (total) (create$ $?*g*) (eval "(* $?*g*)") crlf) (focus OWN))
+(defmodule OWN)
+(defglobal OWN ?*g* = (create$ 7 8))
+(defrule OWN::start => (printout t (create$ $?*g*) (eval "(create$ $?*g*)") crlf))

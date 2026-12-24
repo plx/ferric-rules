@@ -26,6 +26,7 @@ use crate::functions::{
     ActiveCallable, CallableEntry, GenericFunction, RegisteredMethod, UserFunction,
 };
 use crate::qualified_name::{parse_qualified_name, QualifiedName};
+use crate::sequence_expansion::{is_expansion, Operand, Sequence, SequenceExpansion};
 use crate::tracing_support::ferric_event;
 #[cfg(feature = "tracing")]
 use crate::tracing_support::ferric_span;
@@ -345,6 +346,10 @@ pub enum RuntimeExpr {
         #[cfg_attr(feature = "serde", serde(skip))]
         operands: crate::effects::EffectOperands,
     },
+    /// Stands for an `expand$` call that has failed among the arguments of a
+    /// running call, never in a stored expression.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    FailedExpansion(Arc<crate::sequence_expansion::FailedExpansion>),
 }
 
 // ---------------------------------------------------------------------------
@@ -869,44 +874,13 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
                 })
         }
         RuntimeExpr::Call { name, args, span } => {
-            // CLIPS expands explicit sequence operands before evaluating the
-            // remaining arguments. Keep those ordinary expressions intact so
-            // short-circuit calls still decide whether to evaluate them.
-            let expanded = expand_call_arguments(ctx, args)?;
-            let args = expanded.as_deref().unwrap_or(args);
-            if expanded.is_some() {
-                validate_expanded_arity(ctx, name, args.len(), span.as_ref())?;
-            }
-            // Per-call events preserve call structure without per-frame spans.
-            // Cap deep-call emission to avoid amplifying stack pressure in
-            // pathological recursion.
-            if ctx.call_depth <= 128 {
-                ferric_event!(debug, name = %name, call_depth = ctx.call_depth, "eval_call");
-            }
-            // call-next-method: advance to next method in the dispatch chain.
-            if name == "call-next-method" {
-                return dispatch_call_next_method(ctx, args, span.clone());
-            }
-            // Module-qualified calls (MODULE::name) bypass the builtin dispatch
-            // and go directly to the qualified resolution path.
-            if is_module_qualified(name) {
-                return dispatch_qualified_call(ctx, name, args, span.clone());
-            }
-            match dispatch_builtin(ctx, name, args, span.clone()) {
-                Ok(v) => Ok(v),
-                // Only this call's own name falls through to user callables;
-                // an unknown name inside a builtin's arguments (a `sort`
-                // predicate, a `funcall` target) keeps its own name.
-                Err(EvalError::UnknownFunction { name: unknown, .. })
-                    if unknown.as_str() == name.as_str() =>
-                {
-                    let order = CallableOrder::GenericFirst;
-                    resolve_user_callable(ctx, ctx.current_module, name, order, span.as_ref())?
-                        .call(ctx, name, args, span.clone())
-                }
-                Err(e) => Err(e),
+            if args.iter().any(is_expansion) {
+                eval_expanded_call(ctx, name, args, span.as_ref())
+            } else {
+                eval_call(ctx, name, args, span.as_ref())
             }
         }
+        RuntimeExpr::FailedExpansion(failed) => Err(failed.raise()),
         RuntimeExpr::If {
             condition,
             then_branch,
@@ -1173,6 +1147,73 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
     }
 }
 
+/// Call `name` with `args`, none of which is an `expand$` call any more.
+fn eval_call(
+    ctx: &mut EvalContext<'_>,
+    name: &str,
+    args: &[RuntimeExpr],
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
+    // Per-call events preserve call structure without per-frame spans.
+    // Cap deep-call emission to avoid amplifying stack pressure in
+    // pathological recursion.
+    if ctx.call_depth <= 128 {
+        ferric_event!(debug, name = %name, call_depth = ctx.call_depth, "eval_call");
+    }
+    // call-next-method: advance to next method in the dispatch chain.
+    if name == "call-next-method" {
+        return dispatch_call_next_method(ctx, args, span.cloned());
+    }
+    // Module-qualified calls (MODULE::name) bypass the builtin dispatch
+    // and go directly to the qualified resolution path.
+    if is_module_qualified(name) {
+        return dispatch_qualified_call(ctx, name, args, span.cloned());
+    }
+    match dispatch_builtin(ctx, name, args, span.cloned()) {
+        // Only this call's own name falls through to user callables;
+        // an unknown name inside a builtin's arguments (a `sort`
+        // predicate, a `funcall` target) keeps its own name.
+        Err(EvalError::UnknownFunction { name: unknown, .. }) if unknown == name => {
+            let order = CallableOrder::GenericFirst;
+            resolve_user_callable(ctx, ctx.current_module, name, order, span)?.call(
+                ctx,
+                name,
+                args,
+                span.cloned(),
+            )
+        }
+        result => result,
+    }
+}
+
+/// Expand each explicit sequence operand once, in source order, before the call.
+/// Ordinary operands remain expressions, so that a short-circuit call still decides
+/// whether to evaluate them.
+fn eval_expanded_call(
+    ctx: &mut EvalContext<'_>,
+    name: &str,
+    args: &[RuntimeExpr],
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
+    let mut expansion = SequenceExpansion::default();
+    let mut expanded = Vec::with_capacity(args.len());
+    for arg in args {
+        let operand = expansion.expand(arg, |sequence, span| {
+            Sequence::new(eval_inner(ctx, sequence), span, ctx.engine)
+        })?;
+        match operand {
+            Operand::Fields(fields) => {
+                expanded.extend(fields.iter().cloned().map(RuntimeExpr::Literal));
+            }
+            Operand::Expression(expression) => expanded.push(expression),
+        }
+    }
+    let result = validate_expanded_arity(ctx, name, expanded.len(), span)
+        .and_then(|()| eval_call(ctx, name, &expanded, span));
+    expansion.end_call(ctx.engine);
+    result
+}
+
 /// Stop a sequence of effects after one of them has led to a condition that
 /// could not be evaluated.
 pub(crate) fn check_halt(ctx: &EvalContext<'_>) -> Result<(), EvalError> {
@@ -1214,7 +1255,11 @@ fn eval_sequence(
     Ok(result)
 }
 
-fn query_error(name: &str, actual: impl Into<String>, span: Option<&SourceSpan>) -> EvalError {
+pub(crate) fn query_error(
+    name: &str,
+    actual: impl Into<String>,
+    span: Option<&SourceSpan>,
+) -> EvalError {
     EvalError::TypeError {
         function: name.into(),
         expected: "valid fact-query expression".into(),
@@ -1253,6 +1298,7 @@ fn validate_query_predicate_body(
 /// CLIPS rejects local binds syntactically anywhere within a predicate, even
 /// in a branch that would not execute. Called function bodies have their own
 /// lexical scope and are deliberately not traversed here.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn validate_query_predicate(
     ctx: &mut EvalContext<'_>,
     expr: &RuntimeExpr,
@@ -1276,7 +1322,10 @@ pub(crate) fn validate_query_predicate(
                 validate_query_predicate(ctx, &argument, name, span, next)?;
             }
         }
-        RuntimeExpr::Literal(_) | RuntimeExpr::BoundVar { .. } | RuntimeExpr::GlobalVar { .. } => {}
+        RuntimeExpr::Literal(_)
+        | RuntimeExpr::BoundVar { .. }
+        | RuntimeExpr::GlobalVar { .. }
+        | RuntimeExpr::FailedExpansion(_) => {}
         RuntimeExpr::Call {
             name: function,
             args,
@@ -1492,15 +1541,33 @@ fn eval_fact_query_inner(
         ));
     }
     validate_query_predicate(ctx, predicate, name, span, 0)?;
+    let expanded =
+        crate::query_targets::expand_operands(name, predicate, members, |operand, span| {
+            Sequence::new(eval_inner(ctx, operand), span, ctx.engine)
+        })?;
+    let Some(expanded) = expanded else {
+        return eval_expanded_query(ctx, name, members, predicate, body, span);
+    };
+    let (members, predicate) = (&expanded.members, &expanded.predicate);
+    let result = eval_expanded_query(ctx, name, members, predicate, body, span);
+    expanded.expansion.end_call(ctx.engine);
+    result
+}
+
+/// Evaluate a query whose operands need no expansion any more.
+fn eval_expanded_query(
+    ctx: &mut EvalContext<'_>,
+    name: &str,
+    members: &[RuntimeQueryBinding],
+    predicate: &RuntimeExpr,
+    body: &[(ferric_rules_parser::ActionExpr, Option<Box<RuntimeExpr>>)],
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
     let resolved = crate::query_targets::prepare_query_members(members, |expression, span| {
         let value = eval_inner(ctx, expression)?;
-        // A literal restriction names its template where the query was
-        // parsed; a computed one is looked up by name when it runs.
-        let module = if matches!(expression, RuntimeExpr::Literal(Value::Symbol(_))) {
-            ctx.current_module
-        } else {
-            crate::effects::dynamic_module(ctx)
-        };
+        let module = ctx
+            .engine
+            .query_target_module(expression, ctx.current_module);
         ctx.engine.retain_query_targets(&value, module, span)
     })?;
     let mut cursor = crate::query_cursor::ActionQueryCursor::new(resolved, ctx.engine)?;
@@ -1952,7 +2019,7 @@ fn value_matches_type(value: &Value, type_name: &str) -> bool {
 }
 
 /// Get the CLIPS type name for a runtime value (for `NoApplicableMethod` errors).
-fn generic_value_type_name(value: &Value) -> &'static str {
+pub(crate) fn generic_value_type_name(value: &Value) -> &'static str {
     match value {
         Value::Integer(_) => "INTEGER",
         Value::Float(_) => "FLOAT",
@@ -3179,6 +3246,21 @@ fn sexpr_atom_to_runtime(
                 column: span.start.column,
             }),
         }),
+        ferric_rules_parser::Atom::MultiGlobalVar(name) => {
+            let span = Some(SourceSpan {
+                line: span.start.line,
+                column: span.start.column,
+            });
+            let global = RuntimeExpr::GlobalVar {
+                name: name.clone(),
+                span: span.clone(),
+            };
+            Ok(RuntimeExpr::Call {
+                name: "expand$".to_string(),
+                args: vec![global],
+                span,
+            })
+        }
         ferric_rules_parser::Atom::Connective(_) => Err(EvalError::UnknownFunction {
             name: "connective".to_string(),
             span: Some(SourceSpan {
@@ -4001,7 +4083,7 @@ fn dispatch_local_bind(
 // Arity check helpers
 // ---------------------------------------------------------------------------
 
-fn check_arity_exact(
+pub(crate) fn check_arity_exact(
     name: &str,
     args: &[RuntimeExpr],
     expected: usize,
@@ -4039,58 +4121,27 @@ fn check_arity_min(
 // Evaluate arguments helper
 // ---------------------------------------------------------------------------
 
-/// Expand each explicit sequence operand once, in source order. Ordinary
-/// operands remain expressions, preserving their original evaluation policy.
-fn expand_call_arguments(
-    ctx: &mut EvalContext<'_>,
-    args: &[RuntimeExpr],
-) -> Result<Option<Vec<RuntimeExpr>>, EvalError> {
-    if !args
-        .iter()
-        .any(|arg| matches!(arg, RuntimeExpr::Call { name, .. } if name == "expand$"))
-    {
-        return Ok(None);
-    }
-    let mut expanded = Vec::with_capacity(args.len());
-    for arg in args {
-        if let RuntimeExpr::Call { name, args, span } = arg {
-            if name == "expand$" {
-                check_arity_exact("expand$", args, 1, span.as_ref())?;
-                let value = eval_inner(ctx, &args[0])?;
-                let Value::Multifield(fields) = value else {
-                    return Err(EvalError::TypeError {
-                        function: "expand$".into(),
-                        expected: "MULTIFIELD".into(),
-                        actual: generic_value_type_name(&value).into(),
-                        span: span.clone(),
-                    });
-                };
-                expanded.extend(fields.iter().cloned().map(RuntimeExpr::Literal));
-                continue;
-            }
-        }
-        expanded.push(arg.clone());
-    }
-    Ok(Some(expanded))
-}
-
+/// Check the number of arguments, as CLIPS does before it evaluates them.
 pub(crate) fn validate_expanded_arity(
     ctx: &EvalContext<'_>,
     name: &str,
     count: usize,
     span: Option<&SourceSpan>,
 ) -> Result<(), EvalError> {
-    if ctx.engine.replaces_extension(ctx.current_module, name) {
-        return Ok(());
+    let mismatch = |expected| EvalError::ArityMismatch {
+        name: name.into(),
+        expected,
+        actual: count,
+        span: span.cloned(),
+    };
+    if !ctx.engine.replaces_extension(ctx.current_module, name) {
+        crate::builtin_validation::validate_runtime_arity(name, count).map_err(mismatch)?;
     }
-    crate::builtin_validation::validate_runtime_arity(name, count).map_err(|message| {
-        EvalError::ArityMismatch {
-            name: name.into(),
-            expected: message,
-            actual: count,
-            span: span.cloned(),
-        }
-    })
+    let function = ctx.engine.called_deffunction(name, ctx.current_module);
+    match function.and_then(|function| function.count_mismatch(count)) {
+        Some(expected) => Err(mismatch(expected)),
+        None => Ok(()),
+    }
 }
 
 fn eval_args(ctx: &mut EvalContext<'_>, args: &[RuntimeExpr]) -> Result<Vec<Value>, EvalError> {

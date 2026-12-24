@@ -256,3 +256,155 @@ fn invalid_expansion_placement_and_progn_operand_return_are_load_errors() {
         assert!(engine.load_str(source).is_err(), "{source}");
     }
 }
+
+/// Outside a call, `$?*g*` ends the process of CLIPS, some of these once a fact is
+/// asserted.
+#[test]
+fn a_global_sequence_outside_a_call_is_an_error() {
+    let globals = "(defglobal ?*g* = (create$ 1 2))";
+    for source in [
+        "(defglobal ?*h* = $?*g*)",
+        "(deftemplate t (multislot m (default $?*g*)))",
+        "(deftemplate t (multislot m (default 0 $?*g* 3)))",
+        "(defrule r (declare (salience $?*g*)) =>)",
+    ] {
+        let mut engine = Engine::with_rules(globals).unwrap();
+        let error = format!("{:?}", engine.load_str(source).unwrap_err());
+        assert!(error.contains("expand$"), "{source}: {error}");
+    }
+    let templates = "(deftemplate t (multislot m) (multislot n (default-dynamic $?*g*)))";
+    for source in [
+        "(deffacts d (a $?*g*))",
+        "(deffacts d (t (n 1) (m $?*g*)))",
+        "(deffacts d (t (m 1)))",
+    ] {
+        let mut engine = Engine::with_rules(&format!("{globals}{templates}")).unwrap();
+        engine.load_str(source).unwrap();
+        let error = engine.reset().unwrap_err().to_string();
+        assert!(error.contains("expand$"), "{source}: {error}");
+    }
+    for expression in ["$?*g*", "(eval \"$?*g*\")", "(assert-string \"(a $?*g*)\")"] {
+        let mut engine = Engine::with_rules(globals).unwrap();
+        assert!(engine.eval_str(expression).is_err(), "{expression}");
+    }
+}
+
+#[test]
+fn a_construct_that_expands_an_undefined_global_is_refused_at_its_name() {
+    for source in [
+        "(defrule r (a =(+ $?*nog* 1)) =>)",
+        "(defrule r (a ?x&:(= ?x (+ $?*nog* 1))) =>)",
+        "(defrule r (a ?x) (test (= ?x (+ $?*nog* 1))) =>)",
+        "(defrule r => (if TRUE then (create$ $?*nog*)))",
+        "(deffunction f () (create$ (create$ $?*nog*)))",
+        "(defmethod f ((?x (< $?*nog*))) 1)",
+        "(defmethod f (?x) (create$ $?*nog*))",
+    ] {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        let error = format!("{:?}", engine.load_str(source).unwrap_err());
+        let column = source.find("$?*nog*").unwrap() + 1;
+        assert!(error.contains("[GLOBLPSR1]"), "{source}: {error}");
+        assert!(
+            error.contains(&format!("column {column}")),
+            "{source}: {error}"
+        );
+    }
+}
+
+/// The value counts when the call runs, also in a condition that is evaluated again.
+#[test]
+fn a_global_sequence_follows_the_value_of_the_global() {
+    let mut engine = run("(defglobal ?*g* = (create$ 1 2))
+        (defrule r (n =(+ $?*g*)) => (printout t \"r\" crlf))
+        (defrule s (n ?x) (not (m =(+ $?*g*))) => (printout t \"s\" ?x crlf))
+        (deffacts start (n 3))");
+    engine.eval_str("(bind ?*g* 2 2 2)").unwrap();
+    engine.eval_str("(assert (n 3 3) (n 6))").unwrap();
+    engine.run(RunLimit::Count(50)).unwrap();
+    assert_eq!(engine.get_output("t"), Some("r\ns3\nr\ns6\n"));
+    engine.eval_str("(bind ?*g* 1)").unwrap();
+    let error = engine.eval_str("(+ 1 $?*g*)").unwrap_err().to_string();
+    assert!(error.contains("type error in `expand$`"), "{error}");
+}
+
+/// An argument without a multifield is reported once: as the error of a call that
+/// evaluates it, and as a notice or diagnostic if none does.
+#[test]
+fn a_failed_expansion_is_the_error_of_an_argument() {
+    const NOTICE: &str =
+        "[ARGACCES5] Function expand$ expected argument #1 to be of type multifield\n";
+    let mut engine = Engine::with_rules(
+        "(defglobal ?*one* = 1 ?*two* = 2)
+         (deffunction half (?x) (/ ?x 2))
+         (deftemplate a (slot v))",
+    )
+    .unwrap();
+    let yes = format!("{:?}", engine.eval_str("TRUE").unwrap());
+    for (expression, notices) in [
+        ("(or TRUE $?*one*)", 1),
+        ("(or TRUE $?*one* $?*two*)", 2),
+        ("(not (any-factp ((?f a)) $?*one*))", 1),
+        ("(or TRUE (create$ $?*one*))", 0),
+    ] {
+        let value = engine.eval_str(expression).unwrap();
+        assert_eq!(format!("{value:?}"), yes, "{expression}");
+        let output = engine.get_output("werror").unwrap_or_default().to_owned();
+        assert_eq!(output, NOTICE.repeat(notices), "{expression}");
+        engine.clear_output_channel("werror");
+        assert!(engine.action_diagnostics().is_empty(), "{expression}");
+    }
+    for expression in [
+        "(create$ $?*one*)",
+        "(or FALSE $?*one*)",
+        "(any-factp ((?f $?*one*)) TRUE)",
+    ] {
+        let error = engine.eval_str(expression).unwrap_err().to_string();
+        assert!(error.contains("type error in `expand$`"), "{error}");
+        assert_eq!(engine.get_output("werror"), None, "{expression}");
+        assert!(engine.action_diagnostics().is_empty(), "{expression}");
+    }
+    let value = engine.eval_str("(or TRUE (expand$ (half x)))").unwrap();
+    assert_eq!(format!("{value:?}"), yes);
+    let [error] = engine.action_diagnostics() else {
+        panic!("{:?}", engine.action_diagnostics());
+    };
+    assert!(error.to_string().contains("type error in `/`"), "{error}");
+}
+
+/// A limit of the engine stops the evaluation even if no call needs the argument.
+#[test]
+fn a_limit_in_an_expansion_is_not_deferred() {
+    let mut config = EngineConfig::utf8();
+    config.max_action_loop_iterations = 10;
+    let mut engine = Engine::new(config);
+    let error = engine
+        .eval_str("(or TRUE (expand$ (progn (while TRUE do 1) (create$))))")
+        .unwrap_err();
+    assert!(error.to_string().contains("iteration limit"), "{error}");
+}
+
+/// For the missing condition, CLIPS takes the next operand, and for templates the
+/// values after the first.
+#[test]
+fn the_condition_of_a_query_expands_to_one_value() {
+    let mut engine = Engine::with_rules(
+        "(defglobal ?*two* = (create$ TRUE TRUE) ?*none* = (create$))
+         (deftemplate a (slot v)) (deffacts start (a (v 1)))",
+    )
+    .unwrap();
+    engine.reset().unwrap();
+    for query in ["any-factp", "find-fact", "find-all-facts", "do-for-fact"] {
+        let error = engine
+            .eval_str(&format!("({query} ((?f a)) $?*two*)"))
+            .unwrap_err();
+        assert!(error.to_string().contains("is one value"), "{error}");
+        // No template among those of a member leaves nothing to find.
+        let found = engine
+            .eval_str(&format!("({query} ((?f a) (?g $?*none*)) TRUE)"))
+            .unwrap();
+        let nothing = engine
+            .eval_str(&format!("({query} ((?f a)) FALSE)"))
+            .unwrap();
+        assert_eq!(format!("{found:?}"), format!("{nothing:?}"), "{query}");
+    }
+}

@@ -611,6 +611,7 @@ fn shell_commands(script: &str) -> Output {
     let prelude = r#"
         (defmodule MAIN (export ?ALL))
         (defglobal ?*n* = 1 ?*m* = M ?*x* = 1.5 ?*s* = "str")
+        (defglobal ?*one* = (create$ 1) ?*none* = (create$))
         (deffacts d (a) (b))
         (defrule r1 (a) => (printout t "r1" crlf))
         (defrule r2 (b) => (printout t "r2" crlf))
@@ -634,6 +635,8 @@ fn shell_commands_evaluate_their_arguments() {
         ("(run ?*x*)", "r2\n".to_owned()),
         ("(run (expand$ (create$ 1)))", "r2\n".to_owned()),
         ("(run (expand$ (create$)))", "r2\nr1\n".to_owned()),
+        ("(run $?*one*)", "r2\n".to_owned()),
+        ("(run $?*none*)", "r2\nr1\n".to_owned()),
         ("(run -5)", "r2\nr1\n".to_owned()),
         ("(run 0)", "rule firing limit reached\n".to_owned()),
         ("(run 4)", "r2\nr1\nrule firing limit reached\n".to_owned()),
@@ -707,6 +710,8 @@ fn unusable_shell_commands_fail_after_the_commands_before_them() {
             "[ARGACCES4] Function run expected no more than 1 argument(s)",
         ),
         ("(run (expand$ (create$ a)))", "to be of type integer"),
+        ("(run $?*one* 2)", "[ARGACCES4] Function run expected"),
+        ("(run $?*n*)", "type error in `expand$`"),
         (
             "(load (expand$ (create$)))",
             "[ARGACCES4] Function load expected exactly 1 argument(s)",
@@ -761,6 +766,8 @@ fn exit_ends_the_process_with_its_status() {
         ("(exit ?*x*)", 1),
         ("(exit (expand$ (create$ 3)))", 3),
         ("(exit (expand$ (create$)))", 0),
+        ("(exit $?*one*)", 1),
+        ("(exit $?*none*)", 0),
     ] {
         let output = shell_commands(&format!("{command} (run)"));
         assert_eq!(output.status.code(), Some(status), "{command}");

@@ -204,6 +204,7 @@ fn spec_atom(token: &Token) -> Option<Atom> {
         Token::SingleVar(s) => Atom::SingleVar(s.clone()),
         Token::MultiVar(s) => Atom::MultiVar(s.clone()),
         Token::GlobalVar(s) => Atom::GlobalVar(s.clone()),
+        Token::MultiGlobalVar(s) => Atom::MultiGlobalVar(s.clone()),
         Token::InstanceName(s) => Atom::InstanceName(s.clone()),
         Token::Ampersand => Atom::Connective(Connective::And),
         Token::Pipe => Atom::Connective(Connective::Or),
@@ -223,7 +224,7 @@ fn same_atom(a: &Atom, b: &Atom) -> bool {
 /// any one `char`.
 fn any_token() -> Token {
     let text = String::from(kani::any::<char>());
-    match kani::any_where(|&k: &u8| k < 13) {
+    match kani::any_where(|&k: &u8| k < 14) {
         0 => Token::LeftParen,
         1 => Token::RightParen,
         2 => Token::Integer(kani::any()),
@@ -233,9 +234,10 @@ fn any_token() -> Token {
         6 => Token::SingleVar(text),
         7 => Token::MultiVar(text),
         8 => Token::GlobalVar(text),
-        9 => Token::InstanceName(text),
-        10 => Token::Ampersand,
-        11 => Token::Pipe,
+        9 => Token::MultiGlobalVar(text),
+        10 => Token::InstanceName(text),
+        11 => Token::Ampersand,
+        12 => Token::Pipe,
         _ => Token::Tilde,
     }
 }

@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1790
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1806
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -50,7 +50,9 @@ direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
 ten record CLIPS defects that Ferric does not copy (see
-[CLIPS 6.30 condition defects](#clips-630-condition-defects)), and eight track
+[CLIPS 6.30 condition defects](#clips-630-condition-defects)), two record
+[expansions](#multifield-functions) that CLIPS handles wrongly, one records what an
+[evaluation error](#rhs-evaluation-errors) leaves behind, and eight track
 network topology and installation-history differences: five equal-salience ties described with
 [#400](https://github.com/plx/ferric-rules/issues/400), one tracked in
 [#479](https://github.com/plx/ferric-rules/issues/479), and two
@@ -61,6 +63,9 @@ auto-focus histories from late installation tracked in
 |------|----------------------------|-------|
 | Output that is not UTF-8 | CLIPS emits raw bytes for `%c` of a byte of 128 or more, for `%.Ns` that cuts a multibyte character, and for a scanned string that ends in an escaped end of input. Ferric strings are always UTF-8 and hold U+FFFD instead. | `stdlib/121_format_character_nul_and_bytes`, `stdlib/116_format_unicode_width_and_precision`, `io/read-unterminated-terminal-backslash` |
 | Malformed `format` directives | CLIPS adds its `ll` length modifier and passes a directive such as `%5-3d` to `printf`, which on glibc prints it back as `%5-3lld`; Ferric reports a format error. | `stdlib/120_format_repeated_and_misordered_modifiers` |
+| Actions with an evaluation error | CLIPS completes the `assert`, `modify`, `duplicate` or `bind` of one value around the error with `FALSE` or no fields; Ferric leaves the facts and globals as they were. | `procedural/546_gap_action_with_an_error` |
+| Nested `expand$` and `$?*name*` | If an operand of a call or fact query is expanded, CLIPS expands those nested in its other operands, condition and actions once, before it runs; Ferric expands them each time their own call runs. | `stdlib/546_gap_nested_sequence` |
+| Fact queries with an empty expansion | CLIPS takes a template for a condition that expands to nothing, and drops a member whose templates do; Ferric finds no fact. | `queries/546_gap_empty_sequence_in_a_query` |
 | Identical negative/NCC joins | CLIPS shares these joins across rules; Ferric compiles them separately, changing selected equal-salience ties (under LEX/MEA, only when recency and specificity are also equal). | `patterns/400o_gap_shared_negative_assert_depth`, `patterns/400o_gap_shared_negative_retract_depth`, `patterns/400o_gap_identical_ncc_depth` |
 | Redefined leading conditions | On reset, CLIPS visits rules with the same leading condition where the first of them was defined, even after that rule is gone; Ferric goes by the oldest rule that is left. | `agenda/485_gap_redefined_first_join_depth` |
 | Multi-pattern `exists` | Lowering a conjunction through nested NCC nodes can visit independent supports in a different order. | `patterns/400o_gap_independent_multi_exists_depth` |
@@ -193,11 +198,9 @@ asserted. A statically invalid field (an unknown function, an unknown slot, or
 a static multifield in a single slot) rejects the whole command, and so does an
 `assert` without a fact (`[PRNTUTIL2]`) or a `bind` of an undefined global
 (`[GLOBLPSR1]`). An evaluation error, such as `(/ 1 0)` or a read of an unbound
-local variable or an undefined global,
-stops the command and keeps the facts it completed earlier. CLIPS 6.30 still
-inserts the failing fact: an ordered fact loses all of its fields (`(bad)`),
-and a template fact keeps its other slots while the failing slot holds an
-unspecified value. Ferric inserts none of it. Each top-level assertion runs
+local variable or an undefined global, stops the command and keeps the facts it
+completed earlier. CLIPS 6.30 also asserts what is left of the failing fact
+([known difference](#rhs-evaluation-errors)). Each top-level assertion runs
 [in source order](#source-order), in the module current at its position. Void
 results, such as those of `printout`, are omitted from ordered fields and
 multislots, and a void result for a single-field slot is stored as `nil`.
@@ -958,14 +961,6 @@ An action that exceeds the [limit on partial matches](#limit-on-partial-matches)
 the host has set one, is the exception: it empties the agenda, and the engine must be
 reset or cleared.
 
-Ferric leaves out the failing action, while CLIPS 6.30 completes it with a substitute
-value for what failed before it stops the rule. In CLIPS,
-`(modify ?f (tags (delete$ ?tags 1 5)))` with only two tags empties the slot, an
-`assert` still adds its fact, an ordered one without any fields, and a `bind` still sets
-its global. In Ferric the facts and the global stay as they were. Only a `bind` of a
-global to several values, of which one fails, sets it to `()` as in CLIPS. See
-[`(reset)`](#semantics) for facts of a `deffacts`.
-
 An action error does not set the engine's persistent halt flag. `step()` still
 returns the processed activation and exposes the diagnostic without consuming
 the next activation.
@@ -973,6 +968,27 @@ the next activation.
 An error in a condition that an action leads to, as by asserting a fact, ends the
 actions in the same way (see [Errors in conditions](#errors-in-conditions)). It
 adds two diagnostics: the error itself, and that the actions stopped.
+
+Known difference: the actions stop in both engines, but CLIPS 6.30 first completes the
+one with the error. With `(deffunction half (?x) (/ ?x 2))`:
+
+| Action | CLIPS 6.30 | Ferric |
+|--------|------------|--------|
+| `(assert (total 1 (half x)))` | asserts `(total)` | asserts nothing |
+| `(modify ?f (a (half x)))` | replaces the fact with one that has `(a FALSE)` | keeps the fact |
+| `(modify ?f (tags (delete$ ?tags 1 5)))`, two tags | empties the slot | keeps the fact |
+| `(bind ?*g* (half x))` | sets the global to `FALSE` | keeps its value |
+
+In CLIPS, an ordered fact or multislot loses all of its fields if one of them is an
+error, and later multislots of the fact can lose theirs. A single-field slot or global
+gets what the failed call returned: `FALSE` from a deffunction, but `1.0` from
+`(/ 1 0)`. Ferric keeps such values out of the facts and globals because nothing
+computed them, and the next `run` would match them like any others. The same goes for
+`duplicate`, and for facts that a top-level command, `assert-string` or a `deffacts`
+asserts. Facts that the same `assert` completed before the error stay in both engines.
+A `bind` with several values replaces the old value with an empty multifield in both. The case
+`procedural/546_gap_action_with_an_error` records the difference
+([#546](https://github.com/plx/ferric-rules/issues/546)).
 
 **Example -- modify and retract:**
 
@@ -1150,10 +1166,9 @@ introspection functions remain unsupported.
   definition stays and `[CSTRCPSR4]` is printed.
 - An evaluation error during reset stops the reset at that fact. Facts already
   asserted, including those of earlier definitions, remain; later facts and
-  definitions are not asserted. CLIPS 6.30 behaves the same, except that it
-  still inserts the failing fact: an ordered fact loses all of its fields, and
-  a template fact keeps its other slots while the failing slot holds an
-  unspecified value. Ferric inserts none of it. Rust `reset()`
+  definitions are not asserted. CLIPS 6.30 behaves the same, except that it also
+  asserts what is left of the failing fact
+  ([known difference](#rhs-evaluation-errors)). Rust `reset()`
   returns `EngineError::FactInitialization { definition, reason }`; Python and
   Node raise `FerricRuntimeError`; C (and Go through it) returns
   `FERRIC_ERROR_RUNTIME_ERROR`.
@@ -1420,6 +1435,9 @@ refused before any of it runs.
 (defglobal ?*count* = 0)
 (defglobal ?*label* = "default")
 ```
+
+In a call, `$?*name*` supplies the fields of the global
+[one by one](#multifield-functions).
 
 ### Module Scoping
 
@@ -2245,11 +2263,51 @@ is an action error. So is a syntax form such as `if`, which CLIPS accepts as a
 predicate with meaningless results.
 
 Explicit `expand$` operands are evaluated first, in source order; remaining
-operands keep their ordinary evaluation order and short-circuit behavior.
-Expansion applies to function argument lists, not standalone body actions or
-raw `assert` fact fields. Ordinary `progn` evaluates its expressions in order
-and returns the last value, or FALSE for an empty body; it does not accept
-sequence expansion directly in its body.
+operands keep their ordinary evaluation order and short-circuit behavior. One that has
+no multifield to supply is an error only for a call that evaluates this argument. If
+`?*one*` is `1`, `(or TRUE $?*one*)` prints CLIPS's `[ARGACCES5]` notice and is `TRUE`,
+and `(printout t "total " $?*one*)` prints `total ` before it stops the rule.
+
+`$?*name*` is `(expand$ ?*name*)`: if `?*g*` holds `(1 2)`, `(+ $?*g* 3)` is `6` and
+`(create$ 0 $?*g*)` is `(0 1 2)`. The global has to hold a multifield, which may be
+empty. The `$?` of a local variable expands nothing: in a call, `$?x` is `?x`.
+
+Expansion applies to the argument lists of ordinary calls, wherever these stand, to
+the values of a `bind`, and to the operands of a fact query:
+`(do-for-all-facts ((?f $?*types*)) ...)` visits the facts of each template that the
+global names. It is a load error (`[EXPRNPSR4]`) as an action, as a field of an
+`assert`, `modify` or `duplicate`, and as an operand of `if`, `while`,
+`loop-for-count`, `switch`, `progn`, `progn$`, `foreach`, `return` or `expand$`. A
+template may have `(default-dynamic $?*name*)`, but an `assert` that needs this
+default is refused. So is an expansion as the fact of a `modify` or `duplicate`
+(`[ARGACCES5]`).
+
+Known differences ([#546](https://github.com/plx/ferric-rules/issues/546)): CLIPS 6.30
+goes wrong in two cases, and Ferric does not copy this.
+
+- When a call has an `expand$` operand, CLIPS also evaluates each `expand$` nested in
+  its other operands, once and before the call. Ferric evaluates it when its own call
+  runs. If `?*g*` holds `(0)`, `(create$ $?*g* (progn (bind ?*g* 8 9) (create$ $?*g*)))`
+  is `(0 0)` in CLIPS and `(0 8 9)` in Ferric. The condition and the actions of a query
+  are operands too: if its templates or its condition are expanded, CLIPS reads every
+  `$?*g*` in them before the first fact, so
+  `(do-for-all-facts ((?f $?*types*)) TRUE (bind ?*g* $?*g* ?f:v))` adds only the value
+  of the last fact. CLIPS crashes if such a nested `expand$` reads a slot of the query's
+  fact, or a variable of a loop around it. The case is `stdlib/546_gap_nested_sequence`.
+- A query whose condition expands to nothing, or that has a member whose templates do,
+  finds no fact in Ferric. CLIPS takes the first template for the missing condition, so
+  that `(any-factp ((?f a b)) $?*none*)` is `TRUE` if there is a `b`, and it drops the
+  member. A condition that expands to several values is an error in Ferric, while CLIPS
+  takes the others for templates. The case is
+  `queries/546_gap_empty_sequence_in_a_query`.
+
+In the place of a name or of a pattern field, as in `(bind $?*name* 1)`, `$?*name*`
+is a syntax error. Where an expression stands in no call, in the initializer of a
+global, a static default, a salience or a field of a `deffacts`, CLIPS 6.30 stops with
+a system error. Ferric reports an error, for a `deffacts` at each `(reset)`.
+
+Ordinary `progn` evaluates its expressions in order and returns the last value, or
+FALSE for an empty body.
 
 `funcall` evaluates all its operands before invoking the selected function,
 including operands of short-circuit targets such as `and` and `eq`. Argument

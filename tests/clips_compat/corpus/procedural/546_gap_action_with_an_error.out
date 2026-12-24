@@ -1,0 +1,24 @@
+[ARGACCES5] Function / expected argument #1 to be of type integer or float
+[PRCCODE4] Execution halted during the actions of deffunction half.
+[PRCCODE4] Execution halted during the actions of defrule asserts.
+[ARGACCES5] Function / expected argument #1 to be of type integer or float
+[PRCCODE4] Execution halted during the actions of deffunction half.
+[PRCCODE4] Execution halted during the actions of defrule asserts-slots.
+[ARGACCES5] Function / expected argument #1 to be of type integer or float
+[PRCCODE4] Execution halted during the actions of deffunction half.
+[PRCCODE4] Execution halted during the actions of defrule asserts-multislot.
+[ARGACCES5] Function / expected argument #1 to be of type integer or float
+[PRCCODE4] Execution halted during the actions of deffunction half.
+[PRCCODE4] Execution halted during the actions of defrule binds.
+[ARGACCES5] Function / expected argument #1 to be of type integer or float
+[PRCCODE4] Execution halted during the actions of deffunction half.
+[PRCCODE4] Execution halted during the actions of defrule modifies.
+total ()
+f-0     (initial-fact)
+f-2     (before 1)
+f-3     (total)
+f-4     (t (a FALSE) (b 2) (m))
+f-5     (t (a 4) (b nil) (m))
+f-6     (t (a FALSE) (b 8) (m 7))
+For a total of 6 facts.
+FALSE

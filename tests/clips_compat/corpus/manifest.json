@@ -19557,6 +19557,371 @@
         "(deftemplate a13 (slot v (default 1) (type SYMBOL SYMBOL)))",
         "(printout t (get-deftemplate-list) crlf)"
       ]
+    },
+    {
+      "path": "stdlib/546_global_as_a_sequence.clp",
+      "level": "basic",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "create$",
+        "deffunction",
+        "defmethod",
+        "bind",
+        "default",
+        "deffacts",
+        "salience",
+        "sort",
+        "funcall"
+      ]
+    },
+    {
+      "path": "stdlib/546_global_sequence_errors.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "deffunction",
+        "defmethod",
+        "run-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(two $?*pair* 3)",
+        "(two $?*none*)",
+        "(kind $?*pair*)",
+        "(length$ $?*pair*)",
+        "(+ $?*none*)",
+        "(+ $?*one* 2)",
+        "(+ $?*words*)",
+        "(create$ $?*missing*)",
+        "(defrule unknown => (create$ $?*missing*))",
+        "(deffunction unknown () (create$ $?*missing*))",
+        "(defglobal ?*later* = (create$ $?*missing*))",
+        "(defrule one => (printout t (+ $?*one*) crlf) (printout t never crlf))",
+        "(defrule count => (printout t (two 1 $?*pair*) crlf) (printout t never crlf))",
+        "(reset)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(printout t (two $?*pair*) (create$ $?*none*) crlf)"
+      ]
+    },
+    {
+      "path": "patterns/546_global_sequence_in_conditions.clp",
+      "level": "interaction",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "return-value-constraint",
+        "predicate-constraint",
+        "test",
+        "not",
+        "exists",
+        "forall"
+      ]
+    },
+    {
+      "path": "queries/546_queries_of_an_expanded_global.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "find-fact",
+        "find-all-facts",
+        "any-factp",
+        "do-for-fact",
+        "do-for-all-facts",
+        "delayed-do-for-all-facts"
+      ]
+    },
+    {
+      "path": "procedural/546_sequence_out_of_place.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "assert",
+        "modify",
+        "bind",
+        "if",
+        "while",
+        "switch",
+        "progn$",
+        "foreach",
+        "return",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "commands": [
+        "(assert (u $?*g*))",
+        "(assert (t (a $?*g*)))",
+        "(assert (t (m $?*g*)))",
+        "(assert (dynamic (n 1)))",
+        "(modify 2 (m $?*g*))",
+        "(duplicate 2 (m $?*g*))",
+        "(modify $?*g* (a 1))",
+        "(bind $?*g* 1)",
+        "(progn $?*g*)",
+        "(if $?*g* then 1)",
+        "(if TRUE then $?*g*)",
+        "(while $?*g* do 1)",
+        "(switch $?*g* (case 1 then 2))",
+        "(switch 1 (case $?*g* then 2))",
+        "(loop-for-count $?*g* do 1)",
+        "(loop-for-count (?i 0 $?*g*) do 1)",
+        "(progn$ (?i $?*g*) 1)",
+        "(foreach ?i $?*g* 1)",
+        "(expand$ $?*g*)",
+        "(any-factp ((?f t)) TRUE $?*g*)",
+        "(do-for-fact ((?f t)) TRUE $?*g*)",
+        "(deffunction one () $?*g*)",
+        "(deffunction two () (return $?*g*))",
+        "(deffunction three ($?*g*) 1)",
+        "(defmethod four ($?*g*) 1)",
+        "(defmethod five ((?x INTEGER $?*g*)) 1)",
+        "(defrule six => $?*g*)",
+        "(defrule seven (u $?*g*) =>)",
+        "(defrule eight (u ~$?*g*) =>)",
+        "(defrule nine (test $?*g*) =>)",
+        "(defrule ten $?*g* <- (u) =>)",
+        "(defrule eleven (u = $?*g*) =>)",
+        "(defglobal $?*g* = 1)",
+        "(deftemplate twelve (slot a (type $?*g*)))",
+        "(deftemplate thirteen (slot a (range $?*g*)))",
+        "(deftemplate fourteen (slot a (allowed-values $?*g*)))",
+        "(retract $?*g* a)",
+        "(printout t (get-deftemplate-list) (get-defrule-list) ?*g* crlf)",
+        "(facts)"
+      ]
+    },
+    {
+      "path": "facts/546_assert_string_with_a_global_sequence.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "expand$",
+        "defglobal",
+        "ordered-fact"
+      ],
+      "recoverable_relation_notices": true
+    },
+    {
+      "path": "modules/546_global_sequence_across_modules.clp",
+      "level": "interaction",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "defmodule",
+        "import-export",
+        "focus",
+        "eval"
+      ]
+    },
+    {
+      "path": "modules/546_relations_before_a_misplaced_sequence.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "ordered-fact",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(defrule bad (a1 1) => (assert (a2 $?*g*)) (assert (a3 1)))",
+        "(defrule bad (b1 1) => (if $?*g* then (assert (b2 1)) else (assert (b3 1))) (assert (b4 1)))",
+        "(defrule bad (c1 $?*g*) (c2 1) => (assert (c3 1)))",
+        "(defrule bad => (bind $?*g* (assert (d1 1))) (assert (d2 1)))",
+        "(defrule bad => $?*g* (assert (e1 1)))",
+        "(defrule bad => (progn (assert (f1 1)) $?*g*) (assert (f2 1)))",
+        "(deffunction bad () (while TRUE do $?*g* (assert (g1 1))) (assert (g2 1)))",
+        "(deffunction bad () $?*g* (assert (h1 1)))",
+        "(deffunction bad () (do-for-fact ((?f item)) (assert (i1 1)) $?*g* (assert (i2 1))) (assert (i3 1)))",
+        "(defrule bad => (assert (dynamic (n (assert (j1 1)))) (j2 1)) (assert (j3 1)))",
+        "(defrule bad => (switch 1 (case 1 then $?*g* (assert (l1 1))) (default (assert (l2 1)))) (assert (l3 1)))",
+        "(defrule bad => (switch 1 (case $?*g* then (assert (m1 1))) (default (assert (m2 1)))) (assert (m3 1)))",
+        "(defrule bad ?f <- (item) => (modify $?*g* (n (assert (n1 1)))) (assert (n2 1)))",
+        "(defrule bad ?f <- (item) => (duplicate (expand$ ?*g*) (n (assert (o1 1)))) (assert (o2 1)))",
+        "(defrule good => (assert (k1 (+ $?*g*))))",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
+    },
+    {
+      "path": "procedural/546_gap_action_with_an_error.clp",
+      "level": "boundary",
+      "covers": [
+        "assert",
+        "modify",
+        "bind",
+        "defglobal",
+        "run-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(facts)",
+        "(printout t ?*g* crlf)"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/546"
+        ],
+        "summary": "Intentional difference ([reason](../../../docs/compatibility.md#rhs-evaluation-errors)): after an evaluation error, CLIPS still completes the assert, modify or bind around it, with FALSE or no fields in place of the value; Ferric leaves the facts and globals as they were.",
+        "observed": {
+          "phase": "complete",
+          "output": "f-0     (initial-fact)\nf-1     (t (a 5) (b 6) (m 7))\nf-2     (before 1)\nFor a total of 3 facts.\n1\n",
+          "diagnostics": [
+            "expression evaluation error: type error in `/`: expected INTEGER or FLOAT, got SYMBOL at line 2:24",
+            "type error in `/`: expected INTEGER or FLOAT, got SYMBOL at line 2:24",
+            "type error in `/`: expected INTEGER or FLOAT, got SYMBOL at line 2:24",
+            "type error in `/`: expected INTEGER or FLOAT, got SYMBOL at line 2:24",
+            "type error in `/`: expected INTEGER or FLOAT, got SYMBOL at line 2:24"
+          ]
+        }
+      }
+    },
+    {
+      "path": "stdlib/546_failed_sequence_not_needed.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "and",
+        "or",
+        "eq",
+        "defmethod",
+        "any-factp",
+        "predicate-constraint",
+        "test"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "stdlib/546_failed_sequence_before_a_trace.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "and",
+        "or",
+        "eq",
+        "defmethod",
+        "any-factp",
+        "predicate-constraint",
+        "test"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "stdlib/546_failed_sequence.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "deffunction",
+        "printout",
+        "create$",
+        "retract",
+        "focus",
+        "do-for-all-facts",
+        "bind",
+        "predicate-constraint",
+        "run-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(facts)",
+        "(printout t ?*facts* crlf)"
+      ]
+    },
+    {
+      "path": "modules/546_expanded_templates_in_another_module.clp",
+      "level": "interaction",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "defmodule",
+        "do-for-all-facts",
+        "find-all-facts",
+        "run-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "queries/546_type_of_a_query_with_a_sequence.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "any-factp",
+        "find-fact",
+        "find-all-facts",
+        "compile-time-validation",
+        "run-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(run)"
+      ]
+    },
+    {
+      "path": "stdlib/546_gap_nested_sequence.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "create$",
+        "do-for-all-facts",
+        "find-all-facts"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/546"
+        ],
+        "summary": "CLIPS defect that Ferric does not copy ([reason](../../../docs/compatibility.md#multifield-functions)): when a call expands an operand, CLIPS also expands those nested in its other operands before the call, so they miss what the call changes; Ferric expands them when their own call runs.",
+        "observed": {
+          "phase": "complete",
+          "output": "(0 9 9)\n(0 1)(0 1)\n(0 1 2)(0 1 2)\n(0 1 2 3)(0 1 2 3)\n3\n(0 1)(0 1)\n(0 1 2)(0 1 2)\n(0 1 2 3)(0 1 2 3)\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "queries/546_gap_empty_sequence_in_a_query.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "any-factp",
+        "find-all-facts",
+        "do-for-all-facts"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/546"
+        ],
+        "summary": "CLIPS defect that Ferric does not copy ([reason](../../../docs/compatibility.md#multifield-functions)): if the condition of a query expands to nothing, CLIPS takes the next template for it, and it drops a member whose templates do; Ferric finds no fact.",
+        "observed": {
+          "phase": "complete",
+          "output": "()FALSE\nFALSE\n0FALSE\n()\n",
+          "diagnostics": []
+        }
+      }
     }
   ]
 }
