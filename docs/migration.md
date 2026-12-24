@@ -1193,6 +1193,11 @@ instead of discarding it. `Engine.Step` now returns `(bool, error)`, reporting
 whether a rule fired; the `FiredRule` type was removed because its `RuleName`
 was never populated.
 
+`NewEngine(WithSource(...))` now returns the same error types and codes as
+`Engine.Load` and `Engine.Reset`: `*ParseError` for a syntax error,
+`*CompileError` for a construct that does not compile, and `*RuntimeError` when
+the first reset fails. Before, every failure was a `*ParseError` with code 0.
+
 ---
 
 ## Common Gotchas

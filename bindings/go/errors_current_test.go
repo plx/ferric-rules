@@ -2,6 +2,8 @@ package ferric
 
 import (
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -189,4 +191,100 @@ func assertCurrentErrorDetails(
 	}
 
 	return details.Message
+}
+
+// NewEngine(WithSource) classifies a failure the way the separate Load and
+// Reset calls do, instead of reporting every one as a ParseError.
+func TestNewEngineSourceErrorsMatchSeparateCalls(t *testing.T) {
+	cases := []struct {
+		name     string
+		source   string
+		sentinel error
+		code     ffi.ErrorCode
+	}{
+		{"syntax", `(defrule unclosed`, ErrParse, ffi.ErrParseError},
+		{"compile", `(defrule r => (no-such-function))`, ErrCompile, ffi.ErrCompileError},
+		{"defglobal initializer at load", `(defglobal ?*g* = (/ 1 0))`, ErrCompile, ffi.ErrCompileError},
+		{
+			// The load evaluates (inverse) with ?*g* = 1, and the reset with 0.
+			"defglobal initializer at reset", `
+				(defglobal ?*g* = 1)
+				(deffunction inverse () (/ 1 ?*g*))
+				(defglobal ?*h* = (inverse))
+				(defglobal ?*g* = 0)`,
+			ErrRuntime, ffi.ErrRuntimeError,
+		},
+		{"deffacts at reset", `(deffacts d (a (/ 1 0)))`, ErrRuntime, ffi.ErrRuntimeError},
+	}
+	configs := map[string][]EngineOption{
+		"default":    nil,
+		"configured": {WithStrategy(StrategyBreadth)},
+	}
+	for _, tc := range cases {
+		for name, opts := range configs {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				separate, err := NewEngine(opts...)
+				mustNoError(t, err)
+				defer mustClose(t, separate)
+				want := separate.Load(tc.source)
+				if want == nil {
+					want = separate.Reset()
+				}
+
+				engine, got := NewEngine(append([]EngineOption{WithSource(tc.source)}, opts...)...)
+				if engine != nil {
+					mustClose(t, engine)
+					t.Fatal("NewEngine accepted a source that fails to load or reset")
+				}
+				if !errors.Is(got, tc.sentinel) {
+					t.Fatalf("NewEngine error = %T %v, want %v", got, got, tc.sentinel)
+				}
+				// Equal concrete types, codes and messages.
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("NewEngine error = %#v, separate calls = %#v", got, want)
+				}
+				if code := errorCode(got); code != int(tc.code) {
+					t.Fatalf("NewEngine error code = %d, want %d", code, tc.code)
+				}
+			})
+		}
+	}
+}
+
+func TestNewEngineFreesTheEngineWhenItsSourceFails(t *testing.T) {
+	for _, source := range []string{`(defrule unclosed`, `(deffacts d (a (/ 1 0)))`} {
+		withFFIHooks(t)
+		var created, freed []ffi.EngineHandle
+		ffiEngineNew = func() ffi.EngineHandle {
+			handle := ffi.EngineNew()
+			created = append(created, handle)
+			return handle
+		}
+		ffiEngineFree = func(handle ffi.EngineHandle) ffi.ErrorCode {
+			freed = append(freed, handle)
+			return ffi.EngineFree(handle)
+		}
+		if _, err := NewEngine(WithSource(source)); err == nil {
+			t.Fatalf("NewEngine accepted %q", source)
+		}
+		if len(created) != 1 || !slices.Equal(created, freed) {
+			t.Fatalf("created %v, freed %v; want the one engine freed once", created, freed)
+		}
+	}
+}
+
+func errorCode(err error) int {
+	var parse *ParseError
+	var compile *CompileError
+	var runtimeError *RuntimeError
+	switch {
+	case errors.As(err, &parse):
+		return parse.Code
+	case errors.As(err, &compile):
+		return compile.Code
+	case errors.As(err, &runtimeError):
+		return runtimeError.Code
+	default:
+		return 0
+	}
 }

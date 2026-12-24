@@ -32,6 +32,9 @@ methods serialize native access internally, so a single `Engine` may be used fro
 for parallel work, create one `Engine` per goroutine. See the package examples
 (`example_test.go`) for typical use.
 
+- `WithSource` loads the source and resets the engine. A failure has the type and
+  code that `Load` or `Reset` returns for the same source, such as `*ParseError`
+  or `*CompileError`.
 - `Run` and `RunWithLimit` take a `context.Context`. A cancelable context is
   checked between batches of at most 100 rule firings; cancellation returns
   the partial `RunResult` and an error wrapping `ctx.Err()`.

@@ -6,10 +6,7 @@ import "github.com/plx/ferric-rules/bindings/go/internal/ffi"
 var (
 	ffiEngineNew                    = ffi.EngineNew
 	ffiEngineNewWithConfig          = ffi.EngineNewWithConfig
-	ffiEngineNewWithSource          = ffi.EngineNewWithSource
-	ffiEngineNewWithSourceConfig    = ffi.EngineNewWithSourceConfig
 	ffiEngineDeserializeAs          = ffi.EngineDeserializeAs
-	ffiLastErrorGlobal              = ffi.LastErrorGlobal
 	ffiEngineFree                   = ffi.EngineFree
 	ffiEngineFreeUnchecked          = ffi.EngineFreeUnchecked
 	ffiEngineLoadString             = ffi.EngineLoadString

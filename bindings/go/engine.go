@@ -90,18 +90,23 @@ func NewEngine(opts ...EngineOption) (*Engine, error) {
 		}
 	} else {
 		if cfg.hasSource() {
-			h, err = newEngineFromSource(&cfg, config)
-			if err != nil {
+			// Source text that cannot cross the C boundary is rejected before
+			// any native allocation.
+			if err := validateCStringArgument("source", cfg.source); err != nil {
 				return nil, err
 			}
+		}
+		if cfg.hasEngineConfig() {
+			h = ffiEngineNewWithConfig(config)
 		} else {
-			if cfg.hasEngineConfig() {
-				h = ffiEngineNewWithConfig(config)
-			} else {
-				h = ffiEngineNew()
-			}
-			if h == nil {
-				return nil, &FerricError{Message: "failed to create engine"}
+			h = ffiEngineNew()
+		}
+		if h == nil {
+			return nil, &FerricError{Message: "failed to create engine"}
+		}
+		if cfg.hasSource() {
+			if err := loadInitialSource(h, cfg.source); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -111,51 +116,22 @@ func NewEngine(opts ...EngineOption) (*Engine, error) {
 	return e, nil
 }
 
-func newEngineFromSource(cfg *engineConfig, config *ffi.Config) (ffi.EngineHandle, error) {
-	if err := validateCStringArgument("source", cfg.source); err != nil {
-		return nil, err
-	}
-	if cfg.maxPartialMatchesSet {
-		return newLimitedEngineFromSource(cfg.source, config)
-	}
-	var handle ffi.EngineHandle
-	if cfg.hasEngineConfig() {
-		handle = ffiEngineNewWithSourceConfig(cfg.source, config)
-	} else {
-		handle = ffiEngineNewWithSource(cfg.source)
-	}
-	if handle == nil {
-		msg := ffiLastErrorGlobal()
-		if msg == "" {
-			msg = "failed to create engine from source"
-		}
-		return nil, &ParseError{FerricError{Message: msg}}
-	}
-	return handle, nil
-}
-
-// newLimitedEngineFromSource loads the source into an existing engine, because
-// the native constructor from source returns no error code, which would not tell
-// an exceeded limit from other errors.
-func newLimitedEngineFromSource(source string, config *ffi.Config) (ffi.EngineHandle, error) {
-	handle := ffiEngineNewWithConfig(config)
-	if handle == nil {
-		return nil, &FerricError{Message: "failed to create engine"}
-	}
+// loadInitialSource loads and resets a new engine. It makes the calls that
+// return an error code rather than the C constructors that take a source, which
+// report every failure as NULL, so that NewEngine and Engine.Load classify the
+// same failure alike. On failure it frees the engine.
+func loadInitialSource(handle ffi.EngineHandle, source string) error {
 	rc := ffiEngineLoadString(handle, source)
 	if rc == ffi.ErrOK {
 		rc = ffiEngineReset(handle)
 	}
 	if rc == ffi.ErrOK {
-		return handle, nil
+		return nil
 	}
+	// The message belongs to the engine, so copy it before the engine is freed.
 	err := errorFromFFI(rc, handle)
-	if rc != ffi.ErrResourceLimit {
-		// As without a limit.
-		err = &ParseError{FerricError{Message: ffiMsg(handle, "failed to create engine from source")}}
-	}
-	_ = ffiEngineFree(handle)
-	return nil, err
+	ffiEngineFree(handle)
+	return err
 }
 
 func finalizeEngine(e *Engine) {

@@ -18,10 +18,7 @@ import (
 func resetFFIHooks() {
 	ffiEngineNew = ffi.EngineNew
 	ffiEngineNewWithConfig = ffi.EngineNewWithConfig
-	ffiEngineNewWithSource = ffi.EngineNewWithSource
-	ffiEngineNewWithSourceConfig = ffi.EngineNewWithSourceConfig
 	ffiEngineDeserializeAs = ffi.EngineDeserializeAs
-	ffiLastErrorGlobal = ffi.LastErrorGlobal
 	ffiEngineFree = ffi.EngineFree
 	ffiEngineFreeUnchecked = ffi.EngineFreeUnchecked
 	ffiEngineLoadString = ffi.EngineLoadString
@@ -619,28 +616,19 @@ func TestManualHookedNewEngineNativeFallbacks(t *testing.T) {
 		}
 	})
 
-	t.Run("source nil handle empty native error", func(t *testing.T) {
+	t.Run("source nil handle", func(t *testing.T) {
 		withFFIHooks(t)
-		ffiEngineNewWithSource = func(string) ffi.EngineHandle { return nil }
-		ffiLastErrorGlobal = func() string { return "" }
-		_, err := NewEngine(WithSource("(defrule r =>)"))
-		// A nil handle from a source build is reported as a parse failure.
-		var pe *ParseError
-		if !errors.As(err, &pe) || !errors.Is(err, ErrParse) ||
-			!strings.Contains(err.Error(), "failed to create engine from source") {
-			t.Fatalf("source nil handle error = %v, want *ParseError fallback message", err)
+		ffiEngineNew = func() ffi.EngineHandle { return nil }
+		ffiEngineLoadString = func(ffi.EngineHandle, string) ffi.ErrorCode {
+			t.Fatal("loaded source into an engine that was not created")
+			return ffi.ErrOK
 		}
-	})
-
-	t.Run("source nil handle prefers native message", func(t *testing.T) {
-		withFFIHooks(t)
-		ffiEngineNewWithSource = func(string) ffi.EngineHandle { return nil }
-		ffiLastErrorGlobal = func() string { return "native parse boom" }
 		_, err := NewEngine(WithSource("(defrule r =>)"))
-		// When the native error channel has a message, it is preferred over the
-		// generic fallback.
-		if !errors.Is(err, ErrParse) || !strings.Contains(err.Error(), "native parse boom") {
-			t.Fatalf("source nil handle error = %v, want native message preferred", err)
+		// The source was never read, so this is not a parse error.
+		var fe *FerricError
+		if !errors.As(err, &fe) || errors.Is(err, ErrParse) ||
+			!strings.Contains(err.Error(), "failed to create engine") {
+			t.Fatalf("source nil handle error = %v, want *FerricError", err)
 		}
 	})
 
