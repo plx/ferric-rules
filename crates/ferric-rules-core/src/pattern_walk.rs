@@ -124,16 +124,14 @@ fn is_same_test(
         }
 }
 
-/// The slot of the fact and the place among its constraints that a selector of a
-/// plan stands for. Without a plan, selectors name physical fields.
+/// The slot of the fact and the place among its constraints that a selector stands for.
 fn constraint_place(plan: Option<&SequencePattern>, selector: SlotIndex) -> Option<(usize, usize)> {
-    let (SlotIndex::Ordered(mut index) | SlotIndex::Template(mut index)) = selector;
-    let Some(plan) = plan else {
-        return Some(match selector {
-            SlotIndex::Ordered(field) => (0, field),
-            SlotIndex::Template(slot) => (slot, 0),
-        });
+    let mut index = match (selector, plan) {
+        (SlotIndex::Template(slot), _) => return Some((slot, 0)),
+        (SlotIndex::Ordered(field), None) => return Some((0, field)),
+        (SlotIndex::Ordered(field), Some(_)) => field,
     };
+    let plan = plan?;
     for segment in &plan.segments {
         if index < segment.fields.len() {
             return Some((segment.source.slot(), index));
@@ -250,11 +248,16 @@ impl WalkPlan {
         sequence: Option<&'a SequencePattern>,
     ) -> impl Iterator<Item = NodeShape> + 'a {
         let mut previous = None;
+        // The logical fields of the slots before the current one, which all have
+        // their values.
+        let mut complete = 0;
         path.iter().zip(keys).map(move |(step, key)| {
             let place = (key.slot, key.field);
             // A constant has two nodes, of which the first takes the field.
             let taken = previous.replace(place) == Some(place);
             let captures = sequence.and_then(|plan| plan.slot_fields(key.slot));
+            let placed = captures.map_or(complete, |(before, _)| before + key.field.max(1));
+            complete = captures.map_or(complete, |(before, fields)| before + fields);
             NodeShape {
                 number: step.number,
                 slot: key.slot,
@@ -265,7 +268,7 @@ impl WalkPlan {
                     .filter(|_| key.ends_slot && key.multifield.is_none() && !taken)
                     .map(|(_, fields)| fields.saturating_sub(key.field)),
                 count: key.tests.iter().find_map(field_count),
-                placed: captures.map_or(0, |(before, _)| before + key.field.max(1)),
+                placed,
             }
         })
     }
@@ -655,7 +658,7 @@ mod tests {
                 assert_eq!(translated.collect::<Vec<_>>(), lengths(to));
             }
         }
-        let place = |plan, field| constraint_place(Some(plan), SlotIndex::Template(field));
+        let place = |plan, field| constraint_place(Some(plan), SlotIndex::Ordered(field));
         assert_eq!(place(&first, 3), Some((1, 1)));
         assert_eq!(place(&third, 2), Some((1, 1)));
         assert_eq!(place(&fourth, 1), Some((1, 1)));
@@ -682,7 +685,7 @@ mod tests {
         let agree = |build: &dyn Fn(usize, usize) -> ConstantTestType, fields: [usize; 4]| {
             let test = |slot, other| {
                 WalkTest::Constant(ConstantTest {
-                    slot: SlotIndex::Template(slot),
+                    slot: SlotIndex::Ordered(slot),
                     test_type: build(slot, other),
                 })
             };
@@ -692,10 +695,10 @@ mod tests {
                 (&[test(long_slot, long_other)], Some(&long)),
             )
         };
-        let same_slot = |_, other| ConstantTestType::EqualSlot(SlotIndex::Template(other));
+        let same_slot = |_, other| ConstantTestType::EqualSlot(SlotIndex::Ordered(other));
         let either = |slot, other| {
             let test = |test_type| ConstantTest {
-                slot: SlotIndex::Template(slot),
+                slot: SlotIndex::Ordered(slot),
                 test_type,
             };
             let one = ConstantTestType::Equal(AtomKey::Integer(1));

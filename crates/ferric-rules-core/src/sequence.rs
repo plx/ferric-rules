@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 use smallvec::SmallVec;
 
 use crate::alpha::{
-    evaluate_field_test, AlphaEntryType, ConstantTest, ConstantTestType, SlotIndex,
+    evaluate_field_test, get_slot_value, AlphaEntryType, ConstantTest, ConstantTestType, SlotIndex,
 };
 use crate::fact::Fact;
 #[cfg(test)]
@@ -54,6 +54,11 @@ pub struct SequenceSegment {
 }
 
 /// A sequence projection and the constant constraints on its flattened logical fields.
+///
+/// [`SlotIndex::Ordered`] selects a logical field. In a template pattern,
+/// [`SlotIndex::Template`] still selects a slot of the fact itself. A slot whose
+/// value does not depend on the split needs no segment, so how the fields are
+/// numbered depends only on the multislots that are matched field by field.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SequencePattern {
@@ -112,8 +117,8 @@ impl SequencePattern {
         let ordered = self.is_ordered();
         let width = self.logical_width();
         move |slot| match slot {
-            SlotIndex::Ordered(index) => ordered && index < width,
-            SlotIndex::Template(index) => !ordered && index < width,
+            SlotIndex::Ordered(index) => index < width,
+            SlotIndex::Template(_) => !ordered,
         }
     }
 
@@ -124,9 +129,9 @@ impl SequencePattern {
         self.logical_slot_validator()(slot)
     }
 
-    /// The physical fact selector for a logical field whose position never
-    /// depends on a split: an ordered single field before the first capture,
-    /// or a scalar template slot. Such selectors can key alpha/beta indexes.
+    /// The physical fact selector for a field whose position never depends on a
+    /// split: an ordered single field before the first capture, or a template slot.
+    /// Such selectors can key alpha/beta indexes.
     #[must_use]
     pub fn physical_selector(&self, slot: SlotIndex) -> Option<SlotIndex> {
         match (self.segments.as_slice(), slot) {
@@ -141,7 +146,8 @@ impl SequencePattern {
                     .iter()
                     .all(|field| *field == SequenceField::Single))
             .then_some(slot),
-            (segments, SlotIndex::Template(mut index)) => {
+            (_, SlotIndex::Template(_)) => (!self.is_ordered()).then_some(slot),
+            (segments, SlotIndex::Ordered(mut index)) => {
                 for segment in segments {
                     if index < segment.fields.len() {
                         return match segment.source {
@@ -155,7 +161,6 @@ impl SequencePattern {
                 }
                 None
             }
-            _ => None,
         }
     }
 
@@ -484,15 +489,21 @@ pub(crate) enum SplitEvent<'s, 'a> {
     Match(&'s SplitView<'a>),
 }
 
+/// The number of leading logical fields that must be placed to read a selector. A
+/// slot of the fact itself is there from the start, which counts like the first field.
+pub(crate) fn slot_extent(slot: SlotIndex) -> usize {
+    match slot {
+        SlotIndex::Ordered(index) => index.saturating_add(1),
+        SlotIndex::Template(_) => 1,
+    }
+}
+
 /// The number of leading logical fields a test reads.
 fn test_extent(test: &ConstantTest) -> usize {
-    let index = |slot: SlotIndex| match slot {
-        SlotIndex::Ordered(index) | SlotIndex::Template(index) => index,
-    };
     let other = match &test.test_type {
         ConstantTestType::EqualSlot(slot)
         | ConstantTestType::NotEqualSlot(slot)
-        | ConstantTestType::CompareSlot(_, slot) => index(*slot).saturating_add(1),
+        | ConstantTestType::CompareSlot(_, slot) => slot_extent(*slot),
         ConstantTestType::Any(branches) => branches
             .iter()
             .flatten()
@@ -501,7 +512,7 @@ fn test_extent(test: &ConstantTest) -> usize {
             .unwrap_or(0),
         _ => 0,
     };
-    index(test.slot).saturating_add(1).max(other)
+    slot_extent(test.slot).max(other)
 }
 
 /// The values a segment's captures share, or `None` when its single fields
@@ -744,13 +755,12 @@ impl<'a> SplitView<'a> {
         self.fields.len()
     }
 
-    /// The value of a logical field, as the projected fact would hold it.
+    /// The value of a logical field, as the projected fact would hold it, or of a
+    /// template slot.
     #[must_use]
     pub fn get(&self, slot: SlotIndex) -> Option<&Value> {
-        let ((SlotIndex::Ordered(index), Fact::Ordered(_))
-        | (SlotIndex::Template(index), Fact::Template(_))) = (slot, self.fact)
-        else {
-            return None;
+        let SlotIndex::Ordered(index) = slot else {
+            return get_slot_value(self.fact, slot);
         };
         let (field, copy) = self.fields.get(index)?;
         Some(match *field {
@@ -762,9 +772,7 @@ impl<'a> SplitView<'a> {
     /// The borrowed values of a capture field, without copying them.
     /// Returns `None` for a single field or a missing field.
     pub(crate) fn capture(&self, slot: SlotIndex) -> Option<&'a [Value]> {
-        let ((SlotIndex::Ordered(index), Fact::Ordered(_))
-        | (SlotIndex::Template(index), Fact::Template(_))) = (slot, self.fact)
-        else {
+        let SlotIndex::Ordered(index) = slot else {
             return None;
         };
         match self.fields.get(index)?.0 {
@@ -1165,12 +1173,12 @@ mod tests {
             tests: vec![],
         };
         let test = ConstantTest {
-            slot: SlotIndex::Template(0),
+            slot: SlotIndex::Ordered(0),
             test_type: ConstantTestType::Any(vec![vec![ConstantTest {
-                slot: SlotIndex::Template(1),
+                slot: SlotIndex::Ordered(1),
                 test_type: ConstantTestType::CompareSlot(
                     Comparison::new(ComparisonOp::Equal, 0, 2),
-                    SlotIndex::Template(0),
+                    SlotIndex::Ordered(0),
                 ),
             }]]),
         };
@@ -1268,7 +1276,7 @@ mod tests {
                 },
             ],
             tests: vec![ConstantTest {
-                slot: SlotIndex::Template(2),
+                slot: SlotIndex::Ordered(2),
                 test_type: ConstantTestType::Equal(AtomKey::Integer(42)),
             }],
         };
@@ -1290,6 +1298,44 @@ mod tests {
             .iter()
             .zip(expected)
             .all(|(actual, expected)| actual.structural_eq(&expected)));
+    }
+
+    /// Slots that no split concerns need no segment, so their number and order do not
+    /// change how the fields of the others are numbered.
+    #[test]
+    fn tests_read_slots_of_a_template_beside_its_logical_fields() {
+        let source = template(vec![Value::Integer(2), multifield(&[1, 2, 3])]);
+        let plan = SequencePattern {
+            segments: vec![SequenceSegment {
+                source: SequenceSource::TemplateSlot(1),
+                fields: vec![
+                    SequenceField::Multi,
+                    SequenceField::Single,
+                    SequenceField::Multi,
+                ],
+            }],
+            tests: vec![ConstantTest {
+                slot: SlotIndex::Ordered(1),
+                test_type: ConstantTestType::EqualSlot(SlotIndex::Template(0)),
+            }],
+        };
+        assert!(plan.validate().is_ok());
+        let matched: Vec<_> = plan.matches(&source).map(|it| it.lengths).collect();
+        assert_eq!(matched, [SmallVec::<[usize; 2]>::from_slice(&[1, 1])]);
+        assert_eq!(
+            plan.physical_selector(SlotIndex::Template(0)),
+            Some(SlotIndex::Template(0))
+        );
+        assert_eq!(plan.physical_selector(SlotIndex::Ordered(1)), None);
+        let _ = plan.search(&source, &mut |event| {
+            if let SplitEvent::Match(split) = event {
+                let slot = split.get(SlotIndex::Template(0)).unwrap();
+                assert!(slot.structural_eq(&Value::Integer(2)));
+                assert!(split.get(SlotIndex::Template(2)).is_none());
+                assert!(split.get(SlotIndex::Ordered(3)).is_none());
+            }
+            ControlFlow::<()>::Continue(())
+        });
     }
 
     #[test]
@@ -1465,7 +1511,7 @@ mod tests {
             tests: [1, 4]
                 .into_iter()
                 .map(|index| ConstantTest {
-                    slot: SlotIndex::Template(index),
+                    slot: SlotIndex::Ordered(index),
                     test_type: ConstantTestType::Equal(AtomKey::Integer(9)),
                 })
                 .collect(),

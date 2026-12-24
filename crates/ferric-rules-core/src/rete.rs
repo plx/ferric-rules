@@ -47,7 +47,7 @@ use crate::fact::{Fact, FactBase, FactEntry, FactId, Timestamp};
 use crate::ordered_set::OrderedSet;
 use crate::pattern_network::{PatternNodeId, Place};
 use crate::pattern_walk::{WalkTree, WalkedTest};
-use crate::sequence::{SequencePattern, SplitEvent, SplitView};
+use crate::sequence::{slot_extent, SequencePattern, SplitEvent, SplitView};
 use crate::strategy::ConflictResolutionStrategy;
 use crate::token::{BoundValues, HeldValues, NodeId, Token, TokenId, TokenStore};
 use crate::value::{AtomKey, FactAddress, Value};
@@ -2701,8 +2701,7 @@ pub(crate) fn ready_join_tests<'t>(
 ) -> impl Iterator<Item = &'t JoinTest> {
     let placed = split.placed_fields();
     tests.iter().filter(move |test| {
-        let (SlotIndex::Ordered(index) | SlotIndex::Template(index)) = test.alpha_slot;
-        let need = index.saturating_add(1);
+        let need = slot_extent(test.alpha_slot);
         need > checked && (need <= placed || complete)
     })
 }
@@ -6329,15 +6328,19 @@ mod tests {
         };
         sequence.validate().unwrap();
         let tests = [JoinTest {
-            alpha_slot: SlotIndex::Template(0),
+            alpha_slot: SlotIndex::Ordered(0),
             beta_var: field(0),
             test_type: JoinTestType::Equal,
         }];
 
         // The projection is one scalar; the physical slot can hold [scalar].
         assert!(indexable_tests(&tests, Some(&sequence)).next().is_none());
+        let whole = [JoinTest {
+            alpha_slot: SlotIndex::Template(0),
+            ..tests[0].clone()
+        }];
         assert_eq!(
-            indexable_tests(&tests, None).collect::<Vec<_>>(),
+            indexable_tests(&whole, Some(&sequence)).collect::<Vec<_>>(),
             vec![(SlotIndex::Template(0), field(0))]
         );
     }
@@ -6363,7 +6366,7 @@ mod tests {
         };
         sequence.validate().unwrap();
         let tests = [JoinTest {
-            alpha_slot: SlotIndex::Template(0),
+            alpha_slot: SlotIndex::Ordered(0),
             beta_var: field(0),
             test_type: JoinTestType::Equal,
         }];
@@ -6394,7 +6397,7 @@ mod tests {
         sequence.validate().unwrap();
         let tests: Vec<_> = (0..4)
             .map(|index| JoinTest {
-                alpha_slot: SlotIndex::Template(index),
+                alpha_slot: SlotIndex::Ordered(index),
                 beta_var: field(u32::try_from(index).unwrap()),
                 test_type: JoinTestType::Equal,
             })

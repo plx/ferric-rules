@@ -551,8 +551,9 @@ fn sequence_tests_read_captures(sequence: &SequencePattern) -> bool {
         .flat_map(|segment| &segment.fields)
         .collect();
     let capture = |slot: crate::alpha::SlotIndex| {
-        let (crate::alpha::SlotIndex::Ordered(index) | crate::alpha::SlotIndex::Template(index)) =
-            slot;
+        let crate::alpha::SlotIndex::Ordered(index) = slot else {
+            return false;
+        };
         fields
             .get(index)
             .is_some_and(|field| **field == crate::sequence::SequenceField::Multi)
@@ -3658,7 +3659,7 @@ mod tests {
                 .collect(),
             // The last capture is placed last, so no split is pruned early.
             tests: vec![crate::alpha::ConstantTest {
-                slot: crate::alpha::SlotIndex::Template(5),
+                slot: crate::alpha::SlotIndex::Ordered(5),
                 test_type: ConstantTestType::Equal(crate::value::AtomKey::Integer(99)),
             }],
         };

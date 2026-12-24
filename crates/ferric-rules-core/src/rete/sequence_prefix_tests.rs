@@ -52,14 +52,6 @@ fn equality(slot: SlotIndex, index: u32) -> JoinTest {
     }
 }
 
-fn logical_slot(plan: &SequencePattern, index: usize) -> SlotIndex {
-    if plan.is_ordered() {
-        SlotIndex::Ordered(index)
-    } else {
-        SlotIndex::Template(index)
-    }
-}
-
 /// Compare to the old algorithm: constant-only enumeration followed by a full
 /// join check. Read all result fields too, so binding extraction is covered.
 fn assert_equivalent(
@@ -73,7 +65,7 @@ fn assert_equivalent(
         if let SplitEvent::Match(split) = event {
             if evaluate_join_fields(|slot| split.get(slot), parent, tests) {
                 let values: Vec<_> = (0..plan.logical_width())
-                    .map(|index| split.get(logical_slot(plan, index)).unwrap().clone())
+                    .map(|index| split.get(SlotIndex::Ordered(index)).unwrap().clone())
                     .collect();
                 expected.push((split.lengths.clone(), values));
             }
@@ -81,7 +73,7 @@ fn assert_equivalent(
         ControlFlow::<()>::Continue(())
     });
     let extracted: BoundSlots = (0..plan.logical_width())
-        .map(|index| Some(logical_slot(plan, index)))
+        .map(|index| Some(SlotIndex::Ordered(index)))
         .collect();
     let search = |after: Option<&[usize]>, size| {
         sequence_matches(fact, parent, tests, (&extracted, None), plan, after, size)
@@ -266,17 +258,17 @@ fn prefix_joins_preserve_independent_template_segments_and_deferred_any_tests() 
             },
         ],
         tests: vec![ConstantTest {
-            slot: SlotIndex::Template(1),
+            slot: SlotIndex::Ordered(1),
             test_type: ConstantTestType::Any(vec![
                 vec![ConstantTest {
-                    slot: SlotIndex::Template(1),
-                    test_type: ConstantTestType::EqualSlot(SlotIndex::Template(5)),
+                    slot: SlotIndex::Ordered(1),
+                    test_type: ConstantTestType::EqualSlot(SlotIndex::Ordered(5)),
                 }],
                 vec![ConstantTest {
-                    slot: SlotIndex::Template(1),
+                    slot: SlotIndex::Ordered(1),
                     test_type: ConstantTestType::CompareSlot(
                         Comparison::new(ComparisonOp::Equal, 0, -1),
-                        SlotIndex::Template(5),
+                        SlotIndex::Ordered(5),
                     ),
                 }],
             ]),
@@ -288,8 +280,8 @@ fn prefix_joins_preserve_independent_template_segments_and_deferred_any_tests() 
         3
     );
     let tests = [
-        equality(SlotIndex::Template(1), 0),
-        equality(SlotIndex::Template(5), 1),
+        equality(SlotIndex::Ordered(1), 0),
+        equality(SlotIndex::Ordered(5), 1),
     ];
     for first in 0..=3 {
         for second in 0..=4 {

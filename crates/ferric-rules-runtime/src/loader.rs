@@ -4970,19 +4970,6 @@ impl Engine {
                     })
                     .collect();
 
-                // A multislot constrained by one multifield term captures the
-                // whole stored multifield, so the physical slot already is the
-                // logical field. Keep such patterns physical (and indexable);
-                // only real positional constraints need a sequence projection.
-                let needs_sequence = template.slot_constraints.iter().zip(&slot_indices).any(
-                    |(slot_constraint, &index)| {
-                        registered.slot_types[index] == SlotType::Multi
-                            && !matches!(
-                                slot_constraint.constraints.as_slice(),
-                                [constraint] if Self::constraint_is_multifield(constraint)
-                            )
-                    },
-                );
                 let (path, placements) = self.pattern_path(&slots, false)?;
                 let mut tests = PatternTests::default();
                 let mut segments = Vec::new();
@@ -4997,31 +4984,31 @@ impl Engine {
                     .zip(&placements)
                 {
                     let is_multi = registered.slot_types[slot_idx] == SlotType::Multi;
-                    if needs_sequence {
-                        segments.push(if is_multi {
-                            SequenceSegment {
-                                source: SequenceSource::TemplateSlot(slot_idx),
-                                fields: slot_constraint
-                                    .constraints
-                                    .iter()
-                                    .map(Self::sequence_field)
-                                    .collect(),
-                            }
-                        } else {
-                            SequenceSegment {
-                                source: SequenceSource::TemplateScalar(slot_idx),
-                                fields: vec![SequenceField::Single],
-                            }
+                    let constraints = &slot_constraint.constraints;
+                    // A multislot constrained by one multifield term captures the
+                    // whole stored multifield, so like a single-field slot it is read
+                    // from the fact itself. Only positional constraints need a
+                    // projection, whose numbers must not depend on the other slots:
+                    // rules that name different ones can share a join.
+                    let whole = matches!(
+                        constraints.as_slice(),
+                        [constraint] if Self::constraint_is_multifield(constraint)
+                    );
+                    let positional = is_multi && !whole;
+                    if positional {
+                        segments.push(SequenceSegment {
+                            source: SequenceSource::TemplateSlot(slot_idx),
+                            fields: constraints.iter().map(Self::sequence_field).collect(),
                         });
                     }
-                    let constraints = &slot_constraint.constraints;
                     let fixed_fields = is_multi && Self::are_single_fields(constraints);
                     for (constraint, placement) in constraints.iter().zip(placements) {
-                        let slot = SlotIndex::Template(if needs_sequence {
-                            logical_offset
+                        let slot = if positional {
+                            logical_offset += 1;
+                            SlotIndex::Ordered(logical_offset - 1)
                         } else {
-                            slot_idx
-                        });
+                            SlotIndex::Template(slot_idx)
+                        };
                         self.translate_field(
                             constraint,
                             placement,
@@ -5030,13 +5017,12 @@ impl Engine {
                             &mut tests,
                             rule_variables,
                         )?;
-                        logical_offset += 1;
                     }
                 }
                 self.finish_pattern(
                     AlphaEntryType::Template(template_id),
                     path,
-                    needs_sequence.then_some(segments),
+                    (!segments.is_empty()).then_some(segments),
                     tests,
                     after,
                     quantified,

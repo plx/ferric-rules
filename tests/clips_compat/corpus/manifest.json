@@ -20481,6 +20481,18 @@
         "shared-beta",
         "auto-focus"
       ]
+    },
+    {
+      "path": "patterns/479_template_slots_in_any_order.clp",
+      "level": "interaction",
+      "covers": [
+        "template-pattern",
+        "template-slot-order",
+        "multislot",
+        "test-ce",
+        "exists",
+        "shared-beta"
+      ]
     }
   ]
 }

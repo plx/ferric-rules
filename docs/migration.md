@@ -520,6 +520,9 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
   field that does the same for `negated_variable_slots`. `None` in either means
   that the condition or the comparisons are compared less thoroughly: a condition
   without a key is never shared.
+- In a `SequencePattern` of a template, `SlotIndex::Ordered` selects a logical field, as
+  for ordered facts, and `SlotIndex::Template` a slot of the fact. Slots that no split
+  concerns need no segment.
 - `CompilableCondition::Predicate` holds a `MatchCondition` too, and
   `CompilableCondition::Exists` is new. Give an `exists` over several conditions
   as that instead of two nested `Ncc`.

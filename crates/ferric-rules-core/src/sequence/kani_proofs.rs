@@ -9,10 +9,11 @@
 //!   the source, and then every tiling's captures sum to `e`.
 //! * `test_extent_is_exact`: for every non-`Any` test variant and arbitrary
 //!   selectors (any kind, any `usize` index), `test_extent` is one past the
-//!   largest selector the variant reads, saturating at `usize::MAX`.
+//!   largest logical field the variant reads, saturating at `usize::MAX`, and
+//!   at least 1, also for a slot of the fact.
 //! * `atom_tests_read_below_extent`: evaluating `Equal`, `NotEqual` and
-//!   `EqualAny` through `evaluate_field_test` reads no field at or past the
-//!   test's extent. With `test_extent_is_exact` this is the locality premise
+//!   `EqualAny` through `evaluate_field_test` reads no logical field at or past
+//!   the test's extent. With `test_extent_is_exact` this is the locality premise
 //!   of the Verus split-search theorem for these tests.
 //! * `projection_helpers_are_exact`: `logical_width`, `is_ordered`,
 //!   `valid_logical_slot` and `logical_slot_validator` agree with their
@@ -20,8 +21,8 @@
 //!   (symbolic sources and fields) and every selector up to index 10.
 //! * `physical_selector_is_exact_and_sound`: `physical_selector` agrees with
 //!   its reference (an ordered field preceded only by single fields keeps
-//!   its position; a field of a scalar template source is that slot) on the
-//!   same plans, and on ordered plans the selected field is a single field
+//!   its position; a field of a scalar template source is that slot; a slot of
+//!   a template fact is itself) on the same plans, and on ordered plans the selected field is a single field
 //!   at that physical position in every split of a fact of up to eight
 //!   values.
 //! * `physical_test_is_exact`: for `Equal`, `EqualSlot`, `CompareSlot`,
@@ -210,10 +211,12 @@ fn segment_extra_is_exact() {
 // Constant-test extents.
 // ---------------------------------------------------------------------------
 
-/// The index a selector names, whatever its fact kind.
+/// The logical field a selector names, or 0 for a slot of the fact, which is there
+/// before any field is placed.
 fn slot_number(slot: SlotIndex) -> usize {
     match slot {
-        SlotIndex::Ordered(index) | SlotIndex::Template(index) => index,
+        SlotIndex::Ordered(index) => index,
+        SlotIndex::Template(_) => 0,
     }
 }
 
@@ -226,7 +229,7 @@ fn any_selector() -> SlotIndex {
     }
 }
 
-/// Reference extent: one past the largest selector the variant documents it
+/// Reference extent: one past the largest logical field the variant documents it
 /// reads (the inspected slot, and the other slot of a slot pair), saturating.
 fn ref_extent(slot: SlotIndex, other: Option<SlotIndex>) -> usize {
     slot_number(slot)
@@ -408,15 +411,15 @@ impl Shape {
         self.count == 1 && self.sources[0] == SequenceSource::Ordered
     }
 
-    /// The selector kind matches the projection and the index is in range.
+    /// A logical field of the projection, or a slot if it is one of a template.
     fn valid_slot(&self, slot: SlotIndex) -> bool {
         match slot {
-            SlotIndex::Ordered(index) => self.ordered() && index < self.width(),
-            SlotIndex::Template(index) => !self.ordered() && index < self.width(),
+            SlotIndex::Ordered(index) => index < self.width(),
+            SlotIndex::Template(_) => !self.ordered(),
         }
     }
 
-    /// The segment holding logical template field `index`, and the
+    /// The segment holding logical field `index` of a template plan, and the
     /// position of that field within the segment.
     fn locate(&self, index: usize) -> Option<(usize, usize)> {
         let mut start = 0;
@@ -431,11 +434,12 @@ impl Shape {
 
     /// Reference for `physical_selector`: an ordered field preceded only by
     /// single fields keeps its physical position; a field projected by a
-    /// scalar template source is that physical slot.
+    /// scalar template source is that physical slot; a slot of a template
+    /// fact is physical already.
     fn physical(&self, slot: SlotIndex) -> Option<SlotIndex> {
         match slot {
-            SlotIndex::Ordered(index) => {
-                if !self.ordered() || index >= self.lens[0] {
+            SlotIndex::Ordered(index) if self.ordered() => {
+                if index >= self.lens[0] {
                     return None;
                 }
                 for j in 0..=index {
@@ -445,13 +449,14 @@ impl Shape {
                 }
                 Some(slot)
             }
-            SlotIndex::Template(index) => match self.locate(index) {
+            SlotIndex::Ordered(index) => match self.locate(index) {
                 Some((s, _)) => match self.sources[s] {
                     SequenceSource::TemplateScalar(physical) => Some(SlotIndex::Template(physical)),
                     _ => None,
                 },
                 None => None,
             },
+            SlotIndex::Template(_) => (!self.ordered()).then_some(slot),
         }
     }
 }
@@ -485,8 +490,12 @@ fn projection_helpers_are_exact() {
         "ordered selector"
     );
     kani::cover!(
-        shape.count == 3 && shape.valid_slot(slot),
-        "template selector"
+        shape.count == 3 && shape.valid_slot(slot) && matches!(slot, SlotIndex::Ordered(_)),
+        "logical field of a template"
+    );
+    kani::cover!(
+        shape.valid_slot(slot) && matches!(slot, SlotIndex::Template(9)),
+        "template slot beside the plan"
     );
     kani::cover!(shape.width() == 9, "widest projection");
 }
@@ -529,7 +538,7 @@ fn physical_selector_is_exact_and_sound() {
         }
     }
     kani::cover!(
-        matches!(got, Some(SlotIndex::Template(_))) && shape.count == 3,
+        got.is_some() && got != Some(slot) && shape.count == 3,
         "scalar template slot"
     );
     kani::cover!(
