@@ -813,33 +813,23 @@ fn test_scaling_shared_join_fields() {
         |n| {
             let mut source = String::from("(deftemplate item");
             for slot in 0..n {
-                write!(source, " (slot s{slot} (default {slot}))").unwrap();
+                write!(source, " (slot s{slot} (default 0))").unwrap();
             }
             source.push(')');
             let mut engine = Engine::with_rules(&source).unwrap();
-            for rule in 0..n {
-                engine
-                    .assert_ordered("limit", [integer(rule), integer(rule)])
-                    .unwrap();
-            }
+            engine.assert_ordered("limit", 0).unwrap();
             let mut rules = String::new();
             for rule in 0..n {
-                writeln!(
-                    rules,
-                    "(defrule r{rule} (item (s{rule} ?x)) (limit {rule} ?x) =>)"
-                )
-                .unwrap();
+                writeln!(rules, "(defrule r{rule} (item (s{rule} ?x)) (limit ?x) =>)").unwrap();
             }
             (engine, rules)
         },
         |n, (mut engine, rules)| {
             engine.load_str(&rules).unwrap();
             for _ in 0..4 {
-                engine.load_str("(assert (item))").unwrap();
+                let item = engine.load_str("(assert (item))").unwrap().asserted_facts[0];
                 assert_run(&mut engine, n);
-                engine
-                    .load_str("(do-for-all-facts ((?f item)) TRUE (retract ?f))")
-                    .unwrap();
+                engine.retract(item).unwrap();
             }
             engine
         },
