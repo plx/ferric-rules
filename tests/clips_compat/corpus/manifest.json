@@ -15285,6 +15285,171 @@
         "mea"
       ],
       "strategy": "mea"
+    },
+    {
+      "path": "patterns/484_gap_exists_or_leading_not.clp",
+      "level": "boundary",
+      "covers": [
+        "exists",
+        "or",
+        "not",
+        "join"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS activates an outer match whose condition is false, because only the first of two nested groups is joined on the outer variable; Ferric evaluates the condition.",
+        "observed": {
+          "phase": "complete",
+          "output": "r 1\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_exists_or_leading_test.clp",
+      "level": "boundary",
+      "covers": [
+        "exists",
+        "or",
+        "test",
+        "join"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS activates an outer match whose condition is false, because only the first of two nested groups is joined on the outer variable; Ferric evaluates the condition.",
+        "observed": {
+          "phase": "complete",
+          "output": "r 2\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_exists_or_shared_pattern.clp",
+      "level": "boundary",
+      "covers": [
+        "exists",
+        "or",
+        "join"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS activates an outer match whose condition is false, because only the first of two nested groups is joined on the outer variable; Ferric evaluates the condition.",
+        "observed": {
+          "phase": "complete",
+          "output": "r 2\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_double_not_two_groups.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "and",
+        "ncc",
+        "join"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS activates an outer match whose condition is false, because only the first of two nested groups is joined on the outer variable; Ferric evaluates the condition.",
+        "observed": {
+          "phase": "complete",
+          "output": "r 2\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_second_group_not_joined.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "and",
+        "ncc",
+        "join"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS joins only the first negated group on the outer variable, so the facts (r 2) and (s 2) block the rule for (x 1) too; Ferric joins every group.",
+        "observed": {
+          "phase": "complete",
+          "output": "one 1\ntwo 1\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_literal_drops_field_tests.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "predicate-constraint",
+        "literals"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS tests only the literal of a field that joins one with other tests by `&`, and never matches a field that joins two equal literals; Ferric applies every test.",
+        "observed": {
+          "phase": "complete",
+          "output": "c\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_leading_test_in_group.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "and",
+        "test",
+        "forall",
+        "ncc"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS fires a rule that starts with a negated group of a true test and a negation although the group holds; Ferric does not. `(forall (test ...) (q 1))` is such a group.",
+        "observed": {
+          "phase": "complete",
+          "output": "end\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_double_not_one_group.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "and",
+        "ncc",
+        "join"
+      ]
+    },
+    {
+      "path": "patterns/484_exists_or_ground.clp",
+      "level": "boundary",
+      "covers": [
+        "exists",
+        "or",
+        "assert"
+      ]
     }
   ]
 }

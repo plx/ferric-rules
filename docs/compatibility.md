@@ -49,7 +49,9 @@ exact current output, so the test fails if the behavior changes in either
 direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
-and eight track network topology and installation-history differences: five
+seven record CLIPS defects that Ferric does not copy (see
+[CLIPS 6.30 condition defects](#clips-630-condition-defects)), and eight track
+network topology and installation-history differences: five
 equal-salience ties described with
 [#400](https://github.com/plx/ferric-rules/issues/400), one tracked in
 [#479](https://github.com/plx/ferric-rules/issues/479), and two
@@ -71,6 +73,22 @@ One CLIPS-valid form is rejected at load instead of running differently: more
 than four nested quantifiers (see
 [Pattern Nesting Restrictions](#pattern-nesting-restrictions)). The `gap` case
 `patterns/483_gap_five_nested_groups` holds Ferric's exact, located load error.
+
+### CLIPS 6.30 condition defects
+
+CLIPS 6.30 decides some conditions wrongly, and Ferric evaluates them logically.
+By the decision for [#484](https://github.com/plx/ferric-rules/issues/484) this
+difference is permanent, and a `gap` case records each form:
+
+| Condition | CLIPS 6.30 | Cases |
+|-----------|------------|-------|
+| An `exists` or a double negation that holds two or more nested groups sharing a variable of an earlier pattern, such as `(p ?x) (exists (a ?x) (or (b ?x) (c ?x)))`, where the `or` makes two groups | Also fires for an `?x` whose condition is false. | `patterns/484_gap_exists_or_*`, `patterns/484_gap_double_not_two_groups` |
+| Two `(not (and ...))` or `(exists ... ...)` groups in one rule that share a variable of an earlier pattern | Ties only the first group to the variable, so facts for another value satisfy or block the second one. | `patterns/484_gap_second_group_not_joined` |
+| A literal joined with other tests of its field by `&`, such as `?x&5&:(> ?x 10)` | Tests only the literal. A field that joins two equal literals, such as `1&1`, never matches. | `patterns/484_gap_literal_drops_field_tests` |
+| A rule that starts with `(not (and (test ...) (not ...)))`, which `(forall (test ...) (P))` stands for | Fires although the group holds. | `patterns/484_gap_leading_test_in_group` |
+
+A single nested group, and groups without a shared variable, agree
+(`patterns/484_double_not_one_group`, `patterns/484_exists_or_ground`).
 
 ### Accepted UTF-8 and format divergences
 
@@ -959,8 +977,10 @@ All of the following are supported:
 - **test CE**: `(test (> ?x 10))`
 - **not CE**: `(not (pattern))`
 - **exists CE**: `(exists (pattern) ...)`, including negated operands such as
-  `(exists (not (P)))`. A body containing `or` is one condition, as in CLIPS:
-  `(exists (or (P) (Q)))` fires once however many branches hold.
+  `(exists (not (P)))`. A body containing `or` is one condition:
+  `(exists (or (P) (Q)))` fires once however many branches hold. CLIPS agrees
+  except where the branches share a variable with an earlier pattern (see
+  [CLIPS 6.30 condition defects](#clips-630-condition-defects)).
 - **forall CE**: `(forall (P) (Q) ...)`, with any conditional elements as
   operands and in any position (see [forall Semantics](#forall-semantics))
 - **Negated conjunction**: `(not (and (P) (Q)))`, and its double negation
