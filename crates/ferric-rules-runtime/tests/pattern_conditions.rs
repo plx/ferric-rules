@@ -444,4 +444,12 @@ fn an_error_in_a_shared_test_ce_names_all_its_rules() {
     assert_eq!(errors(&mut engine, "(c s 1)"), [["some-1", "some-2"]]);
     eval(&mut engine, "(undefrule not-1)");
     assert_eq!(errors(&mut engine, "(b u)"), [["not-2"]]);
+
+    // The first variant of a rule with `or` can take the ID of a rule that is gone,
+    // so the ID of another rule lies between those of its variants.
+    let mut engine = load("(defrule gone (z) =>) (defrule other (a ?x) (test (evenp ?x)) =>)");
+    eval(&mut engine, "(undefrule gone)");
+    let many = "(defrule many (a ?y) (test (evenp ?y)) (or (b) (c)) =>)";
+    engine.load_str(many).unwrap();
+    assert_eq!(errors(&mut engine, "(a t)"), [["many", "other"]]);
 }

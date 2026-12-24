@@ -178,12 +178,15 @@ impl Engine {
     /// Where CLIPS would have no error, the condition just fails.
     #[cold]
     fn report_condition_error(&mut self, rules: &[RuleId], error: ActionError) -> TestOutcome {
-        let mut names: Vec<_> = rules
+        // The variants of a rule with `or` have one name, but not always
+        // neighbouring IDs.
+        let mut seen = rustc_hash::FxHashSet::default();
+        let names: Vec<_> = rules
             .iter()
-            .filter_map(|&rule| Some(rule_index_get(&self.rule_info, rule)?.name.clone()))
+            .filter_map(|&rule| Some(&rule_index_get(&self.rule_info, rule)?.name))
+            .filter(|&name| seen.insert(name))
+            .cloned()
             .collect();
-        // The variants of a rule with `or` have one name.
-        names.dedup();
         ferric_event!(
             warn,
             rules = ?names,
