@@ -342,9 +342,9 @@ typedef struct FerricConfig {
     // Raw `FerricConflictStrategy` discriminant.
     uint32_t strategy;
     uintptr_t max_call_depth;
-    // Maximum number of partial matches (tokens, activations, and facts listed
-    // at a `not` or `exists`) held at a time, or 0 for no limit. See
-    // `FERRIC_ERROR_RESOURCE_LIMIT`.
+    // Maximum number of partial matches (tokens, activations, and what `not`,
+    // `exists` and multifield patterns list) held at a time, or 0 for no limit.
+    // See `FERRIC_ERROR_RESOURCE_LIMIT`.
     uintptr_t max_partial_matches;
 } FerricConfig;
 

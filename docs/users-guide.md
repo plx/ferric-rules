@@ -787,10 +787,11 @@ activation with `EvalError::ActionIterationLimit`; the default is 1,000,000.
 each condition that a partial match has passed, one for each activation, and one
 for each fact that a `not` or `exists` lists for a partial match. A `not` or
 `exists` over several conditions also takes one for each partial match that reaches
-it and one for each match of these conditions. A few conditions that share no
-variable, or a pattern with several multifields, can match in more ways than fit in
-memory. As in CLIPS, nothing limits that by default, so **set a limit if others
-write the rules or the facts**. It does not count the facts themselves, or bound the
+it and one for each match of these conditions, and some patterns with multifields
+take one for each of their matches. A few conditions that share no variable, or a
+pattern with several multifields, can match in more ways than fit in memory. As in
+CLIPS, nothing limits that by default, so **set a limit if others write the rules or
+the facts**. It does not count the facts themselves, or bound the
 time that matching takes. An operation that exceeds it
 returns `EngineError::PartialMatchLimit` (or a `LoadError`, or an action
 diagnostic if a rule did it). The engine then has an empty agenda and refuses to

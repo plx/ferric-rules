@@ -21,8 +21,8 @@ public struct EngineConfig: Sendable, Equatable {
   public var strategy: ConflictResolutionStrategy
   /// Requested callable depth. Zero disables user calls; the native ceiling is 32.
   public var maxCallDepth: Int
-  /// Partial matches (tokens, activations, and facts listed at a `not` or
-  /// `exists`) held at a time at most, or `nil` for no limit. An operation that
+  /// Partial matches (tokens, activations, and what `not`, `exists` and
+  /// multifield patterns list) held at a time at most, or `nil` for no limit. An operation that
   /// exceeds it throws `EngineError.native` with code 16, as do later ones
   /// until a successful reset or a clear.
   public var maxPartialMatches: Int?

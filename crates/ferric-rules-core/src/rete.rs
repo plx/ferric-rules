@@ -356,8 +356,8 @@ impl ReteNetwork {
     /// Bound the partial matches that the network holds at a time: its tokens,
     /// without the one that stands for the empty LHS prefix, and activations.
     /// A negative or exists node lists facts that match a token, an NCC node lists
-    /// the tokens and results that reach it, and a pattern with a call keeps every
-    /// split of a fact that it accepts. All of these can take as much memory as a
+    /// the tokens and results that reach it, and a walked pattern keeps every split
+    /// of a fact that it accepts. All of these can take as much memory as a
     /// join would, so each of them counts as well.
     /// `None` lifts the bound.
     ///
