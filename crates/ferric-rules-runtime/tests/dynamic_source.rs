@@ -395,3 +395,28 @@ fn eval_declares_the_implied_templates_it_parses() {
         Some("(initial-fact)\n(initial-fact hidden other) (implied)\n")
     );
 }
+
+/// A rejected definition leaves an empty function if anything calls it. A call in
+/// a salience is only found in the source of the rule, which has to be read with
+/// the templates in mind: `assert` and `if` are slots here.
+#[test]
+fn a_function_named_in_a_salience_is_in_use_whatever_the_slots_are_called() {
+    let mut engine = Engine::with_rules(
+        "(deftemplate t (slot assert) (slot if))
+         (deffunction f () 1)
+         (deffunction g () 1)
+         (deffunction unused () 1)
+         (defrule r (declare (salience (f))) => (assert (t (assert 1))))
+         (defrule s (declare (salience (progn (assert (t (if 2))) (g)))) =>)",
+    )
+    .unwrap();
+    for (name, remains) in [("f", true), ("g", true), ("unused", false)] {
+        let source = format!("(deffunction {name} () (missing))");
+        assert!(engine.load_str(&source).is_err());
+        assert_eq!(
+            engine.eval_str(&format!("({name})")).is_ok(),
+            remains,
+            "{name}"
+        );
+    }
+}

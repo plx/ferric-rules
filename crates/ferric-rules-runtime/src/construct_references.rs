@@ -1,8 +1,8 @@
 //! Which callables and defglobals an expression names.
 
 use ferric_rules_parser::{
-    interpret_constructs, parse_sexprs, ActionExpr, Construct, FileId, FunctionCall,
-    InterpreterConfig, Span,
+    interpret_constructs_with, parse_sexprs, ActionExpr, Atom, Construct, FileId, FunctionCall,
+    InterpreterConfig, SExpr, Span,
 };
 
 use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
@@ -13,20 +13,36 @@ use crate::loader::{method_queries, CallableDefinition, CallingConstruct};
 use crate::modules::ModuleId;
 use crate::template_identity::rule_lhs_expressions;
 
-/// The salience expression in a rule's source. It is evaluated when the rule is
-/// defined and not kept anywhere else.
-fn salience_expression(definition: &str) -> Option<ActionExpr> {
-    let forms = parse_sexprs(definition, FileId(0)).exprs;
-    match interpret_constructs(&forms, &InterpreterConfig::default())
-        .constructs
-        .pop()?
-    {
-        Construct::Rule(rule) => rule.salience_expression,
-        _ => None,
-    }
-}
-
 impl Engine {
+    /// The salience expression in the source of a rule of `module`. It is
+    /// evaluated when the rule is defined and not kept anywhere else.
+    fn salience_expression(&self, definition: &str, module: ModuleId) -> Option<ActionExpr> {
+        let form = parse_sexprs(definition, FileId(0)).exprs.pop()?;
+        let items = form.as_list()?;
+        // Read only the declarations. The rest of the rule can depend on what was
+        // known when it was defined.
+        let is_declaration = |item: &SExpr| {
+            let keyword = item.as_list().and_then(|list| list.first()?.as_symbol());
+            keyword == Some("declare")
+        };
+        let first = items.iter().position(is_declaration)?;
+        let count = items[first..]
+            .iter()
+            .take_while(|item| is_declaration(item))
+            .count();
+        let mut items = items[..first + count].to_vec();
+        items.push(SExpr::Atom(Atom::Symbol("=>".to_owned()), form.span()));
+        let rule = SExpr::List(items, form.span());
+        let interpreted =
+            interpret_constructs_with(&[rule], &InterpreterConfig::default(), &|name| {
+                self.resolve_template_id(name, module).is_ok()
+            });
+        match interpreted.constructs.into_iter().next()? {
+            Construct::Rule(rule) => rule.salience_expression,
+            _ => None,
+        }
+    }
+
     /// Whether compiled source running outside any construct calls a user
     /// deffunction or defgeneric visible from its module. CLIPS binds such a
     /// call when it parses the expression, so the callable stays in use and
@@ -167,7 +183,7 @@ impl Engine {
                 .source_definition
                 .as_deref()
                 .filter(|definition| definition.contains(name))
-                .and_then(salience_expression)
+                .and_then(|definition| self.salience_expression(definition, module))
                 .is_some_and(|salience| source(vec![&salience], module))
         };
         self.rule_info
