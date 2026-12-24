@@ -650,9 +650,9 @@ impl ReteNetwork {
     #[must_use]
     #[doc(hidden)]
     pub fn rule_match(&self, rule: RuleId, token: TokenId) -> Option<BindingSet> {
-        let held = self.token_store.values_of(token)?;
+        let mut held = self.token_store.values_of(token)?.cursor();
         let variables = self.beta.rule_variables(rule)?;
-        Some(variables.view(|field| held.held(field)))
+        Some(variables.view(|field| held.read(field)))
     }
 
     /// Return whether a rule's retained network nodes have been disabled.
@@ -1749,11 +1749,12 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some(held) = self.token_store.values_of(parent) else {
             return TestOutcome::Fail;
         };
+        let mut held = held.cursor();
         let bindings = owner.variables.view(|field| {
             if field.node == node {
                 own.get(field.index as usize)?.as_ref()
             } else {
-                held.held(field)
+                held.read(field)
             }
         });
         for &condition_index in &owner.conditions {

@@ -20,7 +20,8 @@ use crate::alpha::{
     ConstantTestType, SlotIndex,
 };
 use crate::beta::{
-    BetaNode, HostTests, JoinTest, JoinTestType, RuleId, RuleVariables, Salience, TestOwner,
+    variable_order, BetaNode, HostTests, JoinTest, JoinTestType, RuleId, RuleVariables, Salience,
+    TestOwner,
 };
 use crate::binding::{BoundField, VarId, VarMap};
 use crate::fact::FactBase;
@@ -627,7 +628,7 @@ impl RuleBuild<'_> {
                 Some((self.own_variable(name), field))
             })
             .collect();
-        fields.sort_unstable_by_key(|(variable, _)| variable.0);
+        fields.sort_unstable_by_key(variable_order);
         fields.dedup_by_key(|(variable, _)| *variable);
         RuleVariables {
             fields: fields.into(),

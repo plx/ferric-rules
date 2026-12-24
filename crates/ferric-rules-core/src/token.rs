@@ -70,6 +70,36 @@ pub(crate) struct TokenValues<'s> {
     token: &'s Token,
 }
 
+impl<'s> TokenValues<'s> {
+    /// Read many of the values, those of the latest joins first.
+    pub(crate) fn cursor(self) -> ValueCursor<'s> {
+        ValueCursor {
+            values: self,
+            at: self.token,
+        }
+    }
+}
+
+/// Goes back through a partial match while it reads what this holds, so that all the
+/// values of a rule take only one way through its conditions.
+pub(crate) struct ValueCursor<'s> {
+    values: TokenValues<'s>,
+    at: &'s Token,
+}
+
+impl<'s> ValueCursor<'s> {
+    pub(crate) fn read(&mut self, field: BoundField) -> Option<&'s ValueRef> {
+        // Each join has a greater number than those before it.
+        if self.at.owner_node.0 < field.node.0 {
+            self.at = self.values.token;
+        }
+        while self.at.owner_node != field.node {
+            self.at = self.values.store.tokens.get(self.at.parent?)?;
+        }
+        self.at.values.get(field.index as usize)?.as_ref()
+    }
+}
+
 impl HeldValues for TokenValues<'_> {
     #[inline]
     fn held(&self, field: BoundField) -> Option<&ValueRef> {
@@ -544,6 +574,54 @@ mod tests {
         );
         store.clear();
         assert!(store.match_lengths(final_token).is_none());
+    }
+
+    /// The variables of a rule are in the order of `variable_order`, so its cursor goes
+    /// through the conditions once, however many variables there are.
+    #[test]
+    fn a_cursor_goes_back_through_a_match_once() {
+        use crate::beta::variable_order;
+        use crate::binding::VarId;
+        use crate::value::Value;
+
+        let mut store = TokenStore::new();
+        let mut last = None;
+        for node in 0..10_u32 {
+            let values = [node * 10, node * 10 + 1]
+                .map(i64::from)
+                .map(Value::Integer);
+            let mut token = make_token(None, last, NodeId(node));
+            token.values = values.map(ValueRef::new).map(Some).into_iter().collect();
+            last = Some(store.insert(token));
+        }
+        let last = last.unwrap();
+        let field = |node, index| BoundField {
+            node: NodeId(node),
+            index,
+        };
+        let holds = |value: Option<&ValueRef>, expected: u32| matches!(value.map(|it| &**it), Some(Value::Integer(it)) if *it == i64::from(expected));
+        let numbered = (0..)
+            .map(VarId)
+            .zip((0..10).flat_map(|node| [(node, 0), (node, 1)]));
+        let mut fields: Vec<_> = numbered
+            .map(|(variable, (node, index))| (variable, field(node, index)))
+            .collect();
+        fields.sort_by_key(variable_order);
+
+        let mut cursor = store.values_of(last).unwrap().cursor();
+        let mut at = NodeId(10);
+        for (_, field) in fields {
+            assert!(holds(cursor.read(field), field.node.0 * 10 + field.index));
+            assert!(cursor.at.owner_node.0 <= at.0, "never back to a later join");
+            at = cursor.at.owner_node;
+        }
+        // Any other order finds the values too.
+        for (node, index) in [(9, 1), (3, 0), (7, 1), (0, 0), (0, 1)] {
+            assert!(holds(cursor.read(field(node, index)), node * 10 + index));
+        }
+        assert!(cursor.read(field(4, 2)).is_none());
+        assert!(cursor.read(field(20, 0)).is_none());
+        assert!(holds(cursor.read(field(9, 0)), 90));
     }
 
     #[test]

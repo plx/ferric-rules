@@ -1229,11 +1229,15 @@ impl ReteNetwork {
                 || bound(field)
         };
         let finds = |variables: &RuleVariables, bound: &dyn Fn(BoundField) -> bool| {
-            variables
-                .fields
+            let mut numbers = rustc_hash::FxHashSet::default();
+            let order = crate::beta::variable_order;
+            let fields = &variables.fields;
+            fields
                 .windows(2)
-                .all(|pair| pair[0].0 .0 < pair[1].0 .0)
-                && variables.fields.iter().all(|&(_, field)| bound(field))
+                .all(|pair| order(&pair[0]) < order(&pair[1]))
+                && fields
+                    .iter()
+                    .all(|&(variable, field)| numbers.insert(variable) && bound(field))
         };
         match node {
             BetaNode::Join { tests, .. }

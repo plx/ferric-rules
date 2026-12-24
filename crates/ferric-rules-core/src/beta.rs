@@ -6,6 +6,7 @@
 use crate::ordered_set::OrderedSet;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
+use std::cmp::Reverse;
 use std::sync::Arc;
 
 use crate::alpha::{AlphaMemoryId, SlotIndex};
@@ -486,9 +487,15 @@ pub struct RuleId(pub u32);
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RuleVariables {
-    /// The rule's number of each variable that it can read, in ascending order, and
-    /// what it stands for.
+    /// The rule's number of each variable that it can read, and what it stands for. What
+    /// the latest join binds comes first, so that one pass through a partial match finds
+    /// all of it.
     pub(crate) fields: Box<[(VarId, BoundField)]>,
+}
+
+/// The order of [`RuleVariables::fields`].
+pub(crate) fn variable_order(&(variable, field): &(VarId, BoundField)) -> (Reverse<u32>, u16) {
+    (Reverse(field.node.0), variable.0)
 }
 
 impl RuleVariables {
@@ -499,14 +506,18 @@ impl RuleVariables {
         fields.map(|field| field.index as usize)
     }
 
-    /// The variables, by the rule's numbers in ascending order.
+    /// The variables, by the rule's numbers.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = VarId> + '_ {
         self.fields.iter().map(|&(variable, _)| variable)
     }
 
-    /// Number what a partial match holds as the rule does.
+    /// Number what a partial match holds as the rule does. `value` is asked for the
+    /// fields of the latest join first.
     #[must_use]
-    pub fn view<'v>(&self, value: impl Fn(BoundField) -> Option<&'v ValueRef>) -> BindingSet {
+    pub fn view<'v>(
+        &self,
+        mut value: impl FnMut(BoundField) -> Option<&'v ValueRef>,
+    ) -> BindingSet {
         let mut view = BindingSet::new();
         for &(variable, field) in self.fields.iter() {
             if let Some(value) = value(field) {
