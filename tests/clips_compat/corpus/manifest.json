@@ -16107,6 +16107,20 @@
         "(reset)",
         "(rules *)"
       ]
+    },
+    {
+      "path": "lifecycle/451_initializer_takes_blocker_back.clp",
+      "level": "interaction",
+      "covers": [
+        "defglobal",
+        "reset",
+        "assert",
+        "retract",
+        "not",
+        "exists",
+        "agenda"
+      ],
+      "resets": 2
     }
   ]
 }

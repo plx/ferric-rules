@@ -249,3 +249,37 @@ fn facts_asserted_by_initializers_match_before_the_rules_that_need_none() {
         engine.reset().unwrap();
     }
 }
+
+/// Rules that start with a negation match once, after all initializers, also if
+/// one of these has asserted and retracted what would block them. A reset that
+/// stops in between leaves nothing recorded for them.
+#[cfg(feature = "serde")]
+#[test]
+fn blockers_that_come_and_go_before_the_first_match_leave_no_trace() {
+    use ferric_rules_runtime::SerializationFormat;
+    let mut engine = Engine::with_rules(
+        "(defrule none (not (blocker ?)) =>)
+         (defrule none-1 (not (blocker 1)) =>)
+         (defrule none-2 (not (blocker 2)) =>)
+         (defglobal ?*divisor* = 1)
+         (defglobal ?*first* = (assert (blocker 1)))
+         (defglobal ?*second* = (progn (assert (blocker 2)) (retract ?*first*)))
+         (defglobal ?*last* = (div 1 ?*divisor*))",
+    )
+    .unwrap();
+    engine.debug_assert_consistency();
+    assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 1);
+    engine.load_str("(defglobal ?*divisor* = 0)").unwrap();
+    engine.reset().unwrap_err();
+    engine.debug_assert_consistency();
+    for &format in SerializationFormat::ALL {
+        let bytes = engine.serialize(format).unwrap();
+        let mut restored = Engine::deserialize(&bytes, format).unwrap();
+        assert_eq!(restored.agenda_len(), 0);
+        restored.load_str("(defglobal ?*divisor* = 1)").unwrap();
+        restored.reset().unwrap();
+        let bytes = restored.serialize(format).unwrap();
+        let mut restored = Engine::deserialize(&bytes, format).unwrap();
+        assert_eq!(restored.run(RunLimit::Unlimited).unwrap().rules_fired, 1);
+    }
+}

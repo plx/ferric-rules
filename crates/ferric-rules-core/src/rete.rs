@@ -2002,6 +2002,10 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// later matching fact recorded: otherwise retracting that blocker would
     /// let it through while another one remains in working memory.
     fn block_parent(&mut self, neg_node_id: NodeId, parent_token_id: TokenId, fact_id: FactId) {
+        // The token has yet to reach this node, which will look for blockers then.
+        if self.unprimed.contains(&neg_node_id) {
+            return;
+        }
         let Some(BetaNode::Negative {
             memory, neg_memory, ..
         }) = self.beta.get_node(neg_node_id)
