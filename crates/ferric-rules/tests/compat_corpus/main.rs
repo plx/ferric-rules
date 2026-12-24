@@ -56,6 +56,8 @@ struct Case {
     #[serde(default)]
     recoverable_introspection_notices: bool,
     #[serde(default)]
+    recoverable_relation_notices: bool,
+    #[serde(default)]
     gap: Option<Gap>,
 }
 
@@ -648,6 +650,7 @@ impl Case {
             || self.recoverable_random_notices
             || self.recoverable_build_notices
             || self.recoverable_introspection_notices
+            || self.recoverable_relation_notices
     }
 }
 

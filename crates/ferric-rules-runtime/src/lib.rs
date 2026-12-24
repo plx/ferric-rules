@@ -39,6 +39,7 @@
 mod tracing_support;
 
 pub mod actions;
+mod asserted_facts;
 mod builtin_validation;
 mod callable_names;
 mod callable_validation;
@@ -64,6 +65,7 @@ mod introspection;
 pub mod loader;
 mod matching;
 pub mod modules;
+mod pattern_checks;
 mod pattern_path;
 pub mod qualified_name;
 mod query_cursor;
@@ -77,7 +79,6 @@ pub mod router;
 mod rule_shape;
 #[cfg(feature = "serde")]
 pub mod serialization;
-mod slot_calls;
 pub(crate) mod slot_constraints;
 mod source_limits;
 pub use source_limits::MAX_SOURCE_BYTES;

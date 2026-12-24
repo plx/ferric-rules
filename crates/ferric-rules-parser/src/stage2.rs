@@ -1072,6 +1072,10 @@ fn interpret_template(elements: &[SExpr], span: Span) -> Result<TemplateConstruc
         .as_symbol()
         .ok_or_else(|| InterpretError::expected("template name (symbol)", elements[0].span()))?
         .to_string();
+    let local_name = name
+        .split_once("::")
+        .map_or(name.as_str(), |(_, local)| local);
+    reject_reserved_name(local_name, "a deftemplate name", elements[0].span())?;
 
     let mut idx = 1;
     let comment = parse_optional_comment(elements, &mut idx);
@@ -1874,6 +1878,38 @@ fn interpret_relation_pattern(list: &[SExpr], expr: &SExpr) -> Result<Pattern, I
     }
 }
 
+/// The names of the conditional elements and of object patterns. In CLIPS they
+/// name neither a relation nor a deftemplate.
+const RESERVED_PATTERN_NAMES: [&str; 8] = [
+    "and", "or", "not", "test", "exists", "forall", "logical", "object",
+];
+
+/// Refuse a reserved name for `role`, such as `a relation name`.
+fn reject_reserved_name(name: &str, role: &str, span: Span) -> Result<(), InterpretError> {
+    if !RESERVED_PATTERN_NAMES.contains(&name) {
+        return Ok(());
+    }
+    Err(InterpretError {
+        message: format!(
+            "[PATTERN1] The symbol {name} has special meaning and may not be used as {role}."
+        ),
+        span,
+        kind: InterpretErrorKind::InvalidStructure,
+        suggestions: Vec::new(),
+    })
+}
+
+/// The relation or template name that a fact starts with.
+///
+/// # Errors
+/// Returns an error for anything but a symbol, for `=` and `:`, and for the name
+/// of a conditional element.
+pub fn asserted_relation(expr: &SExpr) -> Result<&str, InterpretError> {
+    let name = relation_name(expr, "fact relation or template name (symbol)")?;
+    reject_reserved_name(name, "a relation name", expr.span())?;
+    Ok(name)
+}
+
 /// The first field of a pattern or fact: any symbol but `=` and `:`, which
 /// introduce an expression in the other fields.
 fn relation_name<'a>(expr: &'a SExpr, what: &str) -> Result<&'a str, InterpretError> {
@@ -2390,7 +2426,7 @@ fn interpret_asserted_fact(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
         return Err(InterpretError::expected("fact (list)", expr.span()));
     };
     Ok(ActionExpr::FunctionCall(FunctionCall {
-        name: relation_name(relation, "fact relation or template name (symbol)")?.to_owned(),
+        name: asserted_relation(relation)?.to_owned(),
         args: interpret_asserted_values(fields)?,
         span: expr.span(),
     }))
@@ -3158,7 +3194,7 @@ fn interpret_fact_body(expr: &SExpr) -> Result<FactBody, InterpretError> {
         return Err(InterpretError::invalid("empty fact", expr.span()));
     }
 
-    let name = relation_name(&list[0], "fact relation or template name (symbol)")?.to_string();
+    let name = asserted_relation(&list[0])?.to_string();
 
     if is_template_style_fields(&list[1..]) {
         // Special forms can contain lists that are not expressions by
@@ -6030,6 +6066,67 @@ mod tests {
                 error.message.contains("function call in parentheses after"),
                 "{field}: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn conditional_elements_name_no_relation_or_template() {
+        let names = [
+            "and", "or", "not", "test", "exists", "forall", "logical", "object",
+        ];
+        for name in names {
+            for (source, role) in [
+                (format!("(deffacts d ({name} 1))"), "a relation name"),
+                (
+                    format!("(deffacts d (a) ({name} (x 1)))"),
+                    "a relation name",
+                ),
+                (
+                    format!("(defrule r => (assert (a) ({name})))"),
+                    "a relation name",
+                ),
+                (
+                    format!("(deffunction f () (g (assert ({name} 1))))"),
+                    "a relation name",
+                ),
+                (
+                    format!("(deftemplate {name} (slot x))"),
+                    "a deftemplate name",
+                ),
+                (format!("(deftemplate MAIN::{name})"), "a deftemplate name"),
+            ] {
+                let errors = interpret_source_inner(&source).errors;
+                assert_eq!(errors.len(), 1, "{source}");
+                assert_eq!(
+                    errors[0].message,
+                    format!(
+                        "[PATTERN1] The symbol {name} has special meaning and may not be used as {role}."
+                    ),
+                    "{source}"
+                );
+                assert_eq!(
+                    errors[0].span.start.offset,
+                    source.rfind(name).unwrap() - {
+                        if source.contains("MAIN::") {
+                            "MAIN::".len()
+                        } else {
+                            0
+                        }
+                    }
+                );
+            }
+        }
+        for name in ["declare", "if", "while", "initial", "=>", "And"] {
+            for source in [
+                format!("(deffacts d ({name} 1))"),
+                format!("(defrule r => (assert ({name} 1)))"),
+                format!("(deftemplate {name} (slot x))"),
+            ] {
+                assert!(
+                    interpret_source_inner(&source).errors.is_empty(),
+                    "{source}"
+                );
+            }
         }
     }
 

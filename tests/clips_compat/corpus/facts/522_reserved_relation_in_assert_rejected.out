@@ -1,0 +1,8 @@
+
+[PATTERN1] The symbol or has special meaning
+and may not be used as a relation name.
+
+ERROR:
+(deffunction MAIN::bad
+   ()
+   (assert (or

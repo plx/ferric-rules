@@ -1197,7 +1197,7 @@ impl Engine {
         let module = self.module_registry.current_module();
         self.evaluate_rule_salience(&mut rule, module)?;
         for action in &mut rule.actions {
-            self.drop_action_equals(&mut action.call, module)?;
+            self.read_facts_of_action(&mut action.call, module)?;
         }
         self.declare_rule_query_order(&rule, module)?;
         self.declare_rule_templates(&rule, module);
@@ -1268,7 +1268,7 @@ impl Engine {
         let module = self.module_registry.current_module();
         let name = Self::construct_local_name(&function.name);
         crate::callable_names::validate_deffunction_name(&name, &function.span)?;
-        self.drop_slot_equals(function.body.iter_mut(), module)?;
+        self.read_facts_of_body(function.body.iter_mut(), module)?;
         self.prepare_callable_expressions(
             &function.body.iter().collect::<Vec<_>>(),
             &function.span,
@@ -1324,7 +1324,7 @@ impl Engine {
             .iter_mut()
             .filter_map(|parameter| parameter.query.as_mut())
             .chain(&mut method.wildcard_query);
-        self.drop_slot_equals(queries.chain(&mut method.body), module)?;
+        self.read_facts_of_body(queries.chain(&mut method.body), module)?;
         let expressions: Vec<_> = method_queries(&method).chain(&method.body).collect();
         self.prepare_callable_expressions(&expressions, &method.span, module)?;
         self.validate_callable_locals(
@@ -2128,11 +2128,9 @@ impl Engine {
         if !validation_errors.is_empty() {
             return Err(LoadError::Validation(validation_errors));
         }
-        crate::variable_validation::validate_conditions(
-            self,
-            self.module_registry.current_module(),
-            rule,
-        )?;
+        let module = self.module_registry.current_module();
+        crate::pattern_checks::validate_patterns(self, module, rule)?;
+        crate::variable_validation::validate_conditions(self, module, rule)?;
 
         // Pre-process: distribute or CEs inside NCC/exists contexts.
         // This transforms patterns like (not (and A (or B C))) into
@@ -2286,7 +2284,7 @@ impl Engine {
         for expression in crate::template_identity::rule_lhs_expressions(rule) {
             let expression = ferric_rules_parser::interpret_action_expr(expression)
                 .map_err(LoadError::Interpret)?;
-            let expression = &*self.without_slot_equals(&expression, module)?;
+            let expression = &*self.read_asserted_facts(&expression, module)?;
             self.validate_sequence_expansion(expression, module, true, false)?;
             self.validate_expression_query_declarations(expression, module, None)?;
             let mut pending = vec![expression];
@@ -7452,7 +7450,7 @@ mod tests {
     fn load_file_reads_from_disk() {
         use std::io::Write;
         let mut temp = tempfile::NamedTempFile::new().unwrap();
-        write!(temp, "(assert (test 123))").unwrap();
+        write!(temp, "(assert (item 123))").unwrap();
 
         let mut engine = new_utf8_engine();
         let result = engine.load_file(temp.path()).unwrap();

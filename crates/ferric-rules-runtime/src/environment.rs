@@ -7,6 +7,7 @@ use ferric_rules_parser::{
 
 use crate::effects::dynamic_module;
 use crate::evaluator::{self, boolean, EvalContext, EvalError, RuntimeExpr, SourceSpan};
+use crate::loader::LoadError;
 use crate::modules::ModuleId;
 
 pub(crate) fn is_builtin(name: &str) -> bool {
@@ -272,14 +273,39 @@ fn dynamic_source(
         );
         interpret_action_expr(&wrapped)
     }
-    .map_err(|error| failure(name, &error, span))?;
+    .map_err(LoadError::Interpret);
     let module = dynamic_module(ctx);
-    let expression = std::sync::Arc::new(
-        ctx.engine
-            .prepare_eval_expression(&expression, module)
-            .map_err(|error| failure(name, &error, span))?,
-    );
-    eval_detached(ctx, module, &expression)
+    let prepared =
+        expression.and_then(|expression| ctx.engine.prepare_eval_expression(&expression, module));
+    match prepared {
+        Ok(expression) => eval_detached(ctx, module, &std::sync::Arc::new(expression)),
+        Err(error) => match relation_notice(&error).filter(|_| name != "eval") {
+            Some(notice) => {
+                evaluator::notice(ctx, notice);
+                Ok(boolean(ctx, false))
+            }
+            None => Err(failure(name, &error, span)),
+        },
+    }
+}
+
+/// The notice that CLIPS prints for a fact whose relation it refuses. An
+/// `assert-string` of such a fact is no evaluation error and returns FALSE.
+fn relation_notice(error: &LoadError) -> Option<String> {
+    let message = match error {
+        LoadError::Interpret(error) => error.message.as_str(),
+        LoadError::Compile(message) => message.as_str(),
+        _ => return None,
+    };
+    if message.contains("[MODULDEF1]") {
+        return Some("\n[MODULDEF1] Illegal use of the module specifier.\n".to_owned());
+    }
+    // CLIPS breaks this line.
+    let (start, end) = message.split_once(" has special meaning and ")?;
+    let (_, symbol) = start.split_once("[PATTERN1] The symbol ")?;
+    Some(format!(
+        "\n[PATTERN1] The symbol {symbol} has special meaning\nand {end}\n"
+    ))
 }
 
 /// Evaluate prepared `eval`/`assert-string` source in a fresh local scope.

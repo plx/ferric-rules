@@ -1,10 +1,15 @@
-//! The `=` that may introduce a call in a slot of an asserted template fact.
+//! The facts that the expressions of a construct assert, once the templates are
+//! known.
 //!
-//! CLIPS reads `(assert (t (v =(f))))` as the slot `v` with the value of `(f)` if
-//! `t` is a template, and otherwise as an ordered fact with the value that `v`
-//! returns for the arguments `=` and `(f)`. The parser does not know the
-//! templates and keeps the symbol, so a construct drops it when it is loaded.
-//! Wherever a list can only be a slot, the parser has dropped it already.
+//! **The `=` before a call in a slot.** CLIPS reads `(assert (t (v =(f))))` as the
+//! slot `v` with the value of `(f)` if `t` is a template, and otherwise as an
+//! ordered fact with the value that `v` returns for the arguments `=` and `(f)`.
+//! The parser keeps the symbol, and it is dropped here. Wherever a list can only
+//! be a slot, the parser has dropped it already.
+//!
+//! **Module qualifiers.** CLIPS refuses every `(assert (M::r ...))`. Ferric accepts
+//! one that names a deftemplate. An ordered relation has no module, so that no
+//! rule could match a fact named `M::r`.
 
 use std::borrow::Cow;
 
@@ -12,31 +17,36 @@ use ferric_rules_parser::{ActionExpr, FunctionCall, LiteralKind, Span};
 
 use crate::engine::Engine;
 use crate::evaluator::COMPACT_FACT_SLOT_REF;
-use crate::loader::LoadError;
+use crate::loader::{LoadError, TemplateLookupError};
 use crate::modules::ModuleId;
 
 impl Engine {
-    /// Drop the `=` before each call that supplies a slot, in `expression` and
-    /// everything it contains.
-    pub(crate) fn without_slot_equals<'a>(
+    /// Check the facts that `expression` asserts, and drop the `=` before each
+    /// call that supplies a slot of one.
+    pub(crate) fn read_asserted_facts<'a>(
         &self,
         expression: &'a ActionExpr,
         module: ModuleId,
     ) -> Result<Cow<'a, ActionExpr>, LoadError> {
+        let mut has_equals = false;
         let mut pending = vec![expression];
         while let Some(next) = pending.pop() {
-            if equals_sign(next).is_some() {
-                let mut owned = expression.clone();
-                self.drop_slot_equals(std::iter::once(&mut owned), module)?;
-                return Ok(Cow::Owned(owned));
+            has_equals |= equals_sign(next).is_some();
+            if let ActionExpr::FunctionCall(call) = next {
+                self.check_asserted_relations(call, module)?;
             }
             next.push_children(&mut pending);
         }
-        Ok(Cow::Borrowed(expression))
+        if !has_equals {
+            return Ok(Cow::Borrowed(expression));
+        }
+        let mut owned = expression.clone();
+        self.read_facts_of_body(std::iter::once(&mut owned), module)?;
+        Ok(Cow::Owned(owned))
     }
 
-    /// [`Self::without_slot_equals`] for the body of a callable.
-    pub(crate) fn drop_slot_equals<'a>(
+    /// [`Self::read_asserted_facts`] for the body of a callable.
+    pub(crate) fn read_facts_of_body<'a>(
         &self,
         expressions: impl Iterator<Item = &'a mut ActionExpr>,
         module: ModuleId,
@@ -44,28 +54,68 @@ impl Engine {
         let mut pending: Vec<_> = expressions.collect();
         while let Some(expression) = pending.pop() {
             if let ActionExpr::FunctionCall(call) = expression {
-                self.drop_asserted_equals(call, module)?;
+                self.read_facts_of_call(call, module)?;
             }
             expression.push_children_mut(&mut pending);
         }
         Ok(())
     }
 
-    /// [`Self::without_slot_equals`] for an action of a rule.
-    pub(crate) fn drop_action_equals(
+    /// [`Self::read_asserted_facts`] for an action of a rule.
+    pub(crate) fn read_facts_of_action(
         &self,
         call: &mut FunctionCall,
         module: ModuleId,
     ) -> Result<(), LoadError> {
-        self.drop_asserted_equals(call, module)?;
-        self.drop_slot_equals(call.args.iter_mut(), module)
+        self.read_facts_of_call(call, module)?;
+        self.read_facts_of_body(call.args.iter_mut(), module)
     }
 
-    fn drop_asserted_equals(
+    /// Refuse a module qualifier on a relation that names no template.
+    pub(crate) fn check_relation_qualifier(
+        &self,
+        name: &str,
+        module: ModuleId,
+        span: &Span,
+    ) -> Result<(), LoadError> {
+        if !name.contains("::") {
+            return Ok(());
+        }
+        match self.resolve_template_id(name, module) {
+            Ok(_) => Ok(()),
+            Err(TemplateLookupError::Unknown) => Err(Self::compile_error_at(
+                span,
+                "[MODULDEF1] Illegal use of the module specifier.",
+            )),
+            Err(_) => self
+                .resolve_template_reference(name, module)
+                .map(|_| ())
+                .map_err(|error| Self::compile_error_at(span, &error)),
+        }
+    }
+
+    fn check_asserted_relations(
+        &self,
+        call: &FunctionCall,
+        module: ModuleId,
+    ) -> Result<(), LoadError> {
+        if call.name != "assert" {
+            return Ok(());
+        }
+        call.args.iter().try_for_each(|fact| match fact {
+            ActionExpr::FunctionCall(fact) => {
+                self.check_relation_qualifier(&fact.name, module, &fact.span)
+            }
+            _ => Ok(()),
+        })
+    }
+
+    fn read_facts_of_call(
         &self,
         call: &mut FunctionCall,
         module: ModuleId,
     ) -> Result<(), LoadError> {
+        self.check_asserted_relations(call, module)?;
         if call.name != "assert" {
             return Ok(());
         }

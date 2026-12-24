@@ -99,6 +99,13 @@ INTROSPECTION_NOTICE = re.compile(
     r"(?:function name, deffunction name, or defgeneric name"
     r"|(?:def)?function name expecting two arguments)\n"
 )
+# An assert-string of a fact whose relation has a module qualifier or the name of
+# a conditional element.
+RELATION_NOTICE = re.compile(
+    r"\n\[MODULDEF1\] Illegal use of the module specifier\.\n"
+    r"|\n\[PATTERN1\] The symbol (?:and|or|not|test|exists|forall|logical|object) "
+    r"has special meaning\nand may not be used as a relation name\.\n"
+)
 
 
 def extract_output(
@@ -112,6 +119,7 @@ def extract_output(
     recoverable_random_notices: bool = False,
     recoverable_build_notices: bool = False,
     recoverable_introspection_notices: bool = False,
+    recoverable_relation_notices: bool = False,
 ) -> str:
     """Require exactly one complete frame and check reference diagnostics.
 
@@ -170,6 +178,10 @@ def extract_output(
         checked, count = INTROSPECTION_NOTICE.subn("", checked)
         if count == 0:
             raise ReferenceFailure("expected a recoverable CLIPS introspection notice")
+    if recoverable_relation_notices:
+        checked, count = RELATION_NOTICE.subn("", checked)
+        if count == 0:
+            raise ReferenceFailure("expected a recoverable CLIPS relation notice")
     if error == "run" and not DIAGNOSTIC.search(checked):
         raise ReferenceFailure(f"expected a CLIPS runtime diagnostic:\n{output}")
     # Unanchored, unlike DIAGNOSTIC: a diagnostic printed after other text on
@@ -332,6 +344,11 @@ def run_reference(root: Path, case: dict, image: str, timeout: float) -> str:
         recoverable_introspection_notices and error is not None
     ):
         raise ReferenceFailure("recoverable_introspection_notices requires a successful run")
+    recoverable_relation_notices = case.get("recoverable_relation_notices", False)
+    if not isinstance(recoverable_relation_notices, bool) or (
+        recoverable_relation_notices and error is not None
+    ):
+        raise ReferenceFailure("recoverable_relation_notices requires a successful run")
     commands = case.get("commands", [])
     if not isinstance(commands, list) or ("commands" in case and not commands):
         raise ReferenceFailure("commands must be a nonempty list")
@@ -399,6 +416,7 @@ def run_reference(root: Path, case: dict, image: str, timeout: float) -> str:
         recoverable_random_notices,
         recoverable_build_notices,
         recoverable_introspection_notices,
+        recoverable_relation_notices,
     )
     return extract_runs(output, begin, end, resets, len(commands))
 

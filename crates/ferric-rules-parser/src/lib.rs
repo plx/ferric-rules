@@ -52,15 +52,15 @@ pub use sexpr::{
 };
 pub use span::{FileId, Position, Span};
 pub use stage2::{
-    interpret_action_expr, interpret_action_exprs, interpret_asserted_fields, interpret_constructs,
-    Action, ActionExpr, AllowedValueSet, Cardinality, Constraint, Construct, DefaultValue,
-    FactBody, FactSlotValue, FactValue, FactsConstruct, FunctionCall, FunctionConstruct,
-    GenericConstruct, GlobalConstruct, GlobalDefinition, ImportSpec, InterpretError,
-    InterpretErrorKind, InterpretResult, InterpreterConfig, LiteralKind, LiteralValue,
-    MethodConstruct, MethodParameter, ModuleConstruct, ModuleSpec, NumericBound, NumericRange,
-    OrderedFactBody, OrderedPattern, Pattern, QueryBinding, RuleConstruct, SlotConstraint,
-    SlotConstraints, SlotDefinition, SlotType, SlotValueType, TemplateConstruct, TemplateFactBody,
-    TemplatePattern, UNNAMED_FIELD,
+    asserted_relation, interpret_action_expr, interpret_action_exprs, interpret_asserted_fields,
+    interpret_constructs, Action, ActionExpr, AllowedValueSet, Cardinality, Constraint, Construct,
+    DefaultValue, FactBody, FactSlotValue, FactValue, FactsConstruct, FunctionCall,
+    FunctionConstruct, GenericConstruct, GlobalConstruct, GlobalDefinition, ImportSpec,
+    InterpretError, InterpretErrorKind, InterpretResult, InterpreterConfig, LiteralKind,
+    LiteralValue, MethodConstruct, MethodParameter, ModuleConstruct, ModuleSpec, NumericBound,
+    NumericRange, OrderedFactBody, OrderedPattern, Pattern, QueryBinding, RuleConstruct,
+    SlotConstraint, SlotConstraints, SlotDefinition, SlotType, SlotValueType, TemplateConstruct,
+    TemplateFactBody, TemplatePattern, UNNAMED_FIELD,
 };
 
 #[cfg(test)]

@@ -173,6 +173,12 @@ the same fact. A `=` before anything else is an error, and so is one in a
 `load-facts` file. A list in an ordered fact is a call, so that in
 `(data (str-cat =(+ 1 2)))` the `=` is an argument, and the field is `"=3"`.
 
+As in CLIPS, neither a relation nor a deftemplate can be named `and`, `or`, `not`,
+`test`, `exists`, `forall`, `logical` or `object` (`[PATTERN1]`), and an ordered
+relation has no module: `(assert (MAIN::item 9))` is refused in facts and patterns
+(`[MODULDEF1]`). Both errors reject the construct and stop `load-facts`, while
+`assert-string` prints the notice and returns `FALSE`.
+
 As in CLIPS, every fact of an `assert` command is parsed before any is
 asserted. A statically invalid field (an unknown function, an unknown slot, or
 a static multifield in a single slot) rejects the whole command. An evaluation
@@ -1735,6 +1741,11 @@ then rejected. A `defglobal` names its module before its variables:
 malformed name (`[PRNTUTIL2]`) rejects the construct. The qualifier is not part
 of the name: after `(deffunction LIB::twice (?x) (* 2 ?x))`, code that can see
 LIB calls `(twice 3)` or `(LIB::twice 3)`.
+
+Ferric also accepts the qualified name of a visible deftemplate in facts and
+patterns, such as `(assert (SENSORS::reading (value 1)))`. This is an extension:
+CLIPS 6.30 refuses every qualified name there (`[MODULDEF1]`), so a portable program
+imports the deftemplate and writes `reading`.
 
 ### Focus Stack
 

@@ -17326,6 +17326,87 @@
         "progn$",
         "foreach"
       ]
+    },
+    {
+      "path": "facts/522_qualified_relation_in_assert_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "assert",
+        "module-qualifier",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/522_reserved_relation_in_assert_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "assert",
+        "reserved-names",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/522_qualified_relation_in_deffacts_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "module-qualifier",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/522_reserved_relation_in_deffacts_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "reserved-names",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/522_reserved_template_name_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "reserved-names",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/522_object_template_name_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "reserved-names",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_qualified_relation_in_pattern_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "module-qualifier",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/522_assert_string_of_a_refused_relation.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "module-qualifier",
+        "reserved-names",
+        "recoverable-notice"
+      ],
+      "recoverable_relation_notices": true
     }
   ]
 }

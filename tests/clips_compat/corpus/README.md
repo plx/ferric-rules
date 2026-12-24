@@ -153,6 +153,9 @@ and retain failure artifacts as well as successful results.
     no echo and words a deftemplate's rejection differently, so the runner
     compares both as one message line in place: the number, order and names of
     rejected builds must still agree.
+  - `recoverable_relation_notices`: `[MODULDEF1]` and `[PATTERN1]` for an
+    `assert-string` of a fact whose relation has a module qualifier or the name of
+    a conditional element.
 - Any golden may hold the two `[SCANNER1]` scanner notices (integer overflow,
   unterminated string) without a flag. They are compared in place too, except
   those written while the program loads, which precede the oracle's frame.

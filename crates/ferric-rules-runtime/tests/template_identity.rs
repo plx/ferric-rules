@@ -115,30 +115,69 @@ fn unrelated_and_already_explicit_template_identities_still_work() {
     assert!(engine.action_diagnostics().is_empty());
 }
 
+/// An ordered relation has no module. CLIPS refuses every qualified relation;
+/// Ferric accepts one that names a deftemplate.
 #[test]
-fn qualified_ordered_references_cannot_be_reinterpreted() {
+fn qualified_ordered_references_are_refused_and_declare_nothing() {
     for source in [
         "(defrule make => (assert (MAIN::item 1)))",
+        "(defrule make => (printout t (assert (a) (MAIN::item (x 1)))))",
+        "(deffunction make () (assert (MAIN::item 1)))",
+        "(defmethod make () (if TRUE then (assert (MAIN::item 1))))",
+        "(defmethod make ((?x (assert (MAIN::item 1)))) 1)",
+        "(defglobal ?*g* = (assert (MAIN::item 1)))",
+        "(defrule r (declare (salience (progn (assert (MAIN::item 1)) 1))) =>)",
+        "(defrule r (test (assert (MAIN::item 1))) =>)",
+        "(deftemplate other (slot x (default (assert (MAIN::item 1)))))",
+        "(deftemplate other (slot x (default-dynamic (assert (MAIN::item 1)))))",
         "(defrule match (MAIN::item ?x) =>)",
+        "(defrule match (a) (not (and (a) (exists (or (b) (MAIN::item ?x))))) =>)",
+        "(defrule match ?f <- (MAIN::item (x ?x)) =>)",
         "(deffacts seed (MAIN::item 1))",
+        "(deffacts seed (MAIN::item (x 1)))",
+        "(deffacts seed (a (assert (MAIN::item 1))))",
         "(assert (MAIN::item 1))",
+        "(assert (a (assert (MAIN::item 1))))",
+        "(assert (item::))",
+        "(assert (::item 1))",
+        "(assert (a::b::c 1))",
     ] {
         let mut engine = Engine::new(EngineConfig::utf8());
-        // Some qualified ordered forms are explicitly unsupported at runtime,
-        // but a later template must not silently change their classification.
-        engine.load_str(source).unwrap();
-        rejects_template(&mut engine, "MAIN::item");
-        let mut engine = Engine::new(EngineConfig::utf8());
-        let errors = engine
-            .load_str(&format!("{source} (deftemplate MAIN::item (slot x))"))
-            .unwrap_err();
+        let errors = engine.load_str(source).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
         assert!(
-            errors
-                .iter()
-                .any(|error| error.to_string().contains("ordered relation is in use")),
+            errors[0]
+                .to_string()
+                .contains("[MODULDEF1] Illegal use of the module specifier. at line 1"),
             "{source}: {errors:?}"
         );
+        assert_eq!(engine.facts().unwrap().count(), 0, "{source}");
+        engine
+            .load_str("(deftemplate MAIN::item (slot x))")
+            .unwrap_or_else(|errors| panic!("{source}: {errors:?}"));
+        // Now the name is a template's, if the source has its slots.
+        if source.contains("(x 1)") || source.contains("(x ?x)") {
+            engine
+                .load_str(source)
+                .unwrap_or_else(|errors| panic!("{source}: {errors:?}"));
+        }
     }
+
+    // A template that the module cannot see is reported as such.
+    let mut engine = Engine::new(EngineConfig::utf8());
+    engine
+        .load_str("(defmodule A) (deftemplate item (slot x)) (defmodule B)")
+        .unwrap();
+    for source in [
+        "(defrule make => (assert (A::item (x 1))))",
+        "(defrule match (A::item (x 1)) =>)",
+        "(deffacts seed (A::item (x 1)))",
+    ] {
+        let error = engine.load_str(source).unwrap_err()[0].to_string();
+        assert!(error.contains("is not visible from module `B`"), "{error}");
+    }
+
+    // The host names a fact as it likes, but no rule can match this one.
     let mut engine = Engine::new(EngineConfig::utf8());
     engine
         .assert_ordered("MAIN::item", vec![Value::Integer(1)])

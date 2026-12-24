@@ -1,0 +1,7 @@
+
+[PATTERN1] The symbol exists has special meaning
+and may not be used as a deftemplate name.
+
+ERROR:
+(deftemplate MAIN::exists
+   (

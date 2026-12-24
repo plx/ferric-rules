@@ -287,10 +287,11 @@ pub(crate) fn rule_lhs_expressions(rule: &RuleConstruct) -> Vec<&ferric_rules_pa
 
 impl Engine {
     pub(crate) fn declare_implicit_template(&mut self, raw: &str, module: ModuleId) {
-        let Ok(parsed) = crate::qualified_name::parse_qualified_name(raw) else {
+        // A qualified name is a template's, which has been declared, or refused.
+        if raw.contains("::") {
             return;
-        };
-        let local = parsed.local_name();
+        }
+        let local = raw;
         // Until ordered relations gain module-local identities, all callers share
         // the first declaration's owner, matching their shared fact identity.
         if self.template_declaration_names.contains(local)
@@ -298,12 +299,8 @@ impl Engine {
         {
             return;
         }
-        let owner = parsed
-            .module_name()
-            .and_then(|name| self.module_registry.get_by_name(name))
-            .unwrap_or(module);
         self.template_declaration_names.insert(local.to_owned());
-        self.template_declarations.push((owner, local.to_owned()));
+        self.template_declarations.push((module, local.to_owned()));
     }
 
     pub(crate) fn declare_explicit_template(&mut self, raw: &str, module: ModuleId) {

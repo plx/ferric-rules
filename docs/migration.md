@@ -225,6 +225,11 @@ These used to load, and such rules could fire. CLIPS rejects them too:
   after the first used to be ignored: write `(test (and ... ...))`.
 - A `while` or `loop-for-count` without `do` whose body is empty or starts with a
   constant or variable. Insert `do`.
+- A fact or deftemplate named `and`, `or`, `not`, `test`, `exists`, `forall`, `logical`
+  or `object` (`[PATTERN1]`), also in a `load-facts` file. Rename it.
+- A module qualifier on the relation of an ordered fact or pattern (`[MODULDEF1]`).
+  `(assert (MAIN::item 9))` used to assert a fact that was named `MAIN::item` and that
+  a pattern `(item ?)` did not match. Drop the qualifier; ordered facts are global.
 
 A rule may now read a local above its `bind`, which was rejected before. In a
 `progn$` or `foreach` over `?x`, a rule's `(bind ?x-index ...)` no longer changes
