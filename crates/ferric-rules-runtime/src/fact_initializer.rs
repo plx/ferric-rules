@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use ferric_rules_core::{Fact, OrderedFact, Symbol, TemplateFact, TemplateId, Value};
 use ferric_rules_parser::{
-    interpret_action_exprs, ActionExpr, Atom, FactBody, FactValue, FunctionCall, SExpr, SlotType,
-    Span,
+    interpret_asserted_fields, ActionExpr, Atom, FactBody, FactValue, FunctionCall, SExpr,
+    SlotType, Span,
 };
 
 use crate::engine::{Engine, FactIdentity};
@@ -314,7 +314,7 @@ impl Engine {
             // Only the end of a slot shows that it is empty or holds a value
             // its constraints refuse.
             let refused = (single && values.is_empty())
-                || interpret_action_exprs(values).is_ok_and(|values| {
+                || interpret_asserted_fields(values).is_ok_and(|values| {
                     template
                         .validate_supplied_slot(index, &values, &self.symbol_table)
                         .is_err()
@@ -338,7 +338,12 @@ impl Engine {
             .ok_or_else(|| LoadError::InvalidAssert("expected nonempty fact list".to_owned()))?;
         let name = fields[0]
             .as_symbol()
-            .ok_or_else(|| LoadError::InvalidAssert("fact relation must be a symbol".to_owned()))?;
+            .filter(|name| !matches!(*name, "=" | ":"))
+            .ok_or_else(|| {
+                LoadError::InvalidAssert(
+                    "fact relation must be a symbol other than `=` and `:`".to_owned(),
+                )
+            })?;
         let module = self.module_registry.current_module();
         if let Some(template_id) = self.initializer_template(name, module)? {
             let slots = fields[1..]
@@ -353,14 +358,15 @@ impl Engine {
                     })?;
                     Ok(FunctionCall {
                         name: name.to_owned(),
-                        args: interpret_action_exprs(&values[1..]).map_err(LoadError::Interpret)?,
+                        args: interpret_asserted_fields(&values[1..])
+                            .map_err(LoadError::Interpret)?,
                         span: slot.span(),
                     })
                 })
                 .collect::<Result<Vec<_>, LoadError>>()?;
             self.prepare_template_initializer(template_id, &slots, expression.span(), module, true)
         } else {
-            let values = interpret_action_exprs(&fields[1..]).map_err(LoadError::Interpret)?;
+            let values = interpret_asserted_fields(&fields[1..]).map_err(LoadError::Interpret)?;
             self.prepare_ordered_initializer(name, &values, module, true)
         }
     }
@@ -418,6 +424,7 @@ impl Engine {
         context: &str,
         top_level: bool,
     ) -> Result<RuntimeExpr, LoadError> {
+        let expression = &*self.without_slot_equals(expression, module)?;
         self.declare_expression_query_order(std::iter::once(expression), module)?;
         self.validate_source_default_control(expression, module, context)?;
         crate::callable_validation::validate_iterator_binds_with_templates(
@@ -450,6 +457,7 @@ impl Engine {
         expression: &ActionExpr,
         module: ModuleId,
     ) -> Result<RuntimeExpr, LoadError> {
+        let expression = &*self.without_slot_equals(expression, module)?;
         self.validate_source_default_control(expression, module, "salience")?;
         // Salience is evaluated immediately. An unbound local fails when read,
         // preserving any preceding expression effects, as CLIPS does.
@@ -502,6 +510,7 @@ impl Engine {
         module: ModuleId,
         allow_local_reads: bool,
     ) -> Result<RuntimeExpr, LoadError> {
+        let expression = &*self.without_slot_equals(expression, module)?;
         if !allow_local_reads {
             crate::variable_validation::check_closed_expression(
                 self,

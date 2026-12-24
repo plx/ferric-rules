@@ -707,6 +707,9 @@ earlier rules need changes:
   of a parameter, a loop variable or a fact address.
 - `(& ...)`, `(| ...)` and `(~ ...)` no longer call `and`, `or` and `not`.
 
+`(n =(+ 1 2))` is now accepted as a field or slot of an asserted fact, for the
+value of the call.
+
 In the parser, `Token` and `Connective` lost `Colon`, `Equals` and `LeftArrow` /
 `Assign`; these tokens are now `Symbol`s. A name such as `?x:n` is one
 `SingleVar` atom instead of three atoms.

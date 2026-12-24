@@ -1196,6 +1196,9 @@ impl Engine {
     ) -> Result<(), LoadError> {
         let module = self.module_registry.current_module();
         self.evaluate_rule_salience(&mut rule, module)?;
+        for action in &mut rule.actions {
+            self.drop_action_equals(&mut action.call, module)?;
+        }
         self.declare_rule_query_order(&rule, module)?;
         self.declare_rule_templates(&rule, module);
         // Query restrictions must exist where the rule is written;
@@ -1265,6 +1268,7 @@ impl Engine {
         let module = self.module_registry.current_module();
         let name = Self::construct_local_name(&function.name);
         crate::callable_names::validate_deffunction_name(&name, &function.span)?;
+        self.drop_slot_equals(function.body.iter_mut(), module)?;
         self.prepare_callable_expressions(
             &function.body.iter().collect::<Vec<_>>(),
             &function.span,
@@ -1315,6 +1319,12 @@ impl Engine {
         let module = self.module_registry.current_module();
         let name = Self::construct_local_name(&method.name);
         crate::callable_names::validate_defmethod_name(&name, &method.span)?;
+        let queries = method
+            .parameters
+            .iter_mut()
+            .filter_map(|parameter| parameter.query.as_mut())
+            .chain(&mut method.wildcard_query);
+        self.drop_slot_equals(queries.chain(&mut method.body), module)?;
         let expressions: Vec<_> = method_queries(&method).chain(&method.body).collect();
         self.prepare_callable_expressions(&expressions, &method.span, module)?;
         self.validate_callable_locals(
@@ -2276,9 +2286,10 @@ impl Engine {
         for expression in crate::template_identity::rule_lhs_expressions(rule) {
             let expression = ferric_rules_parser::interpret_action_expr(expression)
                 .map_err(LoadError::Interpret)?;
-            self.validate_sequence_expansion(&expression, module, true, false)?;
-            self.validate_expression_query_declarations(&expression, module, None)?;
-            let mut pending = vec![&expression];
+            let expression = &*self.without_slot_equals(&expression, module)?;
+            self.validate_sequence_expansion(expression, module, true, false)?;
+            self.validate_expression_query_declarations(expression, module, None)?;
+            let mut pending = vec![expression];
             while let Some(expression) = pending.pop() {
                 if let ActionExpr::FunctionCall(call) = expression {
                     self.validate_expression_callable_name(
@@ -2294,7 +2305,7 @@ impl Engine {
                     expression.push_children(&mut pending);
                 }
             }
-            self.validate_global_references(vec![&expression], module, true)?;
+            self.validate_global_references(vec![expression], module, true)?;
         }
         Ok(())
     }

@@ -167,6 +167,12 @@ multislots splice multifield results; single slots reject them even when the
 multifield contains exactly one value. `load-facts` accepts literal fact data
 only, and stops at an invalid fact while retaining earlier valid facts.
 
+As in CLIPS, a `=` may introduce the call of a field in every asserted fact and
+slot, `modify` and `duplicate` included: `(data =(+ 1 2))` and `(data (+ 1 2))` are
+the same fact. A `=` before anything else is an error, and so is one in a
+`load-facts` file. A list in an ordered fact is a call, so that in
+`(data (str-cat =(+ 1 2)))` the `=` is an argument, and the field is `"=3"`.
+
 As in CLIPS, every fact of an `assert` command is parsed before any is
 asserted. A statically invalid field (an unknown function, an unknown slot, or
 a static multifield in a single slot) rejects the whole command. An evaluation
@@ -1991,7 +1997,8 @@ character except `<"()&|~;` and space, and through every non-ASCII character. A
 `<` starts a symbol, so `a<b` is `a` and `<b`. `=`, `:`, `<-` and `=>` are
 symbols too, and have a special meaning only in these places:
 
-- `=` before a call in a pattern field, and `:` before a call in a pattern field;
+- `=` before a call in a pattern field, an asserted field or a slot, and `:` before
+  a call in a pattern field;
 - `<-` between a variable and its pattern, and `=>` in a `defrule`;
 - `=` between the name and the value in a `defglobal`.
 

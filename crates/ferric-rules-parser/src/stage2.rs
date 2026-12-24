@@ -240,71 +240,88 @@ pub enum ActionExpr {
 /// snapshots of such loops contain.
 pub const UNNAMED_FIELD: &str = " ";
 
-impl ActionExpr {
-    /// Push this expression's direct subexpressions onto `pending`, for an
-    /// iterative walk of the tree.
-    pub fn push_children<'a>(&'a self, pending: &mut Vec<&'a ActionExpr>) {
-        match self {
-            ActionExpr::FunctionCall(call) => pending.extend(&call.args),
-            ActionExpr::If {
-                condition,
-                then_actions,
-                else_actions,
-                ..
-            } => {
-                pending.push(condition);
-                pending.extend(then_actions);
-                pending.extend(else_actions);
-            }
-            ActionExpr::While {
-                condition, body, ..
-            } => {
-                pending.push(condition);
-                pending.extend(body);
-            }
-            ActionExpr::LoopForCount {
-                start, end, body, ..
-            } => {
-                pending.push(start);
-                pending.push(end);
-                pending.extend(body);
-            }
-            ActionExpr::Progn {
-                list_expr, body, ..
-            } => {
-                pending.push(list_expr);
-                pending.extend(body);
-            }
-            ActionExpr::QueryAction {
-                bindings,
-                query,
-                body,
-                ..
-            } => {
-                for binding in bindings {
-                    pending.extend(&binding.restrictions);
+/// A method that pushes an expression's direct subexpressions onto a stack, by
+/// shared or by mutable reference.
+macro_rules! push_children {
+    ($(#[$documentation:meta])* $name:ident $(, $mutable:tt)?) => {
+        $(#[$documentation])*
+        pub fn $name<'a>(&'a $($mutable)? self, pending: &mut Vec<&'a $($mutable)? ActionExpr>) {
+            match self {
+                ActionExpr::FunctionCall(FunctionCall { args, .. }) => pending.extend(args),
+                ActionExpr::If {
+                    condition,
+                    then_actions,
+                    else_actions,
+                    ..
+                } => {
+                    pending.push(condition);
+                    pending.extend(then_actions);
+                    pending.extend(else_actions);
                 }
-                pending.push(query);
-                pending.extend(body);
-            }
-            ActionExpr::Switch {
-                expr,
-                cases,
-                default,
-                ..
-            } => {
-                pending.push(expr);
-                for (value, actions) in cases {
-                    pending.push(value);
-                    pending.extend(actions);
+                ActionExpr::While {
+                    condition, body, ..
+                } => {
+                    pending.push(condition);
+                    pending.extend(body);
                 }
-                if let Some(actions) = default {
-                    pending.extend(actions);
+                ActionExpr::LoopForCount {
+                    start, end, body, ..
+                } => {
+                    pending.push(start);
+                    pending.push(end);
+                    pending.extend(body);
                 }
-            }
-            ActionExpr::Literal(..) | ActionExpr::Variable(..) | ActionExpr::GlobalVariable(..) => {
+                ActionExpr::Progn {
+                    list_expr, body, ..
+                } => {
+                    pending.push(list_expr);
+                    pending.extend(body);
+                }
+                ActionExpr::QueryAction {
+                    bindings,
+                    query,
+                    body,
+                    ..
+                } => {
+                    for QueryBinding { restrictions, .. } in bindings {
+                        pending.extend(restrictions);
+                    }
+                    pending.push(query);
+                    pending.extend(body);
+                }
+                ActionExpr::Switch {
+                    expr,
+                    cases,
+                    default,
+                    ..
+                } => {
+                    pending.push(expr);
+                    for (value, actions) in cases {
+                        pending.push(value);
+                        pending.extend(actions);
+                    }
+                    if let Some(actions) = default {
+                        pending.extend(actions);
+                    }
+                }
+                ActionExpr::Literal(..)
+                | ActionExpr::Variable(..)
+                | ActionExpr::GlobalVariable(..) => {}
             }
         }
+    };
+}
+
+impl ActionExpr {
+    push_children! {
+        /// Push this expression's direct subexpressions onto `pending`, for an
+        /// iterative walk of the tree.
+        push_children
+    }
+
+    push_children! {
+        /// [`Self::push_children`], to change the subexpressions.
+        push_children_mut, mut
     }
 }
 
@@ -2297,15 +2314,6 @@ fn interpret_action(expr: &SExpr) -> Result<Action, InterpretError> {
                         },
                     });
                 }
-                // `modify` and `duplicate` use slot-value pair syntax for their
-                // arguments after the fact variable.  We must NOT interpret the
-                // slot name position as a keyword — `(modify ?f (if ?rest))` means
-                // slot name `if`, not an if/then/else construct.
-                Some("modify" | "duplicate") => {
-                    let name = list[0].as_symbol().unwrap().to_string();
-                    let call = interpret_fact_mutation_call(&name, &list[1..], expr.span())?;
-                    return Ok(Action { call });
-                }
                 _ => {}
             }
         }
@@ -2314,58 +2322,63 @@ fn interpret_action(expr: &SExpr) -> Result<Action, InterpretError> {
     Ok(Action { call })
 }
 
-/// Parse a `modify` or `duplicate` action call.
+/// Parse the slots that a `modify` or `duplicate` replaces.
 ///
-/// Syntax: `(modify ?var (slot-name value ...) ...)`
-///
-/// The first argument is the fact variable, parsed normally.  The remaining
-/// arguments are slot-value pairs where the first element of each sub-list is
-/// a slot name — which can be ANY symbol, including keywords like `if`, `while`,
-/// etc.  We therefore parse those sub-expressions without keyword interception.
-fn interpret_fact_mutation_call(
-    name: &str,
-    rest: &[SExpr],
-    span: Span,
-) -> Result<FunctionCall, InterpretError> {
-    let mut args = Vec::new();
-
-    // The first argument is the fact variable, parsed as a normal expression.
-    // The rest are slot-value pairs, parsed without keyword interception.
-    if let Some((target, slots)) = rest.split_first() {
-        args.push(interpret_action_expr_inner(target)?);
-        for slot in slots {
-            args.push(interpret_action_expr_as_slot_pair(slot)?);
+/// The first element of each list is a slot name, which can be any symbol. A
+/// name such as `if` must not be read as the start of a special form.
+fn interpret_slot_override(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
+    match expr.as_list() {
+        Some([name, values @ ..]) if name.as_symbol().is_some() => {
+            Ok(ActionExpr::FunctionCall(FunctionCall {
+                name: name.as_symbol().unwrap_or_default().to_owned(),
+                args: interpret_asserted_values(values)?,
+                span: expr.span(),
+            }))
         }
+        _ => interpret_action_expr_inner(expr),
     }
-
-    Ok(FunctionCall {
-        name: name.to_string(),
-        args,
-        span,
-    })
 }
 
-/// Parse an action expression in slot-value pair context.
+/// Parse a fact that an `assert` asserts.
 ///
-/// If the expression is a list `(name ...)` where `name` is a symbol, treat it
-/// as a function call regardless of whether `name` is a keyword.  This allows
-/// slot names like `if`, `while`, etc. to pass through without being
-/// intercepted as control-flow constructs.
-fn interpret_action_expr_as_slot_pair(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
-    if let Some(list) = expr.as_list() {
-        if !list.is_empty() {
-            if let Some(name) = list[0].as_symbol() {
-                // Build a FunctionCall directly, parsing sub-args normally
-                let args = interpret_action_expr_sequence(&list[1..])?;
-                return Ok(ActionExpr::FunctionCall(FunctionCall {
-                    name: name.to_string(),
-                    args,
-                    span: expr.span(),
-                }));
-            }
-        }
+/// If it is a template fact, its fields are slots, and a `=` in one of them
+/// introduces a call. In an ordered fact the same list is a call, in which `=`
+/// is an argument. Only the loader knows the templates, so the symbol stays.
+fn interpret_asserted_fact(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
+    let Some([relation, fields @ ..]) = expr.as_list() else {
+        return Err(InterpretError::expected("fact (list)", expr.span()));
+    };
+    Ok(ActionExpr::FunctionCall(FunctionCall {
+        name: relation_name(relation, "fact relation or template name (symbol)")?.to_owned(),
+        args: interpret_asserted_values(fields)?,
+        span: expr.span(),
+    }))
+}
+
+/// Interpret the fields of an asserted fact or slot.
+fn interpret_asserted_values(exprs: &[SExpr]) -> Result<Vec<ActionExpr>, InterpretError> {
+    let values = asserted_values(exprs)?;
+    values
+        .into_iter()
+        .map(interpret_action_expr_inner)
+        .collect()
+}
+
+/// The values of an asserted fact or slot. As in CLIPS, a call may have a `=` in
+/// front of it, which is not a value and cannot stand anywhere else.
+fn asserted_values(exprs: &[SExpr]) -> Result<Vec<&SExpr>, InterpretError> {
+    let mut values = Vec::with_capacity(exprs.len());
+    let mut index = 0;
+    while let Some(expr) = exprs.get(index) {
+        let introduced = expr.as_symbol() == Some("=");
+        values.push(if introduced {
+            introduced_call(&exprs[index..])?
+        } else {
+            expr
+        });
+        index += 1 + usize::from(introduced);
     }
-    interpret_action_expr_inner(expr)
+    Ok(values)
 }
 
 /// Interpret a function call expression.
@@ -2393,6 +2406,17 @@ fn interpret_function_call(expr: &SExpr) -> Result<FunctionCall, InterpretError>
             args.extend(interpret_action_expr_sequence(values)?);
             args
         }
+        [target, slots @ ..] if matches!(name.as_str(), "modify" | "duplicate") => {
+            let mut args = vec![interpret_action_expr_inner(target)?];
+            for slot in slots {
+                args.push(interpret_slot_override(slot)?);
+            }
+            args
+        }
+        facts if name == "assert" => facts
+            .iter()
+            .map(interpret_asserted_fact)
+            .collect::<Result<_, _>>()?,
         operands => interpret_action_expr_sequence(operands)?,
     };
 
@@ -2883,6 +2907,21 @@ pub fn interpret_action_exprs(exprs: &[SExpr]) -> Result<Vec<ActionExpr>, Interp
     interpret_action_expr_sequence(exprs)
 }
 
+/// Interpret the fields of an ordered fact, or of one slot of a template fact, as
+/// `assert` does: a `=` may introduce a call, and is no value by itself. Every
+/// element passes the shared nesting check first.
+///
+/// # Errors
+/// Returns an error for malformed expression syntax or excessive nesting.
+pub fn interpret_asserted_fields(exprs: &[SExpr]) -> Result<Vec<ActionExpr>, InterpretError> {
+    for expr in exprs {
+        if let Some((depth, span)) = expr.nesting_depth_violation() {
+            return Err(InterpretError::nesting_depth_exceeded(depth, span));
+        }
+    }
+    interpret_asserted_values(exprs)
+}
+
 /// Interpret an expression after the containing source has passed depth checks.
 fn interpret_action_expr_inner(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
     // Check if it's a list (nested function call or special form)
@@ -3113,14 +3152,9 @@ fn interpret_fact_slot_value(slot_expr: &SExpr) -> Result<FactSlotValue, Interpr
         .ok_or_else(|| InterpretError::expected("slot name (symbol)", slot_list[0].span()))?
         .to_string();
 
-    let values = slot_list[1..]
-        .iter()
-        .map(interpret_fact_value)
-        .collect::<Result<_, _>>()?;
-
     Ok(FactSlotValue {
         name: slot_name,
-        values,
+        values: interpret_fact_values(&slot_list[1..])?,
         ordered_expression: interpret_action_expr_inner(slot_expr).ok().map(Box::new),
         span: slot_expr.span(),
     })
@@ -3131,16 +3165,17 @@ fn interpret_ordered_fact(
     value_exprs: &[SExpr],
     span: Span,
 ) -> Result<FactBody, InterpretError> {
-    let mut values = Vec::with_capacity(value_exprs.len());
-    for value_expr in value_exprs {
-        values.push(interpret_fact_value(value_expr)?);
-    }
-
     Ok(FactBody::Ordered(OrderedFactBody {
         relation,
-        values,
+        values: interpret_fact_values(value_exprs)?,
         span,
     }))
+}
+
+/// Interpret the values of a fact body or of one of its slots.
+fn interpret_fact_values(exprs: &[SExpr]) -> Result<Vec<FactValue>, InterpretError> {
+    let values = asserted_values(exprs)?;
+    values.into_iter().map(interpret_fact_value).collect()
 }
 
 /// Interpret a value in a fact body.
@@ -3167,10 +3202,6 @@ fn interpret_fact_value(expr: &SExpr) -> Result<FactValue, InterpretError> {
             value: LiteralKind::String(s.clone()),
             span: expr.span(),
         })),
-        Atom::Symbol(s) if s == "=" => Err(InterpretError::invalid(
-            "`=` not allowed in facts",
-            expr.span(),
-        )),
         Atom::Symbol(s) => Ok(FactValue::Literal(LiteralValue {
             value: LiteralKind::Symbol(s.clone()),
             span: expr.span(),
@@ -5900,6 +5931,57 @@ mod tests {
                 error.message.contains("function call in parentheses after"),
                 "{field}: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn asserted_fields_drop_the_equals_sign_before_a_call() {
+        let fields = |source: &str| interpret_asserted_fields(&parse_sexprs(source, file()).exprs);
+        let values = fields("=(f) x = (if a then b) (g =(h)) =x").unwrap();
+        assert_eq!(values.len(), 5);
+        assert!(matches!(&values[0], ActionExpr::FunctionCall(call) if call.name == "f"));
+        assert!(matches!(&values[2], ActionExpr::If { .. }));
+        // An argument of a call is no asserted field.
+        assert!(matches!(&values[3], ActionExpr::FunctionCall(call) if call.args.len() == 2));
+        for source in ["= x", "=", "= ?x:y", "=()", "= = (f)"] {
+            let error = fields(source).unwrap_err();
+            assert!(error.message.contains("after `=`"), "{source}: {error}");
+        }
+
+        // The loader decides whether a list in an `assert` is a slot. In a
+        // `modify` it is one, also where the call is an argument.
+        let call = |source: &str| {
+            let parsed = parse_sexprs(source, file());
+            let ActionExpr::FunctionCall(call) = interpret_action_expr(&parsed.exprs[0]).unwrap()
+            else {
+                panic!("{source}");
+            };
+            call
+        };
+        let slot = |call: &FunctionCall, path: &[usize]| {
+            let mut call = call.clone();
+            for &index in path {
+                let ActionExpr::FunctionCall(inner) = call.args.swap_remove(index) else {
+                    panic!("expected a list");
+                };
+                call = inner;
+            }
+            (call.name, call.args.len())
+        };
+        let assertion = call("(assert (t (v =(f)) =(g)))");
+        assert_eq!(slot(&assertion, &[0]), ("t".to_owned(), 2));
+        assert_eq!(slot(&assertion, &[0, 0]), ("v".to_owned(), 2));
+        for source in [
+            "(modify ?f (if =(f) x))",
+            "(printout t (duplicate ?f (if =(f) x)))",
+        ] {
+            let mutation = call(source);
+            let path: &[usize] = if mutation.name == "modify" {
+                &[1]
+            } else {
+                &[1, 1]
+            };
+            assert_eq!(slot(&mutation, path), ("if".to_owned(), 2), "{source}");
         }
     }
 

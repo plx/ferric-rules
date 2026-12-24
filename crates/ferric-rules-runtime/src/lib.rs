@@ -77,6 +77,7 @@ pub mod router;
 mod rule_shape;
 #[cfg(feature = "serde")]
 pub mod serialization;
+mod slot_calls;
 pub(crate) mod slot_constraints;
 mod source_limits;
 pub use source_limits::MAX_SOURCE_BYTES;

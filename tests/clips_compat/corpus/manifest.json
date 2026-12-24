@@ -17089,6 +17089,56 @@
         "source-scanner"
       ],
       "error": "load"
+    },
+    {
+      "path": "facts/527_equals_before_a_call_in_facts.clp",
+      "level": "basic",
+      "covers": [
+        "deffacts",
+        "assert",
+        "assert-string",
+        "modify",
+        "duplicate",
+        "deffunction",
+        "defmethod"
+      ]
+    },
+    {
+      "path": "facts/527_equals_in_a_nested_list.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "assert",
+        "deftemplate"
+      ]
+    },
+    {
+      "path": "facts/527_equals_before_a_constant_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/527_equals_before_a_variable_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "assert",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/527_equals_as_relation_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "assert",
+        "compile-time-validation"
+      ],
+      "error": "load"
     }
   ]
 }

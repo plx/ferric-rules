@@ -96,25 +96,13 @@
     "co-drtest05-07.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "connectives not allowed in facts"
+        "expected fact (list)"
       ]
     },
     "t64x-drtest05-07.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "connectives not allowed in facts"
-      ]
-    },
-    "co-drtest05-08.clp": {
-      "category": "intentional-invalid-fixture",
-      "contains": [
-        "predicate constraint translation: unknown function `connective`"
-      ]
-    },
-    "t64x-drtest05-08.clp": {
-      "category": "intentional-invalid-fixture",
-      "contains": [
-        "predicate constraint translation: unknown function `connective`"
+        "expected fact (list)"
       ]
     },
     "co-drtest05-09.clp": {
@@ -144,25 +132,25 @@
     "co-drtest07-23.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "connectives not allowed in facts"
+        "expected fact (list)"
       ]
     },
     "t64x-drtest07-23.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "connectives not allowed in facts"
+        "expected fact (list)"
       ]
     },
     "co-drtest08-46.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "expected fact (list)"
+        "Check appropriate syntax for construct name"
       ]
     },
     "t64x-drtest08-46.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "expected fact (list)"
+        "Check appropriate syntax for construct name"
       ]
     },
     "co-drtest08-48.clp": {
