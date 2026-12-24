@@ -27,7 +27,13 @@ of persisting a handle. See [host-api.md](host-api.md).
 
 ## Versions and application updates
 
-The current schema is 21. The configuration retains the limit on partial matches
+The current schema is 22. ASCII symbols and strings are stored as text, like UTF-8
+ones, and restoration rejects text that is not ASCII. The stored declarations of
+ordered relations name every module that uses one, because each of them can
+conflict with an import. Schema 21 stored ASCII text as arrays of numbers and only
+the first module of each relation, and is rejected with `UnsupportedVersion(21)`.
+
+The configuration retains the limit on partial matches
 (`EngineConfig::max_partial_matches`), which applies to the restored engine as
 well. Schema 20 lacks it and is rejected with
 `UnsupportedVersion(20)`.
@@ -172,7 +178,7 @@ Every format uses the same binary envelope, including JSON:
 | Bytes | Meaning |
 | --- | --- |
 | 0–7 | Magic `FERRIC\0S` |
-| 8–9 | Little-endian schema version (`21`) |
+| 8–9 | Little-endian schema version (`22`) |
 | 10 | Codec: JSON `1`, CBOR `2` (`0`, `3`, `4` were removed codecs) |
 | 11 | Capability flags (`0`; unknown flags are rejected) |
 | 12–19 | Little-endian payload byte length |
@@ -189,9 +195,9 @@ Supported persistence bounds are 16 MiB including the envelope, 128 Serde nestin
 levels, and 4,194,304 Serde decode steps across the whole payload. The step budget
 is derived from the configured byte cap (one step per four maximum bytes), not
 from the size of the particular input. Scalars, options, enums, containers and
-map keys consume steps. Struct field names, enum tags, newtype wrappers and the
-bytes of ASCII-mode strings do not, because decoding them cannot take more memory
-than the input that spells them. This is a work bound, not a count of facts or an
+map keys consume steps, a string one step whatever its length. Struct field names,
+enum tags and newtype wrappers do not, because decoding them cannot take more
+memory than the input that spells them. This is a work bound, not a count of facts or an
 exact heap-memory allowance. Ignored fields consume the same budget.
 Facts, join tokens and rules average five bytes or more per step, so snapshots
 made of them reach the byte cap first, even when most values are repeated symbols

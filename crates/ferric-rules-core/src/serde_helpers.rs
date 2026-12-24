@@ -4,6 +4,92 @@
 //! `#[serde(with = "...")]` on fields whose types lack `Serialize`/`Deserialize`
 //! impls (e.g. `FxHashMap`, `FxHashSet` from `rustc-hash`).
 
+/// Serialize/deserialize ASCII bytes as text, one byte for each character.
+///
+/// A derived `Box<[u8]>` is a sequence of numbers. Both directions reject bytes
+/// that are not ASCII.
+pub mod ascii_text {
+    use serde::de::{Deserialize, Deserializer, Error as _};
+    use serde::ser::{Error as _, Serialize, Serializer};
+
+    const NOT_ASCII: &str = "non-ASCII text in an ASCII string";
+
+    struct AsciiText<B>(B);
+
+    impl<B: AsRef<[u8]>> Serialize for AsciiText<B> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serialize(self.0.as_ref(), serializer)
+        }
+    }
+
+    impl<'de> Deserialize<'de> for AsciiText<Box<[u8]>> {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserialize(deserializer).map(Self)
+        }
+    }
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        match std::str::from_utf8(bytes) {
+            Ok(text) if text.is_ascii() => serializer.serialize_str(text),
+            _ => Err(S::Error::custom(NOT_ASCII)),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Box<[u8]>, D::Error> {
+        let text = Box::<str>::deserialize(deserializer)?;
+        if !text.is_ascii() {
+            return Err(D::Error::custom(NOT_ASCII));
+        }
+        Ok(text.into_boxed_bytes())
+    }
+
+    /// Serialize/deserialize `Vec<Box<[u8]>>` as `Vec<str>`.
+    pub mod vec {
+        use super::{AsciiText, Deserialize, Deserializer, Serializer};
+
+        pub fn serialize<S: Serializer>(
+            strings: &[Box<[u8]>],
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(strings.iter().map(AsciiText))
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Vec<Box<[u8]>>, D::Error> {
+            let strings: Vec<AsciiText<Box<[u8]>>> = Vec::deserialize(deserializer)?;
+            Ok(strings.into_iter().map(|text| text.0).collect())
+        }
+    }
+
+    /// Serialize/deserialize `FxHashMap<Box<[u8]>, V>` as `Vec<(str, V)>`.
+    pub mod fx_hash_map {
+        use super::{AsciiText, Deserialize, Deserializer, Serialize, Serializer};
+        use rustc_hash::FxHashMap;
+
+        #[allow(clippy::implicit_hasher)]
+        pub fn serialize<V: Serialize, S: Serializer>(
+            map: &FxHashMap<Box<[u8]>, V>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(map.iter().map(|(key, value)| (AsciiText(key), value)))
+        }
+
+        pub fn deserialize<'de, V: Deserialize<'de>, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<FxHashMap<Box<[u8]>, V>, D::Error> {
+            let entries: Vec<(AsciiText<Box<[u8]>>, V)> = Vec::deserialize(deserializer)?;
+            let count = entries.len();
+            let map: FxHashMap<_, _> = entries
+                .into_iter()
+                .map(|(key, value)| (key.0, value))
+                .collect();
+            super::super::check_unique::<D::Error>(count, map.len())?;
+            Ok(map)
+        }
+    }
+}
+
 /// Serialize/deserialize `FxHashMap<K, V>` as `Vec<(K, V)>`.
 pub mod fx_hash_map {
     use rustc_hash::FxHashMap;

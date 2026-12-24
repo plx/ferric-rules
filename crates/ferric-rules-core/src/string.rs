@@ -14,8 +14,10 @@ use crate::encoding::{EncodingError, StringEncoding};
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FerricString {
-    /// ASCII-only string (all bytes are in 0..=127).
-    Ascii(Box<[u8]>),
+    /// ASCII-only string (all bytes are in 0..=127). Snapshots store it as text.
+    Ascii(
+        #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::ascii_text"))] Box<[u8]>,
+    ),
     /// UTF-8 string.
     Utf8(Box<str>),
 }

@@ -15,11 +15,11 @@ updating it, is a finding.
     `ActionError` (through stored action diagnostics), `EngineConfig`,
     `OutputRouter`, `ModuleRegistry`, template, rule and function metadata, core
     Rete types, and parser AST types stored in function bodies.
-  - Modifying `tests/fixtures/snapshots/legacy-raw.cbor`, or the `schema-N.cbor`
-    of a superseded schema, is also Important. Those bytes are frozen: replacing
+  - Modifying `tests/fixtures/snapshots/legacy-raw.cbor`, or a `.cbor` file of a
+    superseded schema, is also Important. Those bytes are frozen: replacing
     one would hide an incompatible layout change. Only the current-schema
-    fixture may be regenerated, with its ignored regeneration test, after an
-    intentional change to its unreleased layout (see the fixture README).
+    fixtures may be regenerated, with their ignored regeneration test, after an
+    intentional change to their unreleased layout (see the fixture README).
 - **Restored state lost, unchecked or executed.**
   - A new `Engine` field that `into_engine` sets to a default must be genuinely
     transient (host-session state or an active-evaluation scope). Otherwise
@@ -138,7 +138,9 @@ updating it, is a finding.
   A function recognized but not dispatchable is a common miss.
 
 - **Snapshot schema bump checklist.**
-  - A new `schema-N.clp` / `schema-N.cbor` pair with a resume test.
+  - A new `schema-N.clp` / `schema-N.cbor` pair from a default (UTF-8) engine and
+    a `schema-N-ascii.clp` / `schema-N-ascii.cbor` pair from an ASCII-mode one,
+    each with a resume test. Neither shows a changed layout of the other's text.
   - A test that schema N−1 is rejected.
   - The fixture README.
   - `docs/snapshots.md`: the current-schema sentence, the envelope table row and

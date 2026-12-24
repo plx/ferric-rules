@@ -452,9 +452,16 @@ engines that do not use it. See
   `EngineError.native` with code 16.
 - In `ferric-rules-core`, `ReteNetwork::set_partial_match_limit` sets the limit.
 
+## Pre-1.0 snapshot schema 22
+
+Snapshots are written with schema 22. Schema 21 snapshots are rejected with
+`UnsupportedVersion(21)` because ASCII symbols and strings are now stored as text
+instead of arrays of numbers, and because the stored declarations of ordered
+relations now name every module that uses one.
+
 ## Pre-1.0 snapshot schema 21
 
-Snapshots are written with schema 21. Schema 20 snapshots are rejected with
+Schema 20 snapshots are rejected with
 `UnsupportedVersion(20)` because the engine configuration now stores the limit on
 partial matches, which a restored engine keeps.
 
@@ -1276,13 +1283,14 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 21); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 22); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
   schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13,
-  schema-14, schema-15, schema-16, schema-17, schema-18, schema-19 and schema-20
-  snapshots are rejected explicitly. Export durable application data through the
-  producing version before upgrading; see [snapshots.md](snapshots.md).
+  schema-14, schema-15, schema-16, schema-17, schema-18, schema-19, schema-20
+  and schema-21 snapshots are rejected explicitly. Export durable application
+  data through the producing version before upgrading; see
+  [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.
   Python `None`, Node `null`, and Swift `.void` cannot be stored in facts.

@@ -10,9 +10,8 @@ pub(super) const MAX_DEPTH: usize = 128;
 // which facts, joins and rules reach first: they average five bytes or more per
 // step. This limit bounds forged payloads of one-byte elements.
 // The operations marked `free` below cannot amplify the input. A newtype wrapper
-// always holds another operation; an identifier (a struct field name or an enum
-// tag) allocates nothing; a `u8` is a character of an ASCII-mode string, which
-// takes one byte in memory and at least one in the payload.
+// always holds another operation, and an identifier (a struct field name or an
+// enum tag) allocates nothing.
 pub(super) const MAX_STEPS: usize = super::MAX_SNAPSHOT_BYTES / 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,7 +158,7 @@ impl<'de, D: de::Deserializer<'de>> de::Deserializer<'de> for Decoder<'_, D> {
     forward!(deserialize_i32);
     forward!(deserialize_i64);
     forward!(deserialize_i128);
-    forward!(free deserialize_u8);
+    forward!(deserialize_u8);
     forward!(deserialize_u16);
     forward!(deserialize_u32);
     forward!(deserialize_u64);

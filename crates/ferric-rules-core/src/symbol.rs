@@ -54,8 +54,15 @@ pub(crate) enum SymbolId {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SymbolTable {
     /// ASCII symbols (used in `Ascii` and `AsciiSymbolsUtf8Strings` modes)
-    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
+    #[cfg_attr(
+        feature = "serde",
+        serde(with = "crate::serde_helpers::ascii_text::fx_hash_map")
+    )]
     pub(crate) ascii_to_id: HashMap<Box<[u8]>, u32>,
+    #[cfg_attr(
+        feature = "serde",
+        serde(with = "crate::serde_helpers::ascii_text::vec")
+    )]
     pub(crate) ascii_strings: Vec<Box<[u8]>>,
 
     /// UTF-8 symbols (used in `Utf8` mode)

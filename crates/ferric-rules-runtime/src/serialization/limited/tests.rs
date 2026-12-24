@@ -101,11 +101,13 @@ fn names_tags_and_newtypes_cost_no_steps() {
 }
 
 #[test]
-fn string_bytes_cost_no_steps() {
+fn a_string_costs_one_step_and_a_byte_array_one_for_each_element() {
     for &format in SerializationFormat::ALL {
+        let bytes = encode(&"x".repeat(100), format).unwrap();
+        assert!(decode_with_limits::<String, 1, 8>(&bytes, format).is_ok());
         let bytes = encode(&vec![b'x'; 100], format).unwrap();
-        assert!(decode_with_limits::<Vec<u8>, 1, 8>(&bytes, format).is_ok());
-        assert_limit::<Vec<u16>, 100, 8>(&bytes, format);
+        assert!(decode_with_limits::<Vec<u8>, 101, 8>(&bytes, format).is_ok());
+        assert_limit::<Vec<u8>, 100, 8>(&bytes, format);
     }
 }
 
