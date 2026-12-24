@@ -12,6 +12,8 @@ import typer
 from rich.console import Console
 
 from ferric_tools._manifest import save_manifest
+from ferric_tools._paths import ferric_bin as default_ferric_bin
+from ferric_tools._paths import repo_root
 from ferric_tools._subprocess import parallel_run
 
 app = typer.Typer(help="Sweep generated segments with expected-failure classification.")
@@ -19,8 +21,6 @@ console = Console(stderr=True)
 
 
 def load_expectations(path: Path) -> dict:
-    if not path.exists():
-        return {"entries": {}, "groups": []}
     with path.open("r", encoding="utf-8") as f:
         payload = json.load(f)
     entries = payload.get("entries", {})
@@ -111,23 +111,27 @@ def main(
         typer.Option(help="Path to ferric binary"),
     ] = None,
 ) -> None:
-    """Sweep generated segments with expected-failure classification."""
-    seg_dir = Path(segments_dir)
+    """Sweep generated segments with expected-failure classification.
+
+    Relative paths start at the repository root, wherever the command runs.
+    """
+    root = repo_root()
+    seg_dir = root / segments_dir
     if not seg_dir.is_dir():
         console.print(f"[red]error:[/] segments directory not found: {seg_dir}")
         raise typer.Exit(2)
 
-    expectations_path = Path(expectations)
+    expectations_path = root / expectations
+    if not expectations_path.is_file():
+        console.print(f"[red]error:[/] expectations file not found: {expectations_path}")
+        raise typer.Exit(2)
     expect_data = load_expectations(expectations_path)
 
-    if ferric_bin:
-        ferric_cmd = [ferric_bin, "check"]
-    else:
-        debug_bin = Path("target/debug/ferric")
-        if debug_bin.exists():
-            ferric_cmd = [str(debug_bin), "check"]
-        else:
-            ferric_cmd = ["cargo", "run", "-q", "-p", "ferric-rules-cli", "--", "check"]
+    binary = root / ferric_bin if ferric_bin else default_ferric_bin(release=False)
+    if not binary.is_file():
+        console.print(f"[red]error:[/] ferric binary not found: {binary}")
+        raise typer.Exit(2)
+    ferric_cmd = [str(binary), "check"]
 
     files = sorted(seg_dir.glob("*.clp"))
     if not files:
@@ -176,7 +180,7 @@ def main(
             print(f"{n:3d}  {sig}")
 
     if json_out:
-        out_path = Path(json_out)
+        out_path = root / json_out
         out_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "segments_dir": str(seg_dir),
