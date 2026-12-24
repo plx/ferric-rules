@@ -356,6 +356,7 @@ pub(crate) fn validate_call(call: &FunctionCall) -> Result<(), String> {
         ("assert", None) => Some("assert command"),
         ("bind", Some(ActionExpr::Variable(..) | ActionExpr::GlobalVariable(..))) => None,
         ("bind", _) => Some("bind function"),
+        ("return", _) if call.args.len() > 1 => Some("return function"),
         _ => None,
     };
     if let Some(form) = malformed {

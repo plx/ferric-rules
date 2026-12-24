@@ -268,6 +268,8 @@ These used to load, and such rules could fire. CLIPS rejects them too:
   member of a surrounding fact query (`[FACTQPSR3]`).
 - A `switch` with a `case` after its `default` (`[PRNTUTIL2]`). Put the default last. A
   `case` may now have no actions, as in `(case 1 then)`; it returns `FALSE`.
+- A `return` in a deffacts (`[PRCDRPSR2]`), which made every reset fail, and a
+  `return` with more than one value (`[PRNTUTIL2]`).
 - A pattern or fact `initial-fact` with a field. It used to declare an ordered
   relation.
 - A pattern in which a single-valued slot has to equal a `$?` variable of a

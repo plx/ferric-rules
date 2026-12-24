@@ -391,6 +391,18 @@ fn a_rejected_construct_declares_the_relations_before_the_error() {
             "(defrule r ?f <- (p) => (modify ?f (m (assert (a 1)) = 3)) (assert (b 1)))",
             "a",
         ),
+        (
+            "(deffacts d (a (assert (b 1)) (if TRUE then (return 1)) (assert (c 1))) (d 1))",
+            "a b",
+        ),
+        (
+            "(deffunction f () (return (assert (a 1)) (assert (b 1))) (assert (c 1)))",
+            "a",
+        ),
+        (
+            "(defrule r => (while TRUE do (assert (a 1)) (break (assert (b 1)))))",
+            "a",
+        ),
     ] {
         let mut engine = engine(
             "(deftemplate p (slot s) (slot i (type INTEGER)) (multislot m) (multislot if))

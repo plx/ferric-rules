@@ -19108,6 +19108,50 @@
         "deffunction",
         "float"
       ]
+    },
+    {
+      "path": "facts/543_return_in_deffacts_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "return",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/543_nested_return_in_deffacts_slot_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "deftemplate",
+        "return",
+        "if",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/543_facts_named_like_loop_control.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "deftemplate",
+        "return",
+        "break",
+        "ordered-fact",
+        "assert"
+      ]
+    },
+    {
+      "path": "procedural/543_return_with_two_values_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "return",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
     }
   ]
 }

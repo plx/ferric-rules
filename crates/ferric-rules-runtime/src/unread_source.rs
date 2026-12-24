@@ -466,6 +466,12 @@ impl<'a> Reader<'a> {
                 start.offset,
                 "[PRCDRPSR2] The break function not valid in this context.",
             ),
+            ("return", _) if call.args.len() > 1 => {
+                self.syntax_error_at(expression_span(&call.args[1]).start.offset);
+            }
+            ("break", Some(extra)) => {
+                self.syntax_error_at(expression_span(extra).start.offset);
+            }
             ("bind", Some(ActionExpr::GlobalVariable(global, span)))
                 if !self.engine.sees_global(global, self.module) =>
             {

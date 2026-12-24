@@ -396,14 +396,7 @@ impl Engine {
         self.reading(Source::Expressions(expressions), module, |engine| {
             expressions
                 .iter()
-                .map(|expression| {
-                    engine.validate_source_default_control(
-                        expression,
-                        module,
-                        "template default",
-                    )?;
-                    engine.prepare_field(expression, module, false)
-                })
+                .map(|expression| engine.prepare_field(expression, module, false))
                 .collect()
         })
     }
@@ -419,7 +412,6 @@ impl Engine {
         // template, whether or not the assertion runs.
         let source = Source::Expressions(std::slice::from_ref(expression));
         self.reading_first_error(source, module, |engine| {
-            engine.validate_source_default_control(expression, module, "eval")?;
             engine.prepare_field(expression, module, false)
         })
     }
@@ -454,7 +446,7 @@ impl Engine {
         context: &str,
         top_level: bool,
     ) -> Result<RuntimeExpr, LoadError> {
-        self.validate_source_default_control(expression, module, context)?;
+        self.refuse_return(expression, module)?;
         crate::callable_validation::validate_iterator_binds_with_templates(
             std::slice::from_ref(expression),
             &|name| self.resolve_template_id(name, module).is_ok(),
@@ -488,7 +480,7 @@ impl Engine {
         module: ModuleId,
     ) -> Result<RuntimeExpr, LoadError> {
         self.check_asserted_facts(expression, module)?;
-        self.validate_source_default_control(expression, module, "salience")?;
+        self.refuse_return(expression, module)?;
         // Salience is evaluated immediately. An unbound local fails when read,
         // preserving any preceding expression effects, as CLIPS does.
         crate::callable_validation::validate_iterator_binds_with_templates(
@@ -508,12 +500,8 @@ impl Engine {
             .map_err(|error| LoadError::Compile(format!("salience: {error}")))
     }
 
-    fn validate_source_default_control(
-        &self,
-        root: &ActionExpr,
-        module: ModuleId,
-        context: &str,
-    ) -> Result<(), LoadError> {
+    /// Refuse a `return` in an expression that no callable or rule runs.
+    fn refuse_return(&self, root: &ActionExpr, module: ModuleId) -> Result<(), LoadError> {
         let mut pending = vec![root];
         while let Some(expression) = pending.pop() {
             match expression {
@@ -521,7 +509,7 @@ impl Engine {
                     if call.name == "return" {
                         return Err(invalid_at(
                             call.span,
-                            &format!("[PRCDRPSR2] The return function is not valid in {context}."),
+                            "[PRCDRPSR2] The return function is not valid in this context.",
                         ));
                     }
                     pending.extend(crate::effects::evaluated_arguments(self, module, call));
@@ -540,6 +528,7 @@ impl Engine {
         module: ModuleId,
         allow_local_reads: bool,
     ) -> Result<RuntimeExpr, LoadError> {
+        self.refuse_return(expression, module)?;
         self.check_asserted_facts(expression, module)?;
         if !allow_local_reads {
             crate::variable_validation::check_closed_expression(

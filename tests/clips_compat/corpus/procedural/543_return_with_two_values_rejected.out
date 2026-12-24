@@ -1,0 +1,7 @@
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for return function.
+
+ERROR:
+(deffunction MAIN::f
+   ()
+   (return 1 2

@@ -1116,8 +1116,8 @@ introspection functions remain unsupported.
   defglobal initializers, in the definition's module. Loading a definition does not
   execute its expressions. A global may be defined after the deffacts, and
   replacing a called function affects the next reset. Template slot
-  expressions run in slot declaration order, as for `assert`. Local variables
-  and unknown calls are rejected during loading.
+  expressions run in slot declaration order, as for `assert`. Local variables,
+  unknown calls and `return` (`[PRCDRPSR2]`) are rejected during loading.
 - As in CLIPS, a definition cannot be replaced while a reset is running. When an
   expression that the reset evaluates tries to, with `build` or `load`, the
   definition stays and `[CSTRCPSR4]` is printed.
@@ -1502,7 +1502,7 @@ the return value; an empty body returns `FALSE`. `(return)` and
 `(return <expression>)` immediately unwind the current deffunction or
 generic-method call; an inner callable's return does not
 unwind its caller. A top-level return is an evaluation error. On a rule RHS,
-`return`, with or without a value, skips the remaining actions and, as in CLIPS,
+`return`, with or without one value, skips the remaining actions and, as in CLIPS,
 removes the topmost entry of the rule's module from the
 [focus stack](#focus-stack).
 
