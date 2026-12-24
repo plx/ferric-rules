@@ -304,13 +304,21 @@ impl<H: MatchHost> NetworkDrive<H> {
                 return;
             }
         }
-        let Some(BetaNode::Join { bindings, .. }) = self.beta.get_node(node) else {
+        let Some(BetaNode::Join {
+            bindings,
+            fact_binding,
+            ..
+        }) = self.beta.get_node(node)
+        else {
             return;
         };
-        let bindings = bindings.clone();
-        if let Some(extracted) =
+        let (bindings, address) = (bindings.clone(), self.bound_address(*fact_binding, fact_id));
+        if let Some(mut extracted) =
             self.extend_bindings(node, parent, fact_id, Some(lengths), &bindings)
         {
+            if let Some((variable, address)) = address {
+                extracted.set(variable, address);
+            }
             self.emit_join_match(node, parent, fact_id, extracted, Some(lengths.clone()));
         }
     }

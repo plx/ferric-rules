@@ -16904,6 +16904,19 @@
         "test",
         "predicate-constraint"
       ]
+    },
+    {
+      "path": "patterns/488_constraint_call_with_address.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "deffunction",
+        "pattern-address",
+        "join",
+        "multifield",
+        "not",
+        "test"
+      ]
     }
   ]
 }
