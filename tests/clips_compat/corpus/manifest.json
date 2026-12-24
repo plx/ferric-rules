@@ -18172,6 +18172,89 @@
         "defmethod",
         "type-restriction"
       ]
+    },
+    {
+      "path": "lifecycle/523_template_named_in_salience.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "redefinition",
+        "salience",
+        "build"
+      ],
+      "recoverable_build_notices": true
+    },
+    {
+      "path": "facts/523_address_default_static_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "slot-default",
+        "fact-address",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/523_address_default_multislot_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "slot-default",
+        "fact-address",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/523_address_default_derived_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "slot-default",
+        "fact-address",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/523_address_default_nested_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "slot-default",
+        "fact-address",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/523_address_default_uses.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "slot-default",
+        "fact-address"
+      ],
+      "commands": [
+        "(facts)"
+      ]
+    },
+    {
+      "path": "facts/523_address_default_assert_string.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "eval",
+        "slot-default",
+        "fact-address",
+        "runtime-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(eval \"(assert (pair (n 3)))\")",
+        "(facts)"
+      ]
     }
   ]
 }

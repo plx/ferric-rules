@@ -1496,6 +1496,16 @@ impl Engine {
                 return Err(error);
             }
         };
+        if facts
+            .iter()
+            .any(|fact| self.fact_inserts_address(fact, module))
+        {
+            self.symbol_table.restore(checkpoint);
+            return Err(Self::compile_error_at(
+                &definition.span,
+                "[PRNTUTIL6] Local variables can not be accessed by a deffacts construct: a slot that a fact omits defaults to a fact address",
+            ));
+        }
         self.registered_deffacts
             .retain(|entry| entry.module != module || entry.name != name);
         self.registered_deffacts
@@ -1550,7 +1560,9 @@ impl Engine {
         // A lexical error discards every expression, so recover the complete
         // facts before the first error from the source that precedes it. Of its
         // own errors, a stray `)` ends the file first; the others (an unclosed
-        // fact cut short) only bound the prefix.
+        // fact cut short) only bound the prefix. Without any, no fact is open
+        // at the lexical error.
+        let mut between_facts = false;
         let (expressions, cutoff) = match &mut first_error {
             None => (parsed.exprs, usize::MAX),
             Some(first) if !parsed.exprs.is_empty() => (parsed.exprs, first.span.start.offset),
@@ -1561,6 +1573,11 @@ impl Engine {
                     .errors
                     .into_iter()
                     .min_by_key(|error| error.span.start.offset);
+                between_facts = earlier.is_none()
+                    && matches!(
+                        first.kind,
+                        ParseErrorKind::UnexpectedCharacter | ParseErrorKind::UnterminatedString
+                    );
                 let cutoff = earlier
                     .as_ref()
                     .map_or(offset, |error| error.span.start.offset);
@@ -1586,38 +1603,22 @@ impl Engine {
             if expression.as_list().is_none() {
                 return Ok(count);
             }
-            let span = expression.span();
-            // Interpret each complete fact independently, keeping its original
-            // locations and retaining prior assertions if a later form fails.
-            let wrapper = SExpr::List(
-                vec![
-                    SExpr::Atom(Atom::Symbol("deffacts".to_owned()), span),
-                    SExpr::Atom(Atom::Symbol("__loaded_facts__".to_owned()), span),
-                    expression,
-                ],
-                span,
-            );
-            let interpreted = interpret_constructs(&[wrapper], &InterpreterConfig::default());
-            if let Some(error) = interpreted.errors.into_iter().next() {
-                return Err(LoadError::Interpret(error));
+            if !self.load_fact(expression)? {
+                return Ok(count);
             }
-            for construct in interpreted.constructs {
-                if let Construct::Facts(definition) = construct {
-                    for body in definition.facts {
-                        let prepared = self.prepare_fact_body(&body, true)?;
-                        self.with_active_fact(prepared.identity(), |engine| {
-                            let module = engine.module_registry.current_module();
-                            let fact = engine
-                                .evaluate_prepared_fact(&prepared, module)
-                                .map_err(LoadError::Compile)?;
-                            engine.assert_fact_internal(fact).map_err(LoadError::from)
-                        })?;
-                        count += 1;
-                    }
-                }
-            }
+            count += 1;
         }
         match first_error {
+            // So does a token with a lexical error that does not open a fact.
+            Some(error) if between_facts => {
+                read(self, None, error.span.start.offset);
+                if error.kind == ParseErrorKind::UnterminatedString {
+                    let notice = ScanNotice::UnterminatedString;
+                    self.globals
+                        .push_printout_event(notice.router().to_owned(), notice.text().to_owned());
+                }
+                Ok(count)
+            }
             // A stray closing parenthesis is another token that ends the file.
             Some(error) if error.kind != ParseErrorKind::UnexpectedCloseParen => {
                 // CLIPS reads the fact that has the error up to there, or to
@@ -1632,6 +1633,46 @@ impl Engine {
             }
             _ => Ok(count),
         }
+    }
+
+    /// Assert one fact of a fact file. Returns false for a fact that CLIPS takes
+    /// for the end of the file: a static default inserts a fact address.
+    fn load_fact(&mut self, fact: SExpr) -> Result<bool, LoadError> {
+        let span = fact.span();
+        // Interpret each complete fact independently, keeping its original
+        // locations and retaining prior assertions if a later form fails.
+        let wrapper = SExpr::List(
+            vec![
+                SExpr::Atom(Atom::Symbol("deffacts".to_owned()), span),
+                SExpr::Atom(Atom::Symbol("__loaded_facts__".to_owned()), span),
+                fact,
+            ],
+            span,
+        );
+        let interpreted = interpret_constructs(&[wrapper], &InterpreterConfig::default());
+        if let Some(error) = interpreted.errors.into_iter().next() {
+            return Err(LoadError::Interpret(error));
+        }
+        for construct in interpreted.constructs {
+            let Construct::Facts(definition) = construct else {
+                continue;
+            };
+            for body in definition.facts {
+                let prepared = self.prepare_fact_body(&body, true)?;
+                let module = self.module_registry.current_module();
+                if self.fact_inserts_address(&prepared, module) {
+                    return Ok(false);
+                }
+                self.with_active_fact(prepared.identity(), |engine| {
+                    let module = engine.module_registry.current_module();
+                    let fact = engine
+                        .evaluate_prepared_fact(&prepared, module)
+                        .map_err(LoadError::Compile)?;
+                    engine.assert_fact_internal(fact).map_err(LoadError::from)
+                })?;
+            }
+        }
+        Ok(true)
     }
 
     pub(crate) fn template_ref_parts(raw: &str) -> (Option<&str>, &str) {

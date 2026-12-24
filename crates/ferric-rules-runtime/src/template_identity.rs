@@ -4,7 +4,7 @@
 //! while any fact or construct depends on that identity; do not reinterpret
 //! previously loaded RHS forms using a newly installed template.
 
-use crate::actions::CompiledTestCondition;
+use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
 use crate::engine::Engine;
 use crate::evaluator::RuntimeExpr;
 use crate::fact_initializer::{PreparedFact, RuntimeExpressions};
@@ -92,6 +92,14 @@ impl Engine {
         {
             return true;
         }
+        let rule_uses = |info: &CompiledRuleInfo, module: ModuleId| {
+            info.actions
+                .iter()
+                .any(|action| self.call_uses_ordered_name(&action.call, module, name))
+                || self
+                    .salience_expression_naming(info, name, module)
+                    .is_some_and(|salience| self.expr_uses_ordered_name(&salience, module, name))
+        };
         let matches_fact = |fact: &Fact| matches!(fact, Fact::Ordered(fact) if self.resolve_core_symbol(fact.relation).is_some_and(|raw| Self::ordered_relation_name_is(raw, name)));
         if self.fact_base.iter().any(|(_, entry)| matches_fact(&entry.fact))
             || self.rete.alpha.entry_types().any(|entry| {
@@ -118,11 +126,10 @@ impl Engine {
                     )
                 })
             // A rule that removed itself keeps running its actions.
-            || self.active_rules.iter().any(|(module, info)| {
-                info.actions
-                    .iter()
-                    .any(|action| self.call_uses_ordered_name(&action.call, *module, name))
-            })
+            || self
+                .active_rules
+                .iter()
+                .any(|(module, info)| rule_uses(info, *module))
         {
             return true;
         }
@@ -133,9 +140,7 @@ impl Engine {
                 let (Some(info), Some(module)) = (info, module) else {
                     return false;
                 };
-                info.actions
-                    .iter()
-                    .any(|action| self.call_uses_ordered_name(&action.call, *module, name))
+                rule_uses(info, *module)
                     || info.test_conditions.iter().any(|condition| {
                         let CompiledTestCondition::Expr(expression) = condition;
                         RuntimeExpressions::new(expression).any(|expression| {

@@ -55,6 +55,19 @@ impl RegisteredTemplate {
         self.slot_index.get(name).copied()
     }
 
+    /// Whether a slot that is not `supplied` has a static default with a fact
+    /// address in it.
+    pub(crate) fn defaults_to_address(&self, supplied: impl Fn(usize) -> bool) -> bool {
+        let is_address = |value: &Value| matches!(value, Value::FactAddress(_));
+        self.defaults.iter().enumerate().any(|(index, default)| {
+            let holds_address = match default {
+                Value::Multifield(fields) => fields.iter().any(is_address),
+                default => is_address(default),
+            };
+            holds_address && self.dynamic_defaults[index].is_none() && !supplied(index)
+        })
+    }
+
     /// Resolve named slot syntax before any value expression is evaluated.
     pub fn slot_overrides<'a>(
         &self,

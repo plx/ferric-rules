@@ -1,0 +1,7 @@
+f-0     (item (n 1))
+f-1     (initial-fact)
+f-2     (pair (copy <Fact-0>) (n 1))
+f-3     (pair (copy none) (n 2))
+f-4     (dynamic (copy <Fact-0>))
+f-5     (pair (copy <Fact-1>) (n 3))
+For a total of 6 facts.

@@ -3415,7 +3415,8 @@ mod tests {
         let mut engine = Engine::with_rules(
             "(deftemplate item (slot n))
              (deftemplate holder (slot address (type FACT-ADDRESS)))
-             (deffacts seed (item (n 1)) (item (n 2)) (holder))",
+             (deffacts seed (item (n 1)) (item (n 2)))
+             (defrule hold (declare (salience 1)) => (assert (holder)))",
         )
         .unwrap();
         engine

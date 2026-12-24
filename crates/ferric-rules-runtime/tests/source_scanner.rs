@@ -222,6 +222,45 @@ fn load_facts_writes_no_notice_past_the_error_in_a_rejected_fact() {
     }
 }
 
+/// A token that starts no fact ends the file quietly, also one with a lexical
+/// error. Within a fact the error stops the evaluation. All results are those of
+/// CLIPS 6.30, which keeps `(a 1)` for every file.
+#[test]
+fn load_facts_ends_the_file_at_a_lexical_error_between_facts() {
+    let open = "\n[SCANNER1] Encountered End-Of-File while scanning a string\n";
+    for (rest, notices) in [
+        ("\"open (b 2)", open),
+        ("\u{1} (b 2)", ""),
+        ("; \"comment\n\u{7f} (b \"open", ""),
+        ("99999999999999999999 \"open", ""),
+        ("word \"open", ""),
+        (") \"open", ""),
+    ] {
+        let (engine, _) = run_load_facts(&format!("(a 1) {rest}"), "");
+        assert_eq!(engine.get_output("t"), Some("TRUE\n"), "{rest:?}");
+        assert_eq!(
+            engine.get_output("werror").unwrap_or_default(),
+            notices,
+            "{rest:?}"
+        );
+        assert!(engine.action_diagnostics().is_empty(), "{rest:?}");
+        assert_eq!(engine.find_facts("a").unwrap().len(), 1, "{rest:?}");
+        assert!(engine
+            .find_facts("b")
+            .map_or(true, |facts| facts.is_empty()));
+    }
+    // An unclosed fact at the very start is an error as well.
+    for contents in ["(a 1", "(a \"open"] {
+        let (engine, _) = run_load_facts(contents, "");
+        assert_eq!(engine.action_diagnostics().len(), 1, "{contents:?}");
+    }
+    for rest in ["(b \"open", "(b \u{1} 2) (c 3)", "(b 1 (\"open"] {
+        let (engine, _) = run_load_facts(&format!("(a 1) {rest}"), "");
+        assert_eq!(engine.action_diagnostics().len(), 1, "{rest:?}");
+        assert_eq!(engine.find_facts("a").unwrap().len(), 1, "{rest:?}");
+    }
+}
+
 /// The notice precedes everything else the form writes, and text that the
 /// function does not read has none. All counts are those of CLIPS 6.30.
 #[test]

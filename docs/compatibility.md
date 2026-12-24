@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1686
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1693
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -983,7 +983,13 @@ TRUE)`, so it stores the `z` above, where Ferric stops the rule. A `deffacts`
 with such a value loads, and then fails each `(reset)` as an
 [evaluation error](#semantics) does.
 
-`(default <expression> ...)` evaluates once when the template is registered.
+`(default <expression> ...)` evaluates once when the template is registered. As in
+CLIPS 6.30, a fact that leaves out a slot whose static default is a fact address,
+or a multifield with one, is refused in some places: a `deffacts` with it does not
+load (`[PRNTUTIL6]`), `assert-string` (`[PRNTUTIL6]`) and `eval` (`[STRNGFUN2]`)
+stop the evaluation, and `load-facts` takes it for the end of the file. This
+includes the `<Dummy Fact>` that a `(type FACT-ADDRESS)` slot has by default.
+Supply the slot, use `default-dynamic`, or assert the fact from a rule.
 `(default-dynamic <expression> ...)` evaluates whenever an assertion omits that
 slot. Supplying a slot suppresses its dynamic default; `modify` and `duplicate`
 preserve unmodified source values. Function calls in a dynamic default resolve
@@ -2373,12 +2379,13 @@ The templates must already exist when loading their facts. A file that cannot
 be opened, a symbol `save-facts` mode other than `local` or `visible`, and a
 template selector that is not a symbol or names no matching template return
 `FALSE` and write a diagnostic, and evaluation continues. As in CLIPS, a lexical
-(such as an unterminated string), syntax, template, or value error in a fact
-file and a `save-facts` mode that is not a symbol stop the enclosing evaluation
-(an RHS halts the run); facts loaded before the bad one stay asserted. The first
-standalone token that does not open a fact, such as a word, number, string, or
-stray `)`, quietly ends the file, even before a later lexical error:
-`load-facts` returns `TRUE` and ignores the rest. Saving escapes strings for reloading; fact
+(such as an unterminated string), syntax, template, or value error within a fact
+of the file and a `save-facts` mode that is not a symbol stop the enclosing
+evaluation (an RHS halts the run); facts loaded before the bad one stay asserted.
+The first standalone token that does not open a fact, such as a word, number,
+string, or stray `)`, quietly ends the file: `load-facts` returns `TRUE` and
+ignores the rest. So does a character that starts no token, and an unterminated
+string between two facts, which prints a `[SCANNER1]` notice. Saving escapes strings for reloading; fact
 addresses remain the lossy quoted representation described above.
 
 `printout` writes a top-level STRING without quotes, and a multifield in

@@ -285,7 +285,17 @@ fn dynamic_source(
         .engine
         .prepare_eval_expression(&expression, module)
         .map_err(|error| failure(name, &error, span))?;
-    eval_detached(ctx, module, &std::sync::Arc::new(expression))
+    let expression = std::sync::Arc::new(expression);
+    if ctx.engine.expression_inserts_address(&expression, module) {
+        let reason = if name == "eval" {
+            "[STRNGFUN2] Some variables could not be accessed by the eval function"
+        } else {
+            "[PRNTUTIL6] Local variables can not be accessed by the assert-string function"
+        };
+        let reason = format!("{reason}: a slot that a fact omits defaults to a fact address");
+        return Err(failure(name, &reason, span));
+    }
+    eval_detached(ctx, module, &expression)
 }
 
 /// Why `assert-string` does not evaluate a fact.

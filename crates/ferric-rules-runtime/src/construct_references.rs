@@ -14,9 +14,18 @@ use crate::modules::ModuleId;
 use crate::template_identity::rule_lhs_expressions;
 
 impl Engine {
-    /// The salience expression in the source of a rule of `module`. It is
-    /// evaluated when the rule is defined and not kept anywhere else.
-    fn salience_expression(&self, definition: &str, module: ModuleId) -> Option<ActionExpr> {
+    /// The salience expression in the source of a rule of `module`, if it can name
+    /// `name`. It is evaluated when the rule is defined and not kept anywhere else.
+    pub(crate) fn salience_expression_naming(
+        &self,
+        rule: &CompiledRuleInfo,
+        name: &str,
+        module: ModuleId,
+    ) -> Option<ActionExpr> {
+        let definition = rule.source_definition.as_deref()?;
+        if !definition.contains(name) || !definition.contains("salience") {
+            return None;
+        }
         let form = parse_sexprs(definition, FileId(0)).exprs.pop()?;
         let items = form.as_list()?;
         // Read only the declarations. The rest of the rule can depend on what was
@@ -179,11 +188,8 @@ impl Engine {
             }) || info.test_conditions.iter().any(|condition| {
                 let CompiledTestCondition::Expr(expression) = condition;
                 RuntimeExpressions::new(expression).any(|expression| compiled(expression, module))
-            }) || info
-                .source_definition
-                .as_deref()
-                .filter(|definition| definition.contains(name))
-                .and_then(|definition| self.salience_expression(definition, module))
+            }) || self
+                .salience_expression_naming(info, name, module)
                 .is_some_and(|salience| source(vec![&salience], module))
         };
         self.rule_info

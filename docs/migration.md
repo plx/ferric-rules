@@ -212,8 +212,11 @@ These used to load and fail, or silently never match, when they ran:
 - A second `defmodule` for a module (`[CSTRCPSR4]`). It used to replace the
   import and export lists and make the module current. Only `MAIN` can be defined
   again, until it has an import or export list. To return to a module, define the
-  next construct with its qualified name, such as `(defrule A::r ...)`, or
-  evaluate `(set-current-module A)`.
+  next construct with its qualified name, such as `(defrule A::r ...)`.
+- A `deffacts` with a fact that leaves out a slot whose static default is a fact
+  address (`[PRNTUTIL6]`), such as a `(type FACT-ADDRESS)` slot without a default.
+  Supply the slot.
+
 These used to load, and such rules could fire. CLIPS rejects them too:
 
 - A pattern address whose name another pattern address (`[ANALYSIS1]`) or an
@@ -791,6 +794,9 @@ silent before and still return the same values:
   `ppdefrule` prints `[ARGACCES4]`. Many other built-ins now run with a count that a
   direct call rejects: `(funcall +)` is `0`. All of these previously stopped the
   rule.
+- `load-facts` ends the file at a lexical error between two facts and returns
+  `TRUE`, printing `[SCANNER1]` for an unterminated string. It previously stopped
+  the rule.
 
 ## Pre-1.0 retract targets
 

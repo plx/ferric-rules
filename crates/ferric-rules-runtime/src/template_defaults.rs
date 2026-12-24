@@ -2,9 +2,10 @@
 
 use ferric_rules_core::binding::{BindingSet, VarMap};
 use ferric_rules_core::Value;
-use ferric_rules_parser::SlotType;
+use ferric_rules_parser::{ActionExpr, FunctionCall, SlotType};
 
 use crate::evaluator::{self, CallableLocals, EvalContext, EvalError, RuntimeExpr};
+use crate::fact_initializer::{PreparedFact, RuntimeExpressions};
 use crate::modules::ModuleId;
 use crate::templates::{DynamicSlotDefault, RegisteredTemplate};
 use crate::Engine;
@@ -335,5 +336,77 @@ impl Engine {
         }
         self.flush_expression_output();
         result
+    }
+}
+/// Facts whose omitted slots get a fact address from a static default.
+///
+/// CLIPS inserts a static default when it parses a fact, and its check for local
+/// variables also objects to a fact address there. So it refuses such a fact in a
+/// deffacts, `assert-string`, `eval` and a fact file, while an `assert` in a rule
+/// or callable has no such check.
+impl Engine {
+    /// Whether `fact`, or an assertion in one of its fields, is such a fact.
+    pub(crate) fn fact_inserts_address(&self, fact: &PreparedFact, module: ModuleId) -> bool {
+        let inserts = match fact {
+            PreparedFact::Ordered { .. } => false,
+            PreparedFact::Template { template_id, slots } => self
+                .template_defs
+                .get(*template_id)
+                .is_some_and(|template| {
+                    template.defaults_to_address(|index| {
+                        slots.iter().any(|(supplied, _)| *supplied == index)
+                    })
+                }),
+        };
+        inserts
+            || fact
+                .expressions()
+                .any(|expression| self.expression_inserts_address(expression, module))
+    }
+
+    /// Whether `expression` asserts such a fact.
+    pub(crate) fn expression_inserts_address(
+        &self,
+        expression: &RuntimeExpr,
+        module: ModuleId,
+    ) -> bool {
+        RuntimeExpressions::new(expression).any(|expression| {
+            let RuntimeExpr::EffectCall { call, .. } = expression else {
+                return false;
+            };
+            let mut calls = vec![&**call];
+            while let Some(call) = calls.pop() {
+                if call.name == "assert" && self.assertion_inserts_address(call, module) {
+                    return true;
+                }
+                let mut pending = crate::effects::evaluated_arguments(self, module, call);
+                while let Some(expression) = pending.pop() {
+                    if let ActionExpr::FunctionCall(call) = expression {
+                        calls.push(call);
+                    } else {
+                        expression.push_children(&mut pending);
+                    }
+                }
+            }
+            false
+        })
+    }
+
+    fn assertion_inserts_address(&self, call: &FunctionCall, module: ModuleId) -> bool {
+        call.args.iter().any(|fact| {
+            let ActionExpr::FunctionCall(fact) = fact else {
+                return false;
+            };
+            let Ok(id) = self.resolve_template_id(&fact.name, module) else {
+                return false;
+            };
+            let template = &self.template_defs[id];
+            template.defaults_to_address(|index| {
+                fact.args.iter().any(|slot| {
+                    matches!(slot, ActionExpr::FunctionCall(slot)
+                        if template.slot_index(&slot.name) == Some(index))
+                })
+            })
+        })
     }
 }
