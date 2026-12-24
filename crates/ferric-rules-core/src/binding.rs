@@ -122,6 +122,15 @@ impl BoundSlots {
     }
 }
 
+/// The slot at a place, with `None` for the address of the fact.
+impl std::ops::Index<usize> for BoundSlots {
+    type Output = Option<SlotIndex>;
+
+    fn index(&self, place: usize) -> &Option<SlotIndex> {
+        &self.slots[place]
+    }
+}
+
 impl FromIterator<Option<SlotIndex>> for BoundSlots {
     fn from_iter<I: IntoIterator<Item = Option<SlotIndex>>>(slots: I) -> Self {
         let mut bound = Self::default();

@@ -72,12 +72,8 @@ fn assert_equivalent(
         }
         ControlFlow::<()>::Continue(())
     });
-    let extracted: BoundSlots = (0..plan.logical_width())
-        .map(|index| Some(SlotIndex::Ordered(index)))
-        .collect();
-    let search = |after: Option<&[usize]>, size| {
-        sequence_matches(fact, parent, tests, (&extracted, None), plan, after, size)
-    };
+    let search =
+        |after: Option<&[usize]>, size| sequence_matches(fact, parent, tests, plan, after, size);
     let SplitMatches {
         matches: actual,
         next,
@@ -91,20 +87,23 @@ fn assert_equivalent(
             let batch = search(after.map(SmallVec::as_slice), size);
             assert!(batch.matches.len() <= size);
             assert_eq!(batch.next > 0, batch.matches.len() == size);
-            resumed.extend(batch.matches.into_iter().map(|(_, lengths)| lengths));
+            resumed.extend(batch.matches);
             if batch.next == 0 {
                 break;
             }
         }
-        let all: Vec<_> = actual.iter().map(|(_, lengths)| lengths.clone()).collect();
-        assert_eq!(resumed, all, "{fact:?}, {tests:?}");
+        assert_eq!(resumed, actual.to_vec(), "{fact:?}, {tests:?}");
     }
     assert_eq!(actual.len(), expected.len(), "{fact:?}, {tests:?}");
-    for ((bound, lengths), (expected_lengths, values)) in actual.iter().zip(&expected) {
+    let id = slotmap::SlotMap::<FactId, ()>::with_key().insert(());
+    let mut fact_values = FactValues::default();
+    for (lengths, (expected_lengths, values)) in actual.iter().zip(&expected) {
         assert_eq!(lengths, expected_lengths, "split order changed");
-        assert_eq!(bound.len(), values.len());
-        for (actual, expected) in bound.iter().zip(values) {
-            assert!(actual.as_ref().unwrap().structural_eq(expected));
+        let places = plan.places(lengths);
+        assert_eq!(places.len(), values.len());
+        for (place, expected) in places.into_iter().zip(values) {
+            let actual = fact_values.get(id, fact, place).unwrap();
+            assert!(actual.structural_eq(expected));
         }
         let split = plan.project(fact, lengths).unwrap();
         assert!(split_matches(&split, parent, tests, plan));

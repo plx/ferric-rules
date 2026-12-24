@@ -15,10 +15,8 @@ use smallvec::SmallVec;
 
 use super::{
     AlphaEntryType, AlphaMemory, AlphaMemoryId, BetaMemory, BetaMemoryId, BetaNode, BoundField,
-    Fact, FactId, MatchHost, NetworkDrive, NodeId, PatternNodeId, Place, SlotIndex, Timestamp,
-    TokenId, Value, ValueRef,
+    Fact, FactId, MatchHost, NetworkDrive, NodeId, PatternNodeId, Place, Timestamp, TokenId,
 };
-use crate::beta::LateBinding;
 use crate::pattern_network::LatePattern;
 use crate::pattern_walk::{translate_lengths, WalkPlan, WalkTree};
 
@@ -207,38 +205,34 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// Add what the new rule reads to the existing matches of the joins that did
     /// not bind it before. Joins that bind it already do this as they match.
     fn bind_late_values(&mut self) {
-        for LateBinding { field, slot } in std::mem::take(&mut self.beta.late_bindings) {
-            let matches = self
-                .find_memory_for_node(field.node)
-                .and_then(|memory| self.beta.get_memory(memory));
+        let mut joins = std::mem::take(&mut self.beta.late_bindings);
+        joins.sort_unstable_by_key(|join| join.0);
+        joins.dedup();
+        for join in joins {
+            let Some(BetaNode::Join {
+                bindings, memory, ..
+            }) = self.beta.get_node(join)
+            else {
+                continue;
+            };
+            let bindings = Arc::clone(bindings);
+            let matches = self.beta.get_memory(*memory);
             let matches: Vec<TokenId> = matches.into_iter().flat_map(BetaMemory::iter).collect();
-            for token in matches {
-                let value = self.late_value(field.node, slot, token);
-                if let Some(token) = self.token_store.tokens.get_mut(token) {
-                    // A join binds its slots in the order of the installation, and so
-                    // do the late ones.
-                    debug_assert_eq!(token.values.len(), field.index as usize);
-                    token.values.push(value);
+            for id in matches {
+                let lengths = self.token_store.sequence_matches.get(id).cloned();
+                let Some(token) = self.token_store.tokens.get_mut(id) else {
+                    continue;
+                };
+                let mut values = std::mem::take(&mut token.values);
+                if let Some(fact) = token.fact {
+                    let binds = (join, &*bindings);
+                    self.bind_values(binds, fact, lengths.as_ref(), None, &mut values);
+                }
+                if let Some(token) = self.token_store.tokens.get_mut(id) {
+                    token.values = values;
                 }
             }
         }
-    }
-
-    /// The field that a match of a join binds, or the address of its fact.
-    fn late_value(
-        &self,
-        join: NodeId,
-        slot: Option<SlotIndex>,
-        token: TokenId,
-    ) -> Option<ValueRef> {
-        let fact = self.token_store.get(token)?.fact?;
-        let Some(slot) = slot else {
-            let address = self.host.fact_address(fact)?;
-            return Some(ValueRef::new(Value::FactAddress(address)));
-        };
-        let lengths = self.token_store.sequence_matches.get(token);
-        let view = self.view(join, fact, lengths)?;
-        Some(ValueRef::new(view.get(slot)?.clone()))
     }
 
     /// The pattern nodes that only nodes from `first_new_node` on are entered from.

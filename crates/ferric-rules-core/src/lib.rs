@@ -27,6 +27,7 @@
 
 mod tracing_support;
 
+mod fact_values;
 mod ordered_set;
 
 #[cfg(feature = "serde")]

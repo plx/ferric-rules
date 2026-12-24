@@ -100,6 +100,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             self.release_listed_facts(splits);
         }
         self.alpha.retract_fact(fact_id, fact);
+        self.fact_values.remove(fact_id);
 
         let mut transitions = Vec::new();
         let releases = self.withdraw_results(&removed);

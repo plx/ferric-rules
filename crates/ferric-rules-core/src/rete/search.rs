@@ -15,8 +15,8 @@
 use smallvec::SmallVec;
 
 use super::{
-    any_split_matches, check_join, indexable_tests, AlphaMemoryId, AtomKey, BetaNode, FactId,
-    HeldValues, MatchHost, NetworkDrive, NodeId, PatternNodeId, SlotIndex, SplitLengths,
+    any_split_matches, check_join, indexable_tests, AlphaMemoryId, AtomKey, BetaNode, BoundValues,
+    FactId, HeldValues, MatchHost, NetworkDrive, NodeId, PatternNodeId, SlotIndex, SplitLengths,
     TestOutcome, TokenId, Withdrawal,
 };
 
@@ -351,11 +351,11 @@ impl<H: MatchHost> NetworkDrive<H> {
             Some(search) if search.matching.is_some() => std::sync::Arc::clone(search),
             _ => return outcome,
         };
-        let Some(own) = self.bound_values(node, fact_id, lengths, &search.bindings) else {
-            return TestOutcome::Fail;
-        };
         let tests = search.matching.as_ref();
         tests.map_or(TestOutcome::Pass, |tests| {
+            let mut own = BoundValues::new();
+            let binds = (node, &search.bindings);
+            self.bind_values(binds, fact_id, lengths, Some(tests), &mut own);
             self.run_host_tests(tests, node, parent, None, &own)
         })
     }

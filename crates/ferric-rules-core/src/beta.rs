@@ -492,6 +492,13 @@ pub struct RuleVariables {
 }
 
 impl RuleVariables {
+    /// The places among what a node binds that the rule reads.
+    pub(crate) fn places_at(&self, node: NodeId) -> impl Iterator<Item = usize> + '_ {
+        let fields = self.fields.iter().map(|&(_, field)| field);
+        let fields = fields.filter(move |field| field.node == node);
+        fields.map(|field| field.index as usize)
+    }
+
     /// The variables, by the rule's numbers in ascending order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = VarId> + '_ {
         self.fields.iter().map(|&(variable, _)| variable)
@@ -783,18 +790,10 @@ pub struct BetaNetwork {
     pub(crate) next_exists_memory_id: u32,
     /// The nodes that each alpha memory feeds, by the pattern that enters them.
     pub(crate) patterns: PatternNetwork,
-    /// What a rule being installed made joins bind although they have matches
-    /// already. Priming the rule adds the bindings and empties the list.
+    /// The joins that a rule being installed made bind more although they have matches
+    /// already. Priming the rule adds the values and empties the list.
     #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) late_bindings: Vec<LateBinding>,
-}
-
-/// A binding that the existing matches of a join lack.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LateBinding {
-    pub(crate) field: BoundField,
-    /// The slot to bind, or `None` for the address of the matched fact.
-    pub(crate) slot: Option<SlotIndex>,
+    pub(crate) late_bindings: Vec<NodeId>,
 }
 
 impl BetaNetwork {
@@ -1150,11 +1149,13 @@ impl BetaNetwork {
             Some(index) => (index, false),
             None => Arc::make_mut(bindings).add(slot),
         };
-        let field = BoundField { node: join, index };
-        if new && !self.memories[memory.0 as usize].is_empty() {
-            self.late_bindings.push(LateBinding { field, slot });
+        if new
+            && self.late_bindings.last() != Some(&join)
+            && !self.memories[memory.0 as usize].is_empty()
+        {
+            self.late_bindings.push(join);
         }
-        field
+        BoundField { node: join, index }
     }
 
     /// Let a new negative or exists node look for one match at a time.

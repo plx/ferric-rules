@@ -44,6 +44,7 @@ use crate::beta::{
 use crate::binding::{BindingSet, BoundField, BoundSlots, ValueRef};
 use crate::comparison::{ComparisonError, TestOutcome};
 use crate::fact::{Fact, FactBase, FactEntry, FactId, Timestamp};
+use crate::fact_values::{FactValues, ValuePlace};
 use crate::ordered_set::OrderedSet;
 use crate::pattern_network::{PatternNodeId, Place};
 use crate::pattern_walk::{WalkTree, WalkedTest};
@@ -231,9 +232,9 @@ struct SplitMatch {
     /// Greater for a newer partial match.
     arrival: i64,
     parent: TokenId,
-    /// What a join adds to the partial match. A negative or exists node only
-    /// needs to know that there is a match, so it gets its first one alone.
-    extension: Option<(BoundValues, SplitLengths)>,
+    /// How a join splits the fact. A negative or exists node only needs to know that
+    /// there is a match, so it gets its first one alone.
+    extension: Option<SplitLengths>,
     /// How many further matches with the same partial match to queue when this
     /// one enters. Zero if there are no more or they are queued already.
     next_batch: usize,
@@ -313,6 +314,10 @@ pub struct ReteNetwork {
     /// limit.
     #[cfg_attr(feature = "serde", serde(skip, default))]
     listed_facts: usize,
+    /// Where to find the large values that tokens hold. A value that this does not know
+    /// is copied once more.
+    #[cfg_attr(feature = "serde", serde(skip, default))]
+    pub(crate) fact_values: FactValues,
 }
 
 impl ReteNetwork {
@@ -347,6 +352,7 @@ impl ReteNetwork {
             partial_match_limit: None,
             partial_match_limit_exceeded: false,
             listed_facts: 0,
+            fact_values: FactValues::default(),
         };
         rete.seed_root_token();
         rete
@@ -447,6 +453,7 @@ impl ReteNetwork {
         }
         self.partial_match_limit_exceeded = true;
         self.token_store = TokenStore::new();
+        self.fact_values.clear();
         self.beta.clear_all_runtime();
         self.alpha.drop_splits();
         self.agenda.renew();
@@ -943,6 +950,12 @@ impl ReteNetwork {
                 || self.listed_facts == self.beta.listed_facts() + self.alpha.kept_splits(),
             "miscounted what negative, exists and NCC nodes list, or the splits"
         );
+        crate::snapshot::require!(
+            self.fact_values
+                .facts()
+                .all(|fact| !self.alpha.memories_containing_fact(fact).is_empty()),
+            "values of a fact that is in no alpha memory"
+        );
         if self.partial_match_limit_exceeded {
             crate::snapshot::require!(
                 self.token_store.is_empty() && self.agenda.is_empty(),
@@ -1268,12 +1281,12 @@ impl<H: MatchHost> NetworkDrive<H> {
         if self.token_store.get(parent).is_none() {
             return;
         }
-        if let Some((values, lengths)) = split.extension {
+        if let Some(lengths) = split.extension {
             if split.next_batch > 0 {
                 let batch = self.next_splits(node, parent, fact_id, &lengths, split.next_batch);
                 self.propagate_splits(node, parent, fact_id, Some(split.arrival), batch);
             }
-            self.emit_join_match(node, parent, fact_id, values, Some(lengths));
+            self.emit_join_match(node, parent, fact_id, Some(lengths));
         } else if self
             .beta
             .get_node(node)
@@ -1412,6 +1425,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         self.partial_match_limit_exceeded = false;
         self.alpha.clear_all_memories();
         self.token_store.clear();
+        self.fact_values.clear();
         self.beta.clear_all_runtime();
         self.listed_facts = 0;
         self.next_block_order = 0;
@@ -1489,7 +1503,6 @@ impl<H: MatchHost> NetworkDrive<H> {
             alpha_memory,
             pattern,
             tests,
-            bindings,
             sequence,
             ..
         }) = self.beta.get_node(node)
@@ -1504,20 +1517,11 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let fact = &entry.fact;
         let Some(sequence) = sequence else {
-            // Ordinary joins reject before copying what they bind.
             match check_join(fact, &held, tests) {
-                TestOutcome::Pass => {}
-                TestOutcome::Fail => return,
-                TestOutcome::Error => {
-                    self.report_join_error(node, parent, fact_id, None);
-                    return;
-                }
+                TestOutcome::Pass => self.emit_join_match(node, parent, fact_id, None),
+                TestOutcome::Fail => {}
+                TestOutcome::Error => self.report_join_error(node, parent, fact_id, None),
             }
-            let address = self.bound_address(bindings, fact_id);
-            let values = bound_values(bindings, address.as_ref(), |slot| {
-                get_slot_value(fact, slot)
-            });
-            self.emit_join_match(node, parent, fact_id, values, None);
             return;
         };
         if let Some(accepted) = self.alpha.accepted_splits(*alpha_memory, fact_id) {
@@ -1530,9 +1534,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let in_turn = self.arrival_at(*pattern, fact_id).is_some()
             && self.beta.patterns.node(*pattern).has_choices();
         let size = if in_turn { 1 } else { SPLIT_BATCH };
-        let address = self.bound_address(bindings, fact_id);
-        let binds = (&**bindings, address.as_ref());
-        let first = sequence_matches(fact, &held, tests, binds, sequence, None, size);
+        let first = sequence_matches(fact, &held, tests, sequence, None, size);
         if !first.matches.is_empty() {
             // A parent takes its turn when it arrives, before those that its
             // own matches bring in.
@@ -1559,8 +1561,8 @@ impl<H: MatchHost> NetworkDrive<H> {
             let Some(last) = matches.len().checked_sub(1) else {
                 return;
             };
-            let after = (next > 0).then(|| matches[last].1.clone());
-            for (index, (values, lengths)) in matches.into_iter().enumerate() {
+            let after = (next > 0).then(|| matches[last].clone());
+            for (index, lengths) in matches.into_iter().enumerate() {
                 let coming =
                     arrival.and_then(|arrival| Some((arrival, self.coming_place(node, &lengths)?)));
                 if let Some((arrival, place)) = coming {
@@ -1576,11 +1578,11 @@ impl<H: MatchHost> NetworkDrive<H> {
                         node,
                         arrival,
                         parent,
-                        extension: Some((values, lengths)),
+                        extension: Some(lengths),
                         next_batch,
                     });
                 } else if self.token_store.get(parent).is_some() {
-                    self.emit_join_match(node, parent, fact_id, values, Some(lengths));
+                    self.emit_join_match(node, parent, fact_id, Some(lengths));
                 } else {
                     return;
                 }
@@ -1619,7 +1621,6 @@ impl<H: MatchHost> NetworkDrive<H> {
         let (
             Some(BetaNode::Join {
                 tests,
-                bindings,
                 sequence: Some(sequence),
                 ..
             }),
@@ -1633,17 +1634,56 @@ impl<H: MatchHost> NetworkDrive<H> {
         else {
             return SplitMatches::default();
         };
-        let address = self.bound_address(bindings, fact_id);
-        let binds = (&**bindings, address.as_ref());
-        let after = Some(after);
-        sequence_matches(&entry.fact, &held, tests, binds, sequence, after, size)
+        sequence_matches(&entry.fact, &held, tests, sequence, Some(after), size)
     }
 
-    /// The address of a matched fact if the join binds it.
-    fn bound_address(&self, bindings: &BoundSlots, fact: FactId) -> Option<ValueRef> {
-        bindings.place(None)?;
-        let address = self.host.fact_address(fact)?;
-        Some(ValueRef::new(Value::FactAddress(address)))
+    /// Fill in what a node with these `bindings` binds of a fact, or of that only what
+    /// `tests` read.
+    fn bind_values(
+        &mut self,
+        (node, bindings): (NodeId, &BoundSlots),
+        fact_id: FactId,
+        lengths: Option<&SplitLengths>,
+        tests: Option<&HostTests>,
+        values: &mut BoundValues,
+    ) {
+        let address = bindings.place(None);
+        let address = address.and_then(|_| self.host.fact_address(fact_id));
+        let (rete, facts) = self.host.split();
+        let Some(entry) = facts.get(fact_id) else {
+            return;
+        };
+        let plan = lengths.zip(rete.beta.sequence(node));
+        let mut places = None;
+        let mut fill = |value: &mut Option<ValueRef>, slot| {
+            if value.is_some() {
+                return;
+            }
+            let place = match (slot, plan) {
+                (None, _) => {
+                    *value = address.clone().map(Value::FactAddress).map(ValueRef::new);
+                    return;
+                }
+                (Some(SlotIndex::Ordered(field)), Some((lengths, plan))) => {
+                    let places = places.get_or_insert_with(|| plan.places(lengths));
+                    places.get(field).copied()
+                }
+                (Some(slot), _) => Some(ValuePlace::Slot(slot)),
+            };
+            *value = place.and_then(|it| rete.fact_values.get(fact_id, &entry.fact, it));
+        };
+        values.resize(bindings.len(), None);
+        if let Some(owner) = tests.and_then(|tests| tests.owners.first()) {
+            for index in owner.variables.places_at(node) {
+                if let Some(value) = values.get_mut(index) {
+                    fill(value, bindings[index]);
+                }
+            }
+        } else {
+            for (value, slot) in values.iter_mut().zip(bindings.iter()) {
+                fill(value, slot);
+            }
+        }
     }
 
     /// Extend a partial match with a match that has passed the join tests, unless
@@ -1653,25 +1693,31 @@ impl<H: MatchHost> NetworkDrive<H> {
         node: NodeId,
         parent: TokenId,
         fact_id: FactId,
-        values: BoundValues,
-        lengths: Option<SmallVec<[usize; 2]>>,
+        lengths: Option<SplitLengths>,
     ) {
         let Some(BetaNode::Join {
             memory,
             children,
+            bindings,
             host_tests,
             ..
         }) = self.beta.get_node(node)
         else {
             return;
         };
-        let (memory, children, host_tests) = (*memory, children.clone(), host_tests.clone());
+        let (memory, children) = (*memory, children.clone());
+        let (bindings, host_tests) = (bindings.clone(), host_tests.clone());
+        let binds = (node, &*bindings);
+        let mut values = BoundValues::new();
         if let Some(tests) = &host_tests {
+            // A rejected match copies no more than its tests read.
+            self.bind_values(binds, fact_id, lengths.as_ref(), Some(tests), &mut values);
             let outcome = self.run_host_tests(tests, node, parent, Some(fact_id), &values);
             if !outcome.passed() {
                 return;
             }
         }
+        self.bind_values(binds, fact_id, lengths.as_ref(), None, &mut values);
         let token = Token {
             fact: Some(fact_id),
             values,
@@ -2803,36 +2849,21 @@ pub(crate) fn split_matches(
     sequence.accepts(split) && evaluate_join_fields(|slot| split.get(slot), parent, tests)
 }
 
-/// What a node binds of a match, whose address it only needs if it binds that.
-pub(crate) fn bound_values<'v>(
-    bindings: &BoundSlots,
-    address: Option<&ValueRef>,
-    field: impl Fn(SlotIndex) -> Option<&'v Value>,
-) -> BoundValues {
-    let value = |slot| match slot {
-        Some(slot) => Some(ValueRef::new(field(slot)?.clone())),
-        None => address.cloned(),
-    };
-    bindings.iter().map(value).collect()
-}
-
 /// Some of the splits of a fact that match.
 #[derive(Default)]
 struct SplitMatches {
-    /// What the join binds and capture lengths, in the order of the search.
-    matches: SmallVec<[(BoundValues, SplitLengths); 2]>,
+    /// Their capture lengths, in the order of the search.
+    matches: SmallVec<[SplitLengths; 2]>,
     /// How many to ask for next, or zero if the search found all.
     next: usize,
 }
 
 /// Up to `size` of the splits of `fact` that match, behind the match with the
-/// capture lengths `after`. `binds` is what the join binds, and the address of the fact
-/// if that is among it.
+/// capture lengths `after`.
 fn sequence_matches(
     fact: &Fact,
     parent: &impl HeldValues,
     tests: &[JoinTest],
-    binds: (&BoundSlots, Option<&ValueRef>),
     sequence: &SequencePattern,
     after: Option<&[usize]>,
     size: usize,
@@ -2846,8 +2877,7 @@ fn sequence_matches(
         },
         &mut |event| {
             if let SplitEvent::Match(split) = event {
-                let values = bound_values(binds.0, binds.1, |slot| split.get(slot));
-                matches.push((values, split.lengths.clone()));
+                matches.push(split.lengths.clone());
                 if matches.len() >= size {
                     return ControlFlow::Break(());
                 }

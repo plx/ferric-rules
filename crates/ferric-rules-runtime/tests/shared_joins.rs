@@ -324,3 +324,94 @@ fn a_rule_finds_its_variables_without_the_rules_that_it_shares_with() {
         }
     }
 }
+
+/// How many times partial matches hold a large value, and how many copies there are.
+fn large_values(engine: &Engine) -> (usize, usize) {
+    use ferric_rules_core::{alpha::AlphaMemoryId, binding::ValueRef};
+    use std::collections::HashSet;
+
+    let rete = engine.rete();
+    let memories = (0..).map_while(|id| rete.alpha.get_memory(AlphaMemoryId(id)));
+    let facts: HashSet<_> = memories.flat_map(|memory| memory.iter()).collect();
+    let tokens = facts
+        .iter()
+        .flat_map(|&it| rete.token_store.tokens_containing(it));
+    let tokens = tokens.filter_map(|token| rete.token_store.get(token));
+    let held: Vec<_> = tokens
+        .flat_map(|token| token.values.iter().flatten())
+        .filter_map(|value| match value {
+            ValueRef::Shared(value) => Some(std::sync::Arc::as_ptr(value)),
+            ValueRef::Inline(_) => None,
+        })
+        .collect();
+    let copies: HashSet<_> = held.iter().collect();
+    (held.len(), copies.len())
+}
+
+/// Rules that differ only in a test CE have joins of their own, but these do not copy a
+/// large field for each rule, nor for each match of an earlier pattern.
+#[test]
+fn joins_share_one_copy_of_a_large_field() {
+    let numbers = (0..50).map(|it| format!(" {it}")).collect::<String>();
+    let patterns = [
+        ("(a ?k $?x)", format!("(a 1{numbers})"), "length$"),
+        ("(a $?x ?k)", format!("(a {numbers} 1)"), "length$"),
+        (
+            "(t (a ?k) (c $?x))",
+            format!("(t (a 1) (c{numbers}))"),
+            "length$",
+        ),
+        (
+            "(t (a ?k) (c $?x 49))",
+            format!("(t (a 1) (c{numbers}))"),
+            "length$",
+        ),
+        (
+            "(t (a ?k) (c ? $?x))",
+            format!("(t (a 1) (c{numbers}))"),
+            "length$",
+        ),
+        ("(a ?k ?x)", format!("(a 1 \"{numbers}\")"), "str-length"),
+        (
+            "(t (a ?k) (b ?x))",
+            format!("(t (a 1) (b \"{numbers}\"))"),
+            "str-length",
+        ),
+        (
+            "(t (a ?k) (c ? ?x))",
+            format!("(t (a 1) (c 0 \"{numbers}\"))"),
+            "str-length",
+        ),
+    ];
+    for (pattern, fact, length) in patterns {
+        let rules = |range: std::ops::Range<i32>| -> String {
+            let rule = |it| {
+                format!("(defrule r{it} (l ?) {pattern} (test (> ({length} ?x) {it})) => (printout t ?x))")
+            };
+            range.map(rule).collect()
+        };
+        let mut engine = Engine::new(EngineConfig::utf8());
+        engine.load_str(TEMPLATES).unwrap();
+        engine.load_str(&rules(0..5)).unwrap();
+        for step in [
+            "(assert (l 1))",
+            "(assert (l 2))",
+            &format!("(assert {fact})"),
+        ] {
+            engine.load_str(step).unwrap();
+        }
+        assert_eq!(large_values(&engine), (10, 1), "{pattern}");
+        engine.load_str("(assert (l 3))").unwrap();
+        assert_eq!(large_values(&engine), (15, 1), "{pattern}");
+        engine.load_str(&rules(5..8)).unwrap();
+        assert_eq!(large_values(&engine), (24, 1), "{pattern}");
+        engine.debug_assert_consistency();
+        engine
+            .eval_str("(do-for-all-facts ((?l l)) TRUE (retract ?l))")
+            .unwrap();
+        assert_eq!(large_values(&engine), (0, 0), "{pattern}");
+        engine.load_str("(assert (l 4))").unwrap();
+        assert_eq!(large_values(&engine), (8, 1), "{pattern}");
+        engine.debug_assert_consistency();
+    }
+}

@@ -9,9 +9,9 @@
 use smallvec::SmallVec;
 
 use super::{
-    bound_values, check_join_fields, check_split_join_test, get_slot_value, BetaNode, BindingSet,
-    BoundSlots, BoundValues, FactId, HeldValues, JoinTest, JoinTestType, MatchHost, NetworkDrive,
-    NodeId, PatternNodeId, Place, PredicateMatch, SplitLengths, TestOutcome, TokenId, ValueRef,
+    check_join_fields, check_split_join_test, get_slot_value, BetaNode, BindingSet, FactId,
+    HeldValues, JoinTest, JoinTestType, MatchHost, NetworkDrive, NodeId, PatternNodeId, Place,
+    PredicateMatch, SplitLengths, TestOutcome, TokenId, ValueRef,
 };
 use crate::alpha::{check_field_test, field_test_error, AlphaMemoryId, AlphaNode};
 use crate::comparison::non_number;
@@ -284,18 +284,11 @@ impl<H: MatchHost> NetworkDrive<H> {
     ) {
         // An earlier split's propagation can remove the partial match.
         match self.check_match(node, parent, fact_id, Some(lengths)) {
-            TestOutcome::Pass => {}
-            TestOutcome::Fail => return,
-            TestOutcome::Error => {
-                self.report_join_error(node, parent, fact_id, Some(lengths));
-                return;
+            TestOutcome::Pass => {
+                self.emit_join_match(node, parent, fact_id, Some(lengths.clone()));
             }
-        }
-        let Some(BetaNode::Join { bindings, .. }) = self.beta.get_node(node) else {
-            return;
-        };
-        if let Some(values) = self.bound_values(node, fact_id, Some(lengths), bindings) {
-            self.emit_join_match(node, parent, fact_id, values, Some(lengths.clone()));
+            TestOutcome::Fail => {}
+            TestOutcome::Error => self.report_join_error(node, parent, fact_id, Some(lengths)),
         }
     }
 
@@ -347,21 +340,6 @@ impl<H: MatchHost> NetworkDrive<H> {
             .map(|test| check_view(&view, &held, test))
             .find(|outcome| !outcome.passed())
             .unwrap_or(TestOutcome::Pass)
-    }
-
-    /// What a node with these `bindings` binds of a fact.
-    pub(super) fn bound_values(
-        &self,
-        node: NodeId,
-        fact_id: FactId,
-        lengths: Option<&SplitLengths>,
-        bindings: &BoundSlots,
-    ) -> Option<BoundValues> {
-        let view = self.view(node, fact_id, lengths)?;
-        let address = self.bound_address(bindings, fact_id);
-        Some(bound_values(bindings, address.as_ref(), |slot| {
-            view.get(slot)
-        }))
     }
 
     /// Report a constant test of the alpha network that is an error.

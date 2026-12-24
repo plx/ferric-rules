@@ -11,6 +11,7 @@ use crate::alpha::{
 use crate::fact::Fact;
 #[cfg(test)]
 use crate::fact::{OrderedFact, TemplateFact};
+use crate::fact_values::ValuePlace;
 use crate::pattern_network::Choice;
 use crate::value::Value;
 
@@ -391,6 +392,34 @@ impl SequencePattern {
             }
         }
         (lengths.next().is_none() && !self.segments.is_empty()).then_some(split)
+    }
+
+    /// Where each logical field of a recorded split stands in its fact.
+    pub(crate) fn places(&self, lengths: &[usize]) -> SmallVec<[ValuePlace; 8]> {
+        let mut places = SmallVec::with_capacity(self.logical_width());
+        let mut lengths = lengths.iter().copied();
+        for segment in &self.segments {
+            let slot = segment.source.slot();
+            let mut first = 0;
+            for field in &segment.fields {
+                let count = match field {
+                    SequenceField::Single => 1,
+                    SequenceField::Multi => lengths.next().unwrap_or_default(),
+                };
+                places.push(match (segment.source, field) {
+                    (_, SequenceField::Multi) => ValuePlace::Fields { slot, first, count },
+                    (SequenceSource::Ordered, _) => ValuePlace::Slot(SlotIndex::Ordered(first)),
+                    (SequenceSource::TemplateScalar(_), _) => {
+                        ValuePlace::Slot(SlotIndex::Template(slot))
+                    }
+                    (SequenceSource::TemplateSlot(_), _) => {
+                        ValuePlace::Field { slot, index: first }
+                    }
+                });
+                first += count;
+            }
+        }
+        places
     }
 
     /// Which logical field is the first of a slot, and how many the slot has. An

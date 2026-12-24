@@ -587,6 +587,19 @@ fn bound_address(entry: &crate::fact::FactEntry, fact_epoch: u64) -> crate::bind
     crate::binding::ValueRef::new(Value::FactAddress(address))
 }
 
+/// What a join must bind of a match, whose address it only needs if it binds that.
+fn bound_values<'v>(
+    bindings: &BoundSlots,
+    address: &crate::binding::ValueRef,
+    field: impl Fn(crate::alpha::SlotIndex) -> Option<&'v Value>,
+) -> BoundValues {
+    let value = |slot| match slot {
+        Some(slot) => Some(crate::binding::ValueRef::new(field(slot)?.clone())),
+        None => Some(address.clone()),
+    };
+    bindings.iter().map(value).collect()
+}
+
 fn validate_sequence_plan(
     sequence: &SequencePattern,
     tests: &[JoinTest],
@@ -2443,7 +2456,7 @@ impl ReteNetwork {
                 let entry = facts.get(fact_id).ok_or("missing join fact")?;
                 work.spend(bindings.len() + 1)?;
                 let address = bound_address(entry, fact_epoch);
-                let expected = crate::rete::bound_values(bindings, Some(&address), |slot| {
+                let expected = bound_values(bindings, &address, |slot| {
                     crate::alpha::get_slot_value(&entry.fact, slot)
                 });
                 require!(
@@ -2532,8 +2545,7 @@ impl ReteNetwork {
                 "unexpected positive join match"
             );
             let address = bound_address(entry, fact_epoch);
-            let expected =
-                crate::rete::bound_values(bindings, Some(&address), |slot| split.get(slot));
+            let expected = bound_values(bindings, &address, |slot| split.get(slot));
             require!(
                 same_values(&token.values, &expected),
                 "inconsistent join token bindings"
