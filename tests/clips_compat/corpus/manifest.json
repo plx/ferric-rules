@@ -21596,6 +21596,81 @@
         "(run)",
         "(facts)"
       ]
+    },
+    {
+      "path": "lifecycle/529_gap_reset_pushes_a_transient_focus.clp",
+      "level": "interaction",
+      "covers": [
+        "reset",
+        "auto-focus",
+        "not",
+        "defmodule",
+        "focus-stack"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(printout t (get-focus-stack) crlf)",
+        "(run)",
+        "(reset)",
+        "(printout t (get-focus-stack) crlf)",
+        "(run)"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/529"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clearing-working-memory)): a CLIPS reset retracts the facts one at a time, so a rule can be active for a moment and its auto-focus stays. Ferric drops all facts and matches at once.",
+        "observed": {
+          "phase": "complete",
+          "output": "(MAIN)\n(MAIN)\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "lifecycle/529_test_behind_leading_negation_fails_at_reset.clp",
+      "level": "boundary",
+      "covers": [
+        "reset",
+        "not",
+        "ncc",
+        "test-ce",
+        "defglobal"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (go))",
+        "(bind ?*open* 1)",
+        "(assert (stop))",
+        "(retract 2)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "lifecycle/529_gap_initializer_blocks_leading_negation.clp",
+      "level": "boundary",
+      "covers": [
+        "reset",
+        "not",
+        "ncc",
+        "test-ce",
+        "defglobal",
+        "assert",
+        "retract"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "CLIPS 6.30 defect: a reset activates the rules that start with a negation or a negated group after the global initializers, even if a fact that these have asserted blocks it. Ferric activates them only if the negation holds.",
+        "observed": {
+          "phase": "complete",
+          "output": "stop 2\n",
+          "diagnostics": []
+        }
+      }
     }
   ]
 }

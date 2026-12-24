@@ -8,7 +8,7 @@ A future fix must remove/update its manifest characterization.
 
 The fixes for #320 to #346 resolved the gaps listed below. The manifest still
 characterizes four [accepted permanent output/format divergences](../../../docs/compatibility.md#accepted-utf-8-and-format-divergences)
-and fourteen [CLIPS 6.30 condition defects](../../../docs/compatibility.md#clips-630-condition-defects)
+and fifteen [CLIPS 6.30 condition defects](../../../docs/compatibility.md#clips-630-condition-defects)
 that Ferric does not copy ([#484](https://github.com/plx/ferric-rules/issues/484), and
 [#522](https://github.com/plx/ferric-rules/issues/522) for
 [two multislots with two multifields each](patterns/522_gap_two_multislots_with_two_multifields.clp)),
@@ -18,7 +18,8 @@ and two of [sequence expansions that CLIPS handles wrongly](../../../docs/compat
 [nested in an operand](stdlib/546_gap_nested_sequence.clp) and
 [empty in a fact query](queries/546_gap_empty_sequence_in_a_query.clp)
 ([#546](https://github.com/plx/ferric-rules/issues/546) for all three).
-Three of the condition defects concern rules that are added over existing facts.
+Three of the condition defects concern rules that are added over existing facts, and one
+what a reset does with rules that start with a negation.
 
 The equal-salience ties of [#400](https://github.com/plx/ferric-rules/issues/400)
 that depend on shared negative joins and on groups of conditions conform since
@@ -28,6 +29,13 @@ remain: that of
 [rules that place the `$?` of one pattern differently](patterns/479_gap_join_shared_across_places_of_a_multifield_breadth.clp),
 and that of the matches that a `not` releases if a
 [call decides in which way a fact blocks them](patterns/479_gap_split_that_a_call_decides_on.clp).
+
+A CLIPS reset retracts the old facts one at a time, so a rule can be active for a
+moment and its auto-focus stays. Ferric drops them at once; that is an
+[accepted difference](../../../docs/compatibility.md#clearing-working-memory)
+([#529](https://github.com/plx/ferric-rules/issues/529)) with
+[one case](lifecycle/529_gap_reset_pushes_a_transient_focus.clp).
+
 Historical issue descriptions below are not a substitute for the exact observations
 in the manifest.
 

@@ -7,8 +7,9 @@ CLIPS-verified output oracle. There are 1843 clean conformance cases, 484 of whi
 reproduce a CLIPS error, and 24 active characterizations of documented
 differences: CLIPS output that is not UTF-8, malformed `format` directives,
 conditions that CLIPS decides wrongly, sequence expansions that it handles wrongly,
-actions that it completes in spite of an evaluation error, the limit of four nested
-quantifiers, and the order of rules that place the `$?` of one pattern differently.
+actions that it completes in spite of an evaluation error, a focus change during a
+reset, the limit of four nested quantifiers, and the order of rules that place the `$?`
+of one pattern differently.
 
 This is broad coverage, not a proof of complete CLIPS equivalence. The explicit
 [coverage matrix](COVERAGE.md) records what is exercised, excluded, or still needs

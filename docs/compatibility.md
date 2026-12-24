@@ -49,11 +49,13 @@ exact current output, so the test fails if the behavior changes in either
 direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
-fourteen record CLIPS defects that Ferric does not copy (see
+fifteen record CLIPS defects that Ferric does not copy (see
 [CLIPS 6.30 condition defects](#clips-630-condition-defects)), two record
 [expansions](#multifield-functions) that CLIPS handles wrongly, one records what an
-[evaluation error](#rhs-evaluation-errors) leaves behind, and one records an order of
-activations (see [Activation Ordering Contract](#activation-ordering-contract)):
+[evaluation error](#rhs-evaluation-errors) leaves behind, one records an order of
+activations (see [Activation Ordering Contract](#activation-ordering-contract)), and
+one a focus change during a reset (see
+[Clearing working memory](#clearing-working-memory)):
 
 | Area | Difference from CLIPS 6.30 | Cases |
 |------|----------------------------|-------|
@@ -83,6 +85,7 @@ difference is permanent, and a `gap` case records each form:
 | A pattern with two multislots that each hold two multifields, such as `(n $?a $?b) (m $?c $?d 2)` | Ignores the fields that follow the last one in the second slot, so `(m $?c $?d 2)` also matches `5 2 1`. With one multifield in either slot it does not. | `patterns/522_gap_two_multislots_with_two_multifields` |
 | A rule that starts with `(not (and (test ...) (not ...)))`, which `(forall (test ...) (P))` stands for | Fires although the group holds. | `patterns/484_gap_leading_test_in_group` |
 | A group that holds a nested group, if both depend on a variable of an earlier pattern and what comes before the nested group reads it only by `~?x`, in a constraint with a call or in a test CE, such as `(p ?x) (not (and (a ~?x) (not (and (q ?x) (b ?)))))` or `(p ?x) (forall (a ~?x) (q ?x) (b ?))` | Does not tie the nested group to the variable, so facts for any other value satisfy it too. | `patterns/484_gap_nested_group_compared_by_inequality` |
+| A rule that starts with a negation or negated group, if a [global initializer](#reset-behavior) has asserted a fact that blocks it | Activates the rule at the reset nevertheless, also if the initializers assert two such facts and retract one of them. | `lifecycle/529_gap_initializer_blocks_leading_negation` |
 | A rule added over existing facts that starts with a negated pattern and a test CE, such as `(not (and (p ?x) (test (> ?x 1))))`, if an older rule has the pattern | Lets the first match of the pattern block the rule without running the test. | `patterns/480_gap_late_tested_negation_of_known_pattern` |
 | A rule added over existing facts whose `(not (and ...))` or `(exists ... ...)` group and the conditions before it both occur in older rules | Leaves out what the group already holds, so the `not` passes and the `exists` does not. | `patterns/480_gap_late_group_on_shared_subnetwork` |
 | A rule added over existing facts with a pattern that goes on where an older one ends, such as `(t (a 1) (b ?))` after `(t (a 1))` | Stores the matches of the older pattern once more, so that another rule added later fires twice for one fact. | `patterns/480_gap_late_pattern_extends_another` |
@@ -535,10 +538,9 @@ actions, the run or the reset go on.
 
 These cases differ from CLIPS:
 
-- To clear working memory, a CLIPS reset retracts the facts one by one, which can
-  evaluate the conditions of a `not` or `exists` again. An error there ends the
-  reset with no facts at all. Ferric drops all facts and matches at once and
-  evaluates nothing, so the reset goes on.
+- While a reset removes the old facts, CLIPS can evaluate conditions again, and an
+  error in one ends the reset. Ferric evaluates none then; see
+  [Clearing working memory](#clearing-working-memory).
 - In a field that reads an earlier pattern, an alternative can itself be a call of
   a deffunction or generic function. If the error is in the body of that function,
   CLIPS goes on to the next alternative: a variable can still match, and another
@@ -574,11 +576,12 @@ for what a group of conditions releases
 (see the [Activation Ordering Contract](#activation-ordering-contract)).
 
 A `not`, `(not (and ...))` or `forall` that starts a rule is different in two ways
-(`lifecycle/479_*`). The test is evaluated for every match or result that could block
-the condition, also if one does already. And if the test is FALSE when a `(reset)`
-comes to the rule, that settles the matter: until the next reset nothing blocks the
-rule or releases it, although the test can have become TRUE. For a rule that is added
-later, a FALSE test only means that the facts which are there do not block it.
+(`lifecycle/479_*`, `lifecycle/529_test_*`). The test is evaluated for every match or
+result that could block the condition, also if one does already. And if the test is
+FALSE when a `(reset)` comes to the rule, that settles the matter: until the next reset
+nothing blocks the rule or releases it, although the test can have become TRUE. For a
+rule that is added later, a FALSE test only means that the facts which are there do not
+block it.
 
 ### Conflict Resolution Strategies
 
@@ -656,7 +659,9 @@ rule is not installed. Failed replacements retain the previous rule.
 `(declare (auto-focus TRUE))` pushes the rule's owning module whenever a new
 activation is created, including during reset, assertion, retraction, or online
 rule installation. `FALSE` is the default; only these two literal symbols are
-accepted. Removing an activation does not undo its focus change. Both explicit
+accepted. Removing an activation does not undo its focus change. A reset in CLIPS can
+also push a module while it removes the old facts, which Ferric does not do (see
+[Clearing working memory](#clearing-working-memory)). Both explicit
 `focus` and auto-focus skip a push when that module is already on top, while a
 module deeper in the stack may appear again. Predicate and NCC evaluation
 follow depth-first traversal order whether or not auto-focus is used, so
@@ -1241,7 +1246,8 @@ introspection functions remain unsupported.
 - `deffacts` groups are module-scoped. Use `MODULE::name` syntax to define
   deffacts in a specific module context.
 - On each `(reset)`, existing user facts are retracted and deffacts are
-  reasserted.
+  reasserted. The old facts go [all at once](#clearing-working-memory), unlike in
+  CLIPS.
 - Field expressions and globals are evaluated on every reset, after the
   defglobal initializers, in the definition's module. Loading a definition does not
   execute its expressions. A global may be defined after the deffacts, and
@@ -1262,6 +1268,29 @@ introspection functions remain unsupported.
 - An error in a condition that a fact is matched against also stops the reset,
   after that fact, but it is no failure of the reset (see
   [Errors in conditions](#errors-in-conditions)).
+
+### Clearing working memory
+
+Known difference: CLIPS retracts the facts one at a time, oldest first, when it
+resets or clears, and goes on matching meanwhile. In `(p ?x) (not (q ?x))`, the `not`
+holds for a moment if `(q 1)` goes before `(p 1)`, and the rule is active until
+`(p 1)` goes too. Ferric drops all facts and matches at once, so this never happens.
+There are three consequences:
+
+- **Focus stack.** In CLIPS, such an activation pushes the module of an auto-focus
+  rule, and the push outlasts it. After the reset, the next run starts with the rules
+  of that module, or fires rules that would otherwise wait for a `focus`. In Ferric,
+  only the new facts can push a module
+  (`lifecycle/529_gap_reset_pushes_a_transient_focus`).
+- **Conditions.** CLIPS evaluates the test CEs and constraints behind the `not` or
+  `exists` again, with their output. An [error](#errors-in-conditions) in one of them
+  ends the reset, which then leaves no facts at all. Ferric evaluates nothing, so the
+  reset goes on.
+- **Random stream.** Each activation takes a
+  [draw](#dynamic-source-randomness-and-time), so `random` can return other numbers
+  after the reset or clear.
+
+A negation that starts a rule only takes part in a clear, not in a reset.
 
 ---
 
@@ -1674,7 +1703,8 @@ Known differences from CLIPS 6.30:
 
 - CLIPS activates a rule that starts with a negation at that point even if facts
   from the initializers make the negation false. Ferric activates it only if the
-  negation holds.
+  negation holds (see
+  [CLIPS 6.30 condition defects](#clips-630-condition-defects)).
 - What an initializer defines during the reset, through `build`, takes effect
   once. CLIPS evaluates such a global again if its place in the order comes
   later, and activates such a rule twice if it needs no fact. CLIPS also asserts
@@ -2589,12 +2619,9 @@ As in CLIPS, every new activation also takes one draw, whatever the strategy, so
 asserting a fact between `seed` and `random` changes the result. This does not
 add support for the Random conflict strategy.
 
-Known difference: CLIPS retracts the facts one at a time when it resets or
-clears, which can briefly satisfy a negation and create an activation that takes
-a draw. Ferric drops all matches at once. After a `reset` with a rule such as
-`(p ?x) (not (q ?x))` whose negation was blocked, or a `clear` with a rule whose
-leading negation was blocked, the streams can therefore differ. So they do
-wherever the two engines create a different number of transient activations.
+The streams differ wherever the two engines create a different number of transient
+activations. Known difference: a reset or clear in CLIPS can create some that Ferric
+does not; see [Clearing working memory](#clearing-working-memory).
 
 `time` is inherently nondeterministic. Reversed `random` bounds produce a
 recoverable `MISCFUN3` notice and return the unbounded draw. A wrong argument
