@@ -18024,6 +18024,62 @@
         "runtime-error"
       ],
       "error": "run"
+    },
+    {
+      "path": "procedural/523_bind_global_values.clp",
+      "level": "basic",
+      "covers": [
+        "bind",
+        "defglobal",
+        "multifield",
+        "expand$"
+      ]
+    },
+    {
+      "path": "modules/523_bind_global_initializer.clp",
+      "level": "boundary",
+      "covers": [
+        "bind",
+        "defglobal",
+        "import",
+        "output-order"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "procedural/523_bind_global_error.clp",
+      "level": "boundary",
+      "covers": [
+        "bind",
+        "defglobal",
+        "runtime-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(printout t \"g \" ?*g* crlf)",
+        "(bind ?*h* 3)",
+        "(bind ?*h*)",
+        "(printout t \"h \" ?*h* crlf)"
+      ]
+    },
+    {
+      "path": "modules/523_bind_global_initializer_scope.clp",
+      "level": "boundary",
+      "covers": [
+        "bind",
+        "defglobal",
+        "import",
+        "runtime-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(focus LIB)",
+        "(printout t ?*level* (bind ?*level*) crlf)"
+      ]
     }
   ]
 }

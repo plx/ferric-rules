@@ -3717,129 +3717,225 @@ fn dispatch_builtin(
 // ---------------------------------------------------------------------------
 
 /// `bind` — update an invocation-local override or an existing global variable.
-/// A local bind with no values removes its override; multiple values are spliced
-/// into a multifield. Global assignment retains its existing one-value policy.
+///
+/// Without a value, a local bind removes its override and a global bind
+/// evaluates the initializer of the global again. One value is bound as it is,
+/// and several are spliced into a multifield.
 ///
 /// Returns the value that was bound.
-#[allow(clippy::too_many_lines)] // Keep the existing global visibility policy beside local dispatch.
 fn dispatch_bind(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
-    if let Some(RuntimeExpr::BoundVar { name, .. }) = args.first() {
-        return dispatch_local_bind(ctx, name, &args[1..], span);
-    }
-    check_arity_exact("bind", args, 2, span)?;
-
-    match &args[0] {
-        RuntimeExpr::GlobalVar { name, .. } => {
-            let name = name.clone();
-            let value = eval_inner(ctx, &args[1])?;
-            let target_module = if is_module_qualified(&name) {
-                let qualified =
-                    parse_qualified_name(&name).map_err(|msg| EvalError::TypeError {
-                        function: "bind".to_string(),
-                        expected: "valid MODULE::name form".to_string(),
-                        actual: msg,
-                        span: span.cloned(),
-                    })?;
-                let (module_name, local_name) = match &qualified {
-                    QualifiedName::Qualified { module, name } => (module.as_str(), name.as_str()),
-                    QualifiedName::Unqualified(_) => {
-                        return Err(EvalError::UnboundGlobal {
-                            name,
-                            span: span.cloned(),
-                        })
-                    }
-                };
-                let module_id = ctx
-                    .engine
-                    .module_registry
-                    .get_by_name(module_name)
-                    .ok_or_else(|| EvalError::TypeError {
-                        function: "bind".to_string(),
-                        expected: format!("existing module `{module_name}`"),
-                        actual: "unknown module".to_string(),
-                        span: span.cloned(),
-                    })?;
-                if !ctx.engine.globals.contains(module_id, local_name) {
-                    return Err(EvalError::UnboundGlobal {
-                        name,
-                        span: span.cloned(),
-                    });
-                }
-                if !ctx.engine.module_registry.is_construct_visible(
-                    global_bind_module(ctx),
-                    module_id,
-                    "defglobal",
-                    local_name,
-                ) {
-                    return Err(EvalError::NotVisible {
-                        name: format!("?*{name}*"),
-                        construct_type: "defglobal".to_string(),
-                        from_module: module_label(ctx, global_bind_module(ctx)),
-                        owning_module: module_name.to_string(),
-                        span: span.cloned(),
-                    });
-                }
-                module_id
-            } else if ctx.engine.globals.contains(global_bind_module(ctx), &name) {
-                global_bind_module(ctx)
-            } else {
-                let all_modules = sorted_dedup_modules(ctx.engine.globals.modules_for_name(&name));
-                if all_modules.is_empty() {
-                    return Err(EvalError::UnboundGlobal {
-                        name,
-                        span: span.cloned(),
-                    });
-                }
-                let visible = visible_modules_for_construct(
-                    ctx,
-                    global_bind_module(ctx),
-                    &all_modules,
-                    "defglobal",
-                    &name,
-                );
-                match visible.as_slice() {
-                    [module_id] => *module_id,
-                    [] => {
-                        return Err(EvalError::NotVisible {
-                            name: format!("?*{name}*"),
-                            construct_type: "defglobal".to_string(),
-                            from_module: module_label(ctx, global_bind_module(ctx)),
-                            owning_module: module_label(ctx, all_modules[0]),
-                            span: span.cloned(),
-                        })
-                    }
-                    _ => {
-                        return Err(EvalError::TypeError {
-                            function: "bind".to_string(),
-                            expected: "unambiguous global reference".to_string(),
-                            actual: "multiple visible globals; use MODULE::name".to_string(),
-                            span: span.cloned(),
-                        })
-                    }
-                }
-            };
-
-            let local_name = if let Some((_, local_name)) = name.split_once("::") {
-                local_name
-            } else {
-                name.as_str()
-            };
-            ctx.engine
-                .globals
-                .set(target_module, local_name, value.clone());
-            Ok(value)
+    match args.split_first() {
+        Some((RuntimeExpr::BoundVar { name, .. }, values)) => {
+            dispatch_local_bind(ctx, name, values, span)
         }
-        _ => Err(EvalError::TypeError {
+        Some((RuntimeExpr::GlobalVar { name, .. }, values)) => {
+            dispatch_global_bind(ctx, name, values, span)
+        }
+        Some(_) => Err(EvalError::TypeError {
             function: "bind".to_string(),
             expected: "global variable reference (?*name*)".to_string(),
             actual: "non-global-variable".to_string(),
             span: span.cloned(),
         }),
+        None => Err(EvalError::ArityMismatch {
+            name: "bind".to_string(),
+            expected: "1+".to_string(),
+            actual: 0,
+            span: span.cloned(),
+        }),
     }
+}
+
+fn dispatch_global_bind(
+    ctx: &mut EvalContext<'_>,
+    name: &str,
+    values: &[RuntimeExpr],
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
+    let value = bound_value(ctx, values);
+    let (value, failure) = match value {
+        // As in CLIPS, an error among several values leaves an empty multifield.
+        Err(error) if values.len() > 1 => (
+            Some(Value::Multifield(
+                Box::<ferric_rules_core::value::Multifield>::default(),
+            )),
+            Some(error),
+        ),
+        value => (value?, None),
+    };
+    let module = bound_global_module(ctx, name, span)?;
+    let local_name = name.split_once("::").map_or(name, |(_, local)| local);
+    let (value, failure) = match value {
+        Some(value) => (value, failure),
+        None => match initial_global_value(ctx, module, local_name, span) {
+            Ok(value) => (value, None),
+            Err(error) => {
+                let encoding = ctx.engine.config.string_encoding;
+                let value = clips_false(&mut ctx.engine.symbol_table, encoding);
+                (value, Some(error))
+            }
+        },
+    };
+    ctx.engine.globals.set(module, local_name, value.clone());
+    failure.map_or(Ok(value), Err)
+}
+
+/// Evaluate the initializer of a global again. As in every evaluation of one,
+/// its calls are those of the module that wrote it, and it reads globals in the
+/// current module.
+fn initial_global_value(
+    ctx: &mut EvalContext<'_>,
+    module: crate::modules::ModuleId,
+    name: &str,
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
+    let definition = ctx
+        .engine
+        .registered_globals
+        .iter()
+        .find(|global| global.module == module && global.name == name)
+        .cloned()
+        .ok_or_else(|| EvalError::UnboundGlobal {
+            name: name.to_owned(),
+            span: span.cloned(),
+        })?;
+    let global_module = crate::effects::dynamic_module(ctx);
+    let bindings = BindingSet::new();
+    let var_map = VarMap::new();
+    let mut locals = CallableLocals::default();
+    let mut initializer = EvalContext {
+        engine: &mut *ctx.engine,
+        bindings: &bindings,
+        var_map: &var_map,
+        callable_locals: Some(&mut locals),
+        call_depth: ctx.call_depth,
+        expression_depth: ctx.expression_depth,
+        current_module: definition.initializer_module,
+        global_module: Some(global_module),
+        method_chain: None,
+        compact_fact_bindings: None,
+        allow_engine_effects: ctx.allow_engine_effects,
+    };
+    eval_inner(&mut initializer, &definition.initializer)
+}
+
+/// The module of the global that `bind` names, qualified or not.
+fn bound_global_module(
+    ctx: &EvalContext<'_>,
+    name: &str,
+    span: Option<&SourceSpan>,
+) -> Result<crate::modules::ModuleId, EvalError> {
+    if is_module_qualified(name) {
+        let qualified = parse_qualified_name(name).map_err(|msg| EvalError::TypeError {
+            function: "bind".to_string(),
+            expected: "valid MODULE::name form".to_string(),
+            actual: msg,
+            span: span.cloned(),
+        })?;
+        let (module_name, local_name) = match &qualified {
+            QualifiedName::Qualified { module, name } => (module.as_str(), name.as_str()),
+            QualifiedName::Unqualified(_) => {
+                return Err(EvalError::UnboundGlobal {
+                    name: name.to_string(),
+                    span: span.cloned(),
+                })
+            }
+        };
+        let module_id = ctx
+            .engine
+            .module_registry
+            .get_by_name(module_name)
+            .ok_or_else(|| EvalError::TypeError {
+                function: "bind".to_string(),
+                expected: format!("existing module `{module_name}`"),
+                actual: "unknown module".to_string(),
+                span: span.cloned(),
+            })?;
+        if !ctx.engine.globals.contains(module_id, local_name) {
+            return Err(EvalError::UnboundGlobal {
+                name: name.to_string(),
+                span: span.cloned(),
+            });
+        }
+        if !ctx.engine.module_registry.is_construct_visible(
+            global_bind_module(ctx),
+            module_id,
+            "defglobal",
+            local_name,
+        ) {
+            return Err(EvalError::NotVisible {
+                name: format!("?*{name}*"),
+                construct_type: "defglobal".to_string(),
+                from_module: module_label(ctx, global_bind_module(ctx)),
+                owning_module: module_name.to_string(),
+                span: span.cloned(),
+            });
+        }
+        return Ok(module_id);
+    }
+    if ctx.engine.globals.contains(global_bind_module(ctx), name) {
+        return Ok(global_bind_module(ctx));
+    }
+    let all_modules = sorted_dedup_modules(ctx.engine.globals.modules_for_name(name));
+    if all_modules.is_empty() {
+        return Err(EvalError::UnboundGlobal {
+            name: name.to_string(),
+            span: span.cloned(),
+        });
+    }
+    let visible = visible_modules_for_construct(
+        ctx,
+        global_bind_module(ctx),
+        &all_modules,
+        "defglobal",
+        name,
+    );
+    match visible.as_slice() {
+        [module_id] => Ok(*module_id),
+        [] => Err(EvalError::NotVisible {
+            name: format!("?*{name}*"),
+            construct_type: "defglobal".to_string(),
+            from_module: module_label(ctx, global_bind_module(ctx)),
+            owning_module: module_label(ctx, all_modules[0]),
+            span: span.cloned(),
+        }),
+        _ => Err(EvalError::TypeError {
+            function: "bind".to_string(),
+            expected: "unambiguous global reference".to_string(),
+            actual: "multiple visible globals; use MODULE::name".to_string(),
+            span: span.cloned(),
+        }),
+    }
+}
+
+/// The value of `bind`'s operands: `None` without any, one value as it is, and
+/// the fields of several in one multifield.
+fn bound_value(
+    ctx: &mut EvalContext<'_>,
+    values: &[RuntimeExpr],
+) -> Result<Option<Value>, EvalError> {
+    Ok(match values {
+        [] => None,
+        [value] => Some(eval_inner(ctx, value)?),
+        _ => {
+            let values = eval_args(ctx, values)?;
+            let mut fields = ferric_rules_core::Multifield::new();
+            for value in values {
+                match value {
+                    Value::Multifield(multifield) => {
+                        fields.extend(multifield.iter().cloned());
+                    }
+                    Value::Void => {}
+                    value => fields.push(value),
+                }
+            }
+            Some(Value::Multifield(Box::new(fields)))
+        }
+    })
 }
 
 fn dispatch_local_bind(
@@ -3869,24 +3965,7 @@ fn dispatch_local_bind(
     }
     // Evaluate before replacing the binding so an error leaves its previous
     // value intact, while nested expressions retain their own side effects.
-    let value = match values {
-        [] => None,
-        [value] => Some(eval_inner(ctx, value)?),
-        _ => {
-            let values = eval_args(ctx, values)?;
-            let mut fields = ferric_rules_core::Multifield::new();
-            for value in values {
-                match value {
-                    Value::Multifield(multifield) => {
-                        fields.extend(multifield.iter().cloned());
-                    }
-                    Value::Void => {}
-                    value => fields.push(value),
-                }
-            }
-            Some(Value::Multifield(Box::new(fields)))
-        }
-    };
+    let value = bound_value(ctx, values)?;
     let locals = ctx
         .callable_locals
         .as_deref_mut()
@@ -10188,7 +10267,9 @@ mod tests {
     }
 
     #[test]
-    fn bind_arity_error() {
+    fn bind_needs_a_name_and_a_defined_global() {
+        let result = eval_expr(&call("bind", vec![]));
+        assert!(matches!(result, Err(EvalError::ArityMismatch { .. })));
         let result = eval_expr(&call(
             "bind",
             vec![RuntimeExpr::GlobalVar {
@@ -10196,7 +10277,7 @@ mod tests {
                 span: None,
             }],
         ));
-        assert!(matches!(result, Err(EvalError::ArityMismatch { .. })));
+        assert!(matches!(result, Err(EvalError::UnboundGlobal { .. })));
     }
 
     // -------------------------------------------------------------------

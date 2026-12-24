@@ -1384,7 +1384,11 @@ its defglobal to exist already.
 
 ### Mutation via bind
 
-- `(bind ?*name* <value>)` updates an existing global variable.
+- `(bind ?*name* <value>)` updates an existing global variable. As in CLIPS,
+  `(bind ?*name* <value> <value> ...)` stores all fields of the values as one
+  multifield, and `(bind ?*name*)` evaluates the initializer again, with its
+  output, and stores the result. Each returns what it stored. An error among
+  several values leaves an empty multifield, and one in the initializer `FALSE`.
 - A global target must already exist; global `bind` does not create a new global.
 - Globals are accessible from rule RHS actions and function bodies.
 
