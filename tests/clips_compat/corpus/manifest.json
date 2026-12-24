@@ -18844,6 +18844,15 @@
       "error": "run"
     },
     {
+      "path": "facts/537_assert_string_syntax_error_in_value.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
       "path": "facts/537_assert_string_initial_fact_field.clp",
       "level": "boundary",
       "covers": [

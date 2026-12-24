@@ -295,6 +295,10 @@ fn dynamic_source(
 
 /// Read the text of a fact as an `assert` of it. Its relation comes before any
 /// error in its fields.
+///
+/// An expression that cannot be interpreted counts as the first error. If the
+/// text has another one before it that only `reading_first_error` would find,
+/// CLIPS reports that one.
 fn read_fact(
     engine: &Engine,
     fact: SExpr,

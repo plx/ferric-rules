@@ -596,9 +596,10 @@ impl<'a> Reader<'a> {
             if let Some(equals) = misplaced_equals(values) {
                 return self.syntax_error_at(equals.start.offset);
             }
-            // CLIPS looks for the end of a single-field slot after one value.
+            // CLIPS looks for the end of a single-field slot after it has read one
+            // value, and has found any error in that value by then.
             let end = match values.first() {
-                Some(value) if single => expression_span(value).end.offset,
+                Some(value) if single => expression_span(value).end.offset + 1,
                 _ => slot.span.end.offset,
             };
             if single && !matches!(&values[..], [value] if !is_multifield(value)) {
