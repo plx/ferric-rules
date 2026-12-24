@@ -117,15 +117,21 @@ new matches arrive. Activations retain all recency positions, including zero
 for absent conditional elements; both codecs validate those positions against
 the saved network. Schema 11 bytes remain unchanged and are explicitly rejected.
 
-`schema-13.cbor` is the current format. Its source adds an ordered relation,
+`schema-13.cbor` preserves the previous format. Its source adds an ordered relation,
 a template, dynamic query restrictions, and a dormant rule with a typed LHS
 conditional/query. The resume test replaces the target-producing function and
 checks that later queries use its new ordered alternatives, including duplicates.
 Both codecs retain these expressions without evaluating them during restore.
 Schema 12 bytes remain unchanged and are explicitly rejected.
 
-Regenerate schema 13 only after an intentional change to its unreleased layout:
+`schema-14.cbor` is the current format. Its source is that of schema 13, and the
+engine then defines a module before the single firing, so the limited run is
+suspended in that module and leaves MAIN current. The resume test continues the
+run after restoration and checks that it ends in the module it was suspended in.
+Schema 13 bytes remain unchanged and are explicitly rejected.
+
+Regenerate schema 14 only after an intentional change to its unreleased layout:
 
 ```sh
-cargo test -p ferric-rules-runtime --features serde regenerate_schema_thirteen_fixture -- --ignored
+cargo test -p ferric-rules-runtime --features serde regenerate_schema_fourteen_fixture -- --ignored
 ```

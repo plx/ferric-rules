@@ -10,7 +10,7 @@
 //! - Module visibility, ambiguity, and generic dispatch/conflict diagnostics
 //!   are displayed without reinterpretation.
 //! - Exit codes follow documented contracts (0 = success, 1 = runtime error,
-//!   2 = usage error).
+//!   2 = usage error), unless the program sets one with `(exit status)`.
 //!
 //! ## Commands
 //!

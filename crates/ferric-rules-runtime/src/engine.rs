@@ -62,6 +62,19 @@ pub(crate) fn rule_index_get<T>(entries: &[Option<T>], rule_id: RuleId) -> Optio
     entries.get(rule_id.0 as usize)?.as_ref()
 }
 
+/// Whether a run may fire a rule while `focus` is on top of the focus stack.
+/// A rule without metadata is eligible, so that firing it reports the fault.
+fn focus_eligibility<'a>(
+    rule_info: &'a RuleIndex<Arc<CompiledRuleInfo>>,
+    rule_modules: &'a RuleIndex<ModuleId>,
+    focus: ModuleId,
+) -> impl Fn(RuleId) -> bool + 'a {
+    move |rule| {
+        rule_index_get(rule_info, rule).is_none()
+            || rule_index_get(rule_modules, rule).map_or(true, |module| *module == focus)
+    }
+}
+
 pub(crate) fn rule_index_insert<T>(
     entries: &mut RuleIndex<T>,
     rule_id: RuleId,
@@ -250,6 +263,9 @@ pub struct Engine {
     /// deffacts and defglobal initializers) start here instead of at zero, so
     /// the evaluator limits still bound the native stack across them.
     pub(crate) eval_depth_floor: (usize, usize),
+    /// The current module that the last run left before `finish_run` selected
+    /// the top focus, for `continue_run`.
+    pub(crate) suspended_module: Option<ModuleId>,
     /// Whether a halt has been requested.
     pub(crate) halted: bool,
     /// Input buffer for `read`/`readline` calls from rules.
@@ -380,6 +396,7 @@ impl Engine {
             watch: crate::inspection::WatchState::default(),
             action_diagnostics: Vec::new(),
             eval_depth_floor: (0, 0),
+            suspended_module: None,
             halted: false,
             input_buffer: VecDeque::new(),
             input_source: None,
@@ -1302,6 +1319,11 @@ impl Engine {
             self.fact_index_starts_at_zero,
         );
 
+        // As in CLIPS, the actions start in the rule's module, may select others,
+        // and restore the current module when they end. A clear that deletes
+        // modules refuses while a rule fires, so the caller's still exists.
+        let caller_module = self.module_registry.current_module();
+        self.module_registry.set_current_module(current_module);
         self.active_rules.push((current_module, Arc::clone(&info)));
         let (fired, errors) = {
             let mut action_context = actions::ActionExecutionContext {
@@ -1319,6 +1341,7 @@ impl Engine {
             diagnostics = errors.len(),
             "activation_actions_complete"
         );
+        self.module_registry.set_current_module(caller_module);
         let action_error = !errors.is_empty();
         self.action_diagnostics.extend(errors);
         (fired, action_error)
@@ -1333,22 +1356,36 @@ impl Engine {
     fn pop_next_focus_activation(&mut self) -> Option<ferric_rules_core::Activation> {
         loop {
             let focus_module = self.module_registry.current_focus()?;
-            let rule_info = &self.rule_info;
-            let rule_modules = &self.rule_modules;
-
-            if let Some(activation) = self.rete.agenda.pop_matching_rule(|rule| {
-                if rule_index_get(rule_info, rule).is_none() {
-                    return true;
-                }
-                match rule_index_get(rule_modules, rule) {
-                    Some(module) => *module == focus_module,
-                    None => true,
-                }
-            }) {
+            let eligible = focus_eligibility(&self.rule_info, &self.rule_modules, focus_module);
+            if let Some(activation) = self.rete.agenda.pop_matching_rule(eligible) {
                 return Some(activation);
             }
 
             self.module_registry.pop_focus();
+        }
+    }
+
+    /// End a run as CLIPS does: pop the focuses that have nothing left to fire
+    /// and make the module of the remaining top focus current.
+    pub(crate) fn finish_run(&mut self) {
+        while let Some(focus_module) = self.module_registry.current_focus() {
+            let eligible = focus_eligibility(&self.rule_info, &self.rule_modules, focus_module);
+            if self.rete.agenda.has_matching_rule(eligible) {
+                break;
+            }
+            self.module_registry.pop_focus();
+        }
+        self.suspended_module = Some(self.module_registry.current_module());
+        if let Some(focus_module) = self.module_registry.current_focus() {
+            self.module_registry.set_current_module(focus_module);
+        }
+    }
+
+    /// Default the focus of a run to MAIN when the focus stack is empty.
+    fn ensure_focus(&mut self) {
+        if self.module_registry.current_focus().is_none() {
+            self.module_registry
+                .push_focus(self.module_registry.main_module_id());
         }
     }
 
@@ -1362,10 +1399,7 @@ impl Engine {
     pub fn step(&mut self) -> Result<Option<FiredRule>, EngineError> {
         ferric_span!(info_span, "engine_step");
         self.action_diagnostics.clear();
-        if self.module_registry.current_focus().is_none() {
-            self.module_registry
-                .push_focus(self.module_registry.main_module_id());
-        }
+        self.ensure_focus();
 
         let Some(activation) = self.pop_next_focus_activation() else {
             ferric_event!(debug, "engine_step_no_activation");
@@ -1395,6 +1429,7 @@ impl Engine {
             action_error,
             "engine_step_activation_processed"
         );
+        self.finish_run();
 
         self.host.prune(&self.fact_base);
         Ok(Some(fired))
@@ -1409,11 +1444,13 @@ impl Engine {
     /// at the top of the focus stack are eligible to fire. When no eligible
     /// activations remain for the current focus module, the focus stack is
     /// popped and the next module is tried, leaving an empty focus stack on
-    /// quiescence. A new run defaults to MAIN if the stack starts empty.
+    /// quiescence. A new run defaults to MAIN if the stack starts empty. A run
+    /// that stops earlier leaves the next module to fire focused and current.
     ///
     /// The `Result` return type is retained for API compatibility.
     pub fn run(&mut self, limit: RunLimit) -> Result<RunResult, EngineError> {
         let result = self.run_inner(limit, true);
+        self.finish_run();
         self.host.prune(&self.fact_base);
         Ok(result)
     }
@@ -1428,21 +1465,32 @@ impl Engine {
     /// The `Result` return type is retained for API compatibility.
     #[doc(hidden)]
     pub fn continue_run(&mut self, limit: RunLimit) -> Result<RunResult, EngineError> {
+        // The previous chunk ended like a run. Undo what one longer run would
+        // not have done: it keeps the current module, and facts that the host
+        // asserted in between can still fire MAIN's rules.
+        let suspended = self.suspended_module.take();
+        self.ensure_focus();
+        if let Some(module) = suspended {
+            self.module_registry.set_current_module(module);
+        }
         let result = self.run_inner(limit, false);
+        self.finish_run();
         self.host.prune(&self.fact_base);
         Ok(result)
     }
 
-    fn run_inner(&mut self, limit: RunLimit, clear_execution_state: bool) -> RunResult {
+    /// Start a logical run: forget an earlier halt and default the focus to MAIN.
+    pub(crate) fn begin_run(&mut self) {
+        self.watch.firing_ordinal = 0;
+        self.halted = false;
+        self.ensure_focus();
+    }
+
+    pub(crate) fn run_inner(&mut self, limit: RunLimit, clear_execution_state: bool) -> RunResult {
         ferric_span!(info_span, "engine_run", limit = ?limit);
         if clear_execution_state {
-            self.watch.firing_ordinal = 0;
-            self.halted = false;
             self.action_diagnostics.clear();
-            if self.module_registry.current_focus().is_none() {
-                self.module_registry
-                    .push_focus(self.module_registry.main_module_id());
-            }
+            self.begin_run();
         }
 
         let max_fires = match limit {
@@ -1555,6 +1603,8 @@ impl Engine {
         }
         self.reset_in_progress = true;
         let result = self.reset_state(preserve_output, clear_halt);
+        self.module_registry
+            .set_current_module(self.module_registry.main_module_id());
         self.reset_in_progress = false;
         result
     }
@@ -1603,7 +1653,14 @@ impl Engine {
         // deffacts definitions in definition order. Stable sort preserves both.
         let mut definitions = self.registered_deffacts.clone();
         definitions.sort_by_key(|definition| definition.module.0);
+        let mut module = None;
         for definition in definitions {
+            // As in CLIPS, each module is current while its deffacts are
+            // asserted, until an auto-focus push selects another one.
+            if module != Some(definition.module) {
+                module = Some(definition.module);
+                self.module_registry.set_current_module(definition.module);
+            }
             for initializer in definition.facts {
                 self.with_active_fact(initializer.identity(), |engine| {
                     let fact = engine
@@ -1732,6 +1789,7 @@ impl Engine {
         self.initial_fact_id = None;
         self.action_diagnostics.clear();
         self.eval_depth_floor = (0, 0);
+        self.suspended_module = None;
         self.halted = false;
         if !preserve_io {
             self.input_buffer.clear();
@@ -1880,7 +1938,11 @@ impl Engine {
         visible_module.and_then(|module_id| self.globals.get(module_id, name))
     }
 
-    /// Get the name of the current module.
+    /// Get the name of the current module: the one that constructs loaded
+    /// without a module belong to and that unqualified names resolve in.
+    ///
+    /// It follows `defmodule` forms, the focus stack, `reset` and `clear`, as in
+    /// CLIPS.
     #[must_use]
     pub fn current_module(&self) -> &str {
         self.module_registry
@@ -1906,7 +1968,8 @@ impl Engine {
             .collect()
     }
 
-    /// Set focus to exactly one module, replacing the previous focus stack.
+    /// Set focus to exactly one module, replacing the previous focus stack, and
+    /// make it the current module.
     ///
     /// # Errors
     ///
@@ -1917,7 +1980,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Push a module onto the focus stack by name.
+    /// Push a module onto the focus stack by name and make it the current
+    /// module.
     ///
     /// Pushing the module already at the top leaves the stack unchanged; a
     /// module deeper in the stack may be pushed again.

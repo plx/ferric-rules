@@ -1956,6 +1956,35 @@ fn printout_mixed_types() {
     assert_eq!(output, "count=42 val=3.5\n");
 }
 
+/// `println` is not a CLIPS 6.30 function, so a program's own one is called.
+#[test]
+fn println_works_in_callables_and_expressions_unless_redefined() {
+    for (definitions, expected) in [
+        ("", "x=1\n2\nx=1\n2\n"),
+        ("(deffunction println (?a ?b) 7)", "2\n2\n"),
+    ] {
+        let mut engine = new_utf8_engine();
+        let source = format!(
+            r#"{definitions}
+               (deffunction show (?x) (println "x=" ?x) 2)
+               (defrule r => (printout t (show 1) crlf) (printout t (progn (println "x=" 1) 2) crlf))"#
+        );
+        load_ok(&mut engine, &source);
+        engine.reset().expect("reset");
+        run_to_completion(&mut engine);
+        assert_eq!(engine.get_output("t"), Some(expected), "{definitions}");
+    }
+    let mut engine = new_utf8_engine();
+    load_ok(
+        &mut engine,
+        r#"(deffacts d (a 1))
+           (defrule r => (if (any-factp ((?f a)) (println "asked")) then (halt)))"#,
+    );
+    engine.reset().expect("reset");
+    run_to_completion(&mut engine);
+    assert_eq!(engine.get_output("t"), Some("asked\n"));
+}
+
 #[test]
 fn println_writes_to_t_with_trailing_newline() {
     let mut engine = new_utf8_engine();
@@ -2139,33 +2168,6 @@ fn ppdefrule_prints_named_rule_definition() {
 }
 
 #[test]
-fn ppdefrule_star_prints_all_loaded_definitions() {
-    let mut engine = new_utf8_engine();
-    let source = r"
-(defrule alpha (go) =>)
-(defrule beta (go) =>)
-(defrule inspector
-    (declare (salience 10))
-    (go)
-    =>
-    (ppdefrule *))
-(deffacts startup (go))
-";
-    load_ok(&mut engine, source);
-    engine.reset().expect("reset");
-    run_to_completion(&mut engine);
-    let output = engine.get_output("t").unwrap_or("");
-    assert!(
-        output.contains("(defrule alpha"),
-        "ppdefrule * output missing alpha definition: {output}"
-    );
-    assert!(
-        output.contains("(defrule beta"),
-        "ppdefrule * output missing beta definition: {output}"
-    );
-}
-
-#[test]
 fn runtime_load_mutates_rule_set_and_rules_output() {
     use std::io::Write as _;
 
@@ -2213,36 +2215,6 @@ fn runtime_load_mutates_rule_set_and_rules_output() {
 }
 
 #[test]
-fn runtime_load_missing_file_surfaces_action_diagnostic() {
-    let mut engine = new_utf8_engine();
-    let source = r#"
-(defrule inspector
-    (go)
-    =>
-    (load "/definitely/not/a/real/path/ferric-load-missing.clp"))
-(deffacts startup (go))
-"#;
-    load_ok(&mut engine, source);
-    engine.reset().expect("reset");
-    run_to_completion(&mut engine);
-
-    let diags = engine.action_diagnostics();
-    assert!(
-        !diags.is_empty(),
-        "missing runtime load file should produce an action diagnostic"
-    );
-    let joined = diags
-        .iter()
-        .map(std::string::ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("; ");
-    assert!(
-        joined.contains("load failed"),
-        "expected load failure diagnostic, got: {joined}"
-    );
-}
-
-#[test]
 fn undefrule_star_removes_rules_and_cancels_pending_activations() {
     let mut engine = new_utf8_engine();
     let source = r#"
@@ -2261,13 +2233,10 @@ fn undefrule_star_removes_rules_and_cancels_pending_activations() {
     run_to_completion(&mut engine);
 
     let output = engine.get_output("t").unwrap_or("");
-    assert!(
-        output.contains("(no rules)"),
-        "expected empty rules listing after undefrule *, got: {output}"
-    );
-    assert!(
-        !output.contains("VICTIM-FIRED"),
-        "victim activation should have been removed by undefrule *: {output}"
+    // The second listing is empty, so it prints nothing, not even a tally.
+    assert_eq!(
+        output,
+        "seed\nvictim\ninspector\nFor a total of 3 defrules.\n"
     );
     assert!(
         engine.rules().is_empty(),

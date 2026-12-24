@@ -164,6 +164,22 @@ impl EngineConfig {
             .store(false, Ordering::Relaxed);
     }
 
+    /// Set the active budget aside while the activations of a nested run use
+    /// their own; `resume_action_loop_budget` takes the returned iterations.
+    pub(crate) fn suspend_action_loop_budget(&self) -> usize {
+        self.end_action_loop_budget();
+        self.action_loop_iterations_remaining
+            .load(Ordering::Relaxed)
+    }
+
+    /// Continue a budget that `suspend_action_loop_budget` set aside.
+    pub(crate) fn resume_action_loop_budget(&self, remaining: usize) {
+        self.action_loop_iterations_remaining
+            .store(remaining, Ordering::Relaxed);
+        self.action_loop_budget_active
+            .store(true, Ordering::Relaxed);
+    }
+
     /// Consume one iteration, returning `false` when the active budget is
     /// exhausted.
     pub(crate) fn take_action_loop_iteration(&self) -> bool {

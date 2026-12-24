@@ -1,0 +1,35 @@
+; `undefrule`, `rules` and `agenda` use the current module, which `focus`, an
+; auto-focus push and a built `defmodule` change in the middle of a rule. A
+; deffunction that focuses a module gives its caller's back.
+(defmodule MAIN (export ?ALL))
+(deftemplate trigger)
+(deffunction focus-c () (focus C) (undefrule spare) (rules))
+(defrule start (declare (salience 5)) =>
+  (focus B)
+  (undefrule victim)
+  (rules)
+  (focus-c)
+  (rules)
+  (undefrule *)
+  (printout t "after focus " (get-defrule-list *) crlf))
+(defrule pushed (declare (salience 4)) =>
+  (assert (trigger))
+  (undefrule watched)
+  (agenda)
+  (printout t "after auto-focus " (get-defrule-list *) crlf))
+(defrule built (declare (salience 3)) =>
+  (build "(defmodule NEW)")
+  (build "(defrule fresh =>)")
+  (undefrule fresh)
+  (undefrule survivor)
+  (printout t "after build " (get-defrule-list *) crlf))
+(defrule survivor => (printout t "survivor" crlf))
+(defmodule B (import MAIN ?ALL))
+(defrule victim => (printout t "victim" crlf))
+(defrule second-victim => (printout t "second-victim" crlf))
+(defmodule C (import MAIN ?ALL))
+(defrule spare => (printout t "spare" crlf))
+(defrule kept => (printout t "kept" crlf))
+(defmodule D (import MAIN ?ALL))
+(defrule watched (declare (auto-focus TRUE)) (trigger) => (printout t "watched" crlf))
+(defrule waiting (trigger) => (printout t "waiting" crlf))

@@ -120,6 +120,24 @@ def _edit_case(root, **fields):
     cs.write_json(path, manifest)
 
 
+def test_commands_are_part_of_the_scenario(checkout):
+    base = cs.capture(checkout)["corpus"]["cases"]
+    _edit_case(checkout, commands=["(facts)"])
+    one = cs.capture(checkout)["corpus"]["cases"]
+    assert one["one.clp"] == base["one.clp"]
+    assert one["two.clp"]["scenario_sha256"] != base["two.clp"]["scenario_sha256"]
+    _edit_case(checkout, commands=["(facts)"], resets=0)
+    without_run = cs.capture(checkout)["corpus"]["cases"]
+    assert without_run["two.clp"]["scenario_sha256"] != one["two.clp"]["scenario_sha256"]
+    for commands in ([], "(facts)", [1]):
+        _edit_case(checkout, commands=commands)
+        with pytest.raises(ValueError, match="invalid commands"):
+            cs.capture(checkout)
+    _edit_case(checkout, commands=None)
+    with pytest.raises(ValueError, match="invalid resets"):
+        cs.capture(checkout)
+
+
 @pytest.mark.parametrize("flag", cs.NOTICE_FLAGS)
 def test_notice_flags_are_part_of_the_scenario(checkout, flag):
     base = cs.capture(checkout)

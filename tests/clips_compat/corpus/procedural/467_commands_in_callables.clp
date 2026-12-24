@@ -1,0 +1,23 @@
+; Commands work from deffunction and method bodies as they do from a rule.
+; `run` does nothing while rules are running; unknown names are recoverable.
+(deffunction kill (?r) (undefrule ?r))
+(deffunction drop-seed (?d) (undeffacts ?d))
+(deffunction show () (list-focus-stack) (agenda) (rules) (facts))
+(deffunction again () (run) (run 5) (printout t "still running" crlf))
+(defgeneric mshow)
+(defmethod mshow ((?x INTEGER)) (list-focus-stack) (agenda) (rules) (run) (undeffacts gone) (printout t "method done" crlf))
+(deffacts gone (c))
+(deffacts keep (k))
+(defrule r (declare (salience 10)) =>
+  (show)
+  (again)
+  (kill low)
+  (kill nosuch)
+  (drop-seed nosuch)
+  (agenda NOWHERE)
+  (rules NOWHERE)
+  (mshow 1)
+  (printout t "values:[" (kill low2) "][" (list-focus-stack) "][" (run) "][" (drop-seed keep) "]" crlf))
+(defrule low => (printout t "unexpected low" crlf))
+(defrule low2 => (printout t "unexpected low2" crlf))
+(defrule last (declare (salience -10)) (k) => (printout t "last" crlf))

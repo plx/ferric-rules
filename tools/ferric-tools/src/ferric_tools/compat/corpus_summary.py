@@ -34,7 +34,7 @@ NOTICE_FLAGS = tuple(
 # Mirrors the Rust harness's `deny_unknown_fields`: a new manifest field must be
 # classified here before capture accepts it.
 CASE_FIELDS = frozenset(
-    {"path", "level", "covers", "error", "gap", "resets", "strategy", *NOTICE_FLAGS}
+    {"path", "level", "covers", "commands", "error", "gap", "resets", "strategy", *NOTICE_FLAGS}
 )
 
 
@@ -131,7 +131,15 @@ def corpus_identity(root: Path) -> dict:
             contract[key] = case.get(key, False)
             if type(contract[key]) is not bool:
                 raise ValueError(f"invalid {key} for {path}")
-        if type(contract["resets"]) is not int or contract["resets"] < 1:
+        if "commands" in case:
+            contract["commands"] = case["commands"]
+            if (
+                not isinstance(case["commands"], list)
+                or not case["commands"]
+                or not all(isinstance(command, str) for command in case["commands"])
+            ):
+                raise ValueError(f"invalid commands for {path}")
+        if type(contract["resets"]) is not int or contract["resets"] < ("commands" not in case):
             raise ValueError(f"invalid resets for {path}")
         if contract["strategy"] not in {"depth", "breadth", "lex", "mea"}:
             raise ValueError(f"invalid strategy for {path}")

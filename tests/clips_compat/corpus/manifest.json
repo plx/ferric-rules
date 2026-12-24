@@ -13939,6 +13939,568 @@
         "reset"
       ],
       "strategy": "breadth"
+    },
+    {
+      "path": "modules/492_rhs_listings.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "facts",
+        "rules",
+        "agenda",
+        "visibility",
+        "argument-error"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "procedural/467_commands_in_callables.clp",
+      "level": "interaction",
+      "covers": [
+        "deffunction",
+        "defmethod",
+        "run",
+        "agenda",
+        "rules",
+        "facts",
+        "list-focus-stack",
+        "undefrule",
+        "undeffacts",
+        "argument-error"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "modules/467_construct_removal_scope.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "undefrule",
+        "undeffacts",
+        "ppdefrule",
+        "visibility",
+        "qualified-name",
+        "reset",
+        "argument-error"
+      ],
+      "resets": 2,
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "patterns/467_match_time_commands.clp",
+      "level": "interaction",
+      "covers": [
+        "test",
+        "agenda",
+        "rules",
+        "facts",
+        "list-focus-stack",
+        "undefrule",
+        "undeffacts",
+        "load",
+        "argument-error"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "procedural/467_load_missing_file.clp",
+      "level": "boundary",
+      "covers": [
+        "load",
+        "deffunction",
+        "defmethod",
+        "argument-error"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "procedural/492_facts_unknown_module.clp",
+      "level": "boundary",
+      "covers": [
+        "facts",
+        "deffunction",
+        "modules",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "procedural/492_facts_negative_index.clp",
+      "level": "boundary",
+      "covers": [
+        "facts",
+        "conversion",
+        "argument-error",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "procedural/467_void_is_true.clp",
+      "level": "boundary",
+      "covers": [
+        "void",
+        "if",
+        "while",
+        "not",
+        "and",
+        "or",
+        "test",
+        "predicate-constraint",
+        "ncc",
+        "defmethod",
+        "queries",
+        "undefrule"
+      ]
+    },
+    {
+      "path": "patterns/459_lhs_procedural_forms.clp",
+      "level": "interaction",
+      "covers": [
+        "test",
+        "predicate-constraint",
+        "return-value-constraint",
+        "progn",
+        "while",
+        "loop-for-count",
+        "progn$",
+        "foreach",
+        "break",
+        "bind",
+        "defglobal",
+        "ncc",
+        "forall"
+      ]
+    },
+    {
+      "path": "patterns/459_lhs_bind_is_not_read.clp",
+      "level": "boundary",
+      "covers": [
+        "test",
+        "predicate-constraint",
+        "return-value-constraint",
+        "bind",
+        "ncc",
+        "deffunction"
+      ]
+    },
+    {
+      "path": "patterns/459_lhs_rebind_loop_variable.clp",
+      "level": "boundary",
+      "covers": [
+        "test",
+        "loop-for-count",
+        "bind",
+        "load-error"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/459_lhs_rebind_field_variable.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "progn$",
+        "bind",
+        "load-error"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/459_rebind_loop_variable.clp",
+      "level": "boundary",
+      "covers": [
+        "loop-for-count",
+        "bind",
+        "if",
+        "load-error"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/459_rebind_field_variable.clp",
+      "level": "boundary",
+      "covers": [
+        "progn$",
+        "bind",
+        "load-error"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/459_progn_without_variable.clp",
+      "level": "interaction",
+      "covers": [
+        "progn$",
+        "deffunction",
+        "return",
+        "break",
+        "bind",
+        "defglobal",
+        "test"
+      ]
+    },
+    {
+      "path": "procedural/496_root_expression_dynamic_module.clp",
+      "level": "interaction",
+      "covers": [
+        "root-expression",
+        "clear",
+        "eval",
+        "build",
+        "defmodule",
+        "defglobal",
+        "bind",
+        "loop-for-count",
+        "progn$",
+        "foreach",
+        "reset",
+        "modules"
+      ],
+      "resets": 0,
+      "commands": [
+        "(printout t \"loaded \" ?*g* crlf)",
+        "(printout t \"eval \" (progn (eval \"(clear)\") (build \"(defglobal ?*g* = 4)\") ?*g*) crlf)",
+        "(printout t \"bind \" (progn (bind ?*g* 3) ?*g*) crlf)",
+        "(clear)",
+        "(defmodule A)",
+        "(defglobal A ?*g* = 1)",
+        "(printout t \"loop-for-count \" (progn (loop-for-count (?i 1 1) do (clear) (build \"(defglobal ?*g* = 5)\")) ?*g*) crlf)",
+        "(clear)",
+        "(defmodule A)",
+        "(defglobal A ?*g* = 1)",
+        "(printout t \"progn$ \" (progn (progn$ (?f (create$ a)) (clear) (build \"(defglobal ?*g* = 6)\")) ?*g*) crlf)",
+        "(clear)",
+        "(defmodule A)",
+        "(defglobal A ?*g* = 1)",
+        "(printout t \"foreach \" (progn (foreach ?f (create$ a) (clear) (build \"(defglobal ?*g* = 7)\")) ?*g*) crlf)",
+        "(clear)",
+        "(defmodule A)",
+        "(defglobal A ?*g* = 1)",
+        "(printout t \"bind after reset \" (progn (reset) (bind ?*g* 9)) crlf)",
+        "(clear)",
+        "(progn (build \"(defmodule B)\") (build \"(defrule built =>)\") (printout t \"built \" (get-defrule-list B) (get-defrule-list MAIN) crlf))",
+        "(defrule later =>)",
+        "(printout t \"later \" (get-defrule-list *) crlf)"
+      ]
+    },
+    {
+      "path": "procedural/496_root_reset_hides_module_global.clp",
+      "level": "boundary",
+      "covers": [
+        "root-expression",
+        "reset",
+        "defglobal",
+        "modules",
+        "runtime-error"
+      ],
+      "resets": 0,
+      "error": "run",
+      "commands": [
+        "(printout t \"before \" ?*g* crlf)",
+        "(progn (reset) (printout t \"reset\" crlf) (printout t ?*g* crlf))",
+        "(printout t \"globals \" (get-defglobal-list) (get-defglobal-list A) crlf)"
+      ]
+    },
+    {
+      "path": "modules/496_build_keeps_the_callers_module.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "build",
+        "defmodule",
+        "deffunction",
+        "auto-focus",
+        "root-expression"
+      ],
+      "commands": [
+        "(defrule after-rule =>)",
+        "(printout t (get-defrule-list *) crlf)",
+        "(progn (build \"(defmodule B)\") (build \"(deffunction from-b () (build \\\"(defmodule C)\\\"))\"))",
+        "(from-b)",
+        "(defrule after-callable =>)",
+        "(printout t (get-defrule-list *) crlf)"
+      ]
+    },
+    {
+      "path": "modules/492_command_arguments.clp",
+      "level": "interaction",
+      "covers": [
+        "root-expression",
+        "run",
+        "facts",
+        "rules",
+        "agenda",
+        "undefrule",
+        "conversion",
+        "deffunction",
+        "progn",
+        "modules"
+      ],
+      "commands": [
+        "(reset)",
+        "(run ?*one*)",
+        "(run (- 0 1))",
+        "(run 0)",
+        "(reset)",
+        "(run ?*half*)",
+        "(run 2)",
+        "(facts M 1 (+ 1 2) 2)",
+        "(facts (sym-cat M))",
+        "(facts 2)",
+        "(agenda ?*module*)",
+        "(agenda *)",
+        "(rules ?*module*)",
+        "(rules *)",
+        "(printout t (go) crlf)",
+        "(progn (reset) (printout t (go) crlf))",
+        "(progn (reset) (loop-for-count (?i 1 3) do (run 1) (printout t ?i crlf)))",
+        "(progn (reset) (undefrule r2) (run) (focus M) (run) (printout t \"done\" crlf))",
+        "(list-focus-stack)"
+      ]
+    },
+    {
+      "path": "procedural/459_loop_over_a_single_value.clp",
+      "level": "boundary",
+      "covers": [
+        "progn$",
+        "foreach",
+        "deffunction",
+        "argument-error",
+        "runtime-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(run)",
+        "(named 1)",
+        "(unnamed ?*g*)",
+        "(each \"text\")",
+        "(progn$ (?v ?*g*) (printout t \"direct\" crlf))",
+        "(printout t \"end\" crlf)"
+      ]
+    },
+    {
+      "path": "patterns/459_condition_loop_over_a_single_value.clp",
+      "level": "boundary",
+      "covers": [
+        "test",
+        "progn$",
+        "argument-error",
+        "runtime-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(run)"
+      ]
+    },
+    {
+      "path": "procedural/459_loop_over_a_literal.clp",
+      "level": "boundary",
+      "covers": [
+        "progn$",
+        "load-error"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/459_foreach_literal.clp",
+      "level": "boundary",
+      "covers": [
+        "foreach",
+        "deffunction",
+        "load-error"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/467_removal_follows_current_module.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "undefrule",
+        "rules",
+        "agenda",
+        "focus",
+        "auto-focus",
+        "build",
+        "defmodule",
+        "deffunction",
+        "argument-error"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "modules/482_focus_then_build.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "focus",
+        "build",
+        "deffunction",
+        "salience"
+      ]
+    },
+    {
+      "path": "modules/482_auto_focus_then_build.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "auto-focus",
+        "assert",
+        "build"
+      ]
+    },
+    {
+      "path": "modules/482_callables_restore_the_module.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "focus",
+        "build",
+        "defmodule",
+        "deffunction",
+        "defmethod"
+      ]
+    },
+    {
+      "path": "modules/482_build_defmodule_in_rhs.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "build",
+        "defmodule",
+        "reset",
+        "undeffacts"
+      ]
+    },
+    {
+      "path": "modules/482_listings_after_focus.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "focus",
+        "agenda",
+        "rules",
+        "facts",
+        "visibility"
+      ]
+    },
+    {
+      "path": "modules/482_assert_string_after_focus.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "focus",
+        "assert-string",
+        "eval",
+        "funcall",
+        "defglobal",
+        "bind",
+        "deffunction"
+      ]
+    },
+    {
+      "path": "modules/482_dynamic_defaults_after_focus.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "focus",
+        "default-dynamic",
+        "eval",
+        "defglobal",
+        "defmethod",
+        "queries"
+      ]
+    },
+    {
+      "path": "modules/482_auto_focus_during_reset.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "auto-focus",
+        "reset",
+        "deffacts",
+        "defglobal"
+      ]
+    },
+    {
+      "path": "modules/482_commands_after_focus.clp",
+      "level": "interaction",
+      "covers": [
+        "root-expression",
+        "modules",
+        "focus",
+        "run",
+        "halt",
+        "rules",
+        "undefrule",
+        "reset"
+      ],
+      "commands": [
+        "(printout t \"finished \" (get-defrule-list) (get-focus-stack) crlf)",
+        "(reset)",
+        "(focus A)",
+        "(defrule typed =>)",
+        "(undefrule typed)",
+        "(undefrule m2)",
+        "(rules)",
+        "(reset)",
+        "(rules)",
+        "(run 1)",
+        "(printout t \"one \" (get-defrule-list) (get-focus-stack) crlf)",
+        "(run 2)",
+        "(printout t \"three \" (get-defrule-list) (get-focus-stack) crlf)",
+        "(run 1)",
+        "(printout t \"four \" (get-defrule-list) (get-focus-stack) crlf)",
+        "(focus A)",
+        "(run)",
+        "(printout t \"drained \" (get-defrule-list) (get-focus-stack) crlf)",
+        "(reset)",
+        "(progn (run 1) (printout t \"within \" (get-defrule-list) crlf) (build \"(defrule within =>)\"))",
+        "(printout t (get-defrule-list *) crlf)"
+      ]
+    },
+    {
+      "path": "patterns/489_match_time_module.clp",
+      "level": "interaction",
+      "covers": [
+        "test",
+        "queries",
+        "funcall",
+        "modules",
+        "focus",
+        "deffacts",
+        "deffunction",
+        "not",
+        "retract"
+      ]
+    },
+    {
+      "path": "patterns/489_match_during_reset.clp",
+      "level": "boundary",
+      "covers": [
+        "test",
+        "queries",
+        "funcall",
+        "modules",
+        "deffacts",
+        "reset",
+        "defglobal",
+        "bind"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "patterns/489_condition_globals.clp",
+      "level": "interaction",
+      "covers": [
+        "test",
+        "predicate-constraint",
+        "defglobal",
+        "modules",
+        "focus",
+        "reset"
+      ]
     }
   ]
 }

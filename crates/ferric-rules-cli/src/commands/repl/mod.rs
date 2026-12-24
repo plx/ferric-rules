@@ -8,8 +8,8 @@
 //!
 //! - `(reset)` — Reset the engine
 //! - `(run)` / `(run N)` — Run rules (optionally with a step limit)
-//! - `(facts)` — List all facts in working memory
-//! - `(rules)` — List the current module's rules
+//! - `(facts [module] [start [end [max]]])` — List the facts visible in a module
+//! - `(rules [module])` — List a module's rules
 //! - `(agenda [module])` — Show ordered activations and their fact basis
 //! - `(clear)` — Clear the engine completely
 //! - `(load "file")` — Load a CLIPS file
@@ -17,12 +17,14 @@
 //! - `(watch facts)` / `(watch rules)` — Enable tracing
 //! - `(unwatch facts)` / `(unwatch rules)` — Disable tracing
 //! - `(help)` — Show available commands
-//! - `(exit)` / `(quit)` — Exit the REPL
+//! - `(exit [status])` / `(quit)` — Exit the REPL
 //!
 //! Any other input is evaluated as a CLIPS form via `engine.eval_str()`.
 //!
 //! Exit codes:
 //! - 0: Normal exit
+//! - The status given to `(exit status)`
+//! - 1: The shell could not start or read input
 
 pub(super) mod commands;
 pub(super) mod display;
@@ -89,6 +91,8 @@ pub fn execute(
         let _ = editor.load_history(path);
     }
 
+    let mut exit_status = 0;
+
     // Preload files specified via --load.
     session.preload_files(load_files);
 
@@ -107,18 +111,19 @@ pub fn execute(
                         continue;
                     }
                 };
-                let mut exit = false;
+                let mut exit = None;
                 for command in commands {
                     match session.dispatch(command, true) {
-                        Ok(true) => {
-                            exit = true;
+                        Ok(None) => {}
+                        Ok(status) => {
+                            exit = status;
                             break;
                         }
-                        Ok(false) => {}
                         Err(()) => break,
                     }
                 }
-                if exit {
+                if let Some(status) = exit {
+                    exit_status = status;
                     break;
                 }
             }
@@ -141,5 +146,5 @@ pub fn execute(
         let _ = editor.save_history(path);
     }
 
-    0
+    exit_status
 }

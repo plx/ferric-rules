@@ -1,0 +1,31 @@
+; A condition resolves a computed name in the module that is current when the
+; match runs: the one whose rule or deffunction asserted or retracted the fact.
+; A focus push before the assertion changes it.
+(defmodule MAIN (export ?ALL))
+(deftemplate trig (slot by))
+(deftemplate blocker)
+(deftemplate gate)
+(defrule start => (focus A B))
+(defmodule A (import MAIN ?ALL) (export deffunction ?ALL))
+(deftemplate A::tgt (slot v))
+(deffacts da (tgt (v a)) (blocker) (gate))
+(deffunction pick () (printout t "A picks" crlf) TRUE)
+(deffunction fire-from-a (?by) (assert (trig (by ?by))))
+(defmodule B (import MAIN ?ALL) (import A deffunction fire-from-a))
+(deftemplate B::tgt (slot v))
+(deffacts db (tgt (v b)))
+(deffunction pick () (printout t "B picks" crlf) TRUE)
+(defrule A::r (trig (by ?by)) (test (progn
+     (do-for-fact ((?f (sym-cat tgt))) TRUE (printout t ?by " sees " ?f:v crlf))
+     (funcall (sym-cat pick))))
+  => (printout t "fired for " ?by crlf))
+(defrule A::unblocked (gate) (not (blocker))
+     (test (any-factp ((?f (sym-cat tgt))) (or (printout t "unblocked sees " ?f:v crlf) TRUE)))
+  => (printout t "unblocked" crlf))
+(defrule A::act => (assert (trig (by rule-a))))
+(defrule B::act (declare (salience 5)) =>
+  (assert (trig (by rule-b)))
+  (fire-from-a function-a)
+  (focus A)
+  (assert (trig (by focused-a))))
+(defrule B::unblock ?b <- (blocker) => (retract ?b))

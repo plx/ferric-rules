@@ -171,7 +171,7 @@ pub(crate) fn validate_query_callable(
     self_name: Option<&str>,
 ) -> Result<(), String> {
     if self_name == Some(raw_name)
-        || raw_name == "call-next-method"
+        || matches!(raw_name, "call-next-method" | "println")
         || crate::evaluator::is_builtin_callable(raw_name)
     {
         return Ok(());
@@ -973,6 +973,8 @@ impl Engine {
             self.source_load_depth += 1;
             if let Err(error) = self.select_construct_module(items) {
                 load.errors.push(error);
+            } else if let Some(reason) = self.active_definition_error(items) {
+                load.errors.push(LoadError::Compile(reason));
             } else {
                 let module = self.module_registry.current_module();
                 self.redefine_function(form, module, load);
@@ -1039,6 +1041,51 @@ impl Engine {
             return Err(syntax_error("construct name"));
         }
         Ok(())
+    }
+
+    /// Why CLIPS refuses to replace the construct that `form` defines in the
+    /// current module: it is executing, and this source is loaded by it.
+    fn active_definition_error(&self, form: &[SExpr]) -> Option<String> {
+        if self.active_rules.is_empty() && self.active_callables.is_empty() {
+            return None;
+        }
+        let [keyword, name, ..] = form else {
+            return None;
+        };
+        let keyword = keyword.as_symbol()?;
+        let name = Self::construct_local_name(name.as_symbol()?);
+        let module = self.module_registry.current_module();
+        let active_callable = || {
+            self.active_callables
+                .iter()
+                .any(|(owner, local)| *owner == module && *local == name)
+        };
+        let reason = match keyword {
+            "defrule"
+                if self.active_rules.iter().any(|(owner, info)| {
+                    *owner == module && Self::construct_local_name(&info.name) == name
+                }) =>
+            {
+                format!("[CSTRCPSR4] Cannot redefine defrule {name} while it is in use.")
+            }
+            "deffunction" if active_callable() => {
+                format!("[DFNXPSR4] Deffunction {name} may not be redefined while it is executing.")
+            }
+            "defgeneric" | "defmethod" if active_callable() => format!(
+                "[GENRCFUN1] Defgeneric {name} cannot be modified while one of its methods is executing."
+            ),
+            _ => return None,
+        };
+        Some(reason)
+    }
+
+    /// Whether [`LoadError::Compile`] holds the notice CLIPS prints for a
+    /// definition of an executing construct, which is worded exactly as there.
+    pub(crate) fn is_active_definition_error(reason: &str) -> bool {
+        (reason.starts_with("[CSTRCPSR4] Cannot redefine defrule ")
+            && reason.ends_with(" while it is in use."))
+            || reason.starts_with("[DFNXPSR4] ")
+            || reason.starts_with("[GENRCFUN1] ")
     }
 
     /// Drop the definition that a deffunction whose body was rejected would
@@ -1829,7 +1876,7 @@ impl Engine {
             let mut context = crate::evaluator::EvalContext {
                 engine: self,
                 current_module: module,
-                global_module: None,
+                global_module: Some(module),
                 bindings: &bindings,
                 var_map: &var_map,
                 callable_locals: Some(&mut locals),
@@ -2180,8 +2227,16 @@ impl Engine {
         rule: &RuleConstruct,
         current_module: crate::modules::ModuleId,
     ) -> Result<(), LoadError> {
-        crate::callable_validation::validate_action_breaks_with_templates(&rule.actions, &|name| {
-            self.resolve_template_id(name, current_module).is_ok()
+        let is_template = |name: &str| self.resolve_template_id(name, current_module).is_ok();
+        crate::callable_validation::validate_action_breaks_with_templates(
+            &rule.actions,
+            &is_template,
+        )
+        .and_then(|()| {
+            crate::callable_validation::validate_action_iterator_binds_with_templates(
+                &rule.actions,
+                &is_template,
+            )
         })
         .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
         let context = format!("rule `{}`", rule.name);
@@ -3132,7 +3187,9 @@ impl Engine {
         if callable == "__fact_slot_ref" {
             return true;
         }
-        if callable == "call-next-method" || crate::evaluator::is_builtin_callable(callable) {
+        if matches!(callable, "call-next-method" | "println")
+            || crate::evaluator::is_builtin_callable(callable)
+        {
             return true;
         }
 
@@ -3184,19 +3241,11 @@ impl Engine {
                 | "printout"
                 | "println"
                 | "focus"
-                | "list-focus-stack"
-                | "agenda"
-                | "rules"
-                | "run"
                 | "watch"
                 | "unwatch"
                 | "refresh-agenda"
                 | "set-fact-duplication"
                 | "get-fact-duplication"
-                | "undefrule"
-                | "undeffacts"
-                | "ppdefrule"
-                | "load"
                 | "close"
                 | "return"
                 | "break"
@@ -3631,9 +3680,10 @@ impl Engine {
         Ok(())
     }
 
-    /// CLIPS rejects `break` in test CEs and in `:`/`=` constraints with
-    /// PRCDRPSR2; no loop surrounds an LHS expression.
-    fn validate_lhs_breaks(pattern: &Pattern) -> Result<(), LoadError> {
+    /// In test CEs and in `:`/`=` constraints CLIPS rejects a `break` outside
+    /// every loop of the expression (PRCDRPSR2), and a `bind` of a loop
+    /// variable (PRCDRPSR1, MULTIFUN2).
+    fn validate_lhs_control(pattern: &Pattern) -> Result<(), LoadError> {
         let constraints: Vec<&Constraint> = match pattern {
             Pattern::Ordered(ordered) => ordered.constraints.iter().collect(),
             Pattern::Template(template) => template
@@ -3641,50 +3691,52 @@ impl Engine {
                 .iter()
                 .flat_map(|slot| &slot.constraints)
                 .collect(),
-            Pattern::Assigned { pattern, .. } => return Self::validate_lhs_breaks(pattern),
-            Pattern::Not(inner, _) => return Self::validate_lhs_breaks(inner),
+            Pattern::Assigned { pattern, .. } => return Self::validate_lhs_control(pattern),
+            Pattern::Not(inner, _) => return Self::validate_lhs_control(inner),
             Pattern::And(children, _)
             | Pattern::Logical(children, _)
             | Pattern::Exists(children, _)
             | Pattern::Forall(children, _)
             | Pattern::Or(children, _) => {
-                return children.iter().try_for_each(Self::validate_lhs_breaks);
+                return children.iter().try_for_each(Self::validate_lhs_control);
             }
             Pattern::Test(expression, _) => {
-                return Self::validate_lhs_expression_breaks(expression)
+                return Self::validate_lhs_expression_control(expression)
             }
         };
         constraints
             .into_iter()
-            .try_for_each(Self::validate_constraint_breaks)
+            .try_for_each(Self::validate_constraint_control)
     }
 
-    fn validate_constraint_breaks(constraint: &Constraint) -> Result<(), LoadError> {
+    fn validate_constraint_control(constraint: &Constraint) -> Result<(), LoadError> {
         match constraint {
             Constraint::Predicate(expression, _) | Constraint::ReturnValue(expression, _) => {
-                Self::validate_lhs_expression_breaks(expression)
+                Self::validate_lhs_expression_control(expression)
             }
-            Constraint::Not(inner, _) => Self::validate_constraint_breaks(inner),
+            Constraint::Not(inner, _) => Self::validate_constraint_control(inner),
             Constraint::And(parts, _) | Constraint::Or(parts, _) => {
-                parts.iter().try_for_each(Self::validate_constraint_breaks)
+                parts.iter().try_for_each(Self::validate_constraint_control)
             }
             _ => Ok(()),
         }
     }
 
-    fn validate_lhs_expression_breaks(expression: &SExpr) -> Result<(), LoadError> {
+    fn validate_lhs_expression_control(expression: &SExpr) -> Result<(), LoadError> {
         // Expressions the action interpreter cannot read keep their existing
         // translation diagnostics.
         let Ok(expression) = ferric_rules_parser::interpret_action_expr(expression) else {
             return Ok(());
         };
-        // No loop body is in scope here, so every `break` is invalid whether a
-        // fact head is read as a template or as an ordered relation.
-        crate::callable_validation::validate_breaks_with_templates(
-            std::slice::from_ref(&expression),
-            &|_| false,
-        )
-        .map_err(|(span, message)| Self::compile_error_at(&span, &message))
+        let body = std::slice::from_ref(&expression);
+        // Neither a `break` outside every loop nor a rebound loop variable is
+        // valid whether a fact head is read as a template or as an ordered
+        // relation.
+        crate::callable_validation::validate_breaks_with_templates(body, &|_| false)
+            .and_then(|()| {
+                crate::callable_validation::validate_iterator_binds_with_templates(body, &|_| false)
+            })
+            .map_err(|(span, message)| Self::compile_error_at(&span, &message))
     }
 
     fn validate_constraint_disjunction_bindings(
@@ -4545,7 +4597,7 @@ impl Engine {
         let mut bound = HashSet::new();
         for pattern in &rule.patterns {
             Self::validate_disjunction_bindings(pattern, &mut bound)?;
-            Self::validate_lhs_breaks(pattern)?;
+            Self::validate_lhs_control(pattern)?;
         }
         let mut query_ordinary = HashSet::new();
         let mut query_compact = HashSet::new();

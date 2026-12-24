@@ -389,12 +389,23 @@ pub(crate) struct CallableLocals {
     /// local values; writes to generated indexes remain ordinary assignments.
     lexical_names: HashSet<String>,
     protected_names: HashSet<String>,
+    /// CLIPS compiles the variables of a rule condition into reads of the
+    /// match, so a `bind` there has a value but no later read sees it.
+    discards_binds: bool,
 }
 
 impl CallableLocals {
     pub(crate) fn from_values(values: HashMap<String, Value>) -> Self {
         Self {
             values,
+            ..Self::default()
+        }
+    }
+
+    /// The locals of an expression in a rule condition.
+    pub(crate) fn for_condition() -> Self {
+        Self {
+            discards_binds: true,
             ..Self::default()
         }
     }
@@ -483,6 +494,23 @@ fn with_callable_local_scope<'a, T>(
     result
 }
 
+/// The fields that `progn$` or `foreach` visits. As in CLIPS, a value that is
+/// not a multifield stops the evaluation.
+pub(crate) fn loop_fields<'a>(
+    list: &'a Value,
+    span: Option<&SourceSpan>,
+) -> Result<&'a [Value], EvalError> {
+    match list {
+        Value::Multifield(fields) => Ok(fields.as_slice()),
+        other => Err(EvalError::TypeError {
+            function: "progn$".to_owned(),
+            expected: "MULTIFIELD".to_owned(),
+            actual: other.type_name().to_owned(),
+            span: span.cloned(),
+        }),
+    }
+}
+
 fn module_label(ctx: &EvalContext<'_>, module_id: crate::modules::ModuleId) -> String {
     ctx.engine
         .module_registry
@@ -499,12 +527,17 @@ fn sorted_dedup_modules(
     modules
 }
 
-/// The module a defglobal read resolves in. As in CLIPS, a root expression
-/// looks a global up when it reads it, from the module its earlier `reset`,
-/// `clear` or `defmodule` build selected.
+/// The module a defglobal read resolves in. As in CLIPS, rules and callables
+/// bind their globals when they are defined, while any other expression looks a
+/// global up when it reads it, from the module current by then.
 pub(crate) fn global_lookup_module(ctx: &EvalContext<'_>) -> crate::modules::ModuleId {
-    ctx.global_module
-        .unwrap_or_else(|| crate::effects::dynamic_module(ctx))
+    ctx.global_module.unwrap_or_else(|| {
+        if ctx.call_depth == 0 && ctx.engine.active_rules.is_empty() {
+            crate::effects::dynamic_module(ctx)
+        } else {
+            ctx.current_module
+        }
+    })
 }
 
 /// The module `bind` resolves a defglobal in: the one the expression was
@@ -1028,11 +1061,7 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
             span,
         } => {
             let list_val = eval_inner(ctx, list_expr)?;
-            let elements: Vec<Value> = match list_val {
-                Value::Multifield(mf) => mf.as_slice().to_vec(),
-                // A scalar value is treated as a single-element multifield.
-                other => vec![other],
-            };
+            let elements = loop_fields(&list_val, span.as_ref())?.to_vec();
 
             let false_val = clips_false(
                 &mut ctx.engine.symbol_table,
@@ -1712,11 +1741,16 @@ fn execute_callable_body(
         allow_engine_effects: ctx.allow_engine_effects,
     };
 
-    // As in CLIPS, a deffunction or method restores the current module when
-    // it returns: a `reset` or `defmodule` build in its body does not move
-    // the caller's dynamic source. A clear that deletes modules refuses while
-    // a callable runs, so the saved module still exists.
+    // As in CLIPS, a deffunction or method runs in its own module and restores
+    // the current module when it returns: a `focus`, `reset` or `defmodule`
+    // build in its body does not move the caller's dynamic source. A clear that
+    // deletes modules refuses while a callable runs, so the saved module still
+    // exists.
     let saved_module = inner_ctx.engine.module_registry.current_module();
+    inner_ctx
+        .engine
+        .module_registry
+        .set_current_module(current_module);
     let result = execute_callable_exprs(&mut inner_ctx, &body_exprs);
     inner_ctx
         .engine
@@ -3157,11 +3191,10 @@ fn literal_to_value(
 
 /// Check if a value is "truthy" by CLIPS convention.
 ///
-/// `FALSE` symbol and `Void` are falsy; everything else is truthy (including
-/// 0, empty string, etc.).
+/// Only the `FALSE` symbol is falsy; everything else is truthy (including 0,
+/// empty string, `Void`, etc.).
 pub fn is_truthy(value: &Value, symbol_table: &SymbolTable) -> bool {
     match value {
-        Value::Void => false,
         Value::Symbol(sym) => {
             // Check if this symbol resolves to "FALSE"
             symbol_table.resolve_symbol_str(*sym) != Some("FALSE")
@@ -3259,7 +3292,7 @@ pub(crate) fn is_builtin_callable(name: &str) -> bool {
     {
         return true;
     }
-    if crate::environment::is_builtin(name) {
+    if crate::environment::is_builtin(name) || crate::commands::is_builtin(name) {
         return true;
     }
     matches!(
@@ -3333,10 +3366,6 @@ pub(crate) fn is_builtin_callable(name: &str) -> bool {
             | "close"
             | "return"
             | "break"
-            | "load"
-            | "undefrule"
-            | "ppdefrule"
-            | "rules"
             | "bind"
             | "sqrt"
             | "sin"
@@ -3465,6 +3494,9 @@ fn dispatch_builtin(
     if crate::environment::is_builtin(name) {
         return crate::environment::eval(ctx, name, args, span_ref);
     }
+    if crate::commands::is_builtin(name) {
+        return crate::commands::eval(ctx, name, args, span_ref);
+    }
     match name {
         "retract" | "halt" | "focus" | "reset" | "clear" | "load-facts" | "save-facts" => {
             crate::effects::eval_call(ctx, name, args, span_ref)
@@ -3588,16 +3620,14 @@ fn dispatch_builtin(
 
         // I/O and environment
         "printout" => builtin_printout(ctx, args, span_ref),
+        // Not a CLIPS 6.30 function, so a program may define its own.
+        "println" if !call_names_user_callable(ctx, name) => builtin_println(ctx, args),
         "format" => builtin_format(ctx, args, span_ref),
         "read" => builtin_read(ctx, args, span_ref),
         "readline" => builtin_readline(ctx, args, span_ref),
         "close" => builtin_close(ctx, args, span_ref),
         "return" => builtin_return(ctx, args, span_ref),
         "break" => builtin_break(args, span_ref),
-        "load" => builtin_load(ctx, args, span_ref),
-        "undefrule" => builtin_undefrule(ctx, args, span_ref),
-        "ppdefrule" => builtin_ppdefrule(ctx, args, span_ref),
-        "rules" => builtin_rules(ctx, args, span_ref),
 
         // Agenda/focus query
         "get-focus" => builtin_get_focus(ctx, args, span_ref),
@@ -3613,9 +3643,6 @@ fn dispatch_builtin(
         "fact-slot-value" => builtin_fact_slot_value(ctx, args, span_ref),
         "fact-slot-names" => builtin_fact_slot_names(ctx, args, span_ref),
         COMPACT_FACT_SLOT_REF => builtin_compact_fact_slot_ref(ctx, args, span_ref),
-
-        // Fact I/O — require engine access; return FALSE when called from pure
-        // expression context (the real implementation lives in actions.rs).
 
         // Special forms
         "bind" => dispatch_bind(ctx, args, span_ref),
@@ -3817,7 +3844,9 @@ fn dispatch_local_bind(
         .as_deref_mut()
         .expect("checked callable frame");
     if let Some(value) = value {
-        locals.values.insert(name.to_string(), value.clone());
+        if !locals.discards_binds {
+            locals.values.insert(name.to_string(), value.clone());
+        }
         Ok(value)
     } else {
         locals.values.remove(name);
@@ -3905,7 +3934,7 @@ fn expand_call_arguments(
     Ok(Some(expanded))
 }
 
-fn validate_expanded_arity(
+pub(crate) fn validate_expanded_arity(
     name: &str,
     count: usize,
     span: Option<&SourceSpan>,
@@ -5531,11 +5560,6 @@ fn watch_construct_exists(ctx: &EvalContext<'_>, construct: &str, raw: &str) -> 
     if let Some(module) = module {
         return modules.contains(&module);
     }
-    let lookup_module = if construct_type == "defglobal" {
-        global_lookup_module(ctx)
-    } else {
-        lookup_module
-    };
     !visible_modules_for_construct(ctx, lookup_module, &modules, construct_type, local).is_empty()
 }
 
@@ -6913,6 +6937,9 @@ fn resolve_named_callable(
         }
     }
 
+    if name == "println" {
+        return Ok(NamedCallable::Builtin);
+    }
     Err(EvalError::UnknownFunction {
         name: name.to_string(),
         span: span.cloned(),
@@ -6990,79 +7017,6 @@ fn builtin_return(
     })
 }
 
-/// `load` — runtime load command placeholder (currently non-mutating).
-fn builtin_load(
-    ctx: &mut EvalContext<'_>,
-    args: &[RuntimeExpr],
-    span: Option<&SourceSpan>,
-) -> Result<Value, EvalError> {
-    check_arity_exact("load", args, 1, span)?;
-    let path_value = eval_inner(ctx, &args[0])?;
-    match path_value {
-        Value::String(_) | Value::Symbol(_) => Ok(clips_false(
-            &mut ctx.engine.symbol_table,
-            ctx.engine.config.string_encoding,
-        )),
-        _ => Err(EvalError::TypeError {
-            function: "load".to_string(),
-            expected: "STRING or SYMBOL".to_string(),
-            actual: generic_value_type_name(&path_value).to_string(),
-            span: span.cloned(),
-        }),
-    }
-}
-
-/// `undefrule` — runtime rule removal placeholder accepted for compatibility.
-fn builtin_undefrule(
-    ctx: &mut EvalContext<'_>,
-    args: &[RuntimeExpr],
-    span: Option<&SourceSpan>,
-) -> Result<Value, EvalError> {
-    check_arity_min("undefrule", args, 1, span)?;
-    let _ = eval_args(ctx, args)?;
-    Ok(clips_true(
-        &mut ctx.engine.symbol_table,
-        ctx.engine.config.string_encoding,
-    ))
-}
-
-/// `ppdefrule` — pretty-print command placeholder accepted for compatibility.
-fn builtin_ppdefrule(
-    ctx: &mut EvalContext<'_>,
-    args: &[RuntimeExpr],
-    span: Option<&SourceSpan>,
-) -> Result<Value, EvalError> {
-    check_arity_exact("ppdefrule", args, 1, span)?;
-    let _ = eval_inner(ctx, &args[0])?;
-    Ok(clips_true(
-        &mut ctx.engine.symbol_table,
-        ctx.engine.config.string_encoding,
-    ))
-}
-
-/// `rules` — command accepted in expression contexts; action path owns output.
-fn builtin_rules(
-    ctx: &mut EvalContext<'_>,
-    args: &[RuntimeExpr],
-    span: Option<&SourceSpan>,
-) -> Result<Value, EvalError> {
-    if args.len() > 1 {
-        return Err(EvalError::ArityMismatch {
-            name: "rules".to_string(),
-            expected: "0 or 1".to_string(),
-            actual: args.len(),
-            span: span.cloned(),
-        });
-    }
-    if let Some(arg) = args.first() {
-        let _ = eval_inner(ctx, arg)?;
-    }
-    Ok(clips_true(
-        &mut ctx.engine.symbol_table,
-        ctx.engine.config.string_encoding,
-    ))
-}
-
 /// The channel that a logical name written as an output destination means. In
 /// CLIPS `T` and `t` both name the default router.
 pub(crate) fn output_channel(logical_name: &str) -> &str {
@@ -7121,7 +7075,25 @@ fn builtin_printout(
         return Ok(Value::Void);
     }
 
-    for expr in &args[1..] {
+    print_arguments(ctx, &channel, &args[1..])?;
+    Ok(Value::Void)
+}
+
+/// `println` — a Ferric extension that prints like `(printout t ... crlf)`.
+fn builtin_println(ctx: &mut EvalContext<'_>, args: &[RuntimeExpr]) -> Result<Value, EvalError> {
+    print_arguments(ctx, "t", args)?;
+    ctx.engine
+        .globals
+        .push_printout_event("t".to_owned(), "\n".to_owned());
+    Ok(Value::Void)
+}
+
+fn print_arguments(
+    ctx: &mut EvalContext<'_>,
+    channel: &str,
+    args: &[RuntimeExpr],
+) -> Result<(), EvalError> {
+    for expr in args {
         let value = eval_inner(ctx, expr)?;
         let mut output = String::new();
         crate::value_print::append_printout_value(&value, &ctx.engine.symbol_table, &mut output);
@@ -7129,10 +7101,9 @@ fn builtin_printout(
         // nested output and errors preserve the already-written prefix.
         ctx.engine
             .globals
-            .push_printout_event(channel.clone(), output);
+            .push_printout_event(channel.to_owned(), output);
     }
-
-    Ok(Value::Void)
+    Ok(())
 }
 
 /// `format` — CLIPS `printf`-style formatting.
@@ -7472,6 +7443,15 @@ pub(crate) fn designated_fact(
         .iter()
         .map(|(id, _)| id)
         .find(|&id| public_fact_index(fact_base, initial_fact_id, zero_based, id) == Some(index))
+}
+
+/// The CLIPS symbol TRUE or FALSE.
+pub(crate) fn boolean(ctx: &mut EvalContext<'_>, value: bool) -> Value {
+    clips_bool(
+        value,
+        &mut ctx.engine.symbol_table,
+        ctx.engine.config.string_encoding,
+    )
 }
 
 /// Print a recoverable CLIPS notice on `werror`. Evaluation continues.
@@ -11483,9 +11463,9 @@ mod tests {
     }
 
     #[test]
-    fn truthy_void_is_falsy() {
+    fn truthy_void_is_truthy() {
         let st = SymbolTable::new();
-        assert!(!is_truthy(&Value::Void, &st));
+        assert!(is_truthy(&Value::Void, &st));
     }
 
     #[test]
@@ -12310,44 +12290,6 @@ mod tests {
         let division = call("/", vec![int(1), int(0)]);
         let result = eval_expr(&call("return", vec![division]));
         assert!(matches!(result, Err(EvalError::DivisionByZero { .. })));
-    }
-
-    #[test]
-    fn load_returns_false_symbol_for_placeholder_path() {
-        let (mut engine, vm, bs) = test_ctx();
-        let mut ctx = EvalContext {
-            global_module: None,
-            bindings: &bs,
-            var_map: &vm,
-            callable_locals: None,
-            call_depth: 0,
-            expression_depth: 0,
-            current_module: engine.module_registry.main_module_id(),
-            method_chain: None,
-            compact_fact_bindings: None,
-            engine: &mut engine,
-            allow_engine_effects: true,
-        };
-        let result = eval(&mut ctx, &call("load", vec![str_lit("x.clp")])).unwrap();
-        assert!(is_false_symbol(&result, &ctx.engine.symbol_table));
-    }
-
-    #[test]
-    fn rules_accepts_zero_or_one_arguments() {
-        let no_arg = eval_expr(&call("rules", vec![])).unwrap();
-        assert!(matches!(no_arg, Value::Symbol(_)));
-        let one_arg = eval_expr(&call("rules", vec![str_lit("MAIN")])).unwrap();
-        assert!(matches!(one_arg, Value::Symbol(_)));
-        let too_many = eval_expr(&call("rules", vec![str_lit("MAIN"), str_lit("X")]));
-        assert!(matches!(too_many, Err(EvalError::ArityMismatch { .. })));
-    }
-
-    #[test]
-    fn undefrule_and_ppdefrule_return_boolean_symbol() {
-        let undef = eval_expr(&call("undefrule", vec![str_lit("r1")])).unwrap();
-        assert!(matches!(undef, Value::Symbol(_)));
-        let pp = eval_expr(&call("ppdefrule", vec![str_lit("r1")])).unwrap();
-        assert!(matches!(pp, Value::Symbol(_)));
     }
 
     #[test]
@@ -13978,7 +13920,8 @@ mod tests {
 
     proptest! {
         /// Invariant: is_truthy follows CLIPS semantics.
-        /// Only Void and the FALSE symbol are falsy; all other values are truthy.
+        /// Only the FALSE symbol is falsy; all other values, including Void, are
+        /// truthy.
         /// Notably, integer 0 and float 0.0 ARE truthy in CLIPS (unlike many languages).
         #[test]
         fn truthiness_consistency(n in any::<i64>(), f in -1e10_f64..1e10_f64) {
@@ -13995,10 +13938,10 @@ mod tests {
                 "float {} should be truthy",
                 f
             );
-            // Void is always falsy
+            // Only FALSE is falsy, so void is truthy too
             prop_assert!(
-                !is_truthy(&Value::Void, &engine.symbol_table),
-                "Void should be falsy"
+                is_truthy(&Value::Void, &engine.symbol_table),
+                "Void should be truthy"
             );
         }
     }

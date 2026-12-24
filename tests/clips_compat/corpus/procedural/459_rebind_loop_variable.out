@@ -1,0 +1,13 @@
+
+[PRCDRPSR1] Cannot rebind loop variable in function loop-for-count.
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (loop-for-count (?i 1 2)  do
+      (loop-for-count (?j 1 2)  do
+         (if (> ?j 1)
+            then
+            (bind ?i 3)))
+      (printout t "unexpected " ?i crlf)
+      )

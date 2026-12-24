@@ -1,0 +1,20 @@
+; RHS listings: `facts` with its module, start, end and maximum arguments, and
+; `rules` for the current, a named and every module.
+(defmodule MAIN (export ?ALL))
+(deftemplate shared (slot x))
+(deffacts d (a) (shared (x 1)))
+(defrule r1 (declare (salience 10)) =>
+  (facts) (facts OTHER) (facts HIDDEN) (facts *)
+  (printout t "-- ranges" crlf)
+  (facts 1) (facts 1 1) (facts 0 9 1) (facts OTHER 1 9 1) (facts 90)
+  (printout t "-- rules" crlf)
+  (rules) (rules OTHER) (rules HIDDEN) (rules *) (rules NOWHERE)
+  (printout t "-- agenda" crlf)
+  (agenda) (agenda *)
+  (printout t "values:[" (facts 90) "][" (rules HIDDEN) "]" crlf))
+(defrule r2 (a) => (printout t "r2" crlf))
+(defmodule OTHER (import MAIN deftemplate shared))
+(deftemplate own (multislot y))
+(deffacts od (own (y 1 "two" three)))
+(defrule o1 (own) => (printout t "unexpected o1" crlf))
+(defmodule HIDDEN)

@@ -13,7 +13,7 @@ linked from [§6](#6-documentation-docs).
 | `ferric-rules-core` | Rete network internals: values/symbols/encoding, facts, alpha/beta networks, tokens, negative/NCC/exists nodes, agenda and conflict strategies, the rule compiler, and pattern validation. Not for direct use. |
 | `ferric-rules-parser` | Lexer → S-expressions → Stage 2 typed constructs (`defrule`, `deftemplate`, `deffacts`, `deffunction`, `defglobal`, `defmodule`, `defgeneric`, `defmethod`). |
 | `ferric-rules-runtime` | `Engine`, loader, run loop, expression evaluator, builtin functions, modules/focus, output router, host values (`host.rs`), and snapshots (`serialization.rs`, feature `serde`). |
-| `ferric-rules-cli` | The `ferric` binary: `run`, `check`, `repl`, `version`. The `snapshot` command and REPL snapshot options require `--features serde`. Exit codes: 0 success, 1 runtime error, 2 usage error. |
+| `ferric-rules-cli` | The `ferric` binary: `run`, `check`, `repl`, `version`. The `snapshot` command and REPL snapshot options require `--features serde`. Exit codes: 0 success, 1 runtime error, 2 usage error, or the status a program passes to `(exit status)`. |
 | `ferric-rules-ffi` | C ABI over the runtime (`libferric_rules_ffi`, checked-in `ferric.h` verified by `just check-ffi-header`). Has its own `ffi-dev`/`ffi-release` profiles; C regression harnesses live in `crates/ferric-rules-ffi/tests/c/`. |
 | `ferric-rules-ffi-macros` | Proc macro that wraps each exported C function in panic containment. |
 | `ferric-rules-napi` | napi-rs native addon used by the TypeScript package. |

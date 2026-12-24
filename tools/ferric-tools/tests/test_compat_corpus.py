@@ -140,6 +140,75 @@ def test_batch_checks_load_and_bounds_each_reset_run():
     assert source.endswith("(exit)\n")
 
 
+def test_commands_run_one_by_one_after_the_runs_or_the_load():
+    commands = ["(defrule r =>)", "(printout t (/ 1 0) crlf)"]
+    path = "tests/clips_compat/corpus/a.clp"
+    source = batch_source(path, "BEGIN", "END", 1, commands=commands)
+    assert source.splitlines()[-8:] == [
+        '(printout t "BEGIN_COMMAND_0" crlf)',
+        commands[0],
+        '(printout t "END_COMMAND_0" crlf)',
+        '(printout t "BEGIN_COMMAND_1" crlf)',
+        commands[1],
+        '(printout t "END_COMMAND_1" crlf)',
+        '(printout t "END" crlf)',
+        "(exit)",
+    ]
+    assert source.index('"END_RUN_0"') < source.index('"BEGIN_COMMAND_0"')
+    assert all(line.count("(") - line.count(")") == 0 for line in source.splitlines())
+    only_commands = batch_source(path, "BEGIN", "END", 0, commands=commands)
+    assert "(reset)" not in only_commands and "(run" not in only_commands
+
+
+@pytest.mark.parametrize(
+    "resets,error,commands,message",
+    [
+        (0, None, [], "resets"),
+        (4, None, ["(facts)"], "resets"),
+        (1, "load", ["(facts)"], "no commands"),
+        (1, None, ["(facts)\n(exit)"], "one parenthesized line"),
+        (1, None, ["facts"], "one parenthesized line"),
+        (1, None, [""], "one parenthesized line"),
+        (1, None, [7], "one parenthesized line"),
+    ],
+)
+def test_rejects_commands_outside_the_contract(resets, error, commands, message):
+    with pytest.raises(ReferenceFailure, match=message):
+        batch_source("a.clp", "BEGIN", "END", resets, error, commands)
+
+
+@pytest.mark.parametrize("commands", [[], "(facts)", {"a": 1}])
+def test_rejects_malformed_command_lists_without_starting_reference(tmp_path, commands):
+    with pytest.raises(ReferenceFailure, match="nonempty list"):
+        run_reference(tmp_path, {"path": "a.clp", "commands": commands}, "unused", 1)
+
+
+def framed_command(output, index=0):
+    return f"BEGIN_COMMAND_{index}\n{output}END_COMMAND_{index}\n"
+
+
+def test_command_output_follows_the_runs_unchanged():
+    output = framed_run("run\n") + framed_command("no newline") + framed_command("\n x\n", 1)
+    assert extract_runs(output, "BEGIN", "END", 1, 2) == "run\nno newline\n x\n"
+    assert extract_runs(framed_command(""), "BEGIN", "END", 0, 1) == ""
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "",
+        "BEGIN_COMMAND_0\nexpected\n",
+        "unexpected\n" + framed_command("expected\n"),
+        framed_command("expected\n") + "unexpected\n",
+        framed_command("expected\n") + framed_command("duplicate\n"),
+        framed_command("expected\n", 1),
+    ],
+)
+def test_rejects_missing_or_malformed_command_frames(output):
+    with pytest.raises(ReferenceFailure):
+        extract_runs(output, "BEGIN", "END", 0, 1)
+
+
 @pytest.mark.parametrize("path", ['bad"path.clp', "../outside.clp", "x/(exit).clp"])
 def test_rejects_path_injection(path):
     with pytest.raises(ReferenceFailure):
@@ -508,6 +577,18 @@ INTROSPECTION_NOTICES = (
     "expecting two arguments\n"
     "[ARGACCES5] Function sort expected argument #1 to be of type deffunction name "
     "expecting two arguments\n"
+    "[PRNTUTIL1] Unable to find defrule A::missing.\n"
+    "[PRNTUTIL1] Unable to find defrule *.\n"
+    "[PRNTUTIL1] Unable to find deffacts missing.\n"
+    "[PRNTUTIL4] Unable to delete defrule busy.\n"
+    "[PRNTUTIL4] Unable to delete deffacts busy.\n"
+    "[ARGACCES5] Function undefrule expected argument #1 to be of type defrule name\n"
+    "[ARGACCES5] Function ppdefrule expected argument #1 to be of type defrule name\n"
+    "[ARGACCES5] Function undeffacts expected argument #1 to be of type deffacts name\n"
+    "[ARGACCES5] Function agenda expected argument #1 to be of type defmodule name\n"
+    "[ARGACCES5] Function list-defrules expected argument #1 to be of type defmodule name\n"
+    "[ARGACCES5] Function load expected argument #1 to be of type file name\n"
+    "[ARGACCES2] Function load was unable to open file no/such.clp.\n"
 )
 
 
@@ -539,6 +620,11 @@ def test_introspection_notice_requires_opt_in_and_remains_in_captured_output():
         "[ARGACCES5] Function funcall expected argument #2 to be of type function without "
         "specialized parser\n",
         "[ARGACCES5] Function sort expected argument #1 to be of type symbol\n",
+        "[PRNTUTIL1] Unable to find defmodule missing.\n",
+        "[PRNTUTIL4] Unable to delete deftemplate busy.\n",
+        "[ARGACCES5] Function undefrule expected argument #1 to be of type symbol\n",
+        "[ARGACCES5] Function facts expected argument #1 to be of type symbol or positive number\n",
+        "[ARGACCES2] Function load-facts was unable to open file no/such.fct.\n",
         "[PRCCODE4] Execution halted.\n",
     ],
 )

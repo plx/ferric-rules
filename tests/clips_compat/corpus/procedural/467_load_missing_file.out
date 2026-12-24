@@ -1,0 +1,8 @@
+[ARGACCES2] Function load was unable to open file no/such/file.clp.
+after
+[ARGACCES2] Function load was unable to open file no/such/file.clp.
+FALSE|[ARGACCES2] Function load was unable to open file nofile.
+FALSE|[ARGACCES5] Function load expected argument #1 to be of type file name
+FALSE
+[ARGACCES2] Function load was unable to open file no/such/file.clp.
+handled

@@ -1,0 +1,9 @@
+query (b1)
+(start)
+f-0     (initial-fact)
+f-1     (item (bound main) (text main) (rules start))
+f-2     (item (bound main) (text b) (rules b1))
+For a total of 3 facts.
+f-0     (initial-fact)
+f-3     (item (bound b) (text b) (rules b1))
+For a total of 2 facts.

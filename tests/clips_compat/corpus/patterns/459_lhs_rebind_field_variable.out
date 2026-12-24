@@ -1,0 +1,7 @@
+[MULTIFUN2] Cannot rebind field variable in function progn$.
+
+ERROR:
+(defrule MAIN::r
+   (n ?x&:(progn
+      (progn$ (?f (create$ 1 2)) 
+         (bind ?f 3)(

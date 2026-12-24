@@ -5,7 +5,8 @@ use ferric_rules_parser::{
     interpret_action_expr, parse_first_sexpr, Atom, FileId, ParseResult, SExpr,
 };
 
-use crate::evaluator::{self, EvalContext, EvalError, RuntimeExpr, SourceSpan};
+use crate::effects::dynamic_module;
+use crate::evaluator::{self, boolean, EvalContext, EvalError, RuntimeExpr, SourceSpan};
 use crate::modules::ModuleId;
 
 pub(crate) fn is_builtin(name: &str) -> bool {
@@ -250,13 +251,8 @@ fn dynamic_source(
             .first()
             .map_or_else(|| "expected an expression".to_owned(), ToString::to_string);
         if name == "build" {
-            ctx.engine
-                .globals
-                .push_printout_event("werror".to_owned(), format!("{reason}\n"));
-            return Ok(evaluator::clips_false(
-                &mut ctx.engine.symbol_table,
-                ctx.engine.config.string_encoding,
-            ));
+            evaluator::notice(ctx, format!("{reason}\n"));
+            return Ok(boolean(ctx, false));
         }
         return Err(failure(name, &reason, span));
     }
@@ -278,7 +274,7 @@ fn dynamic_source(
         interpret_action_expr(&wrapped)
     }
     .map_err(|error| failure(name, &error, span))?;
-    let module = crate::effects::dynamic_module(ctx);
+    let module = dynamic_module(ctx);
     let expression = std::sync::Arc::new(
         ctx.engine
             .prepare_eval_expression(&expression, module)
@@ -298,7 +294,6 @@ fn eval_detached(
     let variables = ferric_rules_core::binding::VarMap::new();
     let mut locals = evaluator::CallableLocals::default();
     let (call_depth, expression_depth) = (ctx.call_depth, ctx.expression_depth);
-    let global_module = ctx.global_module;
     let allow_engine_effects = ctx.allow_engine_effects;
     // As in CLIPS, the parsed expression keeps the templates and ordered
     // relations it names in use while it runs, so its own `build` cannot
@@ -315,7 +310,7 @@ fn eval_detached(
                 call_depth,
                 expression_depth,
                 current_module,
-                global_module,
+                global_module: None,
                 method_chain: None,
                 compact_fact_bindings: None,
                 allow_engine_effects,
@@ -385,10 +380,7 @@ fn build(
         ));
     }
     if !is_construct(first) {
-        return Ok(evaluator::clips_false(
-            &mut ctx.engine.symbol_table,
-            ctx.engine.config.string_encoding,
-        ));
+        return Ok(boolean(ctx, false));
     }
     // Reentrant construct loading can invalidate the outer loader's provisional
     // definitions. The reference itself crashes for these initializer calls;
@@ -400,77 +392,32 @@ fn build(
             span,
         ));
     }
-    if let Some(reason) = active_definition_error(ctx, first) {
-        ctx.engine
-            .globals
-            .push_printout_event("werror".to_owned(), format!("{reason}\n"));
-        return Ok(evaluator::clips_false(
-            &mut ctx.engine.symbol_table,
-            ctx.engine.config.string_encoding,
-        ));
-    }
-    ctx.engine
-        .module_registry
-        .set_current_module(crate::effects::dynamic_module(ctx));
-    // Defglobal initializers, rule-priming conditions, template defaults and
-    // fact initializers evaluated by this load continue the caller's depth.
-    let result = crate::effects::with_depth_floor(ctx, |ctx| {
-        ctx.engine.load_str(&source[..first.span().end.offset])
-    });
-    match result {
-        Ok(_) => Ok(evaluator::clips_true(
-            &mut ctx.engine.symbol_table,
-            ctx.engine.config.string_encoding,
-        )),
-        Err(errors) => {
-            for error in errors {
-                ctx.engine
-                    .globals
-                    .push_printout_event("werror".to_owned(), format!("{error}\n"));
-            }
-            Ok(evaluator::clips_false(
-                &mut ctx.engine.symbol_table,
-                ctx.engine.config.string_encoding,
-            ))
-        }
-    }
+    let loaded = load_source(ctx, &source[..first.span().end.offset]);
+    Ok(boolean(ctx, loaded))
 }
 
-fn active_definition_error(ctx: &EvalContext<'_>, first: &SExpr) -> Option<String> {
-    let items = first.as_list()?;
-    let kind = items.first()?.as_symbol()?;
-    if !matches!(kind, "deffunction" | "defgeneric" | "defmethod" | "defrule") {
-        return None;
-    }
-    let parsed = crate::qualified_name::parse_qualified_name(items.get(1)?.as_symbol()?).ok()?;
-    let module = match parsed.module_name() {
-        Some(name) => ctx.engine.module_registry.get_by_name(name)?,
-        None => crate::effects::dynamic_module(ctx),
+/// Load constructs where dynamic source runs, reporting each error as output,
+/// and return whether all of them loaded.
+///
+/// As in CLIPS, the module that the source selects stays current for the rest
+/// of the calling body or root expression.
+pub(crate) fn load_source(ctx: &mut EvalContext<'_>, source: &str) -> bool {
+    // Defglobal initializers, rule-priming conditions, template defaults and
+    // fact initializers evaluated by this load continue the caller's depth.
+    let result = crate::effects::with_depth_floor(ctx, |ctx| ctx.engine.load_str(source));
+    let Err(errors) = result else {
+        return true;
     };
-    let name = parsed.local_name();
-    let active = if kind == "defrule" {
-        ctx.engine
-            .active_rules
-            .iter()
-            .any(|(owner, info)| *owner == module && info.name.rsplit("::").next() == Some(name))
-    } else {
-        ctx.engine
-            .active_callables
-            .iter()
-            .any(|(owner, local)| *owner == module && local == name)
-    };
-    if !active {
-        return None;
+    for error in errors {
+        let text = match error {
+            crate::LoadError::Compile(reason)
+                if crate::Engine::is_active_definition_error(&reason) =>
+            {
+                reason
+            }
+            error => error.to_string(),
+        };
+        evaluator::notice(ctx, format!("{text}\n"));
     }
-    Some(match kind {
-        "deffunction" => {
-            format!("[DFNXPSR4] Deffunction {name} may not be redefined while it is executing.")
-        }
-        "defrule" => {
-            format!("[CSTRCPSR4] Cannot redefine defrule {name} while it is in use.")
-        }
-        _ => format!(
-            "[GENRCFUN1] Defgeneric {name} cannot be modified while one of its methods is executing."
-        ),
-    })
+    false
 }

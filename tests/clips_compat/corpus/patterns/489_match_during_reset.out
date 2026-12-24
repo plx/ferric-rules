@@ -1,0 +1,6 @@
+fired for facts-b
+fired for facts-a
+(facts-a a picked-in-a facts-b b picked-in-b)
+fired for facts-b
+fired for facts-a
+(facts-a a picked-in-a facts-b b picked-in-b)

@@ -5,22 +5,17 @@
 //! - `printout` with per-channel output capture via `OutputRouter`.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
-use std::fmt::Write as FmtWrite;
-use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
-use ferric_rules_core::beta::{RuleId, Salience};
+use ferric_rules_core::beta::Salience;
 use ferric_rules_core::binding::{BindingSet, ValueRef, VarId, VarMap};
 use ferric_rules_core::token::Token;
 use ferric_rules_core::{EncodingError, FactBase, FactId, SymbolTable, Value};
 use ferric_rules_parser::{Action, ActionExpr, FunctionCall, LiteralKind, LiteralValue};
 
 use crate::evaluator::{CompactFactBinding, EvalError};
-use crate::modules::ModuleRegistry;
-use crate::qualified_name::{parse_qualified_name, QualifiedName};
 use crate::query_cursor::{ActionQueryCursor, QueryCandidate};
-use crate::router::OutputRouter;
 use crate::tracing_support::{ferric_event, ferric_span};
 use crate::Engine;
 
@@ -135,7 +130,9 @@ impl ActionEvalEnv {
         let engine = &mut *context.engine;
         let (call_depth, expression_depth) = engine.eval_depth_floor;
         crate::evaluator::EvalContext {
-            global_module: None,
+            // A condition is bound to its rule's globals even when a root
+            // `reset` matches it.
+            global_module: (!allow_engine_effects).then_some(context.current_module),
             engine,
             bindings: &token.bindings,
             var_map: &rule_info.var_map,
@@ -170,9 +167,13 @@ impl ActionEvalEnv {
         }
         // Expressions may bind RHS locals too. Restore the shared map on both
         // success and error so completed nested effects retain their bindings.
-        let mut locals = crate::evaluator::CallableLocals::from_values(std::mem::take(
-            &mut self.runtime_bindings,
-        ));
+        let mut locals = if self.allow_engine_effects {
+            crate::evaluator::CallableLocals::from_values(std::mem::take(
+                &mut self.runtime_bindings,
+            ))
+        } else {
+            crate::evaluator::CallableLocals::for_condition()
+        };
         let result = if has_locals {
             let (bindings, var_map) = &self.merged_frame;
             Self::eval_runtime_expr_with_bindings(
@@ -722,60 +723,10 @@ fn execute_single_action(
     eval_env: &mut ActionEvalEnv,
     collected_facts: &[FactId],
 ) -> Result<(), ActionError> {
-    if takes_expanded_operands(call) {
-        let call =
-            expand_action_operands(token, rule_info, call, context, eval_env, collected_facts)?;
-        return execute_single_action(
-            token,
-            rule_info,
-            &call,
-            None,
-            context,
-            eval_env,
-            collected_facts,
-        );
-    }
     match call.name.as_str() {
-        "assert" | "retract" | "modify" | "duplicate" | "halt" | "focus" | "reset" | "clear" | "load-facts" | "save-facts" => {
-            if let Some(runtime_expr) = runtime_call {
-                eval_env.eval_runtime_expr(token, rule_info, runtime_expr, context)
-            } else {
-                eval_env.eval_expr(
-                    token,
-                    rule_info,
-                    &ActionExpr::FunctionCall(call.clone()),
-                    context,
-                    collected_facts,
-                )
-            }
-            .map(|_| ())
+        "printout" if !call.args.iter().any(is_expansion) => {
+            execute_printout(token, rule_info, call, context, eval_env, collected_facts)
         }
-        "printout" | "bind"
-            if call.args.iter().any(
-                |arg| matches!(arg, ActionExpr::FunctionCall(expansion) if expansion.name == "expand$"),
-            ) =>
-        {
-            if let Some(runtime_expr) = runtime_call {
-                eval_env.eval_runtime_expr(token, rule_info, runtime_expr, context)
-            } else {
-                eval_env.eval_expr(
-                    token,
-                    rule_info,
-                    &ActionExpr::FunctionCall(call.clone()),
-                    context,
-                    collected_facts,
-                )
-            }
-            .map(|_| ())
-        }
-        "printout" => execute_printout(
-            token,
-            rule_info,
-            call,
-            context,
-            eval_env,
-            collected_facts,
-        ),
         "println" => execute_println(
             token,
             rule_info,
@@ -784,63 +735,6 @@ fn execute_single_action(
             eval_env,
             collected_facts,
         ),
-        "list-focus-stack" => {
-            flush_deferred_printout(context);
-            execute_list_focus_stack(&mut context.engine.router, &context.engine.module_registry)
-        }
-        "agenda" => execute_agenda(
-            token,
-            rule_info,
-            &call.args,
-            context,
-            eval_env,
-            collected_facts,
-        ),
-        "rules" => execute_rules(
-            token,
-            rule_info,
-            &call.args,
-            context,
-            eval_env,
-            collected_facts,
-        ),
-        "undefrule" => execute_undefrule(
-            token,
-            rule_info,
-            &call.args,
-            context,
-            eval_env,
-            collected_facts,
-        ),
-        "undeffacts" => execute_undeffacts(
-            token,
-            rule_info,
-            &call.args,
-            context,
-            eval_env,
-            collected_facts,
-        ),
-        "ppdefrule" => execute_ppdefrule(
-            token,
-            rule_info,
-            &call.args,
-            context,
-            eval_env,
-            collected_facts,
-        ),
-        "load" => execute_load(
-            token,
-            rule_info,
-            &call.args,
-            context,
-            eval_env,
-            collected_facts,
-        ),
-        "run" => {
-            // (run) from within a rule RHS is a no-op — the engine is already running.
-            // CLIPS allows this but it's unusual. We silently ignore it.
-            Ok(())
-        }
         "break" => {
             if call.args.is_empty() {
                 Err(ActionError::LoopBreak)
@@ -877,7 +771,7 @@ fn execute_single_action(
                 },
             )),
         },
-        "bind" => {
+        "bind" if !call.args.iter().any(is_expansion) => {
             if let [ActionExpr::Variable(name, _), value_expr] = call.args.as_slice() {
                 let value =
                     eval_env.eval_expr(token, rule_info, value_expr, context, collected_facts)?;
@@ -1184,16 +1078,13 @@ fn execute_single_action(
                 var_name,
                 list_expr,
                 body,
-                ..
+                span,
             }) = progn_runtime
             {
                 // Keep the evaluated list owned locally while iterating borrowed fields.
                 let list_value =
                     eval_env.eval_runtime_expr(token, rule_info, list_expr, context)?;
-                let elements = match &list_value {
-                    Value::Multifield(values) => values.as_slice(),
-                    other => std::slice::from_ref(other),
-                };
+                let elements = crate::evaluator::loop_fields(&list_value, span.as_ref())?;
 
                 let index_var_name = format!("{var_name}-index");
                 eval_env.with_local_scope(
@@ -1316,7 +1207,7 @@ fn execute_single_action(
             }
         }
 
-        // For any other call, try evaluating it as an expression (e.g., bind).
+        // Every other call is an ordinary expression.
         _ => {
             let eval_result = if let Some(runtime_expr) = runtime_call {
                 eval_env.eval_runtime_expr(token, rule_info, runtime_expr, context)
@@ -1329,112 +1220,8 @@ fn execute_single_action(
     }
 }
 
-/// Whether `call` is a dedicated action handler, which evaluates its own
-/// operands, given an explicit `expand$` operand. The evaluator expands
-/// `printout`, `bind` and ordinary function calls itself, and `println`
-/// prints expanded fields directly, so fields without a literal form (such
-/// as fact addresses) still print.
-fn takes_expanded_operands(call: &FunctionCall) -> bool {
-    matches!(
-        call.name.as_str(),
-        "list-focus-stack"
-            | "agenda"
-            | "rules"
-            | "undefrule"
-            | "undeffacts"
-            | "ppdefrule"
-            | "load"
-            | "load-facts"
-            | "save-facts"
-    ) && call.args.iter().any(is_expansion)
-}
-
 fn is_expansion(argument: &ActionExpr) -> bool {
     matches!(argument, ActionExpr::FunctionCall(expansion) if expansion.name == "expand$")
-}
-
-/// Replace each `expand$` operand with literals of its fields, evaluating the
-/// expansions first, in source order, as the evaluator does for function
-/// calls. Other operands stay expressions. The expanded count is rechecked.
-fn expand_action_operands(
-    token: &Token,
-    rule_info: &CompiledRuleInfo,
-    call: &FunctionCall,
-    context: &mut ActionExecutionContext<'_>,
-    eval_env: &mut ActionEvalEnv,
-    collected_facts: &[FactId],
-) -> Result<FunctionCall, ActionError> {
-    let span_of = |call: &FunctionCall| crate::evaluator::SourceSpan {
-        line: call.span.start.line,
-        column: call.span.start.column,
-    };
-    let mut args = Vec::with_capacity(call.args.len());
-    for argument in &call.args {
-        let ActionExpr::FunctionCall(expansion) = argument else {
-            args.push(argument.clone());
-            continue;
-        };
-        if expansion.name != "expand$" {
-            args.push(argument.clone());
-            continue;
-        }
-        let [operand] = expansion.args.as_slice() else {
-            return Err(ActionError::Evaluator(EvalError::ArityMismatch {
-                name: "expand$".into(),
-                expected: "1".into(),
-                actual: expansion.args.len(),
-                span: Some(span_of(expansion)),
-            }));
-        };
-        let value = eval_env.eval_expr(token, rule_info, operand, context, collected_facts)?;
-        let Value::Multifield(fields) = value else {
-            return Err(ActionError::Evaluator(EvalError::TypeError {
-                function: "expand$".into(),
-                expected: "MULTIFIELD".into(),
-                actual: runtime_value_type_name(&value).into(),
-                span: Some(span_of(expansion)),
-            }));
-        };
-        for field in fields.iter() {
-            let symbols = &context.engine.symbol_table;
-            let text = |symbol| symbols.resolve_symbol_str(symbol).map(str::to_owned);
-            let literal = match field {
-                Value::Integer(value) => Some(LiteralKind::Integer(*value)),
-                Value::Float(value) => Some(LiteralKind::Float(*value)),
-                Value::Symbol(symbol) => text(*symbol).map(LiteralKind::Symbol),
-                Value::String(value) => Some(LiteralKind::String(value.as_str().to_owned())),
-                Value::InstanceName(name) => text(name.as_symbol()).map(LiteralKind::InstanceName),
-                _ => None,
-            };
-            let Some(value) = literal else {
-                return Err(ActionError::Evaluator(EvalError::TypeError {
-                    function: call.name.clone(),
-                    expected: "a number, SYMBOL, STRING, or INSTANCE-NAME".into(),
-                    actual: runtime_value_type_name(field).into(),
-                    span: Some(span_of(call)),
-                }));
-            };
-            args.push(ActionExpr::Literal(ferric_rules_parser::LiteralValue {
-                value,
-                span: expansion.span,
-            }));
-        }
-    }
-    crate::builtin_validation::validate_runtime_arity(&call.name, args.len()).map_err(
-        |expected| {
-            ActionError::Evaluator(EvalError::ArityMismatch {
-                name: call.name.clone(),
-                expected,
-                actual: args.len(),
-                span: Some(span_of(call)),
-            })
-        },
-    )?;
-    Ok(FunctionCall {
-        name: call.name.clone(),
-        args,
-        span: call.span,
-    })
 }
 
 /// Clone the metadata used by temporary action binding frames.
@@ -1763,501 +1550,6 @@ fn execute_query_action_inner(
     Ok(())
 }
 
-/// Execute a `list-focus-stack` action: print the focus stack to the `t` channel.
-///
-/// Prints each module name on its own line, top of stack first.
-#[allow(clippy::unnecessary_wraps)] // Consistent with other action-handler return type
-fn execute_list_focus_stack(
-    router: &mut OutputRouter,
-    module_registry: &ModuleRegistry,
-) -> Result<(), ActionError> {
-    let stack = module_registry.focus_stack();
-    let mut output = String::new();
-    // Print top-first (reverse of internal order)
-    for &module_id in stack.iter().rev() {
-        let name = module_registry.module_name(module_id).unwrap_or("???");
-        output.push_str(name);
-        output.push('\n');
-    }
-    router.write("t", &output);
-    Ok(())
-}
-
-/// Execute an `agenda` action using the public ordered inspection view.
-#[allow(clippy::too_many_arguments)] // Keep call-site symmetry with other action handlers.
-fn execute_agenda(
-    token: &Token,
-    rule_info: &CompiledRuleInfo,
-    args: &[ActionExpr],
-    context: &mut ActionExecutionContext<'_>,
-    eval_env: &mut ActionEvalEnv,
-    collected_facts: &[FactId],
-) -> Result<(), ActionError> {
-    if args.len() > 1 {
-        return Err(ActionError::EvalError(format!(
-            "agenda: expected 0 or 1 arguments, got {}",
-            args.len()
-        )));
-    }
-    let module = if let Some(arg) = args.first() {
-        let value = eval_env.eval_expr(token, rule_info, arg, context, collected_facts)?;
-        let Value::Symbol(symbol) = value else {
-            return Err(ActionError::EvalError(
-                "agenda: expected a module name symbol".into(),
-            ));
-        };
-        context
-            .engine
-            .symbol_table
-            .resolve_symbol_str(symbol)
-            .ok_or_else(|| ActionError::EvalError("agenda: invalid module symbol".into()))?
-            .to_owned()
-    } else {
-        context
-            .engine
-            .module_registry
-            .module_name(context.current_module)
-            .unwrap_or("MAIN")
-            .to_owned()
-    };
-    let rows = context
-        .engine
-        .agenda_entries_in_module(&module)
-        .map_err(|error| ActionError::EvalError(error.to_string()))?;
-    let mut output = String::new();
-    let mut previous_module = None;
-    for row in &rows {
-        if module == "*" {
-            if previous_module != Some(row.module_name.as_str()) {
-                let _ = writeln!(output, "{}:", row.module_name);
-                previous_module = Some(row.module_name.as_str());
-            }
-            output.push_str("   ");
-        }
-        let _ = writeln!(output, "{}", row.format_line());
-    }
-    if !rows.is_empty() {
-        let _ = writeln!(
-            output,
-            "For a total of {} activation{}.",
-            rows.len(),
-            if rows.len() == 1 { "" } else { "s" }
-        );
-    }
-    write_output(context, "t", &output);
-    Ok(())
-}
-
-/// Execute a `rules` action: print known rule names to the `t` channel.
-#[allow(clippy::too_many_arguments)] // Keep call-site symmetry with other action handlers.
-fn execute_rules(
-    token: &Token,
-    rule_info: &CompiledRuleInfo,
-    args: &[ActionExpr],
-    context: &mut ActionExecutionContext<'_>,
-    eval_env: &mut ActionEvalEnv,
-    collected_facts: &[FactId],
-) -> Result<(), ActionError> {
-    if args.len() > 1 {
-        return Err(ActionError::EvalError(format!(
-            "rules: expected 0 or 1 arguments, got {}",
-            args.len()
-        )));
-    }
-
-    if let Some(module_arg) = args.first() {
-        let _ = eval_env.eval_expr(token, rule_info, module_arg, context, collected_facts)?;
-    }
-
-    let mut names: Vec<&str> = context
-        .engine
-        .rule_info
-        .iter()
-        .flatten()
-        .map(|info| info.name.as_str())
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-
-    let mut output = String::new();
-    for name in names {
-        output.push_str(name);
-        output.push('\n');
-    }
-    if output.is_empty() {
-        output.push_str("(no rules)\n");
-    }
-    write_output(context, "t", &output);
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)] // Keep call-site symmetry with other action handlers.
-fn execute_undefrule(
-    token: &Token,
-    rule_info: &CompiledRuleInfo,
-    args: &[ActionExpr],
-    context: &mut ActionExecutionContext<'_>,
-    eval_env: &mut ActionEvalEnv,
-    collected_facts: &[FactId],
-) -> Result<(), ActionError> {
-    if args.is_empty() {
-        return Err(ActionError::EvalError(
-            "undefrule: expected at least 1 argument".to_string(),
-        ));
-    }
-
-    let selectors = evaluated_rule_selectors(
-        "undefrule",
-        token,
-        rule_info,
-        args,
-        context,
-        eval_env,
-        collected_facts,
-    )?;
-    let selected = selected_rule_ids(
-        &selectors,
-        &context.engine.rule_info,
-        &context.engine.rule_modules,
-        &context.engine.module_registry,
-        "undefrule",
-    )?;
-
-    context
-        .engine
-        .remove_compiled_rules(&selected.into_iter().collect::<Vec<_>>());
-
-    Ok(())
-}
-
-fn execute_undeffacts(
-    token: &Token,
-    rule_info: &CompiledRuleInfo,
-    args: &[ActionExpr],
-    context: &mut ActionExecutionContext<'_>,
-    eval_env: &mut ActionEvalEnv,
-    collected_facts: &[FactId],
-) -> Result<(), ActionError> {
-    if args.len() != 1 {
-        return Err(ActionError::EvalError(
-            "undeffacts: expected one name or *".to_string(),
-        ));
-    }
-    let selectors = evaluated_rule_selectors(
-        "undeffacts",
-        token,
-        rule_info,
-        args,
-        context,
-        eval_env,
-        collected_facts,
-    )?;
-    if selectors[0] == "*" {
-        context
-            .engine
-            .registered_deffacts
-            .retain(|definition| definition.module != context.current_module);
-        return Ok(());
-    }
-    let name = parse_qualified_name(&selectors[0])
-        .map_err(|error| ActionError::EvalError(format!("undeffacts: {error}")))?;
-    let module = match name.module_name() {
-        Some(module) => context
-            .engine
-            .module_registry
-            .get_by_name(module)
-            .ok_or_else(|| {
-                ActionError::EvalError(format!("undeffacts: unknown module `{module}`"))
-            })?,
-        None => context.current_module,
-    };
-    if module == context.engine.module_registry.main_module_id()
-        && name.local_name() == "initial-fact"
-    {
-        return Err(ActionError::EvalError(
-            "the built-in initial-fact definition is protected".to_string(),
-        ));
-    }
-    let before = context.engine.registered_deffacts.len();
-    context
-        .engine
-        .registered_deffacts
-        .retain(|definition| definition.module != module || definition.name != name.local_name());
-    if before == context.engine.registered_deffacts.len() {
-        return Err(ActionError::EvalError(format!(
-            "undeffacts: unknown definition `{}`",
-            selectors[0]
-        )));
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)] // Keep call-site symmetry with other action handlers.
-fn execute_ppdefrule(
-    token: &Token,
-    rule_info: &CompiledRuleInfo,
-    args: &[ActionExpr],
-    context: &mut ActionExecutionContext<'_>,
-    eval_env: &mut ActionEvalEnv,
-    collected_facts: &[FactId],
-) -> Result<(), ActionError> {
-    if args.len() != 1 {
-        return Err(ActionError::EvalError(format!(
-            "ppdefrule: expected exactly 1 argument, got {}",
-            args.len()
-        )));
-    }
-
-    let selectors = evaluated_rule_selectors(
-        "ppdefrule",
-        token,
-        rule_info,
-        args,
-        context,
-        eval_env,
-        collected_facts,
-    )?;
-    let selected = selected_rule_ids(
-        &selectors,
-        &context.engine.rule_info,
-        &context.engine.rule_modules,
-        &context.engine.module_registry,
-        "ppdefrule",
-    )?;
-
-    if selected.is_empty() {
-        return Ok(());
-    }
-
-    let mut ordered_ids: Vec<_> = selected.into_iter().collect();
-    ordered_ids.sort_by(|left, right| {
-        let left_name = crate::engine::rule_index_get(&context.engine.rule_info, *left)
-            .map_or("???", |info| info.name.as_str())
-            .to_ascii_lowercase();
-        let right_name = crate::engine::rule_index_get(&context.engine.rule_info, *right)
-            .map_or("???", |info| info.name.as_str())
-            .to_ascii_lowercase();
-
-        let left_module = crate::engine::rule_index_get(&context.engine.rule_modules, *left)
-            .and_then(|module_id| context.engine.module_registry.module_name(*module_id))
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let right_module = crate::engine::rule_index_get(&context.engine.rule_modules, *right)
-            .and_then(|module_id| context.engine.module_registry.module_name(*module_id))
-            .unwrap_or("")
-            .to_ascii_lowercase();
-
-        (left_name, left_module, left.0).cmp(&(right_name, right_module, right.0))
-    });
-
-    let mut output = String::new();
-    for rule_id in ordered_ids {
-        let Some(compiled) = crate::engine::rule_index_get(&context.engine.rule_info, rule_id)
-        else {
-            continue;
-        };
-
-        if let Some(source) = compiled.source_definition.as_deref() {
-            output.push_str(source);
-            output.push('\n');
-            continue;
-        }
-
-        let qualified_name = if let Some(module_id) =
-            crate::engine::rule_index_get(&context.engine.rule_modules, rule_id)
-        {
-            if let Some(module_name) = context.engine.module_registry.module_name(*module_id) {
-                format!("{module_name}::{}", compiled.name)
-            } else {
-                compiled.name.clone()
-            }
-        } else {
-            compiled.name.clone()
-        };
-        let _ = writeln!(output, "(defrule {qualified_name} ...)");
-    }
-
-    if !output.is_empty() {
-        write_output(context, "t", &output);
-    }
-
-    Ok(())
-}
-
-fn execute_load(
-    token: &Token,
-    rule_info: &CompiledRuleInfo,
-    args: &[ActionExpr],
-    context: &mut ActionExecutionContext<'_>,
-    eval_env: &mut ActionEvalEnv,
-    collected_facts: &[FactId],
-) -> Result<(), ActionError> {
-    if args.len() != 1 {
-        return Err(ActionError::EvalError(format!(
-            "load: expected exactly 1 argument, got {}",
-            args.len()
-        )));
-    }
-
-    let selector = eval_env.eval_expr(token, rule_info, &args[0], context, collected_facts)?;
-    let path_text = match selector {
-        Value::String(s) => s.as_str().to_string(),
-        Value::Symbol(sym) => context
-            .engine
-            .symbol_table
-            .resolve_symbol_str(sym)
-            .unwrap_or("???")
-            .to_string(),
-        other => {
-            return Err(ActionError::EvalError(format!(
-                "load: expected STRING or SYMBOL, got {}",
-                runtime_value_type_name(&other)
-            )))
-        }
-    };
-
-    let path = Path::new(&path_text);
-    let saved_module = context.engine.module_registry.current_module();
-    let load_result = context.engine.load_file(path);
-    context
-        .engine
-        .module_registry
-        .set_current_module(saved_module);
-
-    match load_result {
-        Ok(_) => Ok(()),
-        Err(errors) => {
-            let message = errors
-                .into_iter()
-                .map(|error| error.to_string())
-                .collect::<Vec<_>>()
-                .join("; ");
-            Err(ActionError::EvalError(format!(
-                "load failed for `{path_text}`: {message}"
-            )))
-        }
-    }
-}
-
-fn evaluated_rule_selectors(
-    command_name: &str,
-    token: &Token,
-    rule_info: &CompiledRuleInfo,
-    args: &[ActionExpr],
-    context: &mut ActionExecutionContext<'_>,
-    eval_env: &mut ActionEvalEnv,
-    collected_facts: &[FactId],
-) -> Result<Vec<String>, ActionError> {
-    let mut selectors = Vec::with_capacity(args.len());
-    for arg in args {
-        let value = eval_env.eval_expr(token, rule_info, arg, context, collected_facts)?;
-        let selector = match value {
-            Value::Symbol(symbol) => context
-                .engine
-                .symbol_table
-                .resolve_symbol_str(symbol)
-                .unwrap_or("???")
-                .to_string(),
-            Value::String(s) => s.as_str().to_string(),
-            other => {
-                return Err(ActionError::EvalError(format!(
-                    "{command_name}: expected SYMBOL or STRING, got {}",
-                    runtime_value_type_name(&other)
-                )))
-            }
-        };
-        selectors.push(selector);
-    }
-    Ok(selectors)
-}
-
-fn selected_rule_ids(
-    selectors: &[String],
-    all_rule_info: &crate::engine::RuleIndex<Arc<CompiledRuleInfo>>,
-    rule_modules: &crate::engine::RuleIndex<crate::modules::ModuleId>,
-    module_registry: &ModuleRegistry,
-    command_name: &str,
-) -> Result<HashSet<RuleId>, ActionError> {
-    let mut selected = HashSet::new();
-    for selector in selectors {
-        if selector == "*" {
-            selected.extend(
-                all_rule_info
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, compiled)| {
-                        #[allow(clippy::cast_possible_truncation)]
-                        compiled.as_ref().map(|_| RuleId(index as u32))
-                    }),
-            );
-            continue;
-        }
-
-        if let Some(module_name) = selector.strip_suffix("::") {
-            if module_name.is_empty() {
-                return Err(ActionError::EvalError(format!(
-                    "{command_name}: empty module name in selector"
-                )));
-            }
-            if let Some(module_id) = module_registry.get_by_name(module_name) {
-                for (index, owner_module) in rule_modules.iter().enumerate() {
-                    let Some(owner_module) = owner_module else {
-                        continue;
-                    };
-                    #[allow(clippy::cast_possible_truncation)]
-                    let rule_id = RuleId(index as u32);
-                    if *owner_module == module_id
-                        && crate::engine::rule_index_get(all_rule_info, rule_id).is_some()
-                    {
-                        selected.insert(rule_id);
-                    }
-                }
-            }
-            continue;
-        }
-
-        let parsed = parse_qualified_name(selector).map_err(|err| {
-            ActionError::EvalError(format!("{command_name}: invalid selector: {err}"))
-        })?;
-
-        match parsed {
-            QualifiedName::Unqualified(name) => {
-                for (index, compiled) in all_rule_info.iter().enumerate() {
-                    let Some(compiled) = compiled.as_ref() else {
-                        continue;
-                    };
-                    if compiled.name == name {
-                        #[allow(clippy::cast_possible_truncation)]
-                        selected.insert(RuleId(index as u32));
-                    }
-                }
-            }
-            QualifiedName::Qualified { module, name } => {
-                let Some(module_id) = module_registry.get_by_name(&module) else {
-                    continue;
-                };
-                for (index, compiled) in all_rule_info.iter().enumerate() {
-                    let Some(compiled) = compiled.as_ref() else {
-                        continue;
-                    };
-                    if compiled.name != name {
-                        continue;
-                    }
-                    #[allow(clippy::cast_possible_truncation)]
-                    let rule_id = RuleId(index as u32);
-                    if crate::engine::rule_index_get(rule_modules, rule_id).copied()
-                        == Some(module_id)
-                    {
-                        selected.insert(rule_id);
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(selected)
-}
-
 fn runtime_value_type_name(value: &Value) -> &'static str {
     match value {
         Value::Integer(_) => "INTEGER",
@@ -2407,6 +1699,7 @@ fn execute_println(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     use proptest::prelude::*;
 

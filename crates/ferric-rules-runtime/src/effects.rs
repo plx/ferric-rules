@@ -35,7 +35,7 @@ fn failure(name: &str, reason: impl Into<String>, span: Option<&SourceSpan>) -> 
     }
 }
 
-fn require_effects(
+pub(crate) fn require_effects(
     ctx: &EvalContext<'_>,
     name: &str,
     span: Option<&SourceSpan>,
@@ -145,25 +145,23 @@ pub(crate) fn with_depth_floor<T>(
 
 /// Whether `ctx` evaluates a top-level expression (or `eval` source it runs)
 /// rather than a rule, callable body or fact initializer.
-fn is_root_context(ctx: &EvalContext<'_>) -> bool {
+pub(crate) fn is_root_context(ctx: &EvalContext<'_>) -> bool {
     ctx.call_depth == 0
         && ctx.engine.active_rules.is_empty()
         && ctx.engine.active_fact_initializers == 0
         && ctx.engine.active_expression_scopes != 0
 }
 
-/// The module that dynamic source (`eval`, `assert-string`, `build`, fact
-/// files) and run-time name lookups resolve in. A root expression follows the
-/// engine's current module, as CLIPS's top-level commands follow its global
-/// one: a root `reset` or `clear` selects MAIN and a built `defmodule` selects
-/// itself, while the expression's own parsed references stay bound to the
-/// module it was parsed in.
+/// The module that dynamic source (`eval`, `assert-string`, `build`, source
+/// and fact files), run-time name lookups, listings and construct removal
+/// resolve in: the engine's current module.
+///
+/// As in CLIPS, a rule, deffunction or method body starts in its own module
+/// and restores its caller's when it ends. In between, a focus push, `reset`,
+/// `clear` or a loaded `defmodule` selects another one. References parsed with
+/// a construct or expression stay bound to `ctx.current_module`.
 pub(crate) fn dynamic_module(ctx: &EvalContext<'_>) -> ModuleId {
-    if is_root_context(ctx) {
-        ctx.engine.module_registry.current_module()
-    } else {
-        ctx.current_module
-    }
+    ctx.engine.module_registry.current_module()
 }
 
 /// The module `bind` resolves an unqualified defglobal in. CLIPS binds the

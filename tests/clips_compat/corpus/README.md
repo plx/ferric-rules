@@ -1,9 +1,9 @@
 # Granular CLIPS compatibility corpus
 
 This is a systematic discovery and characterization suite for Ferric's targeted
-CLIPS subset. Its 1329 small programs progress from individual features to
+CLIPS subset. Its 1365 small programs progress from individual features to
 boundary cases and controlled interactions. Each program has a nonempty,
-CLIPS-verified output oracle. There are 1306 clean conformance cases, 248 of which
+CLIPS-verified output oracle. There are 1342 clean conformance cases, 259 of which
 reproduce a CLIPS error, and 23 active characterizations of documented
 differences: CLIPS output that is not UTF-8, malformed `format` directives,
 equal-salience ties involving identical negative/NCC joins, multi-pattern
@@ -48,8 +48,8 @@ FERRIC_CORPUS_REPORT=/tmp/ferric-corpus.json just compat-corpus -- --nocapture
 `cargo test --workspace` automatically runs
 [`crates/ferric-rules/tests/compat_corpus/`](../../../crates/ferric-rules/tests/compat_corpus/main.rs).
 Its [`host.rs`](../../../crates/ferric-rules/tests/compat_corpus/host.rs) holds
-the few host-driven lifecycles this protocol cannot express: top-level
-assertions and host fact operations between runs.
+a few host-driven lifecycles: top-level assertions and host fact operations
+between runs.
 The existing [semantic differential lane](../../examples/ferric-semantic/README.md)
 and [Ferric regression suite](../../../crates/ferric-rules/tests/ferric_semantic_regressions.rs)
 provide complementary coverage and retain their own execution protocols.
@@ -90,6 +90,14 @@ and retain failure artifacts as well as successful results.
   `EngineConfig::with_strategy`. Source `set-strategy` and `get-strategy` are
   also supported; [agenda/413_set_strategy_reorders_pending.clp](agenda/413_set_strategy_reorders_pending.clp)
   covers them, while `strategy` still selects the initial strategy.
+- Optional `commands` are top-level commands that follow the runs, each one
+  parenthesized line: `"commands": ["(facts)", "(defrule late =>)"]`. CLIPS reads
+  each as a command of its own when it reaches it; Ferric evaluates an expression
+  with `Engine::eval_str` and loads a construct. A command prints only what it
+  writes, as neither engine echoes a value here. A failed command does not stop
+  the ones after it. With commands, `resets` may be 0, so that they start from
+  the loaded program. They run after a snapshot restore as well, but a case with
+  commands has no replay with late rules.
 - Prefer a single observable distinction per program. Use salience or phase
   facts where side-effect ordering matters, except when the case explicitly
   tests conflict-resolution ordering. Keep each problematic function or
@@ -108,8 +116,9 @@ and retain failure artifacts as well as successful results.
   diagnostics. The runner strips only the run-time diagnostics listed in
   `diagnostic_offset` in
   [`compat_corpus/main.rs`](../../../crates/ferric-rules/tests/compat_corpus/main.rs),
-  from the diagnostic to the end of its line; if it follows partially printed
-  output, that program prefix is kept. Other bracketed text stays output, so a
+  from the diagnostic to the end of its line, or of its indented location for
+  `[DRIVE1]`; if it follows partially printed output, that program prefix is
+  kept. Other bracketed text stays output, so a
   run-error golden with a new code needs that list extended after CLIPS
   verification. Ferric's own diagnostic text is never compared.
 - A case without `error` compares everything Ferric prints on its standard
@@ -134,7 +143,10 @@ and retain failure artifacts as well as successful results.
     or defmodule name, the `[ARGACCES5]` notices for a `funcall` name that
     reaches no visible function or names one that CLIPS parses specially, and
     those for a `sort` predicate that reaches no function or cannot take two
-    arguments.
+    arguments. Also the notices of `agenda`, `rules`, `undefrule`, `undeffacts`,
+    `ppdefrule` and `load`: `[ARGACCES5]` for a first argument of the wrong kind,
+    `[PRNTUTIL1]` for a missing defrule or deffacts, `[PRNTUTIL4]` for one in
+    use, and `[ARGACCES2]` for a file that `load` cannot open.
   - `recoverable_build_notices`: CLIPS's rejection of a `build` that would
     redefine a deftemplate in use, `[CSTRCPSR4] Cannot redefine deftemplate NAME
     while it is in use.` with its leading newline and the `ERROR:` echo of the

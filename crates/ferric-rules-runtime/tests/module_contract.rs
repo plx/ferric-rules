@@ -81,7 +81,8 @@ fn focus_is_visible_to_later_rhs_actions_and_each_call_keeps_argument_order() {
         engine.get_output("t"),
         Some("A|A\nB\nMAIN\nC|C\nA\nB\nMAIN\n")
     );
-    assert_eq!(engine.get_focus_stack(), vec!["MAIN", "B", "A", "C"]);
+    // Nothing is left to fire in any of them, so the run ends as in CLIPS.
+    assert!(engine.get_focus_stack().is_empty());
 }
 
 #[test]

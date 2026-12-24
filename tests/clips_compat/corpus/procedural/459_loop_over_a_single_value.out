@@ -1,0 +1,18 @@
+named 1
+after
+unnamed
+after
+each 1
+after
+after
+[ARGACCES5] Function progn$ expected argument #1 to be of type multifield
+[PRCCODE4] Execution halted during the actions of defrule single.
+next run
+[ARGACCES5] Function progn$ expected argument #1 to be of type multifield
+[PRCCODE4] Execution halted during the actions of deffunction named.
+[ARGACCES5] Function progn$ expected argument #1 to be of type multifield
+[PRCCODE4] Execution halted during the actions of deffunction unnamed.
+[ARGACCES5] Function foreach expected argument #1 to be of type multifield
+[PRCCODE4] Execution halted during the actions of deffunction each.
+[ARGACCES5] Function progn$ expected argument #1 to be of type multifield
+end

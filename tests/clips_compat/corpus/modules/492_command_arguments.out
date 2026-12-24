@@ -1,0 +1,48 @@
+r2
+r1
+r2
+r1
+rule firing limit reached
+r2
+r1
+rule firing limit reached
+f-1     (a)
+f-2     (b)
+For a total of 2 facts.
+f-0     (initial-fact)
+f-1     (a)
+f-2     (b)
+f-3     (mt (x 1))
+For a total of 4 facts.
+f-2     (b)
+For a total of 1 fact.
+0      mr: f-3
+For a total of 1 activation.
+MAIN:
+M:
+   0      mr: f-3
+For a total of 1 activation.
+mr
+For a total of 1 defrule.
+MAIN:
+   r1
+   r2
+M:
+   mr
+For a total of 3 defrules.
+go
+ran
+7
+go
+r2
+r1
+ran
+7
+r2
+1
+r1
+2
+3
+r1
+mr
+done

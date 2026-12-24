@@ -59,7 +59,7 @@ pub use stage2::{
     InterpreterConfig, LiteralKind, LiteralValue, MethodConstruct, MethodParameter,
     ModuleConstruct, ModuleSpec, NumericBound, NumericRange, OrderedFactBody, OrderedPattern,
     Pattern, QueryBinding, RuleConstruct, SlotConstraint, SlotConstraints, SlotDefinition,
-    SlotType, SlotValueType, TemplateConstruct, TemplateFactBody, TemplatePattern,
+    SlotType, SlotValueType, TemplateConstruct, TemplateFactBody, TemplatePattern, UNNAMED_FIELD,
 };
 
 #[cfg(test)]

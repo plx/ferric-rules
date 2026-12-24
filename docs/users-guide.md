@@ -978,7 +978,8 @@ A non-exhaustive list worth internalizing:
 - **`format` writes and returns a string.** Use `nil` as its logical name
   when only the returned string is needed.
 - **`run` from a rule RHS is a no-op.** Don't try to trigger another run
-  mid-firing; use focus/salience instead.
+  mid-firing; use focus/salience instead. From a prompt expression, `run` fires
+  its rules in place.
 - **Source `reset` is immediate.** It restores facts and globals while
   preserving active local bindings and output. An unconditional rule that
   resets can activate again; use a run limit or an explicit halt when needed.

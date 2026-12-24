@@ -189,22 +189,29 @@ impl ModuleRegistry {
         self.current_module = id;
     }
 
-    /// Push a module onto the focus stack.
+    /// Push a module onto the focus stack and make it the current module.
+    /// The stack does not change if the module is already on top.
     pub fn push_focus(&mut self, id: ModuleId) {
+        self.current_module = id;
         if self.current_focus() != Some(id) {
             self.focus_stack.push(id);
         }
     }
 
-    /// Replace the focus stack with a single module.
+    /// Replace the focus stack with a single module and make it current.
     pub fn set_focus(&mut self, id: ModuleId) {
         self.focus_stack.clear();
-        self.focus_stack.push(id);
+        self.push_focus(id);
     }
 
-    /// Pop the top module from the focus stack.
+    /// Pop the top module from the focus stack. The new top, if there is one,
+    /// becomes the current module.
     pub fn pop_focus(&mut self) -> Option<ModuleId> {
-        self.focus_stack.pop()
+        let popped = self.focus_stack.pop();
+        if let Some(focus) = self.current_focus() {
+            self.current_module = focus;
+        }
+        popped
     }
 
     /// Get the module at the top of the focus stack.
@@ -221,15 +228,18 @@ impl ModuleRegistry {
 
     /// Reset the focus stack to contain only MAIN and set current module to MAIN.
     pub fn reset_focus(&mut self) {
-        self.focus_stack.clear();
-        self.focus_stack.push(self.main_module_id);
-        self.current_module = self.main_module_id;
+        self.set_focus(self.main_module_id);
     }
 
     /// Get a module's name by ID.
     #[must_use]
     pub fn module_name(&self, id: ModuleId) -> Option<&str> {
         self.modules.get(&id).map(|m| m.name.as_str())
+    }
+
+    /// The registered modules in creation order.
+    pub(crate) fn ids(&self) -> impl Iterator<Item = ModuleId> {
+        (0..self.next_id).map(ModuleId)
     }
 
     /// Return the names of all registered modules.
@@ -701,8 +711,6 @@ mod tests {
             /// Skipped if no modules have been registered beyond MAIN.
             PushFocus { module_idx: usize },
             /// Pop the top of the focus stack.
-            /// Skipped when the stack would become empty (to keep consistency
-            /// check valid — `debug_assert_consistency` requires a non-empty stack).
             PopFocus,
             /// Replace the focus stack with a single previously-registered module.
             SetFocus { module_idx: usize },
@@ -790,16 +798,15 @@ mod tests {
                     if model.focus_stack.last() != Some(&id) {
                         model.focus_stack.push(id);
                     }
+                    model.current_module = id;
                     true
                 }
                 Op::PopFocus => {
-                    // Only pop when the stack has more than one element so it
-                    // stays non-empty and debug_assert_consistency remains valid.
-                    if model.focus_stack.len() <= 1 {
-                        return false;
+                    assert_eq!(reg.pop_focus(), model.focus_stack.pop());
+                    // An emptied stack leaves the current module alone.
+                    if let Some(focus) = model.current_focus() {
+                        model.current_module = focus;
                     }
-                    reg.pop_focus();
-                    model.focus_stack.pop();
                     true
                 }
                 Op::SetFocus { module_idx } => {
@@ -809,6 +816,7 @@ mod tests {
                     reg.set_focus(id);
                     model.focus_stack.clear();
                     model.focus_stack.push(id);
+                    model.current_module = id;
                     true
                 }
                 Op::ResetFocus => {

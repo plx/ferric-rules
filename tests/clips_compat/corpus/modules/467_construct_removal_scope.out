@@ -1,0 +1,52 @@
+f-0     (initial-fact)
+f-1     (go)
+f-2     (hidden)
+f-3     (extra)
+f-4     (own)
+For a total of 5 facts.
+(MAIN::shared MAIN::helper HIDDEN::shared A::shared A::spare A::r)
+own shared: (MAIN::shared MAIN::helper HIDDEN::shared A::spare A::r)
+[PRNTUTIL1] Unable to find defrule spare.
+[PRNTUTIL1] Unable to find deffacts spare.
+imported: (MAIN::shared MAIN::helper HIDDEN::shared A::spare A::r)
+gone: (MAIN::helper HIDDEN::shared A::spare A::r)
+[PRNTUTIL1] Unable to find defrule shared.
+[PRNTUTIL1] Unable to find defrule HIDDEN::nosuch.
+[PRNTUTIL1] Unable to find defrule NOWHERE::shared.
+[PRNTUTIL1] Unable to find deffacts seed.
+qualified: (MAIN::helper A::spare A::r)
+[ARGACCES5] Function undefrule expected argument #1 to be of type defrule name
+[ARGACCES5] Function undeffacts expected argument #1 to be of type deffacts name
+[ARGACCES5] Function ppdefrule expected argument #1 to be of type defrule name
+[PRNTUTIL1] Unable to find defrule nosuch.
+[PRNTUTIL1] Unable to find defrule *.
+values:||[PRNTUTIL1] Unable to find defrule helper.
+|
+left: (A::spare A::r)
+f-0     (initial-fact)
+For a total of 1 fact.
+(A::spare A::r)
+[PRNTUTIL1] Unable to find defrule shared.
+own shared: (A::spare A::r)
+[PRNTUTIL1] Unable to find defrule spare.
+[PRNTUTIL1] Unable to find deffacts spare.
+imported: (A::spare A::r)
+[PRNTUTIL1] Unable to find defrule shared.
+gone: (A::spare A::r)
+[PRNTUTIL1] Unable to find defrule shared.
+[PRNTUTIL1] Unable to find defrule HIDDEN::nosuch.
+[PRNTUTIL1] Unable to find defrule NOWHERE::shared.
+[PRNTUTIL1] Unable to find defrule HIDDEN::shared.
+[PRNTUTIL1] Unable to find deffacts HIDDEN::seed.
+[PRNTUTIL1] Unable to find deffacts seed.
+[PRNTUTIL1] Unable to find deffacts seed.
+qualified: (A::spare A::r)
+[ARGACCES5] Function undefrule expected argument #1 to be of type defrule name
+[ARGACCES5] Function undeffacts expected argument #1 to be of type deffacts name
+[ARGACCES5] Function ppdefrule expected argument #1 to be of type defrule name
+[PRNTUTIL1] Unable to find defrule nosuch.
+[PRNTUTIL1] Unable to find defrule *.
+values:[PRNTUTIL1] Unable to find defrule helper.
+||[PRNTUTIL1] Unable to find defrule helper.
+|
+left: (A::spare A::r)

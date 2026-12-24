@@ -26,7 +26,9 @@ fn restrictions(name: &str) -> Option<&'static [u8]> {
         | "instance-namep"
         | "multifieldp"
         | "set-fact-duplication" => b"11",
-        "symbol-to-instance-name" | "undefrule" | "ppdefrule" | "set-strategy" => b"11w",
+        "symbol-to-instance-name" | "undefrule" | "undeffacts" | "ppdefrule" | "set-strategy" => {
+            b"11w"
+        }
         "instance-name-to-symbol" => b"11p",
         "evenp" | "oddp" | "setgen" | "seed" => b"11i",
         "str-cat" | "sym-cat" | "printout" => b"1*",
@@ -37,6 +39,7 @@ fn restrictions(name: &str) -> Option<&'static [u8]> {
         | "get-strategy"
         | "get-focus"
         | "get-focus-stack"
+        | "list-focus-stack"
         | "pi"
         | "halt"
         | "reset"
@@ -65,7 +68,9 @@ fn restrictions(name: &str) -> Option<&'static [u8]> {
         "read" | "readline" | "close" => b"01",
         "load" | "load-facts" | "eval" | "build" => b"11k",
         "assert-string" | "str-assert" | "explode$" | "str-explode" => b"11s",
-        "rules"
+        "agenda"
+        | "rules"
+        | "list-defrules"
         | "refresh-agenda"
         | "get-deftemplate-list"
         | "get-defglobal-list"
@@ -95,6 +100,8 @@ fn restrictions(name: &str) -> Option<&'static [u8]> {
         "fact-slot-value" => b"22*zw",
         "save-facts" => b"1*wk",
         "random" => b"02i",
+        "run" => b"01i",
+        "facts" => b"04iu",
         _ => return None,
     })
 }

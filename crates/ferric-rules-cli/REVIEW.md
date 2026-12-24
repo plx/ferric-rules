@@ -7,9 +7,9 @@ including `tests/`. The CLI's user-facing contract is `docs/compatibility.md`
 ## Treat as Important
 
 - **Exit codes.** 0 means success, 1 a load, runtime or I/O error, and 2 a usage
-  error (from clap). `tests/cli_integration.rs` holds the contract tests. Flag a
-  `ferric run` that returns 0 after an error, or a non-usage failure that
-  exits 2.
+  error (from clap). A program's own `(exit status)` can set any status.
+  `tests/cli_integration.rs` holds the contract tests. Flag a `ferric run` that
+  returns 0 after an error, or a non-usage failure that exits 2.
 - **Stream discipline.**
   - Engine output goes to stdout. Host diagnostics go to stderr.
   - `snapshot -o -` writes binary to stdout, so any stdout print on that path

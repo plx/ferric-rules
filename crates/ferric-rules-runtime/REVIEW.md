@@ -77,8 +77,10 @@ updating it, is a finding.
   - `assert-string` and `load-facts`;
   - the host API.
 - **Module and binding time.**
-  - Name lookups resolve in the module CLIPS uses at that point: the assertion's
-    source module, or the current module after a root `reset` or `clear`.
+  - Name lookups resolve in the module CLIPS uses at that point. Names written
+    in a rule or callable use the module that defines it. Dynamic source and
+    computed names use the current one (`effects::dynamic_module`), which every
+    body restores (`docs/compatibility.md` "Current Module").
   - A decision made at load time is not re-resolved at fire time against
     registries that may have changed since.
 - **Native fast paths.** A native fast path that replaces an expression must
@@ -124,8 +126,9 @@ updating it, is a finding.
 
 - **Builtin added or changed.** Update in the same PR:
   - `is_builtin_callable` and `dispatch_builtin` in the evaluator or, for a
-    builtin implemented in `introspection.rs` or `environment.rs`, that module's
-    `is_builtin` list and `eval` (the evaluator delegates to them);
+    builtin implemented in `commands.rs`, `introspection.rs` or
+    `environment.rs`, that module's `is_builtin` list and `eval` (the evaluator
+    delegates to them);
   - the restriction table in `builtin_validation.rs`;
   - the `docs/compatibility.md` §16.10 entry;
   - a corpus case with a CLIPS golden.

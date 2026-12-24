@@ -100,6 +100,14 @@ any module. Module-qualified calls such as `(OTHER::f)` to a nonexistent
 module or callable also fail during loading instead of at run time. Add the missing
 `export`/`import` declarations to programs that relied on the old lookup.
 
+A rule that binds the variable of a surrounding `loop-for-count`, `progn$` or
+`foreach` is now a load error, in its actions and conditions, as in CLIPS and as
+it already was in callables. The `bind` previously replaced the value for the rest
+of the iteration. A `bind` in a condition no longer changes what the rest of the
+condition reads: `(test (progn (bind ?x 9) (= ?x 9)))` compares the matched `?x`.
+`progn$` accepts a multifield expression without a loop variable; its parsed
+`ActionExpr::Progn` then has `UNNAMED_FIELD` as its `var_name`.
+
 Parser `MethodParameter` struct literals need a `query` field. `MethodConstruct`
 and runtime `RegisteredMethod` also store wildcard type/query restrictions;
 `RegisteredMethod` stores one optional query per fixed parameter. Use `None`
@@ -231,6 +239,13 @@ TypeScript `FerricFactAddress` (a new member of the `ClipsValue` union) and Swif
 of them reject an address as fact input. See
 [Host values and fact handles](host-api.md) for what the index means.
 
+## Pre-1.0 snapshot schema 14
+
+Snapshots are written with schema 14. Schema 13 snapshots are rejected with
+`UnsupportedVersion(13)` because a snapshot now records the module in which a run
+that a host splits into parts continues. Older schemas remain rejected, as
+described below.
+
 ## Pre-1.0 snapshot schema 13
 
 Parser `ActionExpr::QueryAction::bindings` now stores `Vec<QueryBinding>` instead
@@ -240,7 +255,7 @@ Runtime `RuntimeExpr::QueryAction` uses the corresponding `RuntimeQueryBinding`
 with compiled restriction expressions. Update direct AST construction and
 pattern matching to handle multiple expressions per member.
 
-Snapshots are written with schema 13. Schema 12 snapshots are rejected with
+Schema 12 snapshots are rejected with
 `UnsupportedVersion(12)` because query members now store restriction expressions
 instead of a single template name. Dynamic targets resolve when a query executes;
 restoring the expressions does not evaluate them or resume an active query.
@@ -459,12 +474,82 @@ A void result supplied for a single-field slot, such as `(n (printout t ""))`,
 is stored as the symbol `nil` in `assert`, `deffacts`, `modify` and `duplicate`,
 as in CLIPS. It was previously an error that stopped the reset or the rule.
 
+## Pre-1.0 void conditions
+
+A void result is a true condition, as in CLIPS, where only the symbol `FALSE` is
+false: `(if (printout t "x") then a else b)` returns `a`. `if`, `while`, `not`,
+`and`, `or`, test CEs, predicate constraints, method queries and fact queries
+previously treated it as false.
+
 ## Pre-1.0 output channel names
 
 - `printout` and `format` to `T` write to the channel `t`, as in CLIPS. The text
   previously went to a separate channel; read `t` instead of `T`.
 - The channel of `printout` in a rule may be a variable, global or call, as it
   already could in a deffunction. A computed channel previously stopped the rule.
+
+## Pre-1.0 prompt commands
+
+`list-focus-stack`, `agenda`, `rules`, `facts`, `run`, `load`, `undefrule`,
+`undeffacts` and `ppdefrule` now do the same in rules, deffunctions, methods and
+expressions, as in CLIPS (see
+[Prompt commands](compatibility.md#prompt-commands)):
+
+- Outside a rule's RHS, `undefrule`, `ppdefrule`, `rules` and `load` previously
+  did nothing and returned a value, and `list-focus-stack`, `agenda`, `run` and
+  `undeffacts` stopped the evaluation. All of them now act, and all but `load`
+  return no value.
+- An unqualified `undefrule` name means the rule in the current module or, if
+  that has none, in a module it imports, and `*` means the current module's
+  rules. Both previously removed matching rules of every module. Name another
+  module's rule as `MODULE::name`; the `MODULE::` form that selected all of a
+  module's rules is gone.
+- An unknown name in `undefrule`, `undeffacts` or `ppdefrule`, an unknown module
+  in `agenda`, and a file that `load` cannot open print a notice, and the rule
+  continues. `undefrule` and `ppdefrule` ignored an unknown name; the others
+  stopped the rule. `load` returns `FALSE` when the file or some of its
+  constructs do not load, instead of stopping the rule.
+- `rules` in a rule lists the current or named module's rules in definition order
+  with a tally. It previously listed all modules' rules, sorted, and printed
+  `(no rules)` when there were none.
+- `ppdefrule *` prints the `[PRNTUTIL1]` notice of CLIPS instead of every rule.
+- `(facts)` lists only facts whose template is visible in the current module;
+  use `(facts *)` for all. `(agenda *)` prints the headings of modules that have
+  no activations.
+- `facts`, `agenda`, `list-defrules`, `list-focus-stack`, `run` and `undeffacts`
+  are now built-in functions, so a deffunction with one of these names is no
+  longer called. CLIPS rejects such a definition.
+- `ferric run` executes the commands before one with unusable arguments, which
+  previously rejected the whole file, and `(exit status)` sets the exit status.
+- A module that a rule's `build` or `load` defines or selects is no longer
+  current after the rule.
+
+## Pre-1.0 current module
+
+`focus`, an auto-focus push and the host `set_focus`/`push_focus` calls now make
+the focused module current, as in CLIPS (see
+[Current Module](compatibility.md#current-module)):
+
+- After a `focus` in a rule or callable, `build`, `assert-string`, `eval`,
+  computed names, construct lists and the prompt commands use the focused
+  module. They previously used the rule's or callable's own module.
+- `Engine::current_module()` follows the focus after `run`, `step`, `set_focus`,
+  `push_focus` and a host assertion that activates an auto-focus rule. So do the
+  calls that use it: `load_str` without a `defmodule`, `get_global`, template
+  names in host assertions, and `eval_str`. Use module-qualified names, or focus
+  MAIN first, to work in MAIN.
+- A run that stops early, `step` included, pops the focuses that have nothing
+  left to fire, so `get_focus_stack()` may be shorter, or empty, afterwards.
+- A test CE resolves a computed template or function name in the module of the
+  rule, callable or `deffacts` that changed the fact, instead of its rule's
+  module. Its globals are its rule's, which `ferric run` previously looked up in
+  MAIN during a reset.
+
+## Pre-1.0 loops over single values
+
+`progn$` and `foreach` over a value that is not a multifield stop the rule, as in
+CLIPS, and a literal there is a load error. The body previously ran once. Wrap
+the value in `create$`.
 
 ## Pre-1.0 shell and inspection changes
 
@@ -649,7 +734,7 @@ Fact mutation works inside deffunctions, methods, and ordinary expressions:
     (printout t (record-and-double ?x) crlf))
 ```
 
-`(run)` called from a rule's RHS remains a documented no-op. Source `(reset)`
+`(run)` does nothing while a run is in progress, as in CLIPS. Source `(reset)`
 executes immediately, preserves output and active locals, and can reactivate
 rules before the run ends. Source `(clear)` removes facts but preserves
 constructs in active use. Both continue the current action sequence.
@@ -820,11 +905,11 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 13); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 14); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
-  schema-7, schema-8, schema-9, schema-10, schema-11 and schema-12 snapshots
-  are rejected explicitly. Export durable application data through the producing version
+  schema-7, schema-8, schema-9, schema-10, schema-11, schema-12 and schema-13
+  snapshots are rejected explicitly. Export durable application data through the producing version
   before upgrading; see [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.

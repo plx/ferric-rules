@@ -1,5 +1,5 @@
-//! Host-driven lifecycles that the corpus protocol cannot express: top-level
-//! assertions and host fact operations between runs.
+//! Host-driven lifecycles: top-level assertions and host fact operations
+//! between runs, also on restored engines.
 
 use ferric_rules::core::{Fact, Value};
 use ferric_rules::runtime::{

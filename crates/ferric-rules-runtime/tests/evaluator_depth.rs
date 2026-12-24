@@ -8,6 +8,69 @@ fn recursive_engine(source: &str, requested: usize) -> Engine {
     Engine::with_rules_config(source, config).unwrap()
 }
 
+/// Recurses `n` calls deep before it returns TRUE.
+const DEEP: &str = "(deffunction deep (?n) (if (> ?n 0) then (+ 0 (deep (- ?n 1))) else TRUE))";
+
+/// The condition runs inside the propagation that reaches it, so the
+/// longest join chain a rule can have comes on top of the evaluator's
+/// own depth. Asserting the first pattern's fact last, or releasing a
+/// leading negation, sends one match down the whole chain.
+fn assert_longest_chain_is_bounded() {
+    let deep = DEEP;
+    let mut chain = String::new();
+    let mut facts = String::new();
+    for n in 1..62 {
+        write!(chain, "(c{n} ?v{n}) ").unwrap();
+        write!(facts, "(c{n} {n}) ").unwrap();
+    }
+    for (first, held, trigger) in [
+        ("(c0 ?v0)", "", "(assert (c0 0))"),
+        (
+            "(not (block)) (c0 ?v0)",
+            "(c0 0) (block)",
+            "(do-for-fact ((?b block)) TRUE (retract ?b))",
+        ),
+    ] {
+        let mut engine = Engine::with_rules(&format!(
+            "{deep}
+          (deffacts seed {facts} {held})
+          (defrule watch {first} {chain} (test (deep 20)) =>)
+          (deffunction outer (?n) (if (> ?n 0) then (+ 0 (outer (- ?n 1))) else {trigger} 0))
+          (defrule run => (outer 19))"
+        ))
+        .unwrap();
+        engine.run(RunLimit::Count(10)).unwrap();
+        assert!(
+            engine
+                .action_diagnostics()
+                .iter()
+                .any(|error| error.to_string().contains("limit exceeded")),
+            "{trigger}: {:?}",
+            engine.action_diagnostics()
+        );
+    }
+}
+
+/// A run that a nested call starts fires its rules on top of the
+/// caller's frames, so their actions continue its depth too.
+fn assert_nested_run_is_bounded() {
+    let deep = DEEP;
+    let nested = |depth: usize, body: String| {
+        (0..depth).fold(body, |body, _| format!("(if TRUE then {body})"))
+    };
+    let mut engine = Engine::with_rules(&format!(
+        "{deep}
+          (defrule plain (declare (salience 1)) => {})
+          (defrule recursing => (deep 20))
+          (deffunction outer (?n) (if (> ?n 0) then (+ 0 (outer (- ?n 1))) else (run) 0))",
+        nested(7, "(assert (done))".to_owned())
+    ))
+    .unwrap();
+    let error = engine.eval_str("(outer 19)").unwrap_err();
+    assert!(error.to_string().contains("limit exceeded"), "{error}");
+    assert_eq!(engine.find_facts("done").unwrap().len(), 1);
+}
+
 #[test]
 fn bounded_native_evaluation_child() {
     if std::env::var_os("FERRIC_DEPTH_CHILD").is_none() {
@@ -40,7 +103,7 @@ fn bounded_native_evaluation_child() {
         // Engine effects at depth open further evaluation roots: a match
         // condition drained by assert or retract, and deffacts initializers
         // run by reset. Those roots continue the effect's depth.
-        let deep = "(deffunction deep (?n) (if (> ?n 0) then (+ 0 (deep (- ?n 1))) else TRUE))";
+        let deep = DEEP;
         for source in [
             format!("(deftemplate t (slot v)) {deep}
               (defrule watch (t (v ?x)) (test (deep 20)) =>)
@@ -71,28 +134,8 @@ fn bounded_native_evaluation_child() {
             assert_eq!(engine.find_facts("done").unwrap().len(), 1);
         }
 
-        // The condition runs inside the propagation that reaches it, so the
-        // longest join chain a rule can have comes on top of the evaluator's
-        // own depth. Asserting the first pattern's fact last, or releasing a
-        // leading negation, sends one match down the whole chain.
-        let mut chain = String::new();
-        let mut facts = String::new();
-        for n in 1..62 {
-            write!(chain, "(c{n} ?v{n}) ").unwrap();
-            write!(facts, "(c{n} {n}) ").unwrap();
-        }
-        for (first, held, trigger) in [
-            ("(c0 ?v0)", "", "(assert (c0 0))"),
-            ("(not (block)) (c0 ?v0)", "(c0 0) (block)", "(do-for-fact ((?b block)) TRUE (retract ?b))"),
-        ] {
-            let mut engine = Engine::with_rules(&format!("{deep}
-              (deffacts seed {facts} {held})
-              (defrule watch {first} {chain} (test (deep 20)) =>)
-              (deffunction outer (?n) (if (> ?n 0) then (+ 0 (outer (- ?n 1))) else {trigger} 0))
-              (defrule run => (outer 19))")).unwrap();
-            engine.run(RunLimit::Count(10)).unwrap();
-            assert!(engine.action_diagnostics().iter().any(|error| error.to_string().contains("limit exceeded")), "{trigger}: {:?}", engine.action_diagnostics());
-        }
+        assert_longest_chain_is_bounded();
+        assert_nested_run_is_bounded();
 
         // `build` at depth loads a defglobal whose initializer recurses, or a
         // rule whose definition-time salience recurses; each evaluation root

@@ -372,3 +372,75 @@ fn break_in_lhs_expressions_is_rejected_at_load() {
         assert_eq!(rules, ["kept"], "{source}");
     }
 }
+
+/// CLIPS reports ARGACCES5 and halts the rule before the body runs.
+#[test]
+fn a_loop_over_a_value_that_is_not_a_multifield_stops_the_rule() {
+    for list in ["1", "?x", "?*g*", "(sym-cat a)", "(printout t \"\")"] {
+        for body in [
+            format!("(progn$ (?v {list}) (printout t body))"),
+            format!("(progn$ {list} (printout t body))"),
+            format!("(foreach ?v {list} do (printout t body))"),
+            format!("(bind ?y (progn$ (?v {list}) (printout t body)))"),
+        ] {
+            let source = format!(
+                "(defglobal ?*g* = abc) (defrule r => (bind ?x 3) {body} (printout t after))"
+            );
+            if list == "1" {
+                let mut engine = Engine::new(EngineConfig::default());
+                assert!(engine.load_str(&source).is_err(), "{body}");
+                continue;
+            }
+            let engine = run(&source, HaltReason::ActionError);
+            let output = engine.get_output("t").unwrap_or("");
+            assert_eq!(output, "", "{body}");
+            let error = engine.action_diagnostics()[0].to_string();
+            assert!(error.contains("expected MULTIFIELD"), "{body}: {error}");
+        }
+    }
+}
+
+/// CLIPS reports PRCDRPSR1 for `loop-for-count` and MULTIFUN2 for `progn$` and
+/// `foreach`, in a rule's actions and conditions as in a deffunction.
+#[test]
+fn a_rule_cannot_bind_the_variable_of_a_surrounding_loop() {
+    for (code, expression) in [
+        ("PRCDRPSR1", "(loop-for-count (?i 1 2) do (bind ?i 3))"),
+        (
+            "PRCDRPSR1",
+            "(loop-for-count (?i 1 2) (progn$ (?f (create$ a)) (if TRUE then (bind ?i 3))))",
+        ),
+        ("MULTIFUN2", "(progn$ (?f (create$ a)) (bind ?f 3))"),
+        ("MULTIFUN2", "(foreach ?f (create$ a) (bind ?f 3))"),
+        (
+            "MULTIFUN2",
+            "(loop-for-count 2 (progn$ (?f (create$ a)) (printout t (+ 1 (bind ?f 3)))))",
+        ),
+    ] {
+        for rule in [
+            format!("(defrule r => (printout t early) {expression})"),
+            format!("(defrule r => (if TRUE then (bind ?v {expression})))"),
+            format!("(defrule r (n ?n) (test (progn {expression} TRUE)) =>)"),
+            format!("(defrule r (n ?n&:(progn {expression} TRUE)) =>)"),
+            format!("(defrule r (not (and (n ?) (n =(progn {expression} 1)))) =>)"),
+        ] {
+            let mut engine = Engine::new(EngineConfig::default());
+            let errors = engine.load_str(&format!("\n{rule}")).unwrap_err();
+            let message = errors[0].to_string();
+            assert!(
+                message.contains(code) && message.contains("line 2"),
+                "{rule}: {message}"
+            );
+            assert!(engine.rules().is_empty(), "{rule}");
+        }
+    }
+    // The index is an ordinary variable, and a finished loop protects nothing.
+    let engine = run(
+        "(defrule exercise =>
+           (progn$ (?f (create$ a b)) (bind ?f-index 7))
+           (loop-for-count (?i 1 2) do (loop-for-count (?f 1 1) do 1))
+           (bind ?i 5) (bind ?f 6) (printout t ?i ?f crlf))",
+        HaltReason::AgendaEmpty,
+    );
+    assert_eq!(engine.get_output("t"), Some("56\n"));
+}

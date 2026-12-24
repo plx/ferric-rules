@@ -2,9 +2,10 @@
 
 use std::io::Write;
 
-use ferric_rules_core::{Fact, Value};
+use ferric_rules_core::{Fact, Symbol, TemplateId, Value};
+use rustc_hash::FxHashMap as HashMap;
 
-use crate::evaluator::{self, EvalContext, EvalError, RuntimeExpr, SourceSpan};
+use crate::evaluator::{self, boolean, EvalContext, EvalError, RuntimeExpr, SourceSpan};
 use crate::modules::ModuleId;
 use crate::Engine;
 
@@ -14,20 +15,6 @@ fn type_error(name: &str, value: &Value, expected: &str, span: Option<&SourceSpa
         expected: expected.to_owned(),
         actual: value.type_name().to_owned(),
         span: span.cloned(),
-    }
-}
-
-fn boolean(ctx: &mut EvalContext<'_>, value: bool) -> Value {
-    if value {
-        evaluator::clips_true(
-            &mut ctx.engine.symbol_table,
-            ctx.engine.config.string_encoding,
-        )
-    } else {
-        evaluator::clips_false(
-            &mut ctx.engine.symbol_table,
-            ctx.engine.config.string_encoding,
-        )
     }
 }
 
@@ -154,18 +141,78 @@ fn load(
         }
         Err(error) => return Err(failure(&error)),
     };
-    let module = ctx.engine.module_registry.current_module();
-    let target = crate::effects::dynamic_module(ctx);
-    ctx.engine.module_registry.set_current_module(target);
-    let result = ctx.engine.load_facts_str(&source);
-    ctx.engine.module_registry.set_current_module(module);
-    match result {
+    match ctx.engine.load_facts_str(&source) {
         Ok(_) => Ok(boolean(ctx, true)),
         Err(error) => Err(failure(&error)),
     }
 }
 
-fn in_scope(engine: &Engine, from: ModuleId, owner: ModuleId, name: &str, visible: bool) -> bool {
+/// Applies a condition on a fact's template to facts, deciding it once per
+/// template or ordered relation rather than per fact.
+pub(crate) struct FactFilter<'a, F> {
+    engine: &'a Engine,
+    accepts: F,
+    templates: HashMap<TemplateId, bool>,
+    relations: HashMap<Symbol, bool>,
+}
+
+impl<'a, F: Fn(ModuleId, &str) -> bool> FactFilter<'a, F> {
+    /// `accepts` takes the template's module and local name.
+    pub(crate) fn new(engine: &'a Engine, accepts: F) -> Self {
+        Self {
+            engine,
+            accepts,
+            templates: HashMap::default(),
+            relations: HashMap::default(),
+        }
+    }
+
+    pub(crate) fn accepts(&mut self, fact: &Fact) -> bool {
+        let Self {
+            engine, accepts, ..
+        } = self;
+        match fact {
+            Fact::Template(fact) => {
+                *self
+                    .templates
+                    .entry(fact.template_id)
+                    .or_insert_with_key(|id| {
+                        let Some(template) = engine.template_defs.get(*id) else {
+                            return false;
+                        };
+                        let owner = engine.template_modules.get(*id).copied();
+                        accepts(
+                            owner.unwrap_or(ModuleId(0)),
+                            template.name.rsplit("::").next().unwrap_or(&template.name),
+                        )
+                    })
+            }
+            Fact::Ordered(fact) => {
+                *self
+                    .relations
+                    .entry(fact.relation)
+                    .or_insert_with_key(|relation| {
+                        let raw = engine.resolve_core_symbol(*relation).unwrap_or("???");
+                        let local = raw.rsplit("::").next().unwrap_or(raw);
+                        let owner = engine
+                            .template_declarations
+                            .iter()
+                            .find(|(_, name)| name == local)
+                            .map_or(ModuleId(0), |(owner, _)| *owner);
+                        accepts(owner, local)
+                    })
+            }
+        }
+    }
+}
+
+pub(crate) fn in_scope(
+    engine: &Engine,
+    from: ModuleId,
+    owner: ModuleId,
+    name: &str,
+    visible: bool,
+) -> bool {
     owner == from
         || (visible
             && engine
@@ -192,36 +239,15 @@ fn save(
     let mut entries: Vec<_> = engine.fact_base.iter().collect();
     entries.sort_by_key(|(_, entry)| entry.timestamp);
     let mut writer = std::io::BufWriter::new(file);
-    for (_, entry) in entries {
-        let (owner, local) = match &entry.fact {
-            Fact::Template(fact) => {
-                let template = &engine.template_defs[fact.template_id];
-                (
-                    engine
-                        .template_modules
-                        .get(fact.template_id)
-                        .copied()
-                        .unwrap_or(ModuleId(0)),
-                    template.name.rsplit("::").next().unwrap_or(&template.name),
-                )
-            }
-            Fact::Ordered(fact) => {
-                let raw = engine.resolve_core_symbol(fact.relation).unwrap_or("???");
-                let local = raw.rsplit("::").next().unwrap_or(raw);
-                let owner = engine
-                    .template_declarations
-                    .iter()
-                    .find(|(_, name)| name == local)
-                    .map_or(ModuleId(0), |(owner, _)| *owner);
-                (owner, local)
-            }
-        };
-        if !in_scope(engine, module, owner, local, visible)
-            || (!selectors.is_empty()
-                && !selectors
+    let mut selected = FactFilter::new(engine, |owner, local| {
+        in_scope(engine, module, owner, local, visible)
+            && (selectors.is_empty()
+                || selectors
                     .iter()
                     .any(|selector| selector_matches(engine, selector, owner, local)))
-        {
+    });
+    for (_, entry) in entries {
+        if !selected.accepts(&entry.fact) {
             continue;
         }
         let line = engine

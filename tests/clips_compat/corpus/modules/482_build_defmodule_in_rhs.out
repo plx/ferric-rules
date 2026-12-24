@@ -1,0 +1,3 @@
+(b1)(MAIN::start MAIN::last B::b1)
+(start last after-reset)(MAIN::start MAIN::last MAIN::after-reset B::b1)
+last (start last after-reset)
