@@ -1,0 +1,5 @@
+[DFFNXPSR5] Defgeneric f imported from module A conflicts with this deffunction.
+
+ERROR:
+(deffunction B::f
+   (

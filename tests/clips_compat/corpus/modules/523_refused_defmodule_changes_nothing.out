@@ -1,0 +1,8 @@
+
+[CSTRCPSR4] Cannot redefine defmodule A while it is in use.
+
+ERROR:
+(defmodule A
+FALSE B
+TRUE C
+(MAIN::go B::in-b)

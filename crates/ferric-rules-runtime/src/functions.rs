@@ -102,7 +102,35 @@ pub(crate) struct CallableEntry<T> {
 struct CallableCode {
     body: OnceLock<Vec<RuntimeExpr>>,
     /// The queries of a method's fixed parameters, then that of its wildcard.
-    queries: OnceLock<Vec<Option<RuntimeExpr>>>,
+    queries: OnceLock<Vec<Option<MethodQuery>>>,
+}
+
+/// The variable that names the argument under test in the query of a method
+/// parameter. It has no meaning elsewhere.
+pub(crate) const CURRENT_ARGUMENT: &str = "current-argument";
+
+/// A translated query of a method parameter.
+#[derive(Debug)]
+pub(crate) struct MethodQuery {
+    pub(crate) expression: RuntimeExpr,
+    /// Whether it reads [`CURRENT_ARGUMENT`].
+    pub(crate) reads_argument: bool,
+}
+
+impl MethodQuery {
+    fn translate(query: &ActionExpr, engine: &mut crate::Engine) -> Result<Self, EvalError> {
+        let mut reads_argument = false;
+        let mut pending = vec![query];
+        while let Some(expression) = pending.pop() {
+            reads_argument |= matches!(expression, ActionExpr::Variable(name, _)
+                if name.strip_prefix("$?").unwrap_or(name) == CURRENT_ARGUMENT);
+            expression.push_children(&mut pending);
+        }
+        Ok(Self {
+            expression: from_action_expr(query, &mut engine.symbol_table, &engine.config)?,
+            reads_argument,
+        })
+    }
 }
 
 impl<T> CallableEntry<T> {
@@ -171,7 +199,7 @@ impl CallableEntry<RegisteredMethod> {
         &self,
         parameter: usize,
         engine: &mut crate::Engine,
-    ) -> Result<Option<&RuntimeExpr>, EvalError> {
+    ) -> Result<Option<&MethodQuery>, EvalError> {
         let queries = get_or_translate(&self.code.queries, || {
             self.parameter_queries
                 .iter()
@@ -179,9 +207,7 @@ impl CallableEntry<RegisteredMethod> {
                 .map(|query| {
                     query
                         .as_ref()
-                        .map(|query| {
-                            from_action_expr(query, &mut engine.symbol_table, &engine.config)
-                        })
+                        .map(|query| MethodQuery::translate(query, engine))
                         .transpose()
                 })
                 .collect()
@@ -206,6 +232,28 @@ pub struct UserFunction {
     pub wildcard_parameter: Option<String>,
     /// Function body expressions, evaluated in sequence; last value is returned.
     pub body: Vec<ActionExpr>,
+}
+
+impl UserFunction {
+    /// How many arguments a call takes, in the words of CLIPS, unless it takes
+    /// `count`.
+    pub(crate) fn count_mismatch(&self, count: usize) -> Option<String> {
+        count_mismatch(&self.parameters, self.wildcard_parameter.is_some(), count)
+    }
+}
+
+/// [`UserFunction::count_mismatch`] for the parameters of a definition.
+pub(crate) fn count_mismatch(
+    parameters: &[String],
+    wildcard: bool,
+    count: usize,
+) -> Option<String> {
+    let required = parameters.len();
+    if wildcard {
+        (count < required).then(|| format!("at least {required}"))
+    } else {
+        (count != required).then(|| format!("exactly {required}"))
+    }
 }
 
 /// Registry of all user-defined functions loaded into the engine.

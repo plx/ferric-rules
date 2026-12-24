@@ -75,7 +75,7 @@ fn fact_address_defaults_are_dummy_values_and_multislots_start_empty() {
         r#"
         (deftemplate holder (slot label) (slot ref (type FACT-ADDRESS))
                             (multislot refs (type FACT-ADDRESS)))
-        (deffacts seed (holder (label a)) (holder (label b)))
+        (defrule seed (declare (salience 1)) => (assert (holder (label a)) (holder (label b))))
         (defmethod kind ((?value FACT-ADDRESS)) address)
         (defrule inspect (holder (label a) (ref ?a) (refs $?empty))
                          (holder (label b) (ref ?b)) =>

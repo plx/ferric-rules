@@ -186,24 +186,30 @@ fn repeated_symbol_facts_reach_the_byte_cap_before_the_step_limit() {
 
 #[test]
 fn a_long_ascii_string_reaches_the_byte_cap_before_the_step_limit() {
-    // In ASCII mode each character is an array element of two bytes in CBOR.
-    const LENGTH: usize = 7_500_000;
+    // Each character takes one byte, as in a UTF-8 string.
+    const LENGTH: usize = 16_500_000;
     let mut engine = Engine::new(EngineConfig::ascii());
     let text = engine.create_string(&"x".repeat(LENGTH)).unwrap();
     engine.assert_ordered("t", [Value::String(text)]).unwrap();
-    let bytes = engine.serialize(SerializationFormat::Cbor).unwrap();
-    assert!(bytes.len() > 2 * LENGTH);
-    let restored = Engine::deserialize(&bytes, SerializationFormat::Cbor).unwrap();
-    let facts = restored.find_facts("t").unwrap();
-    assert!(
-        matches!(facts[..], [(_, Fact::Ordered(ref fact))] if matches!(
-        fact.fields.as_slice(),
-        [Value::String(text)] if text.as_bytes().len() == LENGTH))
-    );
-    assert!(matches!(
-        engine.serialize(SerializationFormat::Json),
-        Err(SerializationError::LimitExceeded("16 MiB byte"))
-    ));
+    for &format in SerializationFormat::ALL {
+        let bytes = engine.serialize(format).unwrap();
+        assert!(bytes.len() > LENGTH && bytes.len() < LENGTH + 10_000);
+        let restored = Engine::deserialize(&bytes, format).unwrap();
+        let facts = restored.find_facts("t").unwrap();
+        assert!(
+            matches!(facts[..], [(_, Fact::Ordered(ref fact))] if matches!(
+            fact.fields.as_slice(),
+            [Value::String(text)] if text.as_bytes().len() == LENGTH))
+        );
+    }
+    let text = engine.create_string(&"y".repeat(LENGTH / 50)).unwrap();
+    engine.assert_ordered("t", [Value::String(text)]).unwrap();
+    for &format in SerializationFormat::ALL {
+        assert!(matches!(
+            engine.serialize(format),
+            Err(SerializationError::LimitExceeded("16 MiB byte"))
+        ));
+    }
 }
 
 #[test]

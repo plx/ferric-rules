@@ -17661,6 +17661,869 @@
         "any-factp",
         "variable-names"
       ]
+    },
+    {
+      "path": "modules/523_defmodule_twice_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "defmodule",
+        "redefinition"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/523_main_redefined_twice_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "redefinition"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/523_main_redefined.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "redefinition",
+        "import"
+      ]
+    },
+    {
+      "path": "modules/523_refused_defmodule_changes_nothing.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "redefinition",
+        "build",
+        "modules"
+      ],
+      "recoverable_build_notices": true
+    },
+    {
+      "path": "modules/523_rhs_return_pops_the_module.clp",
+      "level": "basic",
+      "covers": [
+        "return",
+        "focus"
+      ]
+    },
+    {
+      "path": "modules/523_rhs_return_removes_topmost_entry.clp",
+      "level": "boundary",
+      "covers": [
+        "return",
+        "focus"
+      ]
+    },
+    {
+      "path": "modules/523_rhs_return_in_main.clp",
+      "level": "boundary",
+      "covers": [
+        "return",
+        "focus",
+        "deffunction"
+      ]
+    },
+    {
+      "path": "modules/523_current_module_functions.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "deffunction",
+        "build"
+      ],
+      "recoverable_control_notices": true,
+      "commands": [
+        "(printout t (get-current-module) (set-current-module A) (get-current-module) crlf)",
+        "(defrule typed =>)",
+        "(printout t (get-defrule-list) crlf)",
+        "(set-current-module (sym-cat NO PE))",
+        "(focus B)",
+        "(run)",
+        "(printout t (get-current-module) crlf)"
+      ]
+    },
+    {
+      "path": "modules/523_focus_stack_functions.clp",
+      "level": "basic",
+      "covers": [
+        "focus",
+        "modules"
+      ]
+    },
+    {
+      "path": "modules/523_focus_functions_after_run.clp",
+      "level": "basic",
+      "covers": [
+        "focus",
+        "modules"
+      ],
+      "commands": [
+        "(printout t (get-focus) \" \" (get-focus-stack) \" \" (pop-focus) crlf)",
+        "(clear-focus-stack)",
+        "(if (get-focus) then (printout t \"focused\" crlf) else (printout t \"no focus\" crlf))",
+        "(focus A)",
+        "(printout t (get-focus) \" \" (get-current-module) crlf)",
+        "(run)",
+        "(printout t (get-focus) \" \" (get-current-module) crlf)"
+      ]
+    },
+    {
+      "path": "queries/523_query_ends_after_last_fact.clp",
+      "level": "basic",
+      "covers": [
+        "fact-query",
+        "modify",
+        "retract"
+      ]
+    },
+    {
+      "path": "queries/523_query_reaches_one_replacement.clp",
+      "level": "basic",
+      "covers": [
+        "fact-query",
+        "modify"
+      ]
+    },
+    {
+      "path": "queries/523_query_follows_retracted_successors.clp",
+      "level": "interaction",
+      "covers": [
+        "fact-query",
+        "retract",
+        "assert-string",
+        "deffunction"
+      ]
+    },
+    {
+      "path": "queries/523_query_members_end_separately.clp",
+      "level": "interaction",
+      "covers": [
+        "fact-query",
+        "retract",
+        "deffunction",
+        "defglobal"
+      ]
+    },
+    {
+      "path": "procedural/523_funcall_deffunction_count.clp",
+      "level": "basic",
+      "covers": [
+        "funcall",
+        "deffunction",
+        "argument-count"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "procedural/523_funcall_builtin_count.clp",
+      "level": "boundary",
+      "covers": [
+        "funcall",
+        "argument-count",
+        "arithmetic",
+        "comparison"
+      ]
+    },
+    {
+      "path": "procedural/523_funcall_construct_commands.clp",
+      "level": "boundary",
+      "covers": [
+        "funcall",
+        "argument-count",
+        "undefrule"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "procedural/523_funcall_abs_error.clp",
+      "level": "boundary",
+      "covers": [
+        "funcall",
+        "argument-count",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "procedural/523_funcall_comparison_type_error.clp",
+      "level": "boundary",
+      "covers": [
+        "funcall",
+        "argument-count",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "procedural/523_funcall_generic_error.clp",
+      "level": "boundary",
+      "covers": [
+        "funcall",
+        "argument-count",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "generics/523_funcall_call_next_method.clp",
+      "level": "boundary",
+      "covers": [
+        "call-next-method",
+        "funcall",
+        "sort"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "generics/523_funcall_call_next_method_outside.clp",
+      "level": "boundary",
+      "covers": [
+        "call-next-method",
+        "funcall",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "procedural/523_call_count_rhs_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_test_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "test"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_constraint_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "predicate-constraint"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_deffunction_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_recursion_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_method_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "defmethod"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_query_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "defmethod"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_deffacts_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "deffacts"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_defglobal_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "defglobal"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_default_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "deftemplate"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_salience_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation",
+        "salience"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_wildcard_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/523_call_count_accepted.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "argument-count",
+        "expand$",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "procedural/523_bind_global_values.clp",
+      "level": "basic",
+      "covers": [
+        "bind",
+        "defglobal",
+        "multifield",
+        "expand$"
+      ]
+    },
+    {
+      "path": "modules/523_bind_global_initializer.clp",
+      "level": "boundary",
+      "covers": [
+        "bind",
+        "defglobal",
+        "import",
+        "output-order"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "procedural/523_bind_global_error.clp",
+      "level": "boundary",
+      "covers": [
+        "bind",
+        "defglobal",
+        "runtime-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(printout t \"g \" ?*g* crlf)",
+        "(bind ?*h* 3)",
+        "(bind ?*h*)",
+        "(printout t \"h \" ?*h* crlf)"
+      ]
+    },
+    {
+      "path": "modules/523_bind_global_initializer_scope.clp",
+      "level": "boundary",
+      "covers": [
+        "bind",
+        "defglobal",
+        "import",
+        "runtime-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(focus LIB)",
+        "(printout t ?*level* (bind ?*level*) crlf)"
+      ]
+    },
+    {
+      "path": "generics/523_current_argument.clp",
+      "level": "basic",
+      "covers": [
+        "defmethod",
+        "method-query",
+        "fact-query"
+      ]
+    },
+    {
+      "path": "generics/523_current_argument_wildcard.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "method-query",
+        "wildcard",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "generics/523_current_argument_in_body_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "method-query",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/523_unknown_class_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/523_lowercase_class_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/523_superclass_class_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/523_subclass_class_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/523_duplicate_class_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/523_wildcard_class_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/523_system_classes.clp",
+      "level": "basic",
+      "covers": [
+        "defmethod",
+        "type-restriction"
+      ]
+    },
+    {
+      "path": "lifecycle/523_template_named_in_salience.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "redefinition",
+        "salience",
+        "build"
+      ],
+      "recoverable_build_notices": true
+    },
+    {
+      "path": "facts/523_address_default_static_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "slot-default",
+        "fact-address",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/523_address_default_multislot_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "slot-default",
+        "fact-address",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/523_address_default_derived_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "slot-default",
+        "fact-address",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/523_address_default_nested_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "slot-default",
+        "fact-address",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/523_address_default_uses.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "slot-default",
+        "fact-address"
+      ],
+      "commands": [
+        "(facts)"
+      ]
+    },
+    {
+      "path": "facts/523_address_default_assert_string.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "eval",
+        "slot-default",
+        "fact-address",
+        "runtime-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(eval \"(assert (pair (n 3)))\")",
+        "(facts)"
+      ]
+    },
+    {
+      "path": "modules/528_deffunction_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_deftemplate_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_defglobal_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "defglobal",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_defgeneric_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "defgeneric",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_defmethod_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_defmodule_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "defmodule",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_exporter_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_second_exporter_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "defglobal",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_transitive_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_ordered_pattern_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_ordered_assert_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_ordered_deftemplate_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_defgeneric_over_deffunction_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "defgeneric",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_deffunction_over_defgeneric_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_names_that_do_not_conflict.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deffunction",
+        "defglobal"
+      ]
+    },
+    {
+      "path": "modules/528_refused_definitions_leave_the_first.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "build",
+        "deffunction",
+        "deftemplate",
+        "defglobal",
+        "defgeneric"
+      ],
+      "recoverable_build_notices": true
+    },
+    {
+      "path": "modules/528_ordered_relation_at_run_time.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "assert-string",
+        "runtime-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(eval \"(assert (own 4))\")",
+        "(assert (q 5))",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
+    },
+    {
+      "path": "modules/528_generic_before_function.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "defgeneric",
+        "deffunction",
+        "funcall",
+        "sort"
+      ]
+    },
+    {
+      "path": "modules/528_main_defined_again.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "build",
+        "deffunction"
+      ],
+      "recoverable_build_notices": true
+    },
+    {
+      "path": "modules/528_qualified_call.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "export",
+        "deffunction",
+        "defgeneric"
+      ]
+    },
+    {
+      "path": "modules/528_rejected_command_declares_until_error.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "eval",
+        "runtime-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(set-current-module A)",
+        "(assert (one 1) (t (n (nofun))) (two 1))",
+        "(eval \"(progn (assert (three 1)) (nth$ (assert (four 1))) (assert (five 1)))\")",
+        "(printout t (get-deftemplate-list) crlf)",
+        "(deftemplate B::two (slot n))",
+        "(assert (two (n 2)))",
+        "(defrule B::use (two (n ?x)) => (printout t \"B uses \" ?x crlf))",
+        "(focus B)",
+        "(run)"
+      ]
     }
   ]
 }

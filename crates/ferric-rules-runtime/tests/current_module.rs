@@ -96,6 +96,16 @@ fn an_action_error_restores_the_current_module() {
     assert_eq!(state(&engine), ("MAIN", vec!["MAIN"]));
 }
 
+/// A rule of MAIN with these actions, another one that fires later, and one of A.
+fn leaving(actions: &str) -> String {
+    format!(
+        "(defmodule A)
+         (defrule MAIN::go => (printout t go crlf) {actions})
+         (defrule MAIN::later (declare (salience -1)) => (printout t later crlf))
+         (defrule A::a => (printout t a crlf))"
+    )
+}
+
 /// A run split into chunks ends like one run, also when the loaded source left
 /// a module current that is never focused.
 #[test]
@@ -104,6 +114,10 @@ fn a_chunked_run_ends_with_the_module_of_one_run() {
         TWO_MODULES.to_owned(),
         format!("{TWO_MODULES} (defmodule LAST)"),
         "(defrule r1 =>) (defrule r2 =>) (defrule r3 =>) (defmodule LAST)".to_owned(),
+        // A rule takes MAIN off the focus stack, so MAIN does not come back.
+        leaving("(focus A) (return)"),
+        leaving("(pop-focus) (focus A)"),
+        leaving("(clear-focus-stack)"),
     ];
     for source in &sources {
         let engine = || {
@@ -119,7 +133,7 @@ fn a_chunked_run_ends_with_the_module_of_one_run() {
             result = chunked.continue_run(RunLimit::Count(1)).unwrap();
         }
         assert_eq!(state(&chunked), state(&whole), "{source}");
-        assert_eq!(chunked.get_output("t"), whole.get_output("t"));
+        assert_eq!(chunked.get_output("t"), whole.get_output("t"), "{source}");
     }
     // Facts that a host asserts between chunks can still fire.
     let mut engine = Engine::with_rules("(defrule r (n ?) =>)").unwrap();

@@ -1,0 +1,8 @@
+
+[PRCCODE3] Undefined variable current-argument referenced in method.
+
+ERROR:
+(defmethod MAIN::q
+   ((?x INTEGER))
+   ?current-argument
+   )

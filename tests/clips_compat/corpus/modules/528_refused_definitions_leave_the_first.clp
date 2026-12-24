@@ -1,0 +1,21 @@
+; A refused definition leaves nothing behind, and its module becomes current.
+(defmodule MAIN (export ?ALL))
+(deffunction try (?source)
+  (printout t (build ?source) " " (get-current-module) crlf))
+(defmodule A (export ?ALL))
+(deffunction A::f () a)
+(deftemplate A::t (slot x))
+(defglobal A ?*g* = a)
+(defgeneric A::m)
+(defmethod A::m ((?x INTEGER)) a)
+(defmodule B (import A ?ALL) (import MAIN ?ALL))
+(defrule MAIN::r =>
+  (try "(deffunction B::f () b)")
+  (try "(deftemplate B::t (slot y))")
+  (try "(defglobal B ?*mine* = 1 ?*g* = b ?*never* = 2)")
+  (try "(defgeneric B::m)")
+  (try "(defmethod B::other ((?x INTEGER)) 1)")
+  (focus B))
+(defrule B::use =>
+  (printout t (f) ?*g* (m 1) (deftemplate-slot-names t) (funcall other 1) crlf)
+  (printout t (get-defglobal-list) (get-deftemplate-list) crlf))

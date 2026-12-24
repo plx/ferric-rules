@@ -55,7 +55,7 @@ fn rejected_query_dependency_replacement_preserves_execution_and_module_identity
         .unwrap();
     rejected_redefinition(&mut engine, "(deftemplate A::source (slot replacement))");
     engine
-        .load_str("(defmodule A) (assert (source (original 17))) (assert (consumer))")
+        .load_str("(assert (source (original 17))) (assert (consumer))")
         .unwrap();
     let consumer = engine
         .facts()

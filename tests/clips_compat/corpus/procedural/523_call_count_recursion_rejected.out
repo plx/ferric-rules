@@ -1,0 +1,8 @@
+[ARGACCES4] Function g expected exactly 1 argument(s)
+
+ERROR:
+(deffunction MAIN::g
+   (?n)
+   (if (> ?n 0)
+      then
+      (g)

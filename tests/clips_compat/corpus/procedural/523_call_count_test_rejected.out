@@ -1,0 +1,6 @@
+[ARGACCES4] Function f expected exactly 2 argument(s)
+
+ERROR:
+(defrule MAIN::r
+   (p ?x)
+   (test (f 1)

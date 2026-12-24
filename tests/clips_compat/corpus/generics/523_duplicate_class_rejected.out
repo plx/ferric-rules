@@ -1,0 +1,5 @@
+[GENRCPSR11] Duplicate classes not allowed in parameter restriction.
+
+ERROR:
+(defmethod MAIN::m
+   ((?x INTEGER INTEGER

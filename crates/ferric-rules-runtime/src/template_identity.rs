@@ -4,7 +4,7 @@
 //! while any fact or construct depends on that identity; do not reinterpret
 //! previously loaded RHS forms using a newly installed template.
 
-use crate::actions::CompiledTestCondition;
+use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
 use crate::engine::Engine;
 use crate::evaluator::RuntimeExpr;
 use crate::fact_initializer::{PreparedFact, RuntimeExpressions};
@@ -12,7 +12,9 @@ use crate::modules::ModuleId;
 use crate::query_targets::QueryTarget;
 use crate::templates::DynamicSlotDefault;
 use ferric_rules_core::{AlphaEntryType, Fact};
-use ferric_rules_parser::{ActionExpr, FactBody, FactValue, FunctionCall, Pattern, RuleConstruct};
+use ferric_rules_parser::{ActionExpr, FunctionCall, Pattern, RuleConstruct};
+use rustc_hash::FxHashMap as HashMap;
+use smallvec::SmallVec;
 
 impl Engine {
     /// Whether compiled source running outside any construct (see
@@ -92,6 +94,14 @@ impl Engine {
         {
             return true;
         }
+        let rule_uses = |info: &CompiledRuleInfo, module: ModuleId| {
+            info.actions
+                .iter()
+                .any(|action| self.call_uses_ordered_name(&action.call, module, name))
+                || self
+                    .salience_expression_naming(info, name, module)
+                    .is_some_and(|salience| self.expr_uses_ordered_name(&salience, module, name))
+        };
         let matches_fact = |fact: &Fact| matches!(fact, Fact::Ordered(fact) if self.resolve_core_symbol(fact.relation).is_some_and(|raw| Self::ordered_relation_name_is(raw, name)));
         if self.fact_base.iter().any(|(_, entry)| matches_fact(&entry.fact))
             || self.rete.alpha.entry_types().any(|entry| {
@@ -118,11 +128,10 @@ impl Engine {
                     )
                 })
             // A rule that removed itself keeps running its actions.
-            || self.active_rules.iter().any(|(module, info)| {
-                info.actions
-                    .iter()
-                    .any(|action| self.call_uses_ordered_name(&action.call, *module, name))
-            })
+            || self
+                .active_rules
+                .iter()
+                .any(|(module, info)| rule_uses(info, *module))
         {
             return true;
         }
@@ -133,9 +142,7 @@ impl Engine {
                 let (Some(info), Some(module)) = (info, module) else {
                     return false;
                 };
-                info.actions
-                    .iter()
-                    .any(|action| self.call_uses_ordered_name(&action.call, *module, name))
+                rule_uses(info, *module)
                     || info.test_conditions.iter().any(|condition| {
                         let CompiledTestCondition::Expr(expression) = condition;
                         RuntimeExpressions::new(expression).any(|expression| {
@@ -285,206 +292,118 @@ pub(crate) fn rule_lhs_expressions(rule: &RuleConstruct) -> Vec<&ferric_rules_pa
     expressions
 }
 
+/// The modules that declare each template or ordered relation, by local name.
+pub(crate) type DeclarationOwners = HashMap<String, SmallVec<[ModuleId; 1]>>;
+
+/// Index declarations by name.
+pub(crate) fn declaration_owners(declarations: &[(ModuleId, String)]) -> DeclarationOwners {
+    let mut owners = DeclarationOwners::default();
+    for (module, name) in declarations {
+        owners.entry(name.clone()).or_default().push(*module);
+    }
+    owners
+}
+
+/// The deftemplate that MAIN has from the start.
+pub(crate) fn initial_fact_declaration() -> (ModuleId, String) {
+    (ModuleId(0), "initial-fact".to_owned())
+}
+
 impl Engine {
-    pub(crate) fn declare_implicit_template(&mut self, raw: &str, module: ModuleId) {
+    /// Note that a pattern or assertion in `module` names the relation `raw`. As
+    /// in CLIPS, the module gets an implied deftemplate unless it sees one of that
+    /// name, or the name conflicts with an import or export.
+    ///
+    /// The facts of a relation are the same in all modules that declare it.
+    pub(crate) fn declare_implicit_template(
+        &mut self,
+        raw: &str,
+        module: ModuleId,
+    ) -> Result<(), String> {
         // A qualified name is a template's, which has been declared, or refused.
-        if raw.contains("::") {
-            return;
+        if raw.contains("::") || self.declares_template(module, raw) {
+            return Ok(());
         }
-        let local = raw;
-        // Until ordered relations gain module-local identities, all callers share
-        // the first declaration's owner, matching their shared fact identity.
-        if self.template_declaration_names.contains(local)
-            || self.resolve_template_id(raw, module).is_ok()
-        {
-            return;
+        if self.definition_conflicts("deftemplate", module, raw) {
+            return Err(format!(
+                "[CSTRCPSR3] Cannot define implied deftemplate {raw} because of an import/export conflict."
+            ));
         }
-        self.template_declaration_names.insert(local.to_owned());
-        self.template_declarations.push((module, local.to_owned()));
+        self.add_template_declaration(module, raw);
+        Ok(())
     }
 
     pub(crate) fn declare_explicit_template(&mut self, raw: &str, module: ModuleId) {
         let local = raw.rsplit("::").next().unwrap_or(raw);
-        if !self.template_declaration_names.insert(local.to_owned()) {
-            self.template_declarations
-                .retain(|(owner, name)| *owner != module || name != local);
+        if let Some(owners) = self.template_declaration_owners.get_mut(local) {
+            if owners.contains(&module) {
+                owners.retain(|owner| *owner != module);
+                self.template_declarations
+                    .retain(|(owner, name)| *owner != module || name != local);
+            }
         }
+        self.add_template_declaration(module, local);
+    }
+
+    fn add_template_declaration(&mut self, module: ModuleId, local: &str) {
+        self.template_declaration_owners
+            .entry(local.to_owned())
+            .or_default()
+            .push(module);
         self.template_declarations.push((module, local.to_owned()));
+    }
+
+    /// Take back all declarations after the first `kept`.
+    pub(crate) fn withdraw_declarations(&mut self, kept: usize) {
+        for (module, name) in self.template_declarations.drain(kept..) {
+            if let Some(owners) = self.template_declaration_owners.get_mut(&name) {
+                owners.retain(|owner| *owner != module);
+                if owners.is_empty() {
+                    self.template_declaration_owners.remove(&name);
+                }
+            }
+        }
+    }
+
+    /// Whether `module` declares the template or relation `local`, or imports it.
+    fn declares_template(&self, module: ModuleId, local: &str) -> bool {
+        self.template_declaration_owners
+            .get(local)
+            .is_some_and(|owners| {
+                owners.contains(&module)
+                    || owners.iter().any(|owner| {
+                        self.module_registry.is_construct_visible(
+                            module,
+                            *owner,
+                            "deftemplate",
+                            local,
+                        )
+                    })
+            })
     }
 
     pub(crate) fn has_implicit_template(&self, raw: &str, module: ModuleId) -> bool {
         let Ok(parsed) = crate::qualified_name::parse_qualified_name(raw) else {
             return false;
         };
-        self.template_declarations.iter().any(|(owner, name)| {
-            name == parsed.local_name()
-                && parsed.module_name().map_or(true, |wanted| {
-                    self.module_registry.module_name(*owner) == Some(wanted)
-                })
-                && (parsed.module_name().is_some()
-                    || self.module_registry.is_construct_visible(
-                        module,
-                        *owner,
-                        "deftemplate",
-                        name,
-                    ))
-                && !self.template_defs.iter().any(|(id, template)| {
-                    self.template_modules.get(id) == Some(owner)
-                        && template.name.rsplit("::").next() == Some(name.as_str())
-                })
+        let local = parsed.local_name();
+        let Some(owners) = self.template_declaration_owners.get(local) else {
+            return false;
+        };
+        let explicit = |owner: ModuleId| {
+            self.template_local_ids.get(local).is_some_and(|ids| {
+                ids.iter()
+                    .any(|id| self.template_modules.get(*id) == Some(&owner))
+            })
+        };
+        owners.iter().any(|owner| {
+            parsed.module_name().map_or_else(
+                || {
+                    self.module_registry
+                        .is_construct_visible(module, *owner, "deftemplate", local)
+                },
+                |wanted| self.module_registry.module_name(*owner) == Some(wanted),
+            ) && !explicit(*owner)
         })
-    }
-
-    pub(crate) fn declare_expression_templates(
-        &mut self,
-        expression: &ActionExpr,
-        module: ModuleId,
-    ) {
-        let mut declarations = Vec::new();
-        self.collect_expression_templates(expression, module, &mut declarations);
-        declarations.sort_by_key(|(offset, _)| *offset);
-        for (_, name) in declarations {
-            self.declare_implicit_template(&name, module);
-        }
-    }
-
-    fn collect_expression_templates(
-        &self,
-        expression: &ActionExpr,
-        module: ModuleId,
-        names: &mut Vec<(usize, String)>,
-    ) {
-        match expression {
-            ActionExpr::FunctionCall(call) => {
-                if call.name == "assert" {
-                    for expression in &call.args {
-                        if let ActionExpr::FunctionCall(fact) = expression {
-                            if self.resolve_template_id(&fact.name, module).is_err() {
-                                names.push((fact.span.start.offset, fact.name.clone()));
-                            }
-                        }
-                    }
-                }
-                for expression in crate::effects::evaluated_arguments(self, module, call) {
-                    self.collect_expression_templates(expression, module, names);
-                }
-            }
-            ActionExpr::If {
-                condition,
-                then_actions,
-                else_actions,
-                ..
-            } => {
-                self.collect_expression_templates(condition, module, names);
-                for expression in then_actions.iter().chain(else_actions) {
-                    self.collect_expression_templates(expression, module, names);
-                }
-            }
-            ActionExpr::While {
-                condition, body, ..
-            } => {
-                self.collect_expression_templates(condition, module, names);
-                for expression in body {
-                    self.collect_expression_templates(expression, module, names);
-                }
-            }
-            ActionExpr::LoopForCount {
-                start, end, body, ..
-            } => {
-                self.collect_expression_templates(start, module, names);
-                self.collect_expression_templates(end, module, names);
-                for expression in body {
-                    self.collect_expression_templates(expression, module, names);
-                }
-            }
-            ActionExpr::Progn {
-                list_expr, body, ..
-            } => {
-                self.collect_expression_templates(list_expr, module, names);
-                for expression in body {
-                    self.collect_expression_templates(expression, module, names);
-                }
-            }
-            ActionExpr::QueryAction { query, body, .. } => {
-                self.collect_expression_templates(query, module, names);
-                for expression in body {
-                    self.collect_expression_templates(expression, module, names);
-                }
-            }
-            ActionExpr::Switch {
-                expr,
-                cases,
-                default,
-                ..
-            } => {
-                self.collect_expression_templates(expr, module, names);
-                for (condition, body) in cases {
-                    self.collect_expression_templates(condition, module, names);
-                    for expression in body {
-                        self.collect_expression_templates(expression, module, names);
-                    }
-                }
-                for expression in default.iter().flatten() {
-                    self.collect_expression_templates(expression, module, names);
-                }
-            }
-            ActionExpr::Literal(_) | ActionExpr::Variable(..) | ActionExpr::GlobalVariable(..) => {}
-        }
-    }
-
-    pub(crate) fn declare_fact_templates(&mut self, fact: &FactBody, module: ModuleId) {
-        let mut expressions = Vec::new();
-        match fact {
-            FactBody::Ordered(fact) => {
-                self.declare_implicit_template(&fact.relation, module);
-                expressions.extend(fact.values.iter().filter_map(|value| match value {
-                    FactValue::Expression(expression) => Some(expression.as_ref()),
-                    _ => None,
-                }));
-            }
-            FactBody::Template(fact) => {
-                let explicit = self.resolve_template_id(&fact.template, module).is_ok();
-                self.declare_implicit_template(&fact.template, module);
-                for slot in &fact.slot_values {
-                    if explicit {
-                        expressions.extend(slot.values.iter().filter_map(|value| match value {
-                            FactValue::Expression(expression) => Some(expression.as_ref()),
-                            _ => None,
-                        }));
-                    } else if let Some(expression) = &slot.ordered_expression {
-                        expressions.push(expression);
-                    }
-                }
-            }
-        }
-        for expression in expressions {
-            self.declare_expression_templates(expression, module);
-        }
-    }
-
-    pub(crate) fn declare_rule_templates(&mut self, rule: &RuleConstruct, module: ModuleId) {
-        let mut patterns: Vec<_> = rule.patterns.iter().rev().collect();
-        while let Some(pattern) = patterns.pop() {
-            match pattern {
-                Pattern::Ordered(pattern) => {
-                    self.declare_implicit_template(&pattern.relation, module);
-                }
-                Pattern::Not(pattern, _) | Pattern::Assigned { pattern, .. } => {
-                    patterns.push(pattern);
-                }
-                Pattern::And(children, _)
-                | Pattern::Or(children, _)
-                | Pattern::Exists(children, _)
-                | Pattern::Forall(children, _)
-                | Pattern::Logical(children, _) => patterns.extend(children.iter().rev()),
-                Pattern::Template(_) | Pattern::Test(..) => {}
-            }
-        }
-        for action in &rule.actions {
-            self.declare_expression_templates(
-                &ActionExpr::FunctionCall(action.call.clone()),
-                module,
-            );
-        }
     }
 }

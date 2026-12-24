@@ -38,6 +38,7 @@ use crate::functions::{
 };
 use crate::pattern_path::{FieldPlacement, PatternSlot};
 use crate::query_identity::QueryNames;
+use crate::query_source_order::Source;
 use crate::templates::RegisteredTemplate;
 use crate::tracing_support::{ferric_event, ferric_span};
 use crate::variable_validation::{variable_name, CheckedReads, InvalidBody};
@@ -197,8 +198,10 @@ pub(crate) fn validate_query_callable(
         QualifiedName::Unqualified(name) => (name.as_str(), None),
     };
     if let Some(owner) = requested_module {
-        if (functions.contains(owner, name) && visible(owner, name, "deffunction"))
-            || (generics.contains(owner, name) && visible(owner, name, "defgeneric"))
+        let callable =
+            |kind| modules.is_callable_by_qualified_name(current_module, owner, kind, name);
+        if (functions.contains(owner, name) && callable("deffunction"))
+            || (generics.contains(owner, name) && callable("defgeneric"))
         {
             return Ok(());
         }
@@ -207,26 +210,26 @@ pub(crate) fn validate_query_callable(
     if functions.contains(current_module, name) || generics.contains(current_module, name) {
         return Ok(());
     }
-    let mut owners: Vec<_> = functions
-        .modules_for_name(name)
-        .into_iter()
-        .filter(|owner| visible(*owner, name, "deffunction"))
-        .chain(
-            generics
-                .modules_for_name(name)
-                .into_iter()
-                .filter(|owner| visible(*owner, name, "defgeneric")),
-        )
-        .collect();
-    owners.sort_by_key(|owner| owner.0);
-    owners.dedup();
-    match owners.len() {
-        1 => Ok(()),
-        0 => Err(unknown()),
-        _ => Err(format!(
-            "[EXPRNPSR3] query predicate callable `{raw_name}` is ambiguous"
-        )),
+    // As when the call runs, a visible defgeneric comes before a deffunction.
+    for (kind, owners) in [
+        ("defgeneric", generics.modules_for_name(name)),
+        ("deffunction", functions.modules_for_name(name)),
+    ] {
+        match owners
+            .into_iter()
+            .filter(|owner| visible(*owner, name, kind))
+            .count()
+        {
+            0 => {}
+            1 => return Ok(()),
+            _ => {
+                return Err(format!(
+                    "[EXPRNPSR3] query predicate callable `{raw_name}` is ambiguous"
+                ))
+            }
+        }
     }
+    Err(unknown())
 }
 
 /// Translated rule data including fact-address variable bindings.
@@ -297,6 +300,15 @@ struct PatternTests {
 pub(crate) enum CallingConstruct {
     Callable(CallableDefinition),
     Rule(Box<RuleConstruct>),
+}
+
+impl CallingConstruct {
+    pub(crate) fn source(&self) -> Source<'_> {
+        match self {
+            Self::Callable(callable) => Source::Callable(callable),
+            Self::Rule(rule) => Source::Rule(rule),
+        }
+    }
 }
 
 pub(crate) enum CallableDefinition {
@@ -370,6 +382,77 @@ pub(crate) fn deffunction_header(form: &SExpr) -> Option<FunctionConstruct> {
     }
 }
 
+/// The parts of a structured form. Conditions, bounds, selectors and query
+/// predicates are operands, not actions of its body.
+pub(crate) fn operands_and_body(expression: &ActionExpr) -> (Vec<&ActionExpr>, Vec<&ActionExpr>) {
+    let mut operands: Vec<&ActionExpr> = Vec::new();
+    let mut body = Vec::new();
+    match expression {
+        ActionExpr::If {
+            condition,
+            then_actions,
+            else_actions,
+            ..
+        } => {
+            operands.push(condition);
+            body.extend(then_actions.iter().chain(else_actions));
+        }
+        ActionExpr::While {
+            condition,
+            body: actions,
+            ..
+        } => {
+            operands.push(condition);
+            body.extend(actions);
+        }
+        ActionExpr::LoopForCount {
+            start,
+            end,
+            body: actions,
+            ..
+        } => {
+            operands.extend([start.as_ref(), end.as_ref()]);
+            body.extend(actions);
+        }
+        ActionExpr::Progn {
+            list_expr,
+            body: actions,
+            ..
+        } => {
+            operands.push(list_expr);
+            body.extend(actions);
+        }
+        ActionExpr::QueryAction {
+            bindings,
+            query,
+            body: actions,
+            ..
+        } => {
+            operands.extend(bindings.iter().flat_map(|binding| &binding.restrictions));
+            operands.push(query);
+            body.extend(actions);
+        }
+        ActionExpr::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            operands.push(expr);
+            for (selector, actions) in cases {
+                operands.push(selector);
+                body.extend(actions);
+            }
+            body.extend(default.iter().flatten());
+        }
+        ActionExpr::FunctionCall(..)
+        | ActionExpr::Literal(..)
+        | ActionExpr::Variable(..)
+        | ActionExpr::GlobalVariable(..) => {}
+    }
+    (operands, body)
+}
+
 /// A method's parameter queries and its wildcard query, in source order.
 pub(crate) fn method_queries(method: &MethodConstruct) -> impl Iterator<Item = &ActionExpr> {
     method
@@ -377,6 +460,15 @@ pub(crate) fn method_queries(method: &MethodConstruct) -> impl Iterator<Item = &
         .iter()
         .filter_map(|parameter| parameter.query.as_ref())
         .chain(method.wildcard_query.as_ref())
+}
+
+pub(crate) fn method_parameter_names(method: &MethodConstruct) -> HashSet<String> {
+    method
+        .parameters
+        .iter()
+        .map(|parameter| parameter.name.clone())
+        .chain(method.wildcard_parameter.iter().cloned())
+        .collect()
 }
 
 /// Variables of a rule that its patterns share while they are translated.
@@ -646,16 +738,9 @@ impl Engine {
         callable: &CallableDefinition,
         module: crate::modules::ModuleId,
     ) -> Result<DeclaredCallable, LoadError> {
+        self.check_callable_name(callable, module)?;
         match callable {
             CallableDefinition::Function(function) => {
-                if self.generics.contains(module, &function.name) {
-                    return Err(Self::construct_conflict_error(
-                        "deffunction",
-                        "defgeneric",
-                        &function.name,
-                        &function.span,
-                    ));
-                }
                 insert_module_entry(
                     &mut self.function_modules,
                     module,
@@ -674,14 +759,6 @@ impl Engine {
                 Ok(DeclaredCallable::Function { replaced })
             }
             CallableDefinition::Method(method) => {
-                if self.functions.contains(module, &method.name) {
-                    return Err(Self::construct_conflict_error(
-                        "defmethod",
-                        "deffunction",
-                        &method.name,
-                        &method.span,
-                    ));
-                }
                 let created = !self.generics.contains(module, &method.name);
                 if created {
                     self.register_generic(module, &method.name);
@@ -689,6 +766,42 @@ impl Engine {
                 Ok(DeclaredCallable::Generic { created })
             }
         }
+    }
+
+    /// Refuse a name that conflicts with an import or export, or with a callable
+    /// of the other kind. The name can have become a conflict while the construct
+    /// waited for a function that it calls.
+    pub(crate) fn check_callable_name(
+        &self,
+        callable: &CallableDefinition,
+        module: crate::modules::ModuleId,
+    ) -> Result<(), LoadError> {
+        let (construct, owner, other, exists, span) = match callable {
+            CallableDefinition::Function(function) => (
+                "deffunction",
+                "deffunction",
+                "defgeneric",
+                self.generics.contains(module, &function.name),
+                &function.span,
+            ),
+            CallableDefinition::Method(method) => (
+                "defmethod",
+                "defgeneric",
+                "deffunction",
+                self.functions.contains(module, &method.name),
+                &method.span,
+            ),
+        };
+        self.check_definition(owner, module, callable.name(), span)?;
+        if exists {
+            return Err(Self::construct_conflict_error(
+                construct,
+                other,
+                callable.name(),
+                span,
+            ));
+        }
+        Ok(())
     }
 
     /// Undo [`Self::declare_callable`].
@@ -741,12 +854,7 @@ impl Engine {
         module: crate::modules::ModuleId,
     ) -> Result<(), LoadError> {
         self.validate_callable_body(&method.body, module, "defmethod", &method.name)?;
-        let parameters = method
-            .parameters
-            .iter()
-            .map(|parameter| parameter.name.clone())
-            .chain(method.wildcard_parameter.iter().cloned())
-            .collect();
+        let parameters = method_parameter_names(method);
         self.validate_method_queries(&parameters, method_queries(method), module, &method.name)
     }
 
@@ -758,6 +866,8 @@ impl Engine {
         name: &str,
     ) -> Result<(), LoadError> {
         let context = format!("defmethod `{name}`");
+        let mut readable = parameters.clone();
+        readable.insert(crate::functions::CURRENT_ARGUMENT.to_owned());
         for query in queries {
             crate::evaluator::validate_action_depth(query)
                 .map_err(|error| LoadError::Compile(error.to_string()))?;
@@ -797,7 +907,7 @@ impl Engine {
                     expression.push_children(&mut pending);
                 }
             }
-            crate::variable_validation::check_closed_expression(self, module, query, parameters)
+            crate::variable_validation::check_closed_expression(self, module, query, &readable)
                 .map_err(|undefined| undefined.into_error(&format!("method of `{name}`")))?;
             self.validate_expression_query_declarations(query, module, Some(name))?;
             self.validate_action_expr_as_expression(query, module, &context, &HashSet::new())?;
@@ -985,7 +1095,10 @@ impl Engine {
             // Expressions evaluated while a construct is being defined cannot
             // `build` another one; those of a top-level assertion can.
             self.source_load_depth += 1;
-            if let Err(error) = self.select_construct_module(items) {
+            let named = self
+                .select_construct_module(items)
+                .and_then(|()| self.check_construct_name(items));
+            if let Err(error) = named {
                 load.errors.push(error);
             } else if let Some(reason) = self.active_definition_error(items) {
                 load.errors.push(LoadError::Compile(reason));
@@ -1093,15 +1206,24 @@ impl Engine {
         Some(reason)
     }
 
-    /// Whether [`LoadError::Compile`] holds the notice CLIPS prints for a
-    /// definition of an executing construct, or of a deffacts that a reset
-    /// keeps, which is worded exactly as there.
-    pub(crate) fn is_active_definition_error(reason: &str) -> bool {
-        (["defrule", "deffacts"].iter().any(|construct| {
-            reason.starts_with(&format!("[CSTRCPSR4] Cannot redefine {construct} "))
-        }) && reason.ends_with(" while it is in use."))
-            || reason.starts_with("[DFNXPSR4] ")
-            || reason.starts_with("[GENRCFUN1] ")
+    /// The notice CLIPS prints for a [`LoadError::Compile`] that is worded as
+    /// there, without the location that Ferric adds: the name is that of a
+    /// construct that cannot be replaced now, or conflicts with an import or export.
+    pub(crate) fn definition_notice(reason: &str) -> Option<&str> {
+        let in_use = ["defrule", "deffacts", "defmodule"]
+            .iter()
+            .any(|construct| {
+                reason.starts_with(&format!("[CSTRCPSR4] Cannot redefine {construct} "))
+            });
+        let refused = ["[CSTRCPSR3] ", "[DFFNXPSR5] ", "[GENRCPSR4] "]
+            .iter()
+            .chain(&["[DFNXPSR4] ", "[GENRCFUN1] "])
+            .any(|code| reason.starts_with(code));
+        if !in_use && !refused {
+            return None;
+        }
+        // Names hold no spaces, so the first match is the location.
+        Some(reason.split(" at line ").next().unwrap_or(reason))
     }
 
     /// Drop the definition that a deffunction whose body was rejected would
@@ -1146,12 +1268,25 @@ impl Engine {
         facts: &[SExpr],
         result: &mut LoadResult,
     ) -> Result<(), LoadError> {
-        let module = self.module_registry.current_module();
-        if let Ok(expression) = self.interpret_expression(form, module) {
-            self.declare_expression_query_order(std::iter::once(&expression), module)?;
-            self.declare_expression_templates(&expression, module);
+        if facts.is_empty() {
+            return Err(LoadError::InvalidAssert(
+                "assert requires at least one fact".to_owned(),
+            ));
         }
-        self.process_assert(facts, result)
+        let module = self.module_registry.current_module();
+        let prepare = |engine: &mut Self| {
+            facts
+                .iter()
+                .map(|fact| engine.prepare_assertion(fact))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        // Like CLIPS, every fact is parsed before any is evaluated, so a static
+        // error in a later fact asserts nothing.
+        let prepared = match self.interpret_expression(form, module) {
+            Ok(command) => self.reading(Source::Command(&command), module, prepare),
+            Err(_) => prepare(self),
+        }?;
+        self.assert_prepared(&prepared, module, result)
     }
 
     /// Interpret one construct form (Stage 2) and define it.
@@ -1179,25 +1314,38 @@ impl Engine {
                     load.result.globals.push(global);
                 }
                 Construct::Module(module) => {
-                    self.module_registry
-                        .validate_imports(&module.imports)
-                        .map_err(|message| Self::compile_error_at(&module.span, &message))?;
-                    // Register the module (or update its exports/imports if it already
-                    // exists). Re-defining a module (including MAIN) is allowed in CLIPS
-                    // to set up imports and exports; only truly conflicting definitions
-                    // (handled elsewhere) are rejected.
-                    let module_id = self.module_registry.register(
-                        &module.name,
-                        module.exports.clone(),
-                        module.imports.clone(),
-                    );
-                    self.module_registry.set_current_module(module_id);
+                    self.define_module(&module)?;
                     load.result.modules.push(module);
                 }
                 Construct::Generic(generic) => self.load_generic(generic, load)?,
                 Construct::Method(method) => self.load_method(method, load)?,
             }
         }
+        Ok(())
+    }
+
+    /// Define a module and make it current. A rejected definition changes
+    /// neither the module it names nor the current one.
+    fn define_module(&mut self, module: &ModuleConstruct) -> Result<(), LoadError> {
+        if !self.module_registry.can_define(&module.name) {
+            return Err(Self::compile_error_at(
+                &module.span,
+                &format!(
+                    "[CSTRCPSR4] Cannot redefine defmodule {} while it is in use.",
+                    module.name
+                ),
+            ));
+        }
+        self.module_registry
+            .validate_imports(&module.imports)
+            .map_err(|message| Self::compile_error_at(&module.span, &message))?;
+        self.check_imports(module)?;
+        let id = self.module_registry.register(
+            &module.name,
+            module.exports.clone(),
+            module.imports.clone(),
+        );
+        self.module_registry.set_current_module(id);
         Ok(())
     }
 
@@ -1208,27 +1356,30 @@ impl Engine {
     ) -> Result<(), LoadError> {
         let module = self.module_registry.current_module();
         self.evaluate_rule_salience(&mut rule, module)?;
-        for action in &rule.actions {
-            self.check_facts_of_action(&action.call, module)?;
-        }
-        self.declare_rule_query_order(&rule, module)?;
-        self.declare_rule_templates(&rule, module);
-        // Query restrictions must exist where the rule is written;
-        // later declarations must not make an invalid query loadable.
-        for action in &rule.actions {
-            for expr in crate::effects::evaluated_arguments(self, module, &action.call) {
-                self.validate_expression_query_declarations(expr, module, None)?;
+        let declared = self.template_declarations.len();
+        self.reading(Source::Rule(&rule), module, |engine| {
+            for action in &rule.actions {
+                engine.check_facts_of_action(&action.call, module)?;
             }
-        }
-        for action in &rule.actions {
-            let expressions = crate::effects::evaluated_arguments(self, module, &action.call);
-            self.validate_global_references(expressions.clone(), module, true)?;
-            Self::validate_fact_mutation(&action.call, false)?;
-            self.validate_fact_mutations(expressions, module, false)?;
-        }
+            // Query restrictions must exist where the rule is written;
+            // later declarations must not make an invalid query loadable.
+            for action in &rule.actions {
+                for expr in crate::effects::evaluated_arguments(engine, module, &action.call) {
+                    engine.validate_expression_query_declarations(expr, module, None)?;
+                }
+            }
+            for action in &rule.actions {
+                let expressions = crate::effects::evaluated_arguments(engine, module, &action.call);
+                engine.validate_global_references(expressions.clone(), module, true)?;
+                Self::validate_fact_mutation(&action.call, false)?;
+                engine.validate_fact_mutations(expressions, module, false)?;
+            }
+            Ok(())
+        })?;
         load.result.rules.push(rule.clone());
         crate::variable_validation::resolve_slot_references(&mut rule.actions);
-        self.define_or_defer(CallingConstruct::Rule(Box::new(rule)), module, load)
+        let rule = CallingConstruct::Rule(Box::new(rule));
+        self.define_or_defer(rule, module, declared, load)
     }
 
     fn load_template(
@@ -1236,24 +1387,6 @@ impl Engine {
         template: TemplateConstruct,
         load: &mut SourceLoad<'_>,
     ) -> Result<(), LoadError> {
-        let module = self.module_registry.current_module();
-        let expressions = || {
-            template
-                .slots
-                .iter()
-                .filter_map(|slot| match &slot.default {
-                    Some(
-                        ferric_rules_parser::DefaultValue::Expressions(expressions)
-                        | ferric_rules_parser::DefaultValue::Dynamic(expressions),
-                    ) => Some(expressions),
-                    _ => None,
-                })
-                .flatten()
-        };
-        self.declare_expression_query_order(expressions(), module)?;
-        for expression in expressions() {
-            self.declare_expression_templates(expression, module);
-        }
         self.register_template(&template, &mut load.result)?;
         load.result.templates.push(template);
         Ok(())
@@ -1263,11 +1396,6 @@ impl Engine {
         &mut self,
         facts: &ferric_rules_parser::FactsConstruct,
     ) -> Result<(), LoadError> {
-        let module = self.module_registry.current_module();
-        self.declare_facts_query_order(&facts.facts, module)?;
-        for fact in &facts.facts {
-            self.declare_fact_templates(fact, module);
-        }
         // Loading only registers the definition; reset asserts its facts.
         self.process_deffacts_construct(facts)
     }
@@ -1280,25 +1408,27 @@ impl Engine {
         let module = self.module_registry.current_module();
         let name = Self::construct_local_name(&function.name);
         crate::callable_names::validate_deffunction_name(&name, &function.span)?;
-        self.check_facts_of_body(function.body.iter(), module)?;
-        self.prepare_callable_expressions(
-            &function.body.iter().collect::<Vec<_>>(),
-            &function.span,
-            module,
-        )?;
-        self.validate_callable_locals(
-            &format!("deffunction `{}`", function.name),
-            &function.body,
-            function
-                .parameters
-                .iter()
-                .chain(&function.wildcard_parameter),
-            module,
-        )?;
-        load.result.functions.push(function.clone());
+        let written = function.clone();
         function.name = name;
         let callable = CallableDefinition::Function(Box::new(function));
-        self.define_or_defer(CallingConstruct::Callable(callable), module, load)
+        let declared = self.template_declarations.len();
+        self.reading(Source::Callable(&callable), module, |engine| {
+            engine.check_facts_of_body(written.body.iter(), module)?;
+            engine.prepare_callable_expressions(
+                &written.body.iter().collect::<Vec<_>>(),
+                &written.span,
+                module,
+            )?;
+            engine.validate_callable_locals(
+                &format!("deffunction `{}`", written.name),
+                &written.body,
+                written.parameters.iter().chain(&written.wildcard_parameter),
+                module,
+            )
+        })?;
+        load.result.functions.push(written);
+        let callable = CallingConstruct::Callable(callable);
+        self.define_or_defer(callable, module, declared, load)
     }
 
     fn load_generic(
@@ -1331,37 +1461,47 @@ impl Engine {
         let module = self.module_registry.current_module();
         let name = Self::construct_local_name(&method.name);
         crate::callable_names::validate_defmethod_name(&name, &method.span)?;
-        self.check_facts_of_body(method_queries(&method).chain(&method.body), module)?;
-        let expressions: Vec<_> = method_queries(&method).chain(&method.body).collect();
-        self.prepare_callable_expressions(&expressions, &method.span, module)?;
-        self.validate_callable_locals(
-            &format!("method of `{}`", method.name),
-            &method.body,
-            method
-                .parameters
-                .iter()
-                .map(|parameter| &parameter.name)
-                .chain(&method.wildcard_parameter),
-            module,
-        )?;
-        load.result.methods.push(method.clone());
+        let restrictions = method
+            .parameters
+            .iter()
+            .map(|parameter| (&parameter.type_restrictions, &parameter.span))
+            .chain([(&method.wildcard_type_restrictions, &method.span)]);
+        for (classes, span) in restrictions {
+            crate::evaluator::validate_restriction_classes(classes)
+                .map_err(|message| Self::compile_error_at(span, &message))?;
+        }
+        let written = method.clone();
         method.name = name;
         let callable = CallableDefinition::Method(Box::new(method));
-        self.define_or_defer(CallingConstruct::Callable(callable), module, load)
+        let declared = self.template_declarations.len();
+        self.reading(Source::Callable(&callable), module, |engine| {
+            let expressions: Vec<_> = method_queries(&written).chain(&written.body).collect();
+            engine.check_facts_of_body(expressions.iter().copied(), module)?;
+            engine.prepare_callable_expressions(&expressions, &written.span, module)?;
+            engine.validate_callable_locals(
+                &format!("method of `{}`", written.name),
+                &written.body,
+                written
+                    .parameters
+                    .iter()
+                    .map(|parameter| &parameter.name)
+                    .chain(&written.wildcard_parameter),
+                module,
+            )
+        })?;
+        load.result.methods.push(written);
+        let callable = CallingConstruct::Callable(callable);
+        self.define_or_defer(callable, module, declared, load)
     }
 
-    /// Declare the relations a callable's body and queries introduce, and
-    /// check what does not depend on other callables.
+    /// Check what in a callable's body and queries does not depend on other
+    /// callables.
     fn prepare_callable_expressions(
-        &mut self,
+        &self,
         expressions: &[&ActionExpr],
         span: &Span,
         module: crate::modules::ModuleId,
     ) -> Result<(), LoadError> {
-        self.declare_expression_query_order(expressions.iter().copied(), module)?;
-        for expression in expressions {
-            self.declare_expression_templates(expression, module);
-        }
         for expression in expressions {
             crate::evaluator::validate_action_depth(expression)
                 .map_err(|error| Self::compile_error_at(span, &error.to_string()))?;
@@ -1456,18 +1596,29 @@ impl Engine {
             )));
         }
         let checkpoint = self.symbol_table.checkpoint();
-        let facts = match definition
-            .facts
-            .iter()
-            .map(|body| self.prepare_fact_body(body, false))
-            .collect::<Result<Vec<_>, _>>()
-        {
+        let facts = match self.reading(Source::Facts(&definition.facts), module, |engine| {
+            definition
+                .facts
+                .iter()
+                .map(|body| engine.prepare_fact_body(body, false))
+                .collect::<Result<Vec<_>, _>>()
+        }) {
             Ok(facts) => facts,
             Err(error) => {
                 self.symbol_table.restore(checkpoint);
                 return Err(error);
             }
         };
+        if facts
+            .iter()
+            .any(|fact| self.fact_inserts_address(fact, module))
+        {
+            self.symbol_table.restore(checkpoint);
+            return Err(Self::compile_error_at(
+                &definition.span,
+                "[PRNTUTIL6] Local variables can not be accessed by a deffacts construct: a slot that a fact omits defaults to a fact address",
+            ));
+        }
         self.registered_deffacts
             .retain(|entry| entry.module != module || entry.name != name);
         self.registered_deffacts
@@ -1522,7 +1673,9 @@ impl Engine {
         // A lexical error discards every expression, so recover the complete
         // facts before the first error from the source that precedes it. Of its
         // own errors, a stray `)` ends the file first; the others (an unclosed
-        // fact cut short) only bound the prefix.
+        // fact cut short) only bound the prefix. Without any, no fact is open
+        // at the lexical error.
+        let mut between_facts = false;
         let (expressions, cutoff) = match &mut first_error {
             None => (parsed.exprs, usize::MAX),
             Some(first) if !parsed.exprs.is_empty() => (parsed.exprs, first.span.start.offset),
@@ -1533,6 +1686,11 @@ impl Engine {
                     .errors
                     .into_iter()
                     .min_by_key(|error| error.span.start.offset);
+                between_facts = earlier.is_none()
+                    && matches!(
+                        first.kind,
+                        ParseErrorKind::UnexpectedCharacter | ParseErrorKind::UnterminatedString
+                    );
                 let cutoff = earlier
                     .as_ref()
                     .map_or(offset, |error| error.span.start.offset);
@@ -1558,38 +1716,22 @@ impl Engine {
             if expression.as_list().is_none() {
                 return Ok(count);
             }
-            let span = expression.span();
-            // Interpret each complete fact independently, keeping its original
-            // locations and retaining prior assertions if a later form fails.
-            let wrapper = SExpr::List(
-                vec![
-                    SExpr::Atom(Atom::Symbol("deffacts".to_owned()), span),
-                    SExpr::Atom(Atom::Symbol("__loaded_facts__".to_owned()), span),
-                    expression,
-                ],
-                span,
-            );
-            let interpreted = interpret_constructs(&[wrapper], &InterpreterConfig::default());
-            if let Some(error) = interpreted.errors.into_iter().next() {
-                return Err(LoadError::Interpret(error));
+            if !self.load_fact(expression)? {
+                return Ok(count);
             }
-            for construct in interpreted.constructs {
-                if let Construct::Facts(definition) = construct {
-                    for body in definition.facts {
-                        let prepared = self.prepare_fact_body(&body, true)?;
-                        self.with_active_fact(prepared.identity(), |engine| {
-                            let module = engine.module_registry.current_module();
-                            let fact = engine
-                                .evaluate_prepared_fact(&prepared, module)
-                                .map_err(LoadError::Compile)?;
-                            engine.assert_fact_internal(fact).map_err(LoadError::from)
-                        })?;
-                        count += 1;
-                    }
-                }
-            }
+            count += 1;
         }
         match first_error {
+            // So does a token with a lexical error that does not open a fact.
+            Some(error) if between_facts => {
+                read(self, None, error.span.start.offset);
+                if error.kind == ParseErrorKind::UnterminatedString {
+                    let notice = ScanNotice::UnterminatedString;
+                    self.globals
+                        .push_printout_event(notice.router().to_owned(), notice.text().to_owned());
+                }
+                Ok(count)
+            }
             // A stray closing parenthesis is another token that ends the file.
             Some(error) if error.kind != ParseErrorKind::UnexpectedCloseParen => {
                 // CLIPS reads the fact that has the error up to there, or to
@@ -1604,6 +1746,46 @@ impl Engine {
             }
             _ => Ok(count),
         }
+    }
+
+    /// Assert one fact of a fact file. Returns false for a fact that CLIPS takes
+    /// for the end of the file: a static default inserts a fact address.
+    fn load_fact(&mut self, fact: SExpr) -> Result<bool, LoadError> {
+        let span = fact.span();
+        // Interpret each complete fact independently, keeping its original
+        // locations and retaining prior assertions if a later form fails.
+        let wrapper = SExpr::List(
+            vec![
+                SExpr::Atom(Atom::Symbol("deffacts".to_owned()), span),
+                SExpr::Atom(Atom::Symbol("__loaded_facts__".to_owned()), span),
+                fact,
+            ],
+            span,
+        );
+        let interpreted = interpret_constructs(&[wrapper], &InterpreterConfig::default());
+        if let Some(error) = interpreted.errors.into_iter().next() {
+            return Err(LoadError::Interpret(error));
+        }
+        for construct in interpreted.constructs {
+            let Construct::Facts(definition) = construct else {
+                continue;
+            };
+            for body in definition.facts {
+                let prepared = self.prepare_fact_body(&body, true)?;
+                let module = self.module_registry.current_module();
+                if self.fact_inserts_address(&prepared, module) {
+                    return Ok(false);
+                }
+                self.with_active_fact(prepared.identity(), |engine| {
+                    let module = engine.module_registry.current_module();
+                    let fact = engine
+                        .evaluate_prepared_fact(&prepared, module)
+                        .map_err(LoadError::Compile)?;
+                    engine.assert_fact_internal(fact).map_err(LoadError::from)
+                })?;
+            }
+        }
+        Ok(true)
     }
 
     pub(crate) fn template_ref_parts(raw: &str) -> (Option<&str>, &str) {
@@ -1919,9 +2101,10 @@ impl Engine {
         let Some(expression) = rule.salience_expression.as_ref() else {
             return Ok(());
         };
-        self.declare_expression_query_order(std::iter::once(expression), module)?;
-        self.declare_expression_templates(expression, module);
-        let runtime = self.prepare_salience_expression(expression, module)?;
+        let source = Source::Expressions(std::slice::from_ref(expression));
+        let runtime = self.reading(source, module, |engine| {
+            engine.prepare_salience_expression(expression, module)
+        })?;
         let bindings = ferric_rules_core::binding::BindingSet::new();
         let var_map = ferric_rules_core::binding::VarMap::new();
         let mut locals = crate::evaluator::CallableLocals::default();
@@ -1978,14 +2161,13 @@ impl Engine {
         let mut locals = crate::evaluator::CallableLocals::default();
         for def in &global.globals {
             let initializer_module = self.module_registry.current_module();
+            self.check_definition("defglobal", initializer_module, &def.name, &def.span)?;
             // Declare query targets one initializer at a time, as CLIPS
             // parses each definition just before installing it: a bad
             // target in a later initializer must not discard earlier globals.
             let context = format!("defglobal `{}`", def.name);
             let initializer =
                 self.prepare_root_expression(&def.value, initializer_module, &context, false)?;
-            self.validate_global_references(vec![&def.value], initializer_module, false)?;
-            self.declare_expression_templates(&def.value, initializer_module);
             let value = self
                 .evaluate_global_initializer(&initializer, initializer_module, &mut locals)
                 .map_err(|error| {
@@ -2032,22 +2214,14 @@ impl Engine {
         }
     }
 
-    /// Process an `(assert ...)` form.
-    ///
-    /// Like CLIPS, every fact is parsed before any is evaluated, so a static
-    /// error in a later fact asserts nothing. Evaluation errors stop the
+    /// Evaluate the facts of an `(assert ...)` form. Evaluation errors stop the
     /// command and keep the facts already asserted.
-    fn process_assert(&mut self, args: &[SExpr], result: &mut LoadResult) -> Result<(), LoadError> {
-        if args.is_empty() {
-            return Err(LoadError::InvalidAssert(
-                "assert requires at least one fact".to_owned(),
-            ));
-        }
-        let prepared = args
-            .iter()
-            .map(|fact_expr| self.prepare_assertion(fact_expr))
-            .collect::<Result<Vec<_>, _>>()?;
-        let module = self.module_registry.current_module();
+    fn assert_prepared(
+        &mut self,
+        prepared: &[crate::fact_initializer::PreparedFact],
+        module: crate::modules::ModuleId,
+        result: &mut LoadResult,
+    ) -> Result<(), LoadError> {
         // Like CLIPS's parsed command, the whole assertion keeps every fact's
         // template or relation, and whatever its fields name, in use until
         // the last fact is published: a `build` in an earlier fact cannot
@@ -2065,7 +2239,7 @@ impl Engine {
         self.with_active_expressions(module, expressions, |engine| {
             engine.with_active_facts(identities, |engine| {
                 let mut locals = crate::evaluator::CallableLocals::default();
-                for fact in &prepared {
+                for fact in prepared {
                     // Each fact is evaluated completely before it is published.
                     let fact = engine
                         .evaluate_prepared_fact_with_locals(fact, module, &mut locals)
@@ -2309,9 +2483,7 @@ impl Engine {
             let mut pending = vec![expression];
             while let Some(expression) = pending.pop() {
                 if let ActionExpr::FunctionCall(call) = expression {
-                    self.validate_expression_callable_name(
-                        &call.name, &call.span, module, context,
-                    )?;
+                    self.validate_called_function(call, module, context)?;
                     Self::validate_fact_mutation(call, false)?;
                     if call.name == "assert" {
                         self.validate_asserted_facts(call, module)?;
@@ -2427,12 +2599,7 @@ impl Engine {
                 Ok(())
             }
             _ => {
-                self.validate_expression_callable_name(
-                    &call.name,
-                    &call.span,
-                    current_module,
-                    context,
-                )?;
+                self.validate_called_function(call, current_module, context)?;
                 for arg in &call.args {
                     self.validate_action_expr_as_expression(
                         arg,
@@ -2465,19 +2632,24 @@ impl Engine {
     }
 
     /// Check what CLIPS requires of a `modify` or `duplicate` whatever its
-    /// target turns out to be. Only a top-level command may name a fact by a
-    /// literal index. Ferric also accepts a call as the target.
+    /// target turns out to be.
     fn validate_fact_mutation(call: &FunctionCall, top_level: bool) -> Result<(), LoadError> {
-        let name = &call.name;
-        if !matches!(name.as_str(), "modify" | "duplicate") {
+        if !matches!(call.name.as_str(), "modify" | "duplicate") {
             return Ok(());
         }
+        Self::validate_mutation_target(call, top_level)?;
+        Self::validate_mutation_slots(call)
+    }
+
+    /// Only a top-level command may name a fact by a literal index. Ferric also
+    /// accepts a call as the target.
+    pub(crate) fn validate_mutation_target(
+        call: &FunctionCall,
+        top_level: bool,
+    ) -> Result<(), LoadError> {
+        let name = &call.name;
         let reject = |detail: &str| Err(Self::compile_error_at(&call.span, detail));
-        let (target, slots) = call
-            .args
-            .split_first()
-            .map_or((None, &[][..]), |(target, slots)| (Some(target), slots));
-        let valid_target = match target {
+        let valid_target = match call.args.first() {
             Some(ActionExpr::Literal(literal)) => {
                 if matches!(literal.value, LiteralKind::Integer(_)) && !top_level {
                     return reject(&format!(
@@ -2495,8 +2667,13 @@ impl Engine {
                 "[ARGACCES5] Function {name} expected argument #1 to be of type fact-address or fact-index"
             ));
         }
+        Ok(())
+    }
+
+    pub(crate) fn validate_mutation_slots(call: &FunctionCall) -> Result<(), LoadError> {
+        let reject = |detail: &str| Err(Self::compile_error_at(&call.span, detail));
         let mut seen = HashSet::new();
-        for slot in slots {
+        for slot in call.args.iter().skip(1) {
             let ActionExpr::FunctionCall(slot) = slot else {
                 return reject(
                     "[PRNTUTIL2] Syntax Error: Check appropriate syntax for duplicate/modify function",
@@ -2603,12 +2780,7 @@ impl Engine {
                     );
                 }
                 Self::validate_query_member_rebinding(call, query_members)?;
-                self.validate_expression_callable_name(
-                    &call.name,
-                    &call.span,
-                    current_module,
-                    context,
-                )?;
+                self.validate_called_function(call, current_module, context)?;
                 self.validate_builtin_call(call, current_module)?;
                 for arg in &call.args {
                     self.validate_action_expr_as_expression(
@@ -2997,6 +3169,34 @@ impl Engine {
         span: &Span,
         current_module: crate::modules::ModuleId,
     ) -> Result<(), LoadError> {
+        Self::validate_query_members(name, bindings, body, span)?;
+        for binding in bindings {
+            for restriction in &binding.restrictions {
+                if let ActionExpr::Literal(literal) = restriction {
+                    if let LiteralKind::Symbol(template) = &literal.value {
+                        self.query_reference(template, current_module)
+                            .map_err(|message| Self::compile_error_at(&literal.span, &message))?;
+                    }
+                }
+                crate::query_validation::validate_restriction_members(
+                    restriction,
+                    bindings,
+                    self,
+                    current_module,
+                )
+                .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the form of a fact query, apart from its restrictions.
+    pub(crate) fn validate_query_members(
+        name: &str,
+        bindings: &[ferric_rules_parser::QueryBinding],
+        body: &[ActionExpr],
+        span: &Span,
+    ) -> Result<(), LoadError> {
         if bindings.is_empty() {
             return Err(Self::compile_error_at(
                 span,
@@ -3019,21 +3219,6 @@ impl Engine {
                     span,
                     "fact queries require distinct named single-field members",
                 ));
-            }
-            for restriction in &binding.restrictions {
-                if let ActionExpr::Literal(literal) = restriction {
-                    if let LiteralKind::Symbol(template) = &literal.value {
-                        self.query_reference(template, current_module)
-                            .map_err(|message| Self::compile_error_at(&literal.span, &message))?;
-                    }
-                }
-                crate::query_validation::validate_restriction_members(
-                    restriction,
-                    bindings,
-                    self,
-                    current_module,
-                )
-                .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
             }
         }
         Ok(())
@@ -3105,70 +3290,7 @@ impl Engine {
                         .map(|child| (child, children_allowed, children_return_allowed)),
                 );
             } else {
-                let mut body = Vec::new();
-                let mut operands: Vec<&ActionExpr> = Vec::new();
-                // Conditions, bounds, selectors, and query predicates are
-                // expression operands rather than procedural body positions.
-                match expression {
-                    ActionExpr::If {
-                        condition,
-                        then_actions,
-                        else_actions,
-                        ..
-                    } => {
-                        operands.push(condition);
-                        body.extend(then_actions.iter().chain(else_actions));
-                    }
-                    ActionExpr::While {
-                        condition,
-                        body: actions,
-                        ..
-                    } => {
-                        operands.push(condition);
-                        body.extend(actions);
-                    }
-                    ActionExpr::LoopForCount {
-                        start,
-                        end,
-                        body: actions,
-                        ..
-                    } => {
-                        operands.extend([start.as_ref(), end.as_ref()]);
-                        body.extend(actions);
-                    }
-                    ActionExpr::Progn {
-                        list_expr,
-                        body: actions,
-                        ..
-                    } => {
-                        operands.push(list_expr);
-                        body.extend(actions);
-                    }
-                    ActionExpr::QueryAction {
-                        bindings,
-                        query,
-                        body: actions,
-                        ..
-                    } => {
-                        operands.extend(bindings.iter().flat_map(|binding| &binding.restrictions));
-                        operands.push(query);
-                        body.extend(actions);
-                    }
-                    ActionExpr::Switch {
-                        expr,
-                        cases,
-                        default,
-                        ..
-                    } => {
-                        operands.push(expr);
-                        for (selector, actions) in cases {
-                            operands.push(selector);
-                            body.extend(actions);
-                        }
-                        body.extend(default.iter().flatten());
-                    }
-                    _ => {}
-                }
+                let (operands, body) = operands_and_body(expression);
                 pending.extend(body.into_iter().map(|child| (child, false, return_allowed)));
                 pending.extend(operands.into_iter().map(|child| (child, false, false)));
             }
@@ -3298,25 +3420,84 @@ impl Engine {
         Ok(())
     }
 
-    fn validate_expression_callable_name(
+    /// Check that a call names a declared function. The argument count of a
+    /// deffunction is settled here as well, unless `expand$` supplies arguments.
+    fn validate_called_function(
         &self,
-        callable: &str,
-        span: &Span,
+        call: &FunctionCall,
         current_module: crate::modules::ModuleId,
         context: &str,
     ) -> Result<(), LoadError> {
-        if callable == "refresh-agenda" {
+        if call.name == "refresh-agenda" {
             return Err(Self::compile_error_at(
-                span,
+                &call.span,
                 "refresh-agenda is unsupported: only definition-time salience is supported",
             ));
         }
-        if self.is_declared_expression_callable(callable, current_module) {
+        if !self.is_declared_expression_callable(&call.name, current_module) {
+            return Err(Self::missing_function_declaration_error(
+                &call.name, &call.span, context,
+            ));
+        }
+        if crate::builtin_validation::expands_sequence(call) {
             return Ok(());
         }
-        Err(Self::missing_function_declaration_error(
-            callable, span, context,
-        ))
+        let mismatch = self
+            .called_deffunction(&call.name, current_module)
+            .and_then(|function| function.count_mismatch(call.args.len()));
+        match mismatch {
+            None => Ok(()),
+            Some(expected) => Err(Self::compile_error_at(
+                &call.span,
+                &format!(
+                    "[ARGACCES4] Function {} expected {expected} argument(s), got {}",
+                    call.name,
+                    call.args.len()
+                ),
+            )),
+        }
+    }
+
+    /// The deffunction that a call of `callable` from `current_module` runs.
+    pub(crate) fn called_deffunction(
+        &self,
+        callable: &str,
+        current_module: crate::modules::ModuleId,
+    ) -> Option<&UserFunction> {
+        if crate::evaluator::is_builtin_callable(callable)
+            && !self.replaces_extension(current_module, callable)
+        {
+            return None;
+        }
+        match parse_qualified_name(callable).ok()? {
+            QualifiedName::Qualified { module, name } => self
+                .functions
+                .get(self.module_registry.get_by_name(&module)?, &name),
+            QualifiedName::Unqualified(name) => {
+                let visible = |owners: Vec<_>, construct_type| {
+                    let mut visible = owners.into_iter().filter(|owner| {
+                        self.module_registry.is_construct_visible(
+                            current_module,
+                            *owner,
+                            construct_type,
+                            &name,
+                        )
+                    });
+                    // An ambiguous call fails when it runs.
+                    let owner = visible.next();
+                    owner.filter(|_| visible.next().is_none())
+                };
+                if visible(self.generics.modules_for_name(&name), "defgeneric").is_some() {
+                    return None;
+                }
+                let owner = if self.functions.contains(current_module, &name) {
+                    current_module
+                } else {
+                    visible(self.functions.modules_for_name(&name), "deffunction")?
+                };
+                self.functions.get(owner, &name)
+            }
+        }
     }
 
     pub(crate) fn is_declared_expression_callable(
@@ -3404,7 +3585,7 @@ impl Engine {
         )
     }
 
-    fn is_rule_action_wrapper(name: &str) -> bool {
+    pub(crate) fn is_rule_action_wrapper(name: &str) -> bool {
         matches!(
             name,
             "if" | "while"
@@ -4530,27 +4711,17 @@ impl Engine {
                         ));
                     }
                     if registered.slot_types[slot_idx] == SlotType::Single {
-                        if slot_constraint.constraints.len() != 1 {
-                            return Err(Self::compile_error_at(
-                                &slot_constraint.span,
-                                &format!(
-                                    "single-field slot `{}` requires exactly one field constraint",
-                                    slot_constraint.slot_name
-                                ),
-                            ));
-                        }
-                        let constraint = &slot_constraint.constraints[0];
-                        if Self::constraint_is_multifield(constraint)
-                            && !matches!(constraint, Constraint::MultiWildcard(_))
-                        {
-                            return Err(Self::compile_error_at(
-                                &slot_constraint.span,
-                                &format!(
-                                    "single-field slot `{}` cannot bind a multifield variable",
-                                    slot_constraint.slot_name
-                                ),
-                            ));
-                        }
+                        Self::validate_single_field(&slot_constraint.constraints).map_err(
+                            |reason| {
+                                Self::compile_error_at(
+                                    &slot_constraint.span,
+                                    &format!(
+                                        "single-field slot `{}` {reason}",
+                                        slot_constraint.slot_name
+                                    ),
+                                )
+                            },
+                        )?;
                     }
                     for constraint in &slot_constraint.constraints {
                         self.validate_template_constraint(&registered, slot_idx, constraint)?;
@@ -4786,6 +4957,18 @@ impl Engine {
             span,
             "internal invariant violated: normalization did not rewrite this condition",
         )
+    }
+
+    /// Check that a pattern constrains a single-field slot by one field.
+    pub(crate) fn validate_single_field(constraints: &[Constraint]) -> Result<(), &'static str> {
+        match constraints {
+            [Constraint::MultiWildcard(_)] => Ok(()),
+            [constraint] if Self::constraint_is_multifield(constraint) => {
+                Err("cannot bind a multifield variable")
+            }
+            [_] => Ok(()),
+            _ => Err("requires exactly one field constraint"),
+        }
     }
 
     /// Literal constraints must be valid even when negated or part of an OR.
@@ -5768,11 +5951,25 @@ mod tests {
         let mut engine = Engine::with_rules(
             "(defmodule Z (export ?ALL)) (deftemplate Z::item (slot z))
              (defmodule A (export ?ALL)) (deftemplate A::item (slot a))
-             (defmodule BOTH (import Z ?ALL) (import A ?ALL))
+             (defmodule BOTH)
              (defmodule ONE (import A ?ALL))
              (defmodule NONE)",
         )
         .unwrap();
+        // Source cannot declare these imports, which conflict (CSTRCPSR3).
+        let imports = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| ferric_rules_parser::ImportSpec {
+                    module_name: (*name).to_owned(),
+                    spec: ferric_rules_parser::ModuleSpec::All,
+                    span: test_span(1, 1),
+                })
+                .collect()
+        };
+        engine
+            .module_registry
+            .register("BOTH", vec![], imports(&["Z", "A"]));
         let a = engine.module_registry.get_by_name("A").unwrap();
         let both = engine.module_registry.get_by_name("BOTH").unwrap();
         let one = engine.module_registry.get_by_name("ONE").unwrap();
@@ -5810,13 +6007,16 @@ mod tests {
                 format!("unknown template `{name}`")
             );
         }
-        engine.load_str("(defmodule NONE (import A ?ALL))").unwrap();
+        engine
+            .module_registry
+            .register("NONE", vec![], imports(&["A"]));
         assert_eq!(engine.resolve_template_reference("item", none), Ok(a_item));
-        engine.load_str("(defmodule NONE)").unwrap();
+        engine.module_registry.register("NONE", vec![], vec![]);
         assert_eq!(
             engine.resolve_template_reference("item", none).unwrap_err(),
             "template `item` is not visible from module `NONE`"
         );
+        engine.module_registry.register("BOTH", vec![], vec![]);
         engine
             .load_str("(deftemplate BOTH::item (slot local))")
             .unwrap();
@@ -5842,13 +6042,13 @@ mod tests {
         let engine = Engine::with_rules(
             "(defmodule A (export ?ALL)) (deftemplate A::item (slot a))
              (defmodule B (export ?ALL)) (deftemplate B::item (slot b))
-             (defmodule APP (import A ?ALL) (import B ?ALL))",
+             (defmodule USER (import A ?ALL)) (defmodule APP)",
         )
         .unwrap();
         for &format in SerializationFormat::ALL {
             let mut restored =
                 Engine::deserialize(&engine.serialize(format).unwrap(), format).unwrap();
-            for module in ["A", "B", "APP", "MAIN"] {
+            for module in ["A", "B", "USER", "APP", "MAIN"] {
                 let module = restored.module_registry.get_by_name(module).unwrap();
                 for name in ["item", "A::item", "B::item", "missing"] {
                     assert_eq!(
@@ -7579,34 +7779,38 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_defmodule_is_allowed_as_update() {
-        // Re-defining a module updates its import/export specs rather than erroring.
-        // This follows CLIPS semantics where (defmodule MAIN (import X ...)) is a
-        // standard way to set up module visibility.
+    fn duplicate_defmodule_is_rejected_and_changes_nothing() {
         let mut engine = new_utf8_engine();
-        let result = engine.load_str(
-            r"
-            (defmodule SENSOR)
-            (defmodule SENSOR (export ?ALL))
-        ",
+        let errors = engine
+            .load_str(
+                "(defmodule A (export ?ALL)) (deftemplate A::p (slot x)) (defmodule B)
+                 (defmodule A)
+                 (defrule in-b =>)
+                 (defmodule C (import A ?ALL))
+                 (defrule C::uses-p (p (x 1)) =>)",
+            )
+            .unwrap_err();
+        let messages: Vec<_> = errors.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            messages,
+            ["compile error: [CSTRCPSR4] Cannot redefine defmodule A while it is in use. at line 2, column 18"]
         );
-        assert!(
-            result.is_ok(),
-            "re-defining a module should succeed, got: {result:?}"
-        );
-        // Verify the module's exports were updated to the last definition.
-        let sensor_id = engine
-            .module_registry
-            .get_by_name("SENSOR")
-            .expect("SENSOR should be registered");
-        let sensor = engine
-            .module_registry
-            .get(sensor_id)
-            .expect("SENSOR module should be found");
-        assert!(
-            matches!(sensor.exports[0], ferric_rules_parser::ModuleSpec::All),
-            "expected SENSOR to export ?ALL after re-definition"
-        );
+        let b = engine.module_registry.get_by_name("B").unwrap();
+        assert_eq!(engine.rule_declarations[0], (b, "in-b".to_owned()));
+    }
+
+    #[test]
+    fn main_can_be_redefined_until_it_has_ports_and_again_after_clear() {
+        let mut engine = new_utf8_engine();
+        for _ in 0..2 {
+            engine.load_str("(defmodule MAIN)").unwrap();
+            engine.load_str("(defmodule MAIN (export ?ALL))").unwrap();
+            for source in ["(defmodule MAIN)", "(defmodule MAIN (export ?ALL))"] {
+                let errors = engine.load_str(source).unwrap_err();
+                assert!(errors[0].to_string().contains("[CSTRCPSR4]"), "{errors:?}");
+            }
+            engine.clear();
+        }
     }
 
     // -----------------------------------------------------------------------

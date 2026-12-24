@@ -1,0 +1,4 @@
+[GENRCPSR4] Deffunction f imported from module A conflicts with this defgeneric.
+
+ERROR:
+(defgeneric B::f)

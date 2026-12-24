@@ -336,6 +336,35 @@ fn load_facts_evaluates_omitted_defaults_but_still_requires_literal_fields() {
     assert_eq!(values, [1, 20]);
 }
 
+/// CLIPS 6.30 inserts a static default when it parses a fact, and takes a fact
+/// address there for a local variable. It keeps `(ok 1)` and the fact that
+/// supplies the slot, and `load-facts` returns TRUE.
+#[test]
+fn a_fact_file_ends_at_a_fact_whose_static_default_is_an_address() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("address.fct");
+    std::fs::write(&path, "(ok 1) (pair (copy 2)) (pair) (ok 3)").unwrap();
+    let escaped = path
+        .to_str()
+        .unwrap()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let mut engine = Engine::with_rules(&format!(
+        "(deftemplate item (slot n))
+         (defglobal ?*a* = (assert (item (n 1))))
+         (deftemplate pair (slot copy (default ?*a*)))
+         (defrule read => (printout t (load-facts \"{escaped}\")))"
+    ))
+    .unwrap();
+    engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(engine.get_output("t"), Some("TRUE"));
+    assert_eq!(engine.find_facts("ok").unwrap().len(), 1);
+    assert_eq!(engine.fact_count(), 3);
+    // The host API supplies defaults itself.
+    engine.assert_template("pair", &[], ()).unwrap();
+    assert_eq!(engine.fact_count(), 4);
+}
+
 #[test]
 fn enormous_derived_cardinality_fails_before_allocation_but_explicit_none_is_allowed() {
     let mut engine = Engine::new(EngineConfig::default());

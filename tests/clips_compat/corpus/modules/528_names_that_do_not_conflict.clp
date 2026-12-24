@@ -1,0 +1,16 @@
+; Modules may use one name if no module sees both definitions.
+(defmodule MAIN (export ?ALL))
+(deffunction MAIN::shared () main)
+(defmodule A (import MAIN deffunction shared) (export deffunction ?ALL))
+(defmodule B (import MAIN ?ALL) (import A deffunction ?NONE) (export defglobal ?ALL))
+(deffunction A::f () (create$ a (shared)))
+(deffunction B::f () (create$ b (shared)))
+(defglobal A ?*g* = 1)
+(defglobal B ?*g* = 2)
+(deffacts A::d (p a))
+(deffacts B::d (q b))
+; C reaches shared through both A and B, but there is only one.
+(defmodule C (import A deffunction f shared) (import B defglobal g))
+(defrule A::r (declare (auto-focus TRUE) (salience 2)) => (printout t (f) ?*g* crlf))
+(defrule B::r (declare (auto-focus TRUE) (salience 1)) => (printout t (f) ?*g* crlf))
+(defrule C::r (declare (auto-focus TRUE)) => (printout t (f) (shared) ?*g* crlf))

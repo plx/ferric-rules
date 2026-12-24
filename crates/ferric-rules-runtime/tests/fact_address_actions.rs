@@ -419,9 +419,9 @@ fn save_facts_writes_address_spellings_as_strings() {
     let engine = run(&format!(
         "(deftemplate item (slot v))
          (deftemplate saved (slot address (type FACT-ADDRESS)))
-         (deffacts seed (item (v 1)) (saved))
+         (deffacts seed (item (v 1)))
          (defrule save ?f <- (item) =>
-           (assert (saved (address ?f)))
+           (assert (saved) (saved (address ?f)))
            (retract ?f)
            (save-facts {path_literal}))"
     ));

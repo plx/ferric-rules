@@ -81,7 +81,7 @@ fn replacement_identity_is_module_and_local_name() {
     )
     .unwrap();
     engine
-        .load_str("(defmodule A) (defrule choose (item (value ?v)) => (printout t A-new crlf))")
+        .load_str("(defrule A::choose (item (value ?v)) => (printout t A-new crlf))")
         .unwrap();
     engine
         .assert_template("A::item", &["value"], vec![Value::Integer(1)])

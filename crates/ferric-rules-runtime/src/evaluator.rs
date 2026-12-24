@@ -900,12 +900,9 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
                 Err(EvalError::UnknownFunction { name: unknown, .. })
                     if unknown.as_str() == name.as_str() =>
                 {
-                    resolve_user_callable(ctx, ctx.current_module, name, span.as_ref())?.call(
-                        ctx,
-                        name,
-                        args,
-                        span.clone(),
-                    )
+                    let order = CallableOrder::GenericFirst;
+                    resolve_user_callable(ctx, ctx.current_module, name, order, span.as_ref())?
+                        .call(ctx, name, args, span.clone())
                 }
                 Err(e) => Err(e),
             }
@@ -1673,7 +1670,7 @@ fn dispatch_qualified_call(
 
     // Try user-defined function first.
     if ctx.engine.functions.contains(target_module_id, local_name) {
-        if !ctx.engine.module_registry.is_construct_visible(
+        if !ctx.engine.module_registry.is_callable_by_qualified_name(
             ctx.current_module,
             target_module_id,
             "deffunction",
@@ -1692,7 +1689,7 @@ fn dispatch_qualified_call(
 
     // Try generic function.
     if ctx.engine.generics.contains(target_module_id, local_name) {
-        if !ctx.engine.module_registry.is_construct_visible(
+        if !ctx.engine.module_registry.is_callable_by_qualified_name(
             ctx.current_module,
             target_module_id,
             "defgeneric",
@@ -2020,6 +2017,34 @@ fn type_superclasses(type_name: &str) -> &'static [&'static str] {
     }
 }
 
+/// Check the classes of one parameter restriction as CLIPS 6.30 does when it
+/// parses the method: each names a system class, and none repeats or includes
+/// another.
+pub(crate) fn validate_restriction_classes(classes: &[String]) -> Result<(), String> {
+    for (index, class) in classes.iter().enumerate() {
+        let superclasses = type_superclasses(class);
+        if superclasses.is_empty() && class != "OBJECT" {
+            return Err(format!("[GENRCPSR14] Unknown class in method: `{class}`"));
+        }
+        for earlier in &classes[..index] {
+            if earlier == class {
+                return Err(format!(
+                    "[GENRCPSR11] Duplicate classes not allowed in parameter restriction: `{class}`"
+                ));
+            }
+            let redundant = if superclasses.contains(&earlier.as_str()) {
+                class
+            } else if type_superclasses(earlier).contains(&class.as_str()) {
+                earlier
+            } else {
+                continue;
+            };
+            return Err(format!("[GENRCPSR15] {redundant} class is redundant"));
+        }
+    }
+    Ok(())
+}
+
 /// Compare two parameter type lists as CLIPS 6.30's `TypeListCompare` does.
 ///
 /// An empty list (any type) is outranked by any other list. Otherwise, at the
@@ -2166,16 +2191,22 @@ struct SelectedMethod {
     bindings: BindingSet,
 }
 
-/// Evaluate one restriction query with every parameter bound. Caller locals
-/// and method chains are not visible in a restriction query's scope.
+/// Evaluate one restriction query of `argument` with every parameter bound.
+/// Caller locals and method chains are not visible in its scope.
 fn method_query_matches(
     ctx: &mut EvalContext<'_>,
-    query: &RuntimeExpr,
+    query: &crate::functions::MethodQuery,
+    argument: &Value,
     module: crate::modules::ModuleId,
     var_map: &VarMap,
     bindings: &BindingSet,
 ) -> Result<bool, EvalError> {
     let mut locals = CallableLocals::default();
+    if query.reads_argument {
+        // It hides a parameter of the same name, as in CLIPS.
+        let name = crate::functions::CURRENT_ARGUMENT.to_owned();
+        locals.values.insert(name, argument.clone());
+    }
     let mut query_ctx = EvalContext {
         global_module: None,
         bindings,
@@ -2189,7 +2220,7 @@ fn method_query_matches(
         engine: ctx.engine,
         allow_engine_effects: ctx.allow_engine_effects,
     };
-    let value = finish_root_evaluation(eval_inner(&mut query_ctx, query))?;
+    let value = finish_root_evaluation(eval_inner(&mut query_ctx, &query.expression))?;
     Ok(is_truthy(&value, &query_ctx.engine.symbol_table))
 }
 
@@ -2198,7 +2229,8 @@ fn method_query_matches(
 /// runs, stopping at the first failure. Excess arguments reuse the wildcard
 /// restriction, so its query runs once per excess argument (never when there
 /// are none). All parameters are bound before the first query runs, so a
-/// query can reference later parameters and the flattened wildcard.
+/// query can reference later parameters and the flattened wildcard. It reads
+/// the single argument under test as `?current-argument`.
 fn method_applies(
     ctx: &mut EvalContext<'_>,
     chain: &MethodChain,
@@ -2233,7 +2265,7 @@ fn method_applies(
                 span,
             )?),
         };
-        if !method_query_matches(ctx, query, chain.generic_module, var_map, bindings)? {
+        if !method_query_matches(ctx, query, value, chain.generic_module, var_map, bindings)? {
             return Ok(false);
         }
     }
@@ -3717,129 +3749,225 @@ fn dispatch_builtin(
 // ---------------------------------------------------------------------------
 
 /// `bind` — update an invocation-local override or an existing global variable.
-/// A local bind with no values removes its override; multiple values are spliced
-/// into a multifield. Global assignment retains its existing one-value policy.
+///
+/// Without a value, a local bind removes its override and a global bind
+/// evaluates the initializer of the global again. One value is bound as it is,
+/// and several are spliced into a multifield.
 ///
 /// Returns the value that was bound.
-#[allow(clippy::too_many_lines)] // Keep the existing global visibility policy beside local dispatch.
 fn dispatch_bind(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
-    if let Some(RuntimeExpr::BoundVar { name, .. }) = args.first() {
-        return dispatch_local_bind(ctx, name, &args[1..], span);
-    }
-    check_arity_exact("bind", args, 2, span)?;
-
-    match &args[0] {
-        RuntimeExpr::GlobalVar { name, .. } => {
-            let name = name.clone();
-            let value = eval_inner(ctx, &args[1])?;
-            let target_module = if is_module_qualified(&name) {
-                let qualified =
-                    parse_qualified_name(&name).map_err(|msg| EvalError::TypeError {
-                        function: "bind".to_string(),
-                        expected: "valid MODULE::name form".to_string(),
-                        actual: msg,
-                        span: span.cloned(),
-                    })?;
-                let (module_name, local_name) = match &qualified {
-                    QualifiedName::Qualified { module, name } => (module.as_str(), name.as_str()),
-                    QualifiedName::Unqualified(_) => {
-                        return Err(EvalError::UnboundGlobal {
-                            name,
-                            span: span.cloned(),
-                        })
-                    }
-                };
-                let module_id = ctx
-                    .engine
-                    .module_registry
-                    .get_by_name(module_name)
-                    .ok_or_else(|| EvalError::TypeError {
-                        function: "bind".to_string(),
-                        expected: format!("existing module `{module_name}`"),
-                        actual: "unknown module".to_string(),
-                        span: span.cloned(),
-                    })?;
-                if !ctx.engine.globals.contains(module_id, local_name) {
-                    return Err(EvalError::UnboundGlobal {
-                        name,
-                        span: span.cloned(),
-                    });
-                }
-                if !ctx.engine.module_registry.is_construct_visible(
-                    global_bind_module(ctx),
-                    module_id,
-                    "defglobal",
-                    local_name,
-                ) {
-                    return Err(EvalError::NotVisible {
-                        name: format!("?*{name}*"),
-                        construct_type: "defglobal".to_string(),
-                        from_module: module_label(ctx, global_bind_module(ctx)),
-                        owning_module: module_name.to_string(),
-                        span: span.cloned(),
-                    });
-                }
-                module_id
-            } else if ctx.engine.globals.contains(global_bind_module(ctx), &name) {
-                global_bind_module(ctx)
-            } else {
-                let all_modules = sorted_dedup_modules(ctx.engine.globals.modules_for_name(&name));
-                if all_modules.is_empty() {
-                    return Err(EvalError::UnboundGlobal {
-                        name,
-                        span: span.cloned(),
-                    });
-                }
-                let visible = visible_modules_for_construct(
-                    ctx,
-                    global_bind_module(ctx),
-                    &all_modules,
-                    "defglobal",
-                    &name,
-                );
-                match visible.as_slice() {
-                    [module_id] => *module_id,
-                    [] => {
-                        return Err(EvalError::NotVisible {
-                            name: format!("?*{name}*"),
-                            construct_type: "defglobal".to_string(),
-                            from_module: module_label(ctx, global_bind_module(ctx)),
-                            owning_module: module_label(ctx, all_modules[0]),
-                            span: span.cloned(),
-                        })
-                    }
-                    _ => {
-                        return Err(EvalError::TypeError {
-                            function: "bind".to_string(),
-                            expected: "unambiguous global reference".to_string(),
-                            actual: "multiple visible globals; use MODULE::name".to_string(),
-                            span: span.cloned(),
-                        })
-                    }
-                }
-            };
-
-            let local_name = if let Some((_, local_name)) = name.split_once("::") {
-                local_name
-            } else {
-                name.as_str()
-            };
-            ctx.engine
-                .globals
-                .set(target_module, local_name, value.clone());
-            Ok(value)
+    match args.split_first() {
+        Some((RuntimeExpr::BoundVar { name, .. }, values)) => {
+            dispatch_local_bind(ctx, name, values, span)
         }
-        _ => Err(EvalError::TypeError {
+        Some((RuntimeExpr::GlobalVar { name, .. }, values)) => {
+            dispatch_global_bind(ctx, name, values, span)
+        }
+        Some(_) => Err(EvalError::TypeError {
             function: "bind".to_string(),
             expected: "global variable reference (?*name*)".to_string(),
             actual: "non-global-variable".to_string(),
             span: span.cloned(),
         }),
+        None => Err(EvalError::ArityMismatch {
+            name: "bind".to_string(),
+            expected: "1+".to_string(),
+            actual: 0,
+            span: span.cloned(),
+        }),
     }
+}
+
+fn dispatch_global_bind(
+    ctx: &mut EvalContext<'_>,
+    name: &str,
+    values: &[RuntimeExpr],
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
+    let value = bound_value(ctx, values);
+    let (value, failure) = match value {
+        // As in CLIPS, an error among several values leaves an empty multifield.
+        Err(error) if values.len() > 1 => (
+            Some(Value::Multifield(
+                Box::<ferric_rules_core::value::Multifield>::default(),
+            )),
+            Some(error),
+        ),
+        value => (value?, None),
+    };
+    let module = bound_global_module(ctx, name, span)?;
+    let local_name = name.split_once("::").map_or(name, |(_, local)| local);
+    let (value, failure) = match value {
+        Some(value) => (value, failure),
+        None => match initial_global_value(ctx, module, local_name, span) {
+            Ok(value) => (value, None),
+            Err(error) => {
+                let encoding = ctx.engine.config.string_encoding;
+                let value = clips_false(&mut ctx.engine.symbol_table, encoding);
+                (value, Some(error))
+            }
+        },
+    };
+    ctx.engine.globals.set(module, local_name, value.clone());
+    failure.map_or(Ok(value), Err)
+}
+
+/// Evaluate the initializer of a global again. As in every evaluation of one,
+/// its calls are those of the module that wrote it, and it reads globals in the
+/// current module.
+fn initial_global_value(
+    ctx: &mut EvalContext<'_>,
+    module: crate::modules::ModuleId,
+    name: &str,
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
+    let definition = ctx
+        .engine
+        .registered_globals
+        .iter()
+        .find(|global| global.module == module && global.name == name)
+        .cloned()
+        .ok_or_else(|| EvalError::UnboundGlobal {
+            name: name.to_owned(),
+            span: span.cloned(),
+        })?;
+    let global_module = crate::effects::dynamic_module(ctx);
+    let bindings = BindingSet::new();
+    let var_map = VarMap::new();
+    let mut locals = CallableLocals::default();
+    let mut initializer = EvalContext {
+        engine: &mut *ctx.engine,
+        bindings: &bindings,
+        var_map: &var_map,
+        callable_locals: Some(&mut locals),
+        call_depth: ctx.call_depth,
+        expression_depth: ctx.expression_depth,
+        current_module: definition.initializer_module,
+        global_module: Some(global_module),
+        method_chain: None,
+        compact_fact_bindings: None,
+        allow_engine_effects: ctx.allow_engine_effects,
+    };
+    eval_inner(&mut initializer, &definition.initializer)
+}
+
+/// The module of the global that `bind` names, qualified or not.
+fn bound_global_module(
+    ctx: &EvalContext<'_>,
+    name: &str,
+    span: Option<&SourceSpan>,
+) -> Result<crate::modules::ModuleId, EvalError> {
+    if is_module_qualified(name) {
+        let qualified = parse_qualified_name(name).map_err(|msg| EvalError::TypeError {
+            function: "bind".to_string(),
+            expected: "valid MODULE::name form".to_string(),
+            actual: msg,
+            span: span.cloned(),
+        })?;
+        let (module_name, local_name) = match &qualified {
+            QualifiedName::Qualified { module, name } => (module.as_str(), name.as_str()),
+            QualifiedName::Unqualified(_) => {
+                return Err(EvalError::UnboundGlobal {
+                    name: name.to_string(),
+                    span: span.cloned(),
+                })
+            }
+        };
+        let module_id = ctx
+            .engine
+            .module_registry
+            .get_by_name(module_name)
+            .ok_or_else(|| EvalError::TypeError {
+                function: "bind".to_string(),
+                expected: format!("existing module `{module_name}`"),
+                actual: "unknown module".to_string(),
+                span: span.cloned(),
+            })?;
+        if !ctx.engine.globals.contains(module_id, local_name) {
+            return Err(EvalError::UnboundGlobal {
+                name: name.to_string(),
+                span: span.cloned(),
+            });
+        }
+        if !ctx.engine.module_registry.is_construct_visible(
+            global_bind_module(ctx),
+            module_id,
+            "defglobal",
+            local_name,
+        ) {
+            return Err(EvalError::NotVisible {
+                name: format!("?*{name}*"),
+                construct_type: "defglobal".to_string(),
+                from_module: module_label(ctx, global_bind_module(ctx)),
+                owning_module: module_name.to_string(),
+                span: span.cloned(),
+            });
+        }
+        return Ok(module_id);
+    }
+    if ctx.engine.globals.contains(global_bind_module(ctx), name) {
+        return Ok(global_bind_module(ctx));
+    }
+    let all_modules = sorted_dedup_modules(ctx.engine.globals.modules_for_name(name));
+    if all_modules.is_empty() {
+        return Err(EvalError::UnboundGlobal {
+            name: name.to_string(),
+            span: span.cloned(),
+        });
+    }
+    let visible = visible_modules_for_construct(
+        ctx,
+        global_bind_module(ctx),
+        &all_modules,
+        "defglobal",
+        name,
+    );
+    match visible.as_slice() {
+        [module_id] => Ok(*module_id),
+        [] => Err(EvalError::NotVisible {
+            name: format!("?*{name}*"),
+            construct_type: "defglobal".to_string(),
+            from_module: module_label(ctx, global_bind_module(ctx)),
+            owning_module: module_label(ctx, all_modules[0]),
+            span: span.cloned(),
+        }),
+        _ => Err(EvalError::TypeError {
+            function: "bind".to_string(),
+            expected: "unambiguous global reference".to_string(),
+            actual: "multiple visible globals; use MODULE::name".to_string(),
+            span: span.cloned(),
+        }),
+    }
+}
+
+/// The value of `bind`'s operands: `None` without any, one value as it is, and
+/// the fields of several in one multifield.
+fn bound_value(
+    ctx: &mut EvalContext<'_>,
+    values: &[RuntimeExpr],
+) -> Result<Option<Value>, EvalError> {
+    Ok(match values {
+        [] => None,
+        [value] => Some(eval_inner(ctx, value)?),
+        _ => {
+            let values = eval_args(ctx, values)?;
+            let mut fields = ferric_rules_core::Multifield::new();
+            for value in values {
+                match value {
+                    Value::Multifield(multifield) => {
+                        fields.extend(multifield.iter().cloned());
+                    }
+                    Value::Void => {}
+                    value => fields.push(value),
+                }
+            }
+            Some(Value::Multifield(Box::new(fields)))
+        }
+    })
 }
 
 fn dispatch_local_bind(
@@ -3869,24 +3997,7 @@ fn dispatch_local_bind(
     }
     // Evaluate before replacing the binding so an error leaves its previous
     // value intact, while nested expressions retain their own side effects.
-    let value = match values {
-        [] => None,
-        [value] => Some(eval_inner(ctx, value)?),
-        _ => {
-            let values = eval_args(ctx, values)?;
-            let mut fields = ferric_rules_core::Multifield::new();
-            for value in values {
-                match value {
-                    Value::Multifield(multifield) => {
-                        fields.extend(multifield.iter().cloned());
-                    }
-                    Value::Void => {}
-                    value => fields.push(value),
-                }
-            }
-            Some(Value::Multifield(Box::new(fields)))
-        }
-    };
+    let value = bound_value(ctx, values)?;
     let locals = ctx
         .callable_locals
         .as_deref_mut()
@@ -6750,8 +6861,13 @@ fn sort_predicate(
     span: Option<&SourceSpan>,
 ) -> Result<Result<NamedCallable, &'static str>, EvalError> {
     const NAME: &str = "function name, deffunction name, or defgeneric name";
+    const BUILTIN: &str = "function name expecting two arguments";
     if is_module_qualified(name) {
         return Ok(Err(NAME));
+    }
+    // A system function without parameters, which only methods can call here.
+    if name == "call-next-method" {
+        return Ok(Err(BUILTIN));
     }
     let predicate =
         match resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), name, span) {
@@ -6765,10 +6881,7 @@ fn sort_predicate(
             result => result?,
         };
     let (range, expected) = match predicate {
-        NamedCallable::Builtin => (
-            crate::builtin_validation::arity_range(name),
-            "function name expecting two arguments",
-        ),
+        NamedCallable::Builtin => (crate::builtin_validation::arity_range(name), BUILTIN),
         NamedCallable::Function(module) => (
             ctx.engine.functions.get(module, name).map(|function| {
                 let count = function.parameters.len();
@@ -6879,6 +6992,8 @@ fn builtin_funcall(
     // flow, bindings and fact patterns.
     let refused = if is_module_qualified(&fn_name) {
         Some(UNKNOWN)
+    } else if fn_name == "call-next-method" {
+        None
     } else {
         match resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), &fn_name, span) {
             Ok(NamedCallable::Function(..) | NamedCallable::Generic(..)) => None,
@@ -6907,20 +7022,122 @@ fn builtin_funcall(
         .into_iter()
         .map(RuntimeExpr::Literal)
         .collect::<Vec<_>>();
-    // random's own count check draws and returns that value with a notice.
-    if fn_name != "random" {
-        validate_expanded_arity(ctx, &fn_name, arguments.len(), span)?;
+    if fn_name == "call-next-method" {
+        return dispatch_call_next_method(ctx, &[], span.cloned());
     }
     // Eager operands may build a replacement before the target starts executing.
-    resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), &fn_name, span)?.call(
-        ctx,
-        &fn_name,
-        &arguments,
-        span.cloned(),
-    )
+    let target = resolve_named_callable(ctx, crate::effects::dynamic_module(ctx), &fn_name, span)?;
+    let mismatch = match target {
+        NamedCallable::Builtin => return call_named_builtin(ctx, &fn_name, &arguments, span),
+        NamedCallable::Function(module) => ctx
+            .engine
+            .functions
+            .get(module, &fn_name)
+            .and_then(|function| function.count_mismatch(arguments.len())),
+        NamedCallable::Generic(_) => None,
+    };
+    if let Some(expected) = mismatch {
+        argument_count_notice(ctx, &fn_name, &expected);
+        notice(
+            ctx,
+            format!(
+                "[MISCFUN4] Function funcall called with the wrong number of arguments for deffunction {fn_name}\n"
+            ),
+        );
+        return Ok(clips_false(
+            &mut ctx.engine.symbol_table,
+            ctx.engine.config.string_encoding,
+        ));
+    }
+    target.call(ctx, &fn_name, &arguments, span.cloned())
 }
 
-/// A function named by a runtime value (`funcall`, `sort`), and its module.
+/// Call the builtin that `funcall` names, with evaluated arguments.
+///
+/// CLIPS 6.30 checks the argument count of a system function when it parses a
+/// direct call, but not here. Some functions work with fewer or more arguments,
+/// a few report the count and go on, and the others check it themselves.
+fn call_named_builtin(
+    ctx: &mut EvalContext<'_>,
+    name: &str,
+    args: &[RuntimeExpr],
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
+    let (minimum, maximum) = crate::builtin_validation::arity_range(name).unwrap_or((0, None));
+    if args.len() >= minimum && maximum.map_or(true, |maximum| args.len() <= maximum) {
+        return dispatch_builtin(ctx, name, args, span.cloned());
+    }
+    let encoding = ctx.engine.config.string_encoding;
+    let counted = match (name, args) {
+        ("undefrule" | "undeffacts" | "ppdefrule", _) => {
+            argument_count_notice(ctx, name, "exactly 1");
+            return Ok(Value::Void);
+        }
+        ("=" | "!=" | "<>" | "<" | "<=" | ">" | ">=", []) | ("eq" | "neq", [_]) => {
+            return Ok(clips_true(&mut ctx.engine.symbol_table, encoding))
+        }
+        ("eq" | "neq" | "not" | "instance-namep", []) => {
+            return Ok(clips_false(&mut ctx.engine.symbol_table, encoding))
+        }
+        ("=" | "!=" | "<>" | "<" | "<=" | ">" | ">=", [operand]) => {
+            as_numeric(&eval_inner(ctx, operand)?, name, span)?;
+            return Ok(clips_true(&mut ctx.engine.symbol_table, encoding));
+        }
+        ("-", []) => return Ok(Value::Integer(0)),
+        ("div", []) => return Ok(Value::Integer(1)),
+        ("/", []) => return Ok(Value::Float(1.0)),
+        ("-", [operand]) => {
+            let value = eval_inner(ctx, operand)?;
+            return as_numeric(&value, name, span).map(|_| value);
+        }
+        ("div", [operand]) => {
+            let value = eval_inner(ctx, operand)?;
+            as_numeric(&value, name, span)?;
+            return to_integer_value(value, span);
+        }
+        ("/", [operand]) => {
+            let value = eval_inner(ctx, operand)?;
+            return as_float(&value, name, span).map(Value::Float);
+        }
+        ("sym-cat", []) => {
+            return ctx
+                .engine
+                .symbol_table
+                .intern_symbol("nil", encoding)
+                .map(Value::Symbol)
+                .map_err(|error| EvalError::UnsupportedOperation {
+                    operation: name.to_owned(),
+                    reason: error.to_string(),
+                    span: span.cloned(),
+                })
+        }
+        ("str-cat", []) => {
+            return FerricString::new("", encoding)
+                .map(Value::String)
+                .map_err(|error| EvalError::UnsupportedOperation {
+                    operation: name.to_owned(),
+                    reason: error.to_string(),
+                    span: span.cloned(),
+                })
+        }
+        ("retract", []) => return Ok(Value::Void),
+        ("next-methodp", _) => &[],
+        (
+            "not"
+            | "instance-namep"
+            | "symbol-to-instance-name"
+            | "instance-name-to-symbol"
+            | "first$"
+            | "rest$",
+            [_, ..],
+        ) => &args[..1],
+        ("subseq$" | "delete$", [_, _, _, ..]) => &args[..3],
+        _ => args,
+    };
+    dispatch_builtin(ctx, name, counted, span.cloned())
+}
+
+/// What a function name refers to, and its module.
 #[derive(Clone, Copy)]
 enum NamedCallable {
     Builtin,
@@ -6944,8 +7161,17 @@ impl NamedCallable {
     }
 }
 
-/// Resolve a function name from `lookup_module`: builtins first, then visible
-/// deffunctions, then visible defgenerics.
+/// The order in which a visible deffunction and a visible defgeneric of one name,
+/// in different modules, are considered. CLIPS prefers the defgeneric when it
+/// reads a call and the deffunction when a name is looked up as the program runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallableOrder {
+    GenericFirst,
+    FunctionFirst,
+}
+
+/// Resolve the function that the value `name` names in `lookup_module`: builtins
+/// first, then visible deffunctions, then visible defgenerics.
 fn resolve_named_callable(
     ctx: &EvalContext<'_>,
     lookup_module: crate::modules::ModuleId,
@@ -6955,7 +7181,7 @@ fn resolve_named_callable(
     if is_builtin_callable(name) && !ctx.engine.replaces_extension(lookup_module, name) {
         return Ok(NamedCallable::Builtin);
     }
-    resolve_user_callable(ctx, lookup_module, name, span)
+    resolve_user_callable(ctx, lookup_module, name, CallableOrder::FunctionFirst, span)
 }
 
 /// Resolve the name of a deffunction or defgeneric from `lookup_module`.
@@ -6963,44 +7189,52 @@ fn resolve_user_callable(
     ctx: &EvalContext<'_>,
     lookup_module: crate::modules::ModuleId,
     name: &str,
+    order: CallableOrder,
     span: Option<&SourceSpan>,
 ) -> Result<NamedCallable, EvalError> {
-    let function_modules = sorted_dedup_modules(ctx.engine.functions.modules_for_name(name));
-    if let Some(target_module) = resolve_unqualified_callable_module(
-        ctx,
-        lookup_module,
-        name,
-        "deffunction",
-        &function_modules,
-        AmbiguityMessages {
-            expected: "unambiguous deffunction resolution",
-            actual: "multiple visible deffunctions; use MODULE::name",
-        },
-        span.cloned(),
-    )? {
-        return Ok(NamedCallable::Function(target_module));
+    let generic_first = order == CallableOrder::GenericFirst;
+    let mut hidden = None;
+    for generic in [generic_first, !generic_first] {
+        let (construct_type, owners, ambiguity) = if generic {
+            (
+                "defgeneric",
+                ctx.engine.generics.modules_for_name(name),
+                AmbiguityMessages {
+                    expected: "unambiguous defgeneric resolution",
+                    actual: "multiple visible defgenerics; use MODULE::name",
+                },
+            )
+        } else {
+            (
+                "deffunction",
+                ctx.engine.functions.modules_for_name(name),
+                AmbiguityMessages {
+                    expected: "unambiguous deffunction resolution",
+                    actual: "multiple visible deffunctions; use MODULE::name",
+                },
+            )
+        };
+        match resolve_unqualified_callable_module(
+            ctx,
+            lookup_module,
+            name,
+            construct_type,
+            &sorted_dedup_modules(owners),
+            ambiguity,
+            span.cloned(),
+        ) {
+            Ok(Some(module)) if generic => return Ok(NamedCallable::Generic(module)),
+            Ok(Some(module)) => return Ok(NamedCallable::Function(module)),
+            Ok(None) => {}
+            // The other kind may be visible.
+            Err(error @ EvalError::NotVisible { .. }) => hidden = Some(error),
+            Err(error) => return Err(error),
+        }
     }
-
-    let generic_modules = sorted_dedup_modules(ctx.engine.generics.modules_for_name(name));
-    if let Some(target_module) = resolve_unqualified_callable_module(
-        ctx,
-        lookup_module,
-        name,
-        "defgeneric",
-        &generic_modules,
-        AmbiguityMessages {
-            expected: "unambiguous defgeneric resolution",
-            actual: "multiple visible defgenerics; use MODULE::name",
-        },
-        span.cloned(),
-    )? {
-        return Ok(NamedCallable::Generic(target_module));
-    }
-
     if name == "println" {
         return Ok(NamedCallable::Builtin);
     }
-    Err(unknown_callable(name, span.cloned()))
+    Err(hidden.unwrap_or_else(|| unknown_callable(name, span.cloned())))
 }
 
 /// Whether a call named `name` would run a deffunction or defgeneric (not a
@@ -7035,6 +7269,13 @@ fn builtin_close(
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
+    // No file is ever open, so there is nothing to close without a name.
+    if args.is_empty() {
+        return Ok(clips_false(
+            &mut ctx.engine.symbol_table,
+            ctx.engine.config.string_encoding,
+        ));
+    }
     check_arity_exact("close", args, 1, span)?;
     let _ = eval_inner(ctx, &args[0])?;
     Ok(clips_true(
@@ -7414,7 +7655,8 @@ fn builtin_readline(
 // Agenda/focus query builtins
 // ---------------------------------------------------------------------------
 
-/// `get-focus` — return the current focus module name as a symbol.
+/// `get-focus` — return the current focus module name as a symbol, or FALSE if
+/// the focus stack is empty.
 ///
 /// (get-focus)  ; takes no arguments
 fn builtin_get_focus(
@@ -7424,22 +7666,8 @@ fn builtin_get_focus(
 ) -> Result<Value, EvalError> {
     check_arity_exact("get-focus", args, 0, span)?;
 
-    let focus_id = ctx.engine.module_registry.current_focus();
-    let module_name = focus_id
-        .and_then(|id| ctx.engine.module_registry.module_name(id))
-        .unwrap_or("MAIN");
-
-    let sym = ctx
-        .engine
-        .symbol_table
-        .intern_symbol(module_name, ctx.engine.config.string_encoding)
-        .map_err(|_| EvalError::TypeError {
-            function: "get-focus".to_string(),
-            expected: "valid module name".to_string(),
-            actual: format!("cannot intern `{module_name}`"),
-            span: span.cloned(),
-        })?;
-    Ok(Value::Symbol(sym))
+    let focus = ctx.engine.module_registry.current_focus();
+    crate::commands::module_symbol(ctx, "get-focus", focus, span)
 }
 
 /// `get-focus-stack` — return the focus stack as a multifield of module name symbols.
@@ -7535,6 +7763,14 @@ pub(crate) fn argument_type_notice(
         format!(
             "[ARGACCES5] Function {function} expected argument #{position} to be of type {expected}\n"
         ),
+    );
+}
+
+/// Print CLIPS's `ARGACCES4` notice where the evaluation goes on after it.
+fn argument_count_notice(ctx: &mut EvalContext<'_>, function: &str, expected: &str) {
+    notice(
+        ctx,
+        format!("[ARGACCES4] Function {function} expected {expected} argument(s)\n"),
     );
 }
 
@@ -10080,7 +10316,9 @@ mod tests {
     }
 
     #[test]
-    fn bind_arity_error() {
+    fn bind_needs_a_name_and_a_defined_global() {
+        let result = eval_expr(&call("bind", vec![]));
+        assert!(matches!(result, Err(EvalError::ArityMismatch { .. })));
         let result = eval_expr(&call(
             "bind",
             vec![RuntimeExpr::GlobalVar {
@@ -10088,7 +10326,7 @@ mod tests {
                 span: None,
             }],
         ));
-        assert!(matches!(result, Err(EvalError::ArityMismatch { .. })));
+        assert!(matches!(result, Err(EvalError::UnboundGlobal { .. })));
     }
 
     // -------------------------------------------------------------------

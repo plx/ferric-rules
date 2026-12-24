@@ -26,6 +26,7 @@ use crate::host::{
 };
 use crate::modules::{ModuleId, ModuleRegistry};
 use crate::router::OutputRouter;
+use crate::template_identity::{declaration_owners, initial_fact_declaration, DeclarationOwners};
 use crate::templates::RegisteredTemplate;
 use crate::tracing_support::{ferric_event, ferric_span};
 
@@ -190,8 +191,8 @@ pub struct Engine {
     pub(crate) template_defs: slotmap::SlotMap<TemplateId, Arc<RegisteredTemplate>>,
     /// Persistent template names in declaration order, including implicit ordered relations.
     pub(crate) template_declarations: Vec<(ModuleId, String)>,
-    /// Derived membership index; omitted from snapshots.
-    pub(crate) template_declaration_names: HashSet<String>,
+    /// The modules that declare each name; derived and omitted from snapshots.
+    pub(crate) template_declaration_owners: DeclarationOwners,
     pub(crate) template_local_ids: crate::loader::TemplateLocalIndex,
     /// Output router for capturing `printout` and related I/O.
     pub(crate) router: OutputRouter,
@@ -286,7 +287,7 @@ pub struct Engine {
     /// the evaluator limits still bound the native stack across them.
     pub(crate) eval_depth_floor: (usize, usize),
     /// The current module that the last run left before `finish_run` selected
-    /// the top focus, for `continue_run`.
+    /// the top focus, for `continue_run`. None if that run left no focus.
     pub(crate) suspended_module: Option<ModuleId>,
     /// Whether a halt has been requested.
     pub(crate) halted: bool,
@@ -404,8 +405,8 @@ impl Engine {
             rule_info: Vec::new(),
             template_ids: HashMap::default(),
             template_defs: slotmap::SlotMap::with_key(),
-            template_declarations: vec![(ModuleId(0), "initial-fact".to_owned())],
-            template_declaration_names: std::iter::once("initial-fact".to_owned()).collect(),
+            template_declaration_owners: declaration_owners(&[initial_fact_declaration()]),
+            template_declarations: vec![initial_fact_declaration()],
             template_local_ids: crate::loader::TemplateLocalIndex::default(),
             router: OutputRouter::new(),
             functions: FunctionEnv::new(),
@@ -574,10 +575,13 @@ impl Engine {
             // is its own local name, so check before allocating a copy.
             if let Some(name) = self
                 .resolve_core_symbol(ordered.relation)
-                .filter(|name| !self.template_declaration_names.contains(*name))
+                .filter(|name| !self.template_declaration_owners.contains_key(*name))
                 .map(str::to_owned)
             {
-                self.declare_implicit_template(&name, self.module_registry.current_module());
+                // Only a qualified name from the host can conflict here.
+                let module = self.module_registry.current_module();
+                self.declare_implicit_template(&name, module)
+                    .map_err(EngineError::InvalidHostValue)?;
             }
         }
         Ok(
@@ -1387,7 +1391,7 @@ impl Engine {
         let caller_module = self.module_registry.current_module();
         self.module_registry.set_current_module(current_module);
         self.active_rules.push((current_module, Arc::clone(&info)));
-        let (fired, mut errors) = {
+        let (returned, mut errors) = {
             let mut action_context = actions::ActionExecutionContext {
                 engine: self,
                 current_module,
@@ -1404,14 +1408,20 @@ impl Engine {
         ferric_event!(
             debug,
             rule = rule_id.0,
-            fired,
+            returned,
             diagnostics = errors.len(),
             "activation_actions_complete"
         );
         self.module_registry.set_current_module(caller_module);
+        if returned {
+            self.module_registry.remove_focus(current_module);
+        }
+        // CLIPS looks for the next activation after each firing, and focuses on
+        // MAIN if the actions left no focus.
+        self.ensure_focus();
         let action_error = !errors.is_empty();
         self.action_diagnostics.extend(errors);
-        (fired, action_error)
+        (true, action_error)
     }
 
     /// Pop the next activation eligible under current focus semantics.
@@ -1435,15 +1445,21 @@ impl Engine {
     /// End a run as CLIPS does: pop the focuses that have nothing left to fire
     /// and make the module of the remaining top focus current.
     pub(crate) fn finish_run(&mut self) {
+        let main = self.module_registry.main_module_id();
+        let mut popped_main = false;
         while let Some(focus_module) = self.module_registry.current_focus() {
             let eligible = focus_eligibility(&self.rule_info, &self.rule_modules, focus_module);
             if self.rete.agenda.has_matching_rule(eligible) {
                 break;
             }
             self.module_registry.pop_focus();
+            popped_main |= focus_module == main;
         }
-        self.suspended_module = Some(self.module_registry.current_module());
-        if let Some(focus_module) = self.module_registry.current_focus() {
+        let current_module = self.module_registry.current_module();
+        let focus = self.module_registry.current_focus();
+        // If a rule had taken MAIN off the stack too, the run is over.
+        self.suspended_module = (popped_main || focus.is_some()).then_some(current_module);
+        if let Some(focus_module) = focus {
             self.module_registry.set_current_module(focus_module);
         }
     }
@@ -1546,9 +1562,8 @@ impl Engine {
         // The previous chunk ended like a run. Undo what one longer run would
         // not have done: it keeps the current module, and facts that the host
         // asserted in between can still fire MAIN's rules.
-        let suspended = self.suspended_module.take();
-        self.ensure_focus();
-        if let Some(module) = suspended {
+        if let Some(module) = self.suspended_module.take() {
+            self.ensure_focus();
             self.module_registry.set_current_module(module);
         }
         let result = self.run_inner(limit, false);
@@ -1968,8 +1983,8 @@ impl Engine {
         self.template_ids.clear();
         self.template_defs = slotmap::SlotMap::with_key();
         self.template_local_ids.clear();
-        self.template_declarations = vec![(ModuleId(0), "initial-fact".to_owned())];
-        self.template_declaration_names = std::iter::once("initial-fact".to_owned()).collect();
+        self.template_declarations = vec![initial_fact_declaration()];
+        self.template_declaration_owners = declaration_owners(&self.template_declarations);
         self.active_templates.clear();
         self.active_ordered_relations.clear();
         self.active_expressions.clear();

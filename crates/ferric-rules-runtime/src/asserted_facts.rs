@@ -144,11 +144,16 @@ fn check_slots(slots: &[ActionExpr]) -> Result<(), LoadError> {
         let ActionExpr::FunctionCall(slot) = slot else {
             continue;
         };
-        if let Some(span) = slot.args.iter().find_map(equals_sign) {
+        if let Some(span) = misplaced_equals(&slot.args) {
             return refuse(span, "function calls: `=` in a slot must introduce one");
         }
     }
     Ok(())
+}
+
+/// The location of the first `=` left in the values of a slot.
+pub(crate) fn misplaced_equals(values: &[ActionExpr]) -> Option<Span> {
+    values.iter().find_map(equals_sign)
 }
 
 /// The location of an expression that is the symbol `=`.

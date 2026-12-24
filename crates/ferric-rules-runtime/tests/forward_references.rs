@@ -300,12 +300,9 @@ fn callers_wait_for_a_definition_they_can_see() {
          (defmodule HIDDEN)
          (defmodule B (import A ?ALL))
          (deffunction caller () (helper))
-         (defmodule HIDDEN)
-         (deffunction helper () hidden)
-         (defmodule A (export ?ALL))
-         (deffunction helper () visible)
-         (defmodule B (import A ?ALL))
-         (defrule r => (printout t (caller) crlf))",
+         (deffunction HIDDEN::helper () hidden)
+         (deffunction A::helper () visible)
+         (defrule B::r => (printout t (caller) crlf))",
     );
     engine.set_focus("B").unwrap();
     assert_eq!(output(&mut engine), "visible\n");
@@ -314,8 +311,7 @@ fn callers_wait_for_a_definition_they_can_see() {
         "(defmodule HIDDEN)
          (defmodule B)
          (deffunction caller () (helper))
-         (defmodule HIDDEN)
-         (deffunction helper () hidden)",
+         (deffunction HIDDEN::helper () hidden)",
     );
     assert_eq!(undeclared(&errors), ["helper"]);
 }

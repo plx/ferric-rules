@@ -5,7 +5,7 @@
 //! templates/constructs are visible across module boundaries.
 
 use ferric_rules_parser::{ImportSpec, ModuleSpec};
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 use std::collections::HashSet;
 
 /// Simple module identifier.
@@ -80,10 +80,27 @@ impl ModuleRegistry {
         }
     }
 
-    /// Register a new module or update an existing one.
+    /// Whether a `defmodule` may define `name`. CLIPS refuses an existing
+    /// module, except that `MAIN` can be redefined until it has an import or
+    /// export list.
+    pub(crate) fn can_define(&self, name: &str) -> bool {
+        let empty = |spec: &ModuleSpec| match spec {
+            ModuleSpec::All => false,
+            ModuleSpec::None => true,
+            ModuleSpec::Specific { names, .. } => names.iter().any(|name| name == "?NONE"),
+        };
+        self.get_by_name(name).map_or(true, |id| {
+            let module = &self.modules[&id];
+            id == self.main_module_id
+                && module.exports.iter().all(empty)
+                && module.imports.iter().all(|import| empty(&import.spec))
+        })
+    }
+
+    /// Register a new module, or replace the exports and imports of an existing
+    /// one. Source can replace only those of `MAIN`, and only once.
     ///
-    /// Returns the module's ID. If a module with the same name already
-    /// exists, its exports and imports are replaced.
+    /// Returns the module's ID.
     pub fn register(
         &mut self,
         name: &str,
@@ -214,6 +231,17 @@ impl ModuleRegistry {
         popped
     }
 
+    /// Remove the topmost entry of `id` from the focus stack, if there is one.
+    /// If it was on top, the new top, if there is one, becomes the current
+    /// module.
+    pub(crate) fn remove_focus(&mut self, id: ModuleId) {
+        if self.current_focus() == Some(id) {
+            self.pop_focus();
+        } else if let Some(position) = self.focus_stack.iter().rposition(|entry| *entry == id) {
+            self.focus_stack.remove(position);
+        }
+    }
+
     /// Get the module at the top of the focus stack.
     #[must_use]
     pub fn current_focus(&self) -> Option<ModuleId> {
@@ -283,6 +311,8 @@ impl ModuleRegistry {
         }
     }
 
+    /// Whether a module exports a construct, whether or not it has one of that
+    /// name.
     fn module_exports_construct(
         &self,
         module_id: ModuleId,
@@ -338,6 +368,97 @@ impl ModuleRegistry {
 
         visiting.remove(&(from_module, owning_module));
         visible
+    }
+
+    /// Whether `importer`, with these `imports`, sees more than one of `owners`,
+    /// the modules that define a construct. Like CLIPS, this counts each module
+    /// once, whatever leads to it.
+    pub(crate) fn sees_several(
+        &self,
+        importer: Option<ModuleId>,
+        imports: &[ImportSpec],
+        construct_type: &str,
+        construct_name: &str,
+        owners: &FxHashSet<ModuleId>,
+    ) -> bool {
+        if imports.is_empty() {
+            return false;
+        }
+        let mut visited: FxHashSet<_> = importer.into_iter().collect();
+        let mut count = visited.intersection(owners).count();
+        let mut pending: Vec<_> = imports.iter().collect();
+        while let Some(import) = pending.pop() {
+            if !Self::spec_matches(&import.spec, construct_type, construct_name) {
+                continue;
+            }
+            let Some(module) = self.get_by_name(&import.module_name) else {
+                continue;
+            };
+            if visited.contains(&module)
+                || !self.module_exports_construct(module, construct_type, construct_name)
+            {
+                continue;
+            }
+            visited.insert(module);
+            count += usize::from(owners.contains(&module));
+            if count > 1 {
+                return true;
+            }
+            pending.extend(&self.modules[&module].imports);
+        }
+        false
+    }
+
+    /// The modules that `imports` lead to, whatever they name.
+    pub(crate) fn reachable_modules(
+        &self,
+        importer: Option<ModuleId>,
+        imports: &[ImportSpec],
+    ) -> HashSet<ModuleId> {
+        let mut reached = HashSet::new();
+        let mut pending: Vec<_> = imports.iter().collect();
+        while let Some(import) = pending.pop() {
+            let module = self.get_by_name(&import.module_name);
+            if let Some(module) = module.filter(|module| Some(*module) != importer) {
+                if reached.insert(module) {
+                    pending.extend(&self.modules[&module].imports);
+                }
+            }
+        }
+        reached
+    }
+
+    /// Whether any module sees more than one of `owners`, the modules that
+    /// define a construct.
+    pub(crate) fn any_sees_several(
+        &self,
+        construct_type: &str,
+        construct_name: &str,
+        owners: &FxHashSet<ModuleId>,
+    ) -> bool {
+        owners.len() > 1
+            && self.modules.iter().any(|(id, module)| {
+                self.sees_several(
+                    Some(*id),
+                    &module.imports,
+                    construct_type,
+                    construct_name,
+                    owners,
+                )
+            })
+    }
+
+    /// Whether `MODULE::name`, written in `from_module`, may name a deffunction
+    /// or defgeneric of `owning_module`. As in CLIPS, the export is enough.
+    pub(crate) fn is_callable_by_qualified_name(
+        &self,
+        from_module: ModuleId,
+        owning_module: ModuleId,
+        construct_type: &str,
+        construct_name: &str,
+    ) -> bool {
+        from_module == owning_module
+            || self.module_exports_construct(owning_module, construct_type, construct_name)
     }
 
     /// Check if a construct is visible from `from_module`.
@@ -447,11 +568,52 @@ mod tests {
     #[test]
     fn register_existing_module_updates() {
         let mut registry = ModuleRegistry::new();
-        let id1 = registry.register("SENSOR", vec![ModuleSpec::All], vec![]);
-        let id2 = registry.register("SENSOR", vec![ModuleSpec::None], vec![]);
-        assert_eq!(id1, id2);
-        let module = registry.get(id1).unwrap();
-        assert!(matches!(module.exports[0], ModuleSpec::None));
+        let main = registry.main_module_id();
+        assert_eq!(
+            registry.register("MAIN", vec![ModuleSpec::All], vec![]),
+            main
+        );
+        let module = registry.get(main).unwrap();
+        assert!(matches!(module.exports[..], [ModuleSpec::All]));
+    }
+
+    #[test]
+    fn remove_focus_takes_the_topmost_entry_of_a_module() {
+        let mut registry = ModuleRegistry::new();
+        let main = registry.main_module_id();
+        let [a, b] = ["A", "B"].map(|name| registry.register(name, vec![], vec![]));
+        for module in [b, a, b, a] {
+            registry.push_focus(module);
+        }
+        registry.remove_focus(b);
+        assert_eq!(registry.focus_stack(), [main, b, a, a]);
+        assert_eq!(registry.current_module(), a, "the top did not change");
+        registry.set_current_module(main);
+        registry.remove_focus(a);
+        assert_eq!(registry.focus_stack(), [main, b, a]);
+        assert_eq!(registry.current_module(), a);
+        registry.remove_focus(a);
+        registry.remove_focus(a);
+        assert_eq!(registry.focus_stack(), [main, b]);
+        assert_eq!(registry.current_module(), b);
+    }
+
+    #[test]
+    fn only_main_without_ports_can_be_defined_again() {
+        let mut registry = ModuleRegistry::new();
+        assert!(registry.can_define("SENSOR"));
+        registry.register("SENSOR", vec![], vec![]);
+        assert!(!registry.can_define("SENSOR"));
+
+        let none = |construct_type: &str| ModuleSpec::Specific {
+            construct_type: construct_type.to_owned(),
+            names: vec!["?NONE".to_owned()],
+        };
+        assert!(registry.can_define("MAIN"));
+        registry.register("MAIN", vec![ModuleSpec::None, none("deftemplate")], vec![]);
+        assert!(registry.can_define("MAIN"), "?NONE adds nothing to a list");
+        registry.register("MAIN", vec![ModuleSpec::All], vec![]);
+        assert!(!registry.can_define("MAIN"));
     }
 
     #[test]

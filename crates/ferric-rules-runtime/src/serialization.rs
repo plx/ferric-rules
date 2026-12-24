@@ -117,7 +117,7 @@ pub enum SnapshotFileError {
 pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"FERRIC\0S";
 const HEADER_LEN: usize = 52;
-const SCHEMA_VERSION: u16 = 21;
+const SCHEMA_VERSION: u16 = 22;
 
 /// Envelope codec byte. IDs 0 (bincode), 3 (`MessagePack`) and 4 (Postcard)
 /// belonged to removed codecs and must not be reused.
@@ -297,11 +297,9 @@ impl EngineSnapshotOwned {
             module_registry: self.module_registry,
             rule_modules: self.rule_modules,
             template_modules: self.template_modules,
-            template_declaration_names: self
-                .template_declarations
-                .iter()
-                .map(|(_, name)| name.clone())
-                .collect(),
+            template_declaration_owners: crate::template_identity::declaration_owners(
+                &self.template_declarations,
+            ),
             template_declarations: self.template_declarations,
             rule_declarations: self.rule_declarations,
             function_modules: self.function_modules,
@@ -641,6 +639,7 @@ mod tests {
     use super::*;
     use crate::config::EngineConfig;
     use crate::execution::RunLimit;
+    use ferric_rules_core::{FerricString, StringEncoding};
     use std::num::NonZeroUsize;
 
     fn alter_state(
@@ -793,7 +792,6 @@ mod tests {
 
     #[test]
     fn snapshots_check_dynamic_default_expression_depth_and_value_encoding() {
-        use crate::evaluator::RuntimeExpr;
         let engine =
             Engine::with_rules("(deftemplate guarded (slot x (default-dynamic red)))").unwrap();
         let result = alter_state(&engine, |state| {
@@ -812,15 +810,15 @@ mod tests {
             ))
         ));
 
-        let result = alter_state(&engine, |state| {
-            template_metadata(state).unwrap()["dynamic_defaults"][0]["expressions"][0] =
-                serde_json::to_value(RuntimeExpr::Literal(Value::String(
-                    ferric_rules_core::FerricString::Ascii(vec![0xff].into_boxed_slice()),
-                )))
-                .unwrap();
-        });
+        let ascii = |text: &str| {
+            alter_state(&engine, |state| {
+                template_metadata(state).unwrap()["dynamic_defaults"][0]["expressions"][0] =
+                    serde_json::json!({"Literal": {"String": {"Ascii": text}}});
+            })
+        };
+        assert!(ascii("e").is_ok());
         assert!(
-            matches!(result, Err(SerializationError::InvalidState(message)) if message.contains("ASCII"))
+            matches!(ascii("\u{e9}"), Err(SerializationError::Decode(message)) if message.contains("ASCII"))
         );
     }
 
@@ -1372,7 +1370,7 @@ mod tests {
 
     #[test]
     fn module_allocator_must_match_dense_registry() {
-        let engine = Engine::with_rules("(defmodule A) (defmodule B) (defmodule A)").unwrap();
+        let engine = Engine::with_rules("(defmodule A) (defmodule B)").unwrap();
         for next in [1, 1000, u32::MAX - 1, u32::MAX] {
             let result = alter_state(&engine, |state| {
                 state["module_registry"]["next_id"] = serde_json::json!(next);
@@ -2081,18 +2079,29 @@ mod tests {
         }
     }
 
-    /// Source of the committed schema-21 fixture: ordered and template splits,
+    /// Source of the committed schema-22 fixture: ordered and template splits,
     /// one fired, dormant field disjunctions, and executable seed initializers.
+    /// The engine keeps the default UTF-8 encoding, like most stored snapshots.
     fn split_fixture_engine() -> Engine {
         let mut config = EngineConfig::default();
         config.max_partial_matches = NonZeroUsize::new(300);
-        let source = include_str!("../tests/fixtures/snapshots/schema-21.clp");
+        let source = include_str!("../tests/fixtures/snapshots/schema-22.clp");
         let mut engine = Engine::with_rules_config(source, config).unwrap();
         // The limited run suspends in this module and leaves MAIN current.
         engine.load_str("(defmodule FIXTURE-SUSPENDED)").unwrap();
         assert_eq!(engine.run(RunLimit::Count(1)).unwrap().rules_fired, 1);
         assert!(matches!(engine.get_global("seen"), Some(Value::Integer(1))));
         engine
+    }
+
+    /// Source of the second committed schema-22 fixture, for the text that only
+    /// an ASCII-mode engine stores.
+    fn ascii_fixture_engine() -> Engine {
+        Engine::with_rules_config(
+            include_str!("../tests/fixtures/snapshots/schema-22-ascii.clp"),
+            EngineConfig::ascii(),
+        )
+        .unwrap()
     }
 
     fn integer_rows(engine: &Engine, relation: &str) -> Vec<Vec<i64>> {
@@ -2394,7 +2403,7 @@ mod tests {
                 )]
             )
         };
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
         let original = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         let live = original.rete.partial_matches();
         for &format in SerializationFormat::ALL {
@@ -2473,8 +2482,17 @@ mod tests {
     }
 
     #[test]
-    fn a_run_continued_after_restore_keeps_its_module() {
+    fn committed_schema_twenty_one_snapshot_is_explicitly_rejected() {
         let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
+        assert!(matches!(
+            Engine::deserialize(bytes, SerializationFormat::Cbor),
+            Err(SerializationError::UnsupportedVersion(21))
+        ));
+    }
+
+    #[test]
+    fn a_run_continued_after_restore_keeps_its_module() {
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
         let mut original = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         for &format in SerializationFormat::ALL {
             let mut restored =
@@ -2500,9 +2518,9 @@ mod tests {
     }
 
     #[test]
-    fn committed_schema_twenty_one_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
+    fn committed_schema_twenty_two_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
     ) {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
         let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         assert_eq!(integer_rows(&engine, "seed-number"), [[8]]);
         assert_eq!(integer_rows(&engine, "random-first"), [[71_876_166]]);
@@ -2609,7 +2627,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_evaluates_global_initializers_only_on_reset() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
         let symbol = |engine: &Engine, name: &str| match engine.get_global(name) {
             Some(Value::Symbol(symbol)) => engine.resolve_core_symbol(*symbol).unwrap().to_owned(),
             other => panic!("expected a symbol in {name}: {other:?}"),
@@ -2722,7 +2740,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_preserves_blocker_migration_order() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
         for format in SerializationFormat::ALL {
             for (relation, prefix) in [
                 ("fixture-blocker", "negative"),
@@ -2763,7 +2781,7 @@ mod tests {
             "newest\nsplit 1\nlater split 1\nsplit 2\nlater split 2\nsplit 3\nlater split 3\n",
         ]
         .concat();
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
         for &format in SerializationFormat::ALL {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             engine.run(RunLimit::Unlimited).unwrap();
@@ -2920,7 +2938,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_restores_auto_focus_and_resolved_salience() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
         let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         engine.run(RunLimit::Unlimited).unwrap();
         assert!(engine.get_focus_stack().is_empty());
@@ -2941,7 +2959,7 @@ mod tests {
     fn committed_snapshot_retains_specificity_and_absent_recency_positions() {
         use ferric_rules_core::{Agenda, ConflictResolutionStrategy};
 
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
         for (strategy, expected) in [
             (
                 ConflictResolutionStrategy::Lex,
@@ -2971,7 +2989,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_retains_the_functions_and_offsets_of_native_comparisons() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -2990,7 +3008,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_retains_the_addresses_that_later_patterns_join_on() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -3015,9 +3033,120 @@ mod tests {
         }
     }
 
+    /// Resumes a fixture that saved one `fixture-text` fact, and returns the
+    /// string of that fact as it was restored in the last format.
+    fn verify_text_resume(bytes: &[u8], text: &str, symbol: &str) -> FerricString {
+        let mut stored = None;
+        for &format in SerializationFormat::ALL {
+            let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
+            let bytes = engine.serialize(format).unwrap();
+            let mut restored = Engine::deserialize(&bytes, format).unwrap();
+            let rows = restored.find_facts("fixture-text").unwrap();
+            let [(_, Fact::Ordered(row))] = rows[..] else {
+                panic!("expected one saved text fact");
+            };
+            let [Value::String(saved_text), Value::Symbol(saved_symbol)] = row.fields.as_slice()
+            else {
+                panic!("expected a string and a symbol: {:?}", row.fields);
+            };
+            assert_eq!(saved_text.as_str(), text);
+            assert_eq!(restored.resolve_core_symbol(*saved_symbol), Some(symbol));
+            stored = Some(saved_text.clone());
+
+            restored.run(RunLimit::Unlimited).unwrap();
+            let quoted = text.replace('"', "\\\"");
+            restored
+                .load_str(&format!("(assert (fixture-text-go \"{quoted}\" {symbol}))"))
+                .unwrap();
+            assert_eq!(restored.run(RunLimit::Unlimited).unwrap().rules_fired, 1);
+            assert_eq!(
+                restored.get_output("t"),
+                Some(format!("text {text} {symbol}\n").as_str())
+            );
+        }
+        stored.unwrap()
+    }
+
+    // One committed fixture for each string encoding: the bytes of the other
+    // one would not show a changed layout.
+    #[test]
+    fn committed_utf8_snapshot_retains_strings_and_symbols() {
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
+        let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
+        assert_eq!(engine.config.string_encoding, StringEncoding::Utf8);
+        assert!(engine.create_string("\u{e9}").is_ok());
+        let stored = verify_text_resume(bytes, "saved \"caf\u{e9}\"", "saved-caf\u{e9}");
+        assert!(matches!(stored, FerricString::Utf8(_)));
+    }
+
+    #[test]
+    fn committed_ascii_snapshot_retains_strings_and_symbols() {
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22-ascii.cbor");
+        let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
+        assert_eq!(engine.config.string_encoding, StringEncoding::Ascii);
+        assert!(engine.create_string("\u{e9}").is_err());
+        let stored = verify_text_resume(bytes, "saved \"text\"", "saved-symbol");
+        assert!(matches!(stored, FerricString::Ascii(_)));
+    }
+
+    #[test]
+    fn ascii_engines_store_strings_and_symbols_as_text() {
+        const LENGTH: usize = 10_000;
+        let source = format!(
+            "(deffacts seed (text \"{}\" {}))",
+            "x".repeat(LENGTH),
+            "y".repeat(LENGTH)
+        );
+        for &format in SerializationFormat::ALL {
+            let size = |config| {
+                let engine = Engine::with_rules_config(&source, config).unwrap();
+                engine.serialize(format).unwrap().len()
+            };
+            let utf8 = size(EngineConfig::utf8());
+            // Only the names of the encodings differ in length.
+            for ascii in [
+                size(EngineConfig::ascii()),
+                size(EngineConfig::ascii_symbols_utf8_strings()),
+            ] {
+                assert!(
+                    ascii.abs_diff(utf8) < LENGTH / 20,
+                    "{format:?}: {ascii} bytes in ASCII mode, {utf8} in UTF-8 mode"
+                );
+            }
+        }
+        let engine =
+            Engine::with_rules_config("(deffacts seed (text \"xxxxx\"))", EngineConfig::ascii())
+                .unwrap();
+        let json = engine.serialize(SerializationFormat::Json).unwrap();
+        let json = std::str::from_utf8(&json[HEADER_LEN..]).unwrap();
+        assert!(json.contains(r#"{"String":{"Ascii":"xxxxx"}}"#));
+    }
+
+    #[test]
+    fn snapshots_reject_non_ascii_entries_in_the_ascii_symbol_pool() {
+        let engine =
+            Engine::with_rules_config("(deffacts seed (name))", EngineConfig::ascii()).unwrap();
+        for pool in ["ascii_strings", "ascii_to_id"] {
+            let result = alter_state(&engine, |state| {
+                let entry = &mut state["symbol_table"][pool][0];
+                let text = if entry.is_array() {
+                    &mut entry[0]
+                } else {
+                    entry
+                };
+                assert!(text.is_string(), "{pool} must hold text");
+                *text = "\u{e9}".into();
+            });
+            assert!(
+                matches!(result, Err(SerializationError::Decode(ref message)) if message.contains("ASCII")),
+                "{pool}"
+            );
+        }
+    }
+
     #[test]
     fn committed_snapshot_keeps_what_the_pattern_network_found() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -3220,7 +3349,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_resumes_dynamic_queries_and_typed_lhs_without_evaluation_on_restore() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
         for &format in SerializationFormat::ALL {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 8);
@@ -3344,12 +3473,17 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "regenerates the committed schema-21 fixture; run explicitly after a schema change"]
-    fn regenerate_schema_twenty_one_fixture() {
-        let engine = split_fixture_engine();
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/snapshots/schema-21.cbor");
-        std::fs::write(path, engine.serialize(SerializationFormat::Cbor).unwrap()).unwrap();
+    #[ignore = "regenerates the committed schema-22 fixtures; run explicitly after a schema change"]
+    fn regenerate_schema_twenty_two_fixtures() {
+        let directory =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/snapshots");
+        for (name, engine) in [
+            ("schema-22.cbor", split_fixture_engine()),
+            ("schema-22-ascii.cbor", ascii_fixture_engine()),
+        ] {
+            let bytes = engine.serialize(SerializationFormat::Cbor).unwrap();
+            std::fs::write(directory.join(name), bytes).unwrap();
+        }
     }
 
     #[test]
@@ -3415,7 +3549,8 @@ mod tests {
         let mut engine = Engine::with_rules(
             "(deftemplate item (slot n))
              (deftemplate holder (slot address (type FACT-ADDRESS)))
-             (deffacts seed (item (n 1)) (item (n 2)) (holder))",
+             (deffacts seed (item (n 1)) (item (n 2)))
+             (defrule hold (declare (salience 1)) => (assert (holder)))",
         )
         .unwrap();
         engine

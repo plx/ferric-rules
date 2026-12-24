@@ -9,9 +9,22 @@ use ferric_rules_parser::{
     Pattern, RuleConstruct, SExpr, Span,
 };
 
-use crate::loader::LoadError;
+use crate::loader::{method_queries, CallableDefinition, LoadError};
 use crate::modules::ModuleId;
 use crate::Engine;
+
+/// Source whose relations are declared together before it is checked.
+#[derive(Clone, Copy)]
+pub(crate) enum Source<'a> {
+    Rule(&'a RuleConstruct),
+    /// The body of a deffunction or defmethod, and a method's queries.
+    Callable(&'a CallableDefinition),
+    Facts(&'a [FactBody]),
+    /// An initializer, a default, a salience, or the fields of a fact.
+    Expressions(&'a [ActionExpr]),
+    /// A top-level command.
+    Command(&'a ActionExpr),
+}
 
 struct Event {
     span: Span,
@@ -25,12 +38,57 @@ enum EventKind {
 }
 
 impl Engine {
-    pub(crate) fn declare_rule_query_order(
+    /// Declare the relations that `source` names, up to the first error found on
+    /// the way.
+    pub(crate) fn declare_relations(
         &mut self,
-        rule: &RuleConstruct,
+        source: Source<'_>,
         module: ModuleId,
     ) -> Result<(), LoadError> {
+        self.declare_relations_until(source, module, usize::MAX)
+    }
+
+    /// Like [`Self::declare_relations`], for the part of `source` before the
+    /// offset `end`.
+    pub(crate) fn declare_relations_until(
+        &mut self,
+        source: Source<'_>,
+        module: ModuleId,
+        end: usize,
+    ) -> Result<(), LoadError> {
         let mut events = Vec::new();
+        match source {
+            Source::Rule(rule) => self.collect_rule_events(rule, module, &mut events),
+            Source::Callable(callable) => {
+                let body = match callable {
+                    CallableDefinition::Function(function) => &function.body,
+                    CallableDefinition::Method(method) => {
+                        for query in method_queries(method) {
+                            self.collect_expression_query_events(query, module, &mut events);
+                        }
+                        &method.body
+                    }
+                };
+                for expression in body {
+                    self.collect_expression_query_events(expression, module, &mut events);
+                }
+            }
+            Source::Facts(facts) => self.collect_facts_events(facts, module, &mut events),
+            Source::Expressions(expressions) => {
+                for expression in expressions {
+                    self.collect_expression_query_events(expression, module, &mut events);
+                }
+            }
+            Source::Command(expression) => {
+                self.collect_expression_query_events(expression, module, &mut events);
+            }
+        }
+        events.retain(|event| event.span.start.offset < end);
+        self.apply_query_source_events(events, module)
+    }
+
+    /// Salience is not included: it is read and evaluated before the patterns.
+    fn collect_rule_events(&self, rule: &RuleConstruct, module: ModuleId, events: &mut Vec<Event>) {
         let mut patterns: Vec<_> = rule.patterns.iter().collect();
         let mut constraints = Vec::new();
         while let Some(pattern) = patterns.pop() {
@@ -42,14 +100,24 @@ impl Engine {
                     });
                     constraints.extend(&pattern.constraints);
                 }
-                Pattern::Template(pattern) => constraints.extend(
-                    pattern
-                        .slot_constraints
-                        .iter()
-                        .flat_map(|slot| &slot.constraints),
-                ),
+                Pattern::Template(pattern) => {
+                    // CLIPS takes an unknown name for an ordered relation, whose
+                    // fields then cannot be slots. It refuses a qualified one.
+                    if !pattern.template.contains("::") {
+                        events.push(Event {
+                            span: pattern.span,
+                            kind: EventKind::DeclareOrdered(pattern.template.clone()),
+                        });
+                    }
+                    constraints.extend(
+                        pattern
+                            .slot_constraints
+                            .iter()
+                            .flat_map(|slot| &slot.constraints),
+                    );
+                }
                 Pattern::Test(expression, _) => {
-                    self.collect_raw_query_events(expression, module, &mut events);
+                    self.collect_raw_query_events(expression, module, events);
                 }
                 Pattern::Not(inner, _) | Pattern::Assigned { pattern: inner, .. } => {
                     patterns.push(inner);
@@ -64,7 +132,7 @@ impl Engine {
         while let Some(constraint) = constraints.pop() {
             match constraint {
                 Constraint::Predicate(expression, _) | Constraint::ReturnValue(expression, _) => {
-                    self.collect_raw_query_events(expression, module, &mut events);
+                    self.collect_raw_query_events(expression, module, events);
                 }
                 Constraint::Not(inner, _) => constraints.push(inner),
                 Constraint::And(children, _) | Constraint::Or(children, _) => {
@@ -74,30 +142,11 @@ impl Engine {
             }
         }
         for action in &rule.actions {
-            self.collect_call_query_events(&action.call, module, &mut events);
+            self.collect_call_query_events(&action.call, module, events);
         }
-        // Salience is checked/evaluated independently before the rule's LHS.
-        self.apply_query_source_events(events, module)
     }
 
-    pub(crate) fn declare_expression_query_order<'a>(
-        &mut self,
-        expressions: impl IntoIterator<Item = &'a ActionExpr>,
-        module: ModuleId,
-    ) -> Result<(), LoadError> {
-        let mut events = Vec::new();
-        for expression in expressions {
-            self.collect_expression_query_events(expression, module, &mut events);
-        }
-        self.apply_query_source_events(events, module)
-    }
-
-    pub(crate) fn declare_facts_query_order(
-        &mut self,
-        facts: &[FactBody],
-        module: ModuleId,
-    ) -> Result<(), LoadError> {
-        let mut events = Vec::new();
+    fn collect_facts_events(&self, facts: &[FactBody], module: ModuleId, events: &mut Vec<Event>) {
         for fact in facts {
             match fact {
                 FactBody::Ordered(fact) => {
@@ -105,7 +154,7 @@ impl Engine {
                         span: fact.span,
                         kind: EventKind::DeclareOrdered(fact.relation.clone()),
                     });
-                    self.collect_fact_value_query_events(&fact.values, module, &mut events);
+                    self.collect_fact_value_query_events(&fact.values, module, events);
                 }
                 FactBody::Template(fact) => {
                     events.push(Event {
@@ -115,15 +164,14 @@ impl Engine {
                     let explicit = self.resolve_template_id(&fact.template, module).is_ok();
                     for slot in &fact.slot_values {
                         if explicit {
-                            self.collect_fact_value_query_events(&slot.values, module, &mut events);
+                            self.collect_fact_value_query_events(&slot.values, module, events);
                         } else if let Some(expression) = &slot.ordered_expression {
-                            self.collect_expression_query_events(expression, module, &mut events);
+                            self.collect_expression_query_events(expression, module, events);
                         }
                     }
                 }
             }
         }
-        self.apply_query_source_events(events, module)
     }
 
     fn apply_query_source_events(
@@ -134,7 +182,9 @@ impl Engine {
         events.sort_by_key(|event| event.span.start.offset);
         for event in events {
             match event.kind {
-                EventKind::DeclareOrdered(name) => self.declare_implicit_template(&name, module),
+                EventKind::DeclareOrdered(name) => self
+                    .declare_implicit_template(&name, module)
+                    .map_err(|message| Self::compile_error_at(&event.span, &message))?,
                 EventKind::QueryLiteral(name) => {
                     self.query_reference(&name, module)
                         .map_err(|message| Self::compile_error_at(&event.span, &message))?;
@@ -285,7 +335,7 @@ mod tests {
             };
             let mut engine = Engine::new(EngineConfig::default());
             let module = engine.module_registry.main_module_id();
-            let result = engine.declare_rule_query_order(&rule, module);
+            let result = engine.declare_relations(Source::Rule(&rule), module);
             assert_eq!(result.is_ok(), valid, "{source}: {result:?}");
         }
     }
@@ -300,7 +350,7 @@ mod tests {
         let mut engine = Engine::new(EngineConfig::default());
         let module = engine.module_registry.main_module_id();
         engine
-            .declare_expression_query_order(&function.body, module)
+            .declare_relations(Source::Expressions(&function.body), module)
             .unwrap();
         assert!(engine.has_implicit_template("item", module));
     }
@@ -313,7 +363,7 @@ mod tests {
         let mut engine = Engine::new(EngineConfig::default());
         let module = engine.module_registry.main_module_id();
         engine
-            .declare_expression_query_order(&function.body, module)
+            .declare_relations(Source::Expressions(&function.body), module)
             .unwrap();
         assert!(!engine.has_implicit_template("later", module));
         assert!(!engine.has_implicit_template("other", module));
@@ -327,7 +377,7 @@ mod tests {
         let mut engine = Engine::new(EngineConfig::default());
         let module = engine.module_registry.main_module_id();
         let error = engine
-            .declare_expression_query_order(&function.body, module)
+            .declare_relations(Source::Expressions(&function.body), module)
             .unwrap_err();
         assert!(error.to_string().contains("missing"));
     }
@@ -342,7 +392,7 @@ mod tests {
         let mut engine = Engine::new(EngineConfig::default());
         let module = engine.module_registry.main_module_id();
         let error = engine
-            .declare_rule_query_order(&rule, module)
+            .declare_relations(Source::Rule(&rule), module)
             .unwrap_err()
             .to_string();
         assert!(error.contains("missing"), "{error}");
@@ -369,7 +419,7 @@ mod tests {
             };
             let mut engine = Engine::new(EngineConfig::default());
             let module = engine.module_registry.main_module_id();
-            let result = engine.declare_facts_query_order(&facts.facts, module);
+            let result = engine.declare_relations(Source::Facts(&facts.facts), module);
             assert_eq!(result.is_ok(), valid, "{source}: {result:?}");
         }
     }

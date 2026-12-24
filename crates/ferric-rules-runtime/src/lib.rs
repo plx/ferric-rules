@@ -60,6 +60,7 @@ mod formatting;
 mod forward_references;
 pub mod functions;
 pub mod host;
+mod import_conflicts;
 mod inspection;
 mod introspection;
 pub mod loader;
@@ -86,6 +87,7 @@ mod template_defaults;
 mod template_identity;
 mod template_reload;
 pub(crate) mod templates;
+mod unread_source;
 mod value_print;
 mod variable_validation;
 

@@ -1,0 +1,5 @@
+
+[CSTRCPSR3] Cannot define deffunction f because of an import/export conflict.
+
+ERROR:
+(deffunction A::f

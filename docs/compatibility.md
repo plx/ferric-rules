@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1637
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1714
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -286,8 +286,9 @@ Known difference: CLIPS 6.30 also rejects a deffunction, defmethod or defrule
 that calls a function defined later. Ferric accepts it if a later form of the
 same load defines that function: it sets the caller aside and defines it right
 after that form, as if it had been written there. Nothing evaluated in between
-can use the caller, a previous deffunction of its name is dropped at once as for
-a [rejected body](#rejected-redefinitions), and a rule set aside this way is
+can use the caller, or a relation that only the caller names after the missing
+function. A previous deffunction of its name is dropped at once as for a
+[rejected body](#rejected-redefinitions), and a rule set aside this way is
 installed after the rules it was written before. If another form defines the
 same deffunction, defrule or method while one is set aside, the newer definition
 stands, as in CLIPS. `ferric run` scripts and the REPL load each form
@@ -629,7 +630,11 @@ or a nonempty multifield of symbols. Restrictions evaluate in source order
 before traversal, including for an empty query or an early `any-factp` result.
 Alternatives retain their order and duplicates. Each alternative visits live
 facts in assertion order, with the last member varying fastest. An immediate
-query sees facts its bodies assert and skips facts they retract;
+query sees facts its bodies assert and skips facts they retract. As in CLIPS 6.30,
+it goes on from a retracted fact to the one that followed it when it was
+retracted. A body that retracts or modifies the last fact of its template
+therefore ends that template's part of the query, even if it asserts another
+fact afterwards, while a fact it asserts before the retraction is still visited.
 `delayed-do-for-all-facts` selects every tuple before it runs a body, and its
 members keep their slot values after a body retracts them. Predicates and
 bodies can read `?f:slot`, and bodies can `retract`, `modify` or `duplicate`
@@ -979,7 +984,13 @@ TRUE)`, so it stores the `z` above, where Ferric stops the rule. A `deffacts`
 with such a value loads, and then fails each `(reset)` as an
 [evaluation error](#semantics) does.
 
-`(default <expression> ...)` evaluates once when the template is registered.
+`(default <expression> ...)` evaluates once when the template is registered. As in
+CLIPS 6.30, a fact that leaves out a slot whose static default is a fact address,
+or a multifield with one, is refused in some places: a `deffacts` with it does not
+load (`[PRNTUTIL6]`), `assert-string` (`[PRNTUTIL6]`) and `eval` (`[STRNGFUN2]`)
+stop the evaluation, and `load-facts` takes it for the end of the file. This
+includes the `<Dummy Fact>` that a `(type FACT-ADDRESS)` slot has by default.
+Supply the slot, use `default-dynamic`, or assert the fact from a rule.
 `(default-dynamic <expression> ...)` evaluates whenever an assertion omits that
 slot. Supplying a slot suppresses its dynamic default; `modify` and `duplicate`
 preserve unmodified source values. Function calls in a dynamic default resolve
@@ -1380,7 +1391,11 @@ its defglobal to exist already.
 
 ### Mutation via bind
 
-- `(bind ?*name* <value>)` updates an existing global variable.
+- `(bind ?*name* <value>)` updates an existing global variable. As in CLIPS,
+  `(bind ?*name* <value> <value> ...)` stores all fields of the values as one
+  multifield, and `(bind ?*name*)` evaluates the initializer again, with its
+  output, and stores the result. Each returns what it stored. An error among
+  several values leaves an empty multifield, and one in the initializer `FALSE`.
 - A global target must already exist; global `bind` does not create a new global.
 - Globals are accessible from rule RHS actions and function bodies.
 
@@ -1455,13 +1470,19 @@ the return value; an empty body returns `FALSE`. `(return)` and
 `(return <expression>)` immediately unwind the current deffunction or
 generic-method call; an inner callable's return does not
 unwind its caller. A top-level return is an evaluation error. On a rule RHS,
-`return` follows CLIPS behavior and stops only the remaining actions in that
-activation.
+`return`, with or without a value, skips the remaining actions and, as in CLIPS,
+removes the topmost entry of the rule's module from the
+[focus stack](#focus-stack).
 
 Loop bodies support `break`, which exits their nearest loop and continues the
 current call. Unknown function calls in deffunction and method bodies are
 load errors; see [Source Order](#source-order) for calls to a function that is
 defined later.
+
+The number of arguments of a deffunction call is checked when the call is
+loaded, in every construct and in `eval` and `assert-string` source, and a wrong
+one rejects the construct (`[ARGACCES4]`). A call with an `expand$` argument is
+checked when it runs.
 
 Bodies evaluate ordinary expressions and engine effects, including assertions,
 retraction, modification, duplication, action fact queries, halt, focus, and
@@ -1471,7 +1492,8 @@ values. Read-only matching contexts do not permit engine mutation.
 ### Module Scoping
 
 - Functions are registered in their defining module.
-- Cross-module calls require `import`/`export`:
+- Calls from another module require `import`/`export`. As in CLIPS, a call with a
+  qualified name, such as `(UTILS::square 5)`, requires only the export:
 
 ```clp
 (defmodule UTILS (export deffunction ?ALL))
@@ -1603,10 +1625,18 @@ makes its method never applicable. In particular, an `ADDRESS`, `PRIMITIVE`
 or `OBJECT` restriction does not match a fact address in Ferric, although
 CLIPS 6.30 matches it.
 
+As in CLIPS, a restriction rejects its method at load if it names anything but a
+system class (`[GENRCPSR14]`), a class twice (`[GENRCPSR11]`), or a class together
+with one of its superclasses, in either order (`[GENRCPSR15]`). Class names are
+case-sensitive.
+
 A parameter query follows its optional type restrictions. It is a function
 call or a global variable such as `((?x INTEGER ?*enabled*))`; a global is
 read again at each dispatch. A query can reference any method parameter,
-including later ones: all arguments are bound before queries run. Queries
+including later ones: all arguments are bound before queries run. In a query,
+`?current-argument` is the argument being tested, as in
+`((?x INTEGER (> ?current-argument 1)))`; for a wildcard it is each single argument
+in turn. Elsewhere that name is an ordinary variable. Queries
 use CLIPS truthiness and are evaluated only as dispatch searches for the next
 applicable method. For each candidate, dispatch walks
 the arguments left to right: it checks the argument's type and then runs its
@@ -1696,7 +1726,8 @@ first and keeps the second as written.
 ### Module Scoping
 
 Generic functions are module-scoped and follow the same import/export
-visibility rules as deffunctions.
+visibility rules as deffunctions, including which names
+[conflict](#exportimport).
 
 ### Interaction with deffunction
 
@@ -1744,6 +1775,45 @@ CLIPS does. `?NONE` stands for no construct. Another type, a type without a name
 `?ALL` or `?NONE`, and anything beside `?ALL` or `?NONE` reject the `defmodule`,
 which then does not become current.
 
+As in CLIPS, a module can be defined only once: a second `defmodule` for it is
+rejected (`[CSTRCPSR4]`) and changes neither the module nor the current one. Only
+`MAIN` can be defined again, until it has an import or export list, and once more
+after `clear`.
+
+No module may see two definitions of one name and kind, whether it defines one of
+them, imports them from two modules, or exports one to a module that has the
+other. As in CLIPS, the later definition is rejected (`[CSTRCPSR3]`) and leaves
+nothing behind:
+
+```clp
+(defmodule A (export ?ALL))
+(deffunction A::f () a)
+(defmodule B (import A ?ALL))
+(deffunction B::f () b) ; [CSTRCPSR3] Cannot define deffunction f ...
+```
+
+- The order does not matter: `A::f` is rejected if `B::f` came first, even if
+  nothing calls either.
+- Each variable of a `defglobal` is checked in turn. Those before the conflict
+  stay defined.
+- A `defmethod` creates or extends the generic function of its own module, so it
+  cannot extend an imported one.
+- A `defmodule` whose imports reach two definitions of a name is rejected as a
+  whole. If there are several such names, Ferric may report another one than CLIPS.
+- An ordered relation counts as a deftemplate of each module that uses it in a
+  pattern or fact without seeing one of that name. After a fact `(p 1)` in the
+  importing module B, a pattern `(p ?x)` in A is rejected. Let one module declare
+  such relations, by using them before the modules that import them do. A rejected
+  construct still declares the relations that CLIPS reads before the error; an
+  unbound variable is an error only once all is read.
+- Only defining `MAIN` again can import a name that `MAIN` itself has. Neither
+  definition can then be replaced. In `MAIN`, the plain name goes on meaning its
+  own one; CLIPS rejects it as ambiguous.
+- A module cannot define a deffunction named after a defgeneric that it imports
+  (`[DFFNXPSR5]`), nor a defgeneric named after a deffunction (`[GENRCPSR4]`). It
+  may come to see both in other ways. A call then runs the defgeneric, while
+  `funcall` and `sort` choose the deffunction.
+
 ### Module-Qualified Names
 
 Constructs can be defined and referenced with `MODULE::name` syntax:
@@ -1778,6 +1848,9 @@ A portable program imports the construct and writes `reading` and `?*base-value*
 - Only rules in the current focus-stack module are eligible to fire.
 - When a module's agenda is empty, it is popped and the next module resumes. A
   run that stops early, `step` included, has popped such modules too.
+- A `return` on the RHS of a rule removes the topmost entry of the rule's own
+  module, even below another one. If the actions leave the stack empty, the run
+  focuses on `MAIN` again before it looks for the next rule.
 
 ### Current Module
 
@@ -1789,7 +1862,7 @@ Constructs loaded without a module, dynamic source (`build`, `eval`,
 its defglobals included, stays bound to the module that defines it.
 
 - `defmodule` selects its module, and so does a construct with a module-qualified
-  name; `reset` and `clear` select `MAIN`.
+  name; `reset` and `clear` select `MAIN`. `set-current-module` selects any.
 - `focus`, an auto-focus push and the host focus APIs select the focused module,
   even if it is already on top. Popping a focus selects the one below it, and a
   run that stops with modules left in the focus stack selects the top one.
@@ -1815,7 +1888,9 @@ same-module unused-template replacement retain their behavior.
 ### Facts Are Global
 
 Facts exist in a single global working memory. Module scoping affects only
-which rules are eligible to fire, not which facts are visible.
+which rules are eligible to fire, not which facts are visible. Modules that each
+declare an ordered relation of one name share its facts, unlike in CLIPS, and
+`facts` and `save-facts` include all of them for each of these modules.
 
 ---
 
@@ -2113,6 +2188,15 @@ argument #1 to be of type function without specialized parser` and returns
 FALSE, so a computed call cannot return from a function, end a loop or bind a
 variable.
 
+CLIPS 6.30 checks the argument count of a system function when it parses a
+direct call, but not in a `funcall`, and so does Ferric. Functions that can work
+with another count do: `(funcall +)` is `0`, `(funcall str-cat)` is `""`,
+`(funcall < 3)` is `TRUE`, and `(funcall first$ (create$ a) b)` ignores the `b`.
+`undefrule`, `undeffacts` and `ppdefrule` print an `[ARGACCES4]` notice and return
+no value. The others, such as `abs`, check the count themselves and stop the
+evaluation. For a deffunction, a wrong count prints `[ARGACCES4]` and `[MISCFUN4]`
+notices, and the call returns FALSE.
+
 ### Construct Introspection
 
 | Functions | Result |
@@ -2149,7 +2233,7 @@ not a SYMBOL stops the rule.
 |----------|----------|
 | `eval` | Evaluate the first expression in a STRING or SYMBOL and return its value |
 | `build` | Load the first construct in a STRING or SYMBOL; return TRUE or FALSE |
-| `assert-string`, `str-assert` | Assert the first fact in a STRING; return its address or FALSE for a suppressed duplicate |
+| `assert-string`, `str-assert` | Assert the first fact in a STRING; return its address, or FALSE for a suppressed duplicate or, with a notice, a [conflicting](#exportimport) relation |
 | `seed` | Set the random stream from one INTEGER seed; returns VOID |
 | `random` | Return an INTEGER, optionally within inclusive INTEGER bounds |
 | `time` | Return wall-clock seconds since the Unix epoch as a FLOAT |
@@ -2334,12 +2418,13 @@ The templates must already exist when loading their facts. A file that cannot
 be opened, a symbol `save-facts` mode other than `local` or `visible`, and a
 template selector that is not a symbol or names no matching template return
 `FALSE` and write a diagnostic, and evaluation continues. As in CLIPS, a lexical
-(such as an unterminated string), syntax, template, or value error in a fact
-file and a `save-facts` mode that is not a symbol stop the enclosing evaluation
-(an RHS halts the run); facts loaded before the bad one stay asserted. The first
-standalone token that does not open a fact, such as a word, number, string, or
-stray `)`, quietly ends the file, even before a later lexical error:
-`load-facts` returns `TRUE` and ignores the rest. Saving escapes strings for reloading; fact
+(such as an unterminated string), syntax, template, or value error within a fact
+of the file and a `save-facts` mode that is not a symbol stop the enclosing
+evaluation (an RHS halts the run); facts loaded before the bad one stay asserted.
+The first standalone token that does not open a fact, such as a word, number,
+string, or stray `)`, quietly ends the file: `load-facts` returns `TRUE` and
+ignores the rest. So does a character that starts no token, and an unterminated
+string between two facts, which prints a `[SCANNER1]` notice. Saving escapes strings for reloading; fact
 addresses remain the lossy quoted representation described above.
 
 `printout` writes a top-level STRING without quotes, and a multifield in
@@ -2467,8 +2552,12 @@ the live event queue or observation setting.
 
 | Function | Description |
 |----------|-------------|
-| `get-focus` | Return the current focus module name |
+| `get-focus` | Return the name of the module on top of the focus stack, or `FALSE` for an empty stack, as after a run that ended by itself |
 | `get-focus-stack` | Return the focus stack as a multifield |
+| `pop-focus` | Remove the top of the focus stack and return its module name, or `FALSE` for an empty stack |
+| `clear-focus-stack` | Remove every entry of the focus stack; return no value |
+| `get-current-module` | Return the name of the [current module](#current-module) |
+| `set-current-module` | Make a module current and return the name of the previous one; an unknown name prints `[PRNTUTIL1]` and changes nothing |
 | `get-strategy` | Return the current conflict-resolution strategy symbol |
 | `set-strategy` | Select `depth`, `breadth`, `lex`, or `mea`, reorder pending activations, and return the previous strategy (see [Conflict Resolution Strategies](#conflict-resolution-strategies)) |
 | `watch` | Trace `facts`, `rules`, or `all`; other CLIPS 6.30 items are accepted no-ops; return no value |

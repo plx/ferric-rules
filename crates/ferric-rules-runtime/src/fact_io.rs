@@ -197,12 +197,13 @@ impl<'a, F: Fn(ModuleId, &str) -> bool> FactFilter<'a, F> {
                     .or_insert_with_key(|relation| {
                         let raw = engine.resolve_core_symbol(*relation).unwrap_or("???");
                         let local = raw.rsplit("::").next().unwrap_or(raw);
-                        let owner = engine
-                            .template_declarations
-                            .iter()
-                            .find(|(_, name)| name == local)
-                            .map_or(ModuleId(0), |(owner, _)| *owner);
-                        accepts(owner, local)
+                        // The modules that declare a relation share its facts. MAIN
+                        // has one whose name is no valid qualified name, since that
+                        // is not declared.
+                        engine.template_declaration_owners.get(local).map_or_else(
+                            || accepts(ModuleId(0), local),
+                            |owners| owners.iter().any(|owner| accepts(*owner, local)),
+                        )
                     })
             }
         }

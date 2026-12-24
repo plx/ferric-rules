@@ -6,7 +6,7 @@
 use ferric_rules_core::{AlphaEntryType, RuleId, TemplateId};
 use ferric_rules_parser::{ActionExpr, FunctionCall};
 
-use crate::actions::CompiledTestCondition;
+use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
 use crate::engine::{rule_index_get, Engine};
 use crate::evaluator::RuntimeExpr;
 use crate::fact_initializer::{PreparedFact, RuntimeExpressions};
@@ -15,6 +15,15 @@ use crate::query_targets::QueryTarget;
 
 impl Engine {
     pub(crate) fn template_is_in_use(&self, id: TemplateId) -> bool {
+        let local_name = Self::template_ref_parts(&self.template_defs[id].name).1;
+        let rule_uses = |info: &CompiledRuleInfo, module: ModuleId| {
+            info.actions
+                .iter()
+                .any(|action| self.call_uses_template(&action.call, module, id))
+                || self
+                    .salience_expression_naming(info, local_name, module)
+                    .is_some_and(|salience| self.expr_uses_template(&salience, module, id))
+        };
         if self.active_templates.contains(&id)
             || self
                 .active_query_targets
@@ -47,11 +56,10 @@ impl Engine {
                     )
                 })
             // A rule that removed itself keeps running its actions.
-            || self.active_rules.iter().any(|(module, info)| {
-                info.actions
-                    .iter()
-                    .any(|action| self.call_uses_template(&action.call, *module, id))
-            })
+            || self
+                .active_rules
+                .iter()
+                .any(|(module, info)| rule_uses(info, *module))
         {
             return true;
         }
@@ -60,9 +68,7 @@ impl Engine {
             let rule = RuleId(u32::try_from(index).expect("rule index fits its ID"));
             let module = *rule_index_get(&self.rule_modules, rule)
                 .expect("compiled rule has an owning module");
-            info.actions
-                .iter()
-                .any(|action| self.call_uses_template(&action.call, module, id))
+            rule_uses(info, module)
                 || info.test_conditions.iter().any(|condition| {
                     let CompiledTestCondition::Expr(expression) = condition;
                     RuntimeExpressions::new(expression).any(|expression| {

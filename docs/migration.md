@@ -91,14 +91,15 @@ bodies now fail during loading, including calls in branches that never execute.
 Forward references within a load remain supported (see
 [the source-order changes](#pre-10-source-order-loading)).
 
-Calls to a deffunction or generic from rule RHS actions, function and method
-bodies, and method queries now fail during loading unless the callable is
-visible in the calling module: defined there, or exported by its module and
+Unqualified calls to a deffunction or generic from rule RHS actions, function
+and method bodies, and method queries now fail during loading unless the callable
+is visible in the calling module: defined there, or exported by its module and
 imported by the caller (see [Export/Import](compatibility.md#exportimport)).
 Previously the loader accepted an unqualified call to a callable defined in
-any module. Module-qualified calls such as `(OTHER::f)` to a nonexistent
-module or callable also fail during loading instead of at run time. Add the missing
-`export`/`import` declarations to programs that relied on the old lookup.
+any module. A module-qualified call such as `(OTHER::f)` needs only the export; one
+to a nonexistent module or callable also fails during loading instead of at run
+time. Add the missing `export`/`import` declarations to programs that relied on
+the old lookup.
 
 A rule that binds the variable of a surrounding `loop-for-count`, `progn$` or
 `foreach` is now a load error, in its actions and conditions, as in CLIPS and as
@@ -180,6 +181,9 @@ These used to load and fail, or silently never match, when they ran:
   system function (`[DFFNXPSR1]`, `[DFFNXPSR2]`, `[GENRCPSR3]`, `[GENRCPSR16]`).
   Its calls used to run the built-in. A defmethod for a function that CLIPS lets
   methods overload, such as `+`, is rejected as unsupported; rename the generic.
+- A deffunction or defmethod named `get-current-module`, `set-current-module`,
+  `pop-focus` or `clear-focus-stack`. Ferric now has these CLIPS functions; remove
+  a definition that stood in for one.
 - A deffunction with two parameters of the same name (`[PRCCODE7]`).
 - A built-in call whose argument is another built-in call with an unsuitable
   result type, such as `(+ 1 (str-cat a))` (`[ARGACCES5]`), and a
@@ -203,6 +207,27 @@ These used to load and fail, or silently never match, when they ran:
 
 - A `:` between a variable and a call, such as `(a ?x:(> ?x 1))`. A pattern used to
   take it for a second field and never match. Write `?x&:(> ?x 1)` for a predicate.
+
+- A deffunction call with a wrong number of arguments (`[ARGACCES4]`), unless
+  `expand$` supplies some of them.
+- A `defmethod` whose parameter restriction names an unknown class
+  (`[GENRCPSR14]`), one class twice (`[GENRCPSR11]`), or a class and one of its
+  superclasses (`[GENRCPSR15]`), such as `(?x NUMBER INTEGER)`.
+- A second `defmodule` for a module (`[CSTRCPSR4]`). It used to replace the
+  import and export lists and make the module current. Only `MAIN` can be defined
+  again, until it has an import or export list. To return to a module, define the
+  next construct with its qualified name, such as `(defrule A::r ...)`.
+- A deftemplate, defglobal, deffunction, defgeneric, defmethod or defmodule by
+  which some module sees two definitions of one name (`[CSTRCPSR3]`), and a
+  pattern or fact that does so for an ordered relation. Local definitions used to
+  hide imported ones, and a call of a name imported twice failed when it ran.
+  Rename one definition, or export and import only the names that are needed. See
+  [Export/Import](compatibility.md#exportimport).
+- A deffunction named after an imported defgeneric (`[DFFNXPSR5]`), and a
+  defgeneric or defmethod named after an imported deffunction (`[GENRCPSR4]`).
+- A `deffacts` with a fact that leaves out a slot whose static default is a fact
+  address (`[PRNTUTIL6]`), such as a `(type FACT-ADDRESS)` slot without a default.
+  Supply the slot.
 
 These used to load, and such rules could fire. CLIPS rejects them too:
 
@@ -240,9 +265,11 @@ A rule may now read a local above its `bind`, which was rejected before. In a
 what the loop body reads, but sets a local that lasts after the loop. A
 deffunction or defgeneric named `atan2`, `ceiling`, `floor` or `println` now
 replaces the Ferric built-in of that name, which CLIPS 6.30 does not have; calls
-used to run the built-in. Loading no longer looks into `(create$ ...)` in a slot:
-a fragment that violates the slot's constraints is reported when the fact is
-built, so an unused `default-dynamic` or a rule that never fires may hold one.
+used to run the built-in. Where a module sees both a deffunction and a
+defgeneric of one name, a call now runs the defgeneric. Loading no longer looks
+into `(create$ ...)` in a slot: a fragment that violates the slot's constraints
+is reported when the fact is built, so an unused `default-dynamic` or a rule that
+never fires may hold one.
 
 ## Expression effects and source lifecycle
 
@@ -425,9 +452,16 @@ engines that do not use it. See
   `EngineError.native` with code 16.
 - In `ferric-rules-core`, `ReteNetwork::set_partial_match_limit` sets the limit.
 
+## Pre-1.0 snapshot schema 22
+
+Snapshots are written with schema 22. Schema 21 snapshots are rejected with
+`UnsupportedVersion(21)` because ASCII symbols and strings are now stored as text
+instead of arrays of numbers, and because the stored declarations of ordered
+relations now name every module that uses one.
+
 ## Pre-1.0 snapshot schema 21
 
-Snapshots are written with schema 21. Schema 20 snapshots are rejected with
+Schema 20 snapshots are rejected with
 `UnsupportedVersion(20)` because the engine configuration now stores the limit on
 partial matches, which a restored engine keeps.
 
@@ -564,6 +598,10 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
   `(data ?x)` no longer matches `(data 1 2)`. Use `$?` to match the rest.
 - A multislot pattern matches the whole multislot: `(tags ?t)` needs exactly
   one value. Use `(tags $? ?t $?)` to match any member.
+- An immediate fact query whose body retracts or modifies the last fact of its
+  template ends there. It previously went on to a fact that the body asserted
+  afterwards, so `(do-for-all-facts ((?c counter)) TRUE (modify ?c (n (+ ?c:n 1))))`
+  ran until the iteration limit.
 - `sort` asks its predicate whether two fields should be exchanged, so
   `(sort > ...)` sorts ascending and `(sort < ...)` descending.
 - `string-to-field`, `explode$` and `read` use the CLIPS field scanner: a
@@ -772,6 +810,14 @@ silent before and still return the same values:
   returns `FALSE` without evaluating the values to sort. These calls previously
   stopped the rule, except that a qualified name could sort and a predicate with
   the wrong parameter count returned `()` when there was nothing to compare.
+- `funcall` with a wrong argument count for a deffunction prints `[ARGACCES4]` and
+  `[MISCFUN4]` and returns `FALSE`; the same for `undefrule`, `undeffacts` and
+  `ppdefrule` prints `[ARGACCES4]`. Many other built-ins now run with a count that a
+  direct call rejects: `(funcall +)` is `0`. All of these previously stopped the
+  rule.
+- `load-facts` ends the file at a lexical error between two facts and returns
+  `TRUE`, printing `[SCANNER1]` for an unterminated string. It previously stopped
+  the rule.
 
 ## Pre-1.0 retract targets
 
@@ -879,6 +925,11 @@ the focused module current, as in CLIPS (see
   MAIN first, to work in MAIN.
 - A run that stops early, `step` included, pops the focuses that have nothing
   left to fire, so `get_focus_stack()` may be shorter, or empty, afterwards.
+- `(return)` on the RHS of a rule also removes the topmost entry of the rule's
+  module from the focus stack, so that module's other rules wait until it is
+  focused again. It previously only ended the RHS. To skip the remaining actions
+  without leaving the module, put them in an `if`.
+- `(get-focus)` returns `FALSE` for an empty focus stack, not `MAIN`.
 - A test CE resolves a computed template or function name in the module of the
   rule, callable or `deffacts` that changed the fact, instead of its rule's
   module. Its globals are its rule's, which `ferric run` previously looked up in
@@ -1232,13 +1283,14 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 21); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 22); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
   schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13,
-  schema-14, schema-15, schema-16, schema-17, schema-18, schema-19 and schema-20
-  snapshots are rejected explicitly. Export durable application data through the
-  producing version before upgrading; see [snapshots.md](snapshots.md).
+  schema-14, schema-15, schema-16, schema-17, schema-18, schema-19, schema-20
+  and schema-21 snapshots are rejected explicitly. Export durable application
+  data through the producing version before upgrading; see
+  [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.
   Python `None`, Node `null`, and Swift `.void` cannot be stored in facts.

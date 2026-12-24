@@ -1,0 +1,7 @@
+[ARGACCES4] Function one expected exactly 1 argument(s)
+[MISCFUN4] Function funcall called with the wrong number of arguments for deffunction one
+FALSE
+[ARGACCES4] Function some expected at least 1 argument(s)
+[MISCFUN4] Function funcall called with the wrong number of arguments for deffunction some
+FALSE
+(1)(1 2 3)1

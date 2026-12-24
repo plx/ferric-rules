@@ -281,11 +281,26 @@ fn dynamic_source(
             }
         }
     };
-    let expression = ctx
-        .engine
-        .prepare_eval_expression(&expression, module)
-        .map_err(|error| failure(name, &error, span))?;
-    eval_detached(ctx, module, &std::sync::Arc::new(expression))
+    let expression = match ctx.engine.prepare_eval_expression(&expression, module) {
+        Ok(expression) => std::sync::Arc::new(expression),
+        // Of its other parse errors, CLIPS's assert-string goes on after this one.
+        Err(LoadError::Compile(reason)) if name != "eval" && reason.starts_with("[CSTRCPSR3] ") => {
+            let conflict = Engine::definition_notice(&reason).unwrap_or(&reason);
+            evaluator::notice(ctx, format!("\n{conflict}\n"));
+            return Ok(boolean(ctx, false));
+        }
+        Err(error) => return Err(failure(name, &error, span)),
+    };
+    if ctx.engine.expression_inserts_address(&expression, module) {
+        let reason = if name == "eval" {
+            "[STRNGFUN2] Some variables could not be accessed by the eval function"
+        } else {
+            "[PRNTUTIL6] Local variables can not be accessed by the assert-string function"
+        };
+        let reason = format!("{reason}: a slot that a fact omits defaults to a fact address");
+        return Err(failure(name, &reason, span));
+    }
+    eval_detached(ctx, module, &expression)
 }
 
 /// Why `assert-string` does not evaluate a fact.
@@ -453,14 +468,11 @@ pub(crate) fn load_source(
         return Ok(true);
     };
     for error in errors {
-        let text = match error {
-            crate::LoadError::Compile(reason)
-                if crate::Engine::is_active_definition_error(&reason) =>
-            {
-                reason
-            }
-            error => error.to_string(),
+        let notice = match &error {
+            crate::LoadError::Compile(reason) => crate::Engine::definition_notice(reason),
+            _ => None,
         };
+        let text = notice.map_or_else(|| error.to_string(), ToOwned::to_owned);
         evaluator::notice(ctx, format!("{text}\n"));
     }
     Ok(false)

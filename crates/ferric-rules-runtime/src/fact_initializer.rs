@@ -12,6 +12,7 @@ use crate::engine::{Engine, FactIdentity};
 use crate::evaluator::{self, EvalContext, RuntimeExpr};
 use crate::loader::{LoadError, TemplateLookupError};
 use crate::modules::ModuleId;
+use crate::query_source_order::Source;
 use crate::variable_validation::CheckedReads;
 
 /// Fact identity is fixed when a definition is registered. Values are evaluated
@@ -162,7 +163,10 @@ pub(crate) fn expression_span(expression: &ActionExpr) -> Span {
     }
 }
 
-fn fact_expression(value: &FactValue, literal_only: bool) -> Result<ActionExpr, LoadError> {
+pub(crate) fn fact_expression(
+    value: &FactValue,
+    literal_only: bool,
+) -> Result<ActionExpr, LoadError> {
     match value {
         FactValue::Literal(literal) => Ok(ActionExpr::Literal(literal.clone())),
         FactValue::Variable(name, span) if !literal_only => {
@@ -390,13 +394,19 @@ impl Engine {
         expressions: &[ActionExpr],
         module: ModuleId,
     ) -> Result<Vec<RuntimeExpr>, LoadError> {
-        expressions
-            .iter()
-            .map(|expression| {
-                self.validate_source_default_control(expression, module, "template default")?;
-                self.prepare_field(expression, module, false)
-            })
-            .collect()
+        self.reading(Source::Expressions(expressions), module, |engine| {
+            expressions
+                .iter()
+                .map(|expression| {
+                    engine.validate_source_default_control(
+                        expression,
+                        module,
+                        "template default",
+                    )?;
+                    engine.prepare_field(expression, module, false)
+                })
+                .collect()
+        })
     }
 
     pub(crate) fn prepare_eval_expression(
@@ -404,12 +414,13 @@ impl Engine {
         expression: &ActionExpr,
         module: ModuleId,
     ) -> Result<RuntimeExpr, LoadError> {
-        self.declare_expression_query_order(std::iter::once(expression), module)?;
-        self.validate_source_default_control(expression, module, "eval")?;
         // As when loading source, parsing an assertion declares its implied
         // template, whether or not the assertion runs.
-        self.declare_expression_templates(expression, module);
-        self.prepare_field(expression, module, false)
+        let source = Source::Expressions(std::slice::from_ref(expression));
+        self.reading(source, module, |engine| {
+            engine.validate_source_default_control(expression, module, "eval")?;
+            engine.prepare_field(expression, module, false)
+        })
     }
 
     /// Host root expressions and defglobal initializers have fresh, mutable
@@ -424,8 +435,24 @@ impl Engine {
         context: &str,
         top_level: bool,
     ) -> Result<RuntimeExpr, LoadError> {
-        self.check_asserted_facts(expression, module)?;
-        self.declare_expression_query_order(std::iter::once(expression), module)?;
+        let source = if top_level {
+            Source::Command(expression)
+        } else {
+            Source::Expressions(std::slice::from_ref(expression))
+        };
+        self.reading(source, module, |engine| {
+            engine.check_asserted_facts(expression, module)?;
+            engine.prepare_declared_root(expression, module, context, top_level)
+        })
+    }
+
+    fn prepare_declared_root(
+        &mut self,
+        expression: &ActionExpr,
+        module: ModuleId,
+        context: &str,
+        top_level: bool,
+    ) -> Result<RuntimeExpr, LoadError> {
         self.validate_source_default_control(expression, module, context)?;
         crate::callable_validation::validate_iterator_binds_with_templates(
             std::slice::from_ref(expression),
@@ -439,6 +466,9 @@ impl Engine {
         .map_err(|(span, message)| invalid_at(span, &message))?;
         self.validate_expression_query_declarations(expression, module, None)?;
         self.validate_fact_mutations(vec![expression], module, top_level)?;
+        if !top_level {
+            self.validate_global_references(vec![expression], module, false)?;
+        }
         crate::variable_validation::check_body(
             self,
             module,
@@ -553,20 +583,30 @@ impl Engine {
         module: ModuleId,
         allow_local_reads: bool,
     ) -> Result<PreparedFact, LoadError> {
-        self.declare_implicit_template(name, module);
-        self.declare_expression_query_order(fields, module)?;
-        for expression in fields {
-            self.declare_expression_templates(expression, module);
-        }
+        self.declare_implicit_template(name, module)
+            .map_err(LoadError::Compile)?;
         let relation = self
             .symbol_table
             .intern_symbol(name, self.config.string_encoding)
             .map_err(|error| LoadError::Engine(error.into()))?;
-        let fields = fields
-            .iter()
-            .map(|expression| self.prepare_field(expression, module, allow_local_reads))
-            .collect::<Result<Vec<_>, _>>()?;
+        let fields = self.prepare_fields(fields, module, allow_local_reads)?;
         Ok(PreparedFact::Ordered { relation, fields })
+    }
+
+    /// Declare the relations that the fields of a fact or slot name, and
+    /// prepare them.
+    fn prepare_fields(
+        &mut self,
+        fields: &[ActionExpr],
+        module: ModuleId,
+        allow_local_reads: bool,
+    ) -> Result<Vec<RuntimeExpr>, LoadError> {
+        self.reading(Source::Expressions(fields), module, |engine| {
+            fields
+                .iter()
+                .map(|expression| engine.prepare_field(expression, module, allow_local_reads))
+                .collect()
+        })
     }
 
     fn prepare_template_initializer(
@@ -584,10 +624,6 @@ impl Engine {
             .map(ActionExpr::FunctionCall)
             .collect();
         let validated = self.validate_asserted_slots(&template, &overrides, &span)?;
-        self.declare_expression_query_order(
-            validated.iter().flat_map(|(_, slot)| &slot.args),
-            module,
-        )?;
         let assigned: HashSet<_> = validated.iter().map(|(index, _)| *index).collect();
         for (index, default) in template.defaults.iter().enumerate() {
             if !assigned.contains(&index) && template.dynamic_defaults[index].is_none() {
@@ -599,11 +635,7 @@ impl Engine {
         let slots = validated
             .into_iter()
             .map(|(index, slot)| {
-                let fields = slot
-                    .args
-                    .iter()
-                    .map(|expression| self.prepare_field(expression, module, allow_local_reads))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let fields = self.prepare_fields(&slot.args, module, allow_local_reads)?;
                 Ok((index, fields))
             })
             .collect::<Result<Vec<_>, LoadError>>()?;

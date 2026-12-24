@@ -9,6 +9,7 @@
 
 use ferric_rules_parser::{ActionExpr, FunctionCall, LiteralKind, SlotValueType, Span};
 
+#[allow(clippy::too_many_lines)] // One table of restriction strings.
 fn restrictions(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "+" | "-" | "*" | "/" | "div" | "min" | "max" | ">" | "<" | ">=" | "<=" | "=" | "!="
@@ -28,9 +29,12 @@ fn restrictions(name: &str) -> Option<&'static [u8]> {
         | "instance-namep"
         | "multifieldp"
         | "set-fact-duplication" => b"11",
-        "symbol-to-instance-name" | "undefrule" | "undeffacts" | "ppdefrule" | "set-strategy" => {
-            b"11w"
-        }
+        "symbol-to-instance-name"
+        | "undefrule"
+        | "undeffacts"
+        | "ppdefrule"
+        | "set-strategy"
+        | "set-current-module" => b"11w",
         "instance-name-to-symbol" => b"11p",
         "evenp" | "oddp" | "setgen" | "seed" => b"11i",
         "str-cat" | "sym-cat" | "printout" => b"1*",
@@ -42,6 +46,9 @@ fn restrictions(name: &str) -> Option<&'static [u8]> {
         | "get-focus"
         | "get-focus-stack"
         | "list-focus-stack"
+        | "pop-focus"
+        | "clear-focus-stack"
+        | "get-current-module"
         | "pi"
         | "halt"
         | "reset"
@@ -208,6 +215,9 @@ fn result_types(name: &str) -> Option<ValueTypes> {
         | "close"
         | "focus"
         | "get-focus"
+        | "pop-focus"
+        | "get-current-module"
+        | "set-current-module"
         | "gensym"
         | "gensym*"
         | "get-strategy"
@@ -246,15 +256,16 @@ fn result_types(name: &str) -> Option<ValueTypes> {
         | "get-defglobal-list"
         | "get-defrule-list" => T::MULTIFIELD,
         "printout" | "retract" | "halt" | "reset" | "clear" | "run" | "facts" | "agenda"
-        | "rules" | "list-defrules" | "list-focus-stack" | "refresh-agenda" | "ppdefrule"
-        | "undefrule" | "undeffacts" | "watch" | "unwatch" | "seed" => T::VOID,
+        | "rules" | "list-defrules" | "list-focus-stack" | "clear-focus-stack"
+        | "refresh-agenda" | "ppdefrule" | "undefrule" | "undeffacts" | "watch" | "unwatch"
+        | "seed" => T::VOID,
         _ => return None,
     })
 }
 
 /// An explicit sequence expansion settles the number and types of a call's
 /// arguments when it runs. CLIPS then knows nothing of the call's result.
-fn expands_sequence(call: &FunctionCall) -> bool {
+pub(crate) fn expands_sequence(call: &FunctionCall) -> bool {
     call.args
         .iter()
         .any(|arg| matches!(arg, ActionExpr::FunctionCall(inner) if inner.name == "expand$"))

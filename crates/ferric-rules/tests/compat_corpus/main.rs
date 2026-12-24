@@ -137,9 +137,11 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
     // printed by the program.
     const PARSER_PREFIXES: &[&[u8]] = &[
         b"[EXPRNPSR3] ",
+        b"[CSTRCPSR3] ",
         b"[PRCDRPSR2] ",
         b"[PRNTUTIL2] ",
         b"[FACTMCH1] ",
+        b"[PRNTUTIL6] ",
         b"[DRIVE1] ",
     ];
     let bytes: Vec<u8> = bytes
@@ -172,28 +174,60 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
     (output, diagnostics)
 }
 
-/// CLIPS rejects a `build` that would redefine a deftemplate or deffacts in use
-/// with CSTRCPSR4 and echoes the construct up to its module-qualified name.
-/// Return the block's length and its notice line.
+/// CLIPS rejects a `build` that would redefine a deftemplate, deffacts or
+/// defmodule in use with CSTRCPSR4, and one whose name conflicts with an import
+/// or export with CSTRCPSR3. It echoes the construct up to its name. Return the
+/// block's length and its notice line.
 fn build_notice(bytes: &[u8]) -> Option<(usize, Vec<u8>)> {
-    let is_name = |name: &[u8]| {
+    const IN_USE: (&str, &str) = ("[CSTRCPSR4] Cannot redefine ", " while it is in use.\n");
+    const CONFLICT: (&str, &str) = (
+        "[CSTRCPSR3] Cannot define ",
+        " because of an import/export conflict.\n",
+    );
+    const REJECTIONS: [((&str, &str), &str); 7] = [
+        (IN_USE, "deftemplate"),
+        (IN_USE, "deffacts"),
+        (IN_USE, "defmodule"),
+        (CONFLICT, "deftemplate"),
+        (CONFLICT, "deffunction"),
+        (CONFLICT, "defgeneric"),
+        (CONFLICT, "defglobal"),
+    ];
+    let is_name = |name: &str| {
         !name.is_empty()
             && name
-                .iter()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(byte))
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
     };
-    ["deftemplate", "deffacts"].into_iter().find_map(|kind| {
-        let message = bytes.strip_prefix(b"\n[CSTRCPSR4] Cannot redefine ")?;
-        let named = message.strip_prefix(kind.as_bytes())?.strip_prefix(b" ")?;
-        let name = &named[..named.iter().position(|&byte| byte == b' ')?];
-        let notice = build_notice_line(kind, name);
-        let echo = bytes[1..].strip_prefix(notice.as_slice())?;
-        let echo = echo.strip_prefix(format!("\nERROR:\n({kind} ").as_bytes())?;
-        let end = echo.iter().position(|&byte| byte == b'\n')?;
-        let module = echo[..end].strip_suffix(name)?.strip_suffix(b"::")?;
-        let length = bytes.len() - echo.len() + end + 1;
-        (is_name(name) && is_name(module)).then_some((length, notice))
-    })
+    if !bytes.starts_with(b"\n[CSTRCPSR") {
+        return None;
+    }
+    let end = bytes
+        .windows(9)
+        .position(|window| window == b"\nERROR:\n(")?
+        + 9;
+    let echo_end = end + bytes[end..].iter().position(|&byte| byte == b'\n')?;
+    let notice = std::str::from_utf8(&bytes[..end])
+        .ok()?
+        .strip_prefix('\n')?;
+    let echo = std::str::from_utf8(&bytes[end..echo_end]).ok()?;
+    REJECTIONS
+        .into_iter()
+        .find_map(|((opening, reason), kind)| {
+            let message = notice.strip_prefix(opening)?.strip_prefix(kind)?;
+            let name = message.strip_prefix(' ')?.split(' ').next()?;
+            let line = format!("{opening}{kind} {name}{reason}");
+            if !is_name(name) || notice != format!("{line}\nERROR:\n(") {
+                return None;
+            }
+            let echo = echo.strip_prefix(kind)?.strip_prefix(' ')?;
+            let module = match kind {
+                "defmodule" => Some(echo).filter(|echo| *echo == name),
+                "defglobal" => echo.strip_suffix(&format!(" ?*{name}* ")),
+                _ => echo.strip_suffix(name)?.strip_suffix("::"),
+            }?;
+            is_name(module).then(|| (echo_end + 1, line.into_bytes()))
+        })
 }
 
 /// The notice a recoverable build rejection is compared as.
@@ -269,15 +303,18 @@ fn diagnostic_offset(line: &[u8]) -> Option<usize> {
         b"[MULTIFUN1] ",
         b"[STRNGFUN2] ",
         b"[EXPRNPSR3] ",
+        b"[CSTRCPSR3] ",
         b"[PRCDRPSR2] ",
         b"[PRNTUTIL1] Unable to find deftemplate ",
         b"[PRNTUTIL1] Unable to find defmodule ",
         b"[PRNTUTIL2] ",
+        b"[PRNTUTIL6] ",
         b"[PRCCODE4] ",
         b"[PRCCODE5] ",
         b"[PRNTUTIL7] ",
         b"[TMPLTDEF1] ",
         b"[GENRCEXE1] ",
+        b"[GENRCEXE2] ",
         b"[GENRCEXE4] ",
         b"[GLOBLDEF1] ",
         b"[INSFUN3] ",
@@ -1225,9 +1262,20 @@ fn only_declared_diagnostics_are_allowed_in_goldens() {
 
 #[test]
 fn golden_build_notices_normalize_in_place() {
-    for kind in ["deftemplate", "deffacts"] {
-        let line = format!("[CSTRCPSR4] Cannot redefine {kind} p while it is in use.\n");
-        let block = format!("\n{line}\nERROR:\n({kind} MAIN::p\n");
+    let in_use = |kind| format!("[CSTRCPSR4] Cannot redefine {kind} p while it is in use.\n");
+    let conflict = |kind| {
+        format!("[CSTRCPSR3] Cannot define {kind} p because of an import/export conflict.\n")
+    };
+    for (line, echo) in [
+        (in_use("deftemplate"), "deftemplate MAIN::p"),
+        (in_use("deffacts"), "deffacts MAIN::p"),
+        (in_use("defmodule"), "defmodule p"),
+        (conflict("deftemplate"), "deftemplate MAIN::p"),
+        (conflict("deffunction"), "deffunction MAIN::p"),
+        (conflict("defgeneric"), "defgeneric MAIN::p"),
+        (conflict("defglobal"), "defglobal MAIN ?*p* "),
+    ] {
+        let block = format!("\n{line}\nERROR:\n({echo}\n");
         let golden = |notice: &str| format!("before{notice}<Fact-1>\n{notice}after\n");
         assert_eq!(
             normalize_clips_build_notices(golden(&block).as_bytes()),
@@ -1240,6 +1288,10 @@ fn golden_build_notices_normalize_in_place() {
         b"\n[CSTRCPSR4] Cannot redefine deffacts p while it is in use.\n\nERROR:\n(deftemplate MAIN::p\n",
         b"\n[CSTRCPSR4] Cannot redefine defrule p while it is in use.\n\nERROR:\n(defrule MAIN::p\n",
         b"\n[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.\n",
+        b"\n[CSTRCPSR4] Cannot redefine defmodule p while it is in use.\n\nERROR:\n(defmodule MAIN::p\n",
+        b"\n[CSTRCPSR3] Cannot define deftemplate p because of an import/export conflict.\n\nERROR:\n(deftemplate MAIN::q\n",
+        b"\n[CSTRCPSR3] Cannot define deffacts p because of an import/export conflict.\n\nERROR:\n(deffacts MAIN::p\n",
+        b"\n[CSTRCPSR4] Cannot redefine deffunction p while it is in use.\n\nERROR:\n(deffunction MAIN::p\n",
     ] {
         assert_eq!(normalize_clips_build_notices(near_match), near_match);
     }

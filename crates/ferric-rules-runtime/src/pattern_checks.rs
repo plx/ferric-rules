@@ -86,7 +86,7 @@ fn validate_field(
 /// Whether a field needs both one field and a multifield, negated or not. A
 /// return value counts as what its function declares, and not at all if that is
 /// unknown: CLIPS reads something arbitrary for a deffunction or generic.
-fn mixes_single_and_multifield(
+pub(crate) fn mixes_single_and_multifield(
     engine: &Engine,
     module: ModuleId,
     field: &Constraint,

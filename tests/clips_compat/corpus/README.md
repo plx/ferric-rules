@@ -1,9 +1,9 @@
 # Granular CLIPS compatibility corpus
 
 This is a systematic discovery and characterization suite for Ferric's targeted
-CLIPS subset. Its 1637 small programs progress from individual features to
+CLIPS subset. Its 1714 small programs progress from individual features to
 boundary cases and controlled interactions. Each program has a nonempty,
-CLIPS-verified output oracle. There are 1614 clean conformance cases, 374 of which
+CLIPS-verified output oracle. There are 1691 clean conformance cases, 424 of which
 reproduce a CLIPS error, and 23 active characterizations of documented
 differences: CLIPS output that is not UTF-8, malformed `format` directives,
 conditions that CLIPS decides wrongly, equal-salience ties involving identical
@@ -142,17 +142,21 @@ and retain failure artifacts as well as successful results.
     or defmodule name, the `[ARGACCES5]` notices for a `funcall` name that
     reaches no visible function or names one that CLIPS parses specially, and
     those for a `sort` predicate that reaches no function or cannot take two
-    arguments. Also the notices of `agenda`, `rules`, `undefrule`, `undeffacts`,
+    arguments, and the notices for a `funcall` with the wrong number of arguments
+    for a deffunction (`[ARGACCES4]` with `[MISCFUN4]`) or for `undefrule`,
+    `undeffacts` and `ppdefrule`. Also the notices of `agenda`, `rules`, `undefrule`, `undeffacts`,
     `ppdefrule` and `load`: `[ARGACCES5]` for a first argument of the wrong kind,
     `[PRNTUTIL1]` for a missing defrule or deffacts, `[PRNTUTIL4]` for one in
     use, and `[ARGACCES2]` for a file that `load` cannot open.
   - `recoverable_build_notices`: CLIPS's rejection of a `build` that would
-    redefine a deftemplate or deffacts in use, `[CSTRCPSR4] Cannot redefine
-    deftemplate NAME while it is in use.` with its leading newline and the
-    `ERROR:` echo of the construct up to its module-qualified name. Ferric prints
-    no echo and words a deftemplate's rejection differently, so the runner
-    compares both as one message line in place: the number, order and names of
-    rejected builds must still agree.
+    redefine a deftemplate, deffacts or defmodule in use, `[CSTRCPSR4] Cannot
+    redefine deftemplate NAME while it is in use.`, or define a deftemplate,
+    deffunction, defgeneric or defglobal in spite of an import/export conflict
+    (`[CSTRCPSR3]`), with its leading newline and the `ERROR:` echo of the
+    construct up to its name. Ferric prints no echo and words the rejection of a
+    deftemplate in use differently, so the runner compares both as one message
+    line in place: the number, order and names of rejected builds must still
+    agree.
   - `recoverable_relation_notices`: `[MODULDEF1]` and `[PATTERN1]` for an
     `assert-string` of a fact whose relation has a module qualifier or the name of
     a conditional element.

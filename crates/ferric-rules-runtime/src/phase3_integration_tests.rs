@@ -1937,19 +1937,21 @@ mod tests {
     }
 
     #[test]
-    fn test_user_function_wrong_arity_does_not_crash() {
+    fn wrong_deffunction_arity_is_a_load_error_unless_it_is_settled_later() {
         let mut engine = new_utf8_engine();
+        load_ok(&mut engine, "(deffunction add (?a ?b) (+ ?a ?b))");
+        let errors = engine
+            .load_str("(defrule test (go) => (assert (result (add 1))))")
+            .unwrap_err();
+        assert!(errors[0].to_string().contains("[ARGACCES4]"), "{errors:?}");
         load_ok(
             &mut engine,
-            r"
-            (deffunction add (?a ?b) (+ ?a ?b))
-            (defrule test (go) => (assert (result (add 1))))
-            (deffacts init (go))
-        ",
+            "(defrule test (go) => (assert (result (add (expand$ (create$ 1))))))
+             (deffacts init (go))",
         );
-        // Should not crash; the rule produces an action error but the engine continues.
+        engine.reset().unwrap();
         let _ = run_to_completion(&mut engine);
-        // No assertion needed beyond "didn't crash"
+        assert_eq!(engine.action_diagnostics().len(), 1);
     }
 
     #[test]
@@ -2455,8 +2457,9 @@ mod tests {
         let expected = [
             "template `bar` is not visible from module `C`",
             "template `yak` is not visible from module `B`",
-            "template `yak` is not visible from module `A`",
-            "template `bar` is not visible from module `A`",
+            // B and C import from A, so CLIPS finds a conflict in these two.
+            "[CSTRCPSR3] Cannot define implied deftemplate yak because",
+            "[CSTRCPSR3] Cannot define implied deftemplate bar because",
         ];
         assert_eq!(compile_messages.len(), expected.len());
         for want in expected {

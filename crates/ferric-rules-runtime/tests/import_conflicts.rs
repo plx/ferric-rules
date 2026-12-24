@@ -1,0 +1,383 @@
+//! Definitions that make a module see one name twice (CSTRCPSR3). Which programs
+//! CLIPS 6.30 rejects is covered by the `528_*` corpus cases.
+
+use ferric_rules_runtime::{Engine, EngineConfig, RunLimit};
+
+fn engine(source: &str) -> Engine {
+    let mut engine = Engine::new(EngineConfig::default());
+    engine
+        .load_str(source)
+        .unwrap_or_else(|errors| panic!("{source}: {errors:?}"));
+    engine
+}
+
+fn errors(engine: &mut Engine, source: &str) -> Vec<String> {
+    engine
+        .load_str(source)
+        .err()
+        .unwrap_or_default()
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// What evaluating and printing `expression` writes to `t`.
+fn print(engine: &mut Engine, expression: &str) -> String {
+    engine.clear_output_channel("t");
+    engine
+        .eval_str(&format!("(printout t {expression})"))
+        .unwrap_or_else(|error| panic!("{expression}: {error}"));
+    engine.get_output("t").unwrap_or_default().to_owned()
+}
+
+fn assert_refused(engine: &mut Engine, source: &str, what: &str) {
+    let errors = errors(engine, source);
+    let expected = format!("[CSTRCPSR3] Cannot define {what} because of an import/export conflict");
+    assert!(
+        matches!(errors.as_slice(), [error] if error.contains(&expected)),
+        "{source}: {errors:?}"
+    );
+}
+
+#[test]
+fn a_refused_definition_leaves_nothing_behind() {
+    let mut engine = engine(
+        "(defmodule A (export ?ALL))
+         (deffunction A::f () a)
+         (deftemplate A::t (slot x))
+         (defglobal A ?*g* = a)
+         (defmethod A::m ((?n INTEGER)) a)
+         (deffacts A::d (p 1))
+         (defmodule B (import A ?ALL))",
+    );
+    for (source, what) in [
+        ("(deffunction B::f () b)", "deffunction f"),
+        ("(deftemplate B::t (slot y))", "deftemplate t"),
+        ("(defglobal B ?*g* = b)", "defglobal g"),
+        ("(defgeneric B::m)", "defgeneric m"),
+        ("(defmethod B::m ((?n SYMBOL)) b)", "defgeneric m"),
+        ("(deftemplate B::p (slot y))", "deftemplate p"),
+    ] {
+        assert_refused(&mut engine, source, what);
+    }
+    engine.load_str("(deffunction B::look () 1)").unwrap();
+    assert_eq!(engine.current_module(), "B");
+    assert_eq!(
+        print(&mut engine, "(f) (deftemplate-slot-names t) ?*g* (m 1)"),
+        "a(x)aa"
+    );
+    assert_eq!(
+        print(&mut engine, "(get-deftemplate-list) (get-defglobal-list)"),
+        "()()"
+    );
+    // A definition of the module that has the name is no conflict.
+    engine.load_str("(deffunction A::f () again)").unwrap();
+    assert_eq!(print(&mut engine, "(f)"), "again");
+}
+
+#[test]
+fn a_refused_defmodule_does_not_exist() {
+    let mut engine = engine(
+        "(defmodule A (export ?ALL)) (defglobal A ?*g* = 1)
+         (defmodule B (export ?ALL)) (defglobal B ?*g* = 2)",
+    );
+    let errors = errors(
+        &mut engine,
+        "(defmodule C (import A ?ALL) (import B defglobal g)) (defrule C::r =>)",
+    );
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors[0].contains(
+            "[CSTRCPSR3] Cannot define defmodule C because of an import/export conflict caused by the defglobal g."
+        ) && errors[1].contains("[PRNTUTIL1] Unable to find defmodule C."),
+        "{errors:?}"
+    );
+    assert_eq!(engine.current_module(), "B");
+    engine
+        .load_str("(defmodule C (import A ?ALL) (import B deffunction ?ALL))")
+        .unwrap();
+}
+
+#[test]
+fn a_definition_that_waited_for_a_function_is_checked_again() {
+    // CLIPS has no forward references. `B::f` waits for `later`, so `A::f` comes
+    // first and `B::f` is the one refused.
+    let mut engine = Engine::new(EngineConfig::default());
+    assert_refused(
+        &mut engine,
+        "(defmodule A (export ?ALL))
+         (defmodule B (import A ?ALL))
+         (deffunction B::f () (later))
+         (deffunction A::f () a)
+         (deffunction B::later () b)",
+        "deffunction f",
+    );
+    assert_eq!(print(&mut engine, "(f) (later)"), "ab");
+}
+
+#[test]
+fn modules_that_do_not_see_each_other_share_the_facts_of_a_relation() {
+    let mut engine = engine(
+        "(defmodule A) (deffacts A::d (p 1))
+         (defmodule B) (defrule B::r (declare (auto-focus TRUE)) (p ?x) => (printout t ?x))",
+    );
+    assert_eq!(
+        print(&mut engine, "(get-deftemplate-list *)"),
+        "(MAIN::initial-fact A::p B::p)"
+    );
+    engine.clear_output_channel("t");
+    engine.reset().unwrap();
+    engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(engine.get_output("t"), Some("1"));
+    for module in ["A", "B"] {
+        engine
+            .eval_str(&format!("(set-current-module {module})"))
+            .unwrap();
+        engine.clear_output_channel("t");
+        engine.eval_str("(facts)").unwrap();
+        let listed = engine.get_output("t").unwrap_or_default();
+        assert!(listed.contains("(p 1)"), "{module}: {listed}");
+    }
+}
+
+#[test]
+fn a_host_assertion_declares_only_a_new_relation() {
+    let mut engine = engine(
+        "(defmodule A (export ?ALL))
+         (defmodule B (import A ?ALL)) (deffacts B::d (p 1))",
+    );
+    engine.load_str("(deffunction A::here () 1)").unwrap();
+    // `p` has a declaration, so a fact from the host needs none in A.
+    engine.assert_ordered("p", vec![2_i64]).unwrap();
+    engine.assert_ordered("q", vec![2_i64]).unwrap();
+    assert_eq!(
+        print(&mut engine, "(get-deftemplate-list *)"),
+        "(MAIN::initial-fact A::q B::p)"
+    );
+    assert_refused(
+        &mut engine,
+        "(defrule A::r (p ?) =>)",
+        "implied deftemplate p",
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // One table of sources.
+fn a_rejected_construct_declares_the_relations_before_the_error() {
+    // The relations are those that CLIPS 6.30 lists after the same source.
+    for (source, relations) in [
+        (
+            "(defrule r (a 1) => (assert (b 1)) (prinout t x) (assert (c 1)))",
+            "a b",
+        ),
+        ("(defrule r (a ?x&:(nofun ?x)) (b 1) =>)", "a"),
+        ("(defrule r (a 1) (p 1) (b 1) =>)", "a"),
+        ("(defrule r (a 1) (p (t 1)) (b 1) =>)", "a"),
+        ("(defrule r (a 1) (p (s 1 2)) (b 1) =>)", "a"),
+        ("(defrule r (a 1) (b (s 1)) (c 1) =>)", "a b"),
+        ("(defrule r (a 1) (b $?x&y) (c 1) =>)", "a b"),
+        ("(defrule r (a 1) (p (s ?x&$?y)) (b 1) =>)", "a"),
+        ("(defrule r (a 1) (b y&z) (c 1) =>)", "a b c"),
+        ("(defrule r (a 1) (MAIN::b (s 1)) (c 1) =>)", "a"),
+        ("(defrule r (a 1) (MAIN::b 1) (c 1) => (nofun))", "a"),
+        (
+            "(deffunction f () (assert (a 1)) (assert (MAIN::b 1)) (assert (c 1)) (nofun))",
+            "a",
+        ),
+        (
+            "(defrule r (a 1) => (assert (b (nth$ (assert (c 1))))) (assert (d 1)))",
+            "a b c",
+        ),
+        ("(defrule r (a 1) => (printout t ?x) (assert (b 1)))", "a b"),
+        (
+            "(defrule r (a 1) => (printout t ?*x*) (assert (b 1)))",
+            "a b",
+        ),
+        ("(defrule r (a 1) => (break) (assert (b 1)))", "a"),
+        ("(defrule r (a 1) (test (return 1)) (b 1) =>)", "a"),
+        (
+            "(defrule r (declare (salience (nofun (assert (a 1))))) (b 1) =>)",
+            "",
+        ),
+        (
+            "(deffunction f () (assert (a 1)) (one) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f (?x) (assert (a 1)) (f) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (assert (a 1)) (f) (nofun) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (loop-for-count (?i 2) (bind ?i 1)) (assert (a 1)))",
+            "",
+        ),
+        (
+            "(deffunction f () (do-for-fact ((?f p)) TRUE (bind ?f 1)) (assert (a 1)))",
+            "",
+        ),
+        (
+            "(deffunction f () (bind ?*x* (assert (a 1))) (assert (b 1)))",
+            "",
+        ),
+        ("(deffunction f () (modify 1 (s 2)) (assert (a 1)))", ""),
+        (
+            "(deffunction f () (any-factp ((?f q)) TRUE) (assert (q 1)))",
+            "",
+        ),
+        ("(deffunction g () (assert (a 1)))", ""),
+        (
+            "(defmethod m ((?x INTEGER (nofun)) (?y (assert (a 1)))) (assert (b 1)))",
+            "",
+        ),
+        (
+            "(defmethod m ((?x INTEGER (assert (a 1))) (?y (> ?z 1))) (assert (b 1)))",
+            "a",
+        ),
+        ("(defmethod g 2 ((?x INTEGER)) (assert (a 1)))", ""),
+        ("(deffacts d (a 1) (p (t 1)) (b 1))", "a"),
+        ("(deffacts d (a 1) (p (i x)) (b 1))", "a"),
+        ("(deffacts d (a 1) (p (m = 3)) (b 1))", "a"),
+        ("(deffacts d (a 1) (NO::b 1) (c 1))", "a"),
+        ("(deffacts d (a ?x) (b 1))", "a b"),
+        (
+            "(defglobal ?*g* = (assert (a 1)) ?*h* = (nofun) ?*i* = (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deftemplate t (slot s (default (nofun))) (slot u (default-dynamic (assert (a 1)))))",
+            "",
+        ),
+        ("(assert (a 1) (p (i x)) (b 1))", "a"),
+        (
+            "(deffunction f () (assert (p (m =(+ 1 2)))) (assert (a 1)) (assert (p (m = 3))) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(defrule r (a 1) => (assert (b 1) (NO::c 1)) (assert (d 1)))",
+            "a b",
+        ),
+        (
+            "(defmethod m ((?x INTEGER (assert (a 1)))) (assert (NO::b 1)) (assert (c 1)))",
+            "a",
+        ),
+        (
+            "(defglobal ?*g* = (progn (assert (a 1)) (assert (NO::b 1)) (assert (c 1))))",
+            "a",
+        ),
+        ("(assert (a 1) (NO::b 1) (c 1))", "a"),
+        ("(assert (p (if x then y)) (a 1) (p (i x)) (b 1))", "a"),
+        // The new function replaces an extension of Ferric with two arguments.
+        (
+            "(deffunction atan2 (?y) (atan2 1) (assert (a 1)) (nofun) (assert (b 1)))",
+            "a",
+        ),
+    ] {
+        let mut engine = engine(
+            "(deftemplate p (slot s) (slot i (type INTEGER)) (multislot m) (multislot if))
+             (deffunction one (?x) ?x)
+             (defmethod g 1 ((?x INTEGER)) 1)",
+        );
+        let errors = errors(&mut engine, source);
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(
+            print(
+                &mut engine,
+                "(delete-member$ (get-deftemplate-list) initial-fact p)"
+            ),
+            format!("({relations})"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_relation_after_an_error_does_not_conflict() {
+    let mut engine = Engine::new(EngineConfig::default());
+    let errors = errors(
+        &mut engine,
+        "(defmodule A (export ?ALL))
+         (defmodule B (import A ?ALL))
+         (defrule A::r (go) => (prinout t x) (assert (q 1)))
+         (deftemplate B::q (slot s))
+         (deffacts B::d (q (s 1)))
+         (defrule B::b (declare (auto-focus TRUE)) (q (s ?x)) => (printout t ?x))",
+    );
+    assert!(
+        matches!(errors.as_slice(), [error] if error.contains("[EXPRNPSR3]")),
+        "{errors:?}"
+    );
+    assert_eq!(
+        print(&mut engine, "(get-deftemplate-list *)"),
+        "(MAIN::initial-fact A::go B::q)"
+    );
+    engine.clear_output_channel("t");
+    engine.reset().unwrap();
+    engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(engine.get_output("t"), Some("1"));
+}
+
+#[test]
+fn a_construct_that_waits_declares_relations_when_it_is_defined() {
+    // Until `later` comes, the engine is as CLIPS leaves it after rejecting `f`.
+    let modules = "(defmodule A (export ?ALL)) (defmodule B (import A ?ALL))";
+    let waiting = "(deffunction A::f () (assert (go 1)) (later) (assert (q 1))
+                     (any-factp ((?x q)) TRUE))";
+    let mut engine = engine(&format!(
+        "{modules} {waiting} (deftemplate A::t (slot s)) (deffunction A::later () 1)"
+    ));
+    assert_eq!(print(&mut engine, "(get-deftemplate-list)"), "(go t q)");
+
+    let mut engine = Engine::new(EngineConfig::default());
+    let source =
+        format!("{modules} {waiting} (deftemplate B::q (slot s)) (deffunction A::later () 1)");
+    assert_refused(&mut engine, &source, "implied deftemplate q");
+    assert_eq!(
+        print(&mut engine, "(get-deftemplate-list *)"),
+        "(MAIN::initial-fact A::go B::q)"
+    );
+
+    // Another definition of `f` replaces the one that waits.
+    let mut engine = Engine::new(EngineConfig::default());
+    let source = format!("{modules} {waiting} (deffunction A::f () 2) (deffunction A::later () 1)");
+    engine.load_str(&source).unwrap();
+    assert_eq!(print(&mut engine, "(get-deftemplate-list)"), "(go)");
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn a_restored_engine_finds_the_same_conflicts() {
+    use ferric_rules_runtime::SerializationFormat;
+
+    let original = engine(
+        "(defmodule A (export ?ALL)) (deffacts A::d (p 1)) (deffunction A::f () a)
+         (defmodule B (export ?ALL)) (deffacts B::d (p 2))
+         (defmodule C (import A ?ALL))",
+    );
+    for &format in SerializationFormat::ALL {
+        let bytes = original.serialize(format).unwrap();
+        let mut restored = Engine::deserialize(&bytes, format).unwrap();
+        assert_eq!(
+            print(&mut restored, "(get-deftemplate-list *)"),
+            "(MAIN::initial-fact A::p B::p)"
+        );
+        assert_refused(&mut restored, "(deffunction C::f () c)", "deffunction f");
+        assert_refused(
+            &mut restored,
+            "(deftemplate C::p (slot x))",
+            "deftemplate p",
+        );
+        let errors = errors(
+            &mut restored,
+            "(defmodule D (import A ?ALL) (import B ?ALL))",
+        );
+        assert!(
+            errors.len() == 1 && errors[0].contains("caused by the deftemplate p"),
+            "{errors:?}"
+        );
+        restored.load_str("(defrule C::r (p ?x) =>)").unwrap();
+    }
+}

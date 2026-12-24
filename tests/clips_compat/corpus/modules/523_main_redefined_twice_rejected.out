@@ -1,0 +1,5 @@
+
+[CSTRCPSR4] Cannot redefine defmodule MAIN while it is in use.
+
+ERROR:
+(defmodule MAIN

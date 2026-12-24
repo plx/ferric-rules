@@ -1,0 +1,5 @@
+
+[CSTRCPSR3] Cannot define deftemplate t because of an import/export conflict.
+
+ERROR:
+(deftemplate A::t

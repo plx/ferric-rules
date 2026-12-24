@@ -1,0 +1,9 @@
+
+[CSTRCPSR3] Cannot define implied deftemplate p because of an import/export conflict.
+
+ERROR:
+(deffunction A::f
+   ()
+   (if TRUE
+      then
+      (assert (p

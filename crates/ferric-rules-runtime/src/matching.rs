@@ -181,6 +181,8 @@ impl Engine {
             return false;
         };
         self.host.remove(id);
+        self.retracted_facts
+            .unlink(self.fact_epoch, &entry, &mut self.fact_base);
         self.drive().retract_fact(id, &entry.fact);
         self.retracted_facts.keep(self.fact_epoch, &entry);
         if self.config.action_loop_budget_is_active() {

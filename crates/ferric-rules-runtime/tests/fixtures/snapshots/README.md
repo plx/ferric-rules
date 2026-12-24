@@ -172,13 +172,24 @@ retracts the deciding facts one by one, up to one that a comparison is an error
 for.
 Schema 19 bytes remain unchanged and are explicitly rejected.
 
-`schema-21.cbor` is the current format. Its source is that of schema 20, loaded by
+`schema-21.cbor` preserves the previous format. Its source is that of schema 20, loaded by
 an engine with a limit of 300 partial matches. The resume test checks that a
 restored engine stops at that limit and that a reset makes it usable again.
 Schema 20 bytes remain unchanged and are explicitly rejected.
 
-Regenerate schema 21 only after an intentional change to its unreleased layout:
+`schema-22.cbor` is the current format. ASCII symbols and strings are stored as
+text rather than as arrays of numbers. Its engine has the default UTF-8
+encoding, and its source adds a seed fact with a string and a symbol that are not
+ASCII and a dormant rule that joins on them. `schema-22-ascii.cbor` holds only
+such a fact and rule, from an engine in ASCII mode. Each file covers text that
+the other one cannot contain, so a format needs both. Their resume tests check
+both values and their encoding, fire the rule with a new fact, and check that
+only the ASCII engine rejects text that is not ASCII.
+Schema 21 bytes remain unchanged and are explicitly rejected.
+
+Regenerate the schema 22 files only after an intentional change to their
+unreleased layout:
 
 ```sh
-cargo test -p ferric-rules-runtime --features serde regenerate_schema_twenty_one_fixture -- --ignored
+cargo test -p ferric-rules-runtime --features serde regenerate_schema_twenty_two_fixtures -- --ignored
 ```

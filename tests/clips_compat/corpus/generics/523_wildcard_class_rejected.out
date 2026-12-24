@@ -1,0 +1,6 @@
+[GENRCPSR15] FLOAT class is redundant.
+
+ERROR:
+(defmethod MAIN::m
+   (?a
+    ($?x FLOAT NUMBER
