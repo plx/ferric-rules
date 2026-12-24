@@ -16271,6 +16271,28 @@
         "modify",
         "nested-queries"
       ]
+    },
+    {
+      "path": "generics/461_query_calls_same_function.clp",
+      "level": "interaction",
+      "covers": [
+        "generics",
+        "defmethod",
+        "method-redefinition",
+        "parameter-query",
+        "qualified-function-call"
+      ]
+    },
+    {
+      "path": "generics/461_query_branch_actions.clp",
+      "level": "boundary",
+      "covers": [
+        "generics",
+        "defmethod",
+        "method-redefinition",
+        "parameter-query",
+        "if"
+      ]
     }
   ]
 }

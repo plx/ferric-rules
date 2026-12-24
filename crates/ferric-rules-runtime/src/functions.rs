@@ -14,6 +14,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use crate::evaluator::{from_action_expr, EvalError, RuntimeExpr};
 use crate::modules::ModuleId;
+use crate::query_identity::{MethodQueries, SameCallable};
 
 pub(crate) type LocalNameMap<T> = HashMap<Box<str>, T>;
 pub(crate) type ModuleNameMap<T> = HashMap<ModuleId, LocalNameMap<T>>;
@@ -447,7 +448,8 @@ pub struct IndistinguishableMethod {
 }
 
 /// Where a new method goes among a generic's methods.
-enum MethodPlacement {
+#[derive(Clone, Copy)]
+pub(crate) enum MethodPlacement {
     /// In place of the method at this position, which has the same restrictions.
     Replace(usize),
     /// Before the method now at this position. The method that has the new
@@ -456,6 +458,14 @@ enum MethodPlacement {
         position: usize,
         replaced: Option<usize>,
     },
+}
+
+impl MethodPlacement {
+    /// The place of a generic's first method.
+    pub(crate) const FIRST: Self = Self::Insert {
+        position: 0,
+        replaced: None,
+    };
 }
 
 impl GenericFunction {
@@ -484,15 +494,29 @@ impl GenericFunction {
     /// An explicit `index` that another method has is taken over from that
     /// method, which is removed. `method.index` is ignored.
     ///
+    /// Calls in parameter queries are compared by the name as written. Loading a
+    /// `defmethod` also finds that `f` and `MAIN::f` are the same function.
+    ///
     /// # Errors
     ///
     /// Fails if `index` differs from that of the method to replace.
     pub fn define_method(
         &mut self,
         index: Option<i32>,
+        method: RegisteredMethod,
+    ) -> Result<i32, IndistinguishableMethod> {
+        let placement = self.placement(index, &method, &|_, _| false);
+        self.place_method(placement, index, method)
+    }
+
+    /// Define a method at the place that [`Self::placement`] found for it.
+    pub(crate) fn place_method(
+        &mut self,
+        placement: MethodPlacement,
+        index: Option<i32>,
         mut method: RegisteredMethod,
     ) -> Result<i32, IndistinguishableMethod> {
-        match self.placement(index, &method) {
+        match placement {
             MethodPlacement::Replace(position) => {
                 let existing = self.methods[position].index;
                 if let Some(index) = index.filter(|index| *index != existing) {
@@ -522,26 +546,35 @@ impl GenericFunction {
         &self,
         index: Option<i32>,
         method: &RegisteredMethod,
+        same_callable: SameCallable<'_>,
     ) -> Option<i32> {
-        let position = match self.placement(index, method) {
+        let position = match self.placement(index, method, same_callable) {
             MethodPlacement::Replace(position) => Some(position),
             MethodPlacement::Insert { replaced, .. } => replaced,
         };
         position.map(|position| self.methods[position].index)
     }
 
-    fn placement(&self, index: Option<i32>, method: &RegisteredMethod) -> MethodPlacement {
+    pub(crate) fn placement(
+        &self,
+        index: Option<i32>,
+        method: &RegisteredMethod,
+        same_callable: SameCallable<'_>,
+    ) -> MethodPlacement {
         use crate::evaluator::{compare_method_restrictions, RestrictionPrecedence};
 
+        let queries = MethodQueries::new(method, same_callable);
         let mut position = self.methods.len();
         for (candidate, existing) in self.methods.iter().enumerate() {
             match compare_method_restrictions(method, existing) {
-                RestrictionPrecedence::Identical => return MethodPlacement::Replace(candidate),
+                RestrictionPrecedence::Identical if queries.are_those_of(existing) => {
+                    return MethodPlacement::Replace(candidate);
+                }
                 RestrictionPrecedence::Higher => {
                     position = candidate;
                     break;
                 }
-                RestrictionPrecedence::Lower => {}
+                RestrictionPrecedence::Identical | RestrictionPrecedence::Lower => {}
             }
         }
         MethodPlacement::Insert {
@@ -621,7 +654,11 @@ impl GenericRegistry {
         Arc::make_mut(self.generic_mut(module, name)).define_method(index, method)
     }
 
-    fn generic_mut(&mut self, module: ModuleId, name: &str) -> &mut Arc<GenericFunction> {
+    pub(crate) fn generic_mut(
+        &mut self,
+        module: ModuleId,
+        name: &str,
+    ) -> &mut Arc<GenericFunction> {
         get_or_insert_module_entry_with(&mut self.generics, module, name, || {
             Arc::new(GenericFunction::new(name.to_string()))
         })

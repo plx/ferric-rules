@@ -67,6 +67,7 @@ pub mod modules;
 mod pattern_path;
 pub mod qualified_name;
 mod query_cursor;
+mod query_identity;
 mod query_source_order;
 mod query_targets;
 mod query_validation;

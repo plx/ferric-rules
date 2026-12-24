@@ -112,8 +112,8 @@ Parser `MethodParameter` struct literals need a `query` field. `MethodConstruct`
 and runtime `RegisteredMethod` also store wildcard type/query restrictions;
 `RegisteredMethod` stores one optional query per fixed parameter. Use `None`
 and empty restriction vectors when there are no queries or wildcard types.
-The existing `GenericRegistry::register_method` API retains its signature;
-`register_restricted_method` accepts the additional restrictions.
+`GenericRegistry::define_method` registers a method (see
+[the method definitions](#pre-10-method-definitions)).
 
 ## Pre-1.0 source-order loading
 
@@ -644,6 +644,8 @@ previously treated it as false.
 - `ferric_rules_parser::MethodConstruct` has a new field, `comment`, for the
   optional comment string that `defmethod` now accepts. Struct literals must add
   it.
+- The parser reads an `else` without actions as `else (progn)`, as CLIPS does.
+  The `else_actions` of that `ActionExpr::If` were empty.
 - In `ferric_rules_runtime::functions`, `GenericRegistry::define_method`
   replaces `register_method` and `register_restricted_method`, and
   `GenericFunction::define_method` replaces `add_method` and `next_auto_index`.

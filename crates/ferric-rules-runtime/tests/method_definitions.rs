@@ -150,7 +150,33 @@ fn methods_set_aside_together_are_defined_in_source_order() {
     );
 }
 
-/// Which queries make two methods the same, from `(list-defmethods)` in CLIPS.
+/// Whether a method with the parameters `second` is the one with `first`, so that
+/// it is refused another index. The expected answers are those of CLIPS.
+fn is_same_method(first: &str, second: &str) -> bool {
+    is_same_method_after(
+        "(defglobal ?*a* = (create$ 3 4) ?*b* = 1)
+         (deftemplate item (slot n)) (deftemplate other (slot n))
+         (deffunction big (?x) (> ?x 5)) (defmethod pick (?x) TRUE)",
+        first,
+        second,
+    )
+}
+
+fn is_same_method_after(definitions: &str, first: &str, second: &str) -> bool {
+    let mut engine = Engine::new(EngineConfig::default());
+    engine
+        .load_str(&format!("{definitions} (defmethod g 1 {first} first)"))
+        .unwrap_or_else(|errors| panic!("{first}: {errors:?}"));
+    match engine.load_str(&format!("(defmethod g 2 {second} second)")) {
+        Ok(_) => false,
+        Err(errors) => {
+            let message = errors[0].to_string();
+            assert!(message.contains("[GENRCPSR2]"), "{second}: {message}");
+            true
+        }
+    }
+}
+
 #[test]
 fn queries_are_the_same_method_when_they_differ_only_in_variable_names() {
     for (first, second, same) in [
@@ -218,16 +244,64 @@ fn queries_are_the_same_method_when_they_differ_only_in_variable_names() {
             false,
         ),
     ] {
-        let mut engine = Engine::new(EngineConfig::default());
-        engine
-            .load_str(&format!(
-                "(defglobal ?*a* = (create$ 3 4) ?*b* = 1)
-                 (deftemplate item (slot n)) (deftemplate other (slot n))
-                 (defmethod g {first} first)"
-            ))
-            .unwrap_or_else(|errors| panic!("{first}: {errors:?}"));
-        // Only an indistinguishable method is refused a second index.
-        let second_index = engine.load_str(&format!("(defmethod g 2 {second} second)"));
-        assert_eq!(second_index.is_err(), same, "{first} {second}");
+        assert_eq!(is_same_method(first, second), same, "{first} {second}");
+    }
+}
+
+#[test]
+fn queries_are_the_same_method_when_clips_reads_them_as_the_same_expression() {
+    for (first, second, same) in [
+        (
+            "((?x (if (eq ?x 1) then TRUE)))",
+            "((?x (if (eq ?x 1) then TRUE else)))",
+            false,
+        ),
+        (
+            "((?x (if (eq ?x 1) then TRUE else)))",
+            "((?x (if (eq ?x 1) then TRUE else (progn))))",
+            true,
+        ),
+        // CLIPS groups the actions of a branch in a `progn` unless there is one.
+        (
+            "((?x (if (eq ?x 1) then a b)))",
+            "((?x (if (eq ?x 1) then (progn a b))))",
+            true,
+        ),
+        (
+            "((?x (if (eq ?x 1) then a)))",
+            "((?x (if (eq ?x 1) then (progn a))))",
+            false,
+        ),
+        (
+            "((?x (while FALSE do a)))",
+            "((?x (while FALSE do (progn a))))",
+            false,
+        ),
+        ("((?x (big ?x)))", "((?x (MAIN::big ?x)))", true),
+        ("((?x (MAIN::pick ?x)))", "((?x (pick ?x)))", true),
+        ("((?x (big ?x)))", "((?x (MAIN::pick ?x)))", false),
+    ] {
+        assert_eq!(is_same_method(first, second), same, "{first} {second}");
+    }
+}
+
+#[test]
+fn a_qualified_call_in_a_query_is_the_unqualified_one_if_both_reach_the_same_callable() {
+    let definitions = "(defmodule A (export deffunction big own))
+                       (deffunction big (?x) (> ?x 5))
+                       (deffunction own (?x) TRUE)
+                       (defmodule B (import A deffunction big))
+                       (deffunction own (?x) TRUE)";
+    for (first, second, same) in [
+        ("((?x (big ?x)))", "((?x (A::big ?x)))", true),
+        ("((?x (B::own ?x)))", "((?x (own ?x)))", true),
+        ("((?x (own ?x)))", "((?x (A::own ?x)))", false),
+        ("((?x (A::own ?x)))", "((?x (B::own ?x)))", false),
+    ] {
+        assert_eq!(
+            is_same_method_after(definitions, first, second),
+            same,
+            "{first} {second}"
+        );
     }
 }

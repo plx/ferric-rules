@@ -31,7 +31,8 @@ use crate::engine::{Engine, EngineError};
 use crate::field_scanner::ScanNotice;
 use crate::forward_references::ForwardReferences;
 use crate::functions::{
-    insert_module_entry, remove_module_entry, CallableEntry, RegisteredMethod, UserFunction,
+    insert_module_entry, remove_module_entry, CallableEntry, MethodPlacement, RegisteredMethod,
+    UserFunction,
 };
 use crate::pattern_path::PatternSlot;
 use crate::templates::RegisteredTemplate;
@@ -479,13 +480,17 @@ impl Engine {
         method: &MethodConstruct,
         module: crate::modules::ModuleId,
     ) -> Result<(), LoadError> {
-        self.generics
-            .define_method(
-                module,
-                &method.name,
-                method.index,
-                Self::registered_method(method),
-            )
+        let registered = Self::registered_method(method);
+        let placement =
+            self.generics
+                .get(module, &method.name)
+                .map_or(MethodPlacement::FIRST, |generic| {
+                    generic.placement(method.index, &registered, &|a, b| {
+                        self.same_callable(module, a, b)
+                    })
+                });
+        Arc::make_mut(self.generics.generic_mut(module, &method.name))
+            .place_method(placement, method.index, registered)
             .map(|_| ())
             .map_err(|error| Self::compile_error_at(&method.span, &error.to_string()))
     }
@@ -513,9 +518,11 @@ impl Engine {
         method: &MethodConstruct,
         module: crate::modules::ModuleId,
     ) -> Option<i32> {
-        self.generics
-            .get(module, &method.name)?
-            .method_to_replace(method.index, &Self::registered_method(method))
+        self.generics.get(module, &method.name)?.method_to_replace(
+            method.index,
+            &Self::registered_method(method),
+            &|a, b| self.same_callable(module, a, b),
+        )
     }
 
     /// Publish a deffunction, or the generic of a defmethod, so that its own

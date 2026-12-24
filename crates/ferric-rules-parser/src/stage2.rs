@@ -165,6 +165,9 @@ pub enum ActionExpr {
     GlobalVariable(String, Span),
     FunctionCall(FunctionCall),
     /// CLIPS `(if <condition> then <action>* [else <action>*])` form.
+    ///
+    /// `else_actions` is empty only without an `else`. One that has no actions
+    /// is read as `else (progn)`.
     If {
         condition: Box<ActionExpr>,
         then_actions: Vec<ActionExpr>,
@@ -2609,7 +2612,16 @@ fn interpret_if_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, Interpret
         then_actions.push(action);
         remaining = &remaining[consumed..];
     }
-    let else_actions = interpret_action_expr_sequence(remaining.get(1..).unwrap_or_default())?;
+    let mut else_actions = interpret_action_expr_sequence(remaining.get(1..).unwrap_or_default())?;
+    if remaining.len() == 1 {
+        // CLIPS reads an `else` without actions as `else (progn)`, which is not
+        // the same expression as an `if` without `else`.
+        else_actions.push(ActionExpr::FunctionCall(FunctionCall {
+            name: "progn".to_string(),
+            args: Vec::new(),
+            span,
+        }));
+    }
 
     Ok(ActionExpr::If {
         condition: Box::new(condition),
@@ -6285,6 +6297,22 @@ mod tests {
         };
         assert_eq!(then_actions.len(), 1);
         assert!(else_actions.is_empty(), "else branch should be empty");
+    }
+
+    #[test]
+    fn interpret_else_without_actions_as_an_empty_progn() {
+        for (source, expected) in [("(if ?x then a)", 0), ("(if ?x then a else)", 1)] {
+            let parsed = parse_sexprs(source, file());
+            let expression = interpret_action_expr(&parsed.exprs[0]).unwrap();
+            let ActionExpr::If { else_actions, .. } = &expression else {
+                panic!("expected If, got {expression:?}");
+            };
+            assert_eq!(else_actions.len(), expected, "{source}");
+            assert!(else_actions.iter().all(|action| matches!(
+                action,
+                ActionExpr::FunctionCall(call) if call.name == "progn" && call.args.is_empty()
+            )));
+        }
     }
 
     #[test]

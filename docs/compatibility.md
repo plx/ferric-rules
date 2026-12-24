@@ -1477,7 +1477,8 @@ load errors.
 As in CLIPS 6.30, a method whose restrictions are identical to those of an
 existing method replaces it and keeps its index and place. Restrictions are
 identical when their type lists and queries are; the names of parameters, and
-of loop variables and fact-query members in queries, do not matter. An explicit
+of loop variables and fact-query members in queries, do not matter, nor does
+qualifying the name of a deffunction or generic that a query calls. An explicit
 index other than the existing method's is rejected with `[GENRCPSR2]`. The
 search for an identical method stops at the first method that the new one
 outranks, so with cyclic or unranked restrictions a repeated definition can add
@@ -1488,9 +1489,11 @@ replaces the method that has it, and is placed like a new method. Repeating a
 `defgeneric` keeps its methods. While a method of the generic is executing,
 `build` refuses to change the generic (`[GENRCFUN1]`).
 
-Known difference: Ferric treats `foreach` and `progn$` in a query as the same
+Known differences: Ferric treats `foreach` and `progn$` in a query as the same
 function. Two methods whose queries differ only in that are identical in Ferric
-and distinct in CLIPS 6.30.
+and distinct in CLIPS 6.30. Conversely, Ferric compares a template fact that a
+query asserts as written, and in CLIPS 6.30 its slots may be in another order or
+left out when they have their default value.
 
 ### call-next-method
 

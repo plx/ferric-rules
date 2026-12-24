@@ -1920,7 +1920,8 @@ fn generic_value_type_name(value: &Value) -> &'static str {
 
 /// How a new method's restrictions rank against an existing method's, as CLIPS
 /// 6.30's `TypeListCompare` and `RestrictionsCompare` report it. `Lower` also
-/// covers restrictions that differ without either outranking the other.
+/// covers restrictions that differ without either outranking the other, and
+/// `Identical` leaves it to `query_identity` to compare the queries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RestrictionPrecedence {
     Higher,
@@ -1985,9 +1986,8 @@ fn type_list_compare(a: &[String], b: &[String]) -> RestrictionPrecedence {
 /// wildcard, compared left to right. A wildcard slot loses at once to a regular
 /// parameter of a method that has no wildcard. Otherwise the first slot whose
 /// type lists are not identical decides ([`type_list_compare`]). With identical
-/// lists, a query outranks no query, and different queries make the methods
-/// differ. When the shared slots tie, a method with more fixed parameters
-/// outranks, then one without a wildcard.
+/// lists, a query outranks no query. When the shared slots tie, a method with
+/// more fixed parameters outranks, then one without a wildcard.
 ///
 /// The ranking is not transitive, and of two methods without wildcards that tie
 /// on their shared slots, whichever is new outranks the other. It places a
@@ -1998,7 +1998,6 @@ pub(crate) fn compare_method_restrictions(
 ) -> RestrictionPrecedence {
     let new_slots = method_slot_count(new);
     let existing_slots = method_slot_count(existing);
-    let mut same_queries = true;
     for i in 0..new_slots.min(existing_slots) {
         let new_slot = method_slot(new, i);
         let existing_slot = method_slot(existing, i);
@@ -2013,172 +2012,17 @@ pub(crate) fn compare_method_restrictions(
             return types;
         }
         match (new_slot.query, existing_slot.query) {
-            (None, None) => {}
+            (None, None) | (Some(_), Some(_)) => {}
             (None, Some(_)) => return RestrictionPrecedence::Lower,
             (Some(_), None) => return RestrictionPrecedence::Higher,
-            (Some(new_query), Some(existing_query)) => {
-                same_queries = same_queries
-                    && method_query_identity(new, new_query)
-                        == method_query_identity(existing, existing_query);
-            }
         }
     }
     if new_slots == existing_slots {
-        if same_queries {
-            RestrictionPrecedence::Identical
-        } else {
-            RestrictionPrecedence::Lower
-        }
+        RestrictionPrecedence::Identical
     } else if new.parameters.len() > existing.parameters.len() || new.wildcard_parameter.is_none() {
         RestrictionPrecedence::Higher
     } else {
         RestrictionPrecedence::Lower
-    }
-}
-
-/// Text that is equal for queries that CLIPS 6.30 takes for identical: the same
-/// expression, with parameters and the variables that loops and fact queries
-/// declare compared by position rather than by name.
-fn method_query_identity(
-    method: &RegisteredMethod,
-    query: &ferric_rules_parser::ActionExpr,
-) -> String {
-    let parameters = method.parameters.iter().chain(&method.wildcard_parameter);
-    let mut identity = QueryIdentity {
-        scope: parameters.map(|name| (name.as_str(), false)).collect(),
-        text: String::new(),
-    };
-    identity.write(query);
-    identity.text
-}
-
-struct QueryIdentity<'a> {
-    /// The variables in scope, and whether each also declares `<name>-index`.
-    scope: Vec<(&'a str, bool)>,
-    text: String,
-}
-
-impl<'a> QueryIdentity<'a> {
-    fn write_all(&mut self, expressions: &'a [ferric_rules_parser::ActionExpr]) {
-        self.text.push('(');
-        for expression in expressions {
-            self.write(expression);
-        }
-        self.text.push(')');
-    }
-
-    fn write_variable(&mut self, name: &str) {
-        use std::fmt::Write;
-
-        // CLIPS reads `$?x` in an expression as `?x`.
-        let local = name.strip_prefix("$?").unwrap_or(name);
-        let position = self.scope.iter().rposition(|(declared, indexed)| {
-            local == *declared || (*indexed && local.strip_suffix("-index") == Some(*declared))
-        });
-        let _ = match position {
-            Some(position) if self.scope[position].0 == local => {
-                write!(self.text, "?#{position} ")
-            }
-            Some(position) => write!(self.text, "?#{position}-index "),
-            None => write!(self.text, "?{local} "),
-        };
-    }
-
-    fn write(&mut self, expression: &'a ferric_rules_parser::ActionExpr) {
-        use ferric_rules_parser::ActionExpr;
-        use std::fmt::Write;
-
-        let outer = self.scope.len();
-        match expression {
-            ActionExpr::Literal(literal) => {
-                let _ = write!(self.text, "{:?} ", literal.value);
-            }
-            ActionExpr::Variable(name, _) => self.write_variable(name),
-            ActionExpr::GlobalVariable(name, _) => {
-                let _ = write!(self.text, "?*{name}* ");
-            }
-            ActionExpr::FunctionCall(call) => {
-                let _ = write!(self.text, "{} ", call.name);
-                self.write_all(&call.args);
-            }
-            ActionExpr::If {
-                condition,
-                then_actions,
-                else_actions,
-                ..
-            } => {
-                self.text.push_str("if ");
-                self.write(condition);
-                self.write_all(then_actions);
-                self.write_all(else_actions);
-            }
-            ActionExpr::While {
-                condition, body, ..
-            } => {
-                self.text.push_str("while ");
-                self.write(condition);
-                self.write_all(body);
-            }
-            ActionExpr::LoopForCount {
-                var_name,
-                start,
-                end,
-                body,
-                ..
-            } => {
-                self.text.push_str("loop-for-count ");
-                self.write(start);
-                self.write(end);
-                self.scope.push((var_name.as_deref().unwrap_or(""), false));
-                self.write_all(body);
-            }
-            ActionExpr::Progn {
-                var_name,
-                list_expr,
-                body,
-                ..
-            } => {
-                self.text.push_str("progn$ ");
-                self.write(list_expr);
-                self.scope.push((var_name, true));
-                self.write_all(body);
-            }
-            ActionExpr::QueryAction {
-                name,
-                bindings,
-                query,
-                body,
-                ..
-            } => {
-                let _ = write!(self.text, "{name} ");
-                for binding in bindings {
-                    self.write_all(&binding.restrictions);
-                }
-                let members = bindings.iter();
-                self.scope
-                    .extend(members.map(|binding| (binding.variable.as_str(), false)));
-                self.write(query);
-                self.write_all(body);
-            }
-            ActionExpr::Switch {
-                expr,
-                cases,
-                default,
-                ..
-            } => {
-                self.text.push_str("switch ");
-                self.write(expr);
-                for (value, body) in cases {
-                    self.write(value);
-                    self.write_all(body);
-                }
-                if let Some(body) = default {
-                    self.text.push_str("default ");
-                    self.write_all(body);
-                }
-            }
-        }
-        self.scope.truncate(outer);
     }
 }
 
