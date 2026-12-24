@@ -540,7 +540,9 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
   for ordered facts, and `SlotIndex::Template` a slot of the fact. Slots that no split
   concerns need no segment.
 - `Comparison::exchanged` makes a comparison whose first argument is not the field, so
-  that an error names the function in the source.
+  that an error names the function in the source. `Comparison` has a private field for
+  that, so build it with one of its constructors, `new` or `exchanged`, instead of a
+  literal.
 - `CompilableCondition::Predicate` holds a `MatchCondition` too, and
   `CompilableCondition::Exists` is new. Give an `exists` over several conditions
   as that instead of two nested `Ncc`.
