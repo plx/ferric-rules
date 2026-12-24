@@ -117,7 +117,7 @@ pub enum SnapshotFileError {
 pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"FERRIC\0S";
 const HEADER_LEN: usize = 52;
-const SCHEMA_VERSION: u16 = 13;
+const SCHEMA_VERSION: u16 = 14;
 
 /// Envelope codec byte. IDs 0 (bincode), 3 (`MessagePack`) and 4 (Postcard)
 /// belonged to removed codecs and must not be reused.
@@ -215,6 +215,7 @@ struct EngineSnapshotRef<'a> {
     initial_fact_id: &'a Option<ferric_rules_core::FactId>,
     fact_epoch: u64,
     fact_index_starts_at_zero: bool,
+    suspended_module: Option<ModuleId>,
     action_diagnostics: &'a Vec<ActionError>,
     halted: bool,
     input_buffer: &'a VecDeque<String>,
@@ -253,6 +254,7 @@ struct EngineSnapshotOwned {
     initial_fact_id: Option<ferric_rules_core::FactId>,
     fact_epoch: u64,
     fact_index_starts_at_zero: bool,
+    suspended_module: Option<ModuleId>,
     action_diagnostics: Vec<ActionError>,
     halted: bool,
     input_buffer: VecDeque<String>,
@@ -306,7 +308,7 @@ impl EngineSnapshotOwned {
             fact_index_starts_at_zero: self.fact_index_starts_at_zero,
             action_diagnostics: self.action_diagnostics,
             eval_depth_floor: (0, 0),
-            suspended_module: None,
+            suspended_module: self.suspended_module,
             halted: self.halted,
             input_buffer: self.input_buffer,
             input_source: None,
@@ -395,6 +397,7 @@ impl Engine {
             initial_fact_id: &self.initial_fact_id,
             fact_epoch: self.fact_epoch,
             fact_index_starts_at_zero: self.fact_index_starts_at_zero,
+            suspended_module: self.suspended_module,
             action_diagnostics: &self.action_diagnostics,
             halted: self.halted,
             input_buffer: &self.input_buffer,
@@ -1987,11 +1990,13 @@ mod tests {
         }
     }
 
-    /// Source of the committed schema-13 fixture: ordered and template splits,
+    /// Source of the committed schema-14 fixture: ordered and template splits,
     /// one fired, dormant field disjunctions, and executable seed initializers.
     fn split_fixture_engine() -> Engine {
         let mut engine =
-            Engine::with_rules(include_str!("../tests/fixtures/snapshots/schema-13.clp")).unwrap();
+            Engine::with_rules(include_str!("../tests/fixtures/snapshots/schema-14.clp")).unwrap();
+        // The limited run suspends in this module and leaves MAIN current.
+        engine.load_str("(defmodule FIXTURE-SUSPENDED)").unwrap();
         assert_eq!(engine.run(RunLimit::Count(1)).unwrap().rules_fired, 1);
         assert!(matches!(engine.get_global("seen"), Some(Value::Integer(1))));
         engine
@@ -2194,9 +2199,45 @@ mod tests {
     }
 
     #[test]
-    fn committed_schema_thirteen_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
-    ) {
+    fn committed_schema_thirteen_snapshot_is_explicitly_rejected() {
         let bytes = include_bytes!("../tests/fixtures/snapshots/schema-13.cbor");
+        assert!(matches!(
+            Engine::deserialize(bytes, SerializationFormat::Cbor),
+            Err(SerializationError::UnsupportedVersion(13))
+        ));
+    }
+
+    #[test]
+    fn a_run_continued_after_restore_keeps_its_module() {
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-14.cbor");
+        let mut original = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
+        for &format in SerializationFormat::ALL {
+            let mut restored =
+                Engine::deserialize(&original.serialize(format).unwrap(), format).unwrap();
+            assert_eq!(restored.current_module(), "MAIN");
+            let result = restored.continue_run(RunLimit::Unlimited).unwrap();
+            assert_eq!(result.rules_fired, 8);
+            assert_eq!(restored.current_module(), "FIXTURE-SUSPENDED");
+            restored
+                .load_str("(deffunction in-suspended () 1)")
+                .unwrap();
+            assert!(matches!(
+                restored.eval_str("(FIXTURE-SUSPENDED::in-suspended)"),
+                Ok(Value::Integer(1))
+            ));
+        }
+        original.continue_run(RunLimit::Unlimited).unwrap();
+        assert_eq!(original.current_module(), "FIXTURE-SUSPENDED");
+        let invalid = alter_state(&original, |state| {
+            state["suspended_module"] = serde_json::json!(99);
+        });
+        assert!(matches!(invalid, Err(SerializationError::InvalidState(_))));
+    }
+
+    #[test]
+    fn committed_schema_fourteen_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
+    ) {
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-14.cbor");
         let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         assert_eq!(integer_rows(&engine, "seed-number"), [[8]]);
         assert_eq!(integer_rows(&engine, "random-first"), [[71_876_166]]);
@@ -2364,7 +2405,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_preserves_blocker_migration_order() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-13.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-14.cbor");
         for format in SerializationFormat::ALL {
             for (relation, prefix) in [
                 ("fixture-blocker", "negative"),
@@ -2392,7 +2433,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_restores_auto_focus_and_resolved_salience() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-13.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-14.cbor");
         let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         engine.run(RunLimit::Unlimited).unwrap();
         assert!(engine.get_focus_stack().is_empty());
@@ -2413,7 +2454,7 @@ mod tests {
     fn committed_snapshot_retains_specificity_and_absent_recency_positions() {
         use ferric_rules_core::{Agenda, ConflictResolutionStrategy};
 
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-13.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-14.cbor");
         for (strategy, expected) in [
             (
                 ConflictResolutionStrategy::Lex,
@@ -2468,7 +2509,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_resumes_dynamic_queries_and_typed_lhs_without_evaluation_on_restore() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-13.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-14.cbor");
         for &format in SerializationFormat::ALL {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 8);
@@ -2592,11 +2633,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "regenerates the committed schema-13 fixture; run explicitly after a schema change"]
-    fn regenerate_schema_thirteen_fixture() {
+    #[ignore = "regenerates the committed schema-14 fixture; run explicitly after a schema change"]
+    fn regenerate_schema_fourteen_fixture() {
         let engine = split_fixture_engine();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/snapshots/schema-13.cbor");
+            .join("tests/fixtures/snapshots/schema-14.cbor");
         std::fs::write(path, engine.serialize(SerializationFormat::Cbor).unwrap()).unwrap();
     }
 

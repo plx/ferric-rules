@@ -239,6 +239,13 @@ TypeScript `FerricFactAddress` (a new member of the `ClipsValue` union) and Swif
 of them reject an address as fact input. See
 [Host values and fact handles](host-api.md) for what the index means.
 
+## Pre-1.0 snapshot schema 14
+
+Snapshots are written with schema 14. Schema 13 snapshots are rejected with
+`UnsupportedVersion(13)` because a snapshot now records the module in which a run
+that a host splits into parts continues. Older schemas remain rejected, as
+described below.
+
 ## Pre-1.0 snapshot schema 13
 
 Parser `ActionExpr::QueryAction::bindings` now stores `Vec<QueryBinding>` instead
@@ -248,7 +255,7 @@ Runtime `RuntimeExpr::QueryAction` uses the corresponding `RuntimeQueryBinding`
 with compiled restriction expressions. Update direct AST construction and
 pattern matching to handle multiple expressions per member.
 
-Snapshots are written with schema 13. Schema 12 snapshots are rejected with
+Schema 12 snapshots are rejected with
 `UnsupportedVersion(12)` because query members now store restriction expressions
 instead of a single template name. Dynamic targets resolve when a query executes;
 restoring the expressions does not evaluate them or resume an active query.
@@ -898,11 +905,11 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 13); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 14); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
-  schema-7, schema-8, schema-9, schema-10, schema-11 and schema-12 snapshots
-  are rejected explicitly. Export durable application data through the producing version
+  schema-7, schema-8, schema-9, schema-10, schema-11, schema-12 and schema-13
+  snapshots are rejected explicitly. Export durable application data through the producing version
   before upgrading; see [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.
