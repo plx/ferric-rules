@@ -61,6 +61,7 @@ export interface WorkerInit {
     strategy?: number;
     encoding?: number;
     maxCallDepth?: number;
+    maxPartialMatches?: number;
   };
   /** CLIPS source to load and reset after creating the engine. */
   source?: string;
@@ -78,7 +79,7 @@ export interface PoolWorkerInit {
   /** Engine specs keyed by name. */
   specs: Array<{
     name: string;
-    options?: { strategy?: number; encoding?: number; maxCallDepth?: number };
+    options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number };
     source?: string;
   }>;
 }
@@ -124,6 +125,7 @@ export const FERRIC_ERROR_CODES: Readonly<Record<string, string>> = {
   FerricSlotNotFoundError: "FERRIC_SLOT_NOT_FOUND",
   FerricModuleNotFoundError: "FERRIC_MODULE_NOT_FOUND",
   FerricEncodingError: "FERRIC_ENCODING_ERROR",
+  FerricResourceLimitError: "FERRIC_RESOURCE_LIMIT",
   FerricSerializationError: "FERRIC_SERIALIZATION_ERROR",
   FerricIOError: "FERRIC_IO_ERROR",
 };

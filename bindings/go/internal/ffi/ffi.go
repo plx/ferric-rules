@@ -39,9 +39,10 @@ func EngineNewWithConfig(config *Config) EngineHandle {
 // This avoids callers needing to deal with CGo-typed struct fields directly.
 func EngineNewWithConfigHelper(encoding StringEncoding, strategy ConflictStrategy, maxCallDepth uintptr) EngineHandle {
 	config := C.struct_FerricConfig{
-		string_encoding: C.uint32_t(encoding),
-		strategy:        C.uint32_t(strategy),
-		max_call_depth:  C.uintptr_t(maxCallDepth),
+		string_encoding:     C.uint32_t(encoding),
+		strategy:            C.uint32_t(strategy),
+		max_call_depth:      C.uintptr_t(maxCallDepth),
+		max_partial_matches: 0,
 	}
 	return C.ferric_engine_new_with_config(&config)
 }

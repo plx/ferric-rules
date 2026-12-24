@@ -36,8 +36,10 @@ Integral JavaScript numbers must be safe integers; use bigint for the signed
 64-bit range. Integral numbers outside that range are rejected instead of
 being guessed as floats. `maxCallDepth` accepts integers in `0..=4294967295`;
 zero disallows user-function calls. The requested default is 64, with an effective
-runtime ceiling of 32 user calls even when a higher limit is requested. Strategy,
-encoding and snapshot format selectors must be exact declared enum members;
+runtime ceiling of 32 user calls even when a higher limit is requested.
+`maxPartialMatches` accepts integers in `1..=4294967295`, with no limit if it is
+absent. Strategy, encoding and snapshot format selectors must be exact declared
+enum members;
 fractional, wrapped or nonfinite numbers are rejected before native conversion.
 Run limits and counts use exact numbers through
 `Number.MAX_SAFE_INTEGER`, rejecting overflow. Native value conversion is staged
@@ -517,11 +519,17 @@ The following classes `MUST` exist and be constructible in JS:
 - `FerricSlotNotFoundError`
 - `FerricModuleNotFoundError`
 - `FerricEncodingError`
+- `FerricResourceLimitError`
 - `FerricSerializationError`
 - `FerricIOError`
 - `EnginePoolQueueFullError`
 
 `FerricIOError` `MUST` use code `FERRIC_IO_ERROR` for filesystem failures.
+
+`FerricResourceLimitError` `MUST` use code `FERRIC_RESOURCE_LIMIT`. It reports that
+an operation exceeded `maxPartialMatches`, or that an earlier one did and neither a
+successful `reset()` nor a `clear()` has followed. It `MUST` take precedence over
+the other errors of the same load.
 
 `EnginePoolQueueFullError` `MUST` extend `FerricError`, set `name` to
 `EnginePoolQueueFullError`, set `code` to `FERRIC_POOL_QUEUE_FULL`, and use the

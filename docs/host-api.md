@@ -63,6 +63,23 @@ restoration establish fresh host identities. Snapshot facts and subsequent rule
 behavior survive, but cached host handles do not. Put durable application IDs
 in fact fields and query them after restoration.
 
+An engine with `EngineConfig::max_partial_matches` can fail to assert or retract a
+fact with `EngineError::PartialMatchLimit`. The change to working memory stands, but
+the engine matches nothing until `reset` succeeds or `clear` is called; see
+[Limit on partial matches](compatibility.md#limit-on-partial-matches). The other
+bindings have the same option and report the error in their own way:
+
+| Binding | Option | Error |
+| --- | --- | --- |
+| C | `FerricConfig.max_partial_matches`, 0 for no limit | `FERRIC_ERROR_RESOURCE_LIMIT` |
+| Go | `WithMaxPartialMatches` | `ErrResourceLimit`, `*ResourceLimitError` |
+| Swift | `EngineConfig.maxPartialMatches` | `EngineError.native` with code 16 |
+| Node | `maxPartialMatches` | `FerricResourceLimitError` |
+| Python | `max_partial_matches` | `FerricResourceLimitError` |
+
+`ferric_engine_new_with_source_config` returns no error code. C hosts that need one
+load the source into an engine from `ferric_engine_new_with_config` and reset it.
+
 This is a deliberate API break: `Engine::assert` accepts an owned `HostFact`,
 not an arbitrary core `Fact`; use `assert_ordered` or `assert_template_slots`
 for new facts. Use `()` for empty ordered fields. Template slot/value pairs

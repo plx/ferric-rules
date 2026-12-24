@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -101,5 +102,75 @@ func TestRawNegativeRunLimitDoesNotWaitForEngineAdmission(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("invalid raw run waited for engine admission")
+	}
+}
+
+func TestMaxPartialMatchesStopsTheEngineUntilAReset(t *testing.T) {
+	e, err := NewEngine(WithSource("(defrule pair (a ?) (b ?) =>)"), WithMaxPartialMatches(4))
+	mustNoError(t, err)
+	defer mustClose(t, e)
+	for value := int64(1); value <= 2; value++ {
+		_, err = e.AssertFact("a", value)
+		mustNoError(t, err)
+	}
+	_, assertErr := e.AssertFact("b", int64(1))
+	_, runErr := e.Run(context.Background())
+	for _, err := range []error{assertErr, runErr, e.Load("(defrule other =>)")} {
+		var limit *ResourceLimitError
+		if !errors.Is(err, ErrResourceLimit) || !errors.As(err, &limit) {
+			t.Fatalf("error = %v, want ErrResourceLimit", err)
+		}
+	}
+	mustNoError(t, e.Reset())
+	for _, relation := range []string{"a", "b"} {
+		_, err = e.AssertFact(relation, int64(1))
+		mustNoError(t, err)
+	}
+	result, err := e.Run(context.Background())
+	mustNoError(t, err)
+	if result.RulesFired != 1 {
+		t.Fatalf("fired %d after a reset, want 1", result.RulesFired)
+	}
+}
+
+func TestNewEngineFromSourceReportsTheLimitOnPartialMatches(t *testing.T) {
+	facts := "(a 1) (a 2) (a 3) (b 1) (b 2) (b 3)"
+	rule := "(defrule cross (a ?) (b ?) =>)"
+	for name, source := range map[string]string{
+		"load":          "(assert " + facts + ") " + rule,
+		"reset":         "(deffacts d " + facts + ") " + rule,
+		"mixed":         "(defrule bad => (nofn)) (assert " + facts + ") " + rule,
+		"in-expression": rule + " (deffunction f () (assert " + facts + ") 1) (assert (c (f)))",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := NewEngine(WithSource(source), WithMaxPartialMatches(4))
+			var limit *ResourceLimitError
+			if !errors.Is(err, ErrResourceLimit) || !errors.As(err, &limit) {
+				t.Fatalf("error = %T %v, want ErrResourceLimit", err, err)
+			}
+			e, err := NewEngine(WithMaxPartialMatches(4))
+			mustNoError(t, err)
+			defer mustClose(t, e)
+			err = e.Load(source)
+			if err == nil {
+				err = e.Reset()
+			}
+			if !errors.Is(err, ErrResourceLimit) {
+				t.Fatalf("error = %T %v, want ErrResourceLimit", err, err)
+			}
+		})
+	}
+
+	_, err := NewEngine(WithSource("(defrule bad => (nofn))"), WithMaxPartialMatches(4))
+	if !errors.Is(err, ErrParse) || !strings.Contains(err.Error(), "nofn") {
+		t.Fatalf("error = %T %v, want ErrParse", err, err)
+	}
+	e, err := NewEngine(WithSource("(deffacts d (a 1)) (defrule once (a ?) =>)"), WithMaxPartialMatches(4))
+	mustNoError(t, err)
+	defer mustClose(t, e)
+	result, err := e.Run(context.Background())
+	mustNoError(t, err)
+	if result.RulesFired != 1 {
+		t.Fatalf("fired %d, want 1", result.RulesFired)
 	}
 }

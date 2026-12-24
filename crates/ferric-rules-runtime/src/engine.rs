@@ -6,6 +6,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -371,16 +372,33 @@ impl Engine {
         self.config.effective_max_call_depth()
     }
 
+    /// Limit on partial matches that this engine was created with, if any.
+    #[must_use]
+    pub fn max_partial_matches(&self) -> Option<NonZeroUsize> {
+        self.config.max_partial_matches
+    }
+
+    /// Fail if an operation exceeded the limit on partial matches and nothing
+    /// has cleared the network since.
+    pub(crate) fn check_partial_match_limit(&self) -> Result<(), EngineError> {
+        if !self.rete.partial_match_limit_exceeded() {
+            return Ok(());
+        }
+        Err(EngineError::PartialMatchLimit {
+            limit: self.config.max_partial_matches.map_or(0, NonZeroUsize::get),
+        })
+    }
+
     /// Create a new engine with the given configuration.
     #[must_use]
     pub fn new(config: EngineConfig) -> Self {
-        let strategy = config.strategy;
+        let rete = config.new_network();
         Self {
             fact_base: FactBase::new(),
             host: HostState::new(),
             symbol_table: SymbolTable::new(),
             config,
-            rete: ReteNetwork::with_strategy(strategy),
+            rete,
             compiler: ReteCompiler::new(),
             registered_deffacts: Vec::new(),
             rule_info: Vec::new(),
@@ -550,6 +568,7 @@ impl Engine {
         &mut self,
         fact: Fact,
     ) -> Result<FactAssertionResult<FactId>, EngineError> {
+        self.check_partial_match_limit()?;
         if let Fact::Ordered(ordered) = &fact {
             // Almost every relation is already declared. An unqualified name
             // is its own local name, so check before allocating a copy.
@@ -569,6 +588,7 @@ impl Engine {
                 FactInsertionResult::Inserted(fact_id) => {
                     self.trace_fact(fact_id, true);
                     self.drive().assert_fact(fact_id);
+                    self.check_partial_match_limit()?;
                     FactAssertionResult::Asserted(fact_id)
                 }
                 FactInsertionResult::Duplicate(fact_id) => FactAssertionResult::Duplicate(fact_id),
@@ -606,7 +626,7 @@ impl Engine {
         }
         self.trace_fact(fact_id, true);
         self.drive().assert_fact(fact_id);
-        Ok(())
+        self.check_partial_match_limit()
     }
 
     fn host_fields(
@@ -1023,6 +1043,8 @@ impl Engine {
     ///
     /// Returns an error if:
     /// - The fact ID does not exist
+    /// - The fact releases more partial matches than the configured limit
+    ///   allows. The fact is gone nevertheless.
     pub fn retract(&mut self, fact_id: FactHandle) -> Result<(), EngineError> {
         let handle = fact_id;
         let fact_id = self
@@ -1034,11 +1056,12 @@ impl Engine {
         if Some(fact_id) == self.initial_fact_id {
             return Err(EngineError::ProtectedInitialFact);
         }
+        self.check_partial_match_limit()?;
         self.trace_fact(fact_id, false);
         let retracted = self.retract_fact_internal(fact_id);
         self.halted_by_condition = false;
         if retracted {
-            Ok(())
+            self.check_partial_match_limit()
         } else {
             Err(EngineError::FactNotFound(handle))
         }
@@ -1364,7 +1387,7 @@ impl Engine {
         let caller_module = self.module_registry.current_module();
         self.module_registry.set_current_module(current_module);
         self.active_rules.push((current_module, Arc::clone(&info)));
-        let (fired, errors) = {
+        let (fired, mut errors) = {
             let mut action_context = actions::ActionExecutionContext {
                 engine: self,
                 current_module,
@@ -1372,6 +1395,11 @@ impl Engine {
             actions::execute_actions(&token, info.as_ref(), &mut action_context, &collected_facts)
         };
         self.active_rules.pop();
+        // The run must stop even if an action went on after such an error.
+        if errors.is_empty() {
+            let exceeded = crate::effects::check_partial_match_limit(self, None);
+            errors.extend(exceeded.err().map(ActionError::from));
+        }
 
         ferric_event!(
             debug,
@@ -1434,9 +1462,13 @@ impl Engine {
     /// semantics. Otherwise pops the highest-priority eligible activation and
     /// fires its already-matched RHS actions.
     ///
-    /// The `Result` return type is retained for API compatibility.
+    /// # Errors
+    ///
+    /// Returns [`EngineError::PartialMatchLimit`] if an earlier operation
+    /// exceeded the limit on partial matches.
     pub fn step(&mut self) -> Result<Option<FiredRule>, EngineError> {
         ferric_span!(info_span, "engine_step");
+        self.check_partial_match_limit()?;
         self.drop_reported_diagnostics();
         self.ensure_focus();
 
@@ -1486,8 +1518,13 @@ impl Engine {
     /// quiescence. A new run defaults to MAIN if the stack starts empty. A run
     /// that stops earlier leaves the next module to fire focused and current.
     ///
-    /// The `Result` return type is retained for API compatibility.
+    /// # Errors
+    ///
+    /// Returns [`EngineError::PartialMatchLimit`] if an earlier operation
+    /// exceeded the limit on partial matches. A run that does so itself ends
+    /// with [`HaltReason::ActionError`].
     pub fn run(&mut self, limit: RunLimit) -> Result<RunResult, EngineError> {
+        self.check_partial_match_limit()?;
         let result = self.run_inner(limit, true);
         self.end_host_run();
         Ok(result)
@@ -1500,9 +1537,12 @@ impl Engine {
     /// run into bounded chunks. Call it only after [`Self::run`] or another
     /// continuation returned [`HaltReason::LimitReached`].
     ///
-    /// The `Result` return type is retained for API compatibility.
+    /// # Errors
+    ///
+    /// Returns the same error as [`Self::run`].
     #[doc(hidden)]
     pub fn continue_run(&mut self, limit: RunLimit) -> Result<RunResult, EngineError> {
+        self.check_partial_match_limit()?;
         // The previous chunk ended like a run. Undo what one longer run would
         // not have done: it keeps the current module, and facts that the host
         // asserted in between can still fire MAIN's rules.
@@ -1645,6 +1685,10 @@ impl Engine {
     /// A condition that cannot be evaluated also stops the reset, after the fact
     /// or the rules that led to it. That is no error of the reset, whose facts
     /// remain valid: it is reported by [`Self::action_diagnostics`].
+    ///
+    /// A reset that exceeds the limit on partial matches stops there with
+    /// [`EngineError::PartialMatchLimit`]. One that succeeds makes an engine
+    /// usable again that had exceeded it.
     pub fn reset(&mut self) -> Result<(), EngineError> {
         let result = self.reset_with_output(false, true);
         self.halted_by_condition = false;
@@ -1675,7 +1719,8 @@ impl Engine {
         self.module_registry
             .set_current_module(self.module_registry.main_module_id());
         self.reset_in_progress = false;
-        result
+        // Name the limit rather than the initializer that ran into it.
+        self.check_partial_match_limit().and(result)
     }
 
     fn reset_state(&mut self, preserve_output: bool, clear_halt: bool) -> Result<(), EngineError> {
@@ -1718,6 +1763,7 @@ impl Engine {
         // Rules that can match without a fact do so now, after the globals and
         // before the deffacts. Their leading test CEs may read the globals.
         self.drive().prime_cleared();
+        self.check_partial_match_limit()?;
         if self.halted_by_condition {
             return Ok(());
         }
@@ -1915,7 +1961,7 @@ impl Engine {
         self.host = HostState::new();
         ferric_span!(info_span, "engine_clear");
         self.fact_base = FactBase::new();
-        self.rete = ReteNetwork::with_strategy(self.config.strategy);
+        self.rete = self.config.new_network();
         self.compiler = ReteCompiler::new();
         self.registered_deffacts.clear();
         self.rule_info.clear();
@@ -2051,6 +2097,7 @@ impl Engine {
             "werror",
             "[CONSTRCT1] Some constructs are still in use. Clear cannot continue.\n",
         );
+        self.check_partial_match_limit()?;
         Ok(false)
     }
 
@@ -2430,6 +2477,13 @@ pub enum EngineError {
 
     #[error("fact epoch capacity exhausted")]
     FactEpochExhausted,
+
+    /// This or an earlier operation needed more partial matches than
+    /// [`EngineConfig::max_partial_matches`] allows. The engine has discarded
+    /// all of them, and refuses to match or run until a reset succeeds or it is
+    /// cleared.
+    #[error("the limit of {limit} partial matches was exceeded; reset or clear the engine to use it again")]
+    PartialMatchLimit { limit: usize },
 
     #[error("fact not found: {0:?}")]
     FactNotFound(FactHandle),

@@ -323,6 +323,41 @@ fn configuration_isolation() -> Result<JsonValue, String> {
     }))
 }
 
+fn configuration_partial_match_limit() -> Result<JsonValue, String> {
+    let mut config = EngineConfig::default();
+    config.max_partial_matches = std::num::NonZeroUsize::new(4);
+    let mut engine = Engine::with_rules_config(&fixture("partial-match-limit.clp")?, config)
+        .map_err(|error| format!("init failed: {error}"))?;
+    let outcome = |failed: Option<EngineError>| match failed {
+        None => "accepted",
+        Some(EngineError::PartialMatchLimit { limit: 4 }) => "resource_limit",
+        Some(_) => "other_error",
+    };
+    for item in [1_i64, 2] {
+        engine
+            .assert_ordered("item", item)
+            .map_err(|error| error.to_string())?;
+    }
+    let asserted = outcome(engine.assert_ordered("tag", 1_i64).err());
+    let run = outcome(engine.run(RunLimit::Unlimited).err());
+    let facts = engine.fact_count();
+    engine.reset().map_err(|error| error.to_string())?;
+    for relation in ["item", "tag"] {
+        engine
+            .assert_ordered(relation, 1_i64)
+            .map_err(|error| error.to_string())?;
+    }
+    let after_reset = engine
+        .run(RunLimit::Unlimited)
+        .map_err(|error| error.to_string())?;
+    Ok(json!({
+        "assert": asserted,
+        "facts": facts,
+        "fired_after_reset": after_reset.rules_fired,
+        "run": run
+    }))
+}
+
 fn error_case(case_id: &str) -> Result<JsonValue, String> {
     let mut engine = Engine::new(EngineConfig::default());
     let family = match case_id {
@@ -562,6 +597,7 @@ fn run_case(case_id: &str) -> Result<JsonValue, String> {
         "configuration.default" => Ok(configuration_default()),
         "configuration.custom" => configuration_custom(),
         "configuration.isolation" => configuration_isolation(),
+        "configuration.partial-match-limit" => configuration_partial_match_limit(),
         "fact.lifecycle" => fact_lifecycle(),
         "execution.run-limits" => execution_run_limits(),
         "execution.step" => execution_step(),

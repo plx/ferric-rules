@@ -224,7 +224,8 @@ typedef enum FerricConflictStrategy {
 // - `0`           : success
 // - `1..=10`      : engine errors (`2`, the old thread-violation code, is retired)
 // - `11..=15`     : retired (the removed `ferric_pinned_*` API); never reused
-// - `16..=98`     : reserved for future growth
+// - `16`          : engine error
+// - `17..=98`     : reserved for future growth
 // - `99`          : internal/unexpected error
 typedef enum FerricError {
     // Operation succeeded.
@@ -250,6 +251,10 @@ typedef enum FerricError {
     FERRIC_ERROR_INVALID_ARGUMENT = 9,
     // Serialization or deserialization error.
     FERRIC_ERROR_SERIALIZATION_ERROR = 10,
+    // `FerricConfig.max_partial_matches` was exceeded, now or earlier. The
+    // engine matches and runs again after a successful
+    // `ferric_engine_reset` or `ferric_engine_clear`.
+    FERRIC_ERROR_RESOURCE_LIMIT = 16,
     // Internal/unexpected error.
     FERRIC_ERROR_INTERNAL_ERROR = 99
 } FerricError;
@@ -337,6 +342,10 @@ typedef struct FerricConfig {
     // Raw `FerricConflictStrategy` discriminant.
     uint32_t strategy;
     uintptr_t max_call_depth;
+    // Maximum number of partial matches (tokens, activations, and facts listed
+    // at a `not` or `exists`) held at a time, or 0 for no limit. See
+    // `FERRIC_ERROR_RESOURCE_LIMIT`.
+    uintptr_t max_partial_matches;
 } FerricConfig;
 
 // C-facing value representation.
@@ -1032,6 +1041,9 @@ struct FerricEngine *ferric_engine_new_with_source(const char * FERRIC_NULL_TERM
 //
 // If `config` is null, defaults are used.
 // Returns null on parse/compile error (sets global error message).
+// There is no error code: to tell an exceeded `max_partial_matches` from other
+// errors, load the source into an engine from `ferric_engine_new_with_config`
+// and reset it.
 //
 // # Safety
 //
@@ -1623,6 +1635,7 @@ FERRIC_STATIC_ASSERT(FERRIC_ERROR_BUFFER_TOO_SMALL == 8, "FERRIC_ERROR_BUFFER_TO
 FERRIC_STATIC_ASSERT(FERRIC_ERROR_INVALID_ARGUMENT == 9, "FERRIC_ERROR_INVALID_ARGUMENT must be 9");
 FERRIC_STATIC_ASSERT(FERRIC_ERROR_SERIALIZATION_ERROR == 10,
                      "FERRIC_ERROR_SERIALIZATION_ERROR must be 10");
+FERRIC_STATIC_ASSERT(FERRIC_ERROR_RESOURCE_LIMIT == 16, "FERRIC_ERROR_RESOURCE_LIMIT must be 16");
 FERRIC_STATIC_ASSERT(FERRIC_ERROR_INTERNAL_ERROR == 99, "FERRIC_ERROR_INTERNAL_ERROR must be 99");
 
 #if defined(FERRIC_SERDE)

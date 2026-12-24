@@ -27,6 +27,10 @@ class TestExceptionHierarchy:
         assert issubclass(ferric.FerricEncodingError, ferric.FerricError)
 
 
+    def test_resource_limit_is_ferric_error(self):
+        assert issubclass(ferric.FerricResourceLimitError, ferric.FerricError)
+
+
 class TestParseError:
     def test_invalid_source_raises_parse_error(self):
         engine = ferric.Engine()

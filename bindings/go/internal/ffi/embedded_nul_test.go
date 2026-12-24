@@ -60,7 +60,7 @@ func TestEngineConstructorsRejectEmbeddedNULSource(t *testing.T) {
 		t.Fatal("EngineNewWithSource accepted an embedded-NUL source")
 	}
 
-	config := MakeConfig(StringEncodingUTF8, ConflictStrategyBreadth, 64)
+	config := MakeConfig(StringEncodingUTF8, ConflictStrategyBreadth, 64, 0)
 	if handle := EngineNewWithSourceConfig(source, config); handle != nil {
 		_ = EngineFree(handle)
 		t.Fatal("EngineNewWithSourceConfig accepted an embedded-NUL source")

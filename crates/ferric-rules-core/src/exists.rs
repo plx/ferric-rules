@@ -137,6 +137,11 @@ impl ExistsMemory {
         self.support.get(&parent_token_id).map_or(0, HashSet::len)
     }
 
+    /// Get the number of supporting facts of all parent tokens.
+    pub(crate) fn listed_facts(&self) -> usize {
+        self.support.values().map(HashSet::len).sum()
+    }
+
     /// Get all parent tokens supported by a specific fact.
     ///
     /// Used during fact retraction to find affected parent tokens.

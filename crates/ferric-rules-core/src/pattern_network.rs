@@ -228,13 +228,12 @@ pub struct PatternPath {
 }
 
 impl PatternPath {
-    /// Whether every multifield whose length the path orders is a capture of
-    /// the pattern's sequence plan.
+    /// See [`Choice::order_captures_of`].
     pub(crate) fn orders_captures_of(&self, sequence: Option<&SequencePattern>) -> bool {
-        self.nodes
-            .iter()
-            .filter_map(PatternNodeKey::choice)
-            .all(|choice| choice.capture(sequence).is_some())
+        Choice::order_captures_of(
+            self.nodes.iter().filter_map(PatternNodeKey::choice),
+            sequence,
+        )
     }
 }
 
@@ -271,13 +270,34 @@ impl From<AlphaMemoryId> for PatternEntry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Choice {
-    slot: usize,
-    field: usize,
+    pub(crate) slot: usize,
+    pub(crate) field: usize,
 }
 
 impl Choice {
-    fn capture(self, sequence: Option<&SequencePattern>) -> Option<usize> {
-        sequence?.capture_index(self.slot, self.field)
+    /// Whether the choices of a path, if it has any, put the splits of a fact
+    /// in the order in which the plan's search finds them: they are captures of
+    /// the plan in its order, and leave out none but those that take what the
+    /// others of their slot leave. No two splits then have the same place.
+    fn order_captures_of(
+        choices: impl Iterator<Item = Self>,
+        sequence: Option<&SequencePattern>,
+    ) -> bool {
+        let mut choices = choices.peekable();
+        if choices.peek().is_none() {
+            return true;
+        }
+        let mut captures = sequence.into_iter().flat_map(SequencePattern::captures);
+        for choice in choices {
+            loop {
+                match captures.next() {
+                    Some((capture, _)) if capture == choice => break,
+                    Some((_, last)) if last => {}
+                    _ => return false,
+                }
+            }
+        }
+        captures.all(|(_, last)| last)
     }
 }
 
@@ -312,12 +332,9 @@ impl PatternNode {
         self.path.iter().any(|step| step.choice.is_some())
     }
 
-    /// Whether a match through `sequence` has a length for every choice.
+    /// See [`Choice::order_captures_of`].
     pub(crate) fn orders_captures_of(&self, sequence: Option<&SequencePattern>) -> bool {
-        self.path
-            .iter()
-            .filter_map(|step| step.choice)
-            .all(|choice| choice.capture(sequence).is_some())
+        Choice::order_captures_of(self.path.iter().filter_map(|step| step.choice), sequence)
     }
 
     /// The parts of the [`Place`] of a match with the given capture lengths.
@@ -326,12 +343,15 @@ impl PatternNode {
         sequence: Option<&'a SequencePattern>,
         lengths: &'a [usize],
     ) -> impl Iterator<Item = Reverse<u64>> + 'a {
+        // The choices follow the order of the captures.
+        let mut captures = sequence
+            .into_iter()
+            .flat_map(SequencePattern::captures)
+            .zip(lengths);
         self.path.iter().flat_map(move |step| {
             let length = step.choice.map(|choice| {
-                let taken = choice
-                    .capture(sequence)
-                    .and_then(|index| lengths.get(index));
-                Reverse(taken.map_or(0, |&length| length as u64))
+                let taken = captures.find(|((capture, _), _)| *capture == choice);
+                Reverse(taken.map_or(0, |(_, &length)| length as u64))
             });
             std::iter::once(Reverse(step.number)).chain(length)
         })
@@ -703,6 +723,43 @@ mod tests {
         assert!(place([2, 0]) < place([1, 1]));
         assert!(place([1, 1]) < place([0, 2]));
         assert!(Place::new() < place([2, 0]));
+    }
+
+    #[test]
+    fn a_path_orders_every_capture_with_a_choice_as_the_search_does() {
+        // Two captures of slot 1 have a choice. The third one and that of slot 0
+        // take what is left.
+        let multi = |count| vec![SequenceField::Multi; count];
+        let sequence = SequencePattern {
+            segments: vec![
+                SequenceSegment {
+                    source: SequenceSource::TemplateSlot(1),
+                    fields: multi(3),
+                },
+                SequenceSegment {
+                    source: SequenceSource::TemplateSlot(0),
+                    fields: multi(1),
+                },
+            ],
+            tests: vec![],
+        };
+        let orders = |choices: &[(usize, usize)]| {
+            let choices = choices.iter().map(|&(slot, field)| Choice { slot, field });
+            Choice::order_captures_of(choices, Some(&sequence))
+        };
+        assert!(orders(&[(1, 1), (1, 2)]));
+        assert!(orders(&[(1, 1), (1, 2), (1, 3), (0, 1)]));
+        // A path without choices does not take the matches one by one.
+        assert!(orders(&[]));
+        assert!(!orders(&[(1, 1)]));
+        assert!(!orders(&[(1, 2)]));
+        assert!(!orders(&[(1, 2), (1, 1)]));
+        assert!(!orders(&[(0, 1), (1, 1), (1, 2)]));
+        assert!(!orders(&[(1, 1), (1, 2), (0, 2)]));
+        assert!(!Choice::order_captures_of(
+            [Choice { slot: 0, field: 1 }].into_iter(),
+            None
+        ));
     }
 
     #[test]

@@ -47,6 +47,7 @@ test("G-001 table-driven ERROR_REGISTRY factories construct named Ferric errors"
     ["FerricSlotNotFoundError", "FERRIC_SLOT_NOT_FOUND"],
     ["FerricModuleNotFoundError", "FERRIC_MODULE_NOT_FOUND"],
     ["FerricEncodingError", "FERRIC_ENCODING_ERROR"],
+    ["FerricResourceLimitError", "FERRIC_RESOURCE_LIMIT"],
     ["FerricSerializationError", "FERRIC_SERIALIZATION_ERROR"],
   ] as const;
   for (const [key, code] of required) {

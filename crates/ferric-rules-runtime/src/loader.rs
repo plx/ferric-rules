@@ -469,6 +469,18 @@ pub enum LoadError {
         column: u32,
     },
 
+    /// The rule has more partial matches with the present facts than
+    /// [`EngineConfig::max_partial_matches`](crate::EngineConfig::max_partial_matches)
+    /// allows. It is not defined, and the engine is in the state that
+    /// [`EngineError::PartialMatchLimit`] describes.
+    #[error("rule `{rule}` at line {line}, column {column} exceeds the limit of {limit} partial matches; reset or clear the engine to use it again")]
+    PartialMatchLimit {
+        rule: String,
+        limit: usize,
+        line: u32,
+        column: u32,
+    },
+
     #[error("pattern validation failed: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
     Validation(Vec<ferric_rules_core::PatternValidationError>),
 
@@ -477,6 +489,21 @@ pub enum LoadError {
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// Lead the errors of a load with the limit on partial matches that ended it:
+/// it stops the engine, whatever else went wrong. A construct with an expression
+/// that ran into the limit has only reported a failed expression.
+fn put_partial_match_limit_first(errors: &mut Vec<LoadError>, limit: EngineError) {
+    let reported = errors.iter().position(|error| {
+        matches!(
+            error,
+            LoadError::PartialMatchLimit { .. }
+                | LoadError::Engine(EngineError::PartialMatchLimit { .. })
+        )
+    });
+    let first = reported.map_or_else(|| limit.into(), |index| errors.remove(index));
+    errors.insert(0, first);
 }
 
 /// A minimal rule definition stored at S-expression level.
@@ -812,6 +839,12 @@ impl Engine {
     /// - Top-level forms are invalid or unsupported
     /// - Engine operations fail (e.g., encoding errors)
     ///
+    /// A form that exceeds the limit on partial matches ends the load. The first
+    /// error is then [`LoadError::PartialMatchLimit`] for a rule that has too many
+    /// of them, or [`EngineError::PartialMatchLimit`] in [`LoadError::Engine`],
+    /// even if the load collected other errors before. Such a rule is not
+    /// defined, and neither is one that it replaces.
+    ///
     /// # Examples
     ///
     /// ```
@@ -843,6 +876,8 @@ impl Engine {
     ) -> Result<LoadResult, Vec<LoadError>> {
         ferric_span!(info_span, "engine_load_str", len = source.len());
         crate::source_limits::check_source_size(source.len()).map_err(|e| vec![e])?;
+        self.check_partial_match_limit()
+            .map_err(|error| vec![error.into()])?;
 
         // Parse the source into S-expressions (Stage 1)
         let parse_result = {
@@ -890,6 +925,10 @@ impl Engine {
         // As in CLIPS, each form takes effect before the next one is read, and
         // a rejected form does not stop the ones after it.
         for (position, form) in forms.iter().enumerate() {
+            // The engine takes no more forms once it cannot match them.
+            if self.check_partial_match_limit().is_err() {
+                break;
+            }
             load.forward.start_form(position);
             // A condition that cannot be evaluated for the facts of one form
             // stops neither the later forms nor the actions that load them.
@@ -899,7 +938,12 @@ impl Engine {
         }
 
         self.host.prune(&self.fact_base);
-        let SourceLoad { result, errors, .. } = load;
+        let SourceLoad {
+            result, mut errors, ..
+        } = load;
+        if let Err(limit) = self.check_partial_match_limit() {
+            put_partial_match_limit_first(&mut errors, limit);
+        }
         if errors.is_empty() {
             ferric_event!(
                 info,
@@ -2066,6 +2110,7 @@ impl Engine {
         source: &str,
         expansion_budget: &mut crate::source_limits::LoadBudget,
     ) -> Result<CompileResult, LoadError> {
+        self.check_partial_match_limit()?;
         Self::reject_logical_conditions(&rule.patterns)?;
         crate::source_limits::check_expansion(rule, expansion_budget)?;
         // Validate patterns first (max nesting depth: 4 to support deeply nested NCCs)
@@ -2142,16 +2187,26 @@ impl Engine {
             .collect();
         self.remove_compiled_rules(&replaced);
 
-        // Every operation from this point through installation is infallible.
+        // Only the limit on partial matches can stop the installation now.
         // Return the last result because all expansions share source semantics.
-        let mut installed = prepared_rules.into_iter();
-        let first = installed
-            .next()
-            .expect("non-empty expansion must produce a prepared rule");
-        let mut last_result = self.install_prepared_rule(first);
-        for prepared in installed {
-            last_result = self.install_prepared_rule(prepared);
+        let mut installed = Vec::with_capacity(prepared_rules.len());
+        for prepared in prepared_rules {
+            installed.push(self.install_prepared_rule(prepared));
+            if let Err(EngineError::PartialMatchLimit { limit }) = self.check_partial_match_limit()
+            {
+                let rules: Vec<_> = installed.iter().map(|result| result.rule_id).collect();
+                self.remove_compiled_rules(&rules);
+                return Err(LoadError::PartialMatchLimit {
+                    rule: rule.name.clone(),
+                    limit,
+                    line: rule.span.start.line,
+                    column: rule.span.start.column,
+                });
+            }
         }
+        let last_result = installed
+            .pop()
+            .expect("non-empty expansion must produce a prepared rule");
         self.rule_declarations.push((module, local_name));
         Ok(last_result)
     }

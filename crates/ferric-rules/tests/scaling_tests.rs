@@ -5,6 +5,18 @@
 //! the expected complexity class. This catches full complexity-class regressions
 //! (e.g. O(N) → O(N²)) while tolerating normal measurement noise.
 //!
+//! Other programs on the machine must not decide the result:
+//!
+//! - A sample takes the CPU time of the thread and not the elapsed time, which
+//!   includes the time the thread waits for a core.
+//! - A sample of the small size runs four copies of the operation, each on state
+//!   of its own. A linear operation then does the same work in the same amount of
+//!   memory at both sizes, so losing the caches to another program costs both the
+//!   same. With one copy, the small size alone would still fit in a cache.
+//! - Load makes a sample slower, never faster. Each size counts with its fastest
+//!   sample, the samples of the two sizes alternate, and a ratio above the bound
+//!   takes more of them before it fails.
+//!
 //! These tests are `#[ignore]` because they need release-mode compilation for
 //! meaningful timings. Run via:
 //!
@@ -14,9 +26,10 @@
 
 use std::fmt::Write as FmtWrite;
 use std::hint::black_box;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use ferric_rules::runtime::{Engine, EngineConfig, RunLimit};
+use ferric_rules::core::Value;
+use ferric_rules::runtime::{Engine, EngineConfig, HaltReason, RunLimit};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -24,56 +37,76 @@ use ferric_rules::runtime::{Engine, EngineConfig, RunLimit};
 
 const WARMUP: usize = 3;
 const SAMPLES: usize = 7;
+/// How often to take the samples while the ratio exceeds the bound. More samples
+/// can only find a faster one, which a quadratic operation does not have.
+const ROUNDS: usize = 4;
 
-/// Run `f` repeatedly, return the median duration of `SAMPLES` post-warmup runs.
-fn measure_median<F: FnMut()>(mut f: F) -> Duration {
-    for _ in 0..WARMUP {
-        f();
-    }
-    let mut times = Vec::with_capacity(SAMPLES);
-    for _ in 0..SAMPLES {
-        let start = Instant::now();
-        f();
-        times.push(start.elapsed());
-    }
-    times.sort();
-    times[SAMPLES / 2]
+/// CPU time that this thread has used.
+#[cfg(unix)]
+fn thread_time() -> Duration {
+    let time = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    Duration::new(
+        u64::try_from(time.tv_sec).unwrap(),
+        u32::try_from(time.tv_nsec).unwrap(),
+    )
 }
 
-/// Run `setup` to prepare state, then time only `op`. Returns median of `op`.
-/// Used when the operation under test is destructive and needs fresh state each time.
-fn measure_op_median<S, O, T>(mut setup: S, mut op: O) -> Duration
-where
-    S: FnMut() -> T,
-    O: FnMut(T),
-{
-    for _ in 0..WARMUP {
-        let state = setup();
-        op(state);
-    }
-    let mut times = Vec::with_capacity(SAMPLES);
-    for _ in 0..SAMPLES {
-        let state = setup();
-        let start = Instant::now();
-        op(state);
-        times.push(start.elapsed());
-    }
-    times.sort();
-    times[SAMPLES / 2]
+/// Elapsed time, where there is no safe interface to the CPU time of a thread.
+#[cfg(not(unix))]
+fn thread_time() -> Duration {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
 }
 
-/// Assert that the scaling ratio between two sizes is within `max_ratio`.
+/// Take one sample: prepare the states with `setup`, then time only `op`. What
+/// `op` returns is dropped after the measurement.
+fn sample<T, R>(
+    n: usize,
+    copies: usize,
+    setup: impl Fn(usize) -> T,
+    op: impl Fn(usize, T) -> R,
+) -> Duration {
+    let states: Vec<T> = (0..copies).map(|_| setup(n)).collect();
+    let mut results = Vec::with_capacity(copies);
+    let start = thread_time();
+    for state in states {
+        results.push(black_box(op(n, state)));
+    }
+    thread_time()
+        .checked_sub(start)
+        .expect("the time of a thread does not run backwards")
+}
+
+/// Assert that the time of `op` grows by at most `max_ratio` from the small to
+/// the large size. Only `op` is timed, on the state that `setup` returns.
 /// Always prints diagnostics (useful even when passing, to watch for drift).
-fn assert_scaling(
+fn assert_scaling<T, R>(
     name: &str,
-    small_n: usize,
-    large_n: usize,
-    t_small: Duration,
-    t_large: Duration,
+    (small_n, large_n): (usize, usize),
+    setup: impl Fn(usize) -> T,
+    op: impl Fn(usize, T) -> R,
     max_ratio: f64,
 ) {
-    let ratio = t_large.as_secs_f64() / t_small.as_secs_f64();
     let input_ratio = large_n / small_n;
+    let sample_small = || sample(small_n, input_ratio, &setup, &op);
+    let sample_large = || sample(large_n, 1, &setup, &op);
+    for _ in 0..WARMUP {
+        sample_small();
+        sample_large();
+    }
+    let copies = u32::try_from(input_ratio).unwrap();
+    let (mut t_small, mut t_large) = (Duration::MAX, Duration::MAX);
+    let mut ratio = f64::INFINITY;
+    for _ in 0..ROUNDS {
+        for _ in 0..SAMPLES {
+            t_small = t_small.min(sample_small() / copies);
+            t_large = t_large.min(sample_large());
+        }
+        ratio = t_large.as_secs_f64() / t_small.as_secs_f64();
+        if ratio <= max_ratio {
+            break;
+        }
+    }
 
     eprintln!(
         "[scaling] {name}: N={small_n} → {large_n} ({input_ratio}x), \
@@ -86,6 +119,26 @@ fn assert_scaling(
          (input grew {input_ratio:.0}x, time grew {ratio:.1}x — \
          suggests worse-than-expected complexity)"
     );
+}
+
+/// Trivial work: `inner` steps for each of `outer` elements.
+fn steps(outer: usize, inner: usize) {
+    for row in 0..outer {
+        for column in 0..inner {
+            black_box(row ^ column);
+        }
+    }
+}
+
+#[test]
+fn a_linear_operation_stays_within_the_bound() {
+    assert_scaling("linear", (500, 2000), |_| (), |n, ()| steps(n, 1000), 8.0);
+}
+
+#[test]
+#[should_panic(expected = "SCALING REGRESSION in quadratic")]
+fn a_quadratic_operation_exceeds_the_bound() {
+    assert_scaling("quadratic", (500, 2000), |_| (), |n, ()| steps(n, n), 8.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -203,30 +256,28 @@ fn generate_alpha_fanout_source(n_rules: usize) -> String {
 // Scaling tests
 // ---------------------------------------------------------------------------
 
+/// A whole program: load, reset and run.
+#[allow(clippy::needless_pass_by_value)] // An operation owns its state.
+fn run_program(_: usize, source: String) -> Engine {
+    let mut engine = Engine::new(EngineConfig::utf8());
+    engine.load_str(&source).unwrap();
+    engine.reset().unwrap();
+    black_box(engine.run(RunLimit::Unlimited).unwrap());
+    engine
+}
+
 /// Join propagation: batch of N join-matches should scale as O(N).
 /// Catches: broken indexing degrading per-match cost from O(1) to O(N).
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_join_propagation() {
-    let (small, large) = (200, 800);
-    let src_s = generate_join_source(small);
-    let src_l = generate_join_source(large);
-
-    let t_small = measure_median(|| {
-        let mut engine = Engine::new(EngineConfig::utf8());
-        engine.load_str(&src_s).unwrap();
-        engine.reset().unwrap();
-        black_box(engine.run(RunLimit::Unlimited).unwrap());
-    });
-
-    let t_large = measure_median(|| {
-        let mut engine = Engine::new(EngineConfig::utf8());
-        engine.load_str(&src_l).unwrap();
-        engine.reset().unwrap();
-        black_box(engine.run(RunLimit::Unlimited).unwrap());
-    });
-
-    assert_scaling("join_propagation", small, large, t_small, t_large, 8.0);
+    assert_scaling(
+        "join_propagation",
+        (200, 800),
+        generate_join_source,
+        run_program,
+        8.0,
+    );
 }
 
 /// Engine run loop: N facts, N simple rule firings, no joins.
@@ -234,25 +285,13 @@ fn test_scaling_join_propagation() {
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_engine_run() {
-    let (small, large) = (500, 2000);
-    let src_s = generate_run_source(small);
-    let src_l = generate_run_source(large);
-
-    let t_small = measure_median(|| {
-        let mut engine = Engine::new(EngineConfig::utf8());
-        engine.load_str(&src_s).unwrap();
-        engine.reset().unwrap();
-        black_box(engine.run(RunLimit::Unlimited).unwrap());
-    });
-
-    let t_large = measure_median(|| {
-        let mut engine = Engine::new(EngineConfig::utf8());
-        engine.load_str(&src_l).unwrap();
-        engine.reset().unwrap();
-        black_box(engine.run(RunLimit::Unlimited).unwrap());
-    });
-
-    assert_scaling("engine_run", small, large, t_small, t_large, 8.0);
+    assert_scaling(
+        "engine_run",
+        (500, 2000),
+        generate_run_source,
+        run_program,
+        8.0,
+    );
 }
 
 /// Retraction cascade: retracting one base fact cascades through N tokens.
@@ -260,39 +299,26 @@ fn test_scaling_engine_run() {
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_retraction_cascade() {
-    let (small, large) = (200, 800);
-    let src_s = generate_cascade_source(small);
-    let src_l = generate_cascade_source(large);
-
     // We measure ONLY the retract() call. Setup (load+reset+run) is excluded
-    // from timing via measure_op_median, which is critical: setup is O(N) and
-    // would mask a retraction regression if included.
-    let setup_engine = |src: &str| {
-        let mut engine = Engine::new(EngineConfig::utf8());
-        engine.load_str(src).unwrap();
-        engine.reset().unwrap();
-        engine.run(RunLimit::Unlimited).unwrap();
-        let base_id = engine.find_facts("base").unwrap()[0].0;
-        (engine, base_id)
-    };
-
-    let t_small = measure_op_median(
-        || setup_engine(&src_s),
-        |(mut engine, base_id)| {
-            engine.retract(base_id).unwrap();
-            black_box(());
+    // from timing, which is critical: setup is O(N) and would mask a retraction
+    // regression if included.
+    assert_scaling(
+        "retraction_cascade",
+        (200, 800),
+        |n| {
+            let mut engine = Engine::new(EngineConfig::utf8());
+            engine.load_str(&generate_cascade_source(n)).unwrap();
+            engine.reset().unwrap();
+            engine.run(RunLimit::Unlimited).unwrap();
+            let base_id = engine.find_facts("base").unwrap()[0].0;
+            (engine, base_id)
         },
-    );
-
-    let t_large = measure_op_median(
-        || setup_engine(&src_l),
-        |(mut engine, base_id)| {
+        |_, (mut engine, base_id)| {
             engine.retract(base_id).unwrap();
-            black_box(());
+            engine
         },
+        8.0,
     );
-
-    assert_scaling("retraction_cascade", small, large, t_small, t_large, 8.0);
 }
 
 /// Churn lifecycle: N items through assert → modify → retract cycle.
@@ -300,25 +326,13 @@ fn test_scaling_retraction_cascade() {
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_churn_lifecycle() {
-    let (small, large) = (250, 1000);
-    let src_s = generate_churn_source(small);
-    let src_l = generate_churn_source(large);
-
-    let t_small = measure_median(|| {
-        let mut engine = Engine::new(EngineConfig::utf8());
-        engine.load_str(&src_s).unwrap();
-        engine.reset().unwrap();
-        black_box(engine.run(RunLimit::Unlimited).unwrap());
-    });
-
-    let t_large = measure_median(|| {
-        let mut engine = Engine::new(EngineConfig::utf8());
-        engine.load_str(&src_l).unwrap();
-        engine.reset().unwrap();
-        black_box(engine.run(RunLimit::Unlimited).unwrap());
-    });
-
-    assert_scaling("churn_lifecycle", small, large, t_small, t_large, 8.0);
+    assert_scaling(
+        "churn_lifecycle",
+        (250, 1000),
+        generate_churn_source,
+        run_program,
+        8.0,
+    );
 }
 
 /// Alpha fanout: R rules sharing a template, fixed fact count.
@@ -326,25 +340,26 @@ fn test_scaling_churn_lifecycle() {
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_alpha_fanout() {
-    let (small, large) = (50, 200);
-    let src_s = generate_alpha_fanout_source(small);
-    let src_l = generate_alpha_fanout_source(large);
+    assert_scaling(
+        "alpha_fanout",
+        (50, 200),
+        generate_alpha_fanout_source,
+        run_program,
+        8.0,
+    );
+}
 
-    let t_small = measure_median(|| {
-        let mut engine = Engine::new(EngineConfig::utf8());
-        engine.load_str(&src_s).unwrap();
-        engine.reset().unwrap();
-        black_box(engine.run(RunLimit::Unlimited).unwrap());
-    });
+/// Check that a run fired `rules_fired` rules without an error, so that a fast
+/// failure cannot pass.
+fn assert_run(engine: &mut Engine, rules_fired: usize) {
+    let result = engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(result.rules_fired, rules_fired);
+    assert_eq!(result.halt_reason, HaltReason::AgendaEmpty);
+    assert!(engine.action_diagnostics().is_empty());
+}
 
-    let t_large = measure_median(|| {
-        let mut engine = Engine::new(EngineConfig::utf8());
-        engine.load_str(&src_l).unwrap();
-        engine.reset().unwrap();
-        black_box(engine.run(RunLimit::Unlimited).unwrap());
-    });
-
-    assert_scaling("alpha_fanout", small, large, t_small, t_large, 8.0);
+fn integer(value: usize) -> i64 {
+    i64::try_from(value).unwrap()
 }
 
 /// Incoming existential support must not scan every unrelated parent token.
@@ -352,56 +367,34 @@ fn test_scaling_alpha_fanout() {
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_exists_support_assertion() {
-    fn measure(n: usize) -> Duration {
-        measure_op_median(
-            || {
-                let mut engine = Engine::with_rules(
-                    "(defrule ready (sensor ?id) (exists (reading ?id ?sample)) =>)",
-                )
-                .unwrap();
-                for sensor in 0..n {
-                    engine
-                        .assert_ordered("sensor", i64::try_from(sensor).unwrap())
-                        .unwrap();
-                }
-                engine
-            },
-            |mut engine| {
-                for sensor in 0..n {
-                    for sample in 0..8_i64 {
-                        engine
-                            .assert_ordered(
-                                "reading",
-                                vec![
-                                    ferric_rules::core::Value::Integer(
-                                        i64::try_from(sensor).unwrap(),
-                                    ),
-                                    ferric_rules::core::Value::Integer(sample),
-                                ],
-                            )
-                            .unwrap();
-                    }
-                }
-                let result = engine.run(RunLimit::Unlimited).unwrap();
-                assert_eq!(result.rules_fired, n);
-                assert_eq!(
-                    result.halt_reason,
-                    ferric_rules::runtime::HaltReason::AgendaEmpty
-                );
-                assert!(engine.action_diagnostics().is_empty());
-                assert_eq!(engine.fact_count(), n * 9);
-                black_box(engine);
-            },
-        )
-    }
-
-    let (small, large) = (512, 2048);
     assert_scaling(
         "exists_support_assertion",
-        small,
-        large,
-        measure(small),
-        measure(large),
+        (512, 2048),
+        |n| {
+            let mut engine = Engine::with_rules(
+                "(defrule ready (sensor ?id) (exists (reading ?id ?sample)) =>)",
+            )
+            .unwrap();
+            for sensor in 0..n {
+                engine.assert_ordered("sensor", integer(sensor)).unwrap();
+            }
+            engine
+        },
+        |n, mut engine| {
+            for sensor in 0..n {
+                for sample in 0..8 {
+                    engine
+                        .assert_ordered(
+                            "reading",
+                            vec![Value::Integer(integer(sensor)), Value::Integer(sample)],
+                        )
+                        .unwrap();
+                }
+            }
+            assert_run(&mut engine, n);
+            assert_eq!(engine.fact_count(), n * 9);
+            engine
+        },
         8.0,
     );
 }
@@ -411,57 +404,36 @@ fn test_scaling_exists_support_assertion() {
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_indexed_ncc_completion() {
-    fn measure(n: usize) -> Duration {
-        measure_op_median(
-            || {
-                let mut engine = Engine::with_rules(
-                    "(defrule absent (item ?key ?copy)
-                       (not (and (blocker ?key) (other ?key))) =>)",
-                )
-                .unwrap();
-                for key in 0..n {
-                    let key = i64::try_from(key).unwrap();
-                    for copy in 0..2_i64 {
-                        engine
-                            .assert_ordered(
-                                "item",
-                                vec![
-                                    ferric_rules::core::Value::Integer(key),
-                                    ferric_rules::core::Value::Integer(copy),
-                                ],
-                            )
-                            .unwrap();
-                    }
-                    engine.assert_ordered("blocker", key).unwrap();
-                }
-                engine
-            },
-            |mut engine| {
-                for key in 0..n {
-                    engine
-                        .assert_ordered("other", i64::try_from(key).unwrap())
-                        .unwrap();
-                }
-                let result = engine.run(RunLimit::Unlimited).unwrap();
-                assert_eq!(result.rules_fired, 0);
-                assert_eq!(
-                    result.halt_reason,
-                    ferric_rules::runtime::HaltReason::AgendaEmpty
-                );
-                assert!(engine.action_diagnostics().is_empty());
-                assert_eq!(engine.fact_count(), n * 4);
-                black_box(engine);
-            },
-        )
-    }
-
-    let (small, large) = (512, 2048);
     assert_scaling(
         "indexed_ncc_completion",
-        small,
-        large,
-        measure(small),
-        measure(large),
+        (512, 2048),
+        |n| {
+            let mut engine = Engine::with_rules(
+                "(defrule absent (item ?key ?copy)
+                   (not (and (blocker ?key) (other ?key))) =>)",
+            )
+            .unwrap();
+            for key in 0..n {
+                for copy in 0..2 {
+                    engine
+                        .assert_ordered(
+                            "item",
+                            vec![Value::Integer(integer(key)), Value::Integer(copy)],
+                        )
+                        .unwrap();
+                }
+                engine.assert_ordered("blocker", integer(key)).unwrap();
+            }
+            engine
+        },
+        |n, mut engine| {
+            for key in 0..n {
+                engine.assert_ordered("other", integer(key)).unwrap();
+            }
+            assert_run(&mut engine, 0);
+            assert_eq!(engine.fact_count(), n * 4);
+            engine
+        },
         8.0,
     );
 }
@@ -470,50 +442,32 @@ fn test_scaling_indexed_ncc_completion() {
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_independent_negative_cleanup() {
-    fn measure(n: usize) -> Duration {
-        let mut source = String::new();
-        for group in 0..n {
-            writeln!(
-                source,
-                "(defrule r-{group} (item {group}) (not (block {group})) =>)"
-            )
-            .unwrap();
-        }
-        measure_op_median(
-            || {
-                let mut engine = Engine::with_rules(&source).unwrap();
-                let handles: Vec<_> = (0..n)
-                    .map(|group| {
-                        engine
-                            .assert_ordered("item", i64::try_from(group).unwrap())
-                            .unwrap()
-                    })
-                    .collect();
-                (engine, handles)
-            },
-            |(mut engine, handles)| {
-                for handle in handles {
-                    engine.retract(handle).unwrap();
-                }
-                let result = engine.run(RunLimit::Unlimited).unwrap();
-                assert_eq!(result.rules_fired, 0);
-                assert_eq!(
-                    result.halt_reason,
-                    ferric_rules::runtime::HaltReason::AgendaEmpty
-                );
-                assert!(engine.action_diagnostics().is_empty());
-                assert_eq!(engine.fact_count(), 0);
-                black_box(engine);
-            },
-        )
-    }
-    let (small, large) = (256, 1024);
     assert_scaling(
         "independent_negative_cleanup",
-        small,
-        large,
-        measure(small),
-        measure(large),
+        (256, 1024),
+        |n| {
+            let mut source = String::new();
+            for group in 0..n {
+                writeln!(
+                    source,
+                    "(defrule r-{group} (item {group}) (not (block {group})) =>)"
+                )
+                .unwrap();
+            }
+            let mut engine = Engine::with_rules(&source).unwrap();
+            let handles: Vec<_> = (0..n)
+                .map(|group| engine.assert_ordered("item", integer(group)).unwrap())
+                .collect();
+            (engine, handles)
+        },
+        |_, (mut engine, handles)| {
+            for handle in handles {
+                engine.retract(handle).unwrap();
+            }
+            assert_run(&mut engine, 0);
+            assert_eq!(engine.fact_count(), 0);
+            engine
+        },
         8.0,
     );
 }
@@ -522,51 +476,37 @@ fn test_scaling_independent_negative_cleanup() {
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_dormant_focus_selection() {
-    fn measure(n: usize) -> Duration {
-        let mut source = String::from(
-            "(defmodule MAIN (export ?ALL))\n\
-             (deftemplate MAIN::item (slot id))\n\
-             (deffacts MAIN::seed\n",
-        );
-        for id in 0..n {
-            writeln!(source, "(item (id {id}))").unwrap();
-        }
-        source.push_str(
-            ")\n\
-             (defmodule DORMANT (import MAIN ?ALL))\n\
-             (defmodule ACTIVE (import MAIN ?ALL))\n\
-             (defrule DORMANT::wait (declare (salience 100)) (MAIN::item (id ?id)) =>)\n\
-             (defrule ACTIVE::work (MAIN::item (id ?id)) =>)\n\
-             (defrule MAIN::start => (focus ACTIVE))\n",
-        );
-        measure_op_median(
-            || {
-                let mut engine = Engine::with_rules(&source).unwrap();
-                engine.reset().unwrap();
-                assert_eq!(engine.agenda_len(), 2 * n + 1);
-                engine
-            },
-            |mut engine| {
-                let result = engine.run(RunLimit::Unlimited).unwrap();
-                assert_eq!(result.rules_fired, n + 1);
-                assert_eq!(
-                    result.halt_reason,
-                    ferric_rules::runtime::HaltReason::AgendaEmpty
-                );
-                assert_eq!(engine.agenda_len(), n);
-                assert!(engine.action_diagnostics().is_empty());
-                assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 0);
-                black_box(engine);
-            },
-        )
-    }
-    let (small, large) = (1024, 4096);
     assert_scaling(
         "dormant_focus_selection",
-        small,
-        large,
-        measure(small),
-        measure(large),
+        (1024, 4096),
+        |n| {
+            let mut source = String::from(
+                "(defmodule MAIN (export ?ALL))\n\
+                 (deftemplate MAIN::item (slot id))\n\
+                 (deffacts MAIN::seed\n",
+            );
+            for id in 0..n {
+                writeln!(source, "(item (id {id}))").unwrap();
+            }
+            source.push_str(
+                ")\n\
+                 (defmodule DORMANT (import MAIN ?ALL))\n\
+                 (defmodule ACTIVE (import MAIN ?ALL))\n\
+                 (defrule DORMANT::wait (declare (salience 100)) (MAIN::item (id ?id)) =>)\n\
+                 (defrule ACTIVE::work (MAIN::item (id ?id)) =>)\n\
+                 (defrule MAIN::start => (focus ACTIVE))\n",
+            );
+            let mut engine = Engine::with_rules(&source).unwrap();
+            engine.reset().unwrap();
+            assert_eq!(engine.agenda_len(), 2 * n + 1);
+            engine
+        },
+        |n, mut engine| {
+            assert_run(&mut engine, n + 1);
+            assert_eq!(engine.agenda_len(), n);
+            assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 0);
+            engine
+        },
         8.0,
     );
 }
@@ -576,37 +516,34 @@ fn test_scaling_dormant_focus_selection() {
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_template_multislot_join() {
-    fn measure(n: usize, tags: &str) -> Duration {
-        let mut source = format!(
-            "(deftemplate order (slot id))\n\
-             (deftemplate item (slot id) (multislot tags))\n\
-             (defrule match (order (id ?id)) (item (id ?id) (tags {tags})) =>)\n\
-             (deffacts seed\n"
-        );
-        for id in 0..n {
-            writeln!(source, "(order (id {id})) (item (id {id}) (tags a b))").unwrap();
-        }
-        source.push_str(")\n");
-        measure_op_median(
-            || Engine::with_rules(&source).unwrap(),
-            |mut engine| {
-                engine.reset().unwrap();
-                assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, n);
-                black_box(engine);
-            },
-        )
-    }
-    let (small, large) = (1000, 4000);
     for tags in ["$?t", "$? b $?"] {
         assert_scaling(
             &format!("template_multislot_join ({tags})"),
-            small,
-            large,
-            measure(small, tags),
-            measure(large, tags),
+            (1000, 4000),
+            |n| {
+                let mut source = format!(
+                    "(deftemplate order (slot id))\n\
+                     (deftemplate item (slot id) (multislot tags))\n\
+                     (defrule match (order (id ?id)) (item (id ?id) (tags {tags})) =>)\n\
+                     (deffacts seed\n"
+                );
+                for id in 0..n {
+                    writeln!(source, "(order (id {id})) (item (id {id}) (tags a b))").unwrap();
+                }
+                source.push_str(")\n");
+                Engine::with_rules(&source).unwrap()
+            },
+            reset_and_run_n,
             8.0,
         );
     }
+}
+
+/// Reset, then run a program that fires once for each of its N inputs.
+fn reset_and_run_n(n: usize, mut engine: Engine) -> Engine {
+    engine.reset().unwrap();
+    assert_run(&mut engine, n);
+    engine
 }
 
 /// Split enumeration must reject a placed constant before trying the later
@@ -615,28 +552,23 @@ fn test_scaling_template_multislot_join() {
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_sequence_constant_pruning() {
-    fn measure(n: usize) -> Duration {
-        let mut source = String::from("(defrule m (data $? x $? y $?) =>)\n(deffacts seed (data");
-        for i in 0..n {
-            write!(source, " f{i}").unwrap();
-        }
-        source.push_str("))\n");
-        measure_op_median(
-            || Engine::with_rules(&source).unwrap(),
-            |mut engine| {
-                engine.reset().unwrap();
-                assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 0);
-                black_box(engine);
-            },
-        )
-    }
-    let (small, large) = (2000, 8000);
     assert_scaling(
         "sequence_constant_pruning",
-        small,
-        large,
-        measure(small),
-        measure(large),
+        (2000, 8000),
+        |n| {
+            let mut source =
+                String::from("(defrule m (data $? x $? y $?) =>)\n(deffacts seed (data");
+            for i in 0..n {
+                write!(source, " f{i}").unwrap();
+            }
+            source.push_str("))\n");
+            Engine::with_rules(&source).unwrap()
+        },
+        |_, mut engine| {
+            engine.reset().unwrap();
+            assert_run(&mut engine, 0);
+            engine
+        },
         8.0,
     );
 }
@@ -647,32 +579,22 @@ fn test_scaling_sequence_constant_pruning() {
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_sequence_negative_admission() {
-    fn measure(n: usize) -> Duration {
-        let mut source = String::from(
-            "(deftemplate item (slot id) (multislot tags))\n\
-             (defrule none-red (go ?i) (not (item (tags $? red $?))) =>)\n\
-             (deffacts seed\n",
-        );
-        for i in 0..n {
-            writeln!(source, "(go {i}) (item (id {i}) (tags a b c d e f g h))").unwrap();
-        }
-        source.push_str(")\n");
-        measure_op_median(
-            || Engine::with_rules(&source).unwrap(),
-            |mut engine| {
-                engine.reset().unwrap();
-                assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, n);
-                black_box(engine);
-            },
-        )
-    }
-    let (small, large) = (500, 2000);
     assert_scaling(
         "sequence_negative_admission",
-        small,
-        large,
-        measure(small),
-        measure(large),
+        (500, 2000),
+        |n| {
+            let mut source = String::from(
+                "(deftemplate item (slot id) (multislot tags))\n\
+                 (defrule none-red (go ?i) (not (item (tags $? red $?))) =>)\n\
+                 (deffacts seed\n",
+            );
+            for i in 0..n {
+                writeln!(source, "(go {i}) (item (id {i}) (tags a b c d e f g h))").unwrap();
+            }
+            source.push_str(")\n");
+            Engine::with_rules(&source).unwrap()
+        },
+        reset_and_run_n,
         8.0,
     );
 }
@@ -702,13 +624,13 @@ fn test_scaling_bound_sequence_join() {
         engine.load_str(RULE).unwrap();
         engine.reset().unwrap();
         let keys = (0..N_KEYS)
-            .map(|index| i64::try_from((index + 1) * length / (N_KEYS + 1)).unwrap())
+            .map(|index| integer((index + 1) * length / (N_KEYS + 1)))
             .collect::<Vec<_>>();
         // The -1 frame lets the list pass `bound-prefix`'s same-fact test
         // (empty prefix, ?x = -1 at both ends), so each key's join search
         // runs, yet no key equals a list value outside 0..length.
         let list = std::iter::once(-1)
-            .chain(0..i64::try_from(length).unwrap())
+            .chain(0..integer(length))
             .chain(std::iter::once(-1))
             .collect::<Vec<_>>();
         let incoming = if list_first {
@@ -731,31 +653,18 @@ fn test_scaling_bound_sequence_join() {
         } else {
             engine.assert_ordered("lst", incoming).unwrap();
         }
-        let result = engine.run(RunLimit::Unlimited).unwrap();
         // Six ordered pairs occur in the list; the other ten (four with
         // ?a = ?b, six reversed) are absent.
-        assert_eq!(result.rules_fired, N_KEYS * N_KEYS);
-        assert!(engine.action_diagnostics().is_empty());
+        assert_run(&mut engine, N_KEYS * N_KEYS);
         engine
     }
 
-    fn measure(length: usize, list_first: bool) -> Duration {
-        measure_op_median(
-            || prepare(length, list_first),
-            |(engine, incoming)| {
-                black_box(complete(engine, incoming, list_first));
-            },
-        )
-    }
-
-    let (small, large) = (2_000, 8_000);
     for (arrival, list_first) in [("list_arrives", false), ("keys_arrive", true)] {
         assert_scaling(
             &format!("bound_sequence_join ({arrival})"),
-            small,
-            large,
-            measure(small, list_first),
-            measure(large, list_first),
+            (2_000, 8_000),
+            |length| prepare(length, list_first),
+            |_, (engine, incoming)| complete(engine, incoming, list_first),
             8.0,
         );
     }
@@ -768,50 +677,34 @@ fn test_scaling_bound_sequence_join() {
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_shared_parent_ncc_fanout() {
     const ITEMS: i64 = 32;
-    fn measure(n: usize) -> Duration {
-        let mut source = String::new();
-        for rule in 0..n {
-            writeln!(
-                source,
-                "(defrule absent-{rule} (item ?x) (not (and (blocker ?x) (other ?x))) =>)"
-            )
-            .unwrap();
-        }
-        let mut engine = Engine::with_rules(&source).unwrap();
-        for key in 0..ITEMS {
-            engine.assert_ordered("blocker", key).unwrap();
-            engine.assert_ordered("other", key).unwrap();
-        }
-        // Time only the assertions: every item is blocked, so each token
-        // reaches all N NCCs and creates no activations. Untimed retraction
-        // restores the starting state between samples.
-        let mut times = Vec::with_capacity(SAMPLES);
-        for sample in 0..WARMUP + SAMPLES {
-            let start = Instant::now();
-            let items: Vec<_> = (0..ITEMS)
-                .map(|key| engine.assert_ordered("item", key).unwrap())
-                .collect();
-            let elapsed = start.elapsed();
-            if sample >= WARMUP {
-                times.push(elapsed);
-            }
-            assert_eq!(engine.agenda_len(), 0);
-            for item in items {
-                engine.retract(item).unwrap();
-            }
-        }
-        black_box(engine);
-        times.sort();
-        times[SAMPLES / 2]
-    }
-
-    let (small, large) = (2000, 8000);
     assert_scaling(
         "shared_parent_ncc_fanout",
-        small,
-        large,
-        measure(small),
-        measure(large),
+        (2000, 8000),
+        |n| {
+            let mut source = String::new();
+            for rule in 0..n {
+                writeln!(
+                    source,
+                    "(defrule absent-{rule} (item ?x) (not (and (blocker ?x) (other ?x))) =>)"
+                )
+                .unwrap();
+            }
+            let mut engine = Engine::with_rules(&source).unwrap();
+            for key in 0..ITEMS {
+                engine.assert_ordered("blocker", key).unwrap();
+                engine.assert_ordered("other", key).unwrap();
+            }
+            engine
+        },
+        // Every item is blocked, so each token reaches all N NCCs and creates no
+        // activations.
+        |_, mut engine| {
+            for key in 0..ITEMS {
+                engine.assert_ordered("item", key).unwrap();
+            }
+            assert_eq!(engine.agenda_len(), 0);
+            engine
+        },
         8.0,
     );
 }

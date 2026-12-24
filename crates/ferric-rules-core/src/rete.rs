@@ -19,6 +19,7 @@ mod walk_tests;
 use smallvec::SmallVec;
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
+use std::num::NonZeroUsize;
 use std::ops::{ControlFlow, Deref, DerefMut};
 use std::sync::Arc;
 
@@ -249,6 +250,11 @@ pub(crate) struct NccResultBatch {
 /// Capture lengths, which identify one of several matches of a fact.
 type SplitLengths = SmallVec<[usize; 2]>;
 
+/// How many matches of a fact with one partial match the network holds at a time
+/// before it lets them enter the join network. A pattern with several captures
+/// can have more matches than would fit in memory.
+const SPLIT_BATCH: usize = 64;
+
 /// The fact being asserted. It is in all its alpha memories from the start, but
 /// a pattern that has not matched it yet must not see it: CLIPS adds a match to
 /// a pattern's memory just before it enters the pattern's joins.
@@ -259,6 +265,8 @@ struct Arriving {
     /// Patterns whose turn is still to come, the next one last.
     turns: SmallVec<[Turn; 4]>,
     /// Matches still to come for patterns that match the fact in several ways.
+    /// Those with one partial match come in the order in which the split search
+    /// finds them, so it is enough to have the next few here.
     splits: BinaryHeap<SplitMatch>,
     /// Orders partial matches by age for `splits`.
     arrivals: i64,
@@ -283,6 +291,9 @@ struct SplitMatch {
     /// What a join adds to the partial match. A negative or exists node only
     /// needs to know that there is a match, so it gets its first one alone.
     extension: Option<(BindingSet, SplitLengths)>,
+    /// How many further matches with the same partial match to queue when this
+    /// one enters. Zero if there are no more or they are queued already.
+    next_batch: usize,
 }
 
 impl SplitMatch {
@@ -406,6 +417,17 @@ pub struct ReteNetwork {
     /// [`NetworkDrive::clear_matches`] and [`NetworkDrive::prime_cleared`], or
     /// after a reset that stopped there.
     pub(crate) unprimed: OrderedSet<NodeId>,
+    /// See [`Self::set_partial_match_limit`].
+    #[cfg_attr(feature = "serde", serde(skip, default))]
+    partial_match_limit: Option<NonZeroUsize>,
+    /// See [`Self::partial_match_limit_exceeded`].
+    #[cfg_attr(feature = "serde", serde(skip, default))]
+    partial_match_limit_exceeded: bool,
+    /// How many facts the negative and exists memories list for their partial
+    /// matches, and how many splits the alpha memories keep. Only counted while
+    /// there is a limit.
+    #[cfg_attr(feature = "serde", serde(skip, default))]
+    listed_facts: usize,
 }
 
 impl ReteNetwork {
@@ -438,9 +460,112 @@ impl ReteNetwork {
             pending_ncc_results: None,
             next_block_order: 0,
             unprimed: OrderedSet::default(),
+            partial_match_limit: None,
+            partial_match_limit_exceeded: false,
+            listed_facts: 0,
         };
         rete.seed_root_token();
         rete
+    }
+
+    /// Bound the partial matches that the network holds at a time: its tokens,
+    /// without the one that stands for the empty LHS prefix, and activations.
+    /// A negative or exists node lists facts that match a token, and a pattern
+    /// with a call keeps every split of a fact that it accepts. Both can take as
+    /// much memory as a join would, so each of those counts as well.
+    /// `None` lifts the bound.
+    ///
+    /// An operation that would exceed the limit does not say so. Ask
+    /// [`Self::partial_match_limit_exceeded`] after each one.
+    ///
+    /// The limit is transient: hosts must set it again after deserializing a
+    /// core network.
+    pub fn set_partial_match_limit(&mut self, limit: Option<NonZeroUsize>) {
+        self.partial_match_limit = limit;
+        self.listed_facts = match limit {
+            Some(_) => self.beta.listed_facts() + self.alpha.kept_splits(),
+            None => 0,
+        };
+    }
+
+    /// Whether an operation needed more partial matches than the limit allows.
+    ///
+    /// The network then dropped all of them, activations included, and it
+    /// matches nothing until its working memory is cleared.
+    #[must_use]
+    pub fn partial_match_limit_exceeded(&self) -> bool {
+        self.partial_match_limit_exceeded
+    }
+
+    /// What counts towards the limit: tokens, activations and, while there is a
+    /// limit, the facts that negative and exists nodes list for a token and the
+    /// splits that patterns keep.
+    #[must_use]
+    pub fn partial_matches(&self) -> usize {
+        // The token of the empty LHS prefix is always there.
+        (self.token_store.len() + self.agenda.len() + self.listed_facts).saturating_sub(1)
+    }
+
+    /// Whether there is room for one more token or activation.
+    #[inline]
+    fn admits_partial_match(&mut self) -> bool {
+        self.partial_match_limit.is_none() || self.admits_under_limit(1)
+    }
+
+    /// Whether a negative or exists node may list `count` facts for a token, of
+    /// which it lists `known` already: those that reached a node before it was
+    /// primed. If so, the new ones count from now on.
+    #[inline]
+    fn admits_listed_facts(
+        &mut self,
+        count: usize,
+        known: impl FnOnce(&BetaNetwork) -> Option<usize>,
+    ) -> bool {
+        if self.partial_match_limit.is_none() {
+            return true;
+        }
+        let added = count.saturating_sub(known(&self.beta).unwrap_or(0));
+        let admitted = self.admits_under_limit(added);
+        if admitted {
+            self.listed_facts += added;
+        }
+        admitted
+    }
+
+    fn admits_under_limit(&mut self, count: usize) -> bool {
+        let room = self
+            .partial_match_limit
+            .map_or(usize::MAX, NonZeroUsize::get)
+            .saturating_sub(self.partial_matches());
+        let admitted = !self.partial_match_limit_exceeded && count <= room;
+        if !admitted {
+            self.drop_partial_matches();
+        }
+        admitted
+    }
+
+    /// Stop counting facts that a negative or exists node no longer lists.
+    #[inline]
+    fn release_listed_facts(&mut self, count: usize) {
+        if self.partial_match_limit.is_some() {
+            self.listed_facts = self.listed_facts.saturating_sub(count);
+        }
+    }
+
+    /// Give up matching and free the tokens. Whatever is still propagating
+    /// finds them gone and ends.
+    #[cold]
+    fn drop_partial_matches(&mut self) {
+        if self.partial_match_limit_exceeded {
+            return;
+        }
+        self.partial_match_limit_exceeded = true;
+        self.token_store = TokenStore::new();
+        self.beta.clear_all_runtime();
+        self.alpha.drop_splits();
+        self.agenda.renew();
+        self.listed_facts = 0;
+        self.next_block_order = 0;
     }
 
     /// Allocate a primary-blocker sequence without wrapping restored state.
@@ -727,7 +852,18 @@ impl ReteNetwork {
         for node in &stale {
             self.unprimed.remove(node);
         }
+        if self.partial_match_limit.is_some() {
+            let dropped = self.beta.listed_facts_outside(&retained);
+            self.release_listed_facts(dropped);
+        }
         let alpha_memories = self.beta.retain_nodes(&retained);
+        if self.partial_match_limit.is_some() {
+            let kept = self.alpha.kept_splits();
+            let mapping = self.alpha.retain_memories(&alpha_memories, &removed);
+            self.release_listed_facts(kept - self.alpha.kept_splits());
+            self.beta.remap_alpha_memories(&mapping);
+            return mapping;
+        }
         let mapping = self.alpha.retain_memories(&alpha_memories, &removed);
         self.beta.remap_alpha_memories(&mapping);
         mapping
@@ -772,12 +908,16 @@ impl ReteNetwork {
     }
 
     /// Add a token to the store and to its owner's (indexed) beta memory.
+    /// Returns `None` if it exceeds the limit on partial matches.
     fn store_token(
         &mut self,
         memory: BetaMemoryId,
         token: Token,
         lengths: Option<SmallVec<[usize; 2]>>,
-    ) -> TokenId {
+    ) -> Option<TokenId> {
+        if !self.admits_partial_match() {
+            return None;
+        }
         let token_id = if let Some(lengths) = lengths {
             self.token_store.insert_sequence_match(token, lengths)
         } else {
@@ -791,7 +931,7 @@ impl ReteNetwork {
                 .bindings;
             memory.insert_indexed(token_id, bindings);
         }
-        token_id
+        Some(token_id)
     }
 
     /// Store the factless token with which a filtering node (test, negative,
@@ -802,7 +942,7 @@ impl ReteNetwork {
         memory: BetaMemoryId,
         parent: TokenId,
         bindings: BindingSet,
-    ) -> TokenId {
+    ) -> Option<TokenId> {
         self.store_token(
             memory,
             Token {
@@ -1034,6 +1174,19 @@ impl ReteNetwork {
                     );
                 }
             }
+        }
+
+        crate::snapshot::require!(
+            self.partial_match_limit.is_none()
+                || self.listed_facts == self.beta.listed_facts() + self.alpha.kept_splits(),
+            "miscounted the facts at negative and exists nodes, or the splits"
+        );
+        if self.partial_match_limit_exceeded {
+            crate::snapshot::require!(
+                self.token_store.is_empty() && self.agenda.is_empty(),
+                "a network over its limit holds partial matches"
+            );
+            return Ok(());
         }
 
         // The root memory is the canonical empty LHS prefix and must contain
@@ -1278,15 +1431,10 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
     }
 
-    fn queue_split(
-        &mut self,
-        place: Place,
-        node: NodeId,
-        parent: TokenId,
-        extension: Option<(BindingSet, SplitLengths)>,
-    ) {
+    /// Rank a partial match for `Arriving::splits`.
+    fn next_arrival(&mut self) -> i64 {
         let Some(arriving) = &mut self.arriving else {
-            return;
+            return 0;
         };
         // Partial matches that were there before the fact come newest first;
         // later ones arrive in their own order.
@@ -1295,13 +1443,13 @@ impl<H: MatchHost> NetworkDrive<H> {
         } else {
             arriving.arrivals.max(0) + 1
         };
-        arriving.splits.push(SplitMatch {
-            place,
-            node,
-            arrival: arriving.arrivals,
-            parent,
-            extension,
-        });
+        arriving.arrivals
+    }
+
+    fn queue_split(&mut self, split: SplitMatch) {
+        if let Some(arriving) = &mut self.arriving {
+            arriving.splits.push(split);
+        }
     }
 
     /// Take the next queued match if it is a wanted one.
@@ -1340,6 +1488,10 @@ impl<H: MatchHost> NetworkDrive<H> {
             return;
         }
         if let Some((bindings, lengths)) = split.extension {
+            if split.next_batch > 0 {
+                let batch = self.next_splits(node, parent, fact_id, &lengths, split.next_batch);
+                self.propagate_splits(node, parent, fact_id, Some(split.arrival), batch);
+            }
             self.emit_join_match(node, parent, fact_id, bindings, Some(lengths));
         } else if matches!(self.beta.get_node(node), Some(BetaNode::Negative { .. })) {
             self.block_parent(node, parent, fact_id);
@@ -1394,7 +1546,15 @@ impl<H: MatchHost> NetworkDrive<H> {
             .map(|lengths| self.match_place(*pattern, Some(sequence), &lengths));
         match place {
             Some(place) if place > arriving.place => {
-                self.queue_split(place, node, parent, None);
+                let arrival = self.next_arrival();
+                self.queue_split(SplitMatch {
+                    place,
+                    node,
+                    arrival,
+                    parent,
+                    extension: None,
+                    next_batch: 0,
+                });
                 true
             }
             _ => false,
@@ -1448,6 +1608,14 @@ impl<H: MatchHost> NetworkDrive<H> {
                 .filter(|memory| memory.walk.is_some() || self.is_searched(memory.id))
                 .map(|memory| memory.withdraw(fact_id, fact))
                 .collect();
+        }
+        if self.partial_match_limit.is_some() {
+            let splits = affected_alpha_mems
+                .iter()
+                .filter_map(|&memory| self.alpha.accepted_splits(memory, fact_id))
+                .map(SmallVec::len)
+                .sum();
+            self.release_listed_facts(splits);
         }
         self.alpha.retract_fact(fact_id, fact);
 
@@ -1553,6 +1721,9 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     fn prime_all_cleared(&mut self) {
+        if self.partial_match_limit_exceeded {
+            return;
+        }
         self.priming = true;
         let children = std::mem::take(&mut self.unprimed);
         let root_token = self.seed_root_token();
@@ -1562,9 +1733,11 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     fn clear_all_matches(&mut self) {
+        self.partial_match_limit_exceeded = false;
         self.alpha.clear_all_memories();
         self.token_store.clear();
         self.beta.clear_all_runtime();
+        self.listed_facts = 0;
         self.next_block_order = 0;
         // Only a host that panicked during a drive leaves a batch behind.
         self.pending_ncc_results = None;
@@ -1834,7 +2007,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// Activate newly compiled children of the beta root from the empty LHS
     /// prefix token.
     fn activate_root_children(&mut self, children: &[NodeId]) {
-        if children.is_empty() {
+        if children.is_empty() || self.partial_match_limit_exceeded {
             return;
         }
 
@@ -1994,43 +2167,126 @@ impl<H: MatchHost> NetworkDrive<H> {
             }
             return;
         }
-        // Matching reads only the fact and parent bindings, so collect every
-        // split before emission mutates the network.
-        let mut matches = sequence_matches(fact, &parent_token.bindings, tests, bindings, sequence);
-        if matches.is_empty() {
-            return;
-        }
-        let choices = self
-            .arriving
-            .as_ref()
-            .is_some_and(|arriving| arriving.fact == fact_id)
+        // Whether the matches enter in turn with those of other patterns.
+        let in_turn = self.arriving.as_ref().is_some_and(|it| it.fact == fact_id)
             && self.beta.patterns.node(*pattern).has_choices();
-        let (pattern, sequence) = (*pattern, sequence.clone());
-        if let Some((variable, address)) = self.bound_address(fact_binding, fact_id) {
-            for (bindings, _) in &mut matches {
-                bindings.set(variable, address.clone());
-            }
+        let size = if in_turn { 1 } else { SPLIT_BATCH };
+        let parent_bindings = &parent_token.bindings;
+        let first = sequence_matches(fact, parent_bindings, tests, bindings, sequence, None, size);
+        if !first.matches.is_empty() {
+            // A parent takes its turn when it arrives, before those that its
+            // own matches bring in.
+            let arrival = in_turn.then(|| self.next_arrival());
+            self.propagate_splits(node, parent, fact_id, arrival, first);
         }
-        if choices {
-            matches.retain(|(bindings, lengths)| {
-                let place = self.match_place(pattern, Some(&sequence), lengths);
-                let entered = self
-                    .arriving
-                    .as_ref()
-                    .map_or(true, |arriving| place <= arriving.place);
-                if !entered {
-                    let extension = (std::mem::take(bindings), std::mem::take(lengths));
-                    self.queue_split(place, node, parent, Some(extension));
+    }
+
+    /// Emit the matches of `batch` and those that the search finds behind them.
+    /// With an `arrival`, queue the ones that are still to come instead.
+    ///
+    /// The search reads the fact and the parent, which emission must be free to
+    /// change, so it stops after some matches and goes on behind the last one.
+    fn propagate_splits(
+        &mut self,
+        node: NodeId,
+        parent: TokenId,
+        fact_id: FactId,
+        arrival: Option<i64>,
+        mut batch: SplitMatches,
+    ) {
+        let address = match self.beta.get_node(node) {
+            Some(BetaNode::Join { fact_binding, .. }) => self.bound_address(*fact_binding, fact_id),
+            _ => None,
+        };
+        loop {
+            let SplitMatches {
+                mut matches,
+                mut next,
+            } = batch;
+            if let Some((variable, address)) = &address {
+                for (bindings, _) in &mut matches {
+                    bindings.set(*variable, address.clone());
                 }
-                entered
-            });
-        }
-        for (bindings, lengths) in matches {
-            if self.token_store.get(parent).is_none() {
-                break;
             }
-            self.emit_join_match(node, parent, fact_id, bindings, Some(lengths));
+            let Some(last) = matches.len().checked_sub(1) else {
+                return;
+            };
+            let after = (next > 0).then(|| matches[last].1.clone());
+            for (index, (bindings, lengths)) in matches.into_iter().enumerate() {
+                let coming =
+                    arrival.and_then(|arrival| Some((arrival, self.coming_place(node, &lengths)?)));
+                if let Some((arrival, place)) = coming {
+                    // The search goes on from the last match when it enters: all
+                    // further ones are still to come too.
+                    let next_batch = if index == last {
+                        std::mem::take(&mut next)
+                    } else {
+                        0
+                    };
+                    self.queue_split(SplitMatch {
+                        place,
+                        node,
+                        arrival,
+                        parent,
+                        extension: Some((bindings, lengths)),
+                        next_batch,
+                    });
+                } else if self.token_store.get(parent).is_some() {
+                    self.emit_join_match(node, parent, fact_id, bindings, Some(lengths));
+                } else {
+                    return;
+                }
+            }
+            let Some(after) = after.filter(|_| next > 0) else {
+                return;
+            };
+            batch = self.next_splits(node, parent, fact_id, &after, next);
         }
+    }
+
+    /// The place of a match of the arriving fact at a join with a sequence plan
+    /// if it is still to come.
+    fn coming_place(&self, node: NodeId, lengths: &[usize]) -> Option<Place> {
+        let arriving = self.arriving.as_ref()?;
+        let BetaNode::Join {
+            pattern, sequence, ..
+        } = self.beta.get_node(node)?
+        else {
+            return None;
+        };
+        let place = self.match_place(*pattern, sequence.as_deref(), lengths);
+        (place > arriving.place).then_some(place)
+    }
+
+    /// Up to `size` matches of a fact with `parent` at a join with a sequence
+    /// plan, behind the one with the capture lengths `after`.
+    fn next_splits(
+        &self,
+        node: NodeId,
+        parent: TokenId,
+        fact_id: FactId,
+        after: &[usize],
+        size: usize,
+    ) -> SplitMatches {
+        let (
+            Some(BetaNode::Join {
+                tests,
+                bindings,
+                sequence: Some(sequence),
+                ..
+            }),
+            Some(parent),
+            Some(entry),
+        ) = (
+            self.beta.get_node(node),
+            self.token_store.get(parent),
+            self.host.facts().get(fact_id),
+        )
+        else {
+            return SplitMatches::default();
+        };
+        let (fact, parent, after) = (&entry.fact, &parent.bindings, Some(after));
+        sequence_matches(fact, parent, tests, bindings, sequence, after, size)
     }
 
     /// What a join with this `fact_binding` binds for a matched fact.
@@ -2061,8 +2317,9 @@ impl<H: MatchHost> NetworkDrive<H> {
             parent: Some(parent),
             owner_node: node,
         };
-        let token_id = self.store_token(memory, token, lengths);
-        self.propagate_token(token_id, &children);
+        if let Some(token_id) = self.store_token(memory, token, lengths) {
+            self.propagate_token(token_id, &children);
+        }
     }
 
     /// Perform a left activation on a join node.
@@ -2183,12 +2440,14 @@ impl<H: MatchHost> NetworkDrive<H> {
 
         if blocking_facts.is_empty() {
             // No matching facts → unblocked. Create pass-through token and propagate.
-            let pt_id = self.store_passthrough(
+            let Some(pt_id) = self.store_passthrough(
                 neg_node_id,
                 beta_memory_id,
                 parent_token_id,
                 parent_bindings,
-            );
+            ) else {
+                return;
+            };
 
             // Track as unblocked
             if let Some(neg_mem) = self.beta.get_neg_memory_mut(neg_memory_id) {
@@ -2197,7 +2456,12 @@ impl<H: MatchHost> NetworkDrive<H> {
 
             // Propagate to children
             self.propagate_token(pt_id, &children);
-        } else {
+        } else if self.admits_listed_facts(blocking_facts.len(), |beta| {
+            Some(
+                beta.get_neg_memory(neg_memory_id)?
+                    .blocker_count(parent_token_id),
+            )
+        }) {
             // Candidate facts are oldest first. Only the chosen first support
             // owns a block-list position; later supports remain for migration.
             let order = self.allocate_block_order();
@@ -2276,7 +2540,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         let (beta_memory_id, neg_memory_id) = (*memory, *neg_memory);
         // Unblocking elsewhere while an earlier parent is blocked can remove
         // a later one.
-        if self.token_store.get(parent_token_id).is_none() {
+        if self.token_store.get(parent_token_id).is_none() || !self.admits_listed_facts(1, |_| None)
+        {
             return;
         }
         let passthrough_id = self
@@ -2346,6 +2611,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                             } else {
                                 // Nonprimary removal leaves its current block-list position intact.
                                 memory.remove_blocker(parent, fact_id, 0);
+                                self.release_listed_facts(1);
                             }
                         }
                     }
@@ -2458,6 +2724,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             .get_neg_memory_mut(neg_memory)
             .expect("existing negative memory")
             .remove_blocker(parent, fact_id, order);
+        self.release_listed_facts(1);
         if !unblocked {
             return;
         }
@@ -2467,7 +2734,9 @@ impl<H: MatchHost> NetworkDrive<H> {
             .expect("live parent")
             .bindings
             .clone();
-        let pt = self.store_passthrough(node, memory, parent, parent_bindings);
+        let Some(pt) = self.store_passthrough(node, memory, parent, parent_bindings) else {
+            return;
+        };
         self.beta
             .get_neg_memory_mut(neg_memory)
             .expect("existing negative memory")
@@ -2517,6 +2786,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         {
             return;
         }
+        let limited = self.partial_match_limit.is_some();
         let Some(children) = self
             .beta
             .get_node(owner)
@@ -2530,7 +2800,13 @@ impl<H: MatchHost> NetworkDrive<H> {
                 Some(BetaNode::Negative { neg_memory, .. }) => {
                     let memory = *neg_memory;
                     if let Some(memory) = self.beta.get_neg_memory_mut(memory) {
+                        let blockers = if limited {
+                            memory.blocker_count(token_id)
+                        } else {
+                            0
+                        };
                         memory.remove_parent_token(token_id);
+                        self.release_listed_facts(blockers);
                     }
                 }
                 Some(BetaNode::Ncc { ncc_memory, .. }) => {
@@ -2542,7 +2818,13 @@ impl<H: MatchHost> NetworkDrive<H> {
                 Some(BetaNode::Exists { exists_memory, .. }) => {
                     let memory = *exists_memory;
                     if let Some(memory) = self.beta.get_exists_memory_mut(memory) {
+                        let supports = if limited {
+                            memory.support_count(token_id)
+                        } else {
+                            0
+                        };
                         memory.remove_parent_token(token_id);
+                        self.release_listed_facts(supports);
                     }
                 }
                 _ => {}
@@ -2594,12 +2876,14 @@ impl<H: MatchHost> NetworkDrive<H> {
             };
             let parent_bindings = parent_token.bindings.clone();
 
-            let pt_id = self.store_passthrough(
+            let Some(pt_id) = self.store_passthrough(
                 ncc_node_id,
                 beta_memory_id,
                 parent_token_id,
                 parent_bindings,
-            );
+            ) else {
+                return;
+            };
 
             // Track as unblocked
             if let Some(ncc_mem) = self.beta.get_ncc_memory_mut(ncc_memory_id) {
@@ -3015,6 +3299,14 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
 
         // Record support in exists memory
+        if !self.admits_listed_facts(supporting_facts.len(), |beta| {
+            Some(
+                beta.get_exists_memory(exists_memory_id)?
+                    .support_count(parent_token_id),
+            )
+        }) {
+            return;
+        }
         if let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) {
             for &fact_id in &supporting_facts {
                 exists_mem.add_support(parent_token_id, fact_id);
@@ -3023,12 +3315,14 @@ impl<H: MatchHost> NetworkDrive<H> {
 
         if !supporting_facts.is_empty() {
             // Has support → satisfied. Create pass-through token and propagate.
-            let pt_id = self.store_passthrough(
+            let Some(pt_id) = self.store_passthrough(
                 exists_node_id,
                 beta_memory_id,
                 parent_token_id,
                 parent_bindings,
-            );
+            ) else {
+                return;
+            };
 
             // Track as satisfied
             if let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) {
@@ -3068,7 +3362,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let exists_memory_id = *exists_memory;
         // An earlier parent's propagation can remove a later one.
-        if self.token_store.get(parent_token_id).is_none() {
+        if self.token_store.get(parent_token_id).is_none() || !self.admits_listed_facts(1, |_| None)
+        {
             return;
         }
         let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) else {
@@ -3092,12 +3387,14 @@ impl<H: MatchHost> NetworkDrive<H> {
             return;
         };
         let parent_bindings = parent_token.bindings.clone();
-        let pt_id = self.store_passthrough(
+        let Some(pt_id) = self.store_passthrough(
             exists_node_id,
             beta_memory_id,
             parent_token_id,
             parent_bindings,
-        );
+        ) else {
+            return;
+        };
 
         // Track as satisfied
         if let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) {
@@ -3132,11 +3429,16 @@ impl<H: MatchHost> NetworkDrive<H> {
             return;
         };
         let (new_count, was_removed) = exists_mem.remove_support(parent_token_id, fact_id);
-        if was_removed && new_count == 0 {
-            // Support count went N→0: retract pass-through
-            if let Some(passthrough_id) = exists_mem.remove_satisfied(parent_token_id) {
-                self.retract_token_cascade(passthrough_id, beta_memory_id);
-            }
+        if !was_removed {
+            return;
+        }
+        // Support count went N→0: retract pass-through
+        let passthrough = (new_count == 0)
+            .then(|| exists_mem.remove_satisfied(parent_token_id))
+            .flatten();
+        self.release_listed_facts(1);
+        if let Some(passthrough_id) = passthrough {
+            self.retract_token_cascade(passthrough_id, beta_memory_id);
         }
     }
 
@@ -3252,10 +3554,11 @@ impl<H: MatchHost> NetworkDrive<H> {
             walked: None,
             token: &token,
         });
-        outcome.passed().then(|| {
-            let token = self.store_passthrough(node, memory, parent_token, token.bindings);
-            (token, children)
-        })
+        if !outcome.passed() {
+            return None;
+        }
+        let token = self.store_passthrough(node, memory, parent_token, token.bindings)?;
+        Some((token, children))
     }
 
     fn propagate_to_child(&mut self, token_id: TokenId, child_id: NodeId) {
@@ -3275,7 +3578,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                     return;
                 }
                 // Create activation (guard: skip if the token was concurrently removed)
-                if self.token_store.get(token_id).is_none() {
+                if self.token_store.get(token_id).is_none() || !self.admits_partial_match() {
                     return;
                 }
 
@@ -3624,17 +3927,30 @@ pub(crate) fn split_matches(
         && evaluate_join_fields(|slot| split.get(slot), Some(parent_bindings), tests)
 }
 
-/// Bindings and capture lengths for every split of `fact` that matches.
+/// Some of the splits of a fact that match.
+#[derive(Default)]
+struct SplitMatches {
+    /// Bindings and capture lengths, in the order of the search.
+    matches: SmallVec<[(BindingSet, SplitLengths); 2]>,
+    /// How many to ask for next, or zero if the search found all.
+    next: usize,
+}
+
+/// Up to `size` of the splits of `fact` that match, behind the match with the
+/// capture lengths `after`.
 fn sequence_matches(
     fact: &Fact,
     parent_bindings: &BindingSet,
     tests: &[JoinTest],
     bindings: &[(SlotIndex, VarId)],
     sequence: &SequencePattern,
-) -> SmallVec<[(BindingSet, SplitLengths); 2]> {
+    after: Option<&[usize]>,
+    size: usize,
+) -> SplitMatches {
     let mut matches = SmallVec::new();
-    let _ = sequence.search_with_prefix(
+    let search = sequence.search_after(
         fact,
+        after,
         &mut |split, checked, complete| {
             sequence_join_prefix_matches(split, checked, complete, parent_bindings, tests)
         },
@@ -3647,11 +3963,20 @@ fn sequence_matches(
                     }
                 }
                 matches.push((extracted, split.lengths.clone()));
+                if matches.len() >= size {
+                    return ControlFlow::Break(());
+                }
             }
-            ControlFlow::<()>::Continue(())
+            ControlFlow::Continue(())
         },
     );
-    matches
+    // Queued matches stay in proportion to those that entered already.
+    let next = if search.is_break() {
+        (size * 2).min(SPLIT_BATCH)
+    } else {
+        0
+    };
+    SplitMatches { matches, next }
 }
 
 /// Equality for join values, including complete multifield slot values.

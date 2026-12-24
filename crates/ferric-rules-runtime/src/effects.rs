@@ -38,6 +38,31 @@ fn failure(name: &str, reason: impl Into<String>, span: Option<&SourceSpan>) -> 
     }
 }
 
+/// Report an engine error as a failure of the function `name`.
+pub(crate) fn engine_failure(
+    name: &str,
+    error: &EngineError,
+    span: Option<&SourceSpan>,
+) -> EvalError {
+    match *error {
+        EngineError::PartialMatchLimit { limit } => EvalError::PartialMatchLimit {
+            limit,
+            span: span.cloned(),
+        },
+        _ => failure(name, error.to_string(), span),
+    }
+}
+
+/// See [`Engine::check_partial_match_limit`].
+pub(crate) fn check_partial_match_limit(
+    engine: &Engine,
+    span: Option<&SourceSpan>,
+) -> Result<(), EvalError> {
+    engine
+        .check_partial_match_limit()
+        .map_err(|error| engine_failure("", &error, span))
+}
+
 pub(crate) fn require_effects(
     ctx: &EvalContext<'_>,
     name: &str,
@@ -202,13 +227,13 @@ fn eval_call_inner(
                 "reset" => {
                     ctx.engine
                         .reset_for_evaluation()
-                        .map_err(|error| failure(name, error.to_string(), span))?;
+                        .map_err(|error| engine_failure(name, &error, span))?;
                 }
                 "clear" => {
                     if ctx
                         .engine
                         .clear_for_evaluation()
-                        .map_err(|error| failure(name, error.to_string(), span))?
+                        .map_err(|error| engine_failure(name, &error, span))?
                     {
                         let main = ctx.engine.module_registry.current_module();
                         // Enclosing contexts of the expression still hold the
@@ -297,11 +322,13 @@ fn eval_retract(
         if matches!(value, Value::Symbol(symbol)
             if ctx.engine.symbol_table.resolve_symbol_str(symbol) == Some("*"))
         {
-            retract_all(ctx.engine).map_err(|error| failure(name, error.to_string(), span))?;
+            retract_all(ctx.engine).map_err(|error| engine_failure(name, &error, span))?;
             break;
         }
         match resolve_target(ctx, &value) {
-            FactTarget::Live(id) => retract(ctx.engine, id),
+            FactTarget::Live(id) => {
+                retract(ctx.engine, id).map_err(|error| engine_failure(name, &error, span))?;
+            }
             FactTarget::InitialFact => {
                 failed.get_or_insert_with(|| protected_target(name, span));
             }
@@ -459,7 +486,7 @@ fn assert_result(
     match ctx
         .engine
         .assert_fact_internal(fact)
-        .map_err(|error| failure(name, error.to_string(), span))?
+        .map_err(|error| engine_failure(name, &error, span))?
     {
         FactAssertionResult::Duplicate(_) => boolean(ctx, false),
         FactAssertionResult::Asserted(id) => make_fact_address(
@@ -599,7 +626,7 @@ fn replace_fact(
             live_fact_id(&ctx.engine.fact_base, ctx.engine.fact_epoch, address)
         });
         if let Some(id) = live {
-            retract(ctx.engine, id);
+            retract(ctx.engine, id).map_err(|error| engine_failure(name, &error, span))?;
         }
     }
     assert_result(ctx, name, Fact::Template(fact), span)
@@ -748,12 +775,15 @@ fn unwinds(error: &EvalError) -> bool {
             | EvalError::RecursionLimit { .. }
             | EvalError::ExpressionNestingLimit { .. }
             | EvalError::ActionIterationLimit { .. }
+            | EvalError::PartialMatchLimit { .. }
     )
 }
 
-fn retract(engine: &mut Engine, id: FactId) {
+fn retract(engine: &mut Engine, id: FactId) -> Result<(), EngineError> {
+    engine.check_partial_match_limit()?;
     engine.trace_fact(id, false);
     engine.retract_fact_internal(id);
+    engine.check_partial_match_limit()
 }
 
 /// `(retract *)`: retract every fact in assertion order, including the
@@ -773,6 +803,7 @@ fn retract_all(engine: &mut Engine) -> Result<(), EngineError> {
         .collect();
     facts.sort_unstable_by_key(|(timestamp, _)| *timestamp);
     for (_, id) in facts {
+        engine.check_partial_match_limit()?;
         engine.trace_fact(id, false);
         if engine.initial_fact_id == Some(id) {
             // Every remaining fact was asserted after f-0. Without it, their
@@ -783,5 +814,5 @@ fn retract_all(engine: &mut Engine) -> Result<(), EngineError> {
         engine.retract_fact_internal(id);
     }
     engine.fact_epoch = epoch;
-    Ok(())
+    engine.check_partial_match_limit()
 }

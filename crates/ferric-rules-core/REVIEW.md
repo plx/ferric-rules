@@ -109,13 +109,26 @@ regressions, and they rarely show up in a small test.
   validated limits: `MAX_RULE_CONDITIONS` and `MAX_ALPHA_TESTS` in
   `compiler.rs`, plus the NCC depth and beta-path limits in `docs/snapshots.md`.
   Anything unbounded overflows the stack on user rules or crafted snapshots.
+  The split search in `sequence.rs` goes by captures, of which a pattern can have
+  thousands, so it keeps its place in a list. A list of matches that waits to
+  enter the network, such as `Arriving::splits`, stays in proportion to the
+  tokens.
+- **The limit on partial matches.** Tokens and activations are only created after
+  `admits_partial_match`, in `store_token` and at terminals. The facts that a
+  negative or exists memory lists take as much memory, so they are only added
+  after `admits_listed_facts`, and `release_listed_facts` follows every way in
+  which they go; `validate_consistency` compares the count. When either refuses, the
+  network drops all its matches, so whatever is still propagating must find its
+  token gone and end: nothing may create or index state for a token it no longer
+  finds. Without a limit the check is one branch.
 - **The beta root token.** The beta root memory holds exactly one permanent
   empty-prefix token (`seed_root_token`), and `validate_consistency` requires
-  it. Nothing may retract or cascade-remove it. A leading `not`, `exists`,
-  `test` or NCC, and an empty-LHS rule, start matching only from a left
-  activation by that token: `activate_root_children` at installation and
-  `prime_cleared` on reset. A path that skips either leaves those rules silently
-  never firing. Between `clear_matches` and `prime_cleared`, `unprimed` lists the
+  it, unless the limit on partial matches was exceeded. Nothing may retract or
+  cascade-remove it. A leading `not`, `exists`, `test` or NCC, and an empty-LHS
+  rule, start matching only from a left activation by that token:
+  `activate_root_children` at installation and `prime_cleared` on reset. A path
+  that skips either leaves those rules silently never firing. Between
+  `clear_matches` and `prime_cleared`, `unprimed` lists the
   root's children that wait for it.
 
 ## Always check

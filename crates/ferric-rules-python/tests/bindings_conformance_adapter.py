@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -218,6 +219,37 @@ def configuration_isolation() -> Any:
             "strategy_fired": configuration_strategy_fired(strategy_source),
         },
     }
+
+
+def configuration_partial_match_limit() -> Any:
+    engine = ferric.Engine.from_source(
+        fixture("partial-match-limit.clp"), max_partial_matches=4
+    )
+
+    def outcome(operation: Callable[[], Any]) -> str:
+        try:
+            operation()
+        except ferric.FerricResourceLimitError:
+            return "resource_limit"
+        return "accepted"
+
+    try:
+        engine.assert_fact("item", 1)
+        engine.assert_fact("item", 2)
+        asserted = outcome(lambda: engine.assert_fact("tag", 1))
+        run = outcome(engine.run)
+        facts = engine.fact_count
+        engine.reset()
+        engine.assert_fact("item", 1)
+        engine.assert_fact("tag", 1)
+        return {
+            "assert": asserted,
+            "facts": facts,
+            "fired_after_reset": engine.run().rules_fired,
+            "run": run,
+        }
+    finally:
+        engine.close()
 
 
 def error_case(case_id: str) -> Any:
@@ -447,6 +479,8 @@ def run_case(case_id: str) -> Any:
         return configuration_custom()
     if case_id == "configuration.isolation":
         return configuration_isolation()
+    if case_id == "configuration.partial-match-limit":
+        return configuration_partial_match_limit()
     if case_id == "fact.lifecycle":
         return fact_lifecycle()
     if case_id == "execution.run-limits":

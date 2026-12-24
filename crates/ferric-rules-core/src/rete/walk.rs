@@ -13,7 +13,7 @@ use super::{
     JoinTest, JoinTestType, MatchHost, NetworkDrive, NodeId, Place, PredicateMatch, SlotIndex,
     SplitLengths, TestOutcome, Token, TokenId, UnmatchedFacts, ValueRef, VarId,
 };
-use crate::alpha::{check_field_test, field_test_error, AlphaEntryType, AlphaNode};
+use crate::alpha::{check_field_test, field_test_error, AlphaEntryType, AlphaNetwork, AlphaNode};
 use crate::comparison::non_number;
 use crate::pattern_walk::{
     place_of, Check, FieldView, Marker, WalkEnd, WalkNode, WalkPart, WalkTree, WalkedTest,
@@ -42,6 +42,9 @@ impl<H: MatchHost> NetworkDrive<H> {
             place: 0,
         }];
         while let Some(level) = levels.last_mut() {
+            if self.partial_match_limit_exceeded {
+                return;
+            }
             let Some((node, later)) = level.nodes.split_first() else {
                 levels.pop();
                 continue;
@@ -226,6 +229,16 @@ impl<H: MatchHost> NetworkDrive<H> {
         } = end;
         let outcome = self.run_checks(WalkPart::End(end), fact_id, markers);
         if !outcome.passed() {
+            return;
+        }
+        let keeps_split = |alpha: &AlphaNetwork| {
+            let memory = alpha.get_memory(memory)?;
+            memory.walk.as_ref()?.plan.sequence.as_ref().map(|_| ())
+        };
+        if self.partial_match_limit.is_some()
+            && keeps_split(&self.alpha).is_some()
+            && !self.admits_listed_facts(1, |_| None)
+        {
             return;
         }
         let (rete, facts) = self.host.split();

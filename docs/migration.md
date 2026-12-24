@@ -324,6 +324,8 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
 - `CompilablePattern` has a new public field, `path`, with the pattern's place in
   that network. `path: None` gives all patterns with the same alpha path one
   place, as old as the first of them whose path chooses no capture lengths.
+  A path that orders capture lengths must order all of the pattern's captures that
+  have a choice, in the order of its sequence plan.
 - The `Join`, `Negative` and `Exists` variants of `BetaNode` have a new field,
   `pattern`, which names the pattern node that they are entered from.
 - `BetaNetwork::create_join_node`, `create_negative_node` and
@@ -386,9 +388,33 @@ Hosts that build `ferric_rules_core` rules themselves also need these:
 - `AlphaNode` has a new variant, `Walk`, and `BetaNode::Negative` and
   `BetaNode::Exists` have a new field, `search`.
 
+## Pre-1.0 limit on partial matches
+
+`EngineConfig::max_partial_matches` limits the partial matches that an engine holds
+at a time. The default is `None`, which sets no limit, so nothing changes for
+engines that do not use it. See
+[Limit on partial matches](compatibility.md#limit-on-partial-matches).
+
+- `EngineError`, `LoadError` and `EvalError` have a new variant
+  `PartialMatchLimit`. `Engine::run`, `step` and `retract` can now fail with it.
+- `FerricConfig` has a new last field, `max_partial_matches`, so C hosts must be
+  recompiled with the new header. Zero sets no limit. Code that assigns the fields
+  of an uninitialized struct one by one must assign this one too. The new error
+  code is `FERRIC_ERROR_RESOURCE_LIMIT` (16).
+- Python and Node have a new error class, `FerricResourceLimitError`, and Go has
+  `ErrResourceLimit` with `ResourceLimitError`. In Swift the error is
+  `EngineError.native` with code 16.
+- In `ferric-rules-core`, `ReteNetwork::set_partial_match_limit` sets the limit.
+
+## Pre-1.0 snapshot schema 21
+
+Snapshots are written with schema 21. Schema 20 snapshots are rejected with
+`UnsupportedVersion(20)` because the engine configuration now stores the limit on
+partial matches, which a restored engine keeps.
+
 ## Pre-1.0 snapshot schema 20
 
-Snapshots are written with schema 20. Schema 19 snapshots are rejected with
+Schema 19 snapshots are rejected with
 `UnsupportedVersion(19)` because the network now stores the matches that
 constraints with calls have accepted, and the one match that decides about some
 negated and existential conditions. It also stores how many of the diagnostics a
@@ -1147,13 +1173,13 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 20); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 21); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
   schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13,
-  schema-14, schema-15, schema-16, schema-17, schema-18 and schema-19 snapshots
-  are rejected explicitly. Export durable application data through the producing
-  version before upgrading; see [snapshots.md](snapshots.md).
+  schema-14, schema-15, schema-16, schema-17, schema-18, schema-19 and schema-20
+  snapshots are rejected explicitly. Export durable application data through the
+  producing version before upgrading; see [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.
   Python `None`, Node `null`, and Swift `.void` cannot be stored in facts.

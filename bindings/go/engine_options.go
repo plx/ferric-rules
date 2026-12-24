@@ -10,17 +10,19 @@ import (
 type EngineOption func(*engineConfig)
 
 type engineConfig struct {
-	strategy        Strategy
-	strategySet     bool
-	encoding        Encoding
-	encodingSet     bool
-	maxCallDepth    int
-	maxCallDepthSet bool
-	source          string // if non-empty, load+reset at creation
-	sourceSet       bool
-	snapshot        []byte // if non-nil, deserialize instead of creating fresh
-	snapshotSet     bool
-	snapshotFormat  Format // format of snapshot data
+	strategy             Strategy
+	strategySet          bool
+	encoding             Encoding
+	encodingSet          bool
+	maxCallDepth         int
+	maxCallDepthSet      bool
+	maxPartialMatches    int
+	maxPartialMatchesSet bool
+	source               string // if non-empty, load+reset at creation
+	sourceSet            bool
+	snapshot             []byte // if non-nil, deserialize instead of creating fresh
+	snapshotSet          bool
+	snapshotFormat       Format // format of snapshot data
 }
 
 func defaultEngineConfig() engineConfig {
@@ -32,7 +34,7 @@ func defaultEngineConfig() engineConfig {
 }
 
 func (c *engineConfig) hasEngineConfig() bool {
-	return c.strategySet || c.encodingSet || c.maxCallDepthSet
+	return c.strategySet || c.encodingSet || c.maxCallDepthSet || c.maxPartialMatchesSet
 }
 
 func (c *engineConfig) hasSource() bool {
@@ -80,6 +82,18 @@ func WithMaxCallDepth(n int) EngineOption {
 	return func(c *engineConfig) {
 		c.maxCallDepth = n
 		c.maxCallDepthSet = true
+	}
+}
+
+// WithMaxPartialMatches limits the partial matches (tokens, activations, and
+// facts listed at a `not` or `exists`) that the engine holds at a time to n,
+// which must be positive. Without this option there is no limit. An operation
+// that exceeds the limit fails with ErrResourceLimit, also NewEngine with
+// WithSource, as do later ones until a successful Reset or a Clear.
+func WithMaxPartialMatches(n int) EngineOption {
+	return func(c *engineConfig) {
+		c.maxPartialMatches = n
+		c.maxPartialMatchesSet = true
 	}
 }
 

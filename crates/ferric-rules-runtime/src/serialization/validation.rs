@@ -106,6 +106,12 @@ impl Engine {
             self.config.strategy == self.rete.agenda.strategy(),
             "configured strategy disagrees with restored agenda",
         )?;
+        ensure(
+            self.config
+                .max_partial_matches
+                .map_or(true, |limit| self.rete.partial_matches() <= limit.get()),
+            "more partial matches than the configured limit",
+        )?;
         self.rete
             .validate_snapshot_binding_values_checked(|value| {
                 self.validate_snapshot_value(value)

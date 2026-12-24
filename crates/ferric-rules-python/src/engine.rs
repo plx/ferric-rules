@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
@@ -187,11 +188,30 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Read a limit that must be an integer between `minimum` and 4294967295.
+fn limit_argument(name: &str, value: &Bound<'_, PyAny>, minimum: u32) -> PyResult<u32> {
+    if value.is_instance_of::<PyBool>() || !value.is_instance_of::<PyInt>() {
+        return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "{name} must be an integer between {minimum} and 4294967295"
+        )));
+    }
+    value
+        .extract::<u32>()
+        .ok()
+        .filter(|limit| *limit >= minimum)
+        .ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "{name} must be between {minimum} and 4294967295"
+            ))
+        })
+}
+
 /// Build an `EngineConfig` from optional Python args.
 fn make_config(
     strategy: Option<Strategy>,
     encoding: Option<Encoding>,
     max_call_depth: Option<&Bound<'_, PyAny>>,
+    max_partial_matches: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<EngineConfig> {
     let mut config = EngineConfig::default();
     if let Some(s) = strategy {
@@ -201,16 +221,11 @@ fn make_config(
         config.string_encoding = e.into();
     }
     if let Some(value) = max_call_depth {
-        if value.is_instance_of::<PyBool>() || !value.is_instance_of::<PyInt>() {
-            return Err(pyo3::exceptions::PyTypeError::new_err(
-                "max_call_depth must be an integer between 0 and 4294967295",
-            ));
-        }
-        config.max_call_depth = value.extract::<u32>().map_err(|_| {
-            pyo3::exceptions::PyValueError::new_err(
-                "max_call_depth must be between 0 and 4294967295",
-            )
-        })? as usize;
+        config.max_call_depth = limit_argument("max_call_depth", value, 0)? as usize;
+    }
+    if let Some(value) = max_partial_matches {
+        let limit = limit_argument("max_partial_matches", value, 1)?;
+        config.max_partial_matches = NonZeroUsize::new(limit as usize);
     }
     Ok(config)
 }
@@ -424,28 +439,33 @@ impl PyEngine {
     ///
     /// * `strategy` -- Conflict resolution strategy (default: `Strategy.DEPTH`).
     /// * `encoding` -- String encoding mode (default: `Encoding.UTF8`).
+    /// * `max_call_depth` -- Nested user-function calls (default: 64).
+    /// * `max_partial_matches` -- Partial matches held at a time
+    ///   (default: no limit).
     #[new]
-    #[pyo3(signature = (*, strategy=None, encoding=None, max_call_depth=None))]
+    #[pyo3(signature = (*, strategy=None, encoding=None, max_call_depth=None, max_partial_matches=None))]
     fn new(
         strategy: Option<Strategy>,
         encoding: Option<Encoding>,
         max_call_depth: Option<&Bound<'_, PyAny>>,
+        max_partial_matches: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let config = make_config(strategy, encoding, max_call_depth)?;
+        let config = make_config(strategy, encoding, max_call_depth, max_partial_matches)?;
         Ok(Self::from_engine(Engine::new(config)))
     }
 
     /// Create an engine from CLIPS source, loading and resetting in one step.
     #[staticmethod]
-    #[pyo3(signature = (source, *, strategy=None, encoding=None, max_call_depth=None))]
+    #[pyo3(signature = (source, *, strategy=None, encoding=None, max_call_depth=None, max_partial_matches=None))]
     fn from_source(
         py: Python<'_>,
         source: &str,
         strategy: Option<Strategy>,
         encoding: Option<Encoding>,
         max_call_depth: Option<&Bound<'_, PyAny>>,
+        max_partial_matches: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let config = make_config(strategy, encoding, max_call_depth)?;
+        let config = make_config(strategy, encoding, max_call_depth, max_partial_matches)?;
         let source = source.to_owned();
         let engine =
             py.detach(move || Engine::with_rules_config(&source, config).map(OwnedEngine::new));
@@ -464,6 +484,12 @@ impl PyEngine {
     #[getter]
     fn effective_max_call_depth(&self) -> PyResult<usize> {
         self.with_engine(|engine| Ok(engine.effective_max_call_depth()))
+    }
+
+    /// Partial matches the engine holds at a time at most, or None.
+    #[getter]
+    fn max_partial_matches(&self) -> PyResult<Option<usize>> {
+        self.with_engine(|engine| Ok(engine.max_partial_matches().map(NonZeroUsize::get)))
     }
 
     // -- Context manager --

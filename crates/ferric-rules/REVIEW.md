@@ -18,13 +18,20 @@ semantic regressions) and `benches/` (the Criterion suites).
   - raising a bound toward 16;
   - shrinking the size ratio;
   - cutting warmup or sample counts;
-  - moving O(N) setup into the timed closure.
+  - moving O(N) setup into the timed closure;
+  - dropping the self-test that a quadratic operation exceeds the bound.
 
   Treat them as Important unless the PR justifies the change with release
   measurements. Tests from `test_scaling_exists_support_assertion` onward also
-  assert that their workload actually ran (rules fired, halt reason, fact
-  count), so a fast failure cannot pass; the first five only `unwrap()` results.
-  Keep those assertions, and expect them in new tests.
+  assert that their workload actually ran (`assert_run`: rules fired and halt
+  reason; often the fact count), so a fast failure cannot pass; the first five
+  only `unwrap()` results. Keep those assertions, and expect them in new tests.
+
+  Load from other programs must not fail the check. Samples therefore take the
+  CPU time of the thread, a small-size sample runs four copies of the operation
+  so that both sizes do the same work in the same amount of memory, each size
+  counts with its fastest sample, and a ratio above the bound is measured in more
+  rounds before it fails. Undoing one of these makes the check flaky.
 
 - **Benchmark oracles** (`benches/support/` and the repository-root
   `benches/README.md`).

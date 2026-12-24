@@ -2,7 +2,7 @@ import Ferric
 
 // Native error codes that `EngineError.native` carries; see `FerricError` in ferric.h.
 private let nativeErrorFamilies: [Int32: String] = [
-  3: "fact_not_found", 4: "parse", 5: "compile", 9: "invalid_argument",
+  3: "fact_not_found", 4: "parse", 5: "compile", 9: "invalid_argument", 16: "resource_limit",
 ]
 
 /// Observe one corpus case.
@@ -36,6 +36,7 @@ func observe(_ caseID: String) async throws -> JSON {
   case "configuration.default": return try await configurationDefault()
   case "configuration.custom": return try await configurationCustom()
   case "configuration.isolation": return try await configurationIsolation()
+  case "configuration.partial-match-limit": return try await configurationPartialMatchLimit()
   case "error.parse": return try await loadError("(defrule incomplete")
   case "error.compile": return try await loadError("(defrule bad => (nonexistent-fn))")
   case "error.unsupported-construct": return try await loadError("(defclass Probe (is-a USER))")
@@ -182,6 +183,37 @@ private func configurationIsolation() async throws -> JSON {
     ),
     "strategy_breadth_only": .object(strategyOnly),
   ])
+}
+
+private func configurationPartialMatchLimit() async throws -> JSON {
+  let config = EngineConfig(maxPartialMatches: 4)
+  return try await withEngine(fixture: "partial-match-limit.clp", config: config) { engine in
+    func outcome(_ operation: () async throws -> Void) async -> JSON {
+      do {
+        try await operation()
+        return .string("accepted")
+      } catch EngineError.native(let code, _) {
+        return .string(nativeErrorFamilies[code] ?? "other_error")
+      } catch {
+        return .string("other_error")
+      }
+    }
+    for item in 1...2 {
+      _ = try await engine.assertFact("item", fields: [.integer(Int64(item))])
+    }
+    let asserted = await outcome { _ = try await engine.assertFact("tag", fields: [.integer(1)]) }
+    let run = await outcome { _ = try await engine.run() }
+    let facts = try await engine.facts().count
+    try await engine.reset()
+    _ = try await engine.assertFact("item", fields: [.integer(1)])
+    _ = try await engine.assertFact("tag", fields: [.integer(1)])
+    return .object([
+      "assert": asserted,
+      "facts": .int(facts),
+      "fired_after_reset": .int(Int(try await engine.run().rulesFired)),
+      "run": run,
+    ])
+  }
 }
 
 // MARK: - Errors and facts

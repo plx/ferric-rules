@@ -71,6 +71,13 @@ create_exception!(
     "Invalid, unsupported, corrupt, or unrepresentable engine snapshot."
 );
 
+create_exception!(
+    ferric,
+    FerricResourceLimitError,
+    FerricError,
+    "max_partial_matches was exceeded, now or earlier. The engine matches and runs again after a successful reset() or clear()."
+);
+
 /// Convert an `EngineError` into a Python exception.
 pub fn engine_error_to_pyerr(err: EngineError) -> PyErr {
     match err {
@@ -90,14 +97,16 @@ pub fn engine_error_to_pyerr(err: EngineError) -> PyErr {
         EngineError::ModuleNotFound(_) => FerricModuleNotFoundError::new_err(err.to_string()),
         EngineError::TemplateNotFound(_) => FerricTemplateNotFoundError::new_err(err.to_string()),
         EngineError::SlotNotFound { .. } => FerricSlotNotFoundError::new_err(err.to_string()),
+        EngineError::PartialMatchLimit { .. } => FerricResourceLimitError::new_err(err.to_string()),
     }
 }
 
 /// Convert a `Vec<LoadError>` into a single Python exception.
 ///
 /// All error messages are joined into the exception message so no
-/// diagnostics are lost.  The exception *type* is determined by the
-/// first parse or compile error encountered (parse takes precedence).
+/// diagnostics are lost.  The exception *type* is that of an exceeded limit on
+/// partial matches if there is one, as it stops the engine, and otherwise of
+/// the first parse or compile error encountered (parse takes precedence).
 pub fn load_errors_to_pyerr(errors: Vec<LoadError>) -> PyErr {
     let msg = errors
         .iter()
@@ -106,21 +115,25 @@ pub fn load_errors_to_pyerr(errors: Vec<LoadError>) -> PyErr {
         .join("\n");
 
     // Classify exhaustively so adding a native error requires an explicit
-    // binding decision. Preserve every message while parse takes precedence
-    // over compile errors, then use the first remaining error's family.
+    // binding decision. Preserve every message while the limit on partial
+    // matches takes precedence over parse errors and those over compile
+    // errors, then use the first remaining error's family.
     let classification = |error: &LoadError| match error {
-        LoadError::Parse(_) | LoadError::Interpret(_) => 0,
+        LoadError::PartialMatchLimit { .. }
+        | LoadError::Engine(EngineError::PartialMatchLimit { .. }) => 0,
+        LoadError::Parse(_) | LoadError::Interpret(_) => 1,
         LoadError::UnsupportedForm { .. }
         | LoadError::InvalidAssert(_)
         | LoadError::InvalidDefrule(_)
         | LoadError::Compile(_)
         | LoadError::Validation(_)
-        | LoadError::ResourceLimit { .. } => 1,
-        LoadError::Engine(_) | LoadError::Io(_) => 2,
+        | LoadError::ResourceLimit { .. } => 2,
+        LoadError::Engine(_) | LoadError::Io(_) => 3,
     };
     match errors.iter().map(classification).min() {
-        Some(0) => FerricParseError::new_err(msg),
-        Some(1) => FerricCompileError::new_err(msg),
+        Some(0) => FerricResourceLimitError::new_err(msg),
+        Some(1) => FerricParseError::new_err(msg),
+        Some(2) => FerricCompileError::new_err(msg),
         _ => match errors.into_iter().next() {
             Some(LoadError::Io(_)) => pyo3::exceptions::PyIOError::new_err(msg),
             Some(LoadError::Engine(error)) => {
@@ -150,6 +163,10 @@ pub fn register_exceptions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "FerricSerializationError",
         m.py().get_type::<FerricSerializationError>(),
+    )?;
+    m.add(
+        "FerricResourceLimitError",
+        m.py().get_type::<FerricResourceLimitError>(),
     )?;
     m.add("FerricParseError", m.py().get_type::<FerricParseError>())?;
     m.add(

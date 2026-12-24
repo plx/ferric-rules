@@ -25,7 +25,12 @@ of persisting a handle. See [host-api.md](host-api.md).
 
 ## Versions and application updates
 
-The current schema is 20. The matches that CLIPS's pattern network finds are
+The current schema is 21. The configuration retains the limit on partial matches
+(`EngineConfig::max_partial_matches`), which applies to the restored engine as
+well. Schema 20 lacks it and is rejected with
+`UnsupportedVersion(20)`.
+
+The matches that CLIPS's pattern network finds are
 retained with the constraints that decided them: which facts, and which splits
 of their multislots, passed a constraint that calls a function. A negated or
 existential condition that looks for one match at a time retains the match that
@@ -165,7 +170,7 @@ Every format uses the same binary envelope, including JSON:
 | Bytes | Meaning |
 | --- | --- |
 | 0–7 | Magic `FERRIC\0S` |
-| 8–9 | Little-endian schema version (`20`) |
+| 8–9 | Little-endian schema version (`21`) |
 | 10 | Codec: JSON `1`, CBOR `2` (`0`, `3`, `4` were removed codecs) |
 | 11 | Capability flags (`0`; unknown flags are rejected) |
 | 12–19 | Little-endian payload byte length |
@@ -230,6 +235,11 @@ Graph validation has a 10,000,000-operation work allowance and a separate equal
 allowance for compiler-cache validation. It charges cross-products and test/index
 widths before evaluating them. Engines with expensive validation or large stored
 state can exceed these persistence bounds; their direct engine API remains usable.
+
+An engine that has discarded its partial matches because they exceeded
+`max_partial_matches` has nothing to resume, so saving it reports `LimitExceeded`
+until a reset succeeds. A snapshot with more partial matches than its limit is
+rejected as `InvalidState`.
 
 Writes use a bounded output buffer and the same read limits before returning
 bytes. JSON explicitly rejects non-finite floats. Recommended CBOR preserves

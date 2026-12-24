@@ -1,22 +1,34 @@
 //! Verus model of the sequence split search in
-//! crates/ferric-rules-core/src/sequence.rs (`SequencePattern::search_with_prefix`,
-//! `SplitSearch::place`, `SplitSearch::ready_tests_pass`, `segment_extra`).
+//! crates/ferric-rules-core/src/sequence.rs (`SequencePattern::search_after`,
+//! `search_with_prefix`, `SplitSearch::ready_tests_pass`, `next_choice`,
+//! `place_up_to_choice`, `place_single`, `place_capture`, `choose`,
+//! `segment_extra`, `is_last_capture`).
 //!
 //! What is proved (unbounded: any number of segments, fields, captures,
 //! source lengths, tests):
 //!
-//! * The executable model `SplitSearch::place` (same loop, branches, field
-//!   stack and capture loop as production) emits exactly the events of the
-//!   structural spec `spec_place`, and restores `fields` and `lengths`
-//!   (push/pop/truncate discipline). `ready_tests_pass`, `last_capture`
-//!   and `segment_extra` meet their specs; `search_with_prefix` emits
-//!   exactly `search_log`. Every position production indexes or slices
-//!   (`values[offset]`, `values[offset..offset + length]`,
-//!   `fields[field + 1..]`, `segments[segment]`, `sources[segment]`) is in
-//!   bounds and no `usize` arithmetic of `place` overflows: the search's
-//!   own indexing and arithmetic cannot panic on any plan, validated or
-//!   not (test evaluation, the prefix filter and the visitor are outside
-//!   the model).
+//! * The structural spec `spec_place` describes the search as a recursion
+//!   over the captures. The executable model has production's form (same
+//!   loops, branches, list of choices, push/truncate discipline) and emits
+//!   exactly the events of `spec_place`: `place_up_to_choice` and
+//!   `next_choice` turn the events that are still to come (`spec_choices`)
+//!   into emitted ones, and the loop of `search_after` ends when none are
+//!   left. `ready_tests_pass`, `is_last_capture` and `segment_extra` meet
+//!   their specs.
+//! * `search_after` without a split emits exactly `search_log`. Behind an
+//!   accepted split it emits exactly what follows that split's match in the
+//!   same log (`behind`), so a search that stops after a match and goes on
+//!   from there reports what one search would. Its premise is that the
+//!   earlier search accepted the split with the same filter.
+//! * Every position production indexes or slices (`values[offset]`,
+//!   `values[offset..offset + length]`, `fields[field + 1..]`,
+//!   `segments[segment]`, `sources[segment]`) is in bounds, no `usize`
+//!   arithmetic overflows and the `expect` in `choose` cannot fail, given
+//!   that a source has fewer than `usize::MAX` values (`short_sources`),
+//!   as every Rust slice of a type that is not zero-sized does. So the
+//!   search's own indexing and arithmetic cannot panic on any plan,
+//!   validated or not (test evaluation, the prefix filter and the visitor
+//!   are outside the model).
 //! * `theorem_search` (main result): the `Match` events of the search are
 //!   exactly the accepted splits, each reported once, in strictly
 //!   decreasing lexicographic order of capture lengths (`sound`,
@@ -25,7 +37,7 @@
 //!   segment's source (single fields take one value, captures take their
 //!   length, consuming exactly the source; a missing source admits no
 //!   split), every constant test holds on its projection, and the prefix
-//!   filter holds at every point where `place` consults it (`chain_from`:
+//!   filter holds at every point where the search consults it (`chain_from`:
 //!   before each capture with the fields placed so far and the field count
 //!   checked at the previous capture, and on the complete split). This is
 //!   the declarative brute-force characterization: early test evaluation
@@ -52,8 +64,8 @@
 //!   `fields[index]`. For the four ordered key comparisons, the slot-pair
 //!   and offset tests and `Any`, the read bound (and `test_extent` of
 //!   `Any`) is by inspection of `alpha::evaluate_field_test` and
-//!   sequence.rs:407-429.
-//! * `needs[t] >= 1` (`test_extent` saturating-adds one, sequence.rs:428).
+//!   sequence.rs:427-444.
+//! * `needs[t] >= 1` (`test_extent` saturating-adds one, sequence.rs:443).
 //!
 //! Model abstractions (each fixed by the production code it stands for):
 //!
@@ -72,9 +84,8 @@
 //! * The visitor is a ghost event log; it never breaks. `ControlFlow::Break`
 //!   (e.g. `admits` stopping at the first match) is not modelled: a
 //!   breaking visitor sees a prefix of this log.
-//! * `place`'s `mut` parameters are copied into locals (`segment_in` etc.)
-//!   so loop invariants can name the entry values; the reverse range loop
-//!   `for length in (shortest..=extra).rev()` is a counting-down loop.
+//! * `untried.checked_sub(1)` is a comparison with zero and a subtraction,
+//!   and the iterator over the lengths in `choose` is an index.
 //!
 //! Trusted base: vstd (including its `Vec` specifications). No `assume`,
 //! `admit`, `external_body` or other trusted glue is used.
@@ -91,7 +102,7 @@ verus! {
 // Model types
 // ===========================================================================
 
-/// Models `SequenceField` (crates/ferric-rules-core/src/sequence.rs:19).
+/// Models `SequenceField` (crates/ferric-rules-core/src/sequence.rs:20).
 pub enum Field {
     Single,
     Multi,
@@ -105,7 +116,7 @@ pub open spec fn is_multi(f: Field) -> bool {
 }
 
 /// Models one logical field of a split, `FieldRef`
-/// (crates/ferric-rules-core/src/sequence.rs:547), by position: the values
+/// (crates/ferric-rules-core/src/sequence.rs:664), by position: the values
 /// `offset..offset + length` of segment `segment`'s source
 /// (`FieldRef::Single(&values[offset])` has `length == 1`, `multi == false`).
 pub struct Placed {
@@ -115,7 +126,7 @@ pub struct Placed {
     pub multi: bool,
 }
 
-/// Models `SplitEvent` (crates/ferric-rules-core/src/sequence.rs:399);
+/// Models `SplitEvent` (crates/ferric-rules-core/src/sequence.rs:419);
 /// `Match` carries the split's capture lengths (`SplitView::lengths`) and
 /// the logical fields of the view handed to the visitor (the `FieldRef`
 /// part of `SplitView::fields`, which `SplitView::get` and `capture` read).
@@ -124,16 +135,39 @@ pub ghost enum Ev {
     Match(Seq<usize>, Seq<Placed>),
 }
 
-/// Models `SplitSearch` (crates/ferric-rules-core/src/sequence.rs:442).
+/// Models `Position` (crates/ferric-rules-core/src/sequence.rs:467).
+pub struct Position {
+    pub segment: usize,
+    pub field: usize,
+    pub offset: usize,
+    pub extra: usize,
+    pub checked: usize,
+}
+
+/// Models `CaptureChoice` (crates/ferric-rules-core/src/sequence.rs:481).
+#[derive(Clone, Copy)]
+pub struct CaptureChoice {
+    pub segment: usize,
+    pub field: usize,
+    pub offset: usize,
+    pub extra: usize,
+    pub untried: usize,
+    pub placed: usize,
+    pub captures: usize,
+}
+
+/// Models `SplitSearch` (crates/ferric-rules-core/src/sequence.rs:499).
 /// `segments[s]` is `plan.segments[s].fields`, `needs` is `needs`,
 /// `sources[s]` is `(values.len(), extra)` of `sources[s]`, `fields` is the
-/// `FieldRef` part of `split.fields` and `lengths` is `split.lengths`.
+/// `FieldRef` part of `split.fields`, `lengths` is `split.lengths` and
+/// `choices` is `choices`.
 pub struct SplitSearch {
     pub segments: Vec<Vec<Field>>,
     pub needs: Vec<usize>,
     pub sources: Vec<(usize, usize)>,
     pub fields: Vec<Placed>,
     pub lengths: Vec<usize>,
+    pub choices: Vec<CaptureChoice>,
 }
 
 impl SplitSearch {
@@ -168,7 +202,7 @@ pub open spec fn pfx_computes<P: Fn(&Vec<Placed>, usize, bool) -> bool>(
         call_ensures(pfx, (s, c, d), r) ==> r == pf(s@, c as nat, d)
 }
 
-/// Spec of `ready_tests_pass` (crates/ferric-rules-core/src/sequence.rs:459).
+/// Spec of `ready_tests_pass` (crates/ferric-rules-core/src/sequence.rs:518).
 pub open spec fn ready(
     needs: Seq<usize>,
     holds: spec_fn(nat, Seq<Placed>) -> bool,
@@ -184,11 +218,11 @@ pub open spec fn ready(
 }
 
 // ===========================================================================
-// Structural spec of `place`
+// Structural spec of the search
 // ===========================================================================
 
 /// Number of fields still to visit from `(seg, field)`, plus one per
-/// segment end: the termination measure of `place`.
+/// segment end: the termination measure of `spec_place`.
 pub open spec fn rest(segs: Seq<Seq<Field>>, seg: nat) -> nat
     decreases segs.len() - seg,
 {
@@ -214,10 +248,10 @@ pub open spec fn all_single_from(fs: Seq<Field>, from: int) -> bool {
     forall|j: int| from <= j < fs.len() ==> !is_multi(#[trigger] fs[j])
 }
 
-/// Events emitted by `place(seg, field, offset, extra, checked)` from a
-/// split holding `fields` and `lengths`; follows the loop of
-/// crates/ferric-rules-core/src/sequence.rs:522 `place`, one recursive step
-/// per loop iteration.
+/// Events of all splits that go on from the position `(seg, field, offset,
+/// extra, checked)` of a split holding `fields` and `lengths`. This is the
+/// search as a recursion over the fields; `spec_tries` is its choice of a
+/// capture's length.
 pub open spec fn spec_place(
     segs: Seq<Seq<Field>>,
     srcs: Seq<(usize, usize)>,
@@ -303,8 +337,8 @@ pub open spec fn spec_place(
     }
 }
 
-/// Events of the capture loop `for length in (shortest..=extra).rev()`
-/// (crates/ferric-rules-core/src/sequence.rs:518), from `length` down.
+/// Events of a capture that tries `length` and then the shorter ones, down to
+/// `shortest`.
 pub open spec fn spec_tries(
     segs: Seq<Seq<Field>>,
     srcs: Seq<(usize, usize)>,
@@ -374,6 +408,143 @@ pub open spec fn spec_tries(
 }
 
 // ===========================================================================
+// Structural spec of the choices that are left
+// ===========================================================================
+
+/// Events of the lengths that `choices` have yet to try, the innermost choice
+/// first, for a split holding `fields` and `lengths` whose leading part is what
+/// was placed before each choice.
+pub open spec fn spec_choices(
+    segs: Seq<Seq<Field>>,
+    srcs: Seq<(usize, usize)>,
+    needs: Seq<usize>,
+    holds: spec_fn(nat, Seq<Placed>) -> bool,
+    pf: spec_fn(Seq<Placed>, nat, bool) -> bool,
+    choices: Seq<CaptureChoice>,
+    fields: Seq<Placed>,
+    lengths: Seq<usize>,
+) -> Seq<Ev>
+    decreases choices.len(),
+{
+    if choices.len() == 0 {
+        seq![]
+    } else {
+        let choice = choices.last();
+        spec_tries(
+            segs, srcs, needs, holds, pf, choice.segment as nat, choice.field as nat,
+            choice.offset as nat, choice.extra as nat, choice.placed as nat,
+            fields.take(choice.placed as int), lengths.take(choice.captures as int),
+            choice.untried - 1, 0, false,
+        ) + spec_choices(segs, srcs, needs, holds, pf, choices.drop_last(), fields, lengths)
+    }
+}
+
+/// What one choice in the list always satisfies: it is a capture before the
+/// last one of its segment, its values are within the segment's source, and
+/// the split still holds what was placed before it.
+pub open spec fn choice_ok(
+    segs: Seq<Seq<Field>>,
+    srcs: Seq<(usize, usize)>,
+    choice: CaptureChoice,
+    placed: int,
+    captures: int,
+) -> bool {
+    &&& choice.segment < segs.len()
+    &&& choice.field < segs[choice.segment as int].len()
+    &&& is_multi(segs[choice.segment as int][choice.field as int])
+    &&& !all_single_from(segs[choice.segment as int], choice.field + 1)
+    &&& choice.offset + choice.extra + singles_from(
+        segs[choice.segment as int],
+        choice.field as int,
+    ) == srcs[choice.segment as int].0
+    &&& choice.untried <= choice.extra + 1
+    &&& choice.placed <= placed
+    &&& choice.captures <= captures
+}
+
+/// Every choice in the list is in order, and the split holds at least what was
+/// placed before a later one where an earlier one goes on.
+pub open spec fn choices_ok(
+    segs: Seq<Seq<Field>>,
+    srcs: Seq<(usize, usize)>,
+    choices: Seq<CaptureChoice>,
+    placed: int,
+    captures: int,
+) -> bool
+    decreases choices.len(),
+{
+    choices.len() > 0 ==> {
+        &&& choice_ok(segs, srcs, choices.last(), placed, captures)
+        &&& choices_ok(
+            segs, srcs, choices.drop_last(), choices.last().placed as int,
+            choices.last().captures as int,
+        )
+    }
+}
+
+/// The choices stay in order when the split grows.
+pub proof fn lemma_choices_ok_grow(
+    segs: Seq<Seq<Field>>,
+    srcs: Seq<(usize, usize)>,
+    choices: Seq<CaptureChoice>,
+    placed: int,
+    captures: int,
+    placed2: int,
+    captures2: int,
+)
+    requires
+        choices_ok(segs, srcs, choices, placed, captures),
+        placed <= placed2,
+        captures <= captures2,
+    ensures
+        choices_ok(segs, srcs, choices, placed2, captures2),
+{
+}
+
+/// Only what was placed before the choices matters to them.
+pub proof fn lemma_choices_agree(
+    segs: Seq<Seq<Field>>,
+    srcs: Seq<(usize, usize)>,
+    needs: Seq<usize>,
+    holds: spec_fn(nat, Seq<Placed>) -> bool,
+    pf: spec_fn(Seq<Placed>, nat, bool) -> bool,
+    choices: Seq<CaptureChoice>,
+    placed: int,
+    captures: int,
+    fields1: Seq<Placed>,
+    lengths1: Seq<usize>,
+    fields2: Seq<Placed>,
+    lengths2: Seq<usize>,
+)
+    requires
+        choices_ok(segs, srcs, choices, placed, captures),
+        0 <= placed <= fields1.len(),
+        placed <= fields2.len(),
+        0 <= captures <= lengths1.len(),
+        captures <= lengths2.len(),
+        fields1.take(placed) == fields2.take(placed),
+        lengths1.take(captures) == lengths2.take(captures),
+    ensures
+        spec_choices(segs, srcs, needs, holds, pf, choices, fields1, lengths1) == spec_choices(
+            segs, srcs, needs, holds, pf, choices, fields2, lengths2,
+        ),
+    decreases choices.len(),
+{
+    if choices.len() > 0 {
+        let choice = choices.last();
+        let (p, n) = (choice.placed as int, choice.captures as int);
+        assert(fields1.take(p) =~= fields1.take(placed).take(p));
+        assert(fields2.take(p) =~= fields2.take(placed).take(p));
+        assert(lengths1.take(n) =~= lengths1.take(captures).take(n));
+        assert(lengths2.take(n) =~= lengths2.take(captures).take(n));
+        lemma_choices_agree(
+            segs, srcs, needs, holds, pf, choices.drop_last(), p, n, fields1, lengths1, fields2,
+            lengths2,
+        );
+    }
+}
+
+// ===========================================================================
 // Executable model
 // ===========================================================================
 
@@ -392,22 +563,24 @@ pub open spec fn singles_from(fs: Seq<Field>, from: int) -> nat
     }
 }
 
+/// A Rust slice of a type that is not zero-sized takes at most `isize::MAX`
+/// bytes, so its length is below `usize::MAX`.
+pub open spec fn short_sources(srcs: Seq<(usize, usize)>) -> bool {
+    forall|s: int| 0 <= s < srcs.len() ==> (#[trigger] srcs[s]).0 < usize::MAX
+}
+
 impl SplitSearch {
-    /// What `search_with_prefix` establishes before calling `place`: one
-    /// source per segment, each with the `extra` that `segment_extra`
-    /// (crates/ferric-rules-core/src/sequence.rs:433) reported for it.
+    /// What `search_after` establishes before it searches: one source per
+    /// segment, each with the `extra` that `segment_extra`
+    /// (crates/ferric-rules-core/src/sequence.rs:448) reported for it.
     pub open spec fn wf(&self) -> bool {
         &&& self.segments@.len() == self.sources@.len()
-        &&& forall|s: int|
-            0 <= s < self.sources@.len() ==> {
-                &&& #[trigger] self.sources@[s].1 + singles_from(self.segs()[s], 0)
-                    == self.sources@[s].0
-                &&& (self.sources@[s].1 == 0 || !all_single_from(self.segs()[s], 0))
-            }
+        &&& wf_plan(self.segs(), self.sources@)
+        &&& short_sources(self.sources@)
     }
 
     /// Models `SplitSearch::ready_tests_pass`
-    /// (crates/ferric-rules-core/src/sequence.rs:459): the `all` over the
+    /// (crates/ferric-rules-core/src/sequence.rs:518): the `all` over the
     /// zipped tests and needs is the loop, and the call of `prefix` follows
     /// a passing loop (`&&` short-circuit).
     pub fn ready_tests_pass<E: Fn(usize, &Vec<Placed>) -> bool, P: Fn(
@@ -461,18 +634,23 @@ impl SplitSearch {
         constants_pass && prefix(&self.fields, checked, complete)
     }
 
-    /// Models `fields[field + 1..].iter().all(|field| *field == Single)`
-    /// (crates/ferric-rules-core/src/sequence.rs:514).
-    pub fn last_capture(fields: &Vec<Field>, from: usize) -> (r: bool)
+    /// Models `is_last_capture` (crates/ferric-rules-core/src/sequence.rs:459):
+    /// `fields[field + 1..].iter().all(|field| *field == Single)`. The slice is
+    /// in bounds.
+    pub fn is_last_capture(fields: &Vec<Field>, field: usize) -> (r: bool)
+        requires
+            field < fields@.len(),
         ensures
-            r == all_single_from(fields@, from as int),
+            r == all_single_from(fields@, field + 1),
     {
-        let mut j = from;
-        while j < fields.len()
+        let count = fields.len();
+        let mut j = field + 1;
+        while j < count
             invariant
-                forall|k: int| from <= k < j ==> !is_multi(#[trigger] fields@[k]),
-                from <= j,
-            decreases fields.len() - j,
+                count == fields@.len(),
+                field < j,
+                forall|k: int| field < k < j ==> !is_multi(#[trigger] fields@[k]),
+            decreases count - j,
         {
             match fields[j] {
                 Field::Multi => {
@@ -485,16 +663,228 @@ impl SplitSearch {
         true
     }
 
-    /// Models `SplitSearch::place` (crates/ferric-rules-core/src/sequence.rs:477).
-    /// The visitor is abstracted to appending events to the ghost `log`
-    /// (it never breaks); see the module documentation.
-    pub fn place<E: Fn(usize, &Vec<Placed>) -> bool, P: Fn(&Vec<Placed>, usize, bool) -> bool>(
+    /// Models `SplitSearch::place_single`
+    /// (crates/ferric-rules-core/src/sequence.rs:617). Production reads
+    /// `sources[segment].0[offset]`: both indices are in bounds.
+    pub fn place_single(&mut self, segment: usize, offset: usize)
+        requires
+            segment < old(self).sources@.len(),
+            offset < old(self).sources@[segment as int].0,
+        ensures
+            final(self).segments@ == old(self).segments@,
+            final(self).sources@ == old(self).sources@,
+            final(self).needs@ == old(self).needs@,
+            final(self).choices@ == old(self).choices@,
+            final(self).lengths@ == old(self).lengths@,
+            final(self).fields@ == old(self).fields@.push(
+                Placed { segment, offset, length: 1, multi: false },
+            ),
+    {
+        self.fields.push(Placed { segment, offset, length: 1, multi: false });
+    }
+
+    /// Models `SplitSearch::place_capture`
+    /// (crates/ferric-rules-core/src/sequence.rs:623). Production slices
+    /// `sources[segment].0[offset..offset + length]`: in bounds, without
+    /// overflow.
+    pub fn place_capture(&mut self, segment: usize, offset: usize, length: usize)
+        requires
+            segment < old(self).sources@.len(),
+            offset + length <= old(self).sources@[segment as int].0,
+        ensures
+            final(self).segments@ == old(self).segments@,
+            final(self).sources@ == old(self).sources@,
+            final(self).needs@ == old(self).needs@,
+            final(self).choices@ == old(self).choices@,
+            final(self).lengths@ == old(self).lengths@.push(length),
+            final(self).fields@ == old(self).fields@.push(
+                Placed { segment, offset, length, multi: true },
+            ),
+    {
+        self.fields.push(Placed { segment, offset, length, multi: true });
+        self.lengths.push(length);
+    }
+
+    /// The choices of the search are in order.
+    pub open spec fn choices_wf(&self) -> bool {
+        choices_ok(
+            self.segs(), self.sources@, self.choices@, self.fields@.len() as int,
+            self.lengths@.len() as int,
+        )
+    }
+
+    /// The events of the lengths that the choices have yet to try.
+    pub open spec fn pending(
+        &self,
+        holds: spec_fn(nat, Seq<Placed>) -> bool,
+        pf: spec_fn(Seq<Placed>, nat, bool) -> bool,
+    ) -> Seq<Ev> {
+        spec_choices(
+            self.segs(), self.sources@, self.needs@, holds, pf, self.choices@, self.fields@,
+            self.lengths@,
+        )
+    }
+
+    /// `position` is one that the search can go on from.
+    pub open spec fn position_ok(&self, position: Position) -> bool {
+        &&& position.segment < self.segs().len()
+        &&& position.field <= self.segs()[position.segment as int].len()
+        &&& position.offset + position.extra + singles_from(
+            self.segs()[position.segment as int],
+            position.field as int,
+        ) == self.sources@[position.segment as int].0
+    }
+
+    /// The events of the splits that share the fields placed so far and go on
+    /// from `position`.
+    pub open spec fn from_position(
+        &self,
+        position: Position,
+        holds: spec_fn(nat, Seq<Placed>) -> bool,
+        pf: spec_fn(Seq<Placed>, nat, bool) -> bool,
+    ) -> Seq<Ev> {
+        spec_place(
+            self.segs(), self.sources@, self.needs@, holds, pf, position.segment as nat,
+            position.field as nat, position.offset as nat, position.extra as nat,
+            position.checked as nat, self.fields@, self.lengths@,
+        )
+    }
+
+    /// Models `SplitSearch::next_choice`
+    /// (crates/ferric-rules-core/src/sequence.rs:535).
+    pub fn next_choice(
         &mut self,
-        segment_in: usize,
-        field_in: usize,
-        offset_in: usize,
-        extra_in: usize,
-        checked: usize,
+        Ghost(holds): Ghost<spec_fn(nat, Seq<Placed>) -> bool>,
+        Ghost(pf): Ghost<spec_fn(Seq<Placed>, nat, bool) -> bool>,
+        log: &mut Ghost<Seq<Ev>>,
+    ) -> (r: Option<Position>)
+        requires
+            old(self).wf(),
+            old(self).choices_wf(),
+        ensures
+            final(self).segs() == old(self).segs(),
+            final(self).segments@.len() == old(self).segments@.len(),
+            final(self).sources@ == old(self).sources@,
+            final(self).needs@ == old(self).needs@,
+            final(self).choices_wf(),
+            match r {
+                None => {
+                    &&& final(log)@ == old(log)@
+                    &&& final(self).choices@.len() == 0
+                    &&& old(self).pending(holds, pf) == Seq::<Ev>::empty()
+                },
+                Some(position) => {
+                    &&& final(self).position_ok(position)
+                    &&& final(log)@ == old(log)@.push(Ev::Step)
+                    &&& old(self).pending(holds, pf) == seq![Ev::Step] + final(self).from_position(
+                        position,
+                        holds,
+                        pf,
+                    ) + final(self).pending(holds, pf)
+                },
+            },
+    {
+        let ghost segs = self.segs();
+        let ghost srcs = self.sources@;
+        let ghost needs = self.needs@;
+        let ghost f0 = self.fields@;
+        let ghost l0 = self.lengths@;
+        let ghost target = self.pending(holds, pf);
+        while self.choices.len() > 0
+            invariant
+                self.wf(),
+                self.choices_wf(),
+                self.segs() == segs,
+                self.segments@.len() == old(self).segments@.len(),
+                self.sources@ == srcs,
+                self.needs@ == needs,
+                self.fields@ == f0,
+                self.lengths@ == l0,
+                old(self).segs() == segs,
+                old(self).sources@ == srcs,
+                old(self).needs@ == needs,
+                old(self).pending(holds, pf) == target,
+                log@ == old(log)@,
+                self.pending(holds, pf) == target,
+            decreases self.choices.len(),
+        {
+            let last = self.choices.len() - 1;
+            let mut choice = self.choices[last];
+            let ghost before = self.choices@;
+            let ghost outer = self.choices@.drop_last();
+            proof {
+                assert(before.last() == choice);
+            }
+            // `choice.untried.checked_sub(1)`
+            if choice.untried == 0 {
+                self.choices.pop();
+                proof {
+                    assert(self.choices@ == outer);
+                    lemma_choices_ok_grow(
+                        segs, srcs, outer, choice.placed as int, choice.captures as int,
+                        f0.len() as int, l0.len() as int,
+                    );
+                    assert(self.pending(holds, pf) =~= target);
+                }
+                continue;
+            }
+            let length = choice.untried - 1;
+            choice.untried = length;
+            self.choices.set(last, choice);
+            self.fields.truncate(choice.placed);
+            self.lengths.truncate(choice.captures);
+            proof {
+                *log = Ghost(log@.push(Ev::Step));
+                assert(self.choices@.drop_last() =~= outer);
+                assert(self.choices@.last() == choice);
+                assert(self.fields@ =~= f0.take(choice.placed as int));
+                assert(self.lengths@ =~= l0.take(choice.captures as int));
+                assert(singles_from(segs[choice.segment as int], choice.field as int)
+                    == singles_from(segs[choice.segment as int], choice.field + 1));
+            }
+            self.place_capture(choice.segment, choice.offset, length);
+            assert(choice.field < self.segments[choice.segment as int].len());
+            let position = Position {
+                segment: choice.segment,
+                field: choice.field + 1,
+                offset: choice.offset + length,
+                extra: choice.extra - length,
+                checked: choice.placed,
+            };
+            proof {
+                let (p, n) = (choice.placed as int, choice.captures as int);
+                assert(self.segs() == segs);
+                assert(self.fields@.take(p) =~= f0.take(p));
+                assert(self.lengths@.take(n) =~= l0.take(n));
+                lemma_choices_agree(
+                    segs, srcs, needs, holds, pf, outer, p, n, f0, l0, self.fields@, self.lengths@,
+                );
+                let shorter = spec_tries(
+                    segs, srcs, needs, holds, pf, choice.segment as nat, choice.field as nat,
+                    choice.offset as nat, choice.extra as nat, choice.placed as nat, f0.take(p),
+                    l0.take(n), length - 1, 0, false,
+                );
+                let rest = spec_choices(segs, srcs, needs, holds, pf, outer, f0, l0);
+                let placed = self.from_position(position, holds, pf);
+                assert(target == (seq![Ev::Step] + placed + shorter) + rest);
+                assert(self.pending(holds, pf) == shorter + rest);
+                assert(target =~= seq![Ev::Step] + placed + self.pending(holds, pf));
+            }
+            return Some(position);
+        }
+        None
+    }
+
+    /// Models `SplitSearch::place_up_to_choice`
+    /// (crates/ferric-rules-core/src/sequence.rs:564). The visitor is
+    /// abstracted to appending events to the ghost `log` (it never breaks);
+    /// see the module documentation.
+    pub fn place_up_to_choice<
+        E: Fn(usize, &Vec<Placed>) -> bool,
+        P: Fn(&Vec<Placed>, usize, bool) -> bool,
+    >(
+        &mut self,
+        position: Position,
         eval: &E,
         prefix: &P,
         Ghost(holds): Ghost<spec_fn(nat, Seq<Placed>) -> bool>,
@@ -502,88 +892,32 @@ impl SplitSearch {
         log: &mut Ghost<Seq<Ev>>,
     )
         requires
-            eval_computes(*eval, holds),
-            pfx_computes(*prefix, pf),
-            old(self).wf(),
-            segment_in < old(self).segments@.len(),
-            field_in <= old(self).segs()[segment_in as int].len(),
-            offset_in + extra_in + singles_from(old(self).segs()[segment_in as int], field_in as int)
-                == old(self).sources@[segment_in as int].0,
+            eval_computes(*eval, holds), pfx_computes(*prefix, pf), old(self).wf(),
+            old(self).choices_wf(), old(self).position_ok(position),
         ensures
             final(self).segs() == old(self).segs(),
+            final(self).segments@.len() == old(self).segments@.len(),
             final(self).sources@ == old(self).sources@,
             final(self).needs@ == old(self).needs@,
-            final(self).fields@ == old(self).fields@,
-            final(self).lengths@ == old(self).lengths@,
-            final(log)@ == old(log)@ + spec_place(
-                old(self).segs(),
-                old(self).sources@,
-                old(self).needs@,
+            final(self).choices_wf(),
+            final(log)@.len() >= old(log)@.len(),
+            final(log)@ + final(self).pending(holds, pf) == old(log)@ + old(self).from_position(
+                position,
                 holds,
                 pf,
-                segment_in as nat,
-                field_in as nat,
-                offset_in as nat,
-                extra_in as nat,
-                checked as nat,
-                old(self).fields@,
-                old(self).lengths@,
-            ),
-        decreases usize::MAX - segment_in, usize::MAX - field_in,
+            ) + old(self).pending(holds, pf),
     {
         let ghost segs = self.segs();
         let ghost srcs = self.sources@;
         let ghost needs = self.needs@;
         let ghost f0 = self.fields@;
         let ghost l0 = self.lengths@;
+        let ghost c0 = self.choices@;
         let ghost log0 = log@;
-        let ghost (segment0, field0) = (segment_in, field_in);
-        let ghost target = spec_place(
-            segs,
-            srcs,
-            needs,
-            holds,
-            pf,
-            segment_in as nat,
-            field_in as nat,
-            offset_in as nat,
-            extra_in as nat,
-            checked as nat,
-            f0,
-            l0,
-        );
-        let mark = self.fields.len();
-        // `place` takes these as `mut` parameters; the model copies them so
-        // that the loop invariants can name the entry values.
-        let mut segment = segment_in;
-        let mut field = field_in;
-        let mut offset = offset_in;
-        let mut extra = extra_in;
+        let ghost target = self.from_position(position, holds, pf);
+        let ghost rest0 = self.pending(holds, pf);
+        let Position { mut segment, mut field, mut offset, mut extra, mut checked } = position;
         loop
-            invariant_except_break
-                segment < segs.len(),
-                field <= segs[segment as int].len(),
-                offset + extra + singles_from(segs[segment as int], field as int)
-                    == srcs[segment as int].0,
-                log@ == log0,
-                spec_place(
-                    segs,
-                    srcs,
-                    needs,
-                    holds,
-                    pf,
-                    segment as nat,
-                    field as nat,
-                    offset as nat,
-                    extra as nat,
-                    checked as nat,
-                    self.fields@,
-                    l0,
-                ) == target,
-                segment0 <= segment,
-                segment0 == segment_in,
-                field0 == field_in,
-                segment == segment0 ==> field0 <= field,
             invariant
                 eval_computes(*eval, holds),
                 pfx_computes(*prefix, pf),
@@ -593,19 +927,48 @@ impl SplitSearch {
                 self.segments@.len() == old(self).segments@.len(),
                 self.sources@ == srcs,
                 self.needs@ == needs,
-                self.lengths@ == l0,
-                mark == f0.len(),
-                self.fields@.len() >= mark,
-                self.fields@.subrange(0, mark as int) == f0,
-            ensures
-                log@ == log0 + target,
+                self.choices@ == c0,
+                choices_ok(segs, srcs, c0, f0.len() as int, l0.len() as int),
+                rest0 == spec_choices(segs, srcs, needs, holds, pf, c0, f0, l0),
+                f0.len() <= self.fields@.len(),
+                l0.len() <= self.lengths@.len(),
+                self.fields@.take(f0.len() as int) == f0,
+                self.lengths@.take(l0.len() as int) == l0,
+                log@ == log0,
+                log0 == old(log)@,
+                target == old(self).from_position(position, holds, pf),
+                rest0 == old(self).pending(holds, pf),
+                old(self).segs() == segs,
+                old(self).sources@ == srcs,
+                old(self).needs@ == needs,
+                segment < segs.len(),
+                field <= segs[segment as int].len(),
+                offset + extra + singles_from(segs[segment as int], field as int)
+                    == srcs[segment as int].0,
+                spec_place(
+                    segs, srcs, needs, holds, pf, segment as nat, field as nat, offset as nat,
+                    extra as nat, checked as nat, self.fields@, self.lengths@,
+                ) == target,
             decreases rest_from(segs, segment as nat, field as nat),
         {
-            let nsegments = self.segments.len();
-            let nfields = self.segments[segment].len();
-            if field == nfields {
-                if segment + 1 < nsegments {
-                    segment += 1;
+            // The choices so far do not see what is placed behind them.
+            proof {
+                assert(f0.take(f0.len() as int) =~= f0);
+                assert(l0.take(l0.len() as int) =~= l0);
+                lemma_choices_agree(
+                    segs, srcs, needs, holds, pf, c0, f0.len() as int, l0.len() as int, f0, l0,
+                    self.fields@, self.lengths@,
+                );
+                lemma_choices_ok_grow(
+                    segs, srcs, c0, f0.len() as int, l0.len() as int, self.fields@.len() as int,
+                    self.lengths@.len() as int,
+                );
+            }
+            let segment_count = self.segments.len();
+            let field_count = self.segments[segment].len();
+            if field == field_count {
+                segment += 1;
+                if segment < segment_count {
                     field = 0;
                     offset = 0;
                     extra = self.sources[segment].1;
@@ -614,259 +977,313 @@ impl SplitSearch {
                 if self.ready_tests_pass(checked, true, eval, prefix, Ghost(holds), Ghost(pf)) {
                     proof {
                         *log = Ghost(log@.push(Ev::Match(self.lengths@, self.fields@)));
-                        assert(log@ =~= log0 + target);
-                    }
-                } else {
-                    proof {
-                        assert(log@ =~= log0 + target);
                     }
                 }
-                break;
+                proof {
+                    assert(log@ =~= log0 + target);
+                }
+                return ;
             }
             let is_single = match self.segments[segment][field] {
                 Field::Single => true,
                 Field::Multi => false,
             };
             if is_single {
-                // Production reads `values[offset]` here: the index is in
-                // bounds (`values.len()` is `srcs[segment].0`).
                 proof {
                     assert(singles_from(segs[segment as int], field as int) >= 1);
-                    assert(offset < srcs[segment as int].0);
                 }
-                self.fields.push(Placed { segment, offset, length: 1, multi: false });
+                let ghost (f1, l1) = (self.fields@, self.lengths@);
+                self.place_single(segment, offset);
+                proof {
+                    assert(self.fields@.take(f0.len() as int) =~= f1.take(f0.len() as int));
+                }
                 field += 1;
                 offset += 1;
                 continue;
             }
             if !self.ready_tests_pass(checked, false, eval, prefix, Ghost(holds), Ghost(pf)) {
                 proof {
+                    assert(target == Seq::<Ev>::empty());
                     assert(log@ =~= log0 + target);
                 }
-                break;
+                return ;
             }
-            let checked = self.fields.len();
+            checked = self.fields.len();
+            let ghost (f1, l1) = (self.fields@, self.lengths@);
+            if !Self::is_last_capture(&self.segments[segment], field) {
+                // Only a source of `usize::MAX` values would overflow this.
+                assert(extra < usize::MAX);
+                let choice = CaptureChoice {
+                    segment, field, offset, extra,
+                    untried: extra + 1,
+                    placed: checked,
+                    captures: self.lengths.len(),
+                };
+                self.choices.push(choice);
+                proof {
+                    assert(self.choices@.last() == choice);
+                    assert(self.choices@.drop_last() =~= c0);
+                    assert(f1.take(f1.len() as int) =~= f1);
+                    assert(l1.take(l1.len() as int) =~= l1);
+                    assert(self.pending(holds, pf) == target + rest0);
+                    assert(log0 + (target + rest0) =~= log0 + target + rest0);
+                }
+                return ;
+            }
             // The segment's last capture takes whatever the others leave.
-            // Production slices `fields[field + 1..]`: in bounds.
             proof {
-                assert(field + 1 <= segs[segment as int].len());
+                assert(singles_from(segs[segment as int], field as int) == singles_from(
+                    segs[segment as int],
+                    field + 1,
+                ));
             }
-            let last = Self::last_capture(&self.segments[segment], field + 1);
-            let shortest = if last {
-                extra
-            } else {
-                0
-            };
-            let ghost fields_here = self.fields@;
-            let ghost log_here = log@;
-            let mut length = extra;
-            loop
-                invariant_except_break
-                    shortest <= length,
-                    log_here + spec_tries(
-                        segs,
-                        srcs,
-                        needs,
-                        holds,
-                        pf,
-                        segment as nat,
-                        field as nat,
-                        offset as nat,
-                        extra as nat,
-                        checked as nat,
-                        fields_here,
-                        l0,
-                        extra as int,
-                        shortest as nat,
-                        last,
-                    ) == log@ + spec_tries(
-                        segs,
-                        srcs,
-                        needs,
-                        holds,
-                        pf,
-                        segment as nat,
-                        field as nat,
-                        offset as nat,
-                        extra as nat,
-                        checked as nat,
-                        fields_here,
-                        l0,
-                        length as int,
-                        shortest as nat,
-                        last,
-                    ),
+            self.place_capture(segment, offset, extra);
+            proof {
+                assert(self.fields@.take(f0.len() as int) =~= f1.take(f0.len() as int));
+                assert(self.lengths@.take(l0.len() as int) =~= l1.take(l0.len() as int));
+                // No length below `extra` is tried.
+                let shorter = spec_tries(
+                    segs, srcs, needs, holds, pf, segment as nat, field as nat, offset as nat,
+                    extra as nat, checked as nat, f1, l1, extra - 1, extra as nat, true,
+                );
+                assert(shorter == Seq::<Ev>::empty());
+                let placed = spec_place(
+                    segs, srcs, needs, holds, pf, segment as nat, (field + 1) as nat,
+                    (offset + extra) as nat, 0, checked as nat, self.fields@, self.lengths@,
+                );
+                assert(target == spec_tries(
+                    segs, srcs, needs, holds, pf, segment as nat, field as nat, offset as nat,
+                    extra as nat, checked as nat, f1, l1, extra as int, extra as nat, true,
+                ));
+                assert(self.fields@ == f1.push(
+                    Placed { segment, offset, length: extra, multi: true },
+                ));
+                assert(target == Seq::<Ev>::empty() + placed + shorter);
+                assert(target =~= placed);
+            }
+            field += 1;
+            offset += extra;
+            extra = 0;
+        }
+    }
+
+    /// Models `SplitSearch::choose`
+    /// (crates/ferric-rules-core/src/sequence.rs:632). `next` is the position
+    /// of the iterator over `lengths`, whose `expect` cannot fail.
+    pub fn choose(
+        &mut self,
+        lengths: &Vec<usize>,
+        Ghost(holds): Ghost<spec_fn(nat, Seq<Placed>) -> bool>,
+        Ghost(pf): Ghost<spec_fn(Seq<Placed>, nat, bool) -> bool>,
+    )
+        requires
+            old(self).wf(),
+            old(self).segs().len() > 0,
+            old(self).fields@.len() == 0,
+            old(self).lengths@.len() == 0,
+            old(self).choices@.len() == 0,
+            is_split(old(self).segs(), old(self).sources@, lengths@),
+        ensures
+            final(self).segs() == old(self).segs(),
+            final(self).segments@.len() == old(self).segments@.len(),
+            final(self).sources@ == old(self).sources@,
+            final(self).needs@ == old(self).needs@,
+            final(self).choices_wf(),
+            final(self).fields@ == all_descs(old(self).segs(), lengths@),
+            final(self).lengths@ == lengths@,
+            final(self).pending(holds, pf) == spec_behind(
+                old(self).segs(), old(self).sources@, old(self).needs@, holds, pf, 0, 0, 0,
+                old(self).sources@[0].1 as nat, seq![], seq![], lengths@,
+            ),
+    {
+        let ghost segs = self.segs();
+        let ghost srcs = self.sources@;
+        let ghost needs = self.needs@;
+        let ghost c = lengths@;
+        let ghost target = spec_behind(
+            segs, srcs, needs, holds, pf, 0, 0, 0, srcs[0].1 as nat, seq![], seq![], c,
+        );
+        let mut next: usize = 0;
+        let mut segment: usize = 0;
+        proof {
+            assert(wf_plan(segs, srcs));
+            assert(self.fields@ =~= Seq::<Placed>::empty());
+            assert(self.lengths@ =~= Seq::<usize>::empty());
+            assert(srcs[0].1 + singles_from(segs[0], 0) == srcs[0].0);
+            assert(c.subrange(0, 0) =~= Seq::<usize>::empty());
+            assert(target =~= target + self.pending(holds, pf));
+        }
+        while segment < self.segments.len()
+            invariant
+                self.wf(),
+                wf_plan(segs, srcs),
+                self.segs() == segs,
+                self.segments@.len() == segs.len(),
+                self.segments@.len() == old(self).segments@.len(),
+                self.sources@ == srcs,
+                self.needs@ == needs,
+                c == lengths@,
+                is_split(segs, srcs, c),
+                segment <= segs.len(),
+                next == self.lengths@.len(),
+                extends(c, self.lengths@),
+                self.choices_wf(),
+                segment < segs.len() ==> state_ok(
+                    segs, srcs, segment as nat, 0, 0, srcs[segment as int].1 as nat, 0,
+                    self.fields@, self.lengths@,
+                ),
+                segment == segs.len() ==> self.fields@ == all_descs(segs, c) && self.lengths@ == c,
+                target == spec_behind(
+                    segs, srcs, needs, holds, pf, segment as nat, 0, 0,
+                    srcs[segment as int].1 as nat, self.fields@, self.lengths@, c,
+                ) + self.pending(holds, pf),
+            decreases self.segments.len() - segment,
+        {
+            let mut offset: usize = 0;
+            let mut extra = self.sources[segment].1;
+            let mut field: usize = 0;
+            while field < self.segments[segment].len()
                 invariant
-                    eval_computes(*eval, holds),
-                    pfx_computes(*prefix, pf),
                     self.wf(),
+                    wf_plan(segs, srcs),
                     self.segs() == segs,
-                    segs.len() == self.segments@.len(),
+                    self.segments@.len() == segs.len(),
                     self.segments@.len() == old(self).segments@.len(),
                     self.sources@ == srcs,
                     self.needs@ == needs,
-                    self.lengths@ == l0,
-                    self.fields@ == fields_here,
-                    length <= extra,
+                    c == lengths@,
+                    is_split(segs, srcs, c),
                     segment < segs.len(),
-                    field < segs[segment as int].len(),
-                    field < nfields,
-                    nfields == segs[segment as int].len(),
-                    is_multi(segs[segment as int][field as int]),
-                    offset + extra + singles_from(segs[segment as int], field as int)
-                        == srcs[segment as int].0,
-                    segment0 <= segment,
-                    segment0 == segment_in,
-                    field0 == field_in,
-                    segment == segment0 ==> field0 <= field,
-                ensures
-                    log@ == log_here + spec_tries(
-                        segs,
-                        srcs,
-                        needs,
-                        holds,
-                        pf,
-                        segment as nat,
-                        field as nat,
-                        offset as nat,
-                        extra as nat,
-                        checked as nat,
-                        fields_here,
-                        l0,
-                        extra as int,
-                        shortest as nat,
-                        last,
+                    next == self.lengths@.len(),
+                    extends(c, self.lengths@),
+                    self.choices_wf(),
+                    state_ok(
+                        segs, srcs, segment as nat, field as nat, offset as nat, extra as nat, 0,
+                        self.fields@, self.lengths@,
                     ),
-                decreases length,
+                    target == spec_behind(
+                        segs, srcs, needs, holds, pf, segment as nat, field as nat, offset as nat,
+                        extra as nat, self.fields@, self.lengths@, c,
+                    ) + self.pending(holds, pf),
+                decreases self.segments@[segment as int].len() - field,
             {
-                let ghost log_before = log@;
-                let ghost step: Seq<Ev> = if last {
-                    seq![]
-                } else {
-                    seq![Ev::Step]
+                let ghost (f1, l1, c1) = (self.fields@, self.lengths@, self.choices@);
+                proof {
+                    assert(f1.take(f1.len() as int) =~= f1);
+                    assert(l1.take(l1.len() as int) =~= l1);
+                }
+                let is_single = match self.segments[segment][field] {
+                    Field::Single => true,
+                    Field::Multi => false,
                 };
-                if !last {
+                if is_single {
                     proof {
-                        *log = Ghost(log@.push(Ev::Step));
+                        assert(singles_from(segs[segment as int], field as int) >= 1);
+                        lemma_state_single(
+                            segs, srcs, segment as nat, field as nat, offset as nat, extra as nat,
+                            0, f1, l1,
+                        );
+                    }
+                    self.place_single(segment, offset);
+                    proof {
+                        assert(self.fields@.take(f1.len() as int) =~= f1);
+                        lemma_choices_agree(
+                            segs, srcs, needs, holds, pf, c1, f1.len() as int, l1.len() as int, f1,
+                            l1, self.fields@, self.lengths@,
+                        );
+                        lemma_choices_ok_grow(
+                            segs, srcs, c1, f1.len() as int, l1.len() as int,
+                            self.fields@.len() as int, self.lengths@.len() as int,
+                        );
+                    }
+                    offset += 1;
+                    field += 1;
+                    continue;
+                }
+                proof {
+                    lemma_capture_length(
+                        segs, srcs, segment as nat, field as nat, offset as nat, extra as nat, 0,
+                        f1, l1, c,
+                    );
+                }
+                let length = lengths[next];
+                assert(next < lengths.len());
+                next += 1;
+                let last = Self::is_last_capture(&self.segments[segment], field);
+                if !last {
+                    let choice = CaptureChoice {
+                        segment, field, offset, extra,
+                        untried: length,
+                        placed: self.fields.len(),
+                        captures: self.lengths.len(),
+                    };
+                    self.choices.push(choice);
+                    proof {
+                        assert(self.choices@.last() == choice);
+                        assert(self.choices@.drop_last() =~= c1);
                     }
                 }
+                let ghost c2 = self.choices@;
                 proof {
-                    assert(log@ =~= log_before + step);
-                }
-                // Production slices `values[offset..offset + length]`: in
-                // bounds.
-                proof {
-                    assert(offset + length <= srcs[segment as int].0);
-                }
-                self.fields.push(Placed { segment, offset, length, multi: true });
-                self.lengths.push(length);
-                let ghost pushed_fields = self.fields@;
-                let ghost pushed_lengths = self.lengths@;
-                proof {
-                    assert(self.segs() == segs);
-                    assert(self.segments@.len() == old(self).segments@.len());
-                    assert(segment0 <= segment);
-                    assert(segment == segment0 ==> field0 < field + 1);
-                    assert(rest_from(segs, segment as nat, (field + 1) as nat) < rest_from(
-                        segs,
-                        segment as nat,
-                        field as nat,
-                    ));
-
+                    assert(choices_ok(segs, srcs, c2, f1.len() as int, l1.len() as int));
+                    lemma_state_capture(
+                        segs, srcs, segment as nat, field as nat, offset as nat, extra as nat, 0,
+                        f1, l1, length,
+                    );
                     assert(singles_from(segs[segment as int], field as int) == singles_from(
                         segs[segment as int],
                         field + 1,
                     ));
                 }
-                self.place(
-                    segment,
-                    field + 1,
-                    offset + length,
-                    extra - length,
-                    checked,
-                    eval,
-                    prefix,
-                    Ghost(holds),
-                    Ghost(pf),
-                    log,
-                );
-                self.fields.pop();
-                self.lengths.pop();
+                self.place_capture(segment, offset, length);
                 proof {
-                    assert(self.fields@ =~= fields_here);
-                    assert(self.lengths@ =~= l0);
-                    let p = spec_place(
-                        segs,
-                        srcs,
-                        needs,
-                        holds,
-                        pf,
-                        segment as nat,
-                        (field + 1) as nat,
-                        (offset + length) as nat,
-                        (extra - length) as nat,
-                        checked as nat,
-                        pushed_fields,
-                        pushed_lengths,
+                    assert(self.fields@.take(f1.len() as int) =~= f1);
+                    assert(self.lengths@.take(l1.len() as int) =~= l1);
+                    lemma_choices_agree(
+                        segs, srcs, needs, holds, pf, c2, f1.len() as int, l1.len() as int, f1, l1,
+                        self.fields@, self.lengths@,
                     );
-                    let rest_tries = spec_tries(
-                        segs,
-                        srcs,
-                        needs,
-                        holds,
-                        pf,
-                        segment as nat,
-                        field as nat,
-                        offset as nat,
-                        extra as nat,
-                        checked as nat,
-                        fields_here,
-                        l0,
-                        length - 1,
-                        shortest as nat,
-                        last,
+                    lemma_choices_ok_grow(
+                        segs, srcs, c2, f1.len() as int, l1.len() as int, self.fields@.len() as int,
+                        self.lengths@.len() as int,
                     );
-                    assert(pushed_fields == fields_here.push(
-                        Placed { segment, offset, length, multi: true },
-                    ));
-                    assert(pushed_lengths == l0.push(length));
-                    assert(spec_tries(
-                        segs,
-                        srcs,
-                        needs,
-                        holds,
-                        pf,
-                        segment as nat,
-                        field as nat,
-                        offset as nat,
-                        extra as nat,
-                        checked as nat,
-                        fields_here,
-                        l0,
-                        length as int,
-                        shortest as nat,
-                        last,
-                    ) == step + p + rest_tries);
-                    assert(log@ == log_before + step + p);
-                    assert(log_before + (step + p + rest_tries) =~= log@ + rest_tries);
-                    if length == shortest {
-                        assert(rest_tries == Seq::<Ev>::empty());
-                        assert(log@ + rest_tries =~= log@);
+                    let inner = spec_behind(
+                        segs, srcs, needs, holds, pf, segment as nat, (field + 1) as nat,
+                        (offset + length) as nat, (extra - length) as nat, self.fields@,
+                        self.lengths@, c,
+                    );
+                    let shorter = spec_tries(
+                        segs, srcs, needs, holds, pf, segment as nat, field as nat, offset as nat,
+                        extra as nat, f1.len(), f1, l1, length - 1, 0, false,
+                    );
+                    let rest = spec_choices(segs, srcs, needs, holds, pf, c1, f1, l1);
+                    if last {
+                        assert(target == inner + rest);
+                    } else {
+                        assert(target == (inner + shorter) + rest);
+                        assert(self.pending(holds, pf) == shorter + rest);
                     }
+                    assert(target =~= inner + self.pending(holds, pf));
                 }
-                if length == shortest {
-                    break;
-                }
-                length -= 1;
+                offset += length;
+                extra -= length;
+                field += 1;
             }
             proof {
-                assert(log@ =~= log0 + target);
+                lemma_segment_end(
+                    segs, srcs, segment as nat, offset as nat, extra as nat, 0, self.fields@,
+                    self.lengths@,
+                );
+                if segment + 1 == segs.len() {
+                    assert(self.lengths@ =~= c) by {
+                        assert(c.subrange(0, c.len() as int) =~= c);
+                    }
+                }
             }
-            break;
+            segment += 1;
         }
-        self.fields.truncate(mark);
         proof {
-            assert(self.fields@ =~= f0);
+            assert(target =~= self.pending(holds, pf));
         }
     }
 }
@@ -979,7 +1396,7 @@ pub open spec fn is_split(segs: Seq<Seq<Field>>, srcs: Seq<(usize, usize)>, c: S
     &&& forall|s: int| 0 <= s < segs.len() ==> #[trigger] off(segs, c, s, segs[s].len() as int) == srcs[s].0
 }
 
-/// The prefix filter holds where `place` consults it on split `c` from
+/// The prefix filter holds where the search consults it on split `c` from
 /// position `(s, f)` on: before each capture with the fields placed so far
 /// and the fields checked at the previous capture, and on the complete
 /// split.
@@ -1412,7 +1829,7 @@ pub proof fn lemma_step_log(last: bool)
 // The search enumerates exactly the accepted splits, in order
 // ===========================================================================
 
-/// The plan facts `search_with_prefix` establishes (see `SplitSearch::wf`).
+/// The plan facts `search_after` establishes (see `SplitSearch::wf`).
 pub open spec fn wf_plan(segs: Seq<Seq<Field>>, srcs: Seq<(usize, usize)>) -> bool {
     &&& segs.len() == srcs.len()
     &&& forall|s: int|
@@ -1422,7 +1839,7 @@ pub open spec fn wf_plan(segs: Seq<Seq<Field>>, srcs: Seq<(usize, usize)>) -> bo
         }
 }
 
-/// The invariant of a `place` state: `lengths` holds the captures before
+/// The invariant of a `spec_place` state: `lengths` holds the captures before
 /// `(seg, field)`, the finished segments are tiled, `offset` and `extra`
 /// are the current physical offset and the values left for the segment's
 /// remaining captures, and `fields` is the projection so far.
@@ -1598,6 +2015,171 @@ proof fn lemma_tiled_push(
     }
 }
 
+/// A single field leads to the next state of the walk.
+pub proof fn lemma_state_single(
+    segs: Seq<Seq<Field>>,
+    srcs: Seq<(usize, usize)>,
+    seg: nat,
+    field: nat,
+    offset: nat,
+    extra: nat,
+    checked: nat,
+    fields: Seq<Placed>,
+    lengths: Seq<usize>,
+)
+    requires
+        state_ok(segs, srcs, seg, field, offset, extra, checked, fields, lengths),
+        field < segs[seg as int].len(),
+        !is_multi(segs[seg as int][field as int]),
+    ensures
+        state_ok(
+            segs, srcs, seg, field + 1, offset + 1, extra, checked,
+            fields.push(
+                Placed { segment: seg as usize, offset: offset as usize, length: 1, multi: false },
+            ),
+            lengths,
+        ),
+{
+    let f2 = (field + 1) as nat;
+    assert(caps_before(segs[seg as int], f2 as int) == caps_before(
+        segs[seg as int],
+        field as int,
+    ));
+    assert(all_single_from(segs[seg as int], f2 as int) ==> all_single_from(
+        segs[seg as int],
+        field as int,
+    ));
+    assert(descs_upto(segs, lengths, seg as int, f2 as int) == descs_upto(
+        segs, lengths, seg as int, field as int,
+    ).push(desc(segs, lengths, seg as int, field as int)));
+}
+
+/// So does a capture, whatever length it takes of what is left; the last one of
+/// a segment takes all.
+pub proof fn lemma_state_capture(
+    segs: Seq<Seq<Field>>,
+    srcs: Seq<(usize, usize)>,
+    seg: nat,
+    field: nat,
+    offset: nat,
+    extra: nat,
+    checked: nat,
+    fields: Seq<Placed>,
+    lengths: Seq<usize>,
+    length: usize,
+)
+    requires
+        state_ok(segs, srcs, seg, field, offset, extra, checked, fields, lengths),
+        field < segs[seg as int].len(),
+        is_multi(segs[seg as int][field as int]),
+        length <= extra,
+        all_single_from(segs[seg as int], field + 1 as int) ==> length == extra,
+    ensures
+        state_ok(
+            segs, srcs, seg, field + 1, offset + length as nat, (extra - length) as nat, checked,
+            fields.push(
+                Placed { segment: seg as usize, offset: offset as usize, length, multi: true },
+            ),
+            lengths.push(length),
+        ),
+{
+    let f2 = (field + 1) as nat;
+    let lengths2 = lengths.push(length);
+    assert(caps_before(segs[seg as int], f2 as int) == caps_before(segs[seg as int], field as int)
+        + 1);
+    lemma_caps_before_mono(segs[seg as int], field as int, segs[seg as int].len() as int);
+    lemma_tiled_push(segs, srcs, seg, lengths, length);
+    assert(agree(lengths2, lengths, lengths.len() as int));
+    lemma_off_agree(segs, lengths2, lengths, seg as int, field as int);
+    lemma_descs_agree(segs, lengths2, lengths, seg as int, field as int);
+    assert(singles_from(segs[seg as int], field as int) == singles_from(
+        segs[seg as int],
+        f2 as int,
+    ));
+    assert(descs_upto(segs, lengths2, seg as int, f2 as int) == descs_upto(
+        segs, lengths2, seg as int, field as int,
+    ).push(desc(segs, lengths2, seg as int, field as int)));
+}
+
+/// The end of a segment is the start of the next one, or of nothing: then the
+/// split is complete.
+pub proof fn lemma_segment_end(
+    segs: Seq<Seq<Field>>,
+    srcs: Seq<(usize, usize)>,
+    seg: nat,
+    offset: nat,
+    extra: nat,
+    checked: nat,
+    fields: Seq<Placed>,
+    lengths: Seq<usize>,
+)
+    requires
+        wf_plan(segs, srcs),
+        seg < segs.len(),
+        state_ok(segs, srcs, seg, segs[seg as int].len(), offset, extra, checked, fields, lengths),
+    ensures
+        seg + 1 < segs.len() ==> state_ok(
+            segs, srcs, seg + 1, 0, 0, srcs[seg + 1 as int].1 as nat, checked, fields, lengths,
+        ),
+        seg + 1 == segs.len() ==> total_caps(segs) == lengths.len() && all_descs(segs, lengths)
+            == fields,
+{
+    let len = segs[seg as int].len();
+    // The segment is tiled: its remaining share is zero.
+    assert(all_single_from(segs[seg as int], len as int));
+    assert(extra == 0);
+    assert(base(segs, seg + 1 as int) == base(segs, seg as int) + caps_before(
+        segs[seg as int],
+        len as int,
+    ));
+    if seg + 1 < segs.len() {
+        assert forall|s: int| 0 <= s < seg + 1 implies #[trigger] off(
+            segs, lengths, s, segs[s].len() as int,
+        ) == srcs[s].0 by {
+            if s == seg {
+            }
+        }
+    }
+}
+
+/// The length that a split gives to the next capture fits in what is left of
+/// the segment, and the last capture of a segment has no choice.
+pub proof fn lemma_capture_length(
+    segs: Seq<Seq<Field>>,
+    srcs: Seq<(usize, usize)>,
+    seg: nat,
+    field: nat,
+    offset: nat,
+    extra: nat,
+    checked: nat,
+    fields: Seq<Placed>,
+    lengths: Seq<usize>,
+    c: Seq<usize>,
+)
+    requires
+        state_ok(segs, srcs, seg, field, offset, extra, checked, fields, lengths),
+        field < segs[seg as int].len(), is_multi(segs[seg as int][field as int]),
+        extends(c, lengths), is_split(segs, srcs, c),
+    ensures
+        lengths.len() < c.len(),
+        c[lengths.len() as int] <= extra,
+        all_single_from(segs[seg as int], field + 1 as int) ==> c[lengths.len() as int] == extra,
+        extends(c, lengths.push(c[lengths.len() as int])),
+{
+    lemma_agree_extends(c, lengths);
+    lemma_cap_in_split(segs, seg as int, field as int);
+    let l = c[lengths.len() as int];
+    lemma_off_split(segs, c, seg as int, field as int);
+    lemma_off_agree(segs, c, lengths, seg as int, field as int);
+    lemma_off_from_singles(segs, c, seg as int, field + 1 as int);
+    assert(off(segs, c, seg as int, segs[seg as int].len() as int) == srcs[seg as int].0);
+    assert(singles_from(segs[seg as int], field as int) == singles_from(
+        segs[seg as int],
+        field + 1 as int,
+    ));
+    assert(c.subrange(0, lengths.len() + 1 as int) =~= lengths.push(l));
+}
+
 pub proof fn lemma_place(
     segs: Seq<Seq<Field>>,
     srcs: Seq<(usize, usize)>,
@@ -1659,34 +2241,15 @@ pub proof fn lemma_place(
         accepts_from(segs, srcs, needs, holds, pf, seg, field, checked, lengths, c);
     let len = segs[seg as int].len();
     if field == len {
-        // The segment is tiled: its remaining share is zero.
-        assert(all_single_from(segs[seg as int], field as int));
-        assert(extra == 0);
-        assert(base(segs, seg + 1 as int) == base(segs, seg as int) + caps_before(
-            segs[seg as int],
-            len as int,
-        ));
+        lemma_segment_end(segs, srcs, seg, offset, extra, checked, fields, lengths);
         if seg + 1 < segs.len() {
             let s2 = (seg + 1) as nat;
             let extra2 = srcs[s2 as int].1 as nat;
-            assert(state_ok(segs, srcs, s2, 0, 0, extra2, checked, fields, lengths)) by {
-                assert forall|s: int| 0 <= s < s2 implies #[trigger] off(
-                    segs,
-                    lengths,
-                    s,
-                    segs[s].len() as int,
-                ) == srcs[s].0 by {
-                    if s == seg {
-                    }
-                }
-            }
             lemma_place(segs, srcs, needs, holds, pf, s2, 0, 0, extra2, checked, fields, lengths);
             let p2 = |c: Seq<usize>|
                 accepts_from(segs, srcs, needs, holds, pf, s2, 0, checked, lengths, c);
             assert(p =~= p2);
         } else {
-            assert(total_caps(segs) == lengths.len());
-            assert(all_descs(segs, lengths) == fields);
             let r = ready(needs, holds, pf, fields, checked, true);
             assert forall|c: Seq<usize>| #[trigger] p(c) implies c == lengths && r by {
                 assert(c =~= lengths) by {
@@ -1718,22 +2281,7 @@ pub proof fn lemma_place(
         let fields2 = fields.push(
             Placed { segment: seg as usize, offset: offset as usize, length: 1, multi: false },
         );
-        assert(state_ok(segs, srcs, seg, f2, offset + 1, extra, checked, fields2, lengths)) by {
-            assert(caps_before(segs[seg as int], f2 as int) == caps_before(
-                segs[seg as int],
-                field as int,
-            ));
-            assert(all_single_from(segs[seg as int], f2 as int) ==> all_single_from(
-                segs[seg as int],
-                field as int,
-            ));
-            assert(descs_upto(segs, lengths, seg as int, f2 as int) == descs_upto(
-                segs,
-                lengths,
-                seg as int,
-                field as int,
-            ).push(desc(segs, lengths, seg as int, field as int)));
-        }
+        lemma_state_single(segs, srcs, seg, field, offset, extra, checked, fields, lengths);
         lemma_place(
             segs,
             srcs,
@@ -1812,20 +2360,9 @@ pub proof fn lemma_place(
                 if p(c) {
                     lemma_agree_extends(c, lengths);
                     lemma_descs_agree(segs, c, lengths, seg as int, field as int);
-                    lemma_cap_in_split(segs, seg as int, field as int);
-                    let l = c[lengths.len() as int];
-                    // The capture's length is bounded by the segment's share.
-                    lemma_off_split(segs, c, seg as int, field as int);
-                    lemma_off_agree(segs, c, lengths, seg as int, field as int);
-                    lemma_off_from_singles(segs, c, seg as int, field + 1 as int);
-                    assert(off(segs, c, seg as int, len as int) == srcs[seg as int].0);
-                    assert(singles_from(segs[seg as int], field as int) == singles_from(
-                        segs[seg as int],
-                        field + 1 as int,
-                    ));
-                    assert(l <= extra);
-                    assert(last ==> l == extra);
-                    assert(c.subrange(0, lengths.len() + 1 as int) =~= lengths.push(l));
+                    lemma_capture_length(
+                        segs, srcs, seg, field, offset, extra, checked, fields, lengths, c,
+                    );
                     assert forall|t: int|
                         0 <= t < needs.len() && #[trigger] needs[t] > checked2 implies holds(
                         t as nat,
@@ -1968,37 +2505,7 @@ pub proof fn lemma_tries(
             Placed { segment: seg as usize, offset: offset as usize, length: l, multi: true },
         );
         let lengths2 = lengths.push(l);
-        assert(state_ok(
-            segs,
-            srcs,
-            seg,
-            f2,
-            offset + length as nat,
-            (extra - length) as nat,
-            checked,
-            fields2,
-            lengths2,
-        )) by {
-            assert(caps_before(segs[seg as int], f2 as int) == caps_before(
-                segs[seg as int],
-                field as int,
-            ) + 1);
-            lemma_caps_before_mono(segs[seg as int], field as int, segs[seg as int].len() as int);
-            lemma_tiled_push(segs, srcs, seg, lengths, l);
-            assert(agree(lengths2, lengths, lengths.len() as int));
-            lemma_off_agree(segs, lengths2, lengths, seg as int, field as int);
-            lemma_descs_agree(segs, lengths2, lengths, seg as int, field as int);
-            assert(singles_from(segs[seg as int], field as int) == singles_from(
-                segs[seg as int],
-                f2 as int,
-            ));
-            assert(descs_upto(segs, lengths2, seg as int, f2 as int) == descs_upto(
-                segs,
-                lengths2,
-                seg as int,
-                field as int,
-            ).push(desc(segs, lengths2, seg as int, field as int)));
-        }
+        lemma_state_capture(segs, srcs, seg, field, offset, extra, checked, fields, lengths, l);
         lemma_place(
             segs,
             srcs,
@@ -2139,10 +2646,259 @@ pub proof fn lemma_tries(
     }
 }
 // ===========================================================================
-// `segment_extra`, `search_with_prefix`, and the main theorem
+// Going on behind a split
 // ===========================================================================
 
-/// Spec of `segment_extra` (crates/ferric-rules-core/src/sequence.rs:433):
+/// Events that `spec_place` emits behind the split `c`, if it reaches it.
+pub open spec fn spec_behind(
+    segs: Seq<Seq<Field>>,
+    srcs: Seq<(usize, usize)>,
+    needs: Seq<usize>,
+    holds: spec_fn(nat, Seq<Placed>) -> bool,
+    pf: spec_fn(Seq<Placed>, nat, bool) -> bool,
+    seg: nat,
+    field: nat,
+    offset: nat,
+    extra: nat,
+    fields: Seq<Placed>,
+    lengths: Seq<usize>,
+    c: Seq<usize>,
+) -> Seq<Ev>
+    decreases rest_from(segs, seg, field),
+{
+    if seg >= segs.len() || field > segs[seg as int].len() {
+        seq![]
+    } else if field == segs[seg as int].len() {
+        spec_behind(
+            segs, srcs, needs, holds, pf, seg + 1, 0, 0, srcs[seg + 1 as int].1 as nat, fields,
+            lengths, c,
+        )
+    } else if !is_multi(segs[seg as int][field as int]) {
+        spec_behind(
+            segs, srcs, needs, holds, pf, seg, field + 1, offset + 1, extra,
+            fields.push(
+                Placed { segment: seg as usize, offset: offset as usize, length: 1, multi: false },
+            ),
+            lengths,
+            c,
+        )
+    } else {
+        let length = c[lengths.len() as int];
+        let inner = spec_behind(
+            segs, srcs, needs, holds, pf, seg, field + 1, offset + length as nat,
+            (extra - length) as nat,
+            fields.push(
+                Placed { segment: seg as usize, offset: offset as usize, length, multi: true },
+            ),
+            lengths.push(length),
+            c,
+        );
+        if all_single_from(segs[seg as int], field + 1 as int) {
+            inner
+        } else {
+            inner + spec_tries(
+                segs, srcs, needs, holds, pf, seg, field, offset, extra, fields.len(), fields,
+                lengths, length - 1, 0, false,
+            )
+        }
+    }
+}
+
+/// The longer lengths come first in a capture loop.
+proof fn lemma_tries_from(
+    segs: Seq<Seq<Field>>,
+    srcs: Seq<(usize, usize)>,
+    needs: Seq<usize>,
+    holds: spec_fn(nat, Seq<Placed>) -> bool,
+    pf: spec_fn(Seq<Placed>, nat, bool) -> bool,
+    seg: nat,
+    field: nat,
+    offset: nat,
+    extra: nat,
+    checked: nat,
+    fields: Seq<Placed>,
+    lengths: Seq<usize>,
+    from: int,
+    length: int,
+    shortest: nat,
+    last: bool,
+) -> (longer: Seq<Ev>)
+    requires
+        seg < segs.len(),
+        field < segs[seg as int].len(),
+        shortest <= length <= from <= extra,
+    ensures
+        spec_tries(
+            segs, srcs, needs, holds, pf, seg, field, offset, extra, checked, fields, lengths,
+            from, shortest, last,
+        ) == longer + spec_tries(
+            segs, srcs, needs, holds, pf, seg, field, offset, extra, checked, fields, lengths,
+            length, shortest, last,
+        ),
+    decreases from - length,
+{
+    let tries = |l: int|
+        spec_tries(
+            segs, srcs, needs, holds, pf, seg, field, offset, extra, checked, fields, lengths,
+            l, shortest, last,
+        );
+    if from == length {
+        assert(tries(from) =~= Seq::<Ev>::empty() + tries(length));
+        Seq::empty()
+    } else {
+        let longer = lemma_tries_from(
+            segs, srcs, needs, holds, pf, seg, field, offset, extra, checked, fields, lengths,
+            from - 1, length, shortest, last,
+        );
+        let step: Seq<Ev> = if last {
+            seq![]
+        } else {
+            seq![Ev::Step]
+        };
+        let first = step + spec_place(
+            segs, srcs, needs, holds, pf, seg, field + 1, offset + from as nat,
+            (extra - from) as nat, checked,
+            fields.push(
+                Placed {
+                    segment: seg as usize,
+                    offset: offset as usize,
+                    length: from as usize,
+                    multi: true,
+                },
+            ),
+            lengths.push(from as usize),
+        );
+        assert(tries(from) == first + tries(from - 1));
+        assert(first + (longer + tries(length)) =~= (first + longer) + tries(length));
+        first + longer
+    }
+}
+
+/// `spec_place` reports a split that it accepts, and `spec_behind` is what it
+/// emits after that. The result is what it emits before.
+pub proof fn lemma_behind(
+    segs: Seq<Seq<Field>>,
+    srcs: Seq<(usize, usize)>,
+    needs: Seq<usize>,
+    holds: spec_fn(nat, Seq<Placed>) -> bool,
+    pf: spec_fn(Seq<Placed>, nat, bool) -> bool,
+    seg: nat,
+    field: nat,
+    offset: nat,
+    extra: nat,
+    checked: nat,
+    fields: Seq<Placed>,
+    lengths: Seq<usize>,
+    c: Seq<usize>,
+) -> (before: Seq<Ev>)
+    requires
+        wf_plan(segs, srcs), local(needs, holds),
+        state_ok(segs, srcs, seg, field, offset, extra, checked, fields, lengths),
+        accepts_from(segs, srcs, needs, holds, pf, seg, field, checked, lengths, c),
+    ensures
+        spec_place(
+            segs, srcs, needs, holds, pf, seg, field, offset, extra, checked, fields, lengths,
+        ) == before + seq![Ev::Match(c, all_descs(segs, c))] + spec_behind(
+            segs, srcs, needs, holds, pf, seg, field, offset, extra, fields, lengths, c,
+        ),
+    decreases rest_from(segs, seg, field),
+{
+    let found = seq![Ev::Match(c, all_descs(segs, c))];
+    if field == segs[seg as int].len() {
+        lemma_segment_end(segs, srcs, seg, offset, extra, checked, fields, lengths);
+        if seg + 1 < segs.len() {
+            lemma_behind(
+                segs, srcs, needs, holds, pf, seg + 1, 0, 0, srcs[seg + 1 as int].1 as nat,
+                checked, fields, lengths, c,
+            )
+        } else {
+            assert(c.subrange(0, c.len() as int) =~= c);
+            assert(c == lengths);
+            assert(ready(needs, holds, pf, fields, checked, true));
+            assert(spec_behind(
+                segs, srcs, needs, holds, pf, seg + 1, 0, 0, srcs[seg + 1 as int].1 as nat,
+                fields, lengths, c,
+            ) == Seq::<Ev>::empty());
+            assert(found =~= Seq::<Ev>::empty() + found + Seq::<Ev>::empty());
+            Seq::empty()
+        }
+    } else if !is_multi(segs[seg as int][field as int]) {
+        lemma_state_single(segs, srcs, seg, field, offset, extra, checked, fields, lengths);
+        lemma_behind(
+            segs, srcs, needs, holds, pf, seg, field + 1, offset + 1, extra, checked,
+            fields.push(
+                Placed { segment: seg as usize, offset: offset as usize, length: 1, multi: false },
+            ),
+            lengths,
+            c,
+        )
+    } else {
+        lemma_capture_length(
+            segs, srcs, seg, field, offset, extra, checked, fields, lengths, c,
+        );
+        lemma_agree_extends(c, lengths);
+        lemma_descs_agree(segs, c, lengths, seg as int, field as int);
+        assert(ready(needs, holds, pf, fields, checked, false)) by {
+            assert forall|t: int| 0 <= t < needs.len() implies needs[t] <= checked || (needs[t]
+                > fields.len() && !false) || holds(t as nat, fields) by {
+                if checked < needs[t] <= fields.len() {
+                    lemma_test_on_prefix(segs, needs, holds, seg, field, lengths, c, t);
+                }
+            }
+        }
+        let last = all_single_from(segs[seg as int], field + 1 as int);
+        let shortest: nat = if last {
+            extra
+        } else {
+            0
+        };
+        let length = c[lengths.len() as int];
+        let n = fields.len();
+        let fields2 = fields.push(
+            Placed { segment: seg as usize, offset: offset as usize, length, multi: true },
+        );
+        let lengths2 = lengths.push(length);
+        let longer = lemma_tries_from(
+            segs, srcs, needs, holds, pf, seg, field, offset, extra, n, fields, lengths,
+            extra as int, length as int, shortest, last,
+        );
+        assert(state_ok(segs, srcs, seg, field, offset, extra, n, fields, lengths));
+        lemma_state_capture(segs, srcs, seg, field, offset, extra, n, fields, lengths, length);
+        assert(accepts_from(segs, srcs, needs, holds, pf, seg, field + 1, n, lengths2, c));
+        let before = lemma_behind(
+            segs, srcs, needs, holds, pf, seg, field + 1, offset + length as nat,
+            (extra - length) as nat, n, fields2, lengths2, c,
+        );
+        let step: Seq<Ev> = if last {
+            seq![]
+        } else {
+            seq![Ev::Step]
+        };
+        let inner = spec_behind(
+            segs, srcs, needs, holds, pf, seg, field + 1, offset + length as nat,
+            (extra - length) as nat, fields2, lengths2, c,
+        );
+        let shorter = spec_tries(
+            segs, srcs, needs, holds, pf, seg, field, offset, extra, n, fields, lengths,
+            length - 1, shortest, last,
+        );
+        let out = spec_place(
+            segs, srcs, needs, holds, pf, seg, field, offset, extra, checked, fields, lengths,
+        );
+        assert(out == longer + (step + (before + found + inner) + shorter));
+        if last {
+            assert(shorter =~= Seq::<Ev>::empty());
+        }
+        assert(out =~= (longer + step + before) + found + (inner + shorter));
+        longer + step + before
+    }
+}
+
+// ===========================================================================
+// `segment_extra`, `search_after`, and the main theorem
+// ===========================================================================
+
+/// Spec of `segment_extra` (crates/ferric-rules-core/src/sequence.rs:448):
 /// the values a segment's captures share, or `None` when its single fields
 /// cannot fit (or, without captures, do not fill) the source.
 pub open spec fn spec_segment_extra(fs: Seq<Field>, len: usize) -> Option<usize> {
@@ -2172,7 +2928,7 @@ pub proof fn lemma_singles_bound(fs: Seq<Field>, f: int)
     }
 }
 
-/// Models `segment_extra` (crates/ferric-rules-core/src/sequence.rs:433);
+/// Models `segment_extra` (crates/ferric-rules-core/src/sequence.rs:448);
 /// `len` is `values.len()` and the `filter(..).count()` is the loop.
 pub fn segment_extra(fields: &Vec<Field>, len: usize) -> (r: Option<usize>)
     ensures
@@ -2219,7 +2975,7 @@ pub open spec fn srcs_of(segs: Seq<Seq<Field>>, lens: Seq<Option<usize>>) -> Seq
     Seq::new(segs.len(), |s: int| (lens[s]->0, spec_segment_extra(segs[s], lens[s]->0)->0))
 }
 
-/// The events of `search_with_prefix`.
+/// The events of a whole search.
 pub open spec fn search_log(
     segs: Seq<Seq<Field>>,
     lens: Seq<Option<usize>>,
@@ -2248,7 +3004,7 @@ pub open spec fn tiles(segs: Seq<Seq<Field>>, lens: Seq<Option<usize>>, c: Seq<u
 
 /// The reference acceptance of split `c`: the plan has segments, `c` tiles
 /// every source, every constant test holds on the projection, and the
-/// prefix filter holds wherever `place` consults it (`chain_from`).
+/// prefix filter holds wherever the search consults it (`chain_from`).
 pub open spec fn accepted(
     segs: Seq<Seq<Field>>,
     lens: Seq<Option<usize>>,
@@ -2261,6 +3017,23 @@ pub open spec fn accepted(
     &&& tiles(segs, lens, c)
     &&& forall|t: int| 0 <= t < needs.len() ==> #[trigger] holds(t as nat, all_descs(segs, c))
     &&& chain_from(segs, c, pf, 0, 0, 0)
+}
+
+/// The shares that `segment_extra` reports fit their sources.
+pub proof fn lemma_wf_plan(segs: Seq<Seq<Field>>, lens: Seq<Option<usize>>)
+    requires
+        all_sources(segs, lens),
+    ensures
+        wf_plan(segs, srcs_of(segs, lens)),
+{
+    let srcs = srcs_of(segs, lens);
+    assert forall|s: int| 0 <= s < srcs.len() implies {
+        &&& #[trigger] srcs[s].1 + singles_from(segs[s], 0) == srcs[s].0
+        &&& (srcs[s].1 == 0 || !all_single_from(segs[s], 0))
+    } by {
+        assert(lens[s] is Some);
+        lemma_singles_bound(segs[s], 0);
+    }
 }
 
 /// Main theorem: the search reports exactly the accepted splits, each once,
@@ -2276,7 +3049,7 @@ pub proof fn theorem_search(
 )
     requires
         local(needs, holds),
-        // `test_extent` is at least 1 (crates/ferric-rules-core/src/sequence.rs:428).
+        // `test_extent` is at least 1 (crates/ferric-rules-core/src/sequence.rs:443).
         forall|t: int| 0 <= t < needs.len() ==> #[trigger] needs[t] >= 1,
     ensures
         ({
@@ -2308,15 +3081,7 @@ pub proof fn theorem_search(
         }
     } else {
         let srcs = srcs_of(segs, lens);
-        assert(wf_plan(segs, srcs)) by {
-            assert forall|s: int| 0 <= s < srcs.len() implies {
-                &&& #[trigger] srcs[s].1 + singles_from(segs[s], 0) == srcs[s].0
-                &&& (srcs[s].1 == 0 || !all_single_from(segs[s], 0))
-            } by {
-                assert(lens[s] is Some);
-                lemma_singles_bound(segs[s], 0);
-            }
-        }
+        lemma_wf_plan(segs, lens);
         let extra = srcs[0].1 as nat;
         assert(state_ok(segs, srcs, 0, 0, 0, extra, 0, seq![], seq![])) by {
             assert(wf_plan(segs, srcs));
@@ -2359,11 +3124,92 @@ pub proof fn theorem_search(
     }
 }
 
+/// The events that follow the match of split `c` in `log`.
+pub open spec fn behind(log: Seq<Ev>, c: Seq<usize>) -> Seq<Ev> {
+    let i = choose|i: int| 0 <= i < log.len() && match_of(log[i]) == Some(c);
+    log.subrange(i + 1, log.len() as int)
+}
+
+/// `behind` is determined when the matches are in order: only one is `c`.
+proof fn lemma_behind_is_suffix(
+    log: Seq<Ev>,
+    before: Seq<Ev>,
+    found: Ev,
+    after: Seq<Ev>,
+    c: Seq<usize>,
+)
+    requires
+        sorted(log),
+        log == before + seq![found] + after,
+        match_of(found) == Some(c),
+    ensures
+        behind(log, c) == after,
+{
+    let n = before.len() as int;
+    assert(log[n] == found);
+    let i = choose|i: int| 0 <= i < log.len() && match_of(log[i]) == Some(c);
+    assert(0 <= i < log.len() && match_of(log[i]) == Some(c));
+    if i != n {
+        assert(match_of(log[i]) is Some && match_of(log[n]) is Some);
+        assert(lex_gt(c, c));
+        assert(false);
+    }
+    assert(log.subrange(n + 1, log.len() as int) =~= after);
+}
+
+/// Behind a split that the search accepts, it does what `behind` says of its
+/// whole log.
+proof fn lemma_search_behind(
+    segs: Seq<Seq<Field>>,
+    lens: Seq<Option<usize>>,
+    needs: Seq<usize>,
+    holds: spec_fn(nat, Seq<Placed>) -> bool,
+    pf: spec_fn(Seq<Placed>, nat, bool) -> bool,
+    c: Seq<usize>,
+)
+    requires
+        local(needs, holds),
+        forall|t: int| 0 <= t < needs.len() ==> #[trigger] needs[t] >= 1,
+        accepted(segs, lens, needs, holds, pf, c),
+        all_sources(segs, lens),
+    ensures
+        is_split(segs, srcs_of(segs, lens), c),
+        spec_behind(
+            segs, srcs_of(segs, lens), needs, holds, pf, 0, 0, 0, srcs_of(segs, lens)[0].1 as nat,
+            seq![], seq![], c,
+        ) == behind(search_log(segs, lens, needs, holds, pf), c),
+{
+    let srcs = srcs_of(segs, lens);
+    let out = search_log(segs, lens, needs, holds, pf);
+    let extra = srcs[0].1 as nat;
+    lemma_wf_plan(segs, lens);
+    assert(state_ok(segs, srcs, 0, 0, 0, extra, 0, seq![], seq![])) by {
+        assert(srcs[0].1 + singles_from(segs[0], 0) == srcs[0].0);
+    }
+    assert(accepts_from(segs, srcs, needs, holds, pf, 0, 0, 0, seq![], c)) by {
+        assert(c.subrange(0, 0) =~= Seq::<usize>::empty());
+        assert forall|s: int| 0 <= s < segs.len() implies #[trigger] off(
+            segs, c, s, segs[s].len() as int,
+        ) == srcs[s].0 by {
+            assert(lens[s] is Some);
+        }
+    }
+    let before = lemma_behind(
+        segs, srcs, needs, holds, pf, 0, 0, 0, extra, 0, seq![], seq![], c,
+    );
+    let after = spec_behind(
+        segs, srcs, needs, holds, pf, 0, 0, 0, extra, seq![], seq![], c,
+    );
+    theorem_search(segs, lens, needs, holds, pf);
+    lemma_behind_is_suffix(out, before, Ev::Match(c, all_descs(segs, c)), after, c);
+}
+
 /// Models `SequencePattern::search_with_prefix`
-/// (crates/ferric-rules-core/src/sequence.rs:292). `source_lens[s]` stands
-/// for `segment_values(segments[s].source, fact)` (its length, or `None`);
-/// `needs` is the plan's tests mapped through `test_extent`.
-pub fn search_with_prefix<E: Fn(usize, &Vec<Placed>) -> bool, P: Fn(&Vec<Placed>, usize, bool) -> bool>(
+/// (crates/ferric-rules-core/src/sequence.rs:277).
+pub fn search_with_prefix<
+    E: Fn(usize, &Vec<Placed>) -> bool,
+    P: Fn(&Vec<Placed>, usize, bool) -> bool,
+>(
     segments: Vec<Vec<Field>>,
     needs: Vec<usize>,
     source_lens: Vec<Option<usize>>,
@@ -2377,17 +3223,89 @@ pub fn search_with_prefix<E: Fn(usize, &Vec<Placed>) -> bool, P: Fn(&Vec<Placed>
         eval_computes(*eval, holds),
         pfx_computes(*prefix, pf),
         source_lens@.len() == segments@.len(),
+        forall|s: int|
+            0 <= s < source_lens@.len() && #[trigger] source_lens@[s] is Some ==> source_lens@[s]->0
+                < usize::MAX,
     ensures
         final(log)@ == old(log)@ + search_log(
             segments@.map_values(|v: Vec<Field>| v@),
-            source_lens@,
-            needs@,
-            holds,
-            pf,
+            source_lens@, needs@, holds, pf,
         ),
+{
+    search_after(
+        segments, needs, source_lens, None, eval, prefix, Ghost(holds), Ghost(pf), log,
+    );
+}
+
+/// Models `SequencePattern::search_after`
+/// (crates/ferric-rules-core/src/sequence.rs:290). `source_lens[s]` stands
+/// for `segment_values(segments[s].source, fact)` (its length, or `None`);
+/// `needs` is the plan's tests mapped through `test_extent`.
+pub fn search_after<
+    E: Fn(usize, &Vec<Placed>) -> bool,
+    P: Fn(&Vec<Placed>, usize, bool) -> bool,
+>(
+    segments: Vec<Vec<Field>>,
+    needs: Vec<usize>,
+    source_lens: Vec<Option<usize>>,
+    after: Option<&Vec<usize>>,
+    eval: &E,
+    prefix: &P,
+    Ghost(holds): Ghost<spec_fn(nat, Seq<Placed>) -> bool>,
+    Ghost(pf): Ghost<spec_fn(Seq<Placed>, nat, bool) -> bool>,
+    log: &mut Ghost<Seq<Ev>>,
+)
+    requires
+        eval_computes(*eval, holds),
+        pfx_computes(*prefix, pf),
+        source_lens@.len() == segments@.len(),
+        forall|s: int|
+            0 <= s < source_lens@.len() && #[trigger] source_lens@[s] is Some ==> source_lens@[s]->0
+                < usize::MAX,
+        // `after` holds the lengths of a split that an earlier search with the
+        // same filter accepted.
+        after matches Some(c) ==> {
+            &&& local(needs@, holds)
+            &&& forall|t: int| 0 <= t < needs@.len() ==> #[trigger] needs@[t] >= 1
+            &&& accepted(
+                segments@.map_values(|v: Vec<Field>| v@),
+                source_lens@, needs@, holds, pf, c@,
+            )
+        },
+    ensures
+        ({
+            let whole = search_log(
+                segments@.map_values(|v: Vec<Field>| v@),
+                source_lens@, needs@, holds, pf,
+            );
+            final(log)@ == old(log)@ + match after {
+                None => whole,
+                Some(c) => behind(whole, c@),
+            }
+        }),
 {
     let ghost segs = segments@.map_values(|v: Vec<Field>| v@);
     let ghost lens = source_lens@;
+    let ghost needs0 = needs@;
+    let ghost whole = search_log(segs, lens, needs@, holds, pf);
+    let ghost target = match after {
+        None => whole,
+        Some(c) => behind(whole, c@),
+    };
+    proof {
+        // Only a plan whose segments all have a source accepts a split.
+        if after is Some && !all_sources(segs, lens) {
+            theorem_search(segs, lens, needs@, holds, pf);
+            let c = after->0@;
+            let p = |c: Seq<usize>| accepted(segs, lens, needs@, holds, pf, c);
+            assert(p(c));
+            assert(whole == Seq::<Ev>::empty());
+            assert(false);
+        }
+        if whole.len() == 0 && after is None {
+            assert(log@ =~= old(log)@ + target);
+        }
+    }
     let mut sources: Vec<(usize, usize)> = Vec::new();
     let mut s: usize = 0;
     while s < segments.len()
@@ -2398,6 +3316,9 @@ pub fn search_with_prefix<E: Fn(usize, &Vec<Placed>) -> bool, P: Fn(&Vec<Placed>
             lens.len() == segs.len(),
             sources@.len() == s,
             log@ == old(log)@,
+            after is Some ==> all_sources(segs, lens),
+            whole == search_log(segs, lens, needs@, holds, pf),
+            after is None ==> target == whole,
             forall|i: int|
                 0 <= i < s ==> #[trigger] lens[i] is Some && spec_segment_extra(segs[i], lens[i]->0)
                     is Some && sources@[i] == (lens[i]->0, spec_segment_extra(
@@ -2406,12 +3327,15 @@ pub fn search_with_prefix<E: Fn(usize, &Vec<Placed>) -> bool, P: Fn(&Vec<Placed>
                 )->0),
         decreases segments.len() - s,
     {
+        proof {
+            assert(segs[s as int] == segments@[s as int]@);
+        }
         let values = match source_lens[s] {
             Some(n) => n,
             None => {
                 proof {
                     assert(!all_sources(segs, lens));
-                    assert(log@ =~= old(log)@ + search_log(segs, lens, needs@, holds, pf));
+                    assert(log@ =~= old(log)@ + target);
                 }
                 return ;
             },
@@ -2420,22 +3344,18 @@ pub fn search_with_prefix<E: Fn(usize, &Vec<Placed>) -> bool, P: Fn(&Vec<Placed>
             Some(e) => e,
             None => {
                 proof {
-                    assert(segs[s as int] == segments@[s as int]@);
                     assert(!all_sources(segs, lens));
-                    assert(log@ =~= old(log)@ + search_log(segs, lens, needs@, holds, pf));
+                    assert(log@ =~= old(log)@ + target);
                 }
                 return ;
             },
         };
-        proof {
-            assert(segs[s as int] == segments@[s as int]@);
-        }
         sources.push((values, extra));
         s += 1;
     }
     if sources.len() == 0 {
         proof {
-            assert(log@ =~= old(log)@ + search_log(segs, lens, needs@, holds, pf));
+            assert(log@ =~= old(log)@ + target);
         }
         return ;
     }
@@ -2444,6 +3364,7 @@ pub fn search_with_prefix<E: Fn(usize, &Vec<Placed>) -> bool, P: Fn(&Vec<Placed>
     proof {
         assert(sources@ =~= srcs);
         assert(all_sources(segs, lens));
+        lemma_wf_plan(segs, lens);
     }
     let mut search = SplitSearch {
         segments,
@@ -2451,23 +3372,82 @@ pub fn search_with_prefix<E: Fn(usize, &Vec<Placed>) -> bool, P: Fn(&Vec<Placed>
         sources,
         fields: Vec::new(),
         lengths: Vec::new(),
+        choices: Vec::new(),
     };
     proof {
         assert(search.segs() == segs);
         assert(search.wf()) by {
-            assert forall|i: int| 0 <= i < search.sources@.len() implies {
-                &&& #[trigger] search.sources@[i].1 + singles_from(search.segs()[i], 0)
-                    == search.sources@[i].0
-                &&& (search.sources@[i].1 == 0 || !all_single_from(search.segs()[i], 0))
-            } by {
-                lemma_singles_bound(segs[i], 0);
+            assert forall|i: int| 0 <= i < srcs.len() implies (#[trigger] srcs[i]).0 < usize::MAX by {
+                assert(lens[i] is Some);
             }
         }
         assert(search.fields@ =~= Seq::<Placed>::empty());
         assert(search.lengths@ =~= Seq::<usize>::empty());
     }
-    search.place(0, 0, 0, extra, 0, eval, prefix, Ghost(holds), Ghost(pf), log);
+    let mut next: Option<Position> = None;
+    match after {
+        Some(lengths) => {
+            proof {
+                lemma_search_behind(segs, lens, needs0, holds, pf, lengths@);
+            }
+            search.choose(lengths, Ghost(holds), Ghost(pf));
+            proof {
+                assert(old(log)@ + target =~= log@ + search.pending(holds, pf));
+            }
+        },
+        None => {
+            next = Some(Position { segment: 0, field: 0, offset: 0, extra, checked: 0 });
+            proof {
+                assert(srcs[0].1 + singles_from(segs[0], 0) == srcs[0].0);
+                assert(old(log)@ + target =~= log@ + target + search.pending(holds, pf));
+            }
+        },
+    }
+    let ghost total = old(log)@ + target;
+    #[verifier::loop_isolation(false)]
+    loop
+        invariant
+            eval_computes(*eval, holds), pfx_computes(*prefix, pf), search.wf(),
+            search.choices_wf(),
+            search.segs() == segs,
+            search.sources@ == srcs,
+            search.needs@ == needs0,
+            next matches Some(position) ==> search.position_ok(position),
+            total == old(log)@ + target,
+            total == match next {
+                Some(position) => log@ + search.from_position(position, holds, pf) + search.pending(
+                    holds,
+                    pf,
+                ),
+                None => log@ + search.pending(holds, pf),
+            },
+        decreases total.len() - log@.len(),
+    {
+        let ghost start = log@.len();
+        if let Some(position) = next {
+            search.place_up_to_choice(position, eval, prefix, Ghost(holds), Ghost(pf), log);
+        }
+        let ghost before = log@;
+        let ghost left = search.pending(holds, pf);
+        proof {
+            assert(total == before + left);
+        }
+        next = search.next_choice(Ghost(holds), Ghost(pf), log);
+        if next.is_none() {
+            proof {
+                assert(log@ =~= total);
+            }
+            return ;
+        }
+        proof {
+            let placed = search.from_position(next->0, holds, pf);
+            let rest = search.pending(holds, pf);
+            assert(left == seq![Ev::Step] + placed + rest);
+            assert(total =~= log@ + placed + rest);
+        }
+    }
 }
+
 // ===========================================================================
 // Non-vacuity check
 // ===========================================================================
@@ -2475,7 +3455,7 @@ pub fn search_with_prefix<E: Fn(usize, &Vec<Placed>) -> bool, P: Fn(&Vec<Placed>
 /// A worked instance of `theorem_search`: for one segment `(row $? $?)`
 /// over a one-value source, with no tests and an accepting filter, both
 /// splits `[1, 0]` and `[0, 1]` are accepted, so the search reports both,
-/// `[1, 0]` first. (Shows the theorem's premises are satisfiable and its
+/// `[1, 0]` first, and behind it `[0, 1]`. (Shows the theorem's premises are satisfiable and its
 /// conclusions are not vacuous.)
 pub proof fn example_two_captures() {
     let segs = seq![seq![Field::Multi, Field::Multi]];
@@ -2525,5 +3505,16 @@ pub proof fn example_two_captures() {
         assert(false);
     }
     assert(i < j);
+    // Behind the first one, the second one remains.
+    let k = choose|k: int| 0 <= k < out.len() && match_of(out[k]) == Some(a);
+    assert(match_of(out[k]) is Some);
+    assert(k == i) by {
+        if k != i {
+            assert(lex_gt(a, a));
+        }
+    }
+    let rest = behind(out, a);
+    assert(rest[j - i - 1] == out[j]);
+    assert(exists|k: int| 0 <= k < rest.len() && match_of(#[trigger] rest[k]) == Some(b));
 }
 } // verus!

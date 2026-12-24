@@ -44,8 +44,8 @@
 //! The central property of the module — the split search reports exactly
 //! the splits a brute-force enumeration accepts, once each, in CLIPS order,
 //! with sound early test pruning, handing the visitor exactly each split's
-//! projection — is proved for all sizes on a Verus model of
-//! `search_with_prefix`/`place`/`ready_tests_pass`/`segment_extra`
+//! projection — is proved for all sizes on a Verus model of `search_after`
+//! and what it calls
 //! (verification/verus/core_sequence_split_search.rs), not on the
 //! production code (see below). `validate` is modelled in
 //! verification/verus/core_sequence_validate.rs (source checks, the
@@ -62,7 +62,8 @@
 //! Not covered by Kani, with the measured reason (Kani 0.68, 7 GB limit):
 //!
 //! * `search`, `search_with_prefix`, `admits`, `accepts`, `SplitView::get`:
-//!   `place` pops `(FieldRef, OnceCell<Value>)` from a `SmallVec`; symbolic
+//!   (measured when the search recursed once per capture) the search removes
+//!   `(FieldRef, OnceCell<Value>)` from a `SmallVec`; symbolic
 //!   execution cannot resolve the popped `OnceCell<Value>`'s variant and
 //!   explores the recursive drop glue of `Value`. A three-statement harness
 //!   (two pushes and a pop) ran out of memory in 140 s at unwind 3 (13 s at
@@ -72,7 +73,7 @@
 //!   smallest search, one single field over a one-value ordered fact with
 //!   no tests and no captures, all concrete and with a visitor that only
 //!   counts matches, ran out of memory in 187 s (cause not isolated; the
-//!   `truncate` in `place` and the drop of the `SplitView` both reach the
+//!   `truncate` in the search and the drop of the `SplitView` both reach the
 //!   drop glue of `OnceCell<Value>`).
 //! * `project`: the early returns drop a partly built `SplitView`; out of
 //!   memory in 302-397 s even with concrete field shapes.

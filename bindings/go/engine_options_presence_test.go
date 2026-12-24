@@ -152,6 +152,18 @@ func TestEngineOptionConstructorSelection(t *testing.T) {
 		})
 	}
 
+	// The source is loaded separately, for the code of an exceeded limit.
+	for name, opts := range map[string][]EngineOption{
+		"partial-matches-fresh":  {WithMaxPartialMatches(1)},
+		"partial-matches-source": {WithSource("(deffacts startup (ready))"), WithMaxPartialMatches(1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := observeEngineConstructor(t, opts...); got != "configured" {
+				t.Fatalf("constructor = %q, want configured", got)
+			}
+		})
+	}
+
 	t.Run("source-alone", func(t *testing.T) {
 		if got := observeEngineConstructor(t, WithSource("(deffacts startup (ready))")); got != "source" {
 			t.Fatalf("constructor = %q, want source", got)
@@ -173,6 +185,7 @@ func TestEngineOptionPairsAreOrderIndependent(t *testing.T) {
 		{"strategy", WithStrategy(StrategyMEA)},
 		{"encoding", WithEncoding(EncodingASCIISymbolsUTF8Strings)},
 		{"max-call-depth", WithMaxCallDepth(257)},
+		{"max-partial-matches", WithMaxPartialMatches(1)},
 		{"source", WithSource("(deffacts startup (ready))")},
 		{"snapshot", WithSnapshot([]byte("snapshot"), FormatJSON)},
 	}
@@ -202,6 +215,8 @@ func TestInvalidEngineOptionsFailBeforeNativeConstruction(t *testing.T) {
 		{"strategy", WithStrategy(Strategy(99))},
 		{"encoding", WithEncoding(Encoding(99))},
 		{"max-call-depth", WithMaxCallDepth(-1)},
+		{"max-partial-matches-negative", WithMaxPartialMatches(-1)},
+		{"max-partial-matches-zero", WithMaxPartialMatches(0)},
 	}
 	contexts := []struct {
 		name string
@@ -239,17 +254,17 @@ func TestInvalidEngineOptionsFailBeforeNativeConstruction(t *testing.T) {
 			})
 		}
 	}
+}
 
-	t.Run("snapshot-format", func(t *testing.T) {
-		calls := recordEngineConstructors(t)
-		_, err := NewEngine(WithSnapshot([]byte("snapshot"), Format(99)))
-		if !errors.Is(err, ErrInvalidArgument) {
-			t.Fatalf("error = %v, want ErrInvalidArgument", err)
-		}
-		if len(*calls) != 0 {
-			t.Fatalf("native constructors called before format validation: %v", *calls)
-		}
-	})
+func TestInvalidSnapshotFormatFailsBeforeNativeConstruction(t *testing.T) {
+	calls := recordEngineConstructors(t)
+	_, err := NewEngine(WithSnapshot([]byte("snapshot"), Format(99)))
+	if !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("error = %v, want ErrInvalidArgument", err)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("native constructors called before format validation: %v", *calls)
+	}
 }
 
 func TestEmptySnapshotValidationFailsBeforeNativeConstruction(t *testing.T) {

@@ -21,25 +21,36 @@ public struct EngineConfig: Sendable, Equatable {
   public var strategy: ConflictResolutionStrategy
   /// Requested callable depth. Zero disables user calls; the native ceiling is 32.
   public var maxCallDepth: Int
+  /// Partial matches (tokens, activations, and facts listed at a `not` or
+  /// `exists`) held at a time at most, or `nil` for no limit. An operation that
+  /// exceeds it throws `EngineError.native` with code 16, as do later ones
+  /// until a successful reset or a clear.
+  public var maxPartialMatches: Int?
 
   public init(
     stringEncoding: StringEncoding = .utf8,
     strategy: ConflictResolutionStrategy = .depth,
-    maxCallDepth: Int = 64
+    maxCallDepth: Int = 64,
+    maxPartialMatches: Int? = nil
   ) {
     self.stringEncoding = stringEncoding
     self.strategy = strategy
     self.maxCallDepth = maxCallDepth
+    self.maxPartialMatches = maxPartialMatches
   }
 
   func nativeConfiguration() throws -> FerricConfig {
     guard maxCallDepth >= 0 else {
       throw EngineError.invalidArgument("maximum call depth must be nonnegative")
     }
+    if let maxPartialMatches, maxPartialMatches < 1 {
+      throw EngineError.invalidArgument("maximum partial matches must be positive")
+    }
     return FerricConfig(
       string_encoding: stringEncoding.rawValue,
       strategy: strategy.rawValue,
-      max_call_depth: UInt(maxCallDepth)
+      max_call_depth: UInt(maxCallDepth),
+      max_partial_matches: UInt(maxPartialMatches ?? 0)
     )
   }
 }

@@ -48,7 +48,7 @@ Output from `printout` and `format` accumulates in named per-engine string buffe
 
 Enabling the Cargo `serde` feature (`ferric-rules = { ..., features = ["serde"] }`) adds snapshot serialization via versioned CBOR (`SerializationFormat::Cbor`), along with JSON for debugging and inspection.
 
-A snapshot captures the full state needed to resume execution identically—compiled constructs, facts, internal Rete tokens, blocker chronology for `not`/`exists`/negated conjunctions, refraction history, module focus, and pending agenda activations—without executing code or installing callbacks during decode. Because Rete state is tightly coupled to compiler invariants, snapshots use an explicit schema version (currently `20`) with checksum and structural validation on restore; older schema versions are rejected rather than auto-migrated. See [`docs/snapshots.md`](https://github.com/plx/ferric-rules/blob/main/docs/snapshots.md).
+A snapshot captures the full state needed to resume execution identically—compiled constructs, facts, internal Rete tokens, blocker chronology for `not`/`exists`/negated conjunctions, refraction history, module focus, and pending agenda activations—without executing code or installing callbacks during decode. Because Rete state is tightly coupled to compiler invariants, snapshots use an explicit schema version (currently `21`) with checksum and structural validation on restore; older schema versions are rejected rather than auto-migrated. See [`docs/snapshots.md`](https://github.com/plx/ferric-rules/blob/main/docs/snapshots.md).
 
 ## C ABI and language bindings
 

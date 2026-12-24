@@ -26,6 +26,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true }
+
 [[bench]]
 name = "engine_bench"
 harness = false

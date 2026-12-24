@@ -1524,6 +1524,30 @@ impl BetaNetwork {
         }
     }
 
+    /// The facts that the negative and exists memories list for their tokens.
+    pub(crate) fn listed_facts(&self) -> usize {
+        let blockers = self.neg_memories.iter().map(NegativeMemory::listed_facts);
+        let supports = self.exists_memories.iter().map(ExistsMemory::listed_facts);
+        blockers.chain(supports).sum()
+    }
+
+    /// Those of [`Self::listed_facts`] at nodes that are not `retained`.
+    pub(crate) fn listed_facts_outside(&self, retained: &HashSet<NodeId>) -> usize {
+        self.nodes
+            .iter()
+            .filter(|(id, _)| !retained.contains(id))
+            .map(|(_, node)| match node {
+                BetaNode::Negative { neg_memory, .. } => self
+                    .get_neg_memory(*neg_memory)
+                    .map_or(0, NegativeMemory::listed_facts),
+                BetaNode::Exists { exists_memory, .. } => self
+                    .get_exists_memory(*exists_memory)
+                    .map_or(0, ExistsMemory::listed_facts),
+                _ => 0,
+            })
+            .sum()
+    }
+
     /// Clear all runtime state from beta and negative memories, preserving network structure.
     pub fn clear_all_runtime(&mut self) {
         for memory in &mut self.memories {

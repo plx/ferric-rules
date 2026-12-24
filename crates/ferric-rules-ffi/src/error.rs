@@ -16,7 +16,8 @@ use ferric_rules_ffi_macros::ffi_export;
 /// - `0`           : success
 /// - `1..=10`      : engine errors (`2`, the old thread-violation code, is retired)
 /// - `11..=15`     : retired (the removed `ferric_pinned_*` API); never reused
-/// - `16..=98`     : reserved for future growth
+/// - `16`          : engine error
+/// - `17..=98`     : reserved for future growth
 /// - `99`          : internal/unexpected error
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,10 @@ pub enum FerricError {
     InvalidArgument = 9,
     /// Serialization or deserialization error.
     SerializationError = 10,
+    /// `FerricConfig.max_partial_matches` was exceeded, now or earlier. The
+    /// engine matches and runs again after a successful
+    /// `ferric_engine_reset` or `ferric_engine_clear`.
+    ResourceLimit = 16,
     /// Internal/unexpected error.
     InternalError = 99,
 }
@@ -160,6 +165,7 @@ pub(crate) fn map_engine_error(err: &EngineError) -> FerricError {
         EngineError::FactInitialization { .. } | EngineError::GlobalInitialization { .. } => {
             FerricError::RuntimeError
         }
+        EngineError::PartialMatchLimit { .. } => FerricError::ResourceLimit,
     }
 }
 
@@ -173,6 +179,7 @@ pub(crate) fn map_load_error(err: &LoadError) -> FerricError {
         | LoadError::Compile(_)
         | LoadError::ResourceLimit { .. }
         | LoadError::Validation(_) => FerricError::CompileError,
+        LoadError::PartialMatchLimit { .. } => FerricError::ResourceLimit,
         LoadError::Engine(e) => map_engine_error(e),
         LoadError::Io(_) => FerricError::IoError,
     }

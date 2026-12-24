@@ -16,7 +16,7 @@
 //! proof builds on (`segment_extra`, `test_extent`, and production
 //! `evaluate_field_test` for `Equal` over the values `SplitView::get` is
 //! documented to return, supplied by an oracle closure); they do NOT link
-//! `search`/`place` or production `SplitView::get` themselves (see "Not
+//! the search or production `SplitView::get` themselves (see "Not
 //! covered").
 //!
 //! # What is proved (all inputs within the stated bounds)
@@ -36,7 +36,7 @@
 //!   scalar integer, a scalar multifield, two captures of up to two values
 //!   from {0, 1}), the model's `evaluate_field_test` over borrowed fields ==
 //!   production `evaluate_field_test` over the values `SplitView::get` is
-//!   documented to return (sequence.rs:542-555: a single field reads as its
+//!   documented to return (sequence.rs:688-699: a single field reads as its
 //!   value, a capture as the multifield of its values, a selector of the
 //!   other kind or past the fields as `None`). Unwind 3.
 //! * `equal_never_matches_a_multifield`: for ANY integer key and a capture
@@ -50,9 +50,10 @@
 //!
 //! # Not covered, and why (Kani 0.68, `ulimit -v 7000000`, shared 4-CPU host)
 //!
-//! * The split search itself (`search`, `search_with_prefix`, `place`,
+//! * The split search itself (`search`, `search_with_prefix`,
 //!   `ready_tests_pass`, `admits`): no instance compares production with the
-//!   model. Measured, with harnesses that compare event traces under a
+//!   model. Measured when both recursed once per capture, with harnesses that
+//!   compare event traces under a
 //!   symbolic visitor: `(row ?x $?)` against one value, no tests: unwinding
 //!   assertion at unwind 2 (two-element loops), solver out of memory after
 //!   1m23s at unwind 3 (852k program steps, even with a CBMC recursion bound
@@ -65,13 +66,15 @@
 //!   `(row $?)`-over-one-value probe without a visitor runs out of memory
 //!   after 3m19s at unwind 3 (verifies in 1m03s there with the drop-glue
 //!   bound) and verifies in 1m18s at unwind 2. Causes seen
-//!   in the CBMC logs: `place` recursion inlined inside two unrolled loops,
+//!   in the CBMC logs: the recursion inlined inside two unrolled loops,
 //!   and the production split view keeps `(FieldRef, OnceCell<Value>)` in a
 //!   `SmallVec` union whose variants symbolic execution cannot resolve on
-//!   read, so every `SplitView::get`, `pop` and `truncate` explores capture
-//!   copying (`Value::clone`) and `Value` drop glue. The search model
-//!   (`model::search`, `place`, `ready_tests_pass`, `Visitor`) is therefore
-//!   linked to production only by textual fidelity of the transcription.
+//!   read, so every `SplitView::get` and `truncate` explores capture
+//!   copying (`Value::clone`) and `Value` drop glue. The second cause is
+//!   still there now that both keep the captures in a list; nothing has been
+//!   measured since. The search model (`model::search`, `place_up_to_choice`,
+//!   `next_choice`, `ready_tests_pass`, `Visitor`) is therefore linked to
+//!   production only by textual fidelity of the transcription.
 //! * `EqualSlot` evaluation against production: out of memory in
 //!   propositional reduction after about 3 minutes (1.3-1.4M program steps)
 //!   even with fixed selectors, dominated by production `Multifield`
@@ -356,9 +359,10 @@ mod model {
         }
     }
 
-    fn only_singles_after(fields: &Vec<Field>, start: usize) -> bool {
-        let mut k = start;
-        while k < fields.len() {
+    fn is_last_capture(fields: &Vec<Field>, field: usize) -> bool {
+        let count = fields.len();
+        let mut k = field + 1;
+        while k < count {
             if fields[k] != Field::Single {
                 return false;
             }
@@ -403,11 +407,31 @@ mod model {
         }
     }
 
+    pub struct Position {
+        pub segment: usize,
+        pub field: usize,
+        pub offset: usize,
+        pub extra: usize,
+        pub checked: usize,
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct CaptureChoice {
+        pub segment: usize,
+        pub field: usize,
+        pub offset: usize,
+        pub extra: usize,
+        pub untried: usize,
+        pub placed: usize,
+        pub captures: usize,
+    }
+
     pub struct SplitSearch<'a> {
         pub plan: &'a Pattern,
         pub sources: Vec<(&'a [Val], usize)>,
         pub needs: Vec<usize>,
         pub split: SplitView<'a>,
+        pub choices: Vec<CaptureChoice>,
     }
 
     impl<'a> SplitSearch<'a> {
@@ -427,27 +451,64 @@ mod model {
             true
         }
 
-        fn place(
-            &mut self,
-            segment0: usize,
-            field0: usize,
-            offset0: usize,
-            extra0: usize,
-            checked: usize,
-            visitor: &mut Visitor,
-        ) -> bool {
-            let mark = self.split.fields.len();
+        fn place_single(&mut self, segment: usize, offset: usize) {
+            let value = &self.sources[segment].0[offset];
+            self.split.fields.push(FieldRef::Single(value));
+        }
+
+        fn place_capture(&mut self, segment: usize, offset: usize, length: usize) {
+            let source = self.sources[segment].0;
+            let values = slice_subrange(source, offset, offset + length);
+            self.split.fields.push(FieldRef::Multi(values));
+            self.split.lengths.push(length);
+        }
+
+        fn next_choice(&mut self, visitor: &mut Visitor) -> (bool, Option<Position>) {
+            while self.choices.len() > 0 {
+                let last = self.choices.len() - 1;
+                let mut choice = self.choices[last];
+                // `choice.untried.checked_sub(1)`
+                if choice.untried == 0 {
+                    self.choices.pop();
+                    continue;
+                }
+                let length = choice.untried - 1;
+                choice.untried = length;
+                self.choices[last] = choice;
+                self.split.fields.truncate(choice.placed);
+                self.split.lengths.truncate(choice.captures);
+                if visitor.on_step() {
+                    return (true, None);
+                }
+                self.place_capture(choice.segment, choice.offset, length);
+                let position = Position {
+                    segment: choice.segment,
+                    field: choice.field + 1,
+                    offset: choice.offset + length,
+                    extra: choice.extra - length,
+                    checked: choice.placed,
+                };
+                return (false, Some(position));
+            }
+            (false, None)
+        }
+
+        fn place_up_to_choice(&mut self, position: Position, visitor: &mut Visitor) -> bool {
             let plan = self.plan;
-            let mut segment = segment0;
-            let mut field = field0;
-            let mut offset = offset0;
-            let mut extra = extra0;
+            let Position {
+                mut segment,
+                mut field,
+                mut offset,
+                mut extra,
+                mut checked,
+            } = position;
             loop {
                 let fields = &plan.segments[segment].fields;
-                let values = self.sources[segment].0;
-                if field == fields.len() {
+                let segment_count = plan.segments.len();
+                let field_count = fields.len();
+                if field == field_count {
                     segment += 1;
-                    if segment < plan.segments.len() {
+                    if segment < segment_count {
                         field = 0;
                         offset = 0;
                         extra = self.sources[segment].1;
@@ -456,61 +517,39 @@ mod model {
                     let ok = self.ready_tests_pass(checked, true);
                     if ok {
                         let stop = visitor.on_match(&self.split.lengths);
-                        if stop {
-                            return true;
-                        }
+                        return stop;
                     }
-                    break;
+                    return false;
                 }
                 if fields[field] == Field::Single {
-                    self.split.fields.push(FieldRef::Single(&values[offset]));
+                    self.place_single(segment, offset);
                     field += 1;
                     offset += 1;
                     continue;
                 }
-                let ok = self.ready_tests_pass(checked, false);
-                if !ok {
-                    break;
+                if !self.ready_tests_pass(checked, false) {
+                    return false;
                 }
-                let checked = self.split.fields.len();
-                // The segment's last capture takes whatever the others leave.
-                let last = only_singles_after(fields, field + 1);
-                let shortest = if last { extra } else { 0 };
-                let mut length = extra;
-                loop {
-                    if !last {
-                        if visitor.on_step() {
-                            return true;
-                        }
-                    }
-                    self.split.fields.push(FieldRef::Multi(slice_subrange(
-                        values,
-                        offset,
-                        offset + length,
-                    )));
-                    self.split.lengths.push(length);
-                    let broke = self.place(
+                checked = self.split.fields.len();
+                if !is_last_capture(fields, field) {
+                    let choice = CaptureChoice {
                         segment,
-                        field + 1,
-                        offset + length,
-                        extra - length,
-                        checked,
-                        visitor,
-                    );
-                    if broke {
-                        return true;
-                    }
-                    self.split.fields.pop();
-                    self.split.lengths.pop();
-                    if length == shortest {
-                        break;
-                    }
-                    length -= 1;
+                        field,
+                        offset,
+                        extra,
+                        untried: extra + 1,
+                        placed: checked,
+                        captures: self.split.lengths.len(),
+                    };
+                    self.choices.push(choice);
+                    return false;
                 }
-                break;
+                // The segment's last capture takes whatever the others leave.
+                self.place_capture(segment, offset, extra);
+                field += 1;
+                offset += extra;
+                extra = 0;
             }
-            self.split.fields.truncate(mark);
-            false
         }
     }
 
@@ -553,8 +592,32 @@ mod model {
                 fields: Vec::new(),
                 lengths: Vec::new(),
             },
+            choices: Vec::new(),
         };
-        search.place(0, 0, 0, extra, 0, visitor)
+        let first = Position {
+            segment: 0,
+            field: 0,
+            offset: 0,
+            extra,
+            checked: 0,
+        };
+        let mut next = Some(first);
+        loop {
+            if let Some(position) = next {
+                let broke = search.place_up_to_choice(position, visitor);
+                if broke {
+                    return true;
+                }
+            }
+            let (broke, following) = search.next_choice(visitor);
+            if broke {
+                return true;
+            }
+            next = following;
+            if next.is_none() {
+                return false;
+            }
+        }
     }
 
     pub fn admits(plan: &Pattern, fact: &Fact) -> bool {
@@ -741,7 +804,7 @@ impl Run {
 /// a slot holding a multifield), 2 and 3 captures of up to two values —
 /// between the model (`evaluate_field_test` over borrowed fields) and
 /// production `evaluate_field_test` over the values `SplitView::get` is
-/// documented to return (sequence.rs:542-555: a single field reads as its
+/// documented to return (sequence.rs:688-699: a single field reads as its
 /// value, a capture as the multifield of its values, a selector of the
 /// other fact kind or past the placed fields as `None`).
 fn check_field_test(

@@ -60,8 +60,8 @@ export interface NativeFerricFactAddress {
 
 /** Native Engine constructor interface. */
 export interface NativeEngineConstructor {
-  new (options?: { strategy?: number; encoding?: number; maxCallDepth?: number }): NativeEngine;
-  fromSource(source: string, options?: { strategy?: number; encoding?: number; maxCallDepth?: number }): NativeEngine;
+  new (options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number }): NativeEngine;
+  fromSource(source: string, options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number }): NativeEngine;
   fromSnapshot(data: Buffer, format?: number): NativeEngine;
   fromSnapshotFile(path: string, format?: number): NativeEngine;
 }
@@ -195,7 +195,7 @@ function wrapEngineWithErrorConversion(RawEngine: NativeEngineConstructor): Nati
 
     static fromSource(
       source: string,
-      options?: { strategy?: number; encoding?: number; maxCallDepth?: number },
+      options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number },
     ): NativeEngine {
       try {
         return new Proxy(RawEngine.fromSource(source, options), instanceHandler);

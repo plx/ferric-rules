@@ -3,7 +3,7 @@
 use crate::engine::{
     ferric_engine_clear_error, ferric_engine_free, ferric_engine_last_error,
     ferric_engine_load_string, ferric_engine_new, ferric_engine_new_with_config,
-    ferric_engine_reset,
+    ferric_engine_reset, ferric_engine_run,
 };
 use crate::error::{ferric_last_error_global, FerricError};
 use crate::types::{FerricConfig, FerricConflictStrategy, FerricStringEncoding};
@@ -33,9 +33,54 @@ fn engine_new_with_custom_config_returns_non_null() {
             string_encoding: FerricStringEncoding::Ascii.as_raw(),
             strategy: FerricConflictStrategy::Breadth.as_raw(),
             max_call_depth: 32,
+            max_partial_matches: 0,
         };
         let engine = ferric_engine_new_with_config(&config);
         assert!(!engine.is_null());
+        ferric_engine_free(engine);
+    }
+}
+
+#[test]
+fn a_limit_on_partial_matches_stops_the_engine_until_a_reset() {
+    unsafe {
+        let config = FerricConfig {
+            max_partial_matches: 4,
+            ..FerricConfig::default()
+        };
+        let engine = ferric_engine_new_with_config(&config);
+        let load = |source: &str| {
+            let source = std::ffi::CString::new(source).unwrap();
+            ferric_engine_load_string(engine, source.as_ptr())
+        };
+        assert_eq!(load("(defrule pair (a ?) (b ?) =>)"), FerricError::Ok);
+        assert_eq!(load("(assert (a 1) (a 2))"), FerricError::Ok);
+        assert_eq!(load("(assert (b 1))"), FerricError::ResourceLimit);
+        let mut fired = 0;
+        assert_eq!(
+            ferric_engine_run(engine, -1, &mut fired),
+            FerricError::ResourceLimit
+        );
+        let message = std::ffi::CStr::from_ptr(ferric_engine_last_error(engine));
+        assert!(message
+            .to_string_lossy()
+            .contains("limit of 4 partial matches"));
+        assert_eq!(ferric_engine_reset(engine), FerricError::Ok);
+        assert_eq!(load("(assert (a 1) (b 1))"), FerricError::Ok);
+        assert_eq!(ferric_engine_run(engine, -1, &mut fired), FerricError::Ok);
+        assert_eq!(fired, 1);
+        // Neither an error before it nor the construct around it hides the limit.
+        let function = "(deffunction boom () (assert (a 1) (a 2) (b 1)) 1)";
+        assert_eq!(load(function), FerricError::Ok);
+        for source in [
+            "(defrule bad => (nofn)) (assert (a 1) (a 2) (b 1))",
+            "(assert (c (boom)))",
+            "(defglobal ?*g* = (boom))",
+            "(defrule late (declare (salience (boom))) (a ?) =>)",
+        ] {
+            assert_eq!(ferric_engine_reset(engine), FerricError::Ok);
+            assert_eq!(load(source), FerricError::ResourceLimit, "{source}");
+        }
         ferric_engine_free(engine);
     }
 }
@@ -47,6 +92,7 @@ fn engine_new_with_invalid_config_returns_null() {
             string_encoding: 999,
             strategy: FerricConflictStrategy::Depth.as_raw(),
             max_call_depth: 32,
+            max_partial_matches: 0,
         };
         let engine = ferric_engine_new_with_config(&config);
         assert!(engine.is_null());

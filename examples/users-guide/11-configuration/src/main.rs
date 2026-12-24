@@ -6,6 +6,8 @@
 //! them and asserts the configuration that came back, since the only point
 //! is to demonstrate the factory shape.
 
+use std::num::NonZeroUsize;
+
 use ferric_rules::core::ConflictResolutionStrategy;
 use ferric_rules::runtime::{Engine, EngineConfig};
 
@@ -22,6 +24,8 @@ fn main() -> anyhow::Result<()> {
     let mut cfg = EngineConfig::utf8();
     cfg.max_call_depth = 256;
     cfg.max_action_loop_iterations = 10_000;
+    // Limit the memory that matching can take. There is no limit by default.
+    cfg.max_partial_matches = NonZeroUsize::new(1_000_000);
     let _engine = Engine::new(cfg);
 
     // Combine config with one-call rule loading.

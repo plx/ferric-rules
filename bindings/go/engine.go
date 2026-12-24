@@ -115,6 +115,9 @@ func newEngineFromSource(cfg *engineConfig, config *ffi.Config) (ffi.EngineHandl
 	if err := validateCStringArgument("source", cfg.source); err != nil {
 		return nil, err
 	}
+	if cfg.maxPartialMatchesSet {
+		return newLimitedEngineFromSource(cfg.source, config)
+	}
 	var handle ffi.EngineHandle
 	if cfg.hasEngineConfig() {
 		handle = ffiEngineNewWithSourceConfig(cfg.source, config)
@@ -129,6 +132,30 @@ func newEngineFromSource(cfg *engineConfig, config *ffi.Config) (ffi.EngineHandl
 		return nil, &ParseError{FerricError{Message: msg}}
 	}
 	return handle, nil
+}
+
+// newLimitedEngineFromSource loads the source into an existing engine, because
+// the native constructor from source returns no error code, which would not tell
+// an exceeded limit from other errors.
+func newLimitedEngineFromSource(source string, config *ffi.Config) (ffi.EngineHandle, error) {
+	handle := ffiEngineNewWithConfig(config)
+	if handle == nil {
+		return nil, &FerricError{Message: "failed to create engine"}
+	}
+	rc := ffiEngineLoadString(handle, source)
+	if rc == ffi.ErrOK {
+		rc = ffiEngineReset(handle)
+	}
+	if rc == ffi.ErrOK {
+		return handle, nil
+	}
+	err := errorFromFFI(rc, handle)
+	if rc != ffi.ErrResourceLimit {
+		// As without a limit.
+		err = &ParseError{FerricError{Message: ffiMsg(handle, "failed to create engine from source")}}
+	}
+	_ = ffiEngineFree(handle)
+	return nil, err
 }
 
 func finalizeEngine(e *Engine) {
@@ -161,7 +188,15 @@ func makeConfig(cfg *engineConfig) (*ffi.Config, error) {
 		return nil, err
 	}
 
-	return ffi.MakeConfig(encoding, strategy, maxCallDepth), nil
+	if cfg.maxPartialMatchesSet && cfg.maxPartialMatches < 1 {
+		return nil, invalidArgument("maximum partial matches must be positive")
+	}
+	maxPartialMatches, err := intToUintptr(cfg.maxPartialMatches)
+	if err != nil {
+		return nil, err
+	}
+
+	return ffi.MakeConfig(encoding, strategy, maxCallDepth, maxPartialMatches), nil
 }
 
 func toFFIStringEncoding(e Encoding) (ffi.StringEncoding, error) {

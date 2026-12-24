@@ -39,6 +39,7 @@ var (
 	ErrThreadViolation = errors.New("ferric: thread violation")
 	ErrInvalidArgument = errors.New("ferric: invalid argument")
 	ErrSerialization   = errors.New("ferric: serialization error")
+	ErrResourceLimit   = errors.New("ferric: resource limit exceeded")
 	ErrEngineClosed    = errors.New("ferric: engine closed")
 )
 
@@ -106,6 +107,18 @@ func (e *SerializationError) Is(target error) bool {
 	return target == ErrSerialization
 }
 
+// ResourceLimitError is returned when an operation needs more partial matches
+// than WithMaxPartialMatches allows, and by later ones until a successful Reset
+// or a Clear.
+type ResourceLimitError struct {
+	FerricError
+}
+
+// Is reports whether target matches ErrResourceLimit.
+func (e *ResourceLimitError) Is(target error) bool {
+	return target == ErrResourceLimit
+}
+
 // ThreadViolationError is returned when an engine is accessed from a thread
 // other than the one that created it.
 type ThreadViolationError struct {
@@ -170,6 +183,8 @@ func errorFromFFI(code ffi.ErrorCode, h ffi.EngineHandle) error {
 		return &IOError{FerricError{Code: c, Message: ffiMsg(h, "I/O error")}}
 	case ffi.ErrSerializationError:
 		return &SerializationError{FerricError{Code: c, Message: ffiMsg(h, "serialization error")}}
+	case ffi.ErrResourceLimit:
+		return &ResourceLimitError{FerricError{Code: c, Message: ffiMsg(h, "resource limit exceeded")}}
 	case ffi.ErrThreadViolation:
 		return &ThreadViolationError{FerricError{Code: c, Message: ffiMsg(h, "thread violation")}}
 	case ffi.ErrInvalidArgument:

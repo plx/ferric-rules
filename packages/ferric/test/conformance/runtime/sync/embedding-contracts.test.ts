@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { resolve, join } from "node:path";
 import { mkdtempSync, openSync, ftruncateSync, closeSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { Engine, FerricSymbol, FerricRuntimeError, FerricParseError, FerricCompileError, FerricIOError, FerricSerializationError, Format, HaltReason } from "../../../helpers/ferric";
+import { Engine, FerricSymbol, FerricRuntimeError, FerricParseError, FerricCompileError, FerricIOError, FerricResourceLimitError, FerricSerializationError, Format, HaltReason } from "../../../helpers/ferric";
 
 const nativeAddon = resolve(__dirname, "../../../../../../crates/ferric-rules-napi/ferric-rules-napi.node");
 
@@ -286,5 +286,63 @@ test("requested recursion limits retain the effective 32-call native ceiling", (
         assert.match(engine.diagnostics.join("\n"), /32/);
       }
     } finally { engine.close(); }
+  }
+});
+
+test("maxPartialMatches precedes the other errors of a load", () => {
+  const definitions = `
+    (defrule pair (a ?) (b ?) =>)
+    (deffunction boom () (assert (a 1) (a 2) (b 1)) 1)`;
+  for (const source of [
+    "(defrule bad => (nofn)) (assert (a 1) (a 2) (b 1))",
+    "(assert (c (boom)))",
+    "(defglobal ?*g* = (boom))",
+  ]) {
+    const engine = Engine.fromSource(definitions, { maxPartialMatches: 4 });
+    try {
+      assert.throws(
+        () => engine.load(source),
+        (error: unknown) => {
+          assert.ok(error instanceof FerricResourceLimitError);
+          assert.equal(error.message.includes("nofn"), source.includes("nofn"));
+          return true;
+        },
+      );
+      assert.throws(() => engine.run(), FerricResourceLimitError);
+    } finally {
+      engine.close();
+    }
+  }
+});
+
+test("maxPartialMatches stops an engine until a reset", () => {
+  for (const maxPartialMatches of [0, -1, 1.5, 2 ** 32, NaN]) {
+    assert.throws(() => new Engine({ maxPartialMatches }), /maxPartialMatches.*integer/);
+  }
+  const engine = Engine.fromSource("(defrule pair (a ?) (b ?) =>)", { maxPartialMatches: 4 });
+  try {
+    engine.assertFact("a", 1);
+    engine.assertFact("a", 2);
+    const refused = [
+      () => engine.assertFact("b", 1),
+      () => engine.run(),
+      () => engine.step(),
+      () => engine.load("(defrule other =>)"),
+    ];
+    for (const operation of refused) {
+      assert.throws(operation, (error: unknown) => {
+        assert.ok(error instanceof FerricResourceLimitError);
+        assert.equal(error.code, "FERRIC_RESOURCE_LIMIT");
+        assert.match(error.message, /4 partial matches/);
+        return true;
+      });
+    }
+    assert.equal(engine.factCount, 3);
+    engine.reset();
+    engine.assertFact("a", 1);
+    engine.assertFact("b", 1);
+    assert.equal(engine.run().rulesFired, 1);
+  } finally {
+    engine.close();
   }
 });

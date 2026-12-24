@@ -1,6 +1,7 @@
 //! C-facing value types, conversion helpers, and resource management.
 
 use std::ffi::{c_void, CString};
+use std::num::NonZeroUsize;
 use std::os::raw::c_char;
 use std::ptr;
 
@@ -115,6 +116,10 @@ pub struct FerricConfig {
     /// Raw `FerricConflictStrategy` discriminant.
     pub strategy: u32,
     pub max_call_depth: usize,
+    /// Maximum number of partial matches (tokens, activations, and facts listed
+    /// at a `not` or `exists`) held at a time, or 0 for no limit. See
+    /// `FERRIC_ERROR_RESOURCE_LIMIT`.
+    pub max_partial_matches: usize,
 }
 
 impl Default for FerricConfig {
@@ -123,6 +128,7 @@ impl Default for FerricConfig {
             string_encoding: FerricStringEncoding::Utf8.as_raw(),
             strategy: FerricConflictStrategy::Depth.as_raw(),
             max_call_depth: 64,
+            max_partial_matches: 0,
         }
     }
 }
@@ -138,6 +144,7 @@ impl TryFrom<&FerricConfig> for EngineConfig {
             Self::from(ferric_rules_core::StringEncoding::from(string_encoding))
                 .with_strategy(strategy.into());
         runtime_config.max_call_depth = config.max_call_depth;
+        runtime_config.max_partial_matches = NonZeroUsize::new(config.max_partial_matches);
         Ok(runtime_config)
     }
 }
