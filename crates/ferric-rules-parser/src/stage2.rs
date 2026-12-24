@@ -2868,7 +2868,8 @@ fn interpret_while_expr(
     })
 }
 
-/// Interpret a CLIPS `(switch <expr> (case <value> then <action>*) ... [(default <action>*)])` form.
+/// Interpret a CLIPS `(switch <expr> (case <value> then <action>*)* [(default <action>*)])` form.
+/// No clause can follow the `default`.
 ///
 /// `rest` is the elements after the `switch` keyword.
 fn interpret_switch_expr(
@@ -2897,39 +2898,37 @@ fn interpret_switch_expr(
         }
 
         match clause_list[0].as_symbol() {
+            Some("case" | "default") if default.is_some() => {
+                return Err(InterpretError::invalid(
+                    "clause after the default clause in switch",
+                    clause.span(),
+                ));
+            }
             Some("case") => {
                 // (case <value> then <action>*)
-                if clause_list.len() == 1 {
+                let [value, rest @ ..] = &clause_list[1..] else {
                     return Err(InterpretError::missing_operand(
                         "value in case clause",
                         clause.span(),
                     ));
-                }
-                if clause_list.len() < 4 {
+                };
+                let case_value = interpret_action_expr_inner(value, templates)?;
+                let [then, actions @ ..] = rest else {
                     return Err(InterpretError::missing(
-                        "value and 'then' keyword in case clause",
+                        "'then' keyword in case clause",
                         clause.span(),
                     ));
-                }
-                let case_value = interpret_action_expr_inner(&clause_list[1], templates)?;
-
-                // Find 'then' keyword
-                if clause_list[2].as_symbol() != Some("then") {
+                };
+                if then.as_symbol() != Some("then") {
                     return Err(InterpretError::expected(
                         "'then' keyword after case value",
-                        clause_list[2].span(),
+                        then.span(),
                     ));
                 }
-                let actions = interpret_action_expr_sequence(&clause_list[3..], templates)?;
+                let actions = interpret_action_expr_sequence(actions, templates)?;
                 cases.push((case_value, actions));
             }
             Some("default") => {
-                if default.is_some() {
-                    return Err(InterpretError::invalid(
-                        "duplicate default clause in switch",
-                        clause.span(),
-                    ));
-                }
                 let actions = interpret_action_expr_sequence(&clause_list[1..], templates)?;
                 default = Some(actions);
             }
@@ -5029,7 +5028,7 @@ mod tests {
             "(if ?f:value extra then yes)",
             "(switch ?f:value extra (default yes))",
             "(switch ?f:value (case ?g:value extra then yes))",
-            "(switch ?f:value (case ?g:value then))",
+            "(switch ?f:value (case ?g:value))",
             "(loop-for-count (?i ?f:start ?f:end extra) do yes)",
             "(loop-for-count ($?i ?f:end) do yes)",
             "(progn$ (?item ?f:items extra) yes)",
@@ -6586,6 +6585,31 @@ mod tests {
         ] {
             let parsed = parse_sexprs(source, file());
             assert!(interpret_action_expr(&parsed.exprs[0]).is_ok(), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_switch_takes_empty_cases_before_one_default() {
+        for (clauses, valid) in [
+            ("", true),
+            ("(case 1 then)", true),
+            ("(case 1 then) (case then then) (default)", true),
+            ("(case 1 then (switch 2 (default) (default)))", false),
+            ("(case)", false),
+            ("(case 1)", false),
+            ("(case 1 2)", false),
+            ("(case 1 2 then)", false),
+            ("(default) (default 1)", false),
+            ("(default 1) (case 1 then 1)", false),
+            ("(default) 1", false),
+        ] {
+            let source = format!("(switch ?x {clauses})");
+            let parsed = parse_sexprs(&source, file());
+            assert_eq!(
+                interpret_action_expr(&parsed.exprs[0]).is_ok(),
+                valid,
+                "{source}"
+            );
         }
     }
 

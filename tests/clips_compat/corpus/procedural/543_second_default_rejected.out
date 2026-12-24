@@ -1,0 +1,10 @@
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for switch function.
+
+ERROR:
+(defrule MAIN::r
+   (test (switch 3
+      (case 1 then
+         1)
+      (default )
+      (default 

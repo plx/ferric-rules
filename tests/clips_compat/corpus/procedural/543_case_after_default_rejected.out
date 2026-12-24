@@ -1,0 +1,10 @@
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for switch function.
+
+ERROR:
+(deffunction MAIN::f
+   (?x)
+   (switch ?x
+      (default 
+         9)
+      (case 

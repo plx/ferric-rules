@@ -266,6 +266,8 @@ These used to load, and such rules could fire. CLIPS rejects them too:
 - A `switch` with two cases of one expression (`[PRCDRPSR3]`), an `assert` without a
   fact, a `bind` without a variable (`[PRNTUTIL2]`), and a condition that binds the
   member of a surrounding fact query (`[FACTQPSR3]`).
+- A `switch` with a `case` after its `default` (`[PRNTUTIL2]`). Put the default last. A
+  `case` may now have no actions, as in `(case 1 then)`; it returns `FALSE`.
 - A pattern or fact `initial-fact` with a field. It used to declare an ordered
   relation.
 - A pattern in which a single-valued slot has to equal a `$?` variable of a

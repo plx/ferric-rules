@@ -1707,7 +1707,7 @@
         "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#accepted-utf-8-and-format-divergences)): CLIPS stores the byte of an escaped end of input, which is not UTF-8; Ferric strings are UTF-8 and hold U+FFFD",
         "observed": {
           "phase": "complete",
-          "output": "first:FALSE:FALSE:TRUE:FALSE:[unfinished�]\neof:FALSE:FALSE:FALSE:TRUE:[EOF]\n",
+          "output": "first:FALSE:FALSE:TRUE:FALSE:[unfinished\ufffd]\neof:FALSE:FALSE:FALSE:TRUE:[EOF]\n",
           "notices": "\n[SCANNER1] Encountered End-Of-File while scanning a string\n",
           "diagnostics": []
         }
@@ -7245,7 +7245,7 @@
         "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#accepted-utf-8-and-format-divergences)): %.1s cuts a UTF-8 character; CLIPS emits the partial byte, Ferric U+FFFD",
         "observed": {
           "phase": "complete",
-          "output": "[  é|é|�]\n",
+          "output": "[  \u00e9|\u00e9|\ufffd]\n",
           "diagnostics": []
         }
       }
@@ -7305,7 +7305,7 @@
         "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#accepted-utf-8-and-format-divergences)): %c of a byte of 128 or more; CLIPS emits the raw byte, Ferric U+FFFD",
         "observed": {
           "phase": "complete",
-          "output": "precision:[A|A|   A|A   ]\nempty:[|   |:end]\nzero:[|   |:end]\nbytes:[�|  �|�|�]\n",
+          "output": "precision:[A|A|   A|A   ]\nempty:[|   |:end]\nzero:[|   |:end]\nbytes:[\ufffd|  \ufffd|\ufffd|\ufffd]\n",
           "diagnostics": []
         }
       }
@@ -19033,6 +19033,47 @@
         "multislot",
         "default"
       ]
+    },
+    {
+      "path": "procedural/543_switch_cases_without_actions.clp",
+      "level": "boundary",
+      "covers": [
+        "switch",
+        "deffunction",
+        "defrule",
+        "test-ce",
+        "eval"
+      ]
+    },
+    {
+      "path": "procedural/543_case_after_default_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "switch",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/543_second_default_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "switch",
+        "defrule",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/543_nested_case_after_default_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "switch",
+        "defrule",
+        "compile-time-validation"
+      ],
+      "error": "load"
     }
   ]
 }
