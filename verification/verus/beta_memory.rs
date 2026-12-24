@@ -15,31 +15,25 @@
 //!    `request_var_index` (with backfill) and `request_var_index_empty`.
 //!    The index also stays canonical: no empty key lists, no empty per-variable
 //!    maps, no entries for variables that are not indexed.
-//! 3. Late bindings: when the members gain a binding of one variable that none
-//!    of them had, one `index_late_binding` per member makes the index agree
-//!    with a naive scan of the new bindings, and leaves the members alone.
 //!
 //! Model / abstractions (the trusted base besides Verus, vstd and Z3):
 //!
 //! * `OrderedSet<TokenId>` is a duplicate-free `Seq` in insertion order (the
 //!   refinement `ordered_set` is expected to satisfy; not proved here);
 //!   `FxHashMap` is `Map`; `SmallVec<[TokenId; 4]>` and
-//!   `SmallVec<[VarId; 4]>` are `Seq`. `retain` is `without`.
-//! * `TokenId` is `u64`, `VarId` is `u16`, `AtomKey` is an opaque `u64` (only
-//!   equality matters).
-//! * The bindings of a token in the token store change in one step only: while
-//!   a new rule is primed, `bind_late_values` (rete/install.rs) adds what the
-//!   rule reads from a shared join: a field of the matched fact or its address.
-//!   Between such steps they are fixed, so the model represents
-//!   `bindings.get(v).and_then(AtomKey::from_value)` for token `t` by an
-//!   uninterpreted function `key_of(t, v)`; every theorem holds for every such
-//!   function. The theorem about the step relates two of them: `key_of` for the
-//!   bindings after it and `before` for those up to it.
+//!   `SmallVec<[BoundField; 4]>` are `Seq`. `retain` is `without`.
+//! * `TokenId`, `BoundField` and `AtomKey` are opaque `u64`s (only equality
+//!   matters).
+//! * What a token stands for under a variable is fixed while a memory indexes
+//!   it: the matches of a join gain values only while a new rule is primed
+//!   (`bind_late_values` in rete/install.rs), under fields that no join bound
+//!   before, and `prime_rule` requests indexes on these only afterwards. The
+//!   model represents `TokenStore::value(t, v).and_then(AtomKey::from_value)` by
+//!   an uninterpreted function `key_of(t, v)`; every theorem holds for every such
+//!   function.
 //! * Caller protocol: `insert_indexed` and `remove_indexed` get the token's own
-//!   bindings (rete.rs always passes `token_store.get(id).bindings`).
-//!   `bind_late_values` covers every member of a memory, and none of them
-//!   binds the variable yet: the join did not bind it before, and the tokens
-//!   below it copy the binding from their parents.
+//!   values (rete.rs passes a function that looks them up in the token store, and
+//!   a token leaves the store only after its memories).
 //! * `BetaMemoryId` and serde are omitted.
 //!
 //! Known gaps: model fidelity is checked by review (each spec function cites
@@ -57,13 +51,13 @@ verus! {
 /// Models `TokenId` (crates/ferric-rules-core/src/token.rs:20).
 pub type Tok = u64;
 
-/// Models `VarId` (crates/ferric-rules-core/src/binding.rs:19).
-pub type Var = u16;
+/// Models `BoundField` (crates/ferric-rules-core/src/binding.rs:34).
+pub type Var = u64;
 
 /// Models `AtomKey` (crates/ferric-rules-core/src/value.rs:473).
 pub type Key = u64;
 
-/// `token_store.get(t).bindings.get(v).and_then(AtomKey::from_value)`.
+/// `token_store.value(t, v).and_then(AtomKey::from_value)`.
 pub uninterp spec fn key_of(t: Tok, v: Var) -> Option<Key>;
 
 /// Models `OrderedSet::remove` (ordered_set.rs:96).
@@ -141,14 +135,14 @@ pub proof fn lemma_os_remove<K>(s: Seq<K>, k: K)
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-/// Models `struct BetaMemory` (beta.rs:138), without the `id` and
+/// Models `struct BetaMemory` (beta.rs:137), without the `id` and
 /// `late_orders` fields.
 pub struct BetaMem {
     /// `tokens: OrderedSet<TokenId>`
     pub tokens: Seq<Tok>,
-    /// `var_indices: HashMap<VarId, HashMap<AtomKey, SmallVec<[TokenId; 4]>>>`
+    /// `var_indices: HashMap<BoundField, HashMap<AtomKey, SmallVec<[TokenId; 4]>>>`
     pub var_indices: Map<Var, Map<Key, Seq<Tok>>>,
-    /// `indexed_vars: SmallVec<[VarId; 4]>`
+    /// `indexed_vars: SmallVec<[BoundField; 4]>`
     pub indexed_vars: Seq<Var>,
 }
 
@@ -181,11 +175,6 @@ pub open spec fn canonical(vi: Map<Var, Map<Key, Seq<Tok>>>) -> bool {
 /// The variable index agrees with a naive scan of the members, and is
 /// canonical.
 pub open spec fn index_agrees(m: BetaMem) -> bool {
-    index_agrees_with(m, |t: Tok, v: Var| key_of(t, v))
-}
-
-/// `index_agrees` for members whose bindings have the keys `key`.
-pub open spec fn index_agrees_with(m: BetaMem, key: spec_fn(Tok, Var) -> Option<Key>) -> bool {
     // entries only for indexed variables; no empty maps
     &&& canonical(m.var_indices)
     &&& forall|v: Var| #[trigger] m.var_indices.dom().contains(v) ==> m.indexed_vars.contains(v)
@@ -197,14 +186,14 @@ pub open spec fn index_agrees_with(m: BetaMem, key: spec_fn(Tok, Var) -> Option<
             k,
         ).no_duplicates()
     // for an indexed variable, the list for `k` holds exactly the members
-    // whose binding has key `k`
+    // that bind it to `k`
     &&& forall|v: Var, k: Key, t: Tok|
         #![trigger list_at(m.var_indices, v, k).contains(t)]
         m.indexed_vars.contains(v) ==> (list_at(m.var_indices, v, k).contains(t) <==> (
-        m.tokens.contains(t) && key(t, v) == Some(k)))
+        m.tokens.contains(t) && key_of(t, v) == Some(k)))
 }
 
-/// Models `BetaMemory::lookup_by_var` (beta.rs:223).
+/// Models `BetaMemory::lookup_by_var` (beta.rs:219).
 pub open spec fn lookup_by_var(m: BetaMem, v: Var, k: Key) -> Option<Seq<Tok>> {
     if has(m.var_indices, v, k) {
         Some(m.var_indices[v][k])
@@ -235,7 +224,7 @@ pub open spec fn insert(m: BetaMem, t: Tok) -> BetaMem {
 }
 
 /// `self.var_indices.entry(v).or_default().entry(k).or_default().push(t)`
-/// (beta.rs:245-250 and 182-187).
+/// (beta.rs:249-254 and 188-193).
 pub open spec fn push_entry(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, k: Key, t: Tok) -> Map<
     Var,
     Map<Key, Seq<Tok>>,
@@ -254,7 +243,7 @@ pub open spec fn push_entry(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, k: Key, t:
 }
 
 /// The `for &var_id in &self.indexed_vars` loop of `insert_indexed`
-/// (beta.rs:242-253), over `vars[i..]`.
+/// (beta.rs:246-257), over `vars[i..]`.
 pub open spec fn index_add(vi: Map<Var, Map<Key, Seq<Tok>>>, t: Tok, vars: Seq<Var>, i: int) -> Map<
     Var,
     Map<Key, Seq<Tok>>,
@@ -283,7 +272,7 @@ pub open spec fn insert_indexed(m: BetaMem, t: Tok) -> BetaMem {
     }
 }
 
-/// Models `BetaMemory::remove` (beta.rs:276).
+/// Models `BetaMemory::remove` (beta.rs:263).
 pub open spec fn remove(m: BetaMem, t: Tok) -> BetaMem {
     BetaMem {
         tokens: os_remove(m.tokens, t),
@@ -291,7 +280,7 @@ pub open spec fn remove(m: BetaMem, t: Tok) -> BetaMem {
     }
 }
 
-/// The loop body of `remove_indexed` for one variable (beta.rs:287-303).
+/// The loop body of `remove_indexed` for one variable (beta.rs:278-296).
 pub open spec fn index_remove_one(vi: Map<Var, Map<Key, Seq<Tok>>>, t: Tok, v: Var) -> Map<
     Var,
     Map<Key, Seq<Tok>>,
@@ -336,13 +325,13 @@ pub open spec fn index_remove(vi: Map<Var, Map<Key, Seq<Tok>>>, t: Tok, vars: Se
     }
 }
 
-/// Models `BetaMemory::remove_indexed` (beta.rs:284).
+/// Models `BetaMemory::remove_indexed` (beta.rs:271).
 pub open spec fn remove_indexed(m: BetaMem, t: Tok) -> BetaMem {
     let m1 = remove(m, t);
     BetaMem { var_indices: index_remove(m1.var_indices, t, m1.indexed_vars, 0), ..m1 }
 }
 
-/// Models `BetaMemory::clear` (beta.rs:479).
+/// Models `BetaMemory::clear` (beta.rs:470).
 pub open spec fn clear(m: BetaMem) -> BetaMem {
     BetaMem {
         tokens: Seq::empty(),
@@ -351,7 +340,7 @@ pub open spec fn clear(m: BetaMem) -> BetaMem {
     }
 }
 
-/// The backfill loop of `request_var_index` (beta.rs:182-198), over `tokens[i..]`.
+/// The backfill loop of `request_var_index` (beta.rs:181-194), over `tokens[i..]`.
 pub open spec fn backfill(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, tokens: Seq<Tok>, i: int) -> Map<
     Var,
     Map<Key, Seq<Tok>>,
@@ -370,7 +359,7 @@ pub open spec fn backfill(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, tokens: Seq<
     }
 }
 
-/// Models `BetaMemory::request_var_index` (beta.rs:175).
+/// Models `BetaMemory::request_var_index` (beta.rs:174).
 pub open spec fn request_var_index(m: BetaMem, v: Var) -> BetaMem {
     if m.indexed_vars.contains(v) {
         m
@@ -383,39 +372,13 @@ pub open spec fn request_var_index(m: BetaMem, v: Var) -> BetaMem {
     }
 }
 
-/// Models `BetaMemory::request_var_index_empty` (beta.rs:202); the `assert!`
+/// Models `BetaMemory::request_var_index_empty` (beta.rs:198); the `assert!`
 /// becomes a precondition.
 pub open spec fn request_var_index_empty(m: BetaMem, v: Var) -> BetaMem {
     if !m.indexed_vars.contains(v) {
         BetaMem { indexed_vars: m.indexed_vars.push(v), ..m }
     } else {
         m
-    }
-}
-
-/// Models `BetaMemory::index_late_binding` (beta.rs:260) with the value that `t`
-/// is about to gain for `v`.
-pub open spec fn index_late_binding(m: BetaMem, t: Tok, v: Var) -> BetaMem {
-    if !m.indexed_vars.contains(v) {
-        m
-    } else {
-        match key_of(t, v) {
-            Some(k) => BetaMem { var_indices: push_entry(m.var_indices, v, k, t), ..m },
-            None => m,
-        }
-    }
-}
-
-/// The `for token_id in tokens` loop of `bind_late_values` (rete/install.rs:217-240)
-/// over the members `m.tokens[i..]`, oldest first. A member without a value to
-/// bind (`continue`) has no key for `v`.
-pub open spec fn bind_late(m: BetaMem, v: Var, i: int) -> BetaMem
-    decreases m.tokens.len() - i,
-{
-    if i < 0 || i >= m.tokens.len() {
-        m
-    } else {
-        bind_late(index_late_binding(m, m.tokens[i], v), v, i + 1)
     }
 }
 
@@ -704,7 +667,7 @@ pub proof fn lemma_index_remove(vi: Map<Var, Map<Key, Seq<Tok>>>, t: Tok, vars: 
     }
 }
 
-/// Models `SmallVec::retain(|tid| *tid != token_id)` (beta.rs:291): keeps
+/// Models `SmallVec::retain(|tid| *tid != token_id)` (beta.rs:282): keeps
 /// every other element, in order.
 pub open spec fn without(s: Seq<Tok>, t: Tok) -> Seq<Tok>
     decreases s.len(),
@@ -952,7 +915,7 @@ pub proof fn theorem_remove_indexed_index(m: BetaMem, t: Tok)
     }
 }
 
-/// Backfilling `v` over `tokens[i..]` (beta.rs:182-198) lists exactly the
+/// Backfilling `v` over `tokens[i..]` (beta.rs:181-194) lists exactly the
 /// tokens of `tokens[i..]` whose key for `v` is `k`, after what was already
 /// there, and leaves other variables alone.
 pub proof fn lemma_backfill(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, tokens: Seq<Tok>, i: int)
@@ -1207,100 +1170,6 @@ pub proof fn theorem_request_var_index_empty(m: BetaMem, v: Var)
             assert(r.indexed_vars[j] == w);
         }
         assert forall|k: Key, x: Tok| !(#[trigger] list_at(m.var_indices, v, k).contains(x)) by {}
-    }
-}
-
-/// Binding `v` late does to the index what a request for it would.
-pub proof fn lemma_bind_late(m: BetaMem, v: Var, i: int)
-    requires
-        0 <= i <= m.tokens.len(),
-    ensures
-        bind_late(m, v, i) == (if m.indexed_vars.contains(v) {
-            BetaMem { var_indices: backfill(m.var_indices, v, m.tokens, i), ..m }
-        } else {
-            m
-        }),
-    decreases m.tokens.len() - i,
-{
-    if i < m.tokens.len() {
-        lemma_bind_late(index_late_binding(m, m.tokens[i], v), v, i + 1);
-    }
-}
-
-/// An index that agrees with the bindings `before` agrees with the ones that
-/// also bind `v` once every member has gone through `index_late_binding`.
-pub proof fn theorem_bind_late_index(
-    m: BetaMem,
-    v: Var,
-    before: spec_fn(Tok, Var) -> Option<Key>,
-)
-    requires
-        wf(m),
-        index_agrees_with(m, before),
-        forall|t: Tok| #[trigger] m.tokens.contains(t) ==> before(t, v) is None,
-        forall|t: Tok, w: Var|
-            m.tokens.contains(t) && w != v ==> #[trigger] key_of(t, w) == before(t, w),
-    ensures
-        index_agrees(bind_late(m, v, 0)),
-        bind_late(m, v, 0).tokens == m.tokens,
-        bind_late(m, v, 0).indexed_vars == m.indexed_vars,
-{
-    let r = bind_late(m, v, 0);
-    let vi = m.var_indices;
-    lemma_bind_late(m, v, 0);
-    if m.indexed_vars.contains(v) {
-        assert forall|k: Key| #[trigger] list_at(vi, v, k) == Seq::<Tok>::empty() by {
-            if has(vi, v, k) {
-                let x = list_at(vi, v, k)[0];
-                assert(list_at(vi, v, k).contains(x));
-                assert(m.tokens.contains(x) && before(x, v) == Some(k));
-            }
-        }
-        lemma_backfill(vi, v, m.tokens, 0);
-        assert forall|w: Var| #[trigger] r.var_indices.dom().contains(w) implies r.var_indices[w].dom().len()
-            > 0 by {
-            if vi.dom().contains(w) {
-                let k = vi[w].dom().choose();
-                assert(vi[w].dom().contains(k));
-                assert(has(vi, w, k));
-                assert(has(r.var_indices, w, k));
-            } else {
-                let j = choose|j: int| 0 <= j < m.tokens.len() && #[trigger] key_of(m.tokens[j], v) is Some;
-                let k = key_of(m.tokens[j], v)->Some_0;
-                assert(key_of(m.tokens[j], v) == Some(k));
-                assert(has(r.var_indices, v, k));
-            }
-        }
-        assert forall|w: Var, k: Key| #[trigger] has(r.var_indices, w, k) implies list_at(
-            r.var_indices,
-            w,
-            k,
-        ).len() > 0 && list_at(r.var_indices, w, k).no_duplicates() by {
-            if w == v {
-                assert(list_at(vi, v, k) == Seq::<Tok>::empty());
-                let j = choose|j: int|
-                    0 <= j < m.tokens.len() && #[trigger] key_of(m.tokens[j], v) == Some(k);
-                assert(m.tokens[j] == m.tokens[j]);
-                assert(list_at(r.var_indices, v, k).contains(m.tokens[j]));
-            } else {
-                assert(has(vi, w, k));
-            }
-        }
-        assert forall|w: Var, k: Key, x: Tok| r.indexed_vars.contains(w) implies (#[trigger] list_at(
-            r.var_indices,
-            w,
-            k,
-        ).contains(x) <==> (r.tokens.contains(x) && key_of(x, w) == Some(k))) by {
-            if w == v {
-                if m.tokens.contains(x) {
-                    let j = choose|j: int| 0 <= j < m.tokens.len() && m.tokens[j] == x;
-                    assert(m.tokens[j] == x);
-                }
-            } else {
-                assert(list_at(vi, w, k).contains(x) <==> (m.tokens.contains(x) && before(x, w)
-                    == Some(k)));
-            }
-        }
     }
 }
 

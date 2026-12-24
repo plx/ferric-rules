@@ -1246,7 +1246,7 @@ pub enum Signal {
 pub struct Node {
     /// `exists`: whether a result lets a parent token pass instead of blocking it.
     pub exists: bool,
-    /// The group key of each token (`group_key`, rete/ncc.rs:14).
+    /// The group key of each token (`group_key`, rete/ncc.rs:16).
     pub key: spec_fn(Tok) -> Key,
     /// Whether the test CEs behind the condition hold (`group_passes`).
     pub pass: spec_fn(Tok) -> bool,
@@ -1327,7 +1327,7 @@ pub open spec fn pass_on(m: NccMem, p: Tok, pt: Tok) -> (NccMem, Seq<Signal>) {
     (set_passed(m, p, pt), seq![Signal::Propagate(p, pt)])
 }
 
-/// Models `ncc_left_activate` (rete/ncc.rs:49). The loop over the results repeats
+/// Models `ncc_left_activate` (rete/ncc.rs:56). The loop over the results repeats
 /// a test with a fixed answer here, so its first round decides.
 pub open spec fn left_activate(n: Node, m: NccMem, p: Tok, pt: Tok) -> (NccMem, Seq<Signal>) {
     let k = (n.key)(p);
@@ -1409,7 +1409,7 @@ pub proof fn lemma_left_activate(n: Node, m: NccMem, p: Tok, pt: Tok)
     }
 }
 
-/// Models the loop of `ncc_right_activate` (rete/ncc.rs:112) over the first `i`
+/// Models the loop of `ncc_right_activate` (rete/ncc.rs:119) over the first `i`
 /// parent tokens that `add_result` offered. `pts` names the pass-throughs.
 pub open spec fn settle_offered(
     n: Node,
@@ -1441,7 +1441,7 @@ pub open spec fn settle_offered(
     }
 }
 
-/// Models `ncc_right_activate` (rete/ncc.rs:112), where `add_result` returned
+/// Models `ncc_right_activate` (rete/ncc.rs:119), where `add_result` returned
 /// `offered`.
 pub open spec fn right_activate(
     n: Node,
@@ -1768,7 +1768,7 @@ pub proof fn lemma_right_activate(
     }
 }
 
-/// Models the loop of `withdraw_results` (rete/retract.rs:184) over one node: the
+/// Models the loop of `withdraw_results` (rete/retract.rs:189) over one node: the
 /// parent tokens that the removed results held, in the order of these.
 pub open spec fn withdraw(n: Node, m: NccMem, results: Seq<Tok>) -> (NccMem, Seq<Tok>)
     decreases results.len(),
@@ -1794,7 +1794,7 @@ pub open spec fn drop_parents(n: Node, m: NccMem, gone: Seq<Tok>) -> NccMem
     }
 }
 
-/// Models `settle_release` (rete/ncc.rs:160) for the first `i` of `released`, one after
+/// Models `settle_release` (rete/ncc.rs:167) for the first `i` of `released`, one after
 /// the other; see [`lemma_hand_over`] for a group with another result.
 pub open spec fn settle(
     n: Node,
@@ -2281,8 +2281,8 @@ pub proof fn lemma_hand_over(
     }
 }
 
-/// The result that `ncc_right_activate` (rete/ncc.rs:112) and `ncc_left_activate`
-/// (rete/ncc.rs:49) pass to `hold` is the oldest one of its group: a new result
+/// The result that `ncc_right_activate` (rete/ncc.rs:119) and `ncc_left_activate`
+/// (rete/ncc.rs:56) pass to `hold` is the oldest one of its group: a new result
 /// where it finds an open token that passes, and otherwise what `enter` returns.
 pub proof fn lemma_oldest_holds(n: Node, m: NccMem, r: Tok, p: Tok)
     requires
@@ -2611,7 +2611,7 @@ pub open spec fn has_result(m: NccMem, k: Key, r: Tok) -> bool {
     m.groups.contains_key(k) && m.groups[k].results.contains(r)
 }
 
-/// What the calls of `withdraw_result` (rete/ncc.rs:147) for `results` release:
+/// What the calls of `withdraw_result` (rete/ncc.rs:154) for `results` release:
 /// one for each that the memory still has at that time.
 pub open spec fn released_for_results(n: Node, m: NccMem, results: Seq<Tok>) -> nat
     decreases results.len(),
@@ -2629,7 +2629,7 @@ pub open spec fn released_for_results(n: Node, m: NccMem, results: Seq<Tok>) -> 
     }
 }
 
-/// What `cleanup_negative_memories_for_token` (rete.rs:2213) releases for `gone`: one
+/// What `cleanup_negative_memories_for_token` (rete.rs:2180) releases for `gone`: one
 /// for each that has entered the node and has not left it.
 pub open spec fn released_for_parents(n: Node, m: NccMem, gone: Seq<Tok>) -> nat
     decreases gone.len(),

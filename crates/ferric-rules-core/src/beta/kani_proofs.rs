@@ -228,6 +228,7 @@ fn empty_network(next_node_id: u32) -> BetaNetwork {
         next_exists_memory_id: 0,
         patterns: PatternNetwork::default(),
         late_bindings: Vec::new(),
+        terminals: HashMap::default(),
     }
 }
 

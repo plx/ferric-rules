@@ -37,7 +37,7 @@
 //!   from {0, 1}) and one slot of the fact (the integer), the model's
 //!   `evaluate_field_test` over borrowed fields == production
 //!   `evaluate_field_test` over the values `SplitView::get` is documented to
-//!   return (sequence.rs:688-699: a single field reads as its value, a
+//!   return (sequence.rs:761-770: a single field reads as its value, a
 //!   capture as the multifield of its values, a slot as the fact has it, a
 //!   selector past the fields or slots as `None`). Unwind 3.
 //! * `equal_never_matches_a_multifield`: for ANY integer key and a capture
@@ -811,7 +811,7 @@ impl Run {
 /// a slot holding a multifield), 2 and 3 captures of up to two values —
 /// between the model (`evaluate_field_test` over borrowed fields) and
 /// production `evaluate_field_test` over the values `SplitView::get` is
-/// documented to return (sequence.rs:688-699: a single field reads as its
+/// documented to return (sequence.rs:761-770: a single field reads as its
 /// value, a capture as the multifield of its values, a selector past the
 /// placed fields as `None`). The fact has one slot, 0, with the scalar
 /// integer, which a template selector reads.
@@ -903,7 +903,7 @@ fn equal_semantics_refine_production() {
 /// a scalar slot holding a multifield when it is true — of the values in
 /// `run`: the model (`evaluate_field_test` over the borrowed field) and
 /// production `evaluate_field_test` (over the multifield value a capture
-/// reads as, sequence.rs:551-554 and :602) agree, and neither matches.
+/// reads as, sequence.rs:761-770 and :815) agree, and neither matches.
 /// Returns whether the multifield holds exactly `[key]`.
 fn check_equal_on_multifield(key: i64, run: Run, scalar: bool) -> bool {
     let model_values = run.model();
