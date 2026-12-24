@@ -247,11 +247,13 @@ impl Engine {
     }
 
     /// Define `construct`, or set it aside if a callable it lacks is still to
-    /// come.
+    /// come. The relations it names are declared, after the first `declared`
+    /// declarations.
     pub(crate) fn define_or_defer(
         &mut self,
         construct: CallingConstruct,
         module: ModuleId,
+        declared: usize,
         load: &mut SourceLoad<'_>,
     ) -> Result<(), LoadError> {
         let form = load.forward.form;
@@ -261,6 +263,7 @@ impl Engine {
                 module,
                 construct,
             },
+            declared,
             load,
         )
     }
@@ -268,6 +271,7 @@ impl Engine {
     fn define_deferred(
         &mut self,
         deferred: Deferred,
+        declared: usize,
         load: &mut SourceLoad<'_>,
     ) -> Result<(), LoadError> {
         let budget = load.expansion_budget;
@@ -281,6 +285,7 @@ impl Engine {
                 Ok(())
             }
             Err(error) => {
+                self.forget_unread(deferred.construct.source(), deferred.module, declared);
                 self.set_aside(deferred, &mut load.forward).ok_or(error)?;
                 // Its conditions are charged when it is defined.
                 load.expansion_budget = budget;
@@ -324,15 +329,26 @@ impl Engine {
         // The callables may call each other. Declare them all, then withdraw
         // those that still lack a callee until the rest agree. Callees mostly
         // follow their callers, so checking backwards settles a chain of
-        // rejections in one pass.
-        let mut declared: Vec<_> = released
-            .iter()
-            .map(|deferred| {
-                self.declare_callable(deferred.callable()?, deferred.module)
-                    .ok()
-            })
-            .collect();
+        // rejections in one pass. The relations they name are declared until
+        // then as well, as if they had been written here.
+        let relations = self.template_declarations.len();
         let mut withdrawn = Vec::new();
+        let mut declared: Vec<_> = Vec::with_capacity(released.len());
+        for (index, deferred) in released.iter().enumerate() {
+            let Deferred {
+                construct, module, ..
+            } = deferred;
+            declared.push(match self.declare_relations(construct.source(), *module) {
+                Ok(()) => deferred
+                    .callable()
+                    .and_then(|callable| self.declare_callable(callable, *module).ok()),
+                // One can have become a conflict in the meantime.
+                Err(error) => {
+                    withdrawn.push((index, error));
+                    None
+                }
+            });
+        }
         loop {
             let settled = withdrawn.len();
             for index in (0..released.len()).rev() {
@@ -351,6 +367,7 @@ impl Engine {
                 break;
             }
         }
+        self.withdraw_declarations(relations);
 
         let mut released: Vec<_> = released.into_iter().map(Some).collect();
         let withdrawn: Vec<_> = withdrawn
@@ -374,6 +391,8 @@ impl Engine {
         }
         // These no longer take effect, but still have to be valid.
         for deferred in outdated {
+            let relations = self.template_declarations.len();
+            let _ = self.declare_relations(deferred.construct.source(), deferred.module);
             let checked = match &deferred.construct {
                 CallingConstruct::Callable(callable) => {
                     self.validate_callable(callable, deferred.module)
@@ -382,6 +401,7 @@ impl Engine {
                     self.validate_rule_action_callables(rule, deferred.module)
                 }
             };
+            self.withdraw_declarations(relations);
             if let Err(error) = checked {
                 self.resume_one(deferred, Some(error), load);
             }
@@ -397,7 +417,12 @@ impl Engine {
         load: &mut SourceLoad<'_>,
     ) {
         let outcome = match rejection {
-            None => self.define_deferred(deferred, load),
+            None => {
+                let declared = self.template_declarations.len();
+                let source = deferred.construct.source();
+                self.reading(source, deferred.module, |_| Ok(()))
+                    .and_then(|()| self.define_deferred(deferred, declared, load))
+            }
             Some(error) => self.set_aside(deferred, &mut load.forward).ok_or(error),
         };
         // The previous function was dropped when this one was set aside.

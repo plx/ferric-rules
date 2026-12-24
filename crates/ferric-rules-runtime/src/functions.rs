@@ -238,12 +238,21 @@ impl UserFunction {
     /// How many arguments a call takes, in the words of CLIPS, unless it takes
     /// `count`.
     pub(crate) fn count_mismatch(&self, count: usize) -> Option<String> {
-        let required = self.parameters.len();
-        if self.wildcard_parameter.is_some() {
-            (count < required).then(|| format!("at least {required}"))
-        } else {
-            (count != required).then(|| format!("exactly {required}"))
-        }
+        count_mismatch(&self.parameters, self.wildcard_parameter.is_some(), count)
+    }
+}
+
+/// [`UserFunction::count_mismatch`] for the parameters of a definition.
+pub(crate) fn count_mismatch(
+    parameters: &[String],
+    wildcard: bool,
+    count: usize,
+) -> Option<String> {
+    let required = parameters.len();
+    if wildcard {
+        (count < required).then(|| format!("at least {required}"))
+    } else {
+        (count != required).then(|| format!("exactly {required}"))
     }
 }
 

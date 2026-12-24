@@ -284,9 +284,7 @@ fn dynamic_source(
     let expression = match ctx.engine.prepare_eval_expression(&expression, module) {
         Ok(expression) => std::sync::Arc::new(expression),
         // Of its other parse errors, CLIPS's assert-string goes on after this one.
-        Err(LoadError::Compile(reason))
-            if name != "eval" && reason.starts_with("[CSTRCPSR3] ") =>
-        {
+        Err(LoadError::Compile(reason)) if name != "eval" && reason.starts_with("[CSTRCPSR3] ") => {
             let conflict = Engine::definition_notice(&reason).unwrap_or(&reason);
             evaluator::notice(ctx, format!("\n{conflict}\n"));
             return Ok(boolean(ctx, false));

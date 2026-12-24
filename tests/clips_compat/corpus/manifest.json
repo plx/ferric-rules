@@ -18500,6 +18500,30 @@
         "deffunction",
         "defgeneric"
       ]
+    },
+    {
+      "path": "modules/528_rejected_command_declares_until_error.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "eval",
+        "runtime-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(set-current-module A)",
+        "(assert (one 1) (t (n (nofun))) (two 1))",
+        "(eval \"(progn (assert (three 1)) (nth$ (assert (four 1))) (assert (five 1)))\")",
+        "(printout t (get-deftemplate-list) crlf)",
+        "(deftemplate B::two (slot n))",
+        "(assert (two (n 2)))",
+        "(defrule B::use (two (n ?x)) => (printout t \"B uses \" ?x crlf))",
+        "(focus B)",
+        "(run)"
+      ]
     }
   ]
 }

@@ -2457,8 +2457,9 @@ mod tests {
         let expected = [
             "template `bar` is not visible from module `C`",
             "template `yak` is not visible from module `B`",
-            "template `yak` is not visible from module `A`",
-            "template `bar` is not visible from module `A`",
+            // B and C import from A, so CLIPS finds a conflict in these two.
+            "[CSTRCPSR3] Cannot define implied deftemplate yak because",
+            "[CSTRCPSR3] Cannot define implied deftemplate bar because",
         ];
         assert_eq!(compile_messages.len(), expected.len());
         for want in expected {

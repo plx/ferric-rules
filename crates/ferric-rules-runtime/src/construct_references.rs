@@ -266,7 +266,13 @@ impl Engine {
 
     /// Whether `call`, written in `module`, names the deffunction `name` of
     /// `owner`. A local callable hides an imported one.
-    fn call_reaches(&self, call: &str, module: ModuleId, owner: ModuleId, name: &str) -> bool {
+    pub(crate) fn call_reaches(
+        &self,
+        call: &str,
+        module: ModuleId,
+        owner: ModuleId,
+        name: &str,
+    ) -> bool {
         match crate::parse_qualified_name(call) {
             Ok(crate::QualifiedName::Qualified {
                 module: target,
@@ -363,7 +369,7 @@ impl Engine {
             .min_by_key(|(_, span)| span.start.offset)
     }
 
-    fn sees_global(&self, name: &str, module: ModuleId) -> bool {
+    pub(crate) fn sees_global(&self, name: &str, module: ModuleId) -> bool {
         let visible = |owner: ModuleId, name: &str| {
             self.module_registry
                 .is_construct_visible(module, owner, "defglobal", name)

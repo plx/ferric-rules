@@ -87,6 +87,7 @@ mod template_defaults;
 mod template_identity;
 mod template_reload;
 pub(crate) mod templates;
+mod unread_source;
 mod value_print;
 mod variable_validation;
 

@@ -353,6 +353,18 @@ impl Engine {
         self.template_declarations.push((module, local.to_owned()));
     }
 
+    /// Take back all declarations after the first `kept`.
+    pub(crate) fn withdraw_declarations(&mut self, kept: usize) {
+        for (module, name) in self.template_declarations.drain(kept..) {
+            if let Some(owners) = self.template_declaration_owners.get_mut(&name) {
+                owners.retain(|owner| *owner != module);
+                if owners.is_empty() {
+                    self.template_declaration_owners.remove(&name);
+                }
+            }
+        }
+    }
+
     /// Whether `module` declares the template or relation `local`, or imports it.
     fn declares_template(&self, module: ModuleId, local: &str) -> bool {
         self.template_declaration_owners

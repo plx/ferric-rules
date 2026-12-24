@@ -161,6 +161,186 @@ fn a_host_assertion_declares_only_a_new_relation() {
     );
 }
 
+#[test]
+#[allow(clippy::too_many_lines)] // One table of sources.
+fn a_rejected_construct_declares_the_relations_before_the_error() {
+    // The relations are those that CLIPS 6.30 lists after the same source.
+    for (source, relations) in [
+        (
+            "(defrule r (a 1) => (assert (b 1)) (prinout t x) (assert (c 1)))",
+            "a b",
+        ),
+        ("(defrule r (a ?x&:(nofun ?x)) (b 1) =>)", "a"),
+        ("(defrule r (a 1) (p 1) (b 1) =>)", "a"),
+        ("(defrule r (a 1) (p (t 1)) (b 1) =>)", "a"),
+        ("(defrule r (a 1) (p (s 1 2)) (b 1) =>)", "a"),
+        ("(defrule r (a 1) (b (s 1)) (c 1) =>)", "a b"),
+        ("(defrule r (a 1) (b $?x&y) (c 1) =>)", "a b"),
+        ("(defrule r (a 1) (p (s ?x&$?y)) (b 1) =>)", "a"),
+        ("(defrule r (a 1) (b y&z) (c 1) =>)", "a b c"),
+        ("(defrule r (a 1) (MAIN::b (s 1)) (c 1) =>)", "a"),
+        ("(defrule r (a 1) (MAIN::b 1) (c 1) => (nofun))", "a"),
+        (
+            "(deffunction f () (assert (a 1)) (assert (MAIN::b 1)) (assert (c 1)) (nofun))",
+            "a",
+        ),
+        (
+            "(defrule r (a 1) => (assert (b (nth$ (assert (c 1))))) (assert (d 1)))",
+            "a b c",
+        ),
+        ("(defrule r (a 1) => (printout t ?x) (assert (b 1)))", "a b"),
+        (
+            "(defrule r (a 1) => (printout t ?*x*) (assert (b 1)))",
+            "a b",
+        ),
+        ("(defrule r (a 1) => (break) (assert (b 1)))", "a"),
+        ("(defrule r (a 1) (test (return 1)) (b 1) =>)", "a"),
+        (
+            "(defrule r (declare (salience (nofun (assert (a 1))))) (b 1) =>)",
+            "",
+        ),
+        (
+            "(deffunction f () (assert (a 1)) (one) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f (?x) (assert (a 1)) (f) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (assert (a 1)) (f) (nofun) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (loop-for-count (?i 2) (bind ?i 1)) (assert (a 1)))",
+            "",
+        ),
+        (
+            "(deffunction f () (do-for-fact ((?f p)) TRUE (bind ?f 1)) (assert (a 1)))",
+            "",
+        ),
+        (
+            "(deffunction f () (bind ?*x* (assert (a 1))) (assert (b 1)))",
+            "",
+        ),
+        ("(deffunction f () (modify 1 (s 2)) (assert (a 1)))", ""),
+        (
+            "(deffunction f () (any-factp ((?f q)) TRUE) (assert (q 1)))",
+            "",
+        ),
+        ("(deffunction g () (assert (a 1)))", ""),
+        (
+            "(defmethod m ((?x INTEGER (nofun)) (?y (assert (a 1)))) (assert (b 1)))",
+            "",
+        ),
+        (
+            "(defmethod m ((?x INTEGER (assert (a 1))) (?y (> ?z 1))) (assert (b 1)))",
+            "a",
+        ),
+        ("(defmethod g 2 ((?x INTEGER)) (assert (a 1)))", ""),
+        ("(deffacts d (a 1) (p (t 1)) (b 1))", "a"),
+        ("(deffacts d (a 1) (p (i x)) (b 1))", "a"),
+        ("(deffacts d (a 1) (p (m = 3)) (b 1))", "a"),
+        ("(deffacts d (a 1) (NO::b 1) (c 1))", "a"),
+        ("(deffacts d (a ?x) (b 1))", "a b"),
+        (
+            "(defglobal ?*g* = (assert (a 1)) ?*h* = (nofun) ?*i* = (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deftemplate t (slot s (default (nofun))) (slot u (default-dynamic (assert (a 1)))))",
+            "",
+        ),
+        ("(assert (a 1) (p (i x)) (b 1))", "a"),
+        (
+            "(deffunction f () (assert (p (m =(+ 1 2)))) (assert (a 1)) (assert (p (m = 3))) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(defrule r (a 1) => (assert (b 1) (NO::c 1)) (assert (d 1)))",
+            "a b",
+        ),
+        (
+            "(defmethod m ((?x INTEGER (assert (a 1)))) (assert (NO::b 1)) (assert (c 1)))",
+            "a",
+        ),
+        (
+            "(defglobal ?*g* = (progn (assert (a 1)) (assert (NO::b 1)) (assert (c 1))))",
+            "a",
+        ),
+        ("(assert (a 1) (NO::b 1) (c 1))", "a"),
+    ] {
+        let mut engine = engine(
+            "(deftemplate p (slot s) (slot i (type INTEGER)) (multislot m))
+             (deffunction one (?x) ?x)
+             (defmethod g 1 ((?x INTEGER)) 1)",
+        );
+        let errors = errors(&mut engine, source);
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(
+            print(
+                &mut engine,
+                "(delete-member$ (get-deftemplate-list) initial-fact p)"
+            ),
+            format!("({relations})"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_relation_after_an_error_does_not_conflict() {
+    let mut engine = Engine::new(EngineConfig::default());
+    let errors = errors(
+        &mut engine,
+        "(defmodule A (export ?ALL))
+         (defmodule B (import A ?ALL))
+         (defrule A::r (go) => (prinout t x) (assert (q 1)))
+         (deftemplate B::q (slot s))
+         (deffacts B::d (q (s 1)))
+         (defrule B::b (declare (auto-focus TRUE)) (q (s ?x)) => (printout t ?x))",
+    );
+    assert!(
+        matches!(errors.as_slice(), [error] if error.contains("[EXPRNPSR3]")),
+        "{errors:?}"
+    );
+    assert_eq!(
+        print(&mut engine, "(get-deftemplate-list *)"),
+        "(MAIN::initial-fact A::go B::q)"
+    );
+    engine.clear_output_channel("t");
+    engine.reset().unwrap();
+    engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(engine.get_output("t"), Some("1"));
+}
+
+#[test]
+fn a_construct_that_waits_declares_relations_when_it_is_defined() {
+    // Until `later` comes, the engine is as CLIPS leaves it after rejecting `f`.
+    let modules = "(defmodule A (export ?ALL)) (defmodule B (import A ?ALL))";
+    let waiting = "(deffunction A::f () (assert (go 1)) (later) (assert (q 1))
+                     (any-factp ((?x q)) TRUE))";
+    let mut engine = engine(&format!(
+        "{modules} {waiting} (deftemplate A::t (slot s)) (deffunction A::later () 1)"
+    ));
+    assert_eq!(print(&mut engine, "(get-deftemplate-list)"), "(go t q)");
+
+    let mut engine = Engine::new(EngineConfig::default());
+    let source =
+        format!("{modules} {waiting} (deftemplate B::q (slot s)) (deffunction A::later () 1)");
+    assert_refused(&mut engine, &source, "implied deftemplate q");
+    assert_eq!(
+        print(&mut engine, "(get-deftemplate-list *)"),
+        "(MAIN::initial-fact A::go B::q)"
+    );
+
+    // Another definition of `f` replaces the one that waits.
+    let mut engine = Engine::new(EngineConfig::default());
+    let source = format!("{modules} {waiting} (deffunction A::f () 2) (deffunction A::later () 1)");
+    engine.load_str(&source).unwrap();
+    assert_eq!(print(&mut engine, "(get-deftemplate-list)"), "(go)");
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn a_restored_engine_finds_the_same_conflicts() {
