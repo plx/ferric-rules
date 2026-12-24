@@ -22,8 +22,8 @@ const MAX_CUTS: usize = 8;
 /// which the part ends. The forms that enclose the error have the span that they
 /// have in the source, which ends after it.
 ///
-/// Returns `None` if there is nothing to interpret, or if the error is that the
-/// form exceeds the shared nesting limit.
+/// Returns `None` if there is nothing to interpret, or if the form exceeds the
+/// shared nesting limit.
 #[must_use]
 pub fn interpret_construct_before(
     form: &SExpr,
@@ -61,8 +61,8 @@ fn interpret_before<T>(
     templates: Templates<'_>,
     interpret: impl Fn(&SExpr) -> Result<T, InterpretError>,
 ) -> Option<(T, usize)> {
-    // Cutting is recursive, and other errors are found only below the limit.
-    if error.kind == InterpretErrorKind::NestingDepthExceeded {
+    // Cutting is recursive.
+    if form.nesting_depth_violation().is_some() {
         return None;
     }
     let mut end = reading_end(error);
@@ -139,16 +139,24 @@ impl Cut<'_> {
             return None;
         };
         let mut part = Vec::new();
+        let mut in_body = false;
         for (index, item) in items.iter().enumerate() {
-            let Some(item) = self.part(item, self.role(role, items, index)) else {
+            let item_role = if in_body {
+                Role::Expression
+            } else {
+                self.role(role, items, index)
+            };
+            let Some(cut) = self.part(item, item_role) else {
                 break;
             };
-            part.push(item);
+            part.push(cut);
+            in_body = in_body || role == Role::Construct && precedes_body(items, item);
         }
         complete(role, &mut part, *span).then(|| SExpr::List(part, *span))
     }
 
-    /// The role of the item at `index` of a list.
+    /// The role of the item at `index` of a list, which is not in the body of a
+    /// construct.
     fn role(&self, list: Role, items: &[SExpr], index: usize) -> Role {
         let head = items[0].as_symbol().unwrap_or_default();
         let starts_with_variable = |item: &SExpr| {
@@ -158,11 +166,8 @@ impl Cut<'_> {
         match list {
             Role::Construct => match head {
                 "defrule" => {
-                    let is_action = || items[..index].iter().any(|it| it.as_symbol() == Some("=>"));
                     let name = items[index].as_list().and_then(<[_]>::first);
-                    if is_action() {
-                        Role::Expression
-                    } else if name.and_then(SExpr::as_symbol) == Some("declare") {
+                    if name.and_then(SExpr::as_symbol) == Some("declare") {
                         Role::Attributes
                     } else {
                         Role::Pattern
@@ -171,15 +176,7 @@ impl Cut<'_> {
                 "deffacts" => Role::Fact,
                 "deftemplate" => Role::Attributes,
                 "defglobal" => Role::Expression,
-                "deffunction" | "defmethod" => {
-                    if items[..index].iter().any(|item| item.as_list().is_some()) {
-                        Role::Expression
-                    } else if head == "defmethod" {
-                        Role::Parameters
-                    } else {
-                        Role::Other
-                    }
-                }
+                "defmethod" => Role::Parameters,
                 _ => Role::Other,
             },
             Role::Expression => match (head, index) {
@@ -211,6 +208,16 @@ impl Cut<'_> {
             Role::Attributes => Role::Attribute,
             Role::Other => Role::Other,
         }
+    }
+}
+
+/// Whether the actions of a construct come after `item`: the `=>` of a rule, or the
+/// parameters of a callable.
+fn precedes_body(construct: &[SExpr], item: &SExpr) -> bool {
+    match construct[0].as_symbol() {
+        Some("defrule") => item.as_symbol() == Some("=>"),
+        Some("deffunction" | "defmethod") => item.as_list().is_some(),
+        _ => false,
     }
 }
 
@@ -489,6 +496,26 @@ mod tests {
             matches!(&fact.args[..], [ActionExpr::FunctionCall(slot)] if slot.name == "if" && slot.args.len() == 1),
             "{fact:?}"
         );
+    }
+
+    /// Forms can be built in code, so the error can be that of another form.
+    #[test]
+    fn a_form_beyond_the_nesting_limit_has_no_part() {
+        let parsed = parse_sexprs("(defrule r => (if)) (if)", FileId(0));
+        let [rule, call] = &parsed.exprs[..] else {
+            panic!("{parsed:?}");
+        };
+        let mut errors = interpret_constructs(&parsed.exprs[..1], &InterpreterConfig::default());
+        let rule_error = errors.errors.remove(0);
+        let call_error = interpret_action_expr(call).unwrap_err();
+        assert!(interpret_construct_before(rule, &rule_error, NONE).is_some());
+
+        let mut deep = call.clone();
+        for _ in 0..100_000 {
+            deep = SExpr::List(vec![deep], rule.span());
+        }
+        assert!(interpret_action_expr_before(&deep, &call_error, NONE).is_none());
+        assert!(interpret_construct_before(&deep, &rule_error, NONE).is_none());
     }
 
     fn arb_form() -> impl Strategy<Value = String> {
