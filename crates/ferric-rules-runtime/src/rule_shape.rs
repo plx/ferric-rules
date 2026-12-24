@@ -737,7 +737,7 @@ mod tests {
     fn normalized_ce_variants_retain_individual_reference_scores() {
         for (lhs, expected) in [
             ("(or (u ?) (u 1&1))", vec![1, 3]),
-            ("(or (not (test FALSE)) (test TRUE))", vec![1, 1]),
+            ("(or (not (test (eq 1 2))) (test (eq 1 1)))", vec![2, 2]),
             ("(or (exists (test (> 1 0))) (u ?))", vec![2, 1]),
             ("(not (or (a) (b)))", vec![2]),
             ("(not (not (or (a) (b))))", vec![2]),

@@ -1,0 +1,6 @@
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for function calls.
+
+ERROR:
+(defrule MAIN::bad
+   (test TRUE

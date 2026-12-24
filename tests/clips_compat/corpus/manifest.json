@@ -17139,6 +17139,193 @@
         "compile-time-validation"
       ],
       "error": "load"
+    },
+    {
+      "path": "modules/522_unknown_export_type_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/522_unknown_import_type_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/522_export_type_without_names_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/522_name_after_export_wildcard_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/522_import_wildcard_after_name_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/522_port_specifications_accepted.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "build",
+        "get-current-module"
+      ]
+    },
+    {
+      "path": "patterns/522_wildcard_before_ampersand_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "wildcard",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_wildcard_before_pipe_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "wildcard",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_wildcard_after_variable_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "wildcard",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_negated_wildcard_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "wildcard",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_double_negation_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "wildcard",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_negated_slot_wildcard_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "wildcard",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_test_of_a_constant_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "test",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_test_of_a_variable_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "test",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_test_with_two_calls_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "test",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/522_while_with_a_bare_atom_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "while",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/522_while_without_a_body_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "while",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/522_count_loop_with_a_bare_atom_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "loop-for-count",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/522_count_loop_without_a_range_or_do_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "loop-for-count",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/522_loop_bodies_accepted.clp",
+      "level": "boundary",
+      "covers": [
+        "while",
+        "loop-for-count",
+        "progn$",
+        "foreach"
+      ]
     }
   ]
 }

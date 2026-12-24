@@ -195,8 +195,8 @@ fn every_body_rejects_a_variable_it_does_not_define() {
         ("(do-for-fact ((?f p)) TRUE (modify ?f (n ?z)))", "z"),
         ("(if FALSE then ?z)", "z"),
         ("(switch 1 (case ?z then 1))", "z"),
-        ("(loop-for-count (?i 1 ?i) 1)", "i"),
-        ("(loop-for-count (?i 1 2) 1) (printout t ?i)", "i"),
+        ("(loop-for-count (?i 1 ?i) do 1)", "i"),
+        ("(loop-for-count (?i 1 2) do 1) (printout t ?i)", "i"),
         ("(progn$ (?i (create$ a)) 1) (printout t ?i)", "i"),
         (
             "(printout t ?i-index) (progn$ (?i (create$ a)) 1)",

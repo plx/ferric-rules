@@ -1,0 +1,7 @@
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for while function.
+
+ERROR:
+(defrule MAIN::bad
+   =>
+   (while FALSE)

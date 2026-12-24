@@ -213,6 +213,20 @@
         "duplicate slot `x` in template pattern"
       ],
       "note": "CLIPS 6.30 also rejects a slot that appears twice in one pattern (PRNTUTIL5)."
+    },
+    "co-modulprt-07.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "nothing can follow ?ALL or ?NONE"
+      ],
+      "note": "CLIPS rejects both export specifications."
+    },
+    "t63x-modulprt-07.clp": {
+      "category": "intentional-invalid-fixture",
+      "contains": [
+        "nothing can follow ?ALL or ?NONE"
+      ],
+      "note": "CLIPS rejects both export specifications."
     }
   }
 }

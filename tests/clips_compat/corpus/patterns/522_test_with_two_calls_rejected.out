@@ -1,0 +1,6 @@
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for test conditional element.
+
+ERROR:
+(defrule MAIN::bad
+   (test (eq 1 1)(

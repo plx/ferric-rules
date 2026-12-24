@@ -337,7 +337,7 @@ including all commonly used conditional elements and RHS actions.
 |----|--------|-------|
 | Ordered pattern | `(fact-name ?x ?y)` | Positional field matching |
 | Template pattern | `(template (slot-name ?v))` | Slot-based matching |
-| test | `(test (expr))` | Boolean guard expression |
+| test | `(test (expr))` | Boolean guard expression: exactly one function call |
 | not | `(not (pattern))` | Single-pattern negation |
 | exists | `(exists (pattern))` | Fires once when any match exists |
 | forall | `(forall (P) (Q))` | Universal quantification |
@@ -375,7 +375,8 @@ including all commonly used conditional elements and RHS actions.
 
 Precedence is `~` > `&` > `|`, except that a leading `?x&` binds over the
 rest of the field: `?x&a|b` means `?x&(a|b)`. Variables used inside
-alternatives must already be bound.
+alternatives must already be bound. As in CLIPS, the wildcards `?` and `$?` are
+whole fields, so `?&~1`, `~?` and `?x&?` are errors, and so is a second `~`.
 
 ### Predicate and return-value constraints
 
@@ -768,8 +769,8 @@ activation order and the blocker history used for future activations.
 | `reset` | Reset working memory and globals immediately, preserving current execution and printed output; return no value |
 | `clear` | During execution, retract all facts and refuse construct removal; continue execution and return no value |
 | `if`/`then`/`else` | Conditional execution; an unmatched condition without `else` returns `FALSE`. As in every condition, only the symbol `FALSE` is false: a void result is true |
-| `while` | Conditional loop with `do`; returns `FALSE` and shares the configured per-activation action-loop budget |
-| `loop-for-count` | Inclusive count loop with a bare literal, variable, or expression bound, or `(?i end)` / `(?i start end)`; returns `FALSE` and shares the configured per-activation action-loop budget |
+| `while` | Conditional loop with `do`, which is optional if a function call follows; returns `FALSE` and shares the configured per-activation action-loop budget |
+| `loop-for-count` | Inclusive count loop with a bare literal, variable, or expression bound, or `(?i end)` / `(?i start end)`, and a `do` as for `while`; returns `FALSE` and shares the configured per-activation action-loop budget |
 | `progn$` / `foreach` | Multifield iteration with element and index binding, or without either as `(progn$ <expression> <action>*)`; returns the last body value, `FALSE` for an empty collection, or no value after `break`; a value that is not a multifield is an error |
 | `switch`/`case`/`default` | Multi-branch dispatch; an unmatched value without `default` returns `FALSE` |
 | `break` | Exit the nearest enclosing loop or action fact query and continue after it |
@@ -1712,7 +1713,10 @@ visibility, and focus-stack-driven execution.
 - `(import <module> <construct-type> <name>)` -- import a specific construct
 
 Supported construct types for import/export: `deftemplate`, `deffunction`,
-`defglobal`, `defgeneric`.
+`defglobal`, `defgeneric`. Ferric has no classes, but accepts `defclass` there, as
+CLIPS does. `?NONE` stands for no construct. Another type, a type without a name,
+`?ALL` or `?NONE`, and anything beside `?ALL` or `?NONE` reject the `defmodule`,
+which then does not become current.
 
 ### Module-Qualified Names
 

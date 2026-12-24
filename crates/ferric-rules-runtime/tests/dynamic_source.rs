@@ -84,7 +84,7 @@ fn dynamic_source_retains_effect_restrictions_and_loop_limits() {
     config.max_action_loop_iterations = 3;
     let mut engine = Engine::new(config);
     engine
-        .load_str(r#"(defrule run => (loop-for-count 2 (eval "(loop-for-count 2 1)")))"#)
+        .load_str(r#"(defrule run => (loop-for-count 2 (eval "(loop-for-count 2 do 1)")))"#)
         .unwrap();
     engine.reset().unwrap();
     assert_eq!(

@@ -1,0 +1,6 @@
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for defmodule export specification.
+
+ERROR:
+(defmodule C
+   (export deftemplate )

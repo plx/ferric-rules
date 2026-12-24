@@ -215,6 +215,17 @@ These used to load, and such rules could fire. CLIPS rejects them too:
   pattern `(b ?x)` never matched, but `(b ~?x)` matched every `(b ?)` and
   `(not (b ?x))` always held. Rename one of the variables or drop the comparison.
 
+- A `defmodule` with an `export` or `import` of an unknown construct type, of a type
+  without a name, or with anything beside `?ALL` or `?NONE`. Such a module used to
+  exist and to become current, so that the constructs after it were its own.
+- A wildcard next to `&` or `|` or after `~`. `~?` used to match every value. Write
+  `~1` for `?&~1`, and drop a field such as `?|6` or `~?` to a plain `?`.
+- A second `~` in one constraint, such as `~~1`.
+- A `test` of a constant or variable, or with more than one operand. The operands
+  after the first used to be ignored: write `(test (and ... ...))`.
+- A `while` or `loop-for-count` without `do` whose body is empty or starts with a
+  constant or variable. Insert `do`.
+
 A rule may now read a local above its `bind`, which was rejected before. In a
 `progn$` or `foreach` over `?x`, a rule's `(bind ?x-index ...)` no longer changes
 what the loop body reads, but sets a local that lasts after the loop. A
