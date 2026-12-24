@@ -13,6 +13,7 @@ fn engine_error_class(err: &EngineError) -> &'static str {
         EngineError::SlotNotFound { .. } => "FerricSlotNotFoundError",
         EngineError::ModuleNotFound(_) => "FerricModuleNotFoundError",
         EngineError::Encoding(_) => "FerricEncodingError",
+        EngineError::PartialMatchLimit { .. } => "FerricResourceLimitError",
         EngineError::FactTimestampExhausted(_)
         | EngineError::FactEpochExhausted
         | EngineError::FactInitialization { .. }
@@ -44,6 +45,7 @@ fn load_error_class(err: &LoadError) -> &'static str {
         | LoadError::Compile(_)
         | LoadError::Validation(_)
         | LoadError::ResourceLimit { .. } => "FerricCompileError",
+        LoadError::PartialMatchLimit { .. } => "FerricResourceLimitError",
         LoadError::Engine(error) => engine_error_class(error),
         LoadError::Io(_) => "FerricIOError",
     }

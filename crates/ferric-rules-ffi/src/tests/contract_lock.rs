@@ -164,6 +164,7 @@ fn contract_lock_error_code_discriminants_are_stable() {
     assert_eq!(FerricError::BufferTooSmall as i32, 8);
     assert_eq!(FerricError::InvalidArgument as i32, 9);
     assert_eq!(FerricError::SerializationError as i32, 10);
+    assert_eq!(FerricError::ResourceLimit as i32, 16);
     assert_eq!(FerricError::InternalError as i32, 99);
 }
 
@@ -212,6 +213,7 @@ fn contract_lock_configured_construction_all_valid_combos() {
                 string_encoding: enc,
                 strategy: strat,
                 max_call_depth: 64,
+                max_partial_matches: 0,
             };
             unsafe {
                 let engine = ferric_engine_new_with_config(&config);
@@ -232,6 +234,7 @@ fn contract_lock_invalid_config_produces_null_and_global_error() {
         string_encoding: 0xFF,
         strategy: FerricConflictStrategy::Depth.as_raw(),
         max_call_depth: 64,
+        max_partial_matches: 0,
     };
     unsafe {
         let engine = ferric_engine_new_with_config(&config);
@@ -660,6 +663,10 @@ fn contract_lock_ferric_config_default_values() {
         "default strategy must be Depth"
     );
     assert_eq!(cfg.max_call_depth, 64, "default max_call_depth must be 64");
+    assert_eq!(
+        cfg.max_partial_matches, 0,
+        "partial matches must be unlimited by default"
+    );
 }
 
 // ---------------------------------------------------------------------------

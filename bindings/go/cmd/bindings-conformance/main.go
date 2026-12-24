@@ -378,6 +378,58 @@ func configurationIsolation() (any, error) {
 	}, nil
 }
 
+func configurationPartialMatchLimit() (any, error) {
+	source, err := fixture("partial-match-limit.clp")
+	if err != nil {
+		return nil, err
+	}
+	engine, err := withEngine(ferric.WithSource(source), ferric.WithMaxPartialMatches(4))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = engine.Close() }()
+
+	outcome := func(err error) string {
+		switch {
+		case err == nil:
+			return "accepted"
+		case errors.Is(err, ferric.ErrResourceLimit):
+			return "resource_limit"
+		default:
+			return "other_error"
+		}
+	}
+	for item := int64(1); item <= 2; item++ {
+		if _, err = engine.AssertFact("item", item); err != nil {
+			return nil, err
+		}
+	}
+	_, assertErr := engine.AssertFact("tag", int64(1))
+	_, runErr := engine.Run(context.Background())
+	facts, err := engine.FactCount()
+	if err != nil {
+		return nil, err
+	}
+	if err = engine.Reset(); err != nil {
+		return nil, err
+	}
+	for _, relation := range []string{"item", "tag"} {
+		if _, err = engine.AssertFact(relation, int64(1)); err != nil {
+			return nil, err
+		}
+	}
+	run, err := engine.Run(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"assert":            outcome(assertErr),
+		"facts":             facts,
+		"fired_after_reset": run.RulesFired,
+		"run":               outcome(runErr),
+	}, nil
+}
+
 func errorCase(caseID string) (any, error) {
 	engine, err := withEngine()
 	if err != nil {
@@ -815,6 +867,8 @@ func runCase(caseID string) (any, error) {
 		return configurationCustom()
 	case "configuration.isolation":
 		return configurationIsolation()
+	case "configuration.partial-match-limit":
+		return configurationPartialMatchLimit()
 	case "fact.lifecycle":
 		return factLifecycle()
 	case "execution.run-limits":

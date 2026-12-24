@@ -27,8 +27,8 @@ platform bundled Go distribution is deferred.
 
 The package is built around one type, `Engine`, created with `NewEngine`
 (optionally `WithSource`, `WithSnapshot`, `WithStrategy`, `WithEncoding`,
-`WithMaxCallDepth`) and released with `Close`. Engine methods serialize native
-access internally, so a single `Engine` may be used from several goroutines;
+`WithMaxCallDepth`, `WithMaxPartialMatches`) and released with `Close`. Engine
+methods serialize native access internally, so a single `Engine` may be used from several goroutines;
 for parallel work, create one `Engine` per goroutine. See the package examples
 (`example_test.go`) for typical use.
 
@@ -38,6 +38,11 @@ for parallel work, create one `Engine` per goroutine. See the package examples
 - `RunWithLimit` accepts zero for unlimited work and positive limits. Negative
   limits return a typed `InvalidArgumentError` before running.
 - `Step` fires at most one activation and reports whether a rule fired.
+- `WithMaxPartialMatches` limits the partial matches (tokens and activations)
+  held at a time; there is no limit without it. An operation that exceeds the
+  limit fails with `ErrResourceLimit`, and so does every later one that matches
+  or runs until `Reset` succeeds or `Clear` is called. Set a limit when others
+  write the rules or the facts.
 - `Serialize` / `WithSnapshot` round-trip an engine. `WithSnapshot` rejects
   nil/empty bytes, combination with `WithSource` (even an empty source), and
   explicit configuration overrides; a restored engine uses its saved

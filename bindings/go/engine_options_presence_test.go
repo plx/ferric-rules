@@ -137,6 +137,7 @@ func TestEngineOptionConstructorSelection(t *testing.T) {
 		{"depth-255", WithMaxCallDepth(255)},
 		{"depth-former-sentinel-256", WithMaxCallDepth(256)},
 		{"depth-257", WithMaxCallDepth(257)},
+		{"partial-matches", WithMaxPartialMatches(1)},
 	}
 
 	for _, tc := range tests {
@@ -173,6 +174,7 @@ func TestEngineOptionPairsAreOrderIndependent(t *testing.T) {
 		{"strategy", WithStrategy(StrategyMEA)},
 		{"encoding", WithEncoding(EncodingASCIISymbolsUTF8Strings)},
 		{"max-call-depth", WithMaxCallDepth(257)},
+		{"max-partial-matches", WithMaxPartialMatches(1)},
 		{"source", WithSource("(deffacts startup (ready))")},
 		{"snapshot", WithSnapshot([]byte("snapshot"), FormatJSON)},
 	}
@@ -202,6 +204,8 @@ func TestInvalidEngineOptionsFailBeforeNativeConstruction(t *testing.T) {
 		{"strategy", WithStrategy(Strategy(99))},
 		{"encoding", WithEncoding(Encoding(99))},
 		{"max-call-depth", WithMaxCallDepth(-1)},
+		{"max-partial-matches-negative", WithMaxPartialMatches(-1)},
+		{"max-partial-matches-zero", WithMaxPartialMatches(0)},
 	}
 	contexts := []struct {
 		name string

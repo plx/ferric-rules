@@ -181,6 +181,7 @@ func TestManualErrorTypesAndTranslations(t *testing.T) {
 		{ffi.ErrNotFound, ErrNotFound},
 		{ffi.ErrIOError, ErrIO},
 		{ffi.ErrSerializationError, ErrSerialization},
+		{ffi.ErrResourceLimit, ErrResourceLimit},
 		{ffi.ErrThreadViolation, ErrThreadViolation},
 		{ffi.ErrInvalidArgument, ErrInvalidArgument},
 	}
@@ -1212,6 +1213,7 @@ func TestPropertyErrorSentinelsAndFFIValueConversions(t *testing.T) {
 			{ffi.ErrNotFound, ErrNotFound},
 			{ffi.ErrIOError, ErrIO},
 			{ffi.ErrSerializationError, ErrSerialization},
+			{ffi.ErrResourceLimit, ErrResourceLimit},
 			{ffi.ErrThreadViolation, ErrThreadViolation},
 			{ffi.ErrInvalidArgument, ErrInvalidArgument},
 		} {

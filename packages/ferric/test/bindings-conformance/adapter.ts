@@ -16,6 +16,7 @@ import {
   FerricFactNotFoundError,
   FerricInstanceName,
   FerricParseError,
+  FerricResourceLimitError,
   FerricSymbol,
   Format,
   HaltReason,
@@ -248,6 +249,38 @@ function configurationIsolation(): unknown {
       strategy_fired: configurationStrategyFired(strategySource),
     },
   };
+}
+
+function configurationPartialMatchLimit(): unknown {
+  const engine = Engine.fromSource(fixture("partial-match-limit.clp"), {
+    maxPartialMatches: 4,
+  });
+  const outcome = (operation: () => unknown): string => {
+    try {
+      operation();
+      return "accepted";
+    } catch (error) {
+      return error instanceof FerricResourceLimitError ? "resource_limit" : "other_error";
+    }
+  };
+  try {
+    engine.assertFact("item", 1);
+    engine.assertFact("item", 2);
+    const asserted = outcome(() => engine.assertFact("tag", 1));
+    const run = outcome(() => engine.run());
+    const facts = engine.factCount;
+    engine.reset();
+    engine.assertFact("item", 1);
+    engine.assertFact("tag", 1);
+    return {
+      assert: asserted,
+      facts,
+      fired_after_reset: engine.run().rulesFired,
+      run,
+    };
+  } finally {
+    engine.close();
+  }
 }
 
 function errorCase(caseId: string): unknown {
@@ -543,6 +576,8 @@ async function runCase(caseId: string): Promise<unknown> {
       return configurationCustom();
     case "configuration.isolation":
       return configurationIsolation();
+    case "configuration.partial-match-limit":
+      return configurationPartialMatchLimit();
     case "fact.lifecycle":
       return factLifecycle();
     case "execution.run-limits":

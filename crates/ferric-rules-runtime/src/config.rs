@@ -1,8 +1,9 @@
 //! Engine configuration types.
 
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use ferric_rules_core::{ConflictResolutionStrategy, StringEncoding};
+use ferric_rules_core::{ConflictResolutionStrategy, ReteNetwork, StringEncoding};
 
 /// Default combined loop iterations and fact-query work
 /// allowed while executing one rule activation.
@@ -36,6 +37,19 @@ pub struct EngineConfig {
         serde(default = "default_max_action_loop_iterations")
     )]
     pub max_action_loop_iterations: usize,
+    /// Maximum number of partial matches held at a time, counted as the tokens
+    /// of the match network and the activations on the agenda. `None`, the
+    /// default, sets no limit, like CLIPS.
+    ///
+    /// A few conditions can match in more ways than fit in memory: three
+    /// patterns that share no variable match a thousand facts each in a billion
+    /// ways. Set a limit if others write the rules or the facts.
+    ///
+    /// An operation that needs more partial matches reports
+    /// [`EngineError::PartialMatchLimit`](crate::EngineError::PartialMatchLimit)
+    /// and leaves the engine without any: the agenda is empty, and only a
+    /// successful reset or a clear makes the engine match and run again.
+    pub max_partial_matches: Option<NonZeroUsize>,
     /// Whether structurally equivalent facts may coexist in working memory.
     ///
     /// This is interior-mutable because evaluator contexts already borrow the
@@ -73,6 +87,7 @@ impl EngineConfig {
             strategy: ConflictResolutionStrategy::default(),
             max_call_depth: 64,
             max_action_loop_iterations: DEFAULT_MAX_ACTION_LOOP_ITERATIONS,
+            max_partial_matches: None,
             fact_duplication: AtomicBool::new(false),
             action_loop_iterations_remaining: AtomicUsize::new(0),
             action_loop_budget_active: AtomicBool::new(false),
@@ -87,6 +102,7 @@ impl EngineConfig {
             strategy: ConflictResolutionStrategy::default(),
             max_call_depth: 64,
             max_action_loop_iterations: DEFAULT_MAX_ACTION_LOOP_ITERATIONS,
+            max_partial_matches: None,
             fact_duplication: AtomicBool::new(false),
             action_loop_iterations_remaining: AtomicUsize::new(0),
             action_loop_budget_active: AtomicBool::new(false),
@@ -101,6 +117,7 @@ impl EngineConfig {
             strategy: ConflictResolutionStrategy::default(),
             max_call_depth: 64,
             max_action_loop_iterations: DEFAULT_MAX_ACTION_LOOP_ITERATIONS,
+            max_partial_matches: None,
             fact_duplication: AtomicBool::new(false),
             action_loop_iterations_remaining: AtomicUsize::new(0),
             action_loop_budget_active: AtomicBool::new(false),
@@ -112,6 +129,13 @@ impl EngineConfig {
     pub fn with_strategy(mut self, strategy: ConflictResolutionStrategy) -> Self {
         self.strategy = strategy;
         self
+    }
+
+    /// Create the empty network of an engine with this configuration.
+    pub(crate) fn new_network(&self) -> ReteNetwork {
+        let mut network = ReteNetwork::with_strategy(self.strategy);
+        network.set_partial_match_limit(self.max_partial_matches);
+        network
     }
 
     /// Set the initial fact-duplication policy.
@@ -215,6 +239,7 @@ impl Clone for EngineConfig {
             strategy: self.strategy,
             max_call_depth: self.max_call_depth,
             max_action_loop_iterations: self.max_action_loop_iterations,
+            max_partial_matches: self.max_partial_matches,
             fact_duplication: AtomicBool::new(self.fact_duplication()),
             action_loop_iterations_remaining: AtomicUsize::new(
                 self.action_loop_iterations_remaining
@@ -240,6 +265,7 @@ impl From<StringEncoding> for EngineConfig {
             strategy: ConflictResolutionStrategy::default(),
             max_call_depth: 64,
             max_action_loop_iterations: DEFAULT_MAX_ACTION_LOOP_ITERATIONS,
+            max_partial_matches: None,
             fact_duplication: AtomicBool::new(false),
             action_loop_iterations_remaining: AtomicUsize::new(0),
             action_loop_budget_active: AtomicBool::new(false),

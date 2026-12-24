@@ -42,6 +42,7 @@ test("G-001 package exports error classes", () => {
   assert.strictEqual(typeof pkg.FerricSlotNotFoundError, "function");
   assert.strictEqual(typeof pkg.FerricModuleNotFoundError, "function");
   assert.strictEqual(typeof pkg.FerricEncodingError, "function");
+  assert.strictEqual(typeof pkg.FerricResourceLimitError, "function");
   assert.strictEqual(typeof pkg.FerricSerializationError, "function");
 });
 

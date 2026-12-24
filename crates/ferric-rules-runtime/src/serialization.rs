@@ -117,7 +117,7 @@ pub enum SnapshotFileError {
 pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"FERRIC\0S";
 const HEADER_LEN: usize = 52;
-const SCHEMA_VERSION: u16 = 20;
+const SCHEMA_VERSION: u16 = 21;
 
 /// Envelope codec byte. IDs 0 (bincode), 3 (`MessagePack`) and 4 (Postcard)
 /// belonged to removed codecs and must not be reused.
@@ -322,6 +322,9 @@ impl EngineSnapshotOwned {
             root_cleared: false,
             active_expression_scopes: 0,
         };
+        engine
+            .rete
+            .set_partial_match_limit(engine.config.max_partial_matches);
         // The registry is derived; restoring existing activations must not
         // synthesize focus notices or alter the saved focus stack.
         for (index, info) in engine.rule_info.iter().enumerate() {
@@ -372,8 +375,13 @@ impl Engine {
     /// Returns [`SerializationError::ExternalAddressPresent`] if the engine
     /// contains any `ExternalAddress` values (which cannot be serialized).
     /// Invalid engine invariants, persistence limits, and unsupported codec
-    /// values also produce errors. Successful writes satisfy the read limits.
+    /// values also produce errors. So does an engine that has discarded its
+    /// partial matches because they exceeded their limit, as there is nothing to
+    /// resume. Successful writes satisfy the read limits.
     pub fn serialize(&self, format: SerializationFormat) -> Result<Vec<u8>, SerializationError> {
+        if self.check_partial_match_limit().is_err() {
+            return Err(SerializationError::LimitExceeded("partial match"));
+        }
         self.validate_serializable()?;
         self.validate_restored_state()?;
 
@@ -633,6 +641,7 @@ mod tests {
     use super::*;
     use crate::config::EngineConfig;
     use crate::execution::RunLimit;
+    use std::num::NonZeroUsize;
 
     fn alter_state(
         engine: &Engine,
@@ -2045,11 +2054,13 @@ mod tests {
         }
     }
 
-    /// Source of the committed schema-20 fixture: ordered and template splits,
+    /// Source of the committed schema-21 fixture: ordered and template splits,
     /// one fired, dormant field disjunctions, and executable seed initializers.
     fn split_fixture_engine() -> Engine {
-        let mut engine =
-            Engine::with_rules(include_str!("../tests/fixtures/snapshots/schema-20.clp")).unwrap();
+        let mut config = EngineConfig::default();
+        config.max_partial_matches = NonZeroUsize::new(300);
+        let source = include_str!("../tests/fixtures/snapshots/schema-21.clp");
+        let mut engine = Engine::with_rules_config(source, config).unwrap();
         // The limited run suspends in this module and leaves MAIN current.
         engine.load_str("(defmodule FIXTURE-SUSPENDED)").unwrap();
         assert_eq!(engine.run(RunLimit::Count(1)).unwrap().rules_fired, 1);
@@ -2338,8 +2349,71 @@ mod tests {
     }
 
     #[test]
-    fn a_run_continued_after_restore_keeps_its_module() {
+    fn committed_schema_twenty_snapshot_is_explicitly_rejected() {
         let bytes = include_bytes!("../tests/fixtures/snapshots/schema-20.cbor");
+        assert!(matches!(
+            Engine::deserialize(bytes, SerializationFormat::Cbor),
+            Err(SerializationError::UnsupportedVersion(20))
+        ));
+    }
+
+    #[test]
+    fn a_restored_engine_keeps_its_limit_on_partial_matches() {
+        let exceeded = |errors: &[crate::LoadError]| {
+            matches!(
+                errors,
+                [crate::LoadError::Engine(
+                    crate::EngineError::PartialMatchLimit { limit: 300 }
+                )]
+            )
+        };
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
+        let original = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
+        let live = original.rete.partial_matches();
+        for &format in SerializationFormat::ALL {
+            let bytes = original.serialize(format).unwrap();
+            let mut restored = Engine::deserialize(&bytes, format).unwrap();
+            assert_eq!(restored.max_partial_matches(), NonZeroUsize::new(300));
+            // 201 splits, each a token and an activation.
+            let row = format!("(assert (row {}))", "x ".repeat(200));
+            assert!(exceeded(&restored.load_str(&row).unwrap_err()));
+            assert!(matches!(
+                restored.serialize(format),
+                Err(SerializationError::LimitExceeded("partial match"))
+            ));
+            restored.reset().unwrap();
+            let bytes = restored.serialize(format).unwrap();
+            verify_split_resume_after_reset(Engine::deserialize(&bytes, format).unwrap());
+        }
+
+        let with_limit = |limit: serde_json::Value| {
+            alter_state(&original, |state| {
+                state["config"]["max_partial_matches"] = limit;
+            })
+        };
+        assert!(with_limit(serde_json::json!(live)).is_ok());
+        assert!(matches!(
+            with_limit(serde_json::json!(live - 1)),
+            Err(SerializationError::InvalidState(_))
+        ));
+        assert!(matches!(
+            with_limit(serde_json::json!(0)),
+            Err(SerializationError::Decode(_))
+        ));
+        let mut unlimited = with_limit(serde_json::Value::Null).unwrap();
+        assert_eq!(unlimited.max_partial_matches(), None);
+        let row = format!("(assert (row {}))", "x ".repeat(200));
+        unlimited.load_str(&row).unwrap();
+    }
+
+    fn verify_split_resume_after_reset(mut engine: Engine) {
+        assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 9);
+        assert!(matches!(engine.get_global("seen"), Some(Value::Integer(9))));
+    }
+
+    #[test]
+    fn a_run_continued_after_restore_keeps_its_module() {
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
         let mut original = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         for &format in SerializationFormat::ALL {
             let mut restored =
@@ -2365,9 +2439,9 @@ mod tests {
     }
 
     #[test]
-    fn committed_schema_twenty_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
+    fn committed_schema_twenty_one_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
     ) {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-20.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
         let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         assert_eq!(integer_rows(&engine, "seed-number"), [[8]]);
         assert_eq!(integer_rows(&engine, "random-first"), [[71_876_166]]);
@@ -2474,7 +2548,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_evaluates_global_initializers_only_on_reset() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-20.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
         let symbol = |engine: &Engine, name: &str| match engine.get_global(name) {
             Some(Value::Symbol(symbol)) => engine.resolve_core_symbol(*symbol).unwrap().to_owned(),
             other => panic!("expected a symbol in {name}: {other:?}"),
@@ -2587,7 +2661,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_preserves_blocker_migration_order() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-20.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
         for format in SerializationFormat::ALL {
             for (relation, prefix) in [
                 ("fixture-blocker", "negative"),
@@ -2628,7 +2702,7 @@ mod tests {
             "newest\nsplit 1\nlater split 1\nsplit 2\nlater split 2\nsplit 3\nlater split 3\n",
         ]
         .concat();
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-20.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
         for &format in SerializationFormat::ALL {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             engine.run(RunLimit::Unlimited).unwrap();
@@ -2785,7 +2859,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_restores_auto_focus_and_resolved_salience() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-20.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
         let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         engine.run(RunLimit::Unlimited).unwrap();
         assert!(engine.get_focus_stack().is_empty());
@@ -2806,7 +2880,7 @@ mod tests {
     fn committed_snapshot_retains_specificity_and_absent_recency_positions() {
         use ferric_rules_core::{Agenda, ConflictResolutionStrategy};
 
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-20.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
         for (strategy, expected) in [
             (
                 ConflictResolutionStrategy::Lex,
@@ -2836,7 +2910,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_retains_the_functions_and_offsets_of_native_comparisons() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-20.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -2855,7 +2929,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_retains_the_addresses_that_later_patterns_join_on() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-20.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -2882,7 +2956,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_keeps_what_the_pattern_network_found() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-20.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -3085,7 +3159,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_resumes_dynamic_queries_and_typed_lhs_without_evaluation_on_restore() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-20.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-21.cbor");
         for &format in SerializationFormat::ALL {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 8);
@@ -3209,11 +3283,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "regenerates the committed schema-20 fixture; run explicitly after a schema change"]
-    fn regenerate_schema_twenty_fixture() {
+    #[ignore = "regenerates the committed schema-21 fixture; run explicitly after a schema change"]
+    fn regenerate_schema_twenty_one_fixture() {
         let engine = split_fixture_engine();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/snapshots/schema-20.cbor");
+            .join("tests/fixtures/snapshots/schema-21.cbor");
         std::fs::write(path, engine.serialize(SerializationFormat::Cbor).unwrap()).unwrap();
     }
 

@@ -193,6 +193,16 @@
       }
     },
     {
+      "id": "configuration.partial-match-limit",
+      "semantic": "configuration.partial_match_limit",
+      "canonical": {
+        "assert": "resource_limit",
+        "facts": 3,
+        "fired_after_reset": 1,
+        "run": "resource_limit"
+      }
+    },
+    {
       "id": "error.parse",
       "semantic": "error.parse",
       "canonical": {"family": "parse"}

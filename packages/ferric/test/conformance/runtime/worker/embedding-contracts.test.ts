@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import * as assert from "node:assert/strict";
-import { EngineHandle, EnginePool, FerricCompileError, FerricIOError, FerricRuntimeError } from "../../../helpers/ferric";
+import { EngineHandle, EnginePool, FerricCompileError, FerricIOError, FerricResourceLimitError, FerricRuntimeError } from "../../../helpers/ferric";
 import { addFiredCount } from "../../../../dist/limit-validation";
 
 const LOOP = "(defrule count ?f <- (counter ?n) => (retract ?f) (assert (counter (+ ?n 1))))";
@@ -36,11 +36,11 @@ test("worker and pool limits reject unsafe numbers and accumulated progress cann
 
 
 test("worker constructors reject invalid numeric configuration and snapshot selectors", { timeout: 10000 }, async () => {
-  for (const options of [{ maxCallDepth: -1 }, { maxCallDepth: 1.5 }, { strategy: 2 ** 32 }, { encoding: 0.5 }]) {
-    await assert.rejects(EngineHandle.create(options), /maxCallDepth|strategy|encoding/);
+  for (const options of [{ maxCallDepth: -1 }, { maxCallDepth: 1.5 }, { maxPartialMatches: 0 }, { strategy: 2 ** 32 }, { encoding: 0.5 }]) {
+    await assert.rejects(EngineHandle.create(options), /maxCallDepth|maxPartialMatches|strategy|encoding/);
     // Pools instantiate named engines lazily on first use.
     const pool = await EnginePool.create([{ name: "invalid", options }]);
-    try { await assert.rejects(pool.evaluate("invalid", {}), /maxCallDepth|strategy|encoding/); }
+    try { await assert.rejects(pool.evaluate("invalid", {}), /maxCallDepth|maxPartialMatches|strategy|encoding/); }
     finally { await pool.close(); }
   }
   const engine = await EngineHandle.create();
@@ -49,4 +49,23 @@ test("worker constructors reject invalid numeric configuration and snapshot sele
     const saved = await engine.serialize();
     await assert.rejects(EngineHandle.create({ snapshot: { data: saved, format: 2 ** 32 } }), /snapshot format/);
   } finally { await engine.close(); }
+});
+
+test("maxPartialMatches crosses the worker boundary with its error class", async () => {
+  const source = "(defrule pair (a ?) (b ?) =>)";
+  const options = { maxPartialMatches: 4 };
+  const engine = await EngineHandle.create({ source, ...options });
+  const pool = await EnginePool.create([{ name: "pair", source, options }], { threads: 1 });
+  const facts = [1, 2].map((value) => ({ kind: "ordered" as const, relation: "a", fields: [value] }));
+  try {
+    for (const { relation, fields } of facts) await engine.assertFact(relation, ...fields);
+    await assert.rejects(engine.assertFact("b", 1), FerricResourceLimitError);
+    await assert.rejects(engine.run(), FerricResourceLimitError);
+    await engine.reset();
+    assert.equal((await engine.run()).rulesFired, 0);
+    const exceeding = { facts: [...facts, { kind: "ordered" as const, relation: "b", fields: [1] }] };
+    await assert.rejects(pool.evaluate("pair", exceeding), FerricResourceLimitError);
+    // Each evaluation starts with a reset.
+    assert.equal((await pool.evaluate("pair", { facts })).runResult.rulesFired, 0);
+  } finally { await Promise.all([engine.close(), pool.close()]); }
 });

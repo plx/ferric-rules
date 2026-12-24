@@ -35,6 +35,7 @@ import {
   FerricSlotNotFoundError,
   FerricModuleNotFoundError,
   FerricEncodingError,
+  FerricResourceLimitError,
   FerricSerializationError,
 } from "../../helpers/ferric";
 
@@ -167,6 +168,9 @@ test("G-003 error classes are importable and constructible", () => {
 
   const e9 = new FerricEncodingError("encoding fail");
   assert.ok(e9 instanceof FerricError);
+
+  const e11 = new FerricResourceLimitError("too many");
+  assert.ok(e11 instanceof FerricError);
 
   const e10 = new FerricSerializationError("ser fail");
   assert.ok(e10 instanceof FerricError);

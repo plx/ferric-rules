@@ -57,6 +57,45 @@ def test_call_depth_has_runtime_effect_and_survives_snapshot():
         _ = restored.max_call_depth
 
 
+@pytest.mark.parametrize("limit", [0, -1, 2**32])
+def test_partial_match_limit_range_is_checked(limit):
+    with pytest.raises(ValueError, match="max_partial_matches must be between 1"):
+        ferric.Engine(max_partial_matches=limit)
+    with pytest.raises(TypeError, match="max_partial_matches"):
+        ferric.Engine(max_partial_matches=str(limit))
+
+
+def test_partial_match_limit_stops_the_engine_until_a_reset():
+    assert ferric.Engine().max_partial_matches is None
+    rule = "(defrule pair (a ?) (b ?) =>)"
+    with ferric.Engine.from_source(rule, max_partial_matches=4) as engine:
+        data = engine.serialize()
+    with ferric.Engine.from_snapshot(data) as engine:
+        assert engine.max_partial_matches == 4
+        engine.load("(assert (a 1) (a 2))")
+        with pytest.raises(ferric.FerricResourceLimitError, match="4 partial matches"):
+            engine.assert_fact("b", 1)
+        for refused in (
+            engine.run,
+            engine.step,
+            lambda: engine.load("(defrule other =>)"),
+            lambda: engine.assert_fact("c"),
+        ):
+            with pytest.raises(ferric.FerricResourceLimitError):
+                refused()
+        with pytest.raises(ferric.FerricSerializationError):
+            engine.serialize()
+        assert engine.fact_count == 3
+        assert engine.agenda_size == 0
+        engine.reset()
+        with pytest.raises(ferric.FerricResourceLimitError, match="rule `every`"):
+            engine.load("(assert (a 1) (a 2)) (defrule every (a ?) (a ?) =>)")
+        assert [name for name, _ in engine.rules()] == ["pair"]
+        engine.clear()
+        engine.load("(defrule once =>)")
+        assert engine.run().rules_fired == 1
+
+
 @pytest.mark.parametrize(
     "source,exception,message",
     [

@@ -1082,6 +1082,7 @@ fn load_error_diagnostic_with_continuation(error: &LoadError, continued: bool) -
         | LoadError::InvalidDefrule(_)
         | LoadError::Compile(_)
         | LoadError::ResourceLimit { .. }
+        | LoadError::PartialMatchLimit { .. }
         | LoadError::Validation(_)
         | LoadError::Engine(_)
         | LoadError::Io(_) => (Phase::Load, "construct-error"),

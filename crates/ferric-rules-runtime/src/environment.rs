@@ -385,21 +385,27 @@ fn build(
             span,
         ));
     }
-    let loaded = load_source(ctx, &source[..first.span().end.offset]);
+    let loaded = load_source(ctx, &source[..first.span().end.offset], span)?;
     Ok(boolean(ctx, loaded))
 }
 
 /// Load constructs where dynamic source runs, reporting each error as output,
-/// and return whether all of them loaded.
+/// and return whether all of them loaded. Exceeding the limit on partial
+/// matches stops the evaluation.
 ///
 /// As in CLIPS, the module that the source selects stays current for the rest
 /// of the calling body or root expression.
-pub(crate) fn load_source(ctx: &mut EvalContext<'_>, source: &str) -> bool {
+pub(crate) fn load_source(
+    ctx: &mut EvalContext<'_>,
+    source: &str,
+    span: Option<&SourceSpan>,
+) -> Result<bool, EvalError> {
     // Defglobal initializers, rule-priming conditions, template defaults and
     // fact initializers evaluated by this load continue the caller's depth.
     let result = crate::effects::with_depth_floor(ctx, |ctx| ctx.engine.load_str(source));
+    crate::effects::check_partial_match_limit(ctx.engine, span)?;
     let Err(errors) = result else {
-        return true;
+        return Ok(true);
     };
     for error in errors {
         let text = match error {
@@ -412,5 +418,5 @@ pub(crate) fn load_source(ctx: &mut EvalContext<'_>, source: &str) -> bool {
         };
         evaluator::notice(ctx, format!("{text}\n"));
     }
-    false
+    Ok(false)
 }

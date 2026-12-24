@@ -1,6 +1,7 @@
 //! Node.js Engine wrapper.
 
 use std::cell::{RefCell, RefMut};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use napi::{Env, JsBigInt, JsNull, JsNumber, JsObject, JsUnknown, Result, ValueType};
@@ -28,6 +29,8 @@ pub struct EngineOptions {
     pub encoding: Option<f64>,
     /// Maximum call depth for user-defined functions (default: engine default).
     pub max_call_depth: Option<f64>,
+    /// Maximum partial matches held at a time (default: no limit).
+    pub max_partial_matches: Option<f64>,
 }
 
 /// Build a [`EngineConfig`] from optional options.
@@ -42,6 +45,15 @@ fn make_config(options: Option<EngineOptions>) -> Result<EngineConfig> {
         }
         if let Some(depth) = opts.max_call_depth {
             config.max_call_depth = checked_u32(depth, "maxCallDepth")? as usize;
+        }
+        if let Some(limit) = opts.max_partial_matches {
+            let limit = NonZeroUsize::new(checked_u32(limit, "maxPartialMatches")? as usize);
+            config.max_partial_matches = Some(limit.ok_or_else(|| {
+                napi::Error::new(
+                    napi::Status::InvalidArg,
+                    "maxPartialMatches must be a positive integer",
+                )
+            })?);
         }
     }
     Ok(config)

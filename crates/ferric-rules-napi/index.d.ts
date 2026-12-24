@@ -42,6 +42,8 @@ export interface EngineOptions {
   encoding?: Encoding
   /** Maximum call depth for user-defined functions (default: engine default). */
   maxCallDepth?: number
+  /** Maximum partial matches held at a time (default: no limit). */
+  maxPartialMatches?: number
 }
 /** Fact type discriminator. */
 export const enum FactType {

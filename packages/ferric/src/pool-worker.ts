@@ -65,7 +65,7 @@ const wireToNative = (val: unknown): unknown => fromWireToNative(val, NativeFerr
 // ---------------------------------------------------------------------------
 
 interface SpecEntry {
-  options?: { strategy?: number; encoding?: number; maxCallDepth?: number };
+  options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number };
   source?: string;
 }
 

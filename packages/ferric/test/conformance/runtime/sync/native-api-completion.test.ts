@@ -22,6 +22,7 @@ import {
   FerricSlotNotFoundError,
   FerricModuleNotFoundError,
   FerricEncodingError,
+  FerricResourceLimitError,
   FerricSerializationError,
   Format,
   HaltReason,
@@ -248,6 +249,7 @@ test("C-003 table-driven FerricError subclasses preserve name/code/prototype", (
     [FerricSlotNotFoundError, "FerricSlotNotFoundError", "FERRIC_SLOT_NOT_FOUND"],
     [FerricModuleNotFoundError, "FerricModuleNotFoundError", "FERRIC_MODULE_NOT_FOUND"],
     [FerricEncodingError, "FerricEncodingError", "FERRIC_ENCODING_ERROR"],
+    [FerricResourceLimitError, "FerricResourceLimitError", "FERRIC_RESOURCE_LIMIT"],
     [FerricSerializationError, "FerricSerializationError", "FERRIC_SERIALIZATION_ERROR"],
   ];
 

@@ -90,7 +90,7 @@ func TestManualValueAccessorsAndConstructors(t *testing.T) {
 		t.Fatalf("external pointer = %v, want %v", got, markerPtr)
 	}
 
-	cfg := MakeConfig(StringEncodingUTF8, ConflictStrategyLEX, 512)
+	cfg := MakeConfig(StringEncodingUTF8, ConflictStrategyLEX, 512, 0)
 	if cfg == nil {
 		t.Fatal("MakeConfig returned nil")
 	}
@@ -104,7 +104,7 @@ func TestManualConfigConstructorsOutputDiagnosticsAndErrors(t *testing.T) {
 	// the high-level package usually reaches indirectly.
 	lockThread(t)
 
-	cfg := MakeConfig(StringEncodingUTF8, ConflictStrategyDepth, 256)
+	cfg := MakeConfig(StringEncodingUTF8, ConflictStrategyDepth, 256, 0)
 	h := EngineNewWithConfig(cfg)
 	if h == nil {
 		t.Fatal("EngineNewWithConfig returned nil")
@@ -630,7 +630,7 @@ func TestPropertyNativeFFISurfaceSweep(t *testing.T) {
 		value := rapid.Float64Range(0.1, 1000.0).Draw(rt, "value")
 		format := rapid.SampledFrom(ffiFormats()).Draw(rt, "format")
 
-		cfg := MakeConfig(StringEncodingUTF8, ConflictStrategyDepth, 512)
+		cfg := MakeConfig(StringEncodingUTF8, ConflictStrategyDepth, 512, 0)
 		if cfg == nil {
 			rt.Fatal("MakeConfig returned nil")
 		}

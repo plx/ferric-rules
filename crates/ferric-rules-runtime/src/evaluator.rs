@@ -118,6 +118,13 @@ pub enum EvalError {
         span: Option<SourceSpan>,
     },
 
+    /// See [`EngineError::PartialMatchLimit`](crate::EngineError::PartialMatchLimit).
+    #[error("the limit of {limit} partial matches was exceeded{}; reset or clear the engine to use it again", at_span(.span.as_ref()))]
+    PartialMatchLimit {
+        limit: usize,
+        span: Option<SourceSpan>,
+    },
+
     #[error("no applicable method for `{name}` with argument types ({actual_types}){}", at_span(.span.as_ref()))]
     NoApplicableMethod {
         name: String,

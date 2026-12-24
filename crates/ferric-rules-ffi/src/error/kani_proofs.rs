@@ -128,7 +128,7 @@
 //!   `FerricError` variant has the documented numeric value (error.rs:9-48,
 //!   the `FERRIC_ERROR_*` header assertions in build.rs), the mapping is
 //!   injective, `==` agrees with code equality, the type is 32 bits, and a
-//!   decoder written from the documented ranges (error.rs:14-20) maps each
+//!   decoder written from the documented ranges (error.rs:14-21) maps each
 //!   code back to its meaning and rejects every other `u32`. No production
 //!   conversion from a C integer to `FerricError` exists (the type only
 //!   crosses the ABI as a return value), so there is no Rust decoder to
@@ -999,7 +999,7 @@ fn generated_wrappers_agree_with_implementations() {
 
 /// Every `FerricError` variant (an exhaustive `match` in `spec_meaning`
 /// makes adding a variant without updating this list a compile error there).
-const ALL_ERRORS: [FerricError; 12] = [
+const ALL_ERRORS: [FerricError; 13] = [
     FerricError::Ok,
     FerricError::NullPointer,
     FerricError::ThreadViolation,
@@ -1012,6 +1012,7 @@ const ALL_ERRORS: [FerricError; 12] = [
     FerricError::InvalidArgument,
     FerricError::SerializationError,
     FerricError::InternalError,
+    FerricError::ResourceLimit,
 ];
 
 /// Documented meaning of each code, as an index into the documented table
@@ -1031,16 +1032,19 @@ fn spec_meaning(error: FerricError) -> (u32, u8) {
         FerricError::InvalidArgument => (9, 9),
         FerricError::SerializationError => (10, 10),
         FerricError::InternalError => (99, 11),
+        FerricError::ResourceLimit => (16, 12),
     }
 }
 
-/// Decoder written from the documented ranges (error.rs:14-20): `0`
-/// success, `1..=10` engine errors, `99` internal; `11..=15` retired,
-/// `16..=98` reserved and everything else unknown, so they are rejected.
+/// Decoder written from the documented ranges (error.rs:14-21): `0`
+/// success, `1..=10` and `16` engine errors, `99` internal; `11..=15`
+/// retired, `17..=98` reserved and everything else unknown, so they are
+/// rejected.
 fn spec_decode(code: u32) -> Option<u8> {
     match code {
         0..=10 => Some(u8::try_from(code).unwrap_or(u8::MAX)),
         99 => Some(11),
+        16 => Some(12),
         _ => None,
     }
 }
@@ -1051,7 +1055,7 @@ fn spec_decode(code: u32) -> Option<u8> {
 /// decoder maps it back to the same meaning, equal codes imply equal
 /// variants, `==` agrees with code equality, and the enum is 32 bits wide
 /// (the header's `sizeof(enum FerricError) == 4` assertion). Every C
-/// integer outside `{0..=10, 99}` decodes to no meaning. No production
+/// integer outside `{0..=10, 16, 99}` decodes to no meaning. No production
 /// conversion from a C integer to `FerricError` exists (the type only
 /// crosses the ABI as a return value), so there is no Rust-side decoder to
 /// check beyond this.
@@ -1085,4 +1089,5 @@ fn ferric_error_codes_are_total_injective_and_documented() {
     kani::cover!(a == FerricError::InternalError);
     kani::cover!(decoded.is_none() && (11..=98).contains(&raw));
     kani::cover!(decoded == Some(11));
+    kani::cover!(decoded == Some(12));
 }

@@ -396,7 +396,9 @@ impl<H: MatchHost> NetworkDrive<H> {
             return;
         };
         let bindings = token.bindings.clone();
-        let passed = self.store_passthrough(node, memory, parent, bindings);
+        let Some(passed) = self.store_passthrough(node, memory, parent, bindings) else {
+            return;
+        };
         match self.beta.get_node(node) {
             Some(BetaNode::Negative { neg_memory, .. }) => {
                 let memory = *neg_memory;

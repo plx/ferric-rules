@@ -281,6 +281,10 @@ fn header_contains_config_types() {
         header.contains("max_call_depth"),
         "FerricConfig is missing max_call_depth field"
     );
+    assert!(
+        header.contains("max_partial_matches"),
+        "FerricConfig is missing max_partial_matches field"
+    );
 }
 
 #[test]

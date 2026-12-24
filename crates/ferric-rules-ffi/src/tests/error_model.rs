@@ -26,6 +26,8 @@ fn ferric_error_codes_are_distinct() {
         FerricError::IoError,
         FerricError::BufferTooSmall,
         FerricError::InvalidArgument,
+        FerricError::SerializationError,
+        FerricError::ResourceLimit,
         FerricError::InternalError,
     ];
     let as_ints: Vec<i32> = codes.iter().map(|c| *c as i32).collect();
@@ -94,6 +96,22 @@ fn map_engine_module_not_found() {
     use ferric_rules_runtime::engine::EngineError;
     let err = EngineError::ModuleNotFound("MAIN".to_string());
     assert_eq!(map_engine_error(&err), FerricError::NotFound);
+}
+
+#[test]
+fn map_partial_match_limit() {
+    use ferric_rules_runtime::{EngineError, LoadError};
+    let engine = || EngineError::PartialMatchLimit { limit: 5 };
+    assert_eq!(map_engine_error(&engine()), FerricError::ResourceLimit);
+    let refused = LoadError::Engine(engine());
+    assert_eq!(map_load_error(&refused), FerricError::ResourceLimit);
+    let rule = LoadError::PartialMatchLimit {
+        rule: "r".to_string(),
+        limit: 5,
+        line: 1,
+        column: 1,
+    };
+    assert_eq!(map_load_error(&rule), FerricError::ResourceLimit);
 }
 
 #[test]

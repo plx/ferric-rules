@@ -49,6 +49,7 @@ export {
   FerricSlotNotFoundError,
   FerricModuleNotFoundError,
   FerricEncodingError,
+  FerricResourceLimitError,
   FerricSerializationError,
   FerricIOError,
   ERROR_REGISTRY,

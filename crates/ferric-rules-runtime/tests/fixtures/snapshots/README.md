@@ -164,7 +164,7 @@ matched, one of them in a `not`. New facts after restoration check that a saved
 match and a later one both join on their own address.
 Schema 18 bytes remain unchanged and are explicitly rejected.
 
-`schema-20.cbor` is the current format. Its source adds rules with constraints
+`schema-20.cbor` preserves the previous format. Its source adds rules with constraints
 that call a function: one on a pattern that matches a fact in several ways, and
 negated and existential ones that keep the match that decided. The resume test
 changes the global that the function reads, which counts for new facts only, and
@@ -172,8 +172,13 @@ retracts the deciding facts one by one, up to one that a comparison is an error
 for.
 Schema 19 bytes remain unchanged and are explicitly rejected.
 
-Regenerate schema 20 only after an intentional change to its unreleased layout:
+`schema-21.cbor` is the current format. Its source is that of schema 20, loaded by
+an engine with a limit of 300 partial matches. The resume test checks that a
+restored engine stops at that limit and that a reset makes it usable again.
+Schema 20 bytes remain unchanged and are explicitly rejected.
+
+Regenerate schema 21 only after an intentional change to its unreleased layout:
 
 ```sh
-cargo test -p ferric-rules-runtime --features serde regenerate_schema_twenty_fixture -- --ignored
+cargo test -p ferric-rules-runtime --features serde regenerate_schema_twenty_one_fixture -- --ignored
 ```

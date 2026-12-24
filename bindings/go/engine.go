@@ -161,7 +161,15 @@ func makeConfig(cfg *engineConfig) (*ffi.Config, error) {
 		return nil, err
 	}
 
-	return ffi.MakeConfig(encoding, strategy, maxCallDepth), nil
+	if cfg.maxPartialMatchesSet && cfg.maxPartialMatches < 1 {
+		return nil, invalidArgument("maximum partial matches must be positive")
+	}
+	maxPartialMatches, err := intToUintptr(cfg.maxPartialMatches)
+	if err != nil {
+		return nil, err
+	}
+
+	return ffi.MakeConfig(encoding, strategy, maxCallDepth, maxPartialMatches), nil
 }
 
 func toFFIStringEncoding(e Encoding) (ffi.StringEncoding, error) {

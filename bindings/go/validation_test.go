@@ -103,3 +103,31 @@ func TestRawNegativeRunLimitDoesNotWaitForEngineAdmission(t *testing.T) {
 		t.Fatal("invalid raw run waited for engine admission")
 	}
 }
+
+func TestMaxPartialMatchesStopsTheEngineUntilAReset(t *testing.T) {
+	e, err := NewEngine(WithSource("(defrule pair (a ?) (b ?) =>)"), WithMaxPartialMatches(4))
+	mustNoError(t, err)
+	defer mustClose(t, e)
+	for value := int64(1); value <= 2; value++ {
+		_, err = e.AssertFact("a", value)
+		mustNoError(t, err)
+	}
+	_, assertErr := e.AssertFact("b", int64(1))
+	_, runErr := e.Run(context.Background())
+	for _, err := range []error{assertErr, runErr, e.Load("(defrule other =>)")} {
+		var limit *ResourceLimitError
+		if !errors.Is(err, ErrResourceLimit) || !errors.As(err, &limit) {
+			t.Fatalf("error = %v, want ErrResourceLimit", err)
+		}
+	}
+	mustNoError(t, e.Reset())
+	for _, relation := range []string{"a", "b"} {
+		_, err = e.AssertFact(relation, int64(1))
+		mustNoError(t, err)
+	}
+	result, err := e.Run(context.Background())
+	mustNoError(t, err)
+	if result.RulesFired != 1 {
+		t.Fatalf("fired %d after a reset, want 1", result.RulesFired)
+	}
+}

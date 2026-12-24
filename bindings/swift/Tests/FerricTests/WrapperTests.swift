@@ -37,6 +37,34 @@ struct WrapperTests {
   }
 
   @Test
+  func partialMatchLimitStopsTheEngineUntilAReset() async throws {
+    #expect(EngineConfig().maxPartialMatches == nil)
+    await #expect(throws: EngineError.invalidArgument("maximum partial matches must be positive")) {
+      _ = try await Engine.create(config: EngineConfig(maxPartialMatches: 0))
+    }
+    let engine = try await Engine.create(config: EngineConfig(maxPartialMatches: 4))
+    func expectLimit(_ operation: () async throws -> Void) async {
+      do {
+        try await operation()
+        Issue.record("the limit was not reported")
+      } catch EngineError.native(let code, let message) {
+        #expect(code == 16)
+        #expect(message.contains("4 partial matches"))
+      } catch {
+        Issue.record("unexpected error \(error)")
+      }
+    }
+    try await engine.load("(defrule pair (a ?) (b ?) =>) (assert (a 1) (a 2))")
+    await expectLimit { try await engine.load("(assert (b 1))") }
+    await expectLimit { _ = try await engine.run() }
+    #expect(try await engine.facts().count == 3)
+    try await engine.reset()
+    try await engine.load("(assert (a 1) (b 1))")
+    #expect(try await engine.run().rulesFired == 1)
+    try await engine.close()
+  }
+
+  @Test
   func configurationSelectsSymbolAndStringEncoding() async throws {
     let utf8 = try await Engine.create()
     _ = try await utf8.assertFact("résumé", fields: [.symbol("café"), .string("🦀")])

@@ -42,6 +42,9 @@ impl<H: MatchHost> NetworkDrive<H> {
             place: 0,
         }];
         while let Some(level) = levels.last_mut() {
+            if self.partial_match_limit_exceeded {
+                return;
+            }
             let Some((node, later)) = level.nodes.split_first() else {
                 levels.pop();
                 continue;

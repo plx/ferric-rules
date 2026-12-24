@@ -382,6 +382,7 @@ export class EnginePool {
               strategy: s.options.strategy,
               encoding: s.options.encoding,
               maxCallDepth: s.options.maxCallDepth,
+              maxPartialMatches: s.options.maxPartialMatches,
             }
           : undefined,
         source: s.source,

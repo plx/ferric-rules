@@ -208,6 +208,7 @@ export class EngineHandle {
             strategy: options.strategy,
             encoding: options.encoding,
             maxCallDepth: options.maxCallDepth,
+            maxPartialMatches: options.maxPartialMatches,
           }
         : undefined,
       source,

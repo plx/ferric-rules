@@ -19,6 +19,7 @@ mod walk_tests;
 use smallvec::SmallVec;
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
+use std::num::NonZeroUsize;
 use std::ops::{ControlFlow, Deref, DerefMut};
 use std::sync::Arc;
 
@@ -416,6 +417,12 @@ pub struct ReteNetwork {
     /// [`NetworkDrive::clear_matches`] and [`NetworkDrive::prime_cleared`], or
     /// after a reset that stopped there.
     pub(crate) unprimed: OrderedSet<NodeId>,
+    /// See [`Self::set_partial_match_limit`].
+    #[cfg_attr(feature = "serde", serde(skip, default))]
+    partial_match_limit: Option<NonZeroUsize>,
+    /// See [`Self::partial_match_limit_exceeded`].
+    #[cfg_attr(feature = "serde", serde(skip, default))]
+    partial_match_limit_exceeded: bool,
 }
 
 impl ReteNetwork {
@@ -448,9 +455,70 @@ impl ReteNetwork {
             pending_ncc_results: None,
             next_block_order: 0,
             unprimed: OrderedSet::default(),
+            partial_match_limit: None,
+            partial_match_limit_exceeded: false,
         };
         rete.seed_root_token();
         rete
+    }
+
+    /// Bound the partial matches that the network holds at a time: its tokens,
+    /// without the one that stands for the empty LHS prefix, and activations.
+    /// `None` lifts the bound.
+    ///
+    /// An operation that would exceed the limit does not say so. Ask
+    /// [`Self::partial_match_limit_exceeded`] after each one.
+    ///
+    /// The limit is transient: hosts must set it again after deserializing a
+    /// core network.
+    pub fn set_partial_match_limit(&mut self, limit: Option<NonZeroUsize>) {
+        self.partial_match_limit = limit;
+    }
+
+    /// Whether an operation needed more partial matches than the limit allows.
+    ///
+    /// The network then dropped all of them, activations included, and it
+    /// matches nothing until its working memory is cleared.
+    #[must_use]
+    pub fn partial_match_limit_exceeded(&self) -> bool {
+        self.partial_match_limit_exceeded
+    }
+
+    /// The tokens and activations that count towards the limit.
+    #[must_use]
+    pub fn partial_matches(&self) -> usize {
+        // The token of the empty LHS prefix is always there.
+        (self.token_store.len() + self.agenda.len()).saturating_sub(1)
+    }
+
+    /// Whether there is room for one more token or activation.
+    #[inline]
+    fn admits_partial_match(&mut self) -> bool {
+        match self.partial_match_limit {
+            None => true,
+            Some(limit) => {
+                let admitted =
+                    !self.partial_match_limit_exceeded && self.partial_matches() < limit.get();
+                if !admitted {
+                    self.drop_partial_matches();
+                }
+                admitted
+            }
+        }
+    }
+
+    /// Give up matching and free the tokens. Whatever is still propagating
+    /// finds them gone and ends.
+    #[cold]
+    fn drop_partial_matches(&mut self) {
+        if self.partial_match_limit_exceeded {
+            return;
+        }
+        self.partial_match_limit_exceeded = true;
+        self.token_store = TokenStore::new();
+        self.beta.clear_all_runtime();
+        self.agenda.renew();
+        self.next_block_order = 0;
     }
 
     /// Allocate a primary-blocker sequence without wrapping restored state.
@@ -782,12 +850,16 @@ impl ReteNetwork {
     }
 
     /// Add a token to the store and to its owner's (indexed) beta memory.
+    /// Returns `None` if it exceeds the limit on partial matches.
     fn store_token(
         &mut self,
         memory: BetaMemoryId,
         token: Token,
         lengths: Option<SmallVec<[usize; 2]>>,
-    ) -> TokenId {
+    ) -> Option<TokenId> {
+        if !self.admits_partial_match() {
+            return None;
+        }
         let token_id = if let Some(lengths) = lengths {
             self.token_store.insert_sequence_match(token, lengths)
         } else {
@@ -801,7 +873,7 @@ impl ReteNetwork {
                 .bindings;
             memory.insert_indexed(token_id, bindings);
         }
-        token_id
+        Some(token_id)
     }
 
     /// Store the factless token with which a filtering node (test, negative,
@@ -812,7 +884,7 @@ impl ReteNetwork {
         memory: BetaMemoryId,
         parent: TokenId,
         bindings: BindingSet,
-    ) -> TokenId {
+    ) -> Option<TokenId> {
         self.store_token(
             memory,
             Token {
@@ -1044,6 +1116,14 @@ impl ReteNetwork {
                     );
                 }
             }
+        }
+
+        if self.partial_match_limit_exceeded {
+            crate::snapshot::require!(
+                self.token_store.is_empty() && self.agenda.is_empty(),
+                "a network over its limit holds partial matches"
+            );
+            return Ok(());
         }
 
         // The root memory is the canonical empty LHS prefix and must contain
@@ -1570,6 +1650,9 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     fn prime_all_cleared(&mut self) {
+        if self.partial_match_limit_exceeded {
+            return;
+        }
         self.priming = true;
         let children = std::mem::take(&mut self.unprimed);
         let root_token = self.seed_root_token();
@@ -1579,6 +1662,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     fn clear_all_matches(&mut self) {
+        self.partial_match_limit_exceeded = false;
         self.alpha.clear_all_memories();
         self.token_store.clear();
         self.beta.clear_all_runtime();
@@ -1851,7 +1935,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// Activate newly compiled children of the beta root from the empty LHS
     /// prefix token.
     fn activate_root_children(&mut self, children: &[NodeId]) {
-        if children.is_empty() {
+        if children.is_empty() || self.partial_match_limit_exceeded {
             return;
         }
 
@@ -2161,8 +2245,9 @@ impl<H: MatchHost> NetworkDrive<H> {
             parent: Some(parent),
             owner_node: node,
         };
-        let token_id = self.store_token(memory, token, lengths);
-        self.propagate_token(token_id, &children);
+        if let Some(token_id) = self.store_token(memory, token, lengths) {
+            self.propagate_token(token_id, &children);
+        }
     }
 
     /// Perform a left activation on a join node.
@@ -2283,12 +2368,14 @@ impl<H: MatchHost> NetworkDrive<H> {
 
         if blocking_facts.is_empty() {
             // No matching facts → unblocked. Create pass-through token and propagate.
-            let pt_id = self.store_passthrough(
+            let Some(pt_id) = self.store_passthrough(
                 neg_node_id,
                 beta_memory_id,
                 parent_token_id,
                 parent_bindings,
-            );
+            ) else {
+                return;
+            };
 
             // Track as unblocked
             if let Some(neg_mem) = self.beta.get_neg_memory_mut(neg_memory_id) {
@@ -2567,7 +2654,9 @@ impl<H: MatchHost> NetworkDrive<H> {
             .expect("live parent")
             .bindings
             .clone();
-        let pt = self.store_passthrough(node, memory, parent, parent_bindings);
+        let Some(pt) = self.store_passthrough(node, memory, parent, parent_bindings) else {
+            return;
+        };
         self.beta
             .get_neg_memory_mut(neg_memory)
             .expect("existing negative memory")
@@ -2694,12 +2783,14 @@ impl<H: MatchHost> NetworkDrive<H> {
             };
             let parent_bindings = parent_token.bindings.clone();
 
-            let pt_id = self.store_passthrough(
+            let Some(pt_id) = self.store_passthrough(
                 ncc_node_id,
                 beta_memory_id,
                 parent_token_id,
                 parent_bindings,
-            );
+            ) else {
+                return;
+            };
 
             // Track as unblocked
             if let Some(ncc_mem) = self.beta.get_ncc_memory_mut(ncc_memory_id) {
@@ -3123,12 +3214,14 @@ impl<H: MatchHost> NetworkDrive<H> {
 
         if !supporting_facts.is_empty() {
             // Has support → satisfied. Create pass-through token and propagate.
-            let pt_id = self.store_passthrough(
+            let Some(pt_id) = self.store_passthrough(
                 exists_node_id,
                 beta_memory_id,
                 parent_token_id,
                 parent_bindings,
-            );
+            ) else {
+                return;
+            };
 
             // Track as satisfied
             if let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) {
@@ -3192,12 +3285,14 @@ impl<H: MatchHost> NetworkDrive<H> {
             return;
         };
         let parent_bindings = parent_token.bindings.clone();
-        let pt_id = self.store_passthrough(
+        let Some(pt_id) = self.store_passthrough(
             exists_node_id,
             beta_memory_id,
             parent_token_id,
             parent_bindings,
-        );
+        ) else {
+            return;
+        };
 
         // Track as satisfied
         if let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) {
@@ -3352,10 +3447,11 @@ impl<H: MatchHost> NetworkDrive<H> {
             walked: None,
             token: &token,
         });
-        outcome.passed().then(|| {
-            let token = self.store_passthrough(node, memory, parent_token, token.bindings);
-            (token, children)
-        })
+        if !outcome.passed() {
+            return None;
+        }
+        let token = self.store_passthrough(node, memory, parent_token, token.bindings)?;
+        Some((token, children))
     }
 
     fn propagate_to_child(&mut self, token_id: TokenId, child_id: NodeId) {
@@ -3375,7 +3471,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                     return;
                 }
                 // Create activation (guard: skip if the token was concurrently removed)
-                if self.token_store.get(token_id).is_none() {
+                if self.token_store.get(token_id).is_none() || !self.admits_partial_match() {
                     return;
                 }
 

@@ -25,6 +25,7 @@ const (
 	ErrBufferTooSmall     ErrorCode = C.FERRIC_ERROR_BUFFER_TOO_SMALL
 	ErrInvalidArgument    ErrorCode = C.FERRIC_ERROR_INVALID_ARGUMENT
 	ErrSerializationError ErrorCode = C.FERRIC_ERROR_SERIALIZATION_ERROR
+	ErrResourceLimit      ErrorCode = C.FERRIC_ERROR_RESOURCE_LIMIT
 	ErrInternalError      ErrorCode = C.FERRIC_ERROR_INTERNAL_ERROR
 )
 

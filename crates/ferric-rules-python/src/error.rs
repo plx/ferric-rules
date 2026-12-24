@@ -71,6 +71,13 @@ create_exception!(
     "Invalid, unsupported, corrupt, or unrepresentable engine snapshot."
 );
 
+create_exception!(
+    ferric,
+    FerricResourceLimitError,
+    FerricError,
+    "max_partial_matches was exceeded, now or earlier. The engine matches and runs again after a successful reset() or clear()."
+);
+
 /// Convert an `EngineError` into a Python exception.
 pub fn engine_error_to_pyerr(err: EngineError) -> PyErr {
     match err {
@@ -90,6 +97,7 @@ pub fn engine_error_to_pyerr(err: EngineError) -> PyErr {
         EngineError::ModuleNotFound(_) => FerricModuleNotFoundError::new_err(err.to_string()),
         EngineError::TemplateNotFound(_) => FerricTemplateNotFoundError::new_err(err.to_string()),
         EngineError::SlotNotFound { .. } => FerricSlotNotFoundError::new_err(err.to_string()),
+        EngineError::PartialMatchLimit { .. } => FerricResourceLimitError::new_err(err.to_string()),
     }
 }
 
@@ -116,13 +124,14 @@ pub fn load_errors_to_pyerr(errors: Vec<LoadError>) -> PyErr {
         | LoadError::Compile(_)
         | LoadError::Validation(_)
         | LoadError::ResourceLimit { .. } => 1,
-        LoadError::Engine(_) | LoadError::Io(_) => 2,
+        LoadError::PartialMatchLimit { .. } | LoadError::Engine(_) | LoadError::Io(_) => 2,
     };
     match errors.iter().map(classification).min() {
         Some(0) => FerricParseError::new_err(msg),
         Some(1) => FerricCompileError::new_err(msg),
         _ => match errors.into_iter().next() {
             Some(LoadError::Io(_)) => pyo3::exceptions::PyIOError::new_err(msg),
+            Some(LoadError::PartialMatchLimit { .. }) => FerricResourceLimitError::new_err(msg),
             Some(LoadError::Engine(error)) => {
                 // Preserve the selected concrete exception type and attach the
                 // full diagnostic list, including later failures.
@@ -150,6 +159,10 @@ pub fn register_exceptions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "FerricSerializationError",
         m.py().get_type::<FerricSerializationError>(),
+    )?;
+    m.add(
+        "FerricResourceLimitError",
+        m.py().get_type::<FerricResourceLimitError>(),
     )?;
     m.add("FerricParseError", m.py().get_type::<FerricParseError>())?;
     m.add(

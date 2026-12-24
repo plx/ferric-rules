@@ -34,6 +34,7 @@ REQUIRED_SEMANTICS = (
     "configuration.default",
     "configuration.custom",
     "configuration.isolation",
+    "configuration.partial_match_limit",
     "error.parse",
     "error.compile",
     "error.runtime",
