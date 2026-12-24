@@ -846,6 +846,9 @@ activation order and the blocker history used for future activations.
 | `find-fact` | Find first matching fact |
 | `find-all-facts` | Find all matching facts |
 
+An action can also be a constant or a variable, as in the body of a callable. It
+has no effect, but an undefined variable is an error.
+
 `assert`, `retract`, `modify`, `duplicate`, `halt`, `focus`, `reset`, and
 `clear` also work as expressions and in deffunction/method bodies. Effects
 happen as their expressions are evaluated. `focus` evaluates and pushes its

@@ -129,7 +129,8 @@ pub enum LiteralKind {
 // Action types for rule RHS
 // ============================================================================
 
-/// An action in a rule's RHS.
+/// An action in a rule's RHS. A constant or variable is read as the operand of a
+/// `progn` call, which evaluates it and nothing else.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Action {
@@ -2418,6 +2419,17 @@ fn interpret_constraint(expr: &SExpr) -> Result<Constraint, InterpretError> {
 
 /// Interpret a single action from a rule's RHS.
 fn interpret_action(expr: &SExpr, templates: Templates<'_>) -> Result<Action, InterpretError> {
+    if expr.as_atom().is_some() {
+        // The actions of a rule are the operands of a `progn` in CLIPS, so that a
+        // constant or variable is one too.
+        return Ok(Action {
+            call: FunctionCall {
+                name: "progn".to_string(),
+                args: vec![interpret_action_expr_inner(expr, templates)?],
+                span: expr.span(),
+            },
+        });
+    }
     // Detect special forms at the action level and wrap them as synthetic
     // `FunctionCall`s so the action executor can route them.
     if let Some(list) = expr.as_list() {
@@ -4635,6 +4647,38 @@ mod tests {
             assert!(matches!(&action.call.args[1], ActionExpr::FunctionCall(_)));
         } else {
             panic!("expected Rule construct");
+        }
+    }
+
+    #[test]
+    fn interpret_constants_and_variables_as_actions_of_a_rule() {
+        let result = interpret_source_inner(
+            r#"(defrule test (x ?y) => 5 "s" word [name] ?*g* ?y $?y => (printout t ?y) =)"#,
+        );
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let Construct::Rule(rule) = &result.constructs[0] else {
+            panic!("expected Rule construct")
+        };
+        assert_eq!(rule.actions.len(), 10);
+        for (index, action) in rule.actions.iter().enumerate() {
+            if index == 8 {
+                assert_eq!(action.call.name, "printout");
+                continue;
+            }
+            assert_eq!(action.call.name, "progn");
+            let [operand] = action.call.args.as_slice() else {
+                panic!("one operand: {action:?}")
+            };
+            assert!(!matches!(operand, ActionExpr::FunctionCall(_)));
+        }
+    }
+
+    #[test]
+    fn interpret_rejects_wildcards_and_connectives_as_actions() {
+        for action in ["?", "$?", "?1", "|", "a|b", "~a", "&", "()", "(5)", "(?x)"] {
+            let source = format!("(defrule test (x ?x) => (printout t a) {action})");
+            let result = interpret_source_inner(&source);
+            assert_eq!(result.errors.len(), 1, "{action}: {:?}", result.errors);
         }
     }
 

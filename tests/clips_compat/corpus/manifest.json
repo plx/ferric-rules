@@ -19405,6 +19405,42 @@
         "(assert (count 1))",
         "(run)"
       ]
+    },
+    {
+      "path": "procedural/544_constants_and_variables_as_actions.clp",
+      "level": "basic",
+      "covers": [
+        "defrule",
+        "defglobal",
+        "bind",
+        "progn",
+        "printout"
+      ]
+    },
+    {
+      "path": "procedural/544_unbound_variables_as_actions.clp",
+      "level": "boundary",
+      "covers": [
+        "defrule",
+        "bind",
+        "ordered-fact",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(defrule bad (item ?x) => (printout t never) ?y)",
+        "(defrule bad => ?*nosuch*)",
+        "(defrule bad (first 1) => 5 (assert (second 1)) ? (assert (third 1)))",
+        "(defrule bad => $?)",
+        "(defrule bad => a|b)",
+        "(printout t (get-defrule-list) (get-deftemplate-list) crlf)",
+        "(defrule unbound (declare (salience 1)) => (printout t \"before \") (if (no) then (bind ?x 3)) ?x (printout t \"after\" crlf))",
+        "(defrule bound => (bind ?x 3) ?x (printout t \"bound \" ?x crlf))",
+        "(reset)",
+        "(run)",
+        "(run)"
+      ]
     }
   ]
 }
