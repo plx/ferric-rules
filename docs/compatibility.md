@@ -393,15 +393,19 @@ takes precedence in every strategy:
 
 LEX sorts each activation's fact recencies from newest to oldest. Negated and
 existential conditions contribute absence entries, which are older than every
-real fact. If one recency vector is a prefix of another, the longer vector
-wins. Equal vectors compare rule specificity, then prefer the older activation.
-Specificity counts source patterns and comparisons separately for each expanded
-OR branch. Each predicate or return-value call counts once and its ordinary
-arguments add nothing, but each call nested in `and`, `or`, or `not` counts
-separately (`agenda/412_predicate_call_complexity_*`). MEA first compares the
-first outer pattern's recency, including a leading absence, then uses the same
-LEX comparison. These rules also order multiple partitions of one multifield
-fact.
+real fact. A `test` CE adds one only where CLIPS keeps a join for it: at the
+start of a rule, and after a group that holds only one negated or existential
+pattern and a test, as in `(exists (not (P)) (test ...)) (test ...)`
+(`agenda/486_*`). If one recency vector is a prefix of another, the longer
+vector wins. Equal vectors compare rule specificity, then prefer the older
+activation. Specificity counts source patterns and comparisons separately for
+each expanded OR branch, after nested negations and their tests are folded as
+CLIPS folds them (`agenda/487_*`). Each predicate or return-value call counts
+once and its ordinary arguments add nothing, but each call nested in `and`,
+`or`, or `not` counts separately (`agenda/412_predicate_call_complexity_*`). MEA
+first compares the first outer pattern's recency, including a leading absence,
+then uses the same LEX comparison. These rules also order multiple partitions of
+one multifield fact.
 
 `Simplicity`, `Complexity`, and `Random` are not implemented.
 `(get-strategy)` returns the current strategy symbol. `(set-strategy breadth)`

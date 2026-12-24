@@ -716,10 +716,8 @@ impl ReteNetwork {
                 BetaNode::Negative { .. } | BetaNode::Ncc { .. } | BetaNode::Exists { .. } => {
                     recency.push(RecencyTag::ABSENT);
                 }
-                BetaNode::Predicate { parent, .. } => {
-                    // A leading test uses CLIPS' dummy initial basis. Later tests
-                    // filter an existing basis without adding another position.
-                    if *parent == self.beta.root_id() {
+                BetaNode::Predicate { own_join, .. } => {
+                    if *own_join {
                         recency.push(RecencyTag::ABSENT);
                     }
                 }
@@ -3070,7 +3068,7 @@ mod tests {
             .beta
             .create_join_node(root, alpha_memory, vec![], vec![]);
         let rule = RuleId(1);
-        let (predicate, predicate_memory) = rete.beta.create_predicate_node(join, rule, 0);
+        let (predicate, predicate_memory) = rete.beta.create_predicate_node(join, rule, 0, false);
         rete.beta
             .create_terminal_node(predicate, rule, Salience::DEFAULT);
         let matches = |host: &test_host::TestHost| {
@@ -3107,7 +3105,7 @@ mod tests {
     fn predicate_never_passes_without_a_host() {
         let mut rete = ReteNetwork::new();
         let root = rete.beta.root_id();
-        let (predicate, _) = rete.beta.create_predicate_node(root, RuleId(1), 0);
+        let (predicate, _) = rete.beta.create_predicate_node(root, RuleId(1), 0, true);
         rete.beta
             .create_terminal_node(predicate, RuleId(1), Salience::DEFAULT);
         rete.clear_working_memory();
@@ -6570,7 +6568,10 @@ mod predicate_and_auto_focus_tests {
             rete.set_rule_auto_focus(rule, auto_focus);
             let mut parent = self.join;
             for condition in 0..predicates {
-                parent = rete.beta.create_predicate_node(parent, rule, condition).0;
+                parent = rete
+                    .beta
+                    .create_predicate_node(parent, rule, condition, false)
+                    .0;
             }
             rete.beta
                 .create_terminal_node(parent, rule, Salience::DEFAULT);
@@ -6600,7 +6601,7 @@ mod predicate_and_auto_focus_tests {
             for condition in 0..predicates {
                 parent = rete
                     .beta
-                    .create_predicate_node(parent, RuleId(1), condition)
+                    .create_predicate_node(parent, RuleId(1), condition, false)
                     .0;
             }
             let partner = rete.beta.create_ncc_partner(parent, ncc, memory);
@@ -6745,7 +6746,10 @@ mod predicate_and_auto_focus_tests {
                 let block = assert_relation(&mut host, blocker);
                 assert_relation(&mut host, other);
                 if trailing_test {
-                    conditions.push(CompilableCondition::Predicate { condition_index: 0 });
+                    conditions.push(CompilableCondition::Predicate {
+                        condition_index: 0,
+                        own_join: false,
+                    });
                 }
                 host.rete.set_rule_auto_focus(RuleId(2), true);
                 install(&mut host, &mut compiler, 2, &conditions);
@@ -6900,16 +6904,30 @@ mod activation_basis_tests {
         let positive = pattern(item, false, false);
         let negative = pattern(missing, true, false);
         let exists = pattern(item, false, true);
-        let predicate = CompilableCondition::Predicate { condition_index: 0 };
+        let test = |own_join| CompilableCondition::Predicate {
+            condition_index: 0,
+            own_join,
+        };
+        let (own_join, predicate) = (test(true), test(false));
         let absent = RecencyTag::ABSENT;
         let first_fact = RecencyTag::from_timestamp(Timestamp::ZERO).unwrap();
         let cases = [
             (vec![], vec![absent]),
             (vec![positive.clone()], vec![first_fact]),
-            (vec![predicate.clone()], vec![absent]),
+            (vec![own_join.clone()], vec![absent]),
             (
-                vec![predicate.clone(), predicate.clone(), positive.clone()],
+                vec![own_join.clone(), predicate.clone(), positive.clone()],
                 vec![absent, first_fact],
+            ),
+            // CLIPS keeps some tests after a negated group as joins.
+            (
+                vec![
+                    negative.clone(),
+                    own_join,
+                    predicate.clone(),
+                    positive.clone(),
+                ],
+                vec![absent, absent, first_fact],
             ),
             (vec![positive.clone(), predicate.clone()], vec![first_fact]),
             (vec![negative.clone()], vec![absent]),
@@ -6931,6 +6949,7 @@ mod activation_basis_tests {
                     positive.clone(),
                     CompilableCondition::Predicate {
                         condition_index: 99,
+                        own_join: false,
                     },
                 ])],
                 vec![absent],

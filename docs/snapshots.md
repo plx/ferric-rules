@@ -26,9 +26,9 @@ of persisting a handle. See [host-api.md](host-api.md).
 ## Versions and application updates
 
 The current schema is 15. Native comparison tests store the CLIPS function they
-replace and an integer offset for each operand. Schema 14 stored tests with
-other results and is rejected with
-`UnsupportedVersion(14)`.
+replace and an integer offset for each operand, and each test CE stores whether
+it has a recency position of its own. Schema 14 stored tests with other results
+and lacks these positions, and is rejected with `UnsupportedVersion(14)`.
 
 A snapshot taken between two parts of a run that a host
 splits retains the module in which the run continues. Schema 13 did not record it,

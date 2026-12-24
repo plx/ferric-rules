@@ -2490,11 +2490,11 @@ mod tests {
         for (strategy, expected) in [
             (
                 ConflictResolutionStrategy::Lex,
-                "absent-first\nspecific\ngeneral\n",
+                "own-join\nabsent-first\nspecific\ngeneral\n",
             ),
             (
                 ConflictResolutionStrategy::Mea,
-                "specific\ngeneral\nabsent-first\n",
+                "specific\ngeneral\nown-join\nabsent-first\n",
             ),
         ] {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
@@ -2507,7 +2507,7 @@ mod tests {
             for &format in SerializationFormat::ALL {
                 let pending = engine.serialize(format).unwrap();
                 let mut restored = Engine::deserialize(&pending, format).unwrap();
-                assert_eq!(restored.run(RunLimit::Unlimited).unwrap().rules_fired, 3);
+                assert_eq!(restored.run(RunLimit::Unlimited).unwrap().rules_fired, 4);
                 assert_eq!(restored.get_output("t"), Some(expected));
                 assert!(restored.action_diagnostics().is_empty());
             }
@@ -3511,7 +3511,7 @@ mod tests {
                 .iter_mut()
                 .find(|child| child.as_u64() == Some(terminal_id))
                 .unwrap() = serde_json::json!(id);
-            nodes.push(serde_json::json!([id, {"Predicate": {"parent": parent, "rule": rule, "condition_index": 0, "memory": memory, "children": [terminal_id]}}]));
+            nodes.push(serde_json::json!([id, {"Predicate": {"parent": parent, "rule": rule, "condition_index": 0, "own_join": false, "memory": memory, "children": [terminal_id]}}]));
             let memories = beta["memories"].as_array_mut().unwrap();
             let mut empty = memories.last().unwrap().clone();
             empty["id"] = serde_json::json!(memory);

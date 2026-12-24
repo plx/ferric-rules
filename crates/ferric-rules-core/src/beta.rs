@@ -399,6 +399,8 @@ pub enum BetaNode {
         parent: NodeId,
         rule: RuleId,
         condition_index: u32,
+        /// Whether matches gain an absent recency position here.
+        own_join: bool,
         memory: BetaMemoryId,
         children: Arc<[NodeId]>,
     },
@@ -809,6 +811,7 @@ impl BetaNetwork {
         parent: NodeId,
         rule: RuleId,
         condition_index: u32,
+        own_join: bool,
     ) -> (NodeId, BetaMemoryId) {
         let node_id = self.allocate_node_id();
 
@@ -819,6 +822,7 @@ impl BetaNetwork {
             parent,
             rule,
             condition_index,
+            own_join,
             memory: memory_id,
             children: Arc::from([]),
         };

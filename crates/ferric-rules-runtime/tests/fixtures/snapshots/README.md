@@ -133,6 +133,8 @@ Schema 13 bytes remain unchanged and are explicitly rejected.
 `schema-15.cbor` is the current format. Its source adds dormant rules whose
 comparisons compile to a join test and to a slot test. New facts after
 restoration check that both keep their function and the offset of each operand.
+Another dormant rule has a test CE with an absence position of its own, which
+the LEX/MEA order of the restored rules depends on.
 Schema 14 bytes remain unchanged and are explicitly rejected.
 
 Regenerate schema 15 only after an intentional change to its unreleased layout:

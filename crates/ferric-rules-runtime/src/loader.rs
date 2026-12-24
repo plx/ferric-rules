@@ -3279,17 +3279,17 @@ impl Engine {
     ) -> Result<PreparedRuleInstallation, LoadError> {
         self.validate_rule_action_callables(rule, self.module_registry.current_module())?;
 
+        // Each normalized OR variant has its own shape. Read it off the source
+        // AST rather than the translated tests, which may already be optimized.
+        let shape = crate::rule_shape::rule_shape(rule);
+        let complexity = shape.specificity;
+
         // Translate the LHS first to preserve source-order symbol interning, but
         // do not expose any Rete nodes or consume a rule ID until every fallible
         // RHS translation has also completed.
         let translated = self
-            .translate_rule_construct(rule)
+            .translate_rule_construct(rule, &shape.standalone_tests)
             .map_err(|e| LoadError::Compile(format!("{e}")))?;
-
-        // Each normalized OR variant has its own specificity. Count the source
-        // AST rather than the translated tests, which may already be optimized.
-        // Translation first rejects unsupported CEs before this helper runs.
-        let complexity = crate::rule_complexity::rule_complexity(rule);
 
         let mut runtime_actions = Vec::with_capacity(rule.actions.len());
         for action in &rule.actions {
@@ -3390,11 +3390,15 @@ impl Engine {
         conditions: &mut Vec<CompilableCondition>,
         test_conditions: &mut Vec<CompiledTestCondition>,
         test_condition: CompiledTestCondition,
+        own_join: bool,
     ) -> Result<(), LoadError> {
         let condition_index = u32::try_from(test_conditions.len())
             .map_err(|_| LoadError::Compile("too many test CEs in one rule".to_string()))?;
         test_conditions.push(test_condition);
-        conditions.push(CompilableCondition::Predicate { condition_index });
+        conditions.push(CompilableCondition::Predicate {
+            condition_index,
+            own_join,
+        });
         Ok(())
     }
 
@@ -3575,7 +3579,7 @@ impl Engine {
     ///   negation instead of being split into separately firing rule variants.
     /// - `forall(P, Q ...)` → `not(and(P, not(and(Q ...))))`, as the CLIPS
     ///   parser reads it.
-    fn normalize_nested_or_ces(rule: &RuleConstruct) -> RuleConstruct {
+    pub(crate) fn normalize_nested_or_ces(rule: &RuleConstruct) -> RuleConstruct {
         let patterns = Self::normalize_conjunction(&rule.patterns);
 
         RuleConstruct {
@@ -3939,6 +3943,7 @@ impl Engine {
     fn translate_rule_construct(
         &mut self,
         rule: &RuleConstruct,
+        standalone_tests: &[usize],
     ) -> Result<TranslatedRule, LoadError> {
         for pattern in &rule.patterns {
             Self::validate_lhs_control(pattern)?;
@@ -3959,6 +3964,7 @@ impl Engine {
             Self::flatten_pattern(pattern, &mut flat_patterns);
         }
 
+        let mut test_ces = 0;
         for pattern in &flat_patterns {
             // Test CEs do not consume a fact index. Their expressions are
             // retained in rule metadata and referenced by predicate nodes at
@@ -3969,7 +3975,9 @@ impl Engine {
                     &mut conditions,
                     &mut test_conditions,
                     CompiledTestCondition::Expr(runtime_expr),
+                    standalone_tests.binary_search(&test_ces).is_ok(),
                 )?;
+                test_ces += 1;
                 continue;
             }
 
@@ -4027,6 +4035,7 @@ impl Engine {
                         &mut conditions,
                         &mut test_conditions,
                         CompiledTestCondition::Expr(generated_test),
+                        false,
                     )?;
                 }
             }
@@ -4219,7 +4228,10 @@ impl Engine {
                 let runtime_expr = self.compile_match_expression(sexpr, "test CE translation")?;
                 embedded_generated_tests.insert(generated_tests.len());
                 generated_tests.push(runtime_expr);
-                Ok(CompilableCondition::Predicate { condition_index })
+                Ok(CompilableCondition::Predicate {
+                    condition_index,
+                    own_join: false,
+                })
             }
             Pattern::Forall(_, span) | Pattern::And(_, span) | Pattern::Or(_, span) => {
                 Err(Self::unnormalized_condition(span))
@@ -4269,7 +4281,10 @@ impl Engine {
                     .ok_or_else(|| {
                         LoadError::Compile("too many test CEs in one rule".to_owned())
                     })?;
-                conditions.push(CompilableCondition::Predicate { condition_index });
+                conditions.push(CompilableCondition::Predicate {
+                    condition_index,
+                    own_join: false,
+                });
             }
         }
         Ok(conditions)
@@ -4308,7 +4323,10 @@ impl Engine {
                 .and_then(|index| u32::try_from(index).ok())
                 .ok_or_else(|| LoadError::Compile("too many test CEs in one rule".to_owned()))?;
             embedded_generated_tests.insert(index);
-            conditions.push(CompilableCondition::Predicate { condition_index });
+            conditions.push(CompilableCondition::Predicate {
+                condition_index,
+                own_join: false,
+            });
         }
         if negated {
             conditions = vec![CompilableCondition::Ncc(conditions)];

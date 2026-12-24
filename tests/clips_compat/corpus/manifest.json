@@ -15093,6 +15093,198 @@
           ]
         }
       }
+    },
+    {
+      "path": "agenda/486_test_after_exists_not_lex.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "not",
+        "test",
+        "specificity",
+        "recency",
+        "lex"
+      ],
+      "strategy": "lex"
+    },
+    {
+      "path": "agenda/486_test_after_exists_not_mea.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "not",
+        "test",
+        "specificity",
+        "recency",
+        "mea"
+      ],
+      "strategy": "mea"
+    },
+    {
+      "path": "agenda/486_test_after_not_not_lex.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "not",
+        "ncc",
+        "test",
+        "specificity",
+        "recency",
+        "lex"
+      ],
+      "strategy": "lex"
+    },
+    {
+      "path": "agenda/486_test_after_not_not_mea.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "not",
+        "ncc",
+        "test",
+        "specificity",
+        "recency",
+        "mea"
+      ],
+      "strategy": "mea"
+    },
+    {
+      "path": "agenda/486_test_after_not_exists_lex.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "not",
+        "exists",
+        "test",
+        "specificity",
+        "recency",
+        "lex"
+      ],
+      "strategy": "lex"
+    },
+    {
+      "path": "agenda/486_test_after_not_exists_mea.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "not",
+        "exists",
+        "test",
+        "specificity",
+        "recency",
+        "mea"
+      ],
+      "strategy": "mea"
+    },
+    {
+      "path": "agenda/486_test_after_conjunction_lex.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "not",
+        "ncc",
+        "test",
+        "specificity",
+        "recency",
+        "lex"
+      ],
+      "strategy": "lex"
+    },
+    {
+      "path": "agenda/486_test_after_conjunction_mea.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "not",
+        "ncc",
+        "test",
+        "specificity",
+        "recency",
+        "mea"
+      ],
+      "strategy": "mea"
+    },
+    {
+      "path": "agenda/486_test_after_multi_exists_lex.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "test",
+        "specificity",
+        "recency",
+        "lex"
+      ],
+      "strategy": "lex"
+    },
+    {
+      "path": "agenda/486_test_after_multi_exists_mea.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "test",
+        "specificity",
+        "recency",
+        "mea"
+      ],
+      "strategy": "mea"
+    },
+    {
+      "path": "agenda/487_nested_exists_first_lex.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "test",
+        "specificity",
+        "recency",
+        "lex"
+      ],
+      "strategy": "lex"
+    },
+    {
+      "path": "agenda/487_nested_exists_first_mea.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "test",
+        "specificity",
+        "recency",
+        "mea"
+      ],
+      "strategy": "mea"
+    },
+    {
+      "path": "agenda/487_nested_exists_later_lex.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "not",
+        "test",
+        "specificity",
+        "recency",
+        "lex"
+      ],
+      "strategy": "lex"
+    },
+    {
+      "path": "agenda/487_nested_exists_later_mea.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "not",
+        "test",
+        "specificity",
+        "recency",
+        "mea"
+      ],
+      "strategy": "mea"
     }
   ]
 }

@@ -298,9 +298,12 @@ of them reject an address as fact input. See
 Snapshots are written with schema 15. Schema 14 snapshots are rejected with
 `UnsupportedVersion(14)` because the native tests that replace comparisons in
 field constraints now store the CLIPS function and one integer offset per
-operand. `ferric-rules-core` replaces the ordering, `Lex*` and offset variants of
+operand, and because test CEs store whether they add an absent recency position
+under LEX and MEA. `ferric-rules-core` replaces the ordering, `Lex*` and offset variants of
 `JoinTestType` with `Compare(Comparison)`, and those of `ConstantTestType` with
-`Compare(Comparison, AtomKey)` and `CompareSlot(Comparison, SlotIndex)`.
+`Compare(Comparison, AtomKey)` and `CompareSlot(Comparison, SlotIndex)`, and
+adds `own_join` to `CompilableCondition::Predicate`, `BetaNode::Predicate` and
+`BetaNetwork::create_predicate_node`.
 
 ## Pre-1.0 snapshot schema 14
 
@@ -464,6 +467,10 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
   offset distinguish INTEGER from FLOAT, `str-compare` accepts SYMBOLs, and
   sums wrap at the 64-bit limits.
 - `<`, `>`, `<=` and `>=` with a NaN operand are TRUE, as in CLIPS.
+- Under LEX and MEA, a test CE after a group such as `(exists (not (a)) (test ...))`
+  can add an absent recency position, and `(exists (exists (a)) (test ...))` can
+  have a lower specificity. Rules with such conditions may fire in a different
+  order.
 - A test CE, or a constraint evaluated like one, runs as soon as a partial
   match reaches it instead of after the whole `assert`, `retract`, `reset` or
   rule installation. Rules with a test CE can therefore fire in a different

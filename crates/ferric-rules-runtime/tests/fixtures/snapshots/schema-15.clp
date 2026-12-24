@@ -102,6 +102,11 @@
   (not (fixture-order-block)) (fixture-order ?)
   => (printout t absent-first crlf))
 
+; This test keeps an absence position of its own, as in CLIPS.
+(defrule fixture-own-join
+  (exists (not (fixture-order-block)) (test (> 1 0))) (test (> 2 0)) (fixture-order ?)
+  => (printout t own-join crlf))
+
 ; Query restriction expressions and typed LHS conditionals remain executable.
 (deftemplate fixture-query-record (slot value))
 (deffacts fixture-query-seed
