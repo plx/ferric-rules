@@ -354,6 +354,9 @@ impl PatternTests {
     }
 }
 
+/// What an error in the expression of a predicate constraint names as its place.
+const PREDICATE_CONTEXT: &str = "predicate constraint translation";
+
 /// The arguments of a call of `and` or `or` that has several.
 fn logical_arguments<'a>(expression: &'a SExpr, function: &str) -> Option<&'a [SExpr]> {
     match expression.as_list()? {
@@ -5240,9 +5243,10 @@ impl Engine {
             _ => std::slice::from_ref(expression),
         };
         let context = match source {
-            JoinTestSource::Constraint => "predicate constraint translation",
+            JoinTestSource::Constraint => PREDICATE_CONTEXT,
             JoinTestSource::TestCe => "test CE translation",
         };
+        Self::check_expression_depth(expression, context)?;
         for part in parts {
             if !self.lower_join_comparison(part, source, tests, rule_variables)? {
                 let test = self.compile_match_expression(part, context)?;
@@ -5598,8 +5602,7 @@ impl Engine {
                     // (matches nothing? or everything?) — treat as accept-all
                 }
                 Constraint::Predicate(expr, _) => {
-                    let test =
-                        self.compile_match_expression(expr, "predicate constraint translation")?;
+                    let test = self.compile_match_expression(expr, PREDICATE_CONTEXT)?;
                     let test = crate::evaluator::RuntimeExpr::Call {
                         name: "not".to_owned(),
                         args: vec![test],
@@ -5673,6 +5676,8 @@ impl Engine {
         tests: &mut PatternTests,
         rule_variables: &mut RuleVariables,
     ) -> Result<(), LoadError> {
+        // The parts of an `and` or `or` have fewer levels than the whole.
+        Self::check_expression_depth(expression, PREDICATE_CONTEXT)?;
         if let PartTest::Join(test) = part {
             let conjuncts = test.key.clone().conjuncts().len();
             let source = JoinTestSource::Constraint;
@@ -5719,8 +5724,7 @@ impl Engine {
             );
         }
         if !self.lower_predicate_constraint(expression, slot, tests, rule_variables)? {
-            let context = "predicate constraint translation";
-            let test = self.compile_match_expression(expression, context)?;
+            let test = self.compile_match_expression(expression, PREDICATE_CONTEXT)?;
             Self::add_expression(test, None, part, slot, tests);
         }
         Ok(())
@@ -5893,6 +5897,12 @@ impl Engine {
             }
         }
         self.evaluate_constraint(constraint, part, slot, tests, rule_variables)
+    }
+
+    fn check_expression_depth(expression: &SExpr, context: &str) -> Result<(), LoadError> {
+        crate::evaluator::validate_expression_depth(expression).map_err(|error| {
+            Self::compile_error_at(&expression.span(), &format!("{context}: {error}"))
+        })
     }
 
     /// LHS expressions share the typed procedural grammar used by RHS expressions.
@@ -6663,6 +6673,42 @@ mod tests {
             engine.run(crate::RunLimit::Unlimited).unwrap().rules_fired,
             1
         );
+    }
+
+    /// An `and` or `or` in a condition can become several tests, but its levels count
+    /// all the same.
+    #[test]
+    fn conditions_have_one_limit_on_their_levels_however_they_are_translated() {
+        let nested = |levels: usize, functions: &[&str], test: &str| {
+            let functions = functions.iter().cycle().take(levels);
+            functions.fold(test.to_owned(), |inner, function| {
+                format!("({function} {test} {inner})")
+            })
+        };
+        let cases: [(&str, &[&str], &str); 7] = [
+            ("(a ?x&:TEST)", &["or"], "(neq ?x 1)"),
+            ("(a ?x&:TEST)", &["and"], "(neq ?x 1)"),
+            ("(not (a ?x&:TEST))", &["and", "or"], "(evenp ?x)"),
+            ("(l ?z) (a ?x&:TEST)", &["and"], "(> ?x ?z)"),
+            ("(l ?z) (a ?x&:TEST)", &["or", "and"], "(> ?x ?z)"),
+            ("(l ?z) (a ?x) (test TEST)", &["and"], "(> ?x ?z)"),
+            ("(l ?z) (a ?x) (test TEST)", &["or"], "(> ?x ?z)"),
+        ];
+        for (condition, functions, test) in cases {
+            for (levels, loads) in [(14, true), (15, false), (31, false)] {
+                let mut engine = new_utf8_engine();
+                let condition = condition.replace("TEST", &nested(levels, functions, test));
+                let result = engine.load_str(&format!("(defrule r {condition} =>)"));
+                assert_eq!(result.is_ok(), loads, "{condition}: {result:?}");
+                if let Err(errors) = result {
+                    let message = errors[0].to_string();
+                    assert!(
+                        message.contains("nesting limit exceeded (limit 16)"),
+                        "{message}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
