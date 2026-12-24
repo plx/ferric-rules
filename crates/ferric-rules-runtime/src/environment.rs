@@ -2,7 +2,7 @@
 
 use ferric_rules_core::Value;
 use ferric_rules_parser::{
-    interpret_action_expr, parse_first_sexpr, parse_sexprs, Atom, FileId, ParseResult, SExpr,
+    interpret_action_expr, parse_first_sexpr, Atom, FileId, ParseResult, SExpr,
 };
 
 use crate::effects::dynamic_module;
@@ -392,10 +392,6 @@ fn build(
             span,
         ));
     }
-    if let Some(reason) = active_definition_error(ctx, first, Some(dynamic_module(ctx))) {
-        evaluator::notice(ctx, format!("{reason}\n"));
-        return Ok(boolean(ctx, false));
-    }
     let loaded = load_source(ctx, &source[..first.span().end.offset]);
     Ok(boolean(ctx, loaded))
 }
@@ -413,95 +409,15 @@ pub(crate) fn load_source(ctx: &mut EvalContext<'_>, source: &str) -> bool {
         return true;
     };
     for error in errors {
-        evaluator::notice(ctx, format!("{error}\n"));
+        let text = match error {
+            crate::LoadError::Compile(reason)
+                if crate::Engine::is_active_definition_error(&reason) =>
+            {
+                reason
+            }
+            error => error.to_string(),
+        };
+        evaluator::notice(ctx, format!("{text}\n"));
     }
     false
-}
-
-/// Replace with spaces each definition of `source` that CLIPS would refuse
-/// because the construct is executing, reporting each. The rest of the source
-/// keeps its locations. Returns whether any was replaced.
-pub(crate) fn without_active_definitions(
-    ctx: &mut EvalContext<'_>,
-    source: String,
-) -> (String, bool) {
-    if ctx.engine.active_rules.is_empty() && ctx.engine.active_callables.is_empty() {
-        return (source, false);
-    }
-    // A module that the source itself creates owns no executing construct.
-    let mut module = Some(dynamic_module(ctx));
-    let mut kept = String::with_capacity(source.len());
-    let mut copied = 0;
-    for form in parse_sexprs(&source, FileId(0)).exprs {
-        if let Some([head, name, ..]) = form.as_list() {
-            if head.as_symbol() == Some("defmodule") {
-                module = name
-                    .as_symbol()
-                    .and_then(|name| ctx.engine.module_registry.get_by_name(name));
-                continue;
-            }
-        }
-        let Some(reason) = active_definition_error(ctx, &form, module) else {
-            continue;
-        };
-        evaluator::notice(ctx, format!("{reason}\n"));
-        let (start, end) = (form.span().start.offset, form.span().end.offset);
-        kept.push_str(&source[copied..start]);
-        kept.extend(
-            source[start..end]
-                .chars()
-                .map(|character| if character == '\n' { '\n' } else { ' ' }),
-        );
-        copied = end;
-    }
-    if copied == 0 {
-        return (source, false);
-    }
-    kept.push_str(&source[copied..]);
-    (kept, true)
-}
-
-/// Why CLIPS refuses `definition` while its construct executes. `module` owns
-/// an unqualified name, or is `None` for one that does not exist yet.
-fn active_definition_error(
-    ctx: &EvalContext<'_>,
-    definition: &SExpr,
-    module: Option<ModuleId>,
-) -> Option<String> {
-    let items = definition.as_list()?;
-    let kind = items.first()?.as_symbol()?;
-    if !matches!(kind, "deffunction" | "defgeneric" | "defmethod" | "defrule") {
-        return None;
-    }
-    let parsed = crate::qualified_name::parse_qualified_name(items.get(1)?.as_symbol()?).ok()?;
-    let module = match parsed.module_name() {
-        Some(name) => ctx.engine.module_registry.get_by_name(name)?,
-        None => module?,
-    };
-    let name = parsed.local_name();
-    let active = if kind == "defrule" {
-        ctx.engine
-            .active_rules
-            .iter()
-            .any(|(owner, info)| *owner == module && info.name.rsplit("::").next() == Some(name))
-    } else {
-        ctx.engine
-            .active_callables
-            .iter()
-            .any(|(owner, local)| *owner == module && local == name)
-    };
-    if !active {
-        return None;
-    }
-    Some(match kind {
-        "deffunction" => {
-            format!("[DFNXPSR4] Deffunction {name} may not be redefined while it is executing.")
-        }
-        "defrule" => {
-            format!("[CSTRCPSR4] Cannot redefine defrule {name} while it is in use.")
-        }
-        _ => format!(
-            "[GENRCFUN1] Defgeneric {name} cannot be modified while one of its methods is executing."
-        ),
-    })
 }
