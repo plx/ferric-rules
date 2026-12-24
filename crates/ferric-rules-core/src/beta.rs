@@ -660,6 +660,16 @@ pub enum BetaNode {
 }
 
 impl BetaNode {
+    /// The comparisons of a pattern with what earlier conditions bind.
+    pub(crate) fn join_tests(&self) -> &[JoinTest] {
+        match self {
+            Self::Join { tests, .. }
+            | Self::Negative { tests, .. }
+            | Self::Exists { tests, .. } => tests,
+            _ => &[],
+        }
+    }
+
     pub(crate) fn child_nodes(&self) -> Option<&Arc<[NodeId]>> {
         match self {
             Self::Root { children, .. }
@@ -1147,14 +1157,11 @@ impl BetaNetwork {
         field
     }
 
-    /// Whether a join binds something, or could be the address of its fact.
-    pub(crate) fn binds(&self, field: BoundField) -> bool {
-        match self.nodes.get(&field.node) {
-            Some(BetaNode::Join { bindings, .. }) => {
-                field == BoundField::address(field.node) || bindings.has(field.index)
-            }
-            _ => false,
-        }
+    /// Whether a node compares the same fields in the same way.
+    pub(crate) fn has_tests_like(&self, node: NodeId, tests: &[JoinTest]) -> bool {
+        let known = self.nodes.get(&node).map_or(&[][..], BetaNode::join_tests);
+        let compared = |test: &JoinTest| (test.alpha_slot, test.test_type);
+        known.iter().map(compared).eq(tests.iter().map(compared))
     }
 
     /// Let a new negative or exists node look for one match at a time, which binds

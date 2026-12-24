@@ -13,11 +13,12 @@ use thiserror::Error;
 use crate::builtin_validation::{supplied_fields, SuppliedFields};
 use crate::qualified_name::{parse_qualified_name, QualifiedName};
 
+use ferric_rules_core::compiler::MAX_ALPHA_TESTS;
 use ferric_rules_core::{
     AlphaEntryType, AtomKey, Comparison, ComparisonOp, CompilableCondition, CompilablePattern,
     CompileResult, ConditionCompilationPlan, ConstantTest, ConstantTestType, ExpressionKey,
-    FerricString, InstanceName, JoinTestType, MatchCondition, PatternExpression, PatternPath,
-    PatternTest, PatternWalk, RulePriming, Salience, SequenceField, SequencePattern,
+    FerricString, FieldKey, InstanceName, JoinKey, JoinTestType, MatchCondition, PatternExpression,
+    PatternPath, PatternTest, PatternWalk, RulePriming, Salience, SequenceField, SequencePattern,
     SequenceSegment, SequenceSource, SlotIndex, Symbol, Value,
 };
 use ferric_rules_parser::{
@@ -273,15 +274,6 @@ struct LocalExpression {
     field: Option<Symbol>,
 }
 
-/// An expression that the evaluator tests with the match of earlier patterns.
-#[derive(Clone)]
-struct JoinExpression {
-    expression: crate::evaluator::RuntimeExpr,
-    /// What makes it the same as another in CLIPS. Unknown only for a part of a
-    /// constraint that is not evaluated on its own.
-    key: Option<ExpressionKey>,
-}
-
 /// The internal variable through which a [`LocalExpression`] reads its field. No
 /// source variable can have this name.
 const FIELD_VARIABLE: &str = "(field)";
@@ -296,12 +288,17 @@ struct PatternTests {
     variable_slots: Vec<(SlotIndex, Symbol)>,
     /// Comparisons with variables of earlier patterns, in source order.
     join_comparisons: Vec<(SlotIndex, Symbol, JoinTestType)>,
-    /// What makes each of these the same as another in CLIPS.
-    comparison_keys: Vec<ExpressionKey>,
     /// What the evaluator tests with earlier patterns. CLIPS runs the tests of a
     /// join in source order, so later comparisons join them.
-    join_expressions: Vec<JoinExpression>,
+    join_expressions: Vec<crate::evaluator::RuntimeExpr>,
+    /// What makes all of these the same as those of another pattern in CLIPS.
+    join_key: JoinKey,
+    /// Whether something is missing there, so that no other rule can have the same.
+    is_unique: bool,
     seen_variable_slots: HashMap<Symbol, SlotIndex>,
+    /// The last field so far that starts with each variable. The constraints of the
+    /// pattern refer to it, as in CLIPS, so that it does not matter how they do.
+    last_variable_slots: HashMap<Symbol, SlotIndex>,
     alpha_disjunctions: Vec<AlphaDisjunction>,
     /// Internal variables that join expressions read a field through.
     slot_runtime_vars: HashMap<SlotIndex, String>,
@@ -312,15 +309,75 @@ struct PatternTests {
     /// variable as a multifield of one value. Any other single value equals no
     /// multifield.
     in_fixed_fields: bool,
+    /// Whether an `and` in a predicate constraint becomes several constant tests. See
+    /// [`Engine::translate_predicate`]. A pattern has room for a limited number of
+    /// them, and one that would have more is not one of separate constraints either.
+    splits_conjunctions: bool,
 }
 
 impl PatternTests {
-    fn add_comparison(&mut self, comparison: (SlotIndex, Symbol, JoinTestType), part: &PartTest) {
-        self.join_comparisons.push(comparison);
-        if let PartTest::Join(key) = part {
-            self.comparison_keys.push(key.clone());
+    /// After an empty multislot, CLIPS analyses the later slots twice, so their tests
+    /// are in the join once more.
+    fn repeat_keys(&mut self, slots: &[PatternSlot<'_>]) {
+        let last = slots.iter().rposition(|slot| slot.multifield);
+        let Some(last) = last.filter(|&last| slots[last].constraints.is_empty()) else {
+            return;
+        };
+        let after = slots[last + 1..].iter().map(|slot| slot.constraints.len());
+        let first = self.join_key.fields.len() - after.sum::<usize>();
+        let fields = self.join_key.fields[first..].iter();
+        let tests: Vec<_> = fields
+            .flat_map(|field| field.tests.iter().cloned())
+            .collect();
+        if !tests.is_empty() {
+            self.join_key.fields.push(FieldKey {
+                tests: vec![ExpressionKey::list(tests)],
+                ..FieldKey::default()
+            });
         }
     }
+
+    /// Note how CLIPS compares a part of the current field, if it tests that in the
+    /// join. The parts of alternatives are compared as a whole.
+    fn add_key(&mut self, part: &PartTest) {
+        let Some(field) = self.join_key.fields.last_mut() else {
+            return;
+        };
+        match part {
+            PartTest::Join(test) => {
+                field.tests.extend(test.key.clone().conjuncts());
+                field.reads.extend(&test.reads);
+            }
+            PartTest::Pattern(_) => {}
+            PartTest::None => self.is_unique = true,
+        }
+    }
+}
+
+/// The arguments of a call of `and` or `or` that has several.
+fn logical_arguments<'a>(expression: &'a SExpr, function: &str) -> Option<&'a [SExpr]> {
+    match expression.as_list()? {
+        [name, arguments @ ..] if arguments.len() > 1 && name.as_symbol() == Some(function) => {
+            Some(arguments)
+        }
+        _ => None,
+    }
+}
+
+/// How many tests constraints have, each argument of an `and` counted.
+fn count_conjuncts<'a>(constraints: impl IntoIterator<Item = &'a Constraint>) -> usize {
+    fn count(expression: &SExpr) -> usize {
+        let arguments = logical_arguments(expression, "and");
+        arguments.map_or(1, |arguments| arguments.iter().map(count).sum())
+    }
+    let constraints = constraints.into_iter();
+    constraints
+        .map(|constraint| match constraint {
+            Constraint::And(parts, _) => count_conjuncts(parts),
+            Constraint::Predicate(expression, _) => count(expression),
+            _ => 1,
+        })
+        .sum()
 }
 
 /// A construct that CLIPS rejects unless every function it calls is declared.
@@ -514,6 +571,9 @@ struct RuleVariables {
     /// The address `?f` of the pattern `?f <- (item)` being translated. Only
     /// a later pattern can join on it.
     own_address: Option<ferric_rules_core::Symbol>,
+    /// What the conditions before the current one bind for it, in this order.
+    earlier: Vec<Symbol>,
+    is_earlier: HashSet<Symbol>,
     /// Variables bound as `$?x`. Literal tests reject every multifield.
     multifields: HashSet<String>,
     /// What the evaluator decides at match time: test CEs and the constraints
@@ -522,6 +582,20 @@ struct RuleVariables {
 }
 
 impl RuleVariables {
+    /// Let the conditions after a pattern refer to what it binds.
+    fn bind(&mut self, variable: Symbol) {
+        if self.is_earlier.insert(variable) {
+            self.earlier.push(variable);
+        }
+    }
+
+    /// Leave a group of conditions, whose variables are not visible outside.
+    fn truncate(&mut self, before: usize) {
+        for variable in self.earlier.drain(before..) {
+            self.is_earlier.remove(&variable);
+        }
+    }
+
     /// Add a match-time condition and return its index.
     fn add_condition(
         &mut self,
@@ -533,6 +607,14 @@ impl RuleVariables {
             .push(CompiledTestCondition::Expr(expression));
         Ok(index)
     }
+}
+
+/// What gives a pattern a test in its join.
+#[derive(Clone, Copy, PartialEq)]
+enum JoinTestSource {
+    Constraint,
+    /// A test CE after the pattern.
+    TestCe,
 }
 
 /// An argument of a comparison that a native test can read.
@@ -4461,9 +4543,8 @@ impl Engine {
             // retained in rule metadata and referenced by the beta node that
             // evaluates them.
             if let Pattern::Test(sexpr, _span) = pattern {
-                let test = self.compile_test(sexpr)?;
                 conditions.push(CompilableCondition::Predicate {
-                    condition: self.join_condition(test, &mut rule_variables)?,
+                    condition: self.compile_test(sexpr, &mut rule_variables)?,
                     own_join: standalone_tests.binary_search(&test_ces).is_ok(),
                 });
                 test_ces += 1;
@@ -4580,28 +4661,33 @@ impl Engine {
     /// Add an expression that a join tests to the conditions of its rule.
     fn join_condition(
         &self,
-        test: JoinExpression,
+        expression: crate::evaluator::RuntimeExpr,
+        key: Option<ExpressionKey>,
         rule_variables: &mut RuleVariables,
     ) -> Result<MatchCondition, LoadError> {
         let symbols = &self.symbol_table;
-        let names = crate::variable_validation::variables_read(symbols, &test.expression);
+        let names = crate::variable_validation::variables_read(symbols, &expression);
         let encoding = self.config.string_encoding;
         let variables = names
             .iter()
             .filter_map(|name| symbols.find_symbol(name, encoding))
             .collect();
         Ok(MatchCondition {
-            index: rule_variables.add_condition(test.expression)?,
-            key: test.key,
+            index: rule_variables.add_condition(expression)?,
+            key,
             variables,
         })
     }
 
-    fn compile_test(&mut self, expression: &SExpr) -> Result<JoinExpression, LoadError> {
-        Ok(JoinExpression {
-            expression: self.compile_match_expression(expression, "test CE translation")?,
-            key: Some(self.test_key(expression)?),
-        })
+    /// Compile a test CE that does not belong to the join of a pattern.
+    fn compile_test(
+        &mut self,
+        expression: &SExpr,
+        rule_variables: &mut RuleVariables,
+    ) -> Result<MatchCondition, LoadError> {
+        let test = self.compile_match_expression(expression, "test CE translation")?;
+        let key = self.test_key(expression)?;
+        self.join_condition(test, Some(key), rule_variables)
     }
 
     /// Translate a conditional element. Only a positive pattern has test CEs that
@@ -4649,18 +4735,19 @@ impl Engine {
             Pattern::Exists(sub_patterns, span) => {
                 self.translate_exists(sub_patterns, span, opens_group, rule_variables)
             }
-            Pattern::Test(sexpr, _) => {
-                let test = self.compile_test(sexpr)?;
-                Ok(CompilableCondition::Predicate {
-                    condition: self.join_condition(test, rule_variables)?,
-                    own_join: false,
-                })
-            }
+            Pattern::Test(sexpr, _) => Ok(CompilableCondition::Predicate {
+                condition: self.compile_test(sexpr, rule_variables)?,
+                own_join: false,
+            }),
             Pattern::Forall(_, span) | Pattern::And(_, span) | Pattern::Or(_, span) => {
                 Err(Self::unnormalized_condition(span))
             }
             _ => {
                 let compiled = self.translate_pattern(pattern, tests, false, rule_variables)?;
+                let fields = compiled.variable_slots.iter().map(|&(_, name)| name);
+                for variable in fields.chain(compiled.fact_variable) {
+                    rule_variables.bind(variable);
+                }
                 Ok(CompilableCondition::Pattern(compiled))
             }
         }
@@ -4715,6 +4802,7 @@ impl Engine {
                 operand => std::slice::from_ref(operand),
             })
             .collect();
+        let earlier = rule_variables.earlier.len();
         let mut conditions = Vec::new();
         let mut remaining = members.as_slice();
         while let Some((member, after)) = remaining.split_first() {
@@ -4728,6 +4816,7 @@ impl Engine {
             )?);
             remaining = &after[tests.len()..];
         }
+        rule_variables.truncate(earlier);
         Ok(conditions)
     }
 
@@ -4803,9 +4892,15 @@ impl Engine {
                         multifield: true,
                         constraints: &ordered.constraints,
                     });
-                let (path, placements) =
-                    self.pattern_path(ordered_fields.as_slice(), ordered_fields.is_some())?;
-                let mut tests = PatternTests::default();
+                let (path, placements) = self.pattern_path(
+                    ordered_fields.as_slice(),
+                    ordered_fields.is_some(),
+                    rule_variables.own_address,
+                )?;
+                let mut tests = PatternTests {
+                    splits_conjunctions: count_conjuncts(&ordered.constraints) <= MAX_ALPHA_TESTS,
+                    ..PatternTests::default()
+                };
                 let fixed_fields = Self::are_single_fields(&ordered.constraints);
                 for (i, (constraint, placement)) in ordered
                     .constraints
@@ -4970,8 +5065,13 @@ impl Engine {
                     })
                     .collect();
 
-                let (path, placements) = self.pattern_path(&slots, false)?;
-                let mut tests = PatternTests::default();
+                let (path, placements) =
+                    self.pattern_path(&slots, false, rule_variables.own_address)?;
+                let constraints = slots.iter().flat_map(|slot| slot.constraints);
+                let mut tests = PatternTests {
+                    splits_conjunctions: count_conjuncts(constraints) <= MAX_ALPHA_TESTS,
+                    ..PatternTests::default()
+                };
                 let mut segments = Vec::new();
                 let mut logical_offset = 0;
 
@@ -5019,6 +5119,7 @@ impl Engine {
                         )?;
                     }
                 }
+                tests.repeat_keys(&slots);
                 self.finish_pattern(
                     AlphaEntryType::Template(template_id),
                     path,
@@ -5089,7 +5190,7 @@ impl Engine {
             sequence,
             variable_slots: tests.variable_slots,
             negated_variable_slots: tests.join_comparisons,
-            comparison_key: ExpressionKey::conjunction(tests.comparison_keys),
+            join_key: (!tests.is_unique).then_some(tests.join_key),
             negated: false,
             exists: false,
             path: Some(path),
@@ -5097,75 +5198,126 @@ impl Engine {
             conditions: tests
                 .join_expressions
                 .into_iter()
-                .map(|test| self.join_condition(test, rule_variables))
+                .map(|test| self.join_condition(test, None, rule_variables))
                 .collect::<Result<_, _>>()?,
         };
         Ok(compiled)
     }
 
-    /// Translate a test CE that belongs to the pattern before it. CLIPS has the
-    /// same test for it as for a predicate constraint, so a comparison of a field
-    /// with an earlier variable becomes a native one here too.
+    /// Translate a test CE that belongs to the pattern before it.
     fn translate_test_after(
         &mut self,
         expression: &SExpr,
         tests: &mut PatternTests,
         rule_variables: &RuleVariables,
     ) -> Result<(), LoadError> {
-        // CLIPS joins the test CEs of a join and takes over the arguments of those
-        // that are `and` calls, but not of `and` calls among these.
-        let conjuncts = |expression: &SExpr| -> Vec<SExpr> {
-            let items = expression.as_list().unwrap_or_default();
-            match items.split_first() {
-                Some((function, arguments)) if function.as_symbol() == Some("and") => {
-                    arguments.to_vec()
-                }
-                _ => Vec::new(),
-            }
-        };
-        let parts = conjuncts(expression);
-        if parts.len() > 1 && parts.iter().all(|part| conjuncts(part).is_empty()) {
-            return parts
-                .iter()
-                .try_for_each(|part| self.translate_test_after(part, tests, rule_variables));
-        }
-        let test = self.compile_test(expression)?;
-        if let (true, Some(key), Some([_, operands @ ..])) = (
-            tests.join_expressions.is_empty(),
-            &test.key,
-            expression.as_list(),
-        ) {
-            let mut slot = None;
-            for operand in operands {
-                let Some(ComparisonOperand::Variable { name, .. }) =
-                    Self::comparison_operand(operand)
-                else {
-                    slot = None;
-                    break;
-                };
-                let variable = self.compile_symbol(&name)?;
-                if let Some(&own) = tests.seen_variable_slots.get(&variable) {
-                    // Nothing is compared with an earlier variable if both are
-                    // fields of this pattern.
-                    slot = slot.xor(Some(own));
-                }
-            }
-            let slot = slot.filter(|_| operands.len() == 2);
-            let part = PartTest::Join(key.clone());
-            if let Some(slot) = slot {
-                if self.lower_predicate_constraint(
-                    expression,
-                    &part,
-                    slot,
-                    tests,
-                    rule_variables,
-                )? {
-                    return Ok(());
-                }
-            }
-        }
-        tests.join_expressions.push(test);
+        let key = self.test_key(expression)?;
+        let conjuncts = key.conjuncts();
+        let source = JoinTestSource::TestCe;
+        self.translate_join_test(expression, conjuncts.len(), source, tests, rule_variables)?;
+        tests.join_key.after.extend(conjuncts);
         Ok(())
+    }
+
+    /// Translate an expression that CLIPS tests in the join of a pattern: a test CE
+    /// after it, or a predicate constraint that refers to an earlier pattern.
+    ///
+    /// CLIPS does not see which of the two it is, nor which field a constraint is on,
+    /// and joins all tests of a pattern into one `and`. Rules share the join if these
+    /// are the same, so the form of the test must not depend on the difference. A
+    /// comparison of a field with an earlier variable is a native one everywhere, and
+    /// an `and` counts as separate tests. `conjuncts` tells how many.
+    fn translate_join_test(
+        &mut self,
+        expression: &SExpr,
+        conjuncts: usize,
+        source: JoinTestSource,
+        tests: &mut PatternTests,
+        rule_variables: &RuleVariables,
+    ) -> Result<(), LoadError> {
+        let parts = match expression.as_list() {
+            Some([_, arguments @ ..]) if conjuncts > 1 && arguments.len() == conjuncts => arguments,
+            _ => std::slice::from_ref(expression),
+        };
+        let context = match source {
+            JoinTestSource::Constraint => "predicate constraint translation",
+            JoinTestSource::TestCe => "test CE translation",
+        };
+        for part in parts {
+            if !self.lower_join_comparison(part, source, tests, rule_variables)? {
+                let test = self.compile_match_expression(part, context)?;
+                tests.join_expressions.push(test);
+            }
+        }
+        Ok(())
+    }
+
+    /// Compile a test in the join of a pattern to a native one if it compares a field
+    /// of the pattern with an earlier variable, unless an expression has its turn
+    /// before.
+    ///
+    /// A pattern can bind a variable again that an earlier one binds, or bind it twice.
+    /// The test then reads the field that it refers to in CLIPS: a constraint the last
+    /// one so far, a test CE the first one of the rule.
+    fn lower_join_comparison(
+        &mut self,
+        expression: &SExpr,
+        source: JoinTestSource,
+        tests: &mut PatternTests,
+        rule_variables: &RuleVariables,
+    ) -> Result<bool, LoadError> {
+        let Some((op, left, right)) = Self::native_comparison(expression) else {
+            return Ok(false);
+        };
+        let (
+            ComparisonOperand::Variable {
+                name: left,
+                offset: left_offset,
+            },
+            ComparisonOperand::Variable {
+                name: right,
+                offset: right_offset,
+            },
+        ) = (left, right)
+        else {
+            return Ok(false);
+        };
+        if !tests.join_expressions.is_empty() {
+            return Ok(false);
+        }
+        let (left, right) = (self.compile_symbol(&left)?, self.compile_symbol(&right)?);
+        let own = |variable: Symbol| match source {
+            JoinTestSource::Constraint => tests.last_variable_slots.get(&variable),
+            JoinTestSource::TestCe if rule_variables.is_earlier.contains(&variable) => None,
+            JoinTestSource::TestCe => tests.seen_variable_slots.get(&variable),
+        };
+        let (slot, variable, comparison) = match (own(left), own(right)) {
+            (Some(&slot), None) => {
+                let comparison = Comparison::new(op, left_offset, right_offset);
+                (slot, right, comparison)
+            }
+            (None, Some(&slot)) => {
+                let comparison = Comparison::new(op.swapped(), right_offset, left_offset);
+                (slot, left, comparison)
+            }
+            _ => return Ok(false),
+        };
+        if rule_variables.own_address == Some(variable) {
+            return Ok(false);
+        }
+        let test = Self::join_comparison(comparison);
+        tests.join_comparisons.push((slot, variable, test));
+        Ok(true)
+    }
+
+    /// The test of a field with an earlier variable for a comparison of both.
+    fn join_comparison(comparison: Comparison) -> JoinTestType {
+        let plain = comparison.field_offset == 0 && comparison.other_offset == 0;
+        match comparison.op {
+            ComparisonOp::Equal if plain => JoinTestType::Equal,
+            ComparisonOp::NotEqual if plain => JoinTestType::NotEqual,
+            _ => JoinTestType::Compare(comparison),
+        }
     }
 
     /// Give each test of a pattern to the node of its path that tests the field.
@@ -5330,6 +5482,7 @@ impl Engine {
         rule_variables: &mut RuleVariables,
     ) -> Result<(), LoadError> {
         tests.in_fixed_fields = in_fixed_fields;
+        tests.join_key.fields.push(FieldKey::default());
         if let Some(node) = placement.node {
             tests.nodes.insert(slot, node);
         }
@@ -5374,7 +5527,11 @@ impl Engine {
                     rule_variables.multifields.insert(name.clone());
                 }
                 let variable = self.compile_symbol(name)?;
-                match tests.seen_variable_slots.get(&variable).copied() {
+                let previous = tests.last_variable_slots.get(&variable).copied();
+                if first {
+                    tests.last_variable_slots.insert(variable, slot);
+                }
+                match previous {
                     // No fact holds its own address, so no field passes.
                     _ if rule_variables.own_address == Some(variable) => {
                         constant(ConstantTestType::NotEqualSlot(slot));
@@ -5384,13 +5541,13 @@ impl Engine {
                     {
                         self.evaluate_constraint(constraint, part, slot, tests, rule_variables)?;
                     }
-                    Some(previous) if previous != slot => {
-                        constant(ConstantTestType::EqualSlot(previous));
-                    }
-                    Some(_) => {}
+                    Some(previous) => constant(ConstantTestType::EqualSlot(previous)),
                     None if first => {
                         tests.seen_variable_slots.insert(variable, slot);
                         tests.variable_slots.push((slot, variable));
+                        if let Some(field) = tests.join_key.fields.last_mut() {
+                            field.variable = Some(variable);
+                        }
                     }
                     None => self.compare_with_earlier(
                         constraint,
@@ -5420,7 +5577,7 @@ impl Engine {
                     {
                         self.evaluate_constraint(constraint, part, slot, tests, rule_variables)?;
                     } else if let Some(previous_slot) =
-                        tests.seen_variable_slots.get(&variable).copied()
+                        tests.last_variable_slots.get(&variable).copied()
                     {
                         // `?x&~?x` on the same slot is unsatisfiable, and a distinct
                         // previously-bound slot is the normal inequality case.
@@ -5484,14 +5641,14 @@ impl Engine {
                     rule_variables,
                 )?;
             }
-            Constraint::Predicate(expr, _) => {
-                if self.lower_predicate_constraint(expr, part, slot, tests, rule_variables)? {
-                    return Ok(());
-                }
-                let test =
-                    self.compile_match_expression(expr, "predicate constraint translation")?;
-                Self::add_expression(test, None, part, slot, tests);
-            }
+            Constraint::Predicate(expr, span) => self.translate_predicate(
+                constraint,
+                (expr, span),
+                part,
+                slot,
+                tests,
+                rule_variables,
+            )?,
             Constraint::ReturnValue(expr, _) => self.translate_return_value_constraint(
                 constraint,
                 expr,
@@ -5501,6 +5658,70 @@ impl Engine {
                 tests,
                 rule_variables,
             )?,
+        }
+        Ok(())
+    }
+
+    /// Translate `:(...)`. CLIPS builds the same expression for `:(and A B)` as for
+    /// `:A&:B` and for `:(or A B)` as for `:A|:B`, so they are the same tests here too.
+    fn translate_predicate(
+        &mut self,
+        constraint: &Constraint,
+        (expression, span): (&SExpr, &Span),
+        part: &PartTest,
+        slot: SlotIndex,
+        tests: &mut PatternTests,
+        rule_variables: &mut RuleVariables,
+    ) -> Result<(), LoadError> {
+        if let PartTest::Join(test) = part {
+            let conjuncts = test.key.clone().conjuncts().len();
+            let source = JoinTestSource::Constraint;
+            self.translate_join_test(expression, conjuncts, source, tests, rule_variables)?;
+            tests.add_key(part);
+            return Ok(());
+        }
+        let constraints = |arguments: &[SExpr]| -> Vec<Constraint> {
+            let arguments = arguments.iter();
+            arguments
+                .map(|argument| Constraint::Predicate(argument.clone(), argument.span()))
+                .collect()
+        };
+        if let Some(arguments) = logical_arguments(expression, "and") {
+            if tests.splits_conjunctions {
+                let mut keys = match part {
+                    PartTest::Pattern(key) => key.clone().conjuncts(),
+                    _ => Vec::new(),
+                }
+                .into_iter();
+                for conjunct in constraints(arguments) {
+                    let part = keys.next().map_or(PartTest::None, PartTest::Pattern);
+                    self.translate_constraint(
+                        &conjunct,
+                        false,
+                        &part,
+                        slot,
+                        tests,
+                        rule_variables,
+                    )?;
+                }
+                return Ok(());
+            }
+        }
+        if let Some(arguments) = logical_arguments(expression, "or") {
+            return self.translate_alternatives(
+                constraint,
+                &constraints(arguments),
+                span,
+                part,
+                slot,
+                tests,
+                rule_variables,
+            );
+        }
+        if !self.lower_predicate_constraint(expression, slot, tests, rule_variables)? {
+            let context = "predicate constraint translation";
+            let test = self.compile_match_expression(expression, context)?;
+            Self::add_expression(test, None, part, slot, tests);
         }
         Ok(())
     }
@@ -5551,8 +5772,9 @@ impl Engine {
         let mut alpha_only = true;
         for sub in alternatives {
             let mut branch = PatternTests {
-                seen_variable_slots: tests.seen_variable_slots.clone(),
+                last_variable_slots: tests.last_variable_slots.clone(),
                 in_fixed_fields: tests.in_fixed_fields,
+                splits_conjunctions: tests.splits_conjunctions,
                 ..PatternTests::default()
             };
             let part = &PartTest::None;
@@ -5573,7 +5795,7 @@ impl Engine {
         let count = ferric_rules_core::alpha::constant_test_count;
         let fits_alpha_budget = count(&tests.constant_tests)
             .saturating_add(count(std::slice::from_ref(&candidate)))
-            <= ferric_rules_core::compiler::MAX_ALPHA_TESTS;
+            <= MAX_ALPHA_TESTS;
         if !(alpha_only && fits_alpha_budget) {
             return self.evaluate_constraint(constraint, part, slot, tests, rule_variables);
         }
@@ -5600,7 +5822,8 @@ impl Engine {
         rule_variables: &mut RuleVariables,
     ) -> Result<(), LoadError> {
         if tests.join_expressions.is_empty() {
-            tests.add_comparison(comparison, part);
+            tests.join_comparisons.push(comparison);
+            tests.add_key(part);
             return Ok(());
         }
         self.evaluate_constraint(constraint, part, comparison.0, tests, rule_variables)
@@ -5642,14 +5865,10 @@ impl Engine {
                 expression,
                 field,
             }),
-            PartTest::Join(key) => tests.join_expressions.push(JoinExpression {
-                expression,
-                key: Some(key.clone()),
-            }),
-            PartTest::None => tests.join_expressions.push(JoinExpression {
-                expression,
-                key: None,
-            }),
+            PartTest::Join(_) | PartTest::None => {
+                tests.join_expressions.push(expression);
+                tests.add_key(part);
+            }
         }
     }
 
@@ -5667,7 +5886,9 @@ impl Engine {
         rule_variables: &mut RuleVariables,
     ) -> Result<(), LoadError> {
         if let Some(operand) = Self::comparison_operand(expr) {
-            if self.lower_field_comparison(slot, op, 0, operand, part, tests, rule_variables)? {
+            let comparison = |other| Comparison::new(op, 0, other);
+            if self.lower_field_comparison(slot, comparison, operand, tests, rule_variables)? {
+                tests.add_key(part);
                 return Ok(());
             }
         }
@@ -5702,7 +5923,7 @@ impl Engine {
         // sequence tests without changing the total, and the field-count
         // test is added later and not counted, so this total is the budget.
         let mut count = constant_test_count(&tests.constant_tests);
-        if count <= ferric_rules_core::compiler::MAX_ALPHA_TESTS {
+        if count <= MAX_ALPHA_TESTS {
             return Ok(());
         }
         let size = |disjunction: &AlphaDisjunction| {
@@ -5714,7 +5935,7 @@ impl Engine {
         disjunctions.sort_by_cached_key(|disjunction| Reverse(size(disjunction)));
         let mut fallbacks = Vec::new();
         for disjunction in disjunctions {
-            if count <= ferric_rules_core::compiler::MAX_ALPHA_TESTS {
+            if count <= MAX_ALPHA_TESTS {
                 break;
             }
             // The expression takes the place of the test.
@@ -5833,21 +6054,11 @@ impl Engine {
     fn lower_predicate_constraint(
         &mut self,
         expr: &SExpr,
-        part: &PartTest,
         slot: SlotIndex,
         tests: &mut PatternTests,
         rule_variables: &RuleVariables,
     ) -> Result<bool, LoadError> {
-        let Some([function, left, right]) = expr.as_list() else {
-            return Ok(false);
-        };
-        let Some(op) = function.as_symbol().and_then(Self::comparison_op) else {
-            return Ok(false);
-        };
-        let (Some(left), Some(right)) = (
-            Self::comparison_operand(left),
-            Self::comparison_operand(right),
-        ) else {
+        let Some((op, left, right)) = Self::native_comparison(expr) else {
             return Ok(false);
         };
         if let (ComparisonOperand::Literal(_), ComparisonOperand::Variable { name, .. })
@@ -5858,43 +6069,39 @@ impl Engine {
                 return Ok(false);
             }
         }
-        let seen = &tests.seen_variable_slots;
-        if let Some(offset) = self.field_offset(&left, slot, seen)? {
-            return self.lower_field_comparison(
-                slot,
-                op,
-                offset,
-                right,
-                part,
-                tests,
-                rule_variables,
-            );
+        let own = &tests.last_variable_slots;
+        if let Some(offset) = self.field_offset(&left, slot, own)? {
+            let comparison = |other| Comparison::new(op, offset, other);
+            return self.lower_field_comparison(slot, comparison, right, tests, rule_variables);
         }
-        if let Some(offset) = self.field_offset(&right, slot, seen)? {
-            let op = op.swapped();
-            return self.lower_field_comparison(
-                slot,
-                op,
-                offset,
-                left,
-                part,
-                tests,
-                rule_variables,
-            );
+        if let Some(offset) = self.field_offset(&right, slot, own)? {
+            let comparison = |other| Comparison::new(op.swapped(), offset, other);
+            return self.lower_field_comparison(slot, comparison, left, tests, rule_variables);
         }
         Ok(false)
     }
 
-    /// Compile the comparison of the field at `slot`, plus `field_offset`, with
-    /// `other`. Returns false if no native test gives its result.
-    #[allow(clippy::too_many_arguments)]
+    /// The operands of a call if native tests give its result.
+    fn native_comparison(
+        expression: &SExpr,
+    ) -> Option<(ComparisonOp, ComparisonOperand, ComparisonOperand)> {
+        let [function, left, right] = expression.as_list()? else {
+            return None;
+        };
+        Some((
+            Self::comparison_op(function.as_symbol()?)?,
+            Self::comparison_operand(left)?,
+            Self::comparison_operand(right)?,
+        ))
+    }
+
+    /// Compile the comparison of the field at `slot` with `other`, for whose offset
+    /// `comparison` gives it. Returns false if no native test gives its result.
     fn lower_field_comparison(
         &mut self,
         slot: SlotIndex,
-        op: ComparisonOp,
-        field_offset: i64,
+        comparison: impl FnOnce(i64) -> Comparison,
         other: ComparisonOperand,
-        part: &PartTest,
         tests: &mut PatternTests,
         rule_variables: &RuleVariables,
     ) -> Result<bool, LoadError> {
@@ -5903,10 +6110,15 @@ impl Engine {
                 let Some(key) = self.literal_to_atom_key(&literal)? else {
                     return Ok(false);
                 };
-                let test_type = match op {
-                    ComparisonOp::Equal if field_offset == 0 => ConstantTestType::Equal(key),
-                    ComparisonOp::NotEqual if field_offset == 0 => ConstantTestType::NotEqual(key),
-                    _ => ConstantTestType::Compare(Comparison::new(op, field_offset, 0), key),
+                let comparison = comparison(0);
+                let test_type = match comparison.op {
+                    ComparisonOp::Equal if comparison.field_offset == 0 => {
+                        ConstantTestType::Equal(key)
+                    }
+                    ComparisonOp::NotEqual if comparison.field_offset == 0 => {
+                        ConstantTestType::NotEqual(key)
+                    }
+                    _ => ConstantTestType::Compare(comparison, key),
                 };
                 tests.constant_tests.push(ConstantTest { slot, test_type });
                 return Ok(true);
@@ -5917,25 +6129,20 @@ impl Engine {
         if rule_variables.own_address == Some(symbol) {
             return Ok(false);
         }
-        let plain = field_offset == 0 && other_offset == 0;
-        let comparison = Comparison::new(op, field_offset, other_offset);
-        if let Some(other_slot) = tests.seen_variable_slots.get(&symbol).copied() {
-            let test_type = match op {
-                ComparisonOp::Equal if plain => ConstantTestType::EqualSlot(other_slot),
-                ComparisonOp::NotEqual if plain => ConstantTestType::NotEqualSlot(other_slot),
-                _ => ConstantTestType::CompareSlot(comparison, other_slot),
+        let comparison = comparison(other_offset);
+        let test = Self::join_comparison(comparison);
+        if let Some(other_slot) = tests.last_variable_slots.get(&symbol).copied() {
+            let test_type = match test {
+                JoinTestType::Equal => ConstantTestType::EqualSlot(other_slot),
+                JoinTestType::NotEqual => ConstantTestType::NotEqualSlot(other_slot),
+                JoinTestType::Compare(_) => ConstantTestType::CompareSlot(comparison, other_slot),
             };
             tests.constant_tests.push(ConstantTest { slot, test_type });
         } else if !tests.join_expressions.is_empty() {
             // It takes its turn after the expressions of the same join.
             return Ok(false);
         } else {
-            let test_type = match op {
-                ComparisonOp::Equal if plain => JoinTestType::Equal,
-                ComparisonOp::NotEqual if plain => JoinTestType::NotEqual,
-                _ => JoinTestType::Compare(comparison),
-            };
-            tests.add_comparison((slot, symbol, test_type), part);
+            tests.join_comparisons.push((slot, symbol, test));
         }
         Ok(true)
     }
@@ -5945,13 +6152,13 @@ impl Engine {
         &mut self,
         operand: &ComparisonOperand,
         slot: SlotIndex,
-        seen_variable_slots: &HashMap<Symbol, SlotIndex>,
+        own_variables: &HashMap<Symbol, SlotIndex>,
     ) -> Result<Option<i64>, LoadError> {
         let ComparisonOperand::Variable { name, offset } = operand else {
             return Ok(None);
         };
         let symbol = self.compile_symbol(name)?;
-        Ok((seen_variable_slots.get(&symbol) == Some(&slot)).then_some(*offset))
+        Ok((own_variables.get(&symbol) == Some(&slot)).then_some(*offset))
     }
 
     /// The functions that a native test can replace. `=` is lexed as a

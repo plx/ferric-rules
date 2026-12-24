@@ -749,11 +749,33 @@ condition in which they differ. That applies to positive, `not` and `exists`
 patterns and to groups of conditions such as `(not (and ...))`. A join consists
 of a pattern, its comparisons with earlier patterns and the test CEs that follow
 it, so rules that differ only in a test have joins of their own. The names of
-variables, and which fields are bound to variables at all, make no difference. A
-constraint `(b ?y&:(> ?y ?x))` is the same as `(b ?y) (test (> ?y ?x))`, and
-consecutive test CEs are the same as one `and` of them, but `(> ?y ?x)` and
-`(< ?x ?y)` are different tests. So is `(f ?y)` in two modules that each define their
-own `f`. Of the rules that share a join, the newest is visited first.
+variables, which fields are bound to variables at all, and the slots that a template
+pattern names only for that, make no difference. `(f ?y)` in two modules that each
+define their own `f` is not the same. Of the rules that share a join, the newest is
+visited first.
+
+The tests of a join are one list, and rules have to write each of them alike and in the
+same order (`patterns/479_*`):
+
+- The fields come first, one after the other, each with the comparison for a variable
+  that an earlier pattern binds and then its constraints, and the test CEs come last. A
+  constraint `(b ?y&:(> ?y ?x))` is the same as `(b ?y) (test (> ?y ?x))`, on whichever
+  field of the pattern it stands. `(b ?y&:(> ?y ?w) ?x)` is not the same as
+  `(b ?y ?x) (test (> ?y ?w))`, where `?x` comes first.
+- `:(and A B)`, `:A&:B` and test CEs for `A` and `B` are the same, and so are `:(or A B)`
+  and `:A|:B`. `(> ?y ?x)` and `(< ?x ?y)` are different tests.
+- `?y&~?x` is not the same as `?y&:(neq ?y ?x)`, unless one of the two is a multifield,
+  the address of a fact, or a field with multifields on both sides, as in `$? ?y $?`, or
+  `?y` comes after two of them.
+- If several patterns start a field with `?x`, a constraint means the last of these
+  fields before it and a test CE the first one, so there the two differ.
+- A constraint that reads only its own pattern belongs to the pattern, not to the join,
+  and differs from a test CE.
+- Rules share a group only if its conditions refer to the variables before the group in
+  the same order. CLIPS goes from condition to condition, through the constraints of a
+  pattern one after the other and then through its test CEs, but in each of these from
+  the last variable to the first. `(exists (k) (m ?y&:(> ?y ?x)&:(> ?y ?w)))` therefore
+  differs from the same with `:(and (> ?y ?x) (> ?y ?w))`.
 
 There is one exception. If a slot has a single `$?` or `$?x`, CLIPS does not see
 where it stands among fields without a constraint, so `(a ? $?)` and `(a $? ?x)`

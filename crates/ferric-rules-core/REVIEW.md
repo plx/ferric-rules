@@ -139,6 +139,14 @@ regressions, and they rarely show up in a small test.
   its matches, so whatever is still propagating must find its token gone and end:
   nothing may create or index state for a token it no longer finds. Without a limit
   the check is one branch.
+- **Equal keys mean equal tests.** Rules share a node by its `NodeKey` (`compiler.rs`),
+  whose `matching` holds the tests of a join as CLIPS builds them
+  (`CompilablePattern::join_key`). The key does not say how a test runs, so its form,
+  native or evaluated, may depend only on what is in the key: not on whether a rule
+  writes it as a constraint or a test CE, on which field, or with which slots beside it.
+  `shared_node` asserts that and gives a rule a join of its own otherwise, which changes
+  the order of ties. `tests/shared_joins.rs` in the runtime lists conditions that CLIPS
+  shares or not; get new rows from `(watch compilations)` in CLIPS.
 - **Late nodes share what they copied.** The node of a rule that is added later has
   an order of its own for the matches that were there. It leads to the order that it
   was copied from (`LateOrder::copied`), also if that node has been removed. No node

@@ -148,7 +148,7 @@ fn plain_pattern(negated: bool, exists: bool) -> CompilablePattern {
         path: None,
         walk: None,
         conditions: Vec::new(),
-        comparison_key: None,
+        join_key: None,
     }
 }
 

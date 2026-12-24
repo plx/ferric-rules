@@ -2866,14 +2866,15 @@ impl crate::compiler::ReteCompiler {
         self.validate_shared_nodes(rete, symbols, &mut work)
     }
 
-    /// Check that rules can find each node by what identifies it.
-    fn validate_shared_nodes(
+    /// What identifies each node by which rules can find it.
+    fn node_keys(
         &self,
         rete: &ReteNetwork,
         symbols: &SymbolTable,
         work: &mut Work,
-    ) -> Result<(), SnapshotValidationError> {
-        use crate::compiler::{NodeKey, NodeKind, PatternInput};
+    ) -> Result<rustc_hash::FxHashMap<NodeId, &crate::compiler::NodeKey>, SnapshotValidationError>
+    {
+        use crate::compiler::NodeKind;
         use crate::pattern_network::ExpressionKey;
 
         let mut keys = rustc_hash::FxHashMap::default();
@@ -2885,9 +2886,9 @@ impl crate::compiler::ReteCompiler {
                 for constant in expression.clone().flat_map(ExpressionKey::constants) {
                     symbols.validate_snapshot_value_checked(&constant.to_value())?;
                 }
-                for field in expression.flat_map(ExpressionKey::bound_fields) {
+                for join in expression.flat_map(ExpressionKey::bound_joins) {
                     require!(
-                        rete.beta.binds(field),
+                        matches!(rete.beta.nodes.get(&join), Some(BetaNode::Join { .. })),
                         "cached beta node reads what is not bound"
                     );
                 }
@@ -2912,20 +2913,32 @@ impl crate::compiler::ReteCompiler {
                 );
             }
         }
-        let input = |id: &NodeId, tests: &[JoinTest]| {
+        Ok(keys)
+    }
+
+    /// Check that rules can find each node by what identifies it.
+    fn validate_shared_nodes(
+        &self,
+        rete: &ReteNetwork,
+        symbols: &SymbolTable,
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
+        use crate::compiler::{NodeKey, NodeKind, PatternInput};
+
+        let mut keys = self.node_keys(rete, symbols, work)?;
+        let input = |id: &NodeId| {
             let (pattern, alpha_memory) = rete.beta.pattern_entry(*id)?;
             Some(PatternInput {
                 alpha_memory,
                 pattern,
-                tests: tests.to_vec(),
             })
         };
         for (id, node) in &rete.beta.nodes {
             work.step()?;
             let kind = match node {
-                BetaNode::Join { tests, .. } => input(id, tests).map(NodeKind::Join),
-                BetaNode::Negative { tests, .. } => input(id, tests).map(NodeKind::Negative),
-                BetaNode::Exists { tests, .. } => input(id, tests).map(NodeKind::Exists),
+                BetaNode::Join { .. } => input(id).map(NodeKind::Join),
+                BetaNode::Negative { .. } => input(id).map(NodeKind::Negative),
+                BetaNode::Exists { .. } => input(id).map(NodeKind::Exists),
                 BetaNode::Ncc {
                     partner, exists, ..
                 } => {
@@ -2959,12 +2972,21 @@ impl crate::compiler::ReteCompiler {
             let NodeKey {
                 parent: cached_parent,
                 kind: cached_kind,
+                tests: cached_tests,
                 matching: matching_key,
                 passing: passing_key,
             } = key;
+            work.spend(cached_tests.len())?;
+            let tests = node.join_tests();
+            let compared = if cached_tests.is_empty() {
+                tests.is_empty() || matching_key.is_some()
+            } else {
+                cached_tests == tests
+            };
             require!(
                 *cached_parent == node_parent
                     && *cached_kind == kind
+                    && compared
                     && (matching_key.is_some() || matching.is_none())
                     && passing_key.is_some() == passing.is_some(),
                 "cached beta node mismatch"
@@ -3153,7 +3175,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
-                comparison_key: None,
+                join_key: None,
             });
             for _ in 0..depth {
                 condition = CompilableCondition::Ncc(vec![condition]);

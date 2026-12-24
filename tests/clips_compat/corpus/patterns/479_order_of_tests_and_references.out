@@ -1,0 +1,16 @@
+address-by-constraints 2
+address-by-constraints 1
+address-by-tests 2
+address-by-tests 1
+constraint-first 2
+constraint-first 1
+variable-first 2
+variable-first-too 2
+variable-first 1
+variable-first-too 1
+by-constraints 2
+by-constraints 1
+by-tests 2
+by-one-constraint 2
+by-tests 1
+by-one-constraint 1

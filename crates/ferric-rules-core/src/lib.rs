@@ -70,7 +70,7 @@ pub use binding::{BindingSet, BoundField, BoundSlots, VarId, VarMap};
 pub use comparison::{Comparison, ComparisonError, ComparisonOp, TestOutcome};
 pub use compiler::{
     CompilableCondition, CompilablePattern, CompilableRule, CompileError, CompileResult,
-    ConditionCompilationPlan, MatchCondition, ReteCompiler,
+    ConditionCompilationPlan, FieldKey, JoinKey, MatchCondition, ReteCompiler,
 };
 pub use encoding::{EncodingError, StringEncoding};
 pub use exists::{ExistsMemory, ExistsMemoryId};
@@ -81,8 +81,8 @@ pub use fact::{
 pub use ncc::{NccGroupKey, NccGroupValue, NccMemory, NccMemoryId};
 pub use negative::{NegativeMemory, NegativeMemoryId};
 pub use pattern_network::{
-    ExpressionKey, ExpressionToken, FieldAccess, PatternEntry, PatternNodeId, PatternNodeKey,
-    PatternPath,
+    ExpressionKey, ExpressionToken, FieldAccess, JoinedField, PathVariable, PatternEntry,
+    PatternNodeId, PatternNodeKey, PatternPath,
 };
 pub use pattern_walk::{PatternExpression, PatternTest, PatternWalk, WalkedTest};
 pub use rete::{

@@ -76,7 +76,7 @@ impl Network {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         }
     }
 
@@ -572,7 +572,7 @@ fn reset_groups_leading_negations_by_their_structure() {
         path: Some(path),
         walk: None,
         conditions: Vec::new(),
-        comparison_key: None,
+        join_key: None,
         sequence: Some(SequencePattern {
             segments: vec![SequenceSegment {
                 source: SequenceSource::Ordered,

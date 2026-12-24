@@ -39,17 +39,6 @@ pub struct BoundField {
     pub index: u32,
 }
 
-impl BoundField {
-    /// Stands for the address of the fact that a join matches in the key of a test,
-    /// whether the join binds it or not.
-    pub(crate) const fn address(node: NodeId) -> Self {
-        Self {
-            node,
-            index: u32::MAX,
-        }
-    }
-}
-
 /// Something bound, for tests that do not care by which node.
 #[cfg(any(test, kani))]
 pub(crate) const fn field(index: u32) -> BoundField {

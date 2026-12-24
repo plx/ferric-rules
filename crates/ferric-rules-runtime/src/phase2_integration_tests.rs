@@ -221,7 +221,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
-                comparison_key: None,
+                join_key: None,
             }],
         };
 

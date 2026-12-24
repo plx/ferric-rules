@@ -18,8 +18,7 @@ use std::cmp::Reverse;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 
-use crate::alpha::{AlphaEntryType, AlphaMemoryId, SlotIndex};
-use crate::binding::BoundField;
+use crate::alpha::{AlphaEntryType, AlphaMemoryId};
 use crate::fact::{TemplateId, Timestamp};
 use crate::sequence::SequencePattern;
 use crate::symbol::Symbol;
@@ -53,14 +52,18 @@ pub enum ExpressionToken {
     Constant(AtomKey),
     /// A field of the fact that is being matched.
     Field(FieldAccess),
-    /// A variable that some condition of the rule binds, by its name. The
-    /// compiler replaces it by one of the next two.
+    /// A variable that some condition of the rule binds, by its name. The compiler
+    /// replaces it by one of the next two or, if the pattern itself binds it, by a
+    /// [`Self::Field`].
     Variable(Symbol),
-    /// What an earlier condition binds, whatever the rule calls it.
-    Bound(BoundField),
-    /// What the condition itself binds: one of its fields, or `None` for the
-    /// address of the fact that it matches.
-    Captured(Option<SlotIndex>),
+    /// What an earlier condition binds, whatever the rule calls it: a field of the
+    /// fact that a join matches, or `None` for the address of that fact.
+    Bound {
+        join: NodeId,
+        field: Option<FieldAccess>,
+    },
+    /// The address of the fact that is being matched.
+    Address,
     /// A global variable, named with its module.
     Global(String),
     /// A variable that a query or loop inside the expression binds, by its place
@@ -107,6 +110,21 @@ pub enum ExpressionToken {
 pub struct ExpressionKey(pub(crate) Vec<ExpressionToken>);
 
 const CONJUNCTION: &str = "and";
+/// The primitives for the constraints `?x` and `~?x` with a variable of an earlier
+/// pattern. No function can have these names, so they differ from calls of `eq` and
+/// `neq`.
+const SAME: &str = "?";
+const OTHER: &str = "~?";
+
+/// A field with a variable, as CLIPS compares it with one of another pattern.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JoinedField {
+    pub access: FieldAccess,
+    /// Whether CLIPS has a primitive for the comparison. It needs two single fields,
+    /// each at a fixed distance from an end of its slot (`FactJNVariableComparison`
+    /// in `factgen.c`). Otherwise the constraint is a call of `eq` or `neq`.
+    pub fixed: bool,
+}
 
 impl ExpressionKey {
     #[must_use]
@@ -132,6 +150,61 @@ impl ExpressionKey {
         Self(tokens)
     }
 
+    /// The constraint `?x`, or `~?x` if `negated`, on a field with a variable that an
+    /// earlier condition binds.
+    #[must_use]
+    pub fn comparison(field: JoinedField, variable: Symbol, negated: bool) -> Self {
+        let function = match (field.fixed, negated) {
+            (true, false) => SAME,
+            (true, true) => OTHER,
+            (false, false) => "eq",
+            (false, true) => "neq",
+        };
+        let fields = [
+            ExpressionToken::Field(field.access),
+            ExpressionToken::Variable(variable),
+        ];
+        Self::call(function, fields.map(Self::new).into())
+    }
+
+    /// The expressions that CLIPS adds to those of other tests: the arguments of an
+    /// `and` call, whatever they are, or the expression itself.
+    #[must_use]
+    pub fn conjuncts(self) -> Vec<Self> {
+        let Some(ExpressionToken::Call { function, .. }) = self.0.first() else {
+            return vec![self];
+        };
+        if function != CONJUNCTION {
+            return vec![self];
+        }
+        let mut conjuncts = Vec::new();
+        let mut open = 0;
+        for token in self.0.into_iter().skip(1) {
+            if open == 0 {
+                conjuncts.push(Self(Vec::new()));
+                open = 1;
+            }
+            open -= 1;
+            if let ExpressionToken::Call { arguments, .. } | ExpressionToken::List(arguments) =
+                &token
+            {
+                open += arguments;
+            }
+            if let Some(conjunct) = conjuncts.last_mut() {
+                conjunct.0.push(token);
+            }
+        }
+        conjuncts
+    }
+
+    /// One expression for the [conjuncts](Self::conjuncts) of all tests at one place.
+    pub(crate) fn all(mut conjuncts: Vec<Self>) -> Option<Self> {
+        if conjuncts.len() > 1 {
+            return Some(Self::call(CONJUNCTION, conjuncts));
+        }
+        conjuncts.pop()
+    }
+
     /// Join expressions as CLIPS does (`CombineExpressions`): one `and` call
     /// takes over the arguments of those that are `and` calls. There is no key
     /// for no expression, and a single one stays as it is.
@@ -142,42 +215,47 @@ impl ExpressionKey {
         let Some(second) = expressions.next() else {
             return Some(first);
         };
-        let call = |arguments| ExpressionToken::Call {
-            function: CONJUNCTION.to_owned(),
-            arguments,
-        };
-        let mut conjuncts = 0;
-        let mut tokens = vec![call(0)];
-        for mut expression in [first, second].into_iter().chain(expressions) {
-            match expression.0.first() {
-                Some(ExpressionToken::Call {
-                    function,
-                    arguments,
-                }) if function == CONJUNCTION => {
-                    conjuncts += arguments;
-                    tokens.extend(expression.0.drain(1..));
-                }
-                _ => {
-                    conjuncts += 1;
-                    tokens.append(&mut expression.0);
-                }
-            }
-        }
-        tokens[0] = call(conjuncts);
-        Some(Self(tokens))
+        let all = [first, second].into_iter().chain(expressions);
+        Self::all(all.flat_map(Self::conjuncts).collect())
+    }
+
+    /// The variables that conditions of the rule bind, in the order in which CLIPS
+    /// replaces them: from the last one to the first (`GetvarReplace`).
+    pub fn variables(&self) -> impl Iterator<Item = Symbol> + '_ {
+        self.0.iter().rev().filter_map(|token| match token {
+            ExpressionToken::Variable(name) => Some(*name),
+            _ => None,
+        })
     }
 
     /// Replace the variables that conditions of the rule bind, unless one of them is
-    /// unknown.
+    /// unknown. Also tells whether CLIPS can compare what stands for a variable by a
+    /// primitive.
     pub(crate) fn resolve(
         &self,
-        mut variable: impl FnMut(Symbol) -> Option<ExpressionToken>,
+        mut variable: impl FnMut(Symbol) -> Option<(ExpressionToken, bool)>,
     ) -> Option<Self> {
-        let tokens = self.0.iter().map(|token| match token {
-            ExpressionToken::Variable(name) => variable(*name),
-            token => Some(token.clone()),
-        });
-        tokens.collect::<Option<_>>().map(Self)
+        let mut tokens = Vec::with_capacity(self.0.len());
+        for token in &self.0 {
+            let ExpressionToken::Variable(name) = token else {
+                tokens.push(token.clone());
+                continue;
+            };
+            let (found, fixed) = variable(*name)?;
+            let compared = tokens.len().checked_sub(2);
+            if let Some(ExpressionToken::Call { function, .. }) = compared
+                .and_then(|call| tokens.get_mut(call))
+                .filter(|_| !fixed)
+            {
+                match function.as_str() {
+                    SAME => "eq".clone_into(function),
+                    OTHER => "neq".clone_into(function),
+                    _ => {}
+                }
+            }
+            tokens.push(found);
+        }
+        Some(Self(tokens))
     }
 
     /// The constants in the expression.
@@ -189,10 +267,10 @@ impl ExpressionKey {
         })
     }
 
-    /// What the expression reads of earlier conditions.
-    pub(crate) fn bound_fields(&self) -> impl Iterator<Item = BoundField> + '_ {
+    /// The joins that match what the expression reads of earlier conditions.
+    pub(crate) fn bound_joins(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.0.iter().filter_map(|token| match token {
-            ExpressionToken::Bound(field) => Some(*field),
+            ExpressionToken::Bound { join, .. } => Some(*join),
             _ => None,
         })
     }
@@ -257,12 +335,23 @@ pub struct PatternPath {
     /// The nodes without their hashed fields. A pattern that accepts every fact
     /// of its relation has none and ends at [`PatternNodeKey::relation`].
     pub nodes: Vec<PatternNodeKey>,
-    /// The fields that start with a variable the pattern has not bound before.
-    /// CLIPS hashes by those whose variable an earlier pattern binds.
-    pub variables: Vec<(Symbol, FieldAccess)>,
+    /// The variables that start fields of the pattern.
+    pub variables: Vec<PathVariable>,
     /// Whether other patterns can reuse the nodes. CLIPS never finds the node
     /// of an ordered pattern that any fact of its relation matches again.
     pub shared: bool,
+}
+
+/// A variable of a [`PatternPath`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathVariable {
+    pub name: Symbol,
+    /// The first field that it starts. If an earlier pattern binds the variable, CLIPS
+    /// compares this field with that pattern's and hashes the matches by it. Otherwise
+    /// all test CEs refer to this one.
+    pub first: JoinedField,
+    /// The last field that it starts. The constraints of later patterns refer to it.
+    pub last: JoinedField,
 }
 
 impl PatternPath {
@@ -869,5 +958,61 @@ mod tests {
         assert_eq!(conjunction(&[&a]), a);
         assert_eq!(conjunction(&[&ab]), ab);
         assert_eq!(ExpressionKey::conjunction([]), None);
+
+        // Only the outermost call is taken apart.
+        let nested = and(vec![
+            ab.clone(),
+            ExpressionKey::call("not", vec![cd.clone()]),
+        ]);
+        let arguments = vec![ab.clone(), ExpressionKey::call("not", vec![cd])];
+        assert_eq!(nested.clone().conjuncts(), arguments);
+        assert_eq!(arguments[1].clone().conjuncts(), arguments[1..]);
+        let loop_in_and = and(vec![ExpressionKey::list(vec![a.clone(), ab]), b.clone()]);
+        assert_eq!(loop_in_and.clone().conjuncts().len(), 2);
+        assert_eq!(
+            ExpressionKey::all(loop_in_and.clone().conjuncts()),
+            Some(loop_in_and)
+        );
+        assert_eq!(ExpressionKey::all(vec![]), None);
+    }
+
+    #[test]
+    fn references_decide_whether_a_comparison_is_a_primitive() {
+        let mut symbols = crate::SymbolTable::new();
+        let mut symbol = |name| {
+            let symbol = symbols.intern_symbol(name, crate::StringEncoding::Utf8);
+            symbol.unwrap()
+        };
+        let (x, unknown) = (symbol("x"), symbol("unknown"));
+        let earlier = ExpressionToken::Bound {
+            join: NodeId(1),
+            field: Some(FieldAccess::Slot(0)),
+        };
+        let access = FieldAccess::Slot(2);
+        let resolved = |fixed, negated, fixed_reference| {
+            let key = ExpressionKey::comparison(JoinedField { access, fixed }, x, negated);
+            key.resolve(|name| (name == x).then(|| (earlier.clone(), fixed_reference)))
+        };
+        let call = |function: &str| {
+            let arguments = [ExpressionToken::Field(access), earlier.clone()];
+            ExpressionKey::call(function, arguments.map(ExpressionKey::new).into())
+        };
+        for (negated, function) in [(false, "eq"), (true, "neq")] {
+            let primitive = resolved(true, negated, true).unwrap();
+            assert_ne!(primitive, call(function));
+            assert_eq!(resolved(false, negated, true), Some(call(function)));
+            assert_eq!(resolved(true, negated, false), Some(call(function)));
+        }
+        assert_ne!(resolved(true, false, true), resolved(true, true, true));
+
+        // A call that has a place of its own for each variable keeps its name.
+        let variables =
+            [x, unknown, x].map(|name| ExpressionKey::new(ExpressionToken::Variable(name)));
+        let key = ExpressionKey::call("neq", variables.into());
+        assert_eq!(
+            key.resolve(|name| (name == x).then(|| (earlier.clone(), false))),
+            None
+        );
+        assert_eq!(key.variables().collect::<Vec<_>>(), [x, unknown, x]);
     }
 }

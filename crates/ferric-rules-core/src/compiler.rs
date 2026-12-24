@@ -24,7 +24,8 @@ use crate::beta::{
 use crate::binding::{BoundField, VarId, VarMap};
 use crate::fact::FactBase;
 use crate::pattern_network::{
-    ExpressionKey, ExpressionToken, PatternEntry, PatternNodeId, PatternPath,
+    ExpressionKey, ExpressionToken, FieldAccess, JoinedField, PatternEntry, PatternNodeId,
+    PatternPath,
 };
 use crate::pattern_walk::{OwnedExpression, PatternTest, PatternWalk, WalkOwner, WalkPlan};
 use crate::rete::{indexable_tests, ReteNetwork, RulePriming, UnmatchedFacts};
@@ -67,10 +68,11 @@ pub struct CompilablePattern {
     /// These generate non-binding join tests against already-bound variables.
     /// Used for constraints like `~?x` and lowered predicate comparisons.
     pub negated_variable_slots: Vec<(SlotIndex, Symbol, JoinTestType)>,
-    /// What CLIPS compares of `negated_variable_slots`, which can come from
-    /// expressions that it does not take for the same. Without a key, the
-    /// comparisons themselves are compared.
-    pub comparison_key: Option<ExpressionKey>,
+    /// What CLIPS compares of the tests with earlier conditions: `variable_slots`,
+    /// `negated_variable_slots` and `conditions`. Patterns with equal keys must have the
+    /// same tests in the same form, since rules share them. Without a key, the tests
+    /// themselves are compared, and the keys of `conditions`.
+    pub join_key: Option<JoinKey>,
     /// If true, this pattern is a negated conditional element (not CE).
     /// Negated patterns create negative nodes instead of join nodes.
     pub negated: bool,
@@ -90,6 +92,34 @@ pub struct CompilablePattern {
     /// What the host evaluates on each match, after the comparisons with earlier
     /// variables.
     pub conditions: Vec<MatchCondition>,
+}
+
+/// The tests that a pattern has in its join, as CLIPS builds and compares them
+/// (`FieldConversion` in `generate.c`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JoinKey {
+    /// The fields of the pattern in source order. Those without tests can be left out.
+    pub fields: Vec<FieldKey>,
+    /// The [conjuncts](ExpressionKey::conjuncts) of the test CEs after the pattern. The
+    /// variables of the pattern are [`ExpressionToken::Variable`]s here too.
+    pub after: Vec<ExpressionKey>,
+}
+
+/// The tests of one field in the join of its pattern.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FieldKey {
+    /// The variable that starts the field, if it does not start an earlier one. CLIPS
+    /// compares the field first if an earlier condition binds the variable.
+    pub variable: Option<Symbol>,
+    /// The conjuncts of the constraints that need an earlier condition or the address of
+    /// the fact. Their variables are those that conditions before the pattern bind, and
+    /// [`CompilablePattern::fact_variable`].
+    pub tests: Vec<ExpressionKey>,
+    /// These variables in the order in which CLIPS replaces them by references: one
+    /// constraint after the other, but from the last variable of an expression to the
+    /// first ([`ExpressionKey::variables`]). It decides which groups of conditions
+    /// rules share.
+    pub reads: Vec<Symbol>,
 }
 
 /// A match-time condition of a rule: a test CE, or a field constraint that needs
@@ -226,7 +256,11 @@ pub(crate) struct AlphaPathKey {
 pub(crate) struct NodeKey {
     pub(crate) parent: NodeId,
     pub(crate) kind: NodeKind,
-    /// The tests on each match as CLIPS compares them.
+    /// The comparisons with earlier variables, unless `matching` covers them.
+    pub(crate) tests: Vec<JoinTest>,
+    /// The tests on each match as CLIPS compares them. For a group of conditions,
+    /// what they read of the facts before the group, in the order in which CLIPS
+    /// ties the results to it (`AddNandUnification` in `generate.c`).
     pub(crate) matching: Option<TestKey>,
     /// The test CEs after a negated or existential condition.
     pub(crate) passing: Option<TestKey>,
@@ -245,13 +279,12 @@ pub(crate) enum NodeKind {
     Predicate,
 }
 
-/// A pattern that enters a node, and the comparisons with earlier variables.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// A pattern that enters a node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct PatternInput {
     pub(crate) alpha_memory: AlphaMemoryId,
     pub(crate) pattern: PatternNodeId,
-    pub(crate) tests: Vec<JoinTest>,
 }
 
 /// The tests that the host evaluates at one place of a node.
@@ -290,6 +323,45 @@ struct Scope {
     variables: HashMap<Symbol, BoundField>,
     /// The joins that match the facts whose addresses have a name.
     facts: HashMap<Symbol, NodeId>,
+    /// The first and the last field that started with a variable.
+    fields: HashMap<Symbol, [(NodeId, JoinedField); 2]>,
+}
+
+/// Where the reference to a variable is that several earlier conditions have.
+///
+/// All of their fields are equal, but tests that refer to different ones are different
+/// to CLIPS. A field constraint refers to the last one before it. A test CE refers to
+/// the first one, because `PropagateVariableToNodes` in `analysis.c` replaces a
+/// reference only if both sides belong to patterns.
+#[derive(Clone, Copy)]
+enum Reader {
+    Constraint,
+    Test,
+}
+
+impl Scope {
+    fn binds(&self, name: Symbol) -> bool {
+        self.variables.contains_key(&name) || self.facts.contains_key(&name)
+    }
+
+    /// What CLIPS refers to for a name that an earlier condition binds, and whether it
+    /// can compare that by a primitive.
+    fn reference(&self, name: Symbol, reader: Reader) -> Option<(ExpressionToken, bool)> {
+        let field = match (reader, self.fields.get(&name)) {
+            (Reader::Constraint, Some(&[_, last])) => Some(last),
+            (Reader::Test, Some(&[first, _])) if !self.facts.contains_key(&name) => Some(first),
+            _ => None,
+        };
+        let Some((join, field)) = field else {
+            let join = *self.facts.get(&name)?;
+            return Some((ExpressionToken::Bound { join, field: None }, false));
+        };
+        let reference = ExpressionToken::Bound {
+            join,
+            field: Some(field.access),
+        };
+        Some((reference, field.fixed))
+    }
 }
 
 /// A negated or existential group whose conditions are being compiled.
@@ -300,6 +372,10 @@ struct OpenGroup {
     /// What the group reads of the facts that the conditions before it match.
     correlated: Vec<BoundField>,
     known: HashSet<BoundField>,
+    /// The references among that to which CLIPS ties the results of the group. It
+    /// leaves out those that an earlier group of the rule, or a group around this one,
+    /// has made already. The results still have to agree on them here.
+    tied: Vec<ExpressionToken>,
 }
 
 /// A rule whose nodes are being built.
@@ -312,6 +388,8 @@ struct RuleBuild<'a> {
     unmatched: UnmatchedFacts,
     /// The groups around the current condition, outermost first.
     groups: Vec<OpenGroup>,
+    /// What groups of the rule have referred to before them so far.
+    tied: HashSet<ExpressionToken>,
 }
 
 impl RuleBuild<'_> {
@@ -341,54 +419,172 @@ impl RuleBuild<'_> {
         Some(field)
     }
 
-    /// Identify the tests at one place of a node as CLIPS does, those in
-    /// `compared` first, and note what the host reads to evaluate `conditions`.
-    /// `own` tells what the node itself binds.
-    fn test_key(
+    /// Note that an expression refers to a name that an earlier condition binds.
+    fn note_reference(&mut self, name: Symbol, reader: Reader, scope: &Scope) {
+        let Some((reference, _)) = scope.reference(name, reader) else {
+            return;
+        };
+        let ExpressionToken::Bound { join, .. } = reference else {
+            return;
+        };
+        let outside = |group: &OpenGroup| join.0 <= group.parent.0;
+        if self.groups.iter().any(outside) && self.tied.insert(reference.clone()) {
+            for group in self.groups.iter_mut().filter(|group| outside(group)) {
+                group.tied.push(reference.clone());
+            }
+        }
+    }
+
+    /// Let the groups around the current condition agree on what the host reads for a
+    /// condition of theirs. `own` tells what the node itself binds.
+    fn note_conditions(
         &mut self,
-        compared: Option<&ExpressionKey>,
         conditions: &[&MatchCondition],
         scope: &Scope,
-        own: impl Fn(Symbol) -> Option<ExpressionToken>,
+        own: impl Fn(Symbol) -> bool,
+    ) {
+        for &name in conditions.iter().flat_map(|condition| &condition.variables) {
+            if own(name) {
+                continue;
+            }
+            if let Some(&join) = scope.facts.get(&name) {
+                // The host finds the address itself, but the results of a group
+                // have to agree with a partial match on what they read.
+                if self.groups.iter().any(|group| join.0 <= group.parent.0) {
+                    self.bound_field(name, scope);
+                }
+            } else {
+                self.bound_field(name, scope);
+            }
+        }
+    }
+
+    /// Identify the tests of a pattern in its join as CLIPS does. The first part of the
+    /// result is for tests without a key.
+    fn join_key(
+        &mut self,
+        pattern: &CompilablePattern,
+        after: &[&MatchCondition],
+        tests: &[JoinTest],
+        scope: &Scope,
+    ) -> (Vec<JoinTest>, Option<TestKey>) {
+        let conditions: Vec<_> = pattern
+            .conditions
+            .iter()
+            .chain(after.iter().copied())
+            .collect();
+        let own = own_references(pattern);
+        self.note_conditions(&conditions, scope, |name| own.contains_key(&name));
+        let constraint = |key: &ExpressionKey| {
+            key.resolve(|name| match pattern.fact_variable {
+                Some(address) if address == name => Some((ExpressionToken::Address, false)),
+                _ => scope.reference(name, Reader::Constraint),
+            })
+        };
+        // A test CE refers to the first field of the rule that starts with a variable,
+        // also if the pattern has another one.
+        let resolve = |key: &ExpressionKey| {
+            key.resolve(|name| {
+                let earlier = scope.reference(name, Reader::Test);
+                earlier.or_else(|| Some((own.get(&name)?.clone(), false)))
+            })
+        };
+        let Some(key) = &pattern.join_key else {
+            let compared = pattern.negated_variable_slots.iter();
+            let compared = compared.map(|&(_, name, _)| name);
+            for name in pattern
+                .variable_slots
+                .iter()
+                .map(|&(_, name)| name)
+                .chain(compared)
+            {
+                self.note_reference(name, Reader::Constraint, scope);
+            }
+            let matching = self.conditions_key(&conditions, scope, resolve);
+            return (tests.to_vec(), matching);
+        };
+        let mut known = Some(Vec::new());
+        let mut add = |key: Option<ExpressionKey>| match (&mut known, key) {
+            (Some(keys), Some(key)) => keys.push(key),
+            _ => known = None,
+        };
+        let variables = pattern.path.iter().flat_map(|path| &path.variables);
+        let first: HashMap<_, _> = variables.map(|it| (it.name, it.first)).collect();
+        for field in &key.fields {
+            for &name in &field.reads {
+                self.note_reference(name, Reader::Constraint, scope);
+            }
+            if let Some(name) = field.variable.filter(|&name| scope.binds(name)) {
+                self.note_reference(name, Reader::Constraint, scope);
+                add(first
+                    .get(&name)
+                    .and_then(|&field| constraint(&ExpressionKey::comparison(field, name, false))));
+            }
+            for test in &field.tests {
+                add(constraint(test));
+            }
+        }
+        for test in &key.after {
+            add(resolve(test));
+        }
+        for condition in after {
+            match &condition.key {
+                Some(key) => key
+                    .clone()
+                    .conjuncts()
+                    .iter()
+                    .for_each(|it| add(resolve(it))),
+                None => add(None),
+            }
+        }
+        let after = after.iter().filter_map(|condition| condition.key.as_ref());
+        let last = after.rev().chain(key.after.iter().rev());
+        for name in last.flat_map(ExpressionKey::variables) {
+            self.note_reference(name, Reader::Test, scope);
+        }
+        let Some(keys) = known else {
+            return (tests.to_vec(), Some(self.own_key(&conditions)));
+        };
+        (
+            Vec::new(),
+            ExpressionKey::all(keys).map(TestKey::Expression),
+        )
+    }
+
+    /// Identify test CEs that belong to no join test.
+    fn test_key(&mut self, conditions: &[&MatchCondition], scope: &Scope) -> Option<TestKey> {
+        self.note_conditions(conditions, scope, |_| false);
+        self.conditions_key(conditions, scope, |key| {
+            key.resolve(|name| scope.reference(name, Reader::Test))
+        })
+    }
+
+    fn conditions_key(
+        &mut self,
+        conditions: &[&MatchCondition],
+        scope: &Scope,
+        resolve: impl Fn(&ExpressionKey) -> Option<ExpressionKey>,
     ) -> Option<TestKey> {
-        if compared.is_none() && conditions.is_empty() {
+        if conditions.is_empty() {
             return None;
         }
-        for condition in conditions {
-            for &name in &condition.variables {
-                if own(name).is_some() {
-                    continue;
-                }
-                if let Some(&join) = scope.facts.get(&name) {
-                    // The host finds the address itself, but the results of a group
-                    // have to agree with a partial match on what they read.
-                    if self.groups.iter().any(|group| join.0 <= group.parent.0) {
-                        self.bound_field(name, scope);
-                    }
-                } else {
-                    self.bound_field(name, scope);
+        // CLIPS joins the tests into one expression and replaces its variables from the
+        // last one to the first.
+        for condition in conditions.iter().rev() {
+            if let Some(key) = &condition.key {
+                for name in key.variables() {
+                    self.note_reference(name, Reader::Test, scope);
                 }
             }
         }
-        let keys = conditions.iter().map(|condition| condition.key.as_ref());
-        let resolved = compared.map(Some).into_iter().chain(keys).map(|key| {
-            key?.resolve(|name| {
-                own(name).or_else(|| {
-                    let field = match scope.facts.get(&name) {
-                        Some(&join) => BoundField::address(join),
-                        None => *scope.variables.get(&name)?,
-                    };
-                    Some(ExpressionToken::Bound(field))
-                })
-            })
-        });
-        let expression = resolved
-            .collect::<Option<Vec<_>>>()
-            .and_then(ExpressionKey::conjunction);
-        Some(expression.map_or_else(
-            || TestKey::Own(self.rule, conditions.iter().map(|it| it.index).collect()),
-            TestKey::Expression,
-        ))
+        let keys = conditions.iter().map(|it| resolve(it.key.as_ref()?));
+        let key = keys.collect::<Option<Vec<_>>>();
+        let key = key.and_then(ExpressionKey::conjunction);
+        Some(key.map_or_else(|| self.own_key(conditions), TestKey::Expression))
+    }
+
+    fn own_key(&self, conditions: &[&MatchCondition]) -> TestKey {
+        TestKey::Own(self.rule, conditions.iter().map(|it| it.index).collect())
     }
 
     /// Where the rule finds those of the variables that hold a field.
@@ -701,6 +897,7 @@ impl ReteCompiler {
             alpha_memories: Vec::new(),
             unmatched: UnmatchedFacts::default(),
             groups: Vec::new(),
+            tied: HashSet::default(),
         };
         let last = if conditions.is_empty() {
             self.predicate_node(&mut build, root, &[], &scope)
@@ -1208,10 +1405,8 @@ impl ReteCompiler {
             let joined: SmallVec<[_; 4]> = path
                 .variables
                 .iter()
-                .filter(|(variable, _)| {
-                    scope.variables.contains_key(variable) || scope.facts.contains_key(variable)
-                })
-                .map(|&(_, field)| field)
+                .filter(|variable| scope.binds(variable.name))
+                .map(|variable| variable.first.access)
                 .collect();
             let patterns = &mut build.rete.beta.patterns;
             patterns.place_pattern(&pattern.entry_type, path, &joined)
@@ -1260,13 +1455,48 @@ impl ReteCompiler {
         let input = PatternInput {
             alpha_memory,
             pattern: placed.unwrap_or_else(|| patterns.default_node(alpha_memory)),
-            tests,
         };
-        if pattern.negated || pattern.exists {
-            self.quantified_node(build, parent, pattern, input, &fields, after, scope)
+        let kind = match (pattern.negated, pattern.exists) {
+            (true, _) => NodeKind::Negative(input),
+            (false, true) => NodeKind::Exists(input),
+            (false, false) => NodeKind::Join(input),
+        };
+        let quantified = pattern.negated || pattern.exists;
+        let on_match = if quantified { &[] } else { after };
+        let (key_tests, matching) = build.join_key(pattern, on_match, &tests, scope);
+        let passing = if quantified {
+            build.test_key(after, scope)
         } else {
-            self.join_node(build, parent, pattern, input, &fields, after, scope)
+            None
+        };
+        let key = NodeKey {
+            parent,
+            kind,
+            tests: key_tests,
+            matching,
+            passing,
+        };
+        let entry = PatternEntry::new(input.alpha_memory, input.pattern);
+        let shared = self.shared_node(build, &key, pattern, &fields, &tests);
+        let node = shared.unwrap_or_else(|| {
+            let beta = &mut build.rete.beta;
+            let node = if pattern.negated {
+                beta.create_negative_node(parent, entry, tests).0
+            } else if pattern.exists {
+                beta.create_exists_node(parent, entry, tests).0
+            } else {
+                beta.create_join_node(parent, entry, tests, Vec::new()).0
+            };
+            beta.set_sequence(node, pattern.sequence.clone());
+            self.shared_nodes.entry(key).or_default().push(node);
+            node
+        });
+        if quantified {
+            Self::finish_quantified(build, node, pattern, &fields, after, scope);
+        } else {
+            Self::finish_join(build, node, pattern, after, scope);
         }
+        node
     }
 
     /// Index only equality selectors that identify physical fact fields. The
@@ -1305,18 +1535,21 @@ impl ReteCompiler {
         key: &NodeKey,
         pattern: &CompilablePattern,
         fields: &[(SlotIndex, Symbol)],
+        tests: &[JoinTest],
     ) -> Option<NodeId> {
-        let (tests, hands_on) = match &key.kind {
-            NodeKind::Join(input) => (&input.tests, !fields.is_empty()),
-            NodeKind::Negative(input) | NodeKind::Exists(input) => (&input.tests, false),
-            _ => return None,
-        };
+        let hands_on = matches!(key.kind, NodeKind::Join(_)) && !fields.is_empty();
         let reads = hands_on || !tests.is_empty() || key.matching.is_some();
         let nodes = self.shared_nodes.get(key)?;
         let beta = &build.rete.beta;
         let plan = pattern.sequence.as_ref();
         let mut other = None;
         for &node in nodes {
+            // A join that tests something else would give the rule other matches.
+            let same = beta.has_tests_like(node, tests);
+            debug_assert!(same, "patterns with equal keys have the same tests");
+            if !same {
+                continue;
+            }
             match beta.sequence(node) {
                 known if known == plan => return Some(node),
                 Some(_) => other = other.or(Some(node)),
@@ -1326,107 +1559,74 @@ impl ReteCompiler {
         other.filter(|_| plan.is_some() && !reads)
     }
 
-    /// Find or create the join for a positive pattern. It binds what any of its
-    /// rules needs.
-    #[allow(clippy::too_many_arguments)]
-    fn join_node(
-        &mut self,
+    /// Let the join of a positive pattern bind what a rule needs of it and evaluate the
+    /// rule's tests.
+    fn finish_join(
         build: &mut RuleBuild<'_>,
-        parent: NodeId,
+        join: NodeId,
         pattern: &CompilablePattern,
-        input: PatternInput,
-        fields: &[(SlotIndex, Symbol)],
         after: &[&MatchCondition],
         scope: &mut Scope,
-    ) -> NodeId {
+    ) {
+        let fields: HashMap<Symbol, [JoinedField; 2]> = pattern
+            .path
+            .iter()
+            .flat_map(|path| &path.variables)
+            .map(|variable| (variable.name, [variable.first, variable.last]))
+            .collect();
+        for &(slot, name) in &pattern.variable_slots {
+            if !scope.binds(name) {
+                let value = build.rete.beta.bind(join, Some(slot));
+                scope.variables.insert(name, value);
+            }
+            let fields = fields.get(&name).copied();
+            let [first, last] = fields.unwrap_or_else(|| [field_of(slot); 2]);
+            let known = scope.fields.entry(name).or_insert([(join, first); 2]);
+            known[1] = (join, last);
+        }
+        if let Some(name) = pattern.fact_variable {
+            scope.facts.insert(name, join);
+        }
         let conditions: Vec<_> = pattern
             .conditions
             .iter()
             .chain(after.iter().copied())
             .collect();
-        let compared = pattern.comparison_key.as_ref();
-        let own = captures(pattern, fields);
-        let matching = build.test_key(compared, &conditions, scope, |name| own.get(&name).cloned());
-        let key = NodeKey {
-            parent,
-            kind: NodeKind::Join(input.clone()),
-            matching,
-            passing: None,
-        };
-        let shared = self.shared_node(build, &key, pattern, fields);
-        let join = shared.unwrap_or_else(|| {
-            let beta = &mut build.rete.beta;
-            let entry = PatternEntry::new(input.alpha_memory, input.pattern);
-            let (join, _) = beta.create_join_node(parent, entry, input.tests, Vec::new());
-            beta.set_sequence(join, pattern.sequence.clone());
-            self.shared_nodes.entry(key).or_default().push(join);
-            join
-        });
-        for &(slot, name) in fields {
-            let field = build.rete.beta.bind(join, Some(slot));
-            scope.variables.insert(name, field);
-        }
-        if let Some(name) = pattern.fact_variable {
-            scope.facts.insert(name, join);
-        }
         let tests = build.host_tests(&conditions, scope);
         build.rete.beta.add_host_tests(join, tests, None);
-        join
     }
 
-    /// Find or create the node for a negated or existential pattern.
-    #[allow(clippy::too_many_arguments)]
-    fn quantified_node(
-        &mut self,
+    /// Let the node of a negated or existential pattern evaluate a rule's tests: those
+    /// on each match, and the test CEs after the condition.
+    fn finish_quantified(
         build: &mut RuleBuild<'_>,
-        parent: NodeId,
+        node: NodeId,
         pattern: &CompilablePattern,
-        input: PatternInput,
         fields: &[(SlotIndex, Symbol)],
         after: &[&MatchCondition],
         scope: &Scope,
-    ) -> NodeId {
+    ) {
         let conditions: Vec<_> = pattern.conditions.iter().collect();
-        let compared = pattern.comparison_key.as_ref();
-        let own = captures(pattern, fields);
-        let matching = build.test_key(compared, &conditions, scope, |name| own.get(&name).cloned());
-        let passing = build.test_key(None, after, scope, |_| None);
-        let kind = if pattern.negated {
-            NodeKind::Negative
-        } else {
-            NodeKind::Exists
-        };
-        let key = NodeKey {
-            parent,
-            kind: kind(input.clone()),
-            matching,
-            passing,
-        };
-        let shared = self.shared_node(build, &key, pattern, fields);
-        let node = shared.unwrap_or_else(|| {
-            let beta = &mut build.rete.beta;
-            let can_err = input.tests.iter().any(|test| test.test_type.can_err());
-            let entry = PatternEntry::new(input.alpha_memory, input.pattern);
-            let node = if pattern.negated {
-                beta.create_negative_node(parent, entry, input.tests).0
-            } else {
-                beta.create_exists_node(parent, entry, input.tests).0
-            };
-            beta.set_sequence(node, pattern.sequence.clone());
-            // The splits of a sequence pattern are searched one by one exactly if a
-            // walk has kept them.
-            let one_by_one = if pattern.sequence.is_some() {
-                pattern.walk.is_some()
-            } else {
-                !conditions.is_empty() || can_err
-            };
-            if one_by_one || !after.is_empty() {
-                let slots = fields.iter().filter(|_| !conditions.is_empty());
-                beta.set_search(node, slots.map(|&(slot, _)| Some(slot)).collect());
+        let new = match build.rete.beta.get_node(node) {
+            Some(
+                BetaNode::Negative { tests, search, .. } | BetaNode::Exists { tests, search, .. },
+            ) => {
+                // The splits of a sequence pattern are searched one by one exactly if a
+                // walk has kept them.
+                let one_by_one = if pattern.sequence.is_some() {
+                    pattern.walk.is_some()
+                } else {
+                    !conditions.is_empty() || tests.iter().any(|test| test.test_type.can_err())
+                };
+                search.is_none() && (one_by_one || !after.is_empty())
             }
-            self.shared_nodes.entry(key).or_default().push(node);
-            node
-        });
+            _ => false,
+        };
+        if new {
+            let slots = fields.iter().filter(|_| !conditions.is_empty());
+            let bindings = slots.map(|&(slot, _)| Some(slot)).collect();
+            build.rete.beta.set_search(node, bindings);
+        }
 
         // The tests read the fields of the pattern beside earlier variables.
         let matching = if conditions.is_empty() {
@@ -1443,7 +1643,6 @@ impl ReteCompiler {
         };
         let passing = build.host_tests(after, scope);
         build.rete.beta.add_host_tests(node, matching, passing);
-        node
     }
 
     /// Find or create the node for test CEs that no condition comes before.
@@ -1457,7 +1656,8 @@ impl ReteCompiler {
         let key = NodeKey {
             parent,
             kind: NodeKind::Predicate,
-            matching: build.test_key(None, tests, scope, |_| None),
+            tests: Vec::new(),
+            matching: build.test_key(tests, scope),
             passing: None,
         };
         let tests = build.host_tests(tests, scope);
@@ -1491,9 +1691,12 @@ impl ReteCompiler {
             parent,
             correlated: Vec::new(),
             known: HashSet::default(),
+            tied: Vec::new(),
         });
         let bottom = self.build_sequence(build, parent, conditions, &mut scope.clone());
-        let correlated = build.groups.pop().map_or(Vec::new(), |it| it.correlated);
+        let group = build.groups.pop();
+        let (correlated, tied) = group.map_or_else(Default::default, |it| (it.correlated, it.tied));
+        let tied = tied.into_iter().map(ExpressionKey::new).collect::<Vec<_>>();
 
         let kind = if exists {
             NodeKind::ExistsNcc
@@ -1503,8 +1706,9 @@ impl ReteCompiler {
         let key = NodeKey {
             parent,
             kind: kind(bottom),
-            matching: None,
-            passing: build.test_key(None, after, scope, |_| None),
+            tests: Vec::new(),
+            matching: (!tied.is_empty()).then(|| TestKey::Expression(ExpressionKey::list(tied))),
+            passing: build.test_key(after, scope),
         };
         let passing = build.host_tests(after, scope);
         let nodes = self.shared_nodes.entry(key).or_default();
@@ -1519,28 +1723,40 @@ impl ReteCompiler {
     }
 }
 
-/// What a pattern binds under each name that is new there. CLIPS reads it in the same
-/// way whether a constraint of the pattern or a test CE after it refers to it.
-fn captures(
-    pattern: &CompilablePattern,
-    fields: &[(SlotIndex, Symbol)],
-) -> HashMap<Symbol, ExpressionToken> {
-    let mut captures: HashMap<_, _> = fields
-        .iter()
-        .map(|&(slot, name)| (name, ExpressionToken::Captured(Some(slot))))
+/// What CLIPS refers to for the variables that a pattern itself binds, in the test CEs
+/// after it.
+fn own_references(pattern: &CompilablePattern) -> HashMap<Symbol, ExpressionToken> {
+    let fields = pattern.variable_slots.iter();
+    let mut own: HashMap<_, _> = fields
+        .map(|&(slot, name)| (name, ExpressionToken::Field(field_of(slot).access)))
         .collect();
-    let read = pattern.path.iter().flat_map(|path| &path.variables);
-    for (name, field) in read.rev() {
-        if let Some(token) = captures.get_mut(name) {
-            *token = ExpressionToken::Field(*field);
+    for variable in pattern.path.iter().flat_map(|path| &path.variables) {
+        if let Some(reference) = own.get_mut(&variable.name) {
+            *reference = ExpressionToken::Field(variable.first.access);
         }
     }
-    captures.extend(
+    own.extend(
         pattern
             .fact_variable
-            .map(|name| (name, ExpressionToken::Captured(None))),
+            .map(|name| (name, ExpressionToken::Address)),
     );
-    captures
+    own
+}
+
+/// How CLIPS would read a slot, for a pattern without a path.
+fn field_of(slot: SlotIndex) -> JoinedField {
+    let access = match slot {
+        SlotIndex::Ordered(field) => FieldAccess::Offset {
+            slot: 0,
+            begin: Some(field),
+            end: None,
+        },
+        SlotIndex::Template(slot) => FieldAccess::Slot(slot),
+    };
+    JoinedField {
+        access,
+        fixed: true,
+    }
 }
 
 impl Default for ReteCompiler {
@@ -1615,7 +1831,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
-                comparison_key: None,
+                join_key: None,
             }],
         };
 
@@ -1684,7 +1900,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
-                comparison_key: None,
+                join_key: None,
             }],
         };
         let result = compiler
@@ -1748,7 +1964,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let rule = CompilableRule {
@@ -1802,7 +2018,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let rule = CompilableRule {
@@ -1844,7 +2060,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let rule = CompilableRule {
@@ -1894,7 +2110,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -1909,7 +2125,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let rule = CompilableRule {
@@ -1955,7 +2171,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -1970,7 +2186,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let rule = CompilableRule {
@@ -2006,7 +2222,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         // Compile first rule
@@ -2057,7 +2273,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -2072,7 +2288,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         // Compile first rule
@@ -2124,7 +2340,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
         let pattern2 = CompilablePattern {
             fact_variable: None,
@@ -2138,7 +2354,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let rule_id1 = compiler.allocate_rule_id();
@@ -2218,7 +2434,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
-                comparison_key: None,
+                join_key: None,
             }],
         };
 
@@ -2237,7 +2453,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
-                comparison_key: None,
+                join_key: None,
             }],
         };
 
@@ -2282,7 +2498,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
-                comparison_key: None,
+                join_key: None,
             };
             let fields = names[..variables].iter().enumerate();
             let other = CompilablePattern {
@@ -2333,7 +2549,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let rule_id = compiler.allocate_rule_id();
@@ -2469,7 +2685,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let rule = CompilableRule {
@@ -2513,7 +2729,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let rule = CompilableRule {
@@ -2555,7 +2771,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -2570,7 +2786,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let pattern3 = CompilablePattern {
@@ -2585,7 +2801,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let rule = CompilableRule {
@@ -2630,7 +2846,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         // Compile first rule
@@ -2686,7 +2902,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -2704,7 +2920,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let rule = CompilableRule {
@@ -2761,7 +2977,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let negated_pattern = CompilablePattern {
@@ -2776,7 +2992,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let rule = CompilableRule {
@@ -2828,7 +3044,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -2843,7 +3059,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let rule = CompilableRule {
@@ -2896,7 +3112,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -2911,7 +3127,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let rule = CompilableRule {
@@ -2960,7 +3176,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
         let pattern2 = CompilablePattern {
             fact_variable: None,
@@ -2974,7 +3190,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
         let rule = CompilableRule {
             rule_id,
@@ -3018,7 +3234,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
         let pattern2 = CompilablePattern {
             fact_variable: None,
@@ -3032,7 +3248,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
         let rule = CompilableRule {
             rule_id,
@@ -3076,7 +3292,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
         let ncc_sub_1 = CompilablePattern {
             fact_variable: None,
@@ -3090,7 +3306,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
         let ncc_sub_2 = CompilablePattern {
             fact_variable: None,
@@ -3104,7 +3320,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let conditions = vec![
@@ -3163,7 +3379,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let result = compiler
@@ -3220,7 +3436,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let plan = compiler
@@ -3319,7 +3535,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let ncc_negated = CompilablePattern {
@@ -3334,7 +3550,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         // Should succeed: NCC([item, neg(checked)]) is the forall(item, checked) desugaring.
@@ -3375,7 +3591,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let mut rule_compiler = ReteCompiler::new();
@@ -3440,7 +3656,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
         let pattern_2 = CompilablePattern {
             fact_variable: None,
@@ -3454,7 +3670,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let mut rule_compiler = ReteCompiler::new();
@@ -3561,7 +3777,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         }
     }
 
@@ -3786,7 +4002,7 @@ mod tests {
                         path: None,
                         walk: None,
                         conditions: Vec::new(),
-                        comparison_key: None,
+                        join_key: None,
                     }
                 })
                 .collect();
@@ -3847,7 +4063,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
-                comparison_key: None,
+                join_key: None,
             }],
         };
         let result_a = compiler
@@ -3882,7 +4098,7 @@ mod tests {
                     path: None,
                     walk: None,
                     conditions: Vec::new(),
-                    comparison_key: None,
+                    join_key: None,
                 },
                 CompilablePattern {
                     fact_variable: None,
@@ -3896,7 +4112,7 @@ mod tests {
                     path: None,
                     walk: None,
                     conditions: Vec::new(),
-                    comparison_key: None,
+                    join_key: None,
                 },
             ],
         };

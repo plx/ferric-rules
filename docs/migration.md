@@ -516,10 +516,18 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
 - `CompilablePattern::conditions` holds `MatchCondition`s: the index of the
   condition, the variables that the host reads to evaluate it, and a key that tells
   whether two rules mean the same. It also applies
-  to positive patterns, whose test CEs belong there. `comparison_key` is a new
-  field that does the same for `negated_variable_slots`. `None` in either means
-  that the condition or the comparisons are compared less thoroughly: a condition
-  without a key is never shared.
+  to positive patterns, whose test CEs belong there. A condition without a key is never
+  shared.
+- `CompilablePattern::join_key` is a new field. It lists all tests that the pattern has
+  in its join in the order of CLIPS, whether they are in `variable_slots`,
+  `negated_variable_slots` or `conditions`, and rules share the join if these are the
+  same. Without it, the comparisons themselves and the keys of the conditions decide.
+  In these keys, a variable that a condition of the rule binds is
+  `ExpressionToken::Variable` with its name. The compiler puts the two other new
+  variants in its place: `Bound` for a field of an earlier fact or its address, and
+  `Address` for that of the fact that the pattern matches.
+- `PatternPath::variables` holds `PathVariable`s: the first and the last field that a
+  variable starts, and whether CLIPS compares each by a primitive.
 - In a `SequencePattern` of a template, `SlotIndex::Ordered` selects a logical field, as
   for ordered facts, and `SlotIndex::Template` a slot of the fact. Slots that no split
   concerns need no segment.
@@ -561,8 +569,8 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
   condition can change. The default, `false`, is always right.
 - The hidden snapshot checks take more: `ReteNetwork::validate_snapshot_rules` and
   `validate_snapshot_rules_checked` a closure that returns `RuleMetadata` instead of
-  a tuple, the latter also one that checks which variables a rule finds, and `ReteCompiler::validate_snapshot` and `validate_snapshot_checked` the
-  symbol table.
+  a tuple, the latter also one that checks which variables a rule finds, and
+  `ReteCompiler::validate_snapshot` and `validate_snapshot_checked` the symbol table.
 
 ## Pre-1.0 snapshot schema 23
 

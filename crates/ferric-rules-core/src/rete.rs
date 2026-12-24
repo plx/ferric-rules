@@ -4714,7 +4714,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
         let ncc_sub_1 = CompilablePattern {
             fact_variable: None,
@@ -4728,7 +4728,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
         let ncc_sub_2 = CompilablePattern {
             fact_variable: None,
@@ -4742,7 +4742,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
 
         let conditions = vec![
@@ -5001,7 +5001,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         };
         let rule_id = compiler.allocate_rule_id();
         compiler
@@ -5862,7 +5862,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
-                comparison_key: None,
+                join_key: None,
             };
             let mut fields = vec![SequenceField::Single; prefix + 1];
             fields.push(SequenceField::Multi);
@@ -5884,7 +5884,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
-                comparison_key: None,
+                join_key: None,
             };
             Self {
                 symbols,
@@ -6431,7 +6431,7 @@ mod predicate_and_auto_focus_tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         })
     }
 
@@ -6812,7 +6812,7 @@ mod activation_basis_tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
-            comparison_key: None,
+            join_key: None,
         })
     }
 

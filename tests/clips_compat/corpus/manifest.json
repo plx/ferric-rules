@@ -20493,6 +20493,62 @@
         "exists",
         "shared-beta"
       ]
+    },
+    {
+      "path": "patterns/479_constraint_shares_with_test_ce.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "test-ce",
+        "and",
+        "not",
+        "exists",
+        "ncc",
+        "shared-beta"
+      ]
+    },
+    {
+      "path": "patterns/479_inequality_by_function_or_primitive.clp",
+      "level": "interaction",
+      "covers": [
+        "variable-constraints",
+        "predicate-constraint",
+        "fact-address",
+        "multifield",
+        "shared-beta"
+      ]
+    },
+    {
+      "path": "patterns/479_own_tests_in_other_forms.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "and",
+        "or",
+        "shared-beta"
+      ]
+    },
+    {
+      "path": "patterns/479_order_of_tests_and_references.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "test-ce",
+        "exists",
+        "ncc",
+        "fact-address",
+        "shared-beta"
+      ]
+    },
+    {
+      "path": "patterns/479_variable_of_several_patterns.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "test-ce",
+        "repeated-field-variable",
+        "shared-beta"
+      ]
     }
   ]
 }
