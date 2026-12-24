@@ -282,10 +282,11 @@ fn classify(engine: &mut Engine, smoke: &str, temperature: f64) -> anyhow::Resul
 
 Two points about this shape:
 
-- `engine.reset()` is the usual "clean slate" between decisions. It retracts
-  user facts, re-asserts `(initial-fact)` and any `deffacts` groups, and
-  restores globals to their declared values. It also clears captured output
-  and action diagnostics.
+- `engine.reset()` is the usual "clean slate" between decisions. It clears
+  captured output and action diagnostics, retracts user facts, evaluates each
+  global's initial value expression again, and re-asserts `(initial-fact)` and
+  any `deffacts` groups. What those expressions print is captured after the
+  earlier output is cleared.
 - `find_facts("alert")` is a read-only lookup by *ordered-fact* relation
   name. It does not intern the symbol, so a missing relation just returns
   an empty vector. (Template facts aren't returned by `find_facts`; iterate
