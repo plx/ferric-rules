@@ -47,7 +47,8 @@ constructs.
   elsewhere they are values and names.
 - **Compact `?f:slot` references** are one variable atom, which
   `interpret_variable_read` splits at its first colon. A place that names a
-  variable, such as a `bind` target, uses the whole name.
+  variable, such as a `bind` target, uses the whole name. A loop over a variable
+  named like that reads it by the whole name in its body (`bind_loop_variable`).
 - **AST serde shape is snapshot format.** `ActionExpr` (which embeds `Span`) and
   `LiteralValue` are stored in snapshots, inside deffunction and method bodies
   and queries. Adding a field, or removing, renaming or retyping a variant or

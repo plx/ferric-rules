@@ -143,6 +143,23 @@ pub struct FunctionCall {
 
 const FACT_SLOT_REF_FN: &str = "__fact_slot_ref";
 
+impl FunctionCall {
+    /// The member and the slot, if this call stands for `?member:slot`.
+    fn slot_reference(&self) -> Option<(&str, &str)> {
+        match self.args.as_slice() {
+            [ActionExpr::Variable(member, _), ActionExpr::Literal(slot)]
+                if self.name == FACT_SLOT_REF_FN =>
+            {
+                match &slot.value {
+                    LiteralKind::Symbol(slot) => Some((member, slot)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 /// A fact-query member and its source-ordered template restriction expressions.
 ///
 /// Symbol literals name declarations resolved when the containing construct is
@@ -2547,8 +2564,9 @@ fn interpret_variable_name(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
 }
 
 /// What a read of the variable `expr` denotes: for a name such as `x:n`, the
-/// slot `n` of a query member `x`, if a query of that member encloses it. The
-/// `$?` spelling makes no difference.
+/// slot `n` of a query member `x`, if a query of that member encloses it and no
+/// loop in between binds the whole name (see [`bind_loop_variable`]). The `$?`
+/// spelling makes no difference.
 fn interpret_variable_read(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
     let (prefix, name) = match expr.as_atom() {
         Some(Atom::SingleVar(name)) => ("?", name),
@@ -2583,6 +2601,46 @@ fn interpret_variable_read(expr: &SExpr) -> Result<ActionExpr, InterpretError> {
         ],
         span,
     }))
+}
+
+/// Let the body of a loop read its `variable` if the name contains a colon. As
+/// CLIPS does when it has read a loop, take the variable, and `<variable>-index`
+/// if `indexed`, by the whole name: the slot of a member of a query outside the
+/// loop is hidden, and that of a query inside it is not.
+fn bind_loop_variable(body: &mut [ActionExpr], variable: &str, indexed: bool) {
+    let Some((member, name)) = variable.split_once(':') else {
+        return;
+    };
+    let binds = |owner: &str, slot: &str| {
+        owner == member && (slot == name || indexed && slot.strip_suffix("-index") == Some(name))
+    };
+    let mut pending: Vec<_> = body.iter_mut().collect();
+    while let Some(expression) = pending.pop() {
+        let local = match &*expression {
+            ActionExpr::FunctionCall(call) => call
+                .slot_reference()
+                .filter(|(owner, slot)| binds(owner, slot))
+                .map(|(_, slot)| ActionExpr::Variable(format!("{member}:{slot}"), call.span)),
+            _ => None,
+        };
+        if let Some(local) = local {
+            *expression = local;
+        } else if let ActionExpr::QueryAction {
+            bindings,
+            query,
+            body,
+            ..
+        } = expression
+        {
+            if !bindings.iter().any(|binding| binding.variable == member) {
+                pending.push(query);
+                pending.extend(body);
+            }
+            pending.extend(bindings.iter_mut().flat_map(|it| &mut it.restrictions));
+        } else {
+            expression.push_children_mut(&mut pending);
+        }
+    }
 }
 
 /// Interpret every expression in an argument list or body.
@@ -2798,7 +2856,10 @@ fn interpret_loop_for_count_expr(rest: &[SExpr], span: Span) -> Result<ActionExp
         None => (None, default_start, interpret_action_expr_inner(&rest[0])?),
     };
 
-    let body = interpret_loop_body("loop-for-count", &rest[1..], span)?;
+    let mut body = interpret_loop_body("loop-for-count", &rest[1..], span)?;
+    if let Some(name) = &var_name {
+        bind_loop_variable(&mut body, name, false);
+    }
 
     Ok(ActionExpr::LoopForCount {
         var_name,
@@ -2842,7 +2903,8 @@ fn interpret_progn_dollar_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr,
     let list_expr = interpret_action_expr_inner(list_expr)?;
 
     // The remaining elements are body actions: progn$ has no `do` delimiter.
-    let body = interpret_action_expr_sequence(body)?;
+    let mut body = interpret_action_expr_sequence(body)?;
+    bind_loop_variable(&mut body, var_name, true);
 
     Ok(ActionExpr::Progn {
         var_name: var_name.to_owned(),
@@ -2874,7 +2936,8 @@ fn interpret_foreach_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, Inte
 
     // Find optional `do` keyword (some CLIPS variants include it, some don't).
     let has_do = rest.get(2).and_then(SExpr::as_symbol) == Some("do");
-    let body = interpret_action_expr_sequence(&rest[2 + usize::from(has_do)..])?;
+    let mut body = interpret_action_expr_sequence(&rest[2 + usize::from(has_do)..])?;
+    bind_loop_variable(&mut body, &var_name, true);
 
     Ok(ActionExpr::Progn {
         var_name,
@@ -4438,6 +4501,75 @@ mod tests {
         }
         assert!(matches!(&expressions[2], ActionExpr::Literal(lit)
             if matches!(lit.value, LiteralKind::Integer(42))));
+    }
+
+    /// The names of the variables and slot references in `expression`, sorted.
+    fn read_names(expression: &ActionExpr) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut pending = vec![expression];
+        while let Some(next) = pending.pop() {
+            match next {
+                ActionExpr::Variable(name, _) => names.push(name.clone()),
+                ActionExpr::FunctionCall(call) if call.name == FACT_SLOT_REF_FN => {
+                    let (member, slot) = call.slot_reference().unwrap();
+                    names.push(format!("slot {slot} of {member}"));
+                }
+                _ => next.push_children(&mut pending),
+            }
+        }
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn a_loop_variable_with_a_colon_is_read_by_its_whole_name() {
+        for (source, names) in [
+            (
+                "(loop-for-count (?x:n 1 ?x:n) do (f ?x:n ?x:n-index ?x:m ?y:n $?x:n))",
+                &[
+                    "slot m of x",
+                    "slot n of x",
+                    "slot n of y",
+                    "slot n-index of x",
+                    "x:n",
+                    "x:n",
+                ][..],
+            ),
+            (
+                "(progn$ (?x:n (f ?x:n)) ?x:n ?x:n-index ?x:n-index-index ?x:index)",
+                &[
+                    "slot index of x",
+                    "slot n of x",
+                    "slot n-index-index of x",
+                    "x:n",
+                    "x:n-index",
+                ],
+            ),
+            (
+                "(foreach ?x:n:m ?x:n:m do (if ?x:n:m then ?x:n else ?x:n:m-index))",
+                &["slot n of x", "slot n:m of x", "x:n:m", "x:n:m-index"],
+            ),
+            ("(foreach ?x: $?l ?x: ?x:-index)", &["$?l", "x:", "x:-index"]),
+            // The variable `?x` hides no slot.
+            ("(progn$ (?x ?l) ?x:n ?x)", &["l", "slot n of x", "x"]),
+            // A query in the loop reads the slots of its own members, though
+            // not in their restrictions.
+            (
+                "(progn$ (?x:n ?l) (do-for-all-facts ((?x (f ?x:n))) ?x:n ?x:n) ?x:n)",
+                &["l", "slot n of x", "slot n of x", "x:n", "x:n"],
+            ),
+            (
+                "(progn$ (?x:n ?l) (do-for-fact ((?y t)) (eq ?y:n ?x:n) (while ?x:n do ?x:n)))",
+                &["l", "slot n of y", "x:n", "x:n", "x:n"],
+            ),
+            (
+                "(loop-for-count (?x:n 2) (progn$ (?x:m ?x:n) (switch ?x:n (case ?x:m then ?x:k))))",
+                &["slot k of x", "x:m", "x:n", "x:n"],
+            ),
+        ] {
+            let expression = slot_reference_expression(source);
+            assert_eq!(read_names(&expression), names, "{source}");
+        }
     }
 
     #[test]

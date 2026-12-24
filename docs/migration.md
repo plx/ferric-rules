@@ -730,6 +730,9 @@ earlier rules need changes:
 `(n =(+ 1 2))` is now accepted as a field or slot of an asserted fact, for the
 value of the call.
 
+A loop variable may have a colon in its name. Inside a fact query of `?x`, the body of
+a loop over `?x:n` reads the loop variable and not the slot `n` of the member.
+
 `ActionExpr::Progn` and the runtime's `RuntimeExpr::Progn` have a new field
 `foreach`: whether the loop was written with that name, which its errors now use.
 

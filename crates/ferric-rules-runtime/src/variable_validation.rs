@@ -412,8 +412,9 @@ impl<'a> Body<'a> {
 
     fn check_call(&mut self, call: &'a FunctionCall, checked: CheckedReads) -> BodyResult {
         // `?member:slot` is a slot reference only inside a query of that
-        // member, whatever a loop in between binds, and otherwise an ordinary
-        // variable.
+        // member, even if a loop in between binds `?member`, and otherwise an
+        // ordinary variable. The parser has made it one inside a loop that
+        // binds the whole name.
         if let Some((member, slot, span)) = slot_reference(call) {
             let in_query = self
                 .lexical

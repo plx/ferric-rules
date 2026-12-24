@@ -17540,6 +17540,31 @@
           "diagnostics": []
         }
       }
+    },
+    {
+      "path": "queries/526_loop_variable_named_like_a_slot.clp",
+      "level": "interaction",
+      "covers": [
+        "do-for-all-facts",
+        "loop-for-count",
+        "progn$",
+        "foreach",
+        "deffunction",
+        "variable-names"
+      ]
+    },
+    {
+      "path": "patterns/526_loop_variable_named_like_a_slot.clp",
+      "level": "interaction",
+      "covers": [
+        "test",
+        "predicate-constraint",
+        "any-factp",
+        "find-all-facts",
+        "progn$",
+        "foreach",
+        "variable-names"
+      ]
     }
   ]
 }

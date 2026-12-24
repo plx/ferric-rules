@@ -547,14 +547,20 @@ impl PathBuilder<'_> {
         }
     }
 
-    /// The slot that `?member:slot` reads in a query of `?member`.
+    /// The slot that `?member:slot` reads in a query of `?member`, unless a loop
+    /// inside the query binds the whole name.
     fn member_slot(&mut self, expression: &SExpr) -> Result<Option<ExpressionKey>, LoadError> {
-        let Some((member, slot)) = variable(expression).and_then(|name| name.split_once(':'))
-        else {
+        let Some(name) = variable(expression) else {
             return Ok(None);
         };
-        let local = |local: &Option<String>| local.as_deref() == Some(member);
-        let Some(index) = self.locals.iter().rposition(local) else {
+        let Some((member, slot)) = name.split_once(':') else {
+            return Ok(None);
+        };
+        let innermost = |name| {
+            let mut locals = self.locals.iter();
+            locals.rposition(|local| local.as_deref() == Some(name))
+        };
+        let Some(index) = innermost(member).filter(|&index| innermost(name) < Some(index)) else {
             return Ok(None);
         };
         let slot = self.constant(&LiteralKind::Symbol(slot.to_owned()))?;
@@ -751,6 +757,16 @@ mod tests {
                 "(r =(progn$ (?e (create$ 1 2)) (- ?e 1)))",
                 "(r =(progn$ (?q (create$ 1 2)) (- ?q 1)))",
             ),
+            // `?f:a` is the variable of a loop inside the query of `?f`, and the
+            // slot of the member of a query inside the loop.
+            (
+                "(r ?x&:(any-factp ((?f t)) (progn$ (?f:a (create$ 1 2)) (> ?f:a ?x))))",
+                "(r ?x&:(any-factp ((?f t)) (progn$ (?e (create$ 1 2)) (> ?e ?x))))",
+            ),
+            (
+                "(r ?x&:(progn$ (?f:a (create$ 1 2)) (any-factp ((?f t)) (> ?f:a ?x))))",
+                "(r ?x&:(progn$ (?e (create$ 1 2)) (any-factp ((?f t)) (> ?f:a ?x))))",
+            ),
             (
                 "(r ?x&:(not (loop-for-count (?i 1 2) do (> ?i ?x))))",
                 "(r ?x&:(not (loop-for-count (?j 2) (> ?j ?x))))",
@@ -807,6 +823,10 @@ mod tests {
             (
                 "(r ?x&:(progn$ (?a (create$ 1 2)) (progn$ (?b (create$ 1 2)) (> ?a ?x))))",
                 "(r ?x&:(progn$ (?a (create$ 1 2)) (progn$ (?b (create$ 1 2)) (> ?b ?x))))",
+            ),
+            (
+                "(r ?x&:(any-factp ((?f t)) (progn$ (?f:a (create$ 1 2)) (> ?f:a ?x))))",
+                "(r ?x&:(any-factp ((?f t)) (progn$ (?f:b (create$ 1 2)) (> ?f:a ?x))))",
             ),
             (
                 "(r ?x&:(foreach ?e (create$ 1 2) (> ?e ?x)))",

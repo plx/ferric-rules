@@ -125,6 +125,89 @@ fn every_body_rejects_a_bind_of_an_enclosing_loop_variable() {
     );
 }
 
+/// A name such as `?x:n` belongs to the innermost loop or query that defines it:
+/// a loop by the whole name, a query of `?x` as the slot `n` of its member.
+#[test]
+fn a_loop_variable_named_like_a_slot_hides_the_slot_of_an_outer_member() {
+    for (body, expected) in [
+        (
+            r#"(do-for-all-facts ((?x p)) TRUE
+                 (loop-for-count (?x:n 1 2) do (printout t ?x:n " "))
+                 (printout t ?x:n))"#,
+            "1 2 3",
+        ),
+        (
+            r#"(do-for-all-facts ((?x p)) TRUE
+                 (progn$ (?x:n (create$ a ?x:n)) (printout t ?x:n ?x:n-index " ")))"#,
+            "a1 32 ",
+        ),
+        (
+            r#"(do-for-all-facts ((?x p)) (foreach ?x:n (create$ FALSE TRUE) do ?x:n)
+                 (foreach ?x:n (create$ a b) do (printout t ?x:n $?x:n-index " ")))"#,
+            "a1 b2 ",
+        ),
+        (
+            r#"(progn$ (?x:n (create$ a b))
+                 (do-for-all-facts ((?x p)) TRUE (printout t ?x:n))
+                 (do-for-all-facts ((?y p)) TRUE (printout t ?x:n ?y:n))
+                 (printout t ?x:n " "))"#,
+            "3a3a 3b3b ",
+        ),
+        (
+            r#"(do-for-all-facts ((?x p)) TRUE
+                 (progn$ (?x (create$ a b)) (printout t ?x ?x:n " ")))"#,
+            "a3 b3 ",
+        ),
+        (
+            r"(do-for-all-facts ((?x p)) TRUE
+                 (foreach ?x:n (create$ 5 6) (assert (q ?x:n))))
+               (do-for-all-facts ((?f q)) TRUE (printout t ?f:implied))",
+            "(5)(6)",
+        ),
+    ] {
+        let facts = "(deffacts d (p (n 3)))";
+        for source in [
+            format!("{facts} (defrule r => {body})"),
+            format!("{facts} (deffunction f () {body}) (defrule r => (f))"),
+            format!("{facts} (defmethod g () {body}) (defrule r => (g))"),
+        ] {
+            assert_eq!(output(&source), expected, "{source}");
+        }
+    }
+    for (condition, fires) in [
+        (
+            "(any-factp ((?x p)) (progn$ (?x:n (create$ a FALSE)) ?x:n))",
+            false,
+        ),
+        (
+            "(any-factp ((?x p)) (progn$ (?x:m (create$ a FALSE)) ?x:n))",
+            true,
+        ),
+        (
+            "(progn$ (?x:n (create$ a FALSE)) (any-factp ((?x p)) ?x:n))",
+            true,
+        ),
+        (
+            "(any-factp ((?x p)) (foreach ?x:n (create$ a b) (= ?x:n-index 2)))",
+            true,
+        ),
+    ] {
+        for conditions in [
+            format!("(go) (test {condition})"),
+            format!("(go $?z&:{condition})"),
+        ] {
+            let source = format!(
+                "(deffacts d (p (n 3)) (go)) (defrule r {conditions} => (printout t fired))"
+            );
+            assert_eq!(
+                output(&source),
+                if fires { "fired" } else { "" },
+                "{source}"
+            );
+        }
+    }
+}
+
 /// The index that a `progn$` or `foreach` defines hides the body's own local of
 /// that name from reads, but a `bind` in the loop assigns the local.
 #[test]

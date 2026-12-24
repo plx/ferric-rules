@@ -632,7 +632,10 @@ query sees facts its bodies assert and skips facts they retract;
 members keep their slot values after a body retracts them. Predicates and
 bodies can read `?f:slot`, and bodies can `retract`, `modify` or `duplicate`
 query members. As in CLIPS 6.30, `?f:slot` outside a query of `?f` is an ordinary
-variable of that whole name, not a slot of the fact that `?f` holds. `any-factp`, `find-fact` and `find-all-facts` work in RHS
+variable of that whole name, not a slot of the fact that `?f` holds, and so it is
+inside a loop within the query whose variable is `?f:slot`: in
+`(do-for-all-facts ((?f item)) TRUE (progn$ (?f:n (create$ a b)) ...))`, the loop
+body reads `a` and `b`. `any-factp`, `find-fact` and `find-all-facts` work in RHS
 expressions, deffunctions and methods; the find forms return a multifield of
 [fact addresses](#fact-addresses).
 
