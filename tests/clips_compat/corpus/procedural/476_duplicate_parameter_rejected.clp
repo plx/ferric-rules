@@ -1,0 +1,1 @@
+(deffunction f (?x $?x) ?x)

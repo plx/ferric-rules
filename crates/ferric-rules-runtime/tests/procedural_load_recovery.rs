@@ -296,7 +296,10 @@ fn a_rejected_function_cannot_define_a_global() {
         .map(ToString::to_string)
         .collect();
     assert_eq!(errors.len(), 3, "{errors:?}");
-    for (error, expected) in errors.iter().zip(["missing", "`f`", "?*x*"]) {
+    for (error, expected) in errors
+        .iter()
+        .zip(["missing", "for f in defglobal `x`", "?*x*"])
+    {
         assert!(error.contains(expected), "{errors:?}");
     }
     assert!(engine.get_global("x").is_none());

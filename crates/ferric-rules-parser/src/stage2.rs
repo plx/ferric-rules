@@ -1159,8 +1159,14 @@ fn interpret_function(elements: &[SExpr], span: Span) -> Result<FunctionConstruc
 
     let mut parameters = Vec::new();
     let mut wildcard_parameter = None;
+    let mut parameter_names = HashSet::new();
 
     for param_expr in param_list {
+        if let Some(Atom::SingleVar(name) | Atom::MultiVar(name)) = param_expr.as_atom() {
+            if !parameter_names.insert(name) {
+                return Err(duplicate_parameter(name, param_expr.span()));
+            }
+        }
         match param_expr.as_atom() {
             Some(Atom::SingleVar(var_name)) => {
                 if wildcard_parameter.is_some() {
@@ -1587,10 +1593,7 @@ fn interpret_method(elements: &[SExpr], span: Span) -> Result<MethodConstruct, I
             return Err(InterpretError::missing("method parameter name", span));
         }
         if !parameter_names.insert(name.to_owned()) {
-            return Err(InterpretError::invalid(
-                &format!("duplicate method parameter name: {name}"),
-                span,
-            ));
+            return Err(duplicate_parameter(name, span));
         }
         Ok(())
     };
@@ -1629,6 +1632,15 @@ fn interpret_method(elements: &[SExpr], span: Span) -> Result<MethodConstruct, I
         wildcard_query,
         body,
     })
+}
+
+fn duplicate_parameter(name: &str, span: Span) -> InterpretError {
+    InterpretError {
+        message: format!("[PRCCODE7] Duplicate parameter names not allowed: {name}"),
+        span,
+        kind: InterpretErrorKind::InvalidStructure,
+        suggestions: vec![],
+    }
 }
 
 /// Unrestricted method parameters are bare variables; parentheses introduce
@@ -1913,31 +1925,133 @@ fn interpret_constraint_sequence(exprs: &[SExpr]) -> Result<(Constraint, usize),
             Span::point(crate::span::Position::new(), crate::span::FileId(0)),
         ));
     }
-    if matches!(
-        exprs[0].as_atom(),
-        Some(Atom::SingleVar(name) | Atom::MultiVar(name)) if !name.is_empty()
-    ) && exprs
-        .get(1)
-        .is_some_and(|expr| is_connective(expr, Connective::And))
-    {
-        if exprs.len() < 3 {
-            return Err(InterpretError::invalid(
-                "expected constraint after `&`",
-                exprs[1].span(),
-            ));
+    if let Some((binding, length)) = interpret_variable_constraint(exprs)? {
+        let connective = exprs
+            .get(length)
+            .filter(|expr| is_connective(expr, Connective::And));
+        if let Some(connective) = connective {
+            let rest = &exprs[length + 1..];
+            if rest.is_empty() {
+                return Err(InterpretError::invalid(
+                    "expected constraint after `&`",
+                    connective.span(),
+                ));
+            }
+            let (constraint, consumed) = parse_or_expr(rest)?;
+            let span = binding.span().merge(constraint.span());
+            let mut terms = vec![binding];
+            match constraint {
+                Constraint::And(constraints, _) => terms.extend(constraints),
+                other => terms.push(other),
+            }
+            return Ok((Constraint::And(terms, span), length + 1 + consumed));
         }
-        let binding = interpret_constraint(&exprs[0])?;
-        let (constraint, consumed) = parse_or_expr(&exprs[2..])?;
-        let span = binding.span().merge(constraint.span());
-        let mut terms = vec![binding];
-        match constraint {
-            Constraint::And(constraints, _) => terms.extend(constraints),
-            other => terms.push(other),
-        }
-        return Ok((Constraint::And(terms, span), consumed + 2));
     }
 
     parse_or_expr(exprs)
+}
+
+/// A variable whose name contains colons. CLIPS reads `?x:n` as one variable,
+/// and the lexer leaves it as several atoms.
+struct ColonVariable {
+    /// Without the `?` or `$?`.
+    name: String,
+    multiple: bool,
+    span: Span,
+    /// The number of atoms that form the name.
+    length: usize,
+}
+
+/// Join the atoms of a variable name that contains a colon. Only adjacent ones
+/// form a name; a delimiter, such as `(`, `&` or `"`, ends it.
+fn join_colon_variable(exprs: &[SExpr]) -> Result<Option<ColonVariable>, InterpretError> {
+    let (first, multiple) = match exprs.first().and_then(SExpr::as_atom) {
+        Some(Atom::SingleVar(name)) if !name.is_empty() => (name, false),
+        Some(Atom::MultiVar(name)) if !name.is_empty() => (name, true),
+        _ => return Ok(None),
+    };
+    let mut name = String::new();
+    let mut span = exprs[0].span();
+    let mut length = 1;
+    while let Some(next) = exprs.get(length) {
+        let next_span = next.span();
+        if next_span.start.offset != span.end.offset {
+            break;
+        }
+        match next.as_atom() {
+            Some(Atom::Connective(Connective::Colon)) => {
+                if name.is_empty() {
+                    name.clone_from(first);
+                }
+                name.push(':');
+            }
+            _ if !name.ends_with(':') => break,
+            Some(Atom::Symbol(part)) => name.push_str(part),
+            Some(Atom::Integer(part)) if is_canonical_integer(*part, next_span) => {
+                name.push_str(&part.to_string());
+            }
+            None
+            | Some(
+                Atom::String(_)
+                | Atom::Connective(
+                    Connective::And | Connective::Or | Connective::Not | Connective::Assign,
+                ),
+            ) => break,
+            Some(_) => {
+                return Err(InterpretError::invalid(
+                    "variable name: only a symbol or a plain integer may follow its colon",
+                    next_span,
+                ));
+            }
+        }
+        span = span.merge(next_span);
+        length += 1;
+    }
+    Ok((length > 1).then_some(ColonVariable {
+        name,
+        multiple,
+        span,
+        length,
+    }))
+}
+
+/// Whether the source text of an integer is what printing it gives, unlike
+/// `01`, `+1` or a value that was out of range.
+fn is_canonical_integer(value: i64, span: Span) -> bool {
+    value != i64::MAX
+        && value != i64::MIN
+        && span.end.offset.checked_sub(span.start.offset) == Some(value.to_string().len())
+}
+
+/// Interpret a named variable field.
+fn interpret_variable_constraint(
+    exprs: &[SExpr],
+) -> Result<Option<(Constraint, usize)>, InterpretError> {
+    let (name, multiple, span, length) = if let Some(variable) = join_colon_variable(exprs)? {
+        (
+            variable.name,
+            variable.multiple,
+            variable.span,
+            variable.length,
+        )
+    } else {
+        let Some(first) = exprs.first() else {
+            return Ok(None);
+        };
+        match first.as_atom() {
+            Some(Atom::SingleVar(name)) if !name.is_empty() => {
+                (name.clone(), false, first.span(), 1)
+            }
+            Some(Atom::MultiVar(name)) if !name.is_empty() => (name.clone(), true, first.span(), 1),
+            _ => return Ok(None),
+        }
+    };
+    let constraint = if multiple {
+        Constraint::MultiVariable(name, span)
+    } else {
+        Constraint::Variable(name, span)
+    };
+    Ok(Some((constraint, length)))
 }
 
 /// Parse an or-expression: `and_expr ("|" and_expr)*`.
@@ -2067,7 +2181,11 @@ fn parse_unary_expr(exprs: &[SExpr]) -> Result<(Constraint, usize), InterpretErr
         return Ok((Constraint::ReturnValue(exprs[1].clone(), combined_span), 2));
     }
 
-    // Atom constraint — exactly one S-expression.
+    if let Some(variable) = interpret_variable_constraint(exprs)? {
+        return Ok(variable);
+    }
+
+    // Any other atom constraint is exactly one S-expression.
     let c = interpret_constraint(&exprs[0])?;
     Ok((c, 1))
 }
@@ -2283,14 +2401,13 @@ fn interpret_fact_mutation_call(
 ) -> Result<FunctionCall, InterpretError> {
     let mut args = Vec::new();
 
-    // First arg is the fact variable, parse as normal action expression
-    if let Some(first) = rest.first() {
-        args.push(interpret_action_expr_inner(first)?);
-    }
-
-    // Remaining args are slot-value pairs: parse without keyword interception
-    for slot_expr in &rest[1..] {
-        args.push(interpret_action_expr_as_slot_pair(slot_expr)?);
+    // The first argument is the fact variable, parsed as a normal expression.
+    // The rest are slot-value pairs, parsed without keyword interception.
+    if let Some((target, slots)) = rest.split_first() {
+        args.push(interpret_action_expr_inner(target)?);
+        for slot in slots {
+            args.push(interpret_action_expr_as_slot_pair(slot)?);
+        }
     }
 
     Ok(FunctionCall {
@@ -2360,19 +2477,18 @@ fn interpret_function_call(expr: &SExpr) -> Result<FunctionCall, InterpretError>
 
     // A bind target is a variable name, not an evaluated expression. CLIPS
     // permits colon-named locals here; value positions still denote slot reads.
-    let args = match (name.as_str(), &list[1..]) {
-        (
-            "bind",
-            [SExpr::Atom(Atom::SingleVar(variable), variable_span), SExpr::Atom(Atom::Connective(Connective::Colon), _), SExpr::Atom(Atom::Symbol(slot), slot_span), values @ ..],
-        ) => {
-            let mut args = vec![ActionExpr::Variable(
-                format!("{variable}:{slot}"),
-                variable_span.merge(*slot_span),
-            )];
-            args.extend(interpret_action_expr_sequence(values)?);
-            args
-        }
-        _ => interpret_action_expr_sequence(&list[1..])?,
+    let target = if name == "bind" {
+        join_colon_variable(&list[1..])?
+    } else {
+        None
+    };
+    let args = if let Some(target) = target {
+        let values = &list[1 + target.length..];
+        let mut args = vec![target.into_variable()];
+        args.extend(interpret_action_expr_sequence(values)?);
+        args
+    } else {
+        interpret_action_expr_sequence(&list[1..])?
     };
 
     Ok(FunctionCall {
@@ -2382,46 +2498,49 @@ fn interpret_function_call(expr: &SExpr) -> Result<FunctionCall, InterpretError>
     })
 }
 
-fn try_interpret_fact_slot_ref_argument(exprs: &[SExpr]) -> Option<(ActionExpr, usize)> {
-    if exprs.len() < 3 {
-        return None;
+impl ColonVariable {
+    fn into_variable(self) -> ActionExpr {
+        let name = if self.multiple {
+            format!("$?{}", self.name)
+        } else {
+            self.name
+        };
+        ActionExpr::Variable(name, self.span)
     }
 
-    let Some(Atom::SingleVar(var_name)) = exprs[0].as_atom() else {
-        return None;
-    };
-    let Some(Atom::Connective(Connective::Colon)) = exprs[1].as_atom() else {
-        return None;
-    };
-    let slot_name = exprs[2].as_symbol()?;
-
-    let var_span = exprs[0].span();
-    let slot_span = exprs[2].span();
-    let call_span = var_span.merge(slot_span);
-
-    let slot_ref = ActionExpr::FunctionCall(FunctionCall {
-        name: FACT_SLOT_REF_FN.to_string(),
-        args: vec![
-            ActionExpr::Variable(var_name.clone(), var_span),
-            ActionExpr::Literal(LiteralValue {
-                value: LiteralKind::Symbol(slot_name.to_owned()),
-                span: slot_span,
-            }),
-        ],
-        span: call_span,
-    });
-    Some((slot_ref, 3))
+    /// What a read of this variable denotes, given its atoms: the slot of a
+    /// query member, if a query of that member encloses it. The `$?` spelling
+    /// makes no difference.
+    fn into_read(self, atoms: &[SExpr]) -> ActionExpr {
+        let (Some(Atom::SingleVar(member) | Atom::MultiVar(member)), Some(slot_atom)) =
+            (atoms[0].as_atom(), atoms[..self.length].get(2))
+        else {
+            return self.into_variable();
+        };
+        ActionExpr::FunctionCall(FunctionCall {
+            name: FACT_SLOT_REF_FN.to_string(),
+            args: vec![
+                ActionExpr::Variable(member.clone(), atoms[0].span()),
+                ActionExpr::Literal(LiteralValue {
+                    value: LiteralKind::Symbol(self.name[member.len() + 1..].to_owned()),
+                    span: Span::new(slot_atom.span().start, self.span.end, self.span.file_id),
+                }),
+            ],
+            span: self.span,
+        })
+    }
 }
 
 /// Interpret one expression and report how many S-expressions it consumes.
-/// Compact `?fact:slot` references span three lexer atoms; delimiters and later
+/// Compact `?fact:slot` references span several lexer atoms; delimiters and later
 /// expressions must be located after the complete reference.
 fn interpret_action_expr_prefix(
     exprs: &[SExpr],
     span: Span,
 ) -> Result<(ActionExpr, usize), InterpretError> {
-    if let Some(reference) = try_interpret_fact_slot_ref_argument(exprs) {
-        return Ok(reference);
+    if let Some(variable) = join_colon_variable(exprs)? {
+        let length = variable.length;
+        return Ok((variable.into_read(exprs), length));
     }
     let first = exprs
         .first()
@@ -2709,7 +2828,6 @@ fn interpret_progn_dollar_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr,
         let (list_expr, list_len) = interpret_action_expr_prefix(rest, span)?;
         (UNNAMED_FIELD, list_expr, list_len)
     };
-    reject_literal_list(&list_expr, "progn$", first.span())?;
 
     // The remaining elements are body actions: progn$ has no `do` delimiter.
     let body = interpret_action_expr_sequence(&rest[list_len..])?;
@@ -2720,21 +2838,6 @@ fn interpret_progn_dollar_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr,
         body,
         span,
     })
-}
-
-/// CLIPS rejects a literal where a loop needs a multifield.
-fn reject_literal_list(
-    list: &ActionExpr,
-    function: &str,
-    span: Span,
-) -> Result<(), InterpretError> {
-    if matches!(list, ActionExpr::Literal(_)) {
-        return Err(InterpretError::expected(
-            &format!("a multifield expression in {function}"),
-            span,
-        ));
-    }
-    Ok(())
 }
 
 /// Interpret a CLIPS `(foreach ?var <expr> do <action>*)` form.
@@ -2761,7 +2864,6 @@ fn interpret_foreach_expr(rest: &[SExpr], span: Span) -> Result<ActionExpr, Inte
     };
 
     let (list_expr, list_len) = interpret_action_expr_prefix(&rest[1..], span)?;
-    reject_literal_list(&list_expr, "foreach", rest[1].span())?;
 
     // Find optional `do` keyword (some CLIPS variants include it, some don't).
     let after_list = 1 + list_len;
@@ -4538,8 +4640,8 @@ mod tests {
     #[test]
     fn compact_slot_reference_rejects_malformed_and_trailing_expressions() {
         for source in [
-            "(printout t ?f:)",
-            "(printout t ?f:42)",
+            "(printout t ?f:?g)",
+            "(printout t ?f : value)",
             "(if ?f:value extra then yes)",
             "(switch ?f:value extra (default yes))",
             "(switch ?f:value (case ?g:value extra then yes))",
@@ -4550,7 +4652,6 @@ mod tests {
             "(progn$ (?item ?f:items extra) yes)",
             "(progn$ (?item (create$ a b) ignored) yes)",
             "(progn$ (?item ?f:items ?g:items) yes)",
-            "(progn$ (?item ?f:) yes)",
             "(do-for-fact ((?f item)) ?f:value (printout t yes) :)",
             "(while ?f:value do (break) :)",
             "(foreach ?item ?f:items do (printout t ?item) :)",
@@ -5027,6 +5128,22 @@ mod tests {
                 assert_eq!(func.wildcard_parameter, Some("rest".to_string()));
             }
             other => panic!("expected Function, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn interpret_deffunction_rejects_duplicate_parameters() {
+        for source in [
+            "(deffunction f (?x ?x) ?x)",
+            "(deffunction f (?x ?y $?x) ?x)",
+        ] {
+            let result = interpret_source_inner(source);
+            assert!(result.constructs.is_empty(), "{source}");
+            assert!(
+                result.errors[0].message.contains("[PRCCODE7]"),
+                "{source}: {:?}",
+                result.errors
+            );
         }
     }
 
@@ -5536,7 +5653,7 @@ mod tests {
             assert_eq!(result.errors.len(), 1, "{signature}");
             assert!(result.errors[0]
                 .message
-                .contains("duplicate method parameter name"));
+                .contains("Duplicate parameter names not allowed"));
             assert!(result.constructs.is_empty());
         }
     }
@@ -5773,6 +5890,87 @@ mod tests {
         assert!(matches!(&terms[0], Constraint::Variable(name, _) if name == "x"));
         assert!(matches!(&terms[1], Constraint::Literal(_)));
         assert!(matches!(&terms[2], Constraint::Not(_, _)));
+    }
+
+    #[test]
+    fn interpret_colon_joins_only_adjacent_atoms_of_a_variable_name() {
+        for (field, name, atoms) in [
+            ("?x:n", "x:n", 3),
+            ("$?x:n", "x:n", 3),
+            ("?x", "x", 1),
+            ("?x:n:m", "x:n:m", 5),
+            ("?x::n", "x::n", 4),
+            ("?x:12:-3", "x:12:-3", 3),
+            ("?x: n", "x:", 2),
+            ("?x:\"n\"", "x:", 2),
+        ] {
+            let (constraint, consumed) =
+                interpret_constraint_sequence(&parse_sexprs(field, file()).exprs).unwrap();
+            assert_eq!(consumed, atoms, "{field}");
+            assert!(
+                matches!(&constraint, Constraint::Variable(found, _) | Constraint::MultiVariable(found, _) if found == name),
+                "{field}: {constraint:?}"
+            );
+        }
+        let connected = parse_sexprs("?x:n&~?y:n|:(eq ?x:n 1)", file()).exprs;
+        let (constraint, consumed) = interpret_constraint_sequence(&connected).unwrap();
+        assert_eq!(consumed, connected.len());
+        let Constraint::And(terms, _) = constraint else {
+            panic!("expected a binding constraint");
+        };
+        assert!(matches!(&terms[0], Constraint::Variable(name, _) if name == "x:n"));
+        // Separate atoms are not one name.
+        let (constraint, consumed) =
+            interpret_constraint_sequence(&parse_sexprs("?x : n", file()).exprs).unwrap();
+        assert!(matches!(constraint, Constraint::Variable(name, _) if name == "x"));
+        assert_eq!(consumed, 1);
+        // The atoms of these have lost their source text.
+        for field in [
+            "?x:01",
+            "?x:+1",
+            "?x:1.5",
+            "?x:9999999999999999999",
+            "?x:?y",
+        ] {
+            let error =
+                interpret_constraint_sequence(&parse_sexprs(field, file()).exprs).unwrap_err();
+            assert!(error.message.contains("variable name"), "{field}");
+        }
+    }
+
+    #[test]
+    fn a_colon_name_in_an_expression_splits_at_its_first_colon() {
+        for (source, member, slot) in [
+            ("?f:n", "f", "n"),
+            ("$?f:n", "f", "n"),
+            ("?f:n:m", "f", "n:m"),
+            ("?f:42", "f", "42"),
+        ] {
+            let parsed = parse_sexprs(source, file());
+            let expressions = interpret_action_exprs(&parsed.exprs).unwrap();
+            let [expression] = expressions.as_slice() else {
+                panic!("{source}: {expressions:?}");
+            };
+            assert_slot_reference(expression, member, slot);
+            let ActionExpr::FunctionCall(call) = expression else {
+                unreachable!();
+            };
+            let ActionExpr::Literal(slot) = &call.args[1] else {
+                unreachable!();
+            };
+            assert_eq!(slot.span.end, call.span.end, "{source}");
+            assert_eq!(call.span.end.offset, source.len(), "{source}");
+        }
+        let parsed = parse_sexprs("?f: (bind $?f:n:m 1)", file());
+        let expressions = interpret_action_exprs(&parsed.exprs).unwrap();
+        let [ActionExpr::Variable(name, _), ActionExpr::FunctionCall(bind)] =
+            expressions.as_slice()
+        else {
+            panic!("{expressions:?}");
+        };
+        assert_eq!(name, "f:");
+        assert_eq!(bind.args.len(), 2);
+        assert!(matches!(&bind.args[0], ActionExpr::Variable(name, _) if name == "$?f:n:m"));
     }
 
     #[test]
@@ -6312,7 +6510,7 @@ mod tests {
     }
 
     #[test]
-    fn field_loops_take_any_expression_but_a_literal() {
+    fn field_loops_take_a_list_with_or_without_a_variable() {
         let interpret = |form: &str| {
             let source = format!("(deffunction f ($?l) {form})");
             interpret_source_inner(&source)
@@ -6322,6 +6520,8 @@ mod tests {
             ("(progn$ $?l)", 0),
             ("(progn$ ?*g* a b)", 2),
             ("(progn$ (create$ 1 2) (printout t x))", 1),
+            // The loader rejects a list that cannot be a multifield.
+            ("(progn$ abc x)", 1),
         ] {
             let result = interpret(form);
             assert!(result.errors.is_empty(), "{form}: {:?}", result.errors);
@@ -6336,16 +6536,11 @@ mod tests {
         }
         for form in [
             "(progn$)",
-            "(progn$ abc x)",
-            "(progn$ 5 x)",
             "(progn$ (5 6) x)",
             "(progn$ ($?x ?l) x)",
             "(progn$ (?x) x)",
             "(progn$ (?x ?l ?l) x)",
             "(progn$ () x)",
-            "(progn$ (?x 5) x)",
-            "(foreach ?x 5 do x)",
-            "(foreach ?x \"a b\" x)",
         ] {
             assert!(!interpret(form).errors.is_empty(), "{form}");
         }

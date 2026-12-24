@@ -1,0 +1,9 @@
+
+[ANALYSIS4] Variable ?y was referenced in CE #1 field #1 before being defined.
+
+ERROR:
+(defrule MAIN::r
+   (a ?x&~?y)
+   (b ?y)
+   =>
+   (printout t loaded crlf))

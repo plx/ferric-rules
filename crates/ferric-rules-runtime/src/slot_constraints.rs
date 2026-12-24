@@ -255,9 +255,20 @@ impl RuntimeSlotConstraints {
     }
 
     pub(crate) fn validate_cardinality(&self, length: usize) -> Result<(), String> {
-        let length = u64::try_from(length).unwrap_or(u64::MAX);
+        self.validate_field_count(length, true)
+    }
+
+    /// Check a value that has at least `minimum` fields, and no more if it is
+    /// `complete`.
+    pub(crate) fn validate_field_count(
+        &self,
+        minimum: usize,
+        complete: bool,
+    ) -> Result<(), String> {
+        let minimum = u64::try_from(minimum).unwrap_or(u64::MAX);
         if self.cardinality.is_some_and(|cardinality| {
-            length < cardinality.min || cardinality.max.is_some_and(|max| length > max)
+            (complete && minimum < cardinality.min)
+                || cardinality.max.is_some_and(|max| minimum > max)
         }) {
             return Err("value does not satisfy the cardinality restrictions".to_owned());
         }

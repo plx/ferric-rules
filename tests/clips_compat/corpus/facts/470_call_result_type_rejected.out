@@ -1,0 +1,8 @@
+
+[CSTRNCHK1] The function return value found in the assert command
+does not match the allowed types for slot n.
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (assert (item (n (str-cat 1 2))

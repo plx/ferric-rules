@@ -156,7 +156,7 @@ updating it, is a finding.
 - **New `Value` variant.** Also update the `value_print` contexts, host
   provenance checks and snapshot validation. If the variant also gets a source
   literal (a new parser `LiteralKind`), update
-  `builtin_validation::literal_matches` as well.
+  `builtin_validation::expression_types` as well.
 - **Kernels with Kani harnesses.** The harnesses under
   `src/{evaluator,formatting,value_print,field_scanner,source_limits,random,qualified_name}/kani_proofs.rs`
   call production kernels by name, so the root file's formal-verification rules

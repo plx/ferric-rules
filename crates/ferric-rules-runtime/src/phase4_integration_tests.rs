@@ -2010,10 +2010,10 @@ fn rhs_fact_slot_access_supports_compact_assignment_and_nested_calls() {
 (deffacts startup
     (point (x 4)))
 (defrule inspect-point
-    ?p<-(point (x ?x))
     =>
-    (bind ?inc (+ ?p:x 1))
-    (println ?inc "|" (+ ?p:x ?inc)))
+    (do-for-fact ((?p point)) TRUE
+        (bind ?inc (+ ?p:x 1))
+        (println ?inc "|" (+ ?p:x ?inc))))
 "#;
     load_ok(&mut engine, source);
     engine.reset().expect("reset");

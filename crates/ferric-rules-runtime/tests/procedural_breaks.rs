@@ -376,7 +376,15 @@ fn break_in_lhs_expressions_is_rejected_at_load() {
 /// CLIPS reports ARGACCES5 and halts the rule before the body runs.
 #[test]
 fn a_loop_over_a_value_that_is_not_a_multifield_stops_the_rule() {
-    for list in ["1", "?x", "?*g*", "(sym-cat a)", "(printout t \"\")"] {
+    // A list that can never be a multifield is a load error, as in CLIPS.
+    for (list, loads) in [
+        ("1", false),
+        ("(sym-cat a)", false),
+        ("(printout t \"\")", false),
+        ("?x", true),
+        ("?*g*", true),
+        ("(funcall sym-cat a)", true),
+    ] {
         for body in [
             format!("(progn$ (?v {list}) (printout t body))"),
             format!("(progn$ {list} (printout t body))"),
@@ -386,7 +394,7 @@ fn a_loop_over_a_value_that_is_not_a_multifield_stops_the_rule() {
             let source = format!(
                 "(defglobal ?*g* = abc) (defrule r => (bind ?x 3) {body} (printout t after))"
             );
-            if list == "1" {
+            if !loads {
                 let mut engine = Engine::new(EngineConfig::default());
                 assert!(engine.load_str(&source).is_err(), "{body}");
                 continue;

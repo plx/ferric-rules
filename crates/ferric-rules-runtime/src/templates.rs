@@ -8,6 +8,7 @@ use ferric_rules_core::{SymbolTable, Value};
 use ferric_rules_parser::{ActionExpr, FunctionCall, LiteralKind, SlotType, SlotValueType};
 use rustc_hash::FxHashMap as HashMap;
 
+use crate::builtin_validation::{supplied_fields, SuppliedFields, ValueTypes};
 use crate::evaluator::RuntimeExpr;
 use crate::modules::ModuleId;
 pub(crate) use crate::slot_constraints::RuntimeSlotConstraints;
@@ -54,11 +55,10 @@ impl RegisteredTemplate {
         self.slot_index.get(name).copied()
     }
 
-    /// Validate named slot syntax before any value expression is evaluated.
+    /// Resolve named slot syntax before any value expression is evaluated.
     pub fn slot_overrides<'a>(
         &self,
         overrides: &'a [ActionExpr],
-        symbols: &SymbolTable,
     ) -> Result<Vec<(usize, &'a FunctionCall)>, String> {
         let mut seen = vec![false; self.slot_names.len()];
         overrides
@@ -71,7 +71,7 @@ impl RegisteredTemplate {
                     ));
                 };
                 let index = self.slot_index(&call.name).ok_or_else(|| {
-                    format!("unknown slot `{}` in template `{}`", call.name, self.name)
+                    format!("[TMPLTDEF1] unknown slot `{}` in template `{}`", call.name, self.name)
                 })?;
                 if std::mem::replace(&mut seen[index], true) {
                     return Err(format!(
@@ -81,11 +81,10 @@ impl RegisteredTemplate {
                 }
                 if self.slot_types[index] == SlotType::Single && call.args.len() != 1 {
                     return Err(format!(
-                        "single-field slot `{}` in template `{}` requires exactly one value",
+                        "[TMPLTDEF2] single-field slot `{}` in template `{}` requires exactly one value",
                         call.name, self.name
                     ));
                 }
-                self.validate_literal_expressions(index, &call.args, symbols)?;
                 Ok((index, call))
             })
             .collect()
@@ -105,24 +104,75 @@ impl RegisteredTemplate {
         matches!(self.defaults[index], Value::Void) && self.dynamic_defaults[index].is_none()
     }
 
-    /// Validate a complete supplied slot, checking length only when every field is known.
-    pub fn validate_literal_expressions(
+    /// Check the expressions that supply a slot as CLIPS does when it parses
+    /// them. Only constants and declared result types are known then: a call
+    /// that returns a multifield, such as `create$`, may supply any number of
+    /// fields of any value. The complete value is checked again at run time.
+    pub fn validate_supplied_slot(
         &self,
         index: usize,
         expressions: &[ActionExpr],
         symbols: &SymbolTable,
     ) -> Result<(), String> {
+        let single = self.slot_types[index] == SlotType::Single;
+        let mut minimum = 0;
+        let mut complete = true;
         for expression in expressions {
-            self.validate_literal_expression(index, expression, symbols)?;
+            match supplied_fields(expression) {
+                SuppliedFields::One(_) => minimum += 1,
+                SuppliedFields::Multifield if single => {
+                    return Err(self.not_scalar(index));
+                }
+                SuppliedFields::Multifield | SuppliedFields::Unknown => complete = false,
+            }
         }
-        if self.slot_types[index] == SlotType::Multi {
-            if let Some(length) = literal_field_count(expressions) {
-                self.constraints[index]
-                    .validate_cardinality(length)
-                    .map_err(|reason| self.constraint_error(index, &reason))?;
+        if !single {
+            self.constraints[index]
+                .validate_field_count(minimum, complete)
+                .map_err(|reason| self.load_constraint_error(index, &reason))?;
+        }
+        for expression in expressions {
+            if let ActionExpr::Literal(literal) = expression {
+                self.validate_literal(index, &literal.value, symbols)
+                    .map_err(|error| format!("[CSTRNCHK1] {error}"))?;
+            } else if let SuppliedFields::One(Some(types)) = supplied_fields(expression) {
+                let allowed = self.allowed_types[index].as_ref();
+                if allowed.is_some_and(|allowed| {
+                    !allowed
+                        .iter()
+                        .any(|kind| types.intersects(ValueTypes::of_slot(*kind)))
+                }) {
+                    return Err(self.load_constraint_error(
+                        index,
+                        "function return value does not match the allowed types",
+                    ));
+                }
             }
         }
         Ok(())
+    }
+
+    /// [`Self::validate_supplied_slot`] for an assertion or a deffacts. CLIPS
+    /// also refuses a `$?` variable there in a single-field slot; `modify` and
+    /// `duplicate` read it like the `?` spelling.
+    pub fn validate_asserted_slot(
+        &self,
+        index: usize,
+        expressions: &[ActionExpr],
+        symbols: &SymbolTable,
+    ) -> Result<(), String> {
+        let multifield = |expression: &ActionExpr| matches!(expression, ActionExpr::Variable(name, _) if name.starts_with("$?"));
+        if self.slot_types[index] == SlotType::Single && expressions.iter().any(multifield) {
+            return Err(self.not_scalar(index));
+        }
+        self.validate_supplied_slot(index, expressions, symbols)
+    }
+
+    fn not_scalar(&self, index: usize) -> String {
+        format!(
+            "[TMPLTDEF2] single-field slot `{}` in template `{}` requires one scalar value",
+            self.slot_names[index], self.name
+        )
     }
 
     fn constraint_error(&self, index: usize, reason: &str) -> String {
@@ -132,23 +182,8 @@ impl RegisteredTemplate {
         )
     }
 
-    /// Check only provably literal fields; expression results are checked at run time.
-    pub fn validate_literal_expression(
-        &self,
-        index: usize,
-        expression: &ActionExpr,
-        symbols: &SymbolTable,
-    ) -> Result<(), String> {
-        match expression {
-            ActionExpr::Literal(literal) => self.validate_literal(index, &literal.value, symbols),
-            ActionExpr::FunctionCall(call) if call.name == "create$" => {
-                for arg in &call.args {
-                    self.validate_literal_expression(index, arg, symbols)?;
-                }
-                Ok(())
-            }
-            _ => Ok(()),
-        }
+    fn load_constraint_error(&self, index: usize, reason: &str) -> String {
+        format!("[CSTRNCHK1] {}", self.constraint_error(index, reason))
     }
 
     pub fn validate_literal(
@@ -245,19 +280,6 @@ impl RegisteredTemplate {
     }
 }
 
-fn literal_field_count(expressions: &[ActionExpr]) -> Option<usize> {
-    expressions.iter().try_fold(0_usize, |count, expression| {
-        let length = match expression {
-            ActionExpr::Literal(_) => 1,
-            ActionExpr::FunctionCall(call) if call.name == "create$" => {
-                literal_field_count(&call.args)?
-            }
-            _ => return None,
-        };
-        count.checked_add(length)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,45 +316,104 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn literal_cardinality_checks_the_whole_slot_not_create_fragments() {
-        let mut template = make_template("sample", vec!["items".to_owned()]);
-        template.slot_types[0] = SlotType::Multi;
-        template.constraints[0].cardinality = Some(Cardinality {
-            min: 2,
-            max: Some(2),
-        });
-        let symbols = SymbolTable::new();
-        let fields = expressions("(create$ a) (create$ b)");
-        assert!(template
-            .validate_literal_expression(0, &fields[0], &symbols)
-            .is_ok());
-        assert!(template
-            .validate_literal_expressions(0, &fields, &symbols)
-            .is_ok());
-        assert!(template
-            .validate_literal_expressions(0, &fields[..1], &symbols)
-            .is_err());
-        assert!(template
-            .validate_literal_expressions(0, &expressions("(create$ a (create$ b c))"), &symbols)
-            .is_err());
-        assert!(template
-            .validate_literal_expressions(0, &expressions("(create$ a ?later)"), &symbols)
-            .is_ok());
+    /// Which of these slot values CLIPS 6.30 accepts at load.
+    fn accepted<'a>(template: &RegisteredTemplate, values: &[&'a str]) -> Vec<&'a str> {
+        values
+            .iter()
+            .copied()
+            .filter(|value| {
+                template
+                    .validate_supplied_slot(0, &expressions(value), &SymbolTable::new())
+                    .is_ok()
+            })
+            .collect()
     }
 
     #[test]
-    fn unknown_field_count_does_not_skip_known_literal_value_checks() {
+    fn load_time_cardinality_counts_only_fields_that_clips_knows() {
         let mut template = make_template("sample", vec!["items".to_owned()]);
         template.slot_types[0] = SlotType::Multi;
-        template.allowed_types[0] = Some(vec![SlotValueType::Integer]);
         template.constraints[0].cardinality = Some(Cardinality {
             min: 2,
             max: Some(2),
         });
-        assert!(template
-            .validate_literal_expressions(0, &expressions("?later wrong"), &SymbolTable::new())
-            .is_err());
+        assert_eq!(
+            accepted(
+                &template,
+                &[
+                    "a",
+                    "a b",
+                    "a b c",
+                    "(+ 1 2)",
+                    "(+ 1 2) (printout t x)",
+                    "a b c ?x",
+                    "a $?x",
+                    "?x",
+                    "(nth$ 1 ?x)",
+                    "(user-function)",
+                    "(create$ a)",
+                    "(create$ a (create$ b c))",
+                    "(create$ a) b c d",
+                ],
+            ),
+            [
+                "a b",
+                "(+ 1 2) (printout t x)",
+                "a $?x",
+                "?x",
+                "(nth$ 1 ?x)",
+                "(user-function)",
+                "(create$ a)",
+                "(create$ a (create$ b c))",
+            ]
+        );
+    }
+
+    #[test]
+    fn load_time_types_check_constants_and_declared_results() {
+        let mut template = make_template("sample", vec!["items".to_owned()]);
+        template.allowed_types[0] = Some(vec![SlotValueType::Integer]);
+        let single = ["(create$ 1)", "(explode$ ?x)"];
+        let either = [
+            "1",
+            "a",
+            "1.5",
+            "(+ 1 2)",
+            "(sqrt 2)",
+            "(str-cat a)",
+            "(> 1 2)",
+            "(printout t x)",
+            "(if ?x then a)",
+            "?x",
+            "$?x",
+        ];
+        let known = [
+            "1",
+            "(+ 1 2)",
+            "(printout t x)",
+            "(if ?x then a)",
+            "?x",
+            "$?x",
+        ];
+        assert_eq!(accepted(&template, &single), [""; 0]);
+        assert_eq!(accepted(&template, &either), known);
+        let asserted = |template: &RegisteredTemplate| {
+            template
+                .validate_asserted_slot(0, &expressions("$?x"), &SymbolTable::new())
+                .is_ok()
+        };
+        assert!(!asserted(&template));
+        template.slot_types[0] = SlotType::Multi;
+        assert!(asserted(&template));
+        assert_eq!(accepted(&template, &single), single);
+        assert_eq!(accepted(&template, &either), known);
+        assert_eq!(accepted(&template, &["?x a", "(create$ a) a"]), [""; 0]);
+        // CLIPS's slot check overlooks functions that return an INTEGER.
+        template.allowed_types[0] = Some(vec![SlotValueType::Symbol]);
+        assert_eq!(
+            accepted(&template, &["(+ 1 2)", "(str-length a)"]),
+            ["(str-length a)"]
+        );
     }
 
     #[test]

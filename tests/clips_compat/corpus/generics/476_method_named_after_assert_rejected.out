@@ -1,0 +1,5 @@
+[GENRCPSR16] The system function assert cannot be overloaded.
+
+ERROR:
+(defmethod MAIN::assert
+   (

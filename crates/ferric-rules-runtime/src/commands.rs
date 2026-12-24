@@ -43,7 +43,7 @@ pub(crate) fn eval(
     args: &[RuntimeExpr],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
-    evaluator::validate_expanded_arity(name, args.len(), span)?;
+    evaluator::validate_expanded_arity(ctx, name, args.len(), span)?;
     match name {
         "agenda" => {
             if let Some(scope) = module_argument(ctx, name, args)? {

@@ -1,0 +1,10 @@
+
+[ANALYSIS4] Variable ?x:n found in the expression (eq ?x:n 1)
+was referenced in CE #2 before being defined.
+
+ERROR:
+(defrule MAIN::r
+   ?x <- (p)
+   (test (eq ?x:n 1))
+   =>
+   (printout t loaded crlf))

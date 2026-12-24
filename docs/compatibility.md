@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1365
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1420
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -328,9 +328,22 @@ including all commonly used conditional elements and RHS actions.
 ### Variable Binding
 
 - Variables bind on first occurrence and must be consistent across all
-  patterns in the rule.
+  patterns in the rule. Only a variable that starts its field binds: in
+  `?x&~?y`, `5&?y` or `?y|5`, `?y` has to be bound already.
+- As in CLIPS, a variable name may contain colons: `?x:n`, `?x:n:m` and `?x:1` are
+  variables of that whole name. Unlike CLIPS, Ferric rejects such a name for a
+  parameter, a loop variable, a query member or a fact address, and after a colon
+  accepts only a symbol or a plain integer, so `?x:01` is an error.
 - Fact-address variables (`?f <- (pattern)`) capture the fact identity for
   use in `retract`/`modify`/`duplicate`.
+- The RHS may read the variables of positive patterns and every local that it
+  binds anywhere, even above the `bind`; a read that runs before the `bind` is a
+  run-time error. A loop variable is visible only in its loop body, which cannot
+  bind it (`[PRCDRPSR1]`, `[MULTIFUN2]`). In a `progn$` or `foreach` over `?x`,
+  `?x-index` reads the loop's index, while `(bind ?x-index ...)` sets a local that
+  can be read after the loop. Any other read is rejected at load (`[PRCCODE3]`). See
+  [Pattern Nesting Restrictions](#pattern-nesting-restrictions) for reads in
+  conditions.
 
 ### Constraint Connectives
 
@@ -566,7 +579,8 @@ query sees facts its bodies assert and skips facts they retract;
 `delayed-do-for-all-facts` selects every tuple before it runs a body, and its
 members keep their slot values after a body retracts them. Predicates and
 bodies can read `?f:slot`, and bodies can `retract`, `modify` or `duplicate`
-query members. `any-factp`, `find-fact` and `find-all-facts` work in RHS
+query members. As in CLIPS 6.30, `?f:slot` outside a query of `?f` is an ordinary
+variable of that whole name, not a slot of the fact that `?f` holds. `any-factp`, `find-fact` and `find-all-facts` work in RHS
 expressions, deffunctions and methods; the find forms return a multifield of
 [fact addresses](#fact-addresses).
 
@@ -877,6 +891,21 @@ Overlapping attributes, incompatible types, reversed bounds, and invalid
 literal values are rejected. `?VARIABLE` removes the corresponding value or
 bound restriction, while duplicate and overlapping attributes remain invalid.
 
+As in CLIPS, loading checks what an `assert` in any construct, a `deffacts` or a
+`default-dynamic` attribute shows of a slot's value (`[CSTRNCHK1]`): its
+constants, the declared result types of its built-in calls, and the number of
+its fields. A call that returns a multifield, such as `create$`, may supply any
+number of fields of any value, so `(tags (create$ z))` loads even if the slot
+excludes `z`; in a single-field slot it is rejected (`[TMPLTDEF2]`). With a
+variable, or a call of unknown result, only the known fields count, so
+`(tags a b ?x)` cannot fit `(cardinality 0 1)`.
+
+Ferric checks every complete value again when a fact is asserted, modified or
+duplicated. CLIPS 6.30 does so only after `(set-dynamic-constraint-checking
+TRUE)`, so it stores the `z` above, where Ferric stops the rule. A `deffacts`
+with such a value loads, and then fails each `(reset)` as an
+[evaluation error](#semantics) does.
+
 `(default <expression> ...)` evaluates once when the template is registered.
 `(default-dynamic <expression> ...)` evaluates whenever an assertion omits that
 slot. Supplying a slot suppresses its dynamic default; `modify` and `duplicate`
@@ -1089,10 +1118,13 @@ an `or` or `and` beneath them, is local to that conditional element. A `test`,
 at rule level or nested inside `not`, `exists`, or `forall`, may read only
 variables bound before it in its own scope: by an earlier positive pattern at
 its level or in an enclosing group, by its `forall` antecedent, or by every
-branch of an earlier `or`. Like CLIPS (`[ANALYSIS4]`), Ferric rejects at load a
-`test` that reads a variable local to an earlier negation or quantifier, a
-variable bound nowhere before it, or one bound in only some `or` branches. It
-also rejects a RHS reference unless a positive pattern binds it (`[PRCCODE3]`).
+branch of an earlier `or`. A field constraint may also read the variables that
+its own pattern binds earlier, and its pattern's fact address. Like CLIPS
+(`[ANALYSIS4]`), Ferric rejects at load a `test`, predicate, return-value or
+connected constraint that reads a variable local to an earlier negation or
+quantifier, a variable bound nowhere before it, or one bound in only some `or`
+branches. It also rejects a RHS reference unless a positive pattern or the RHS
+itself binds it (`[PRCCODE3]`).
 
 ### Logical support
 
@@ -1169,8 +1201,9 @@ one `defglobal` group remain available to later initializers. If an initializer
 fails, including when a query in it names an unknown deftemplate, its name and
 later names in that group are not installed; earlier globals and following
 top-level constructs retain their incremental load behavior. An initializer
-that calls a rejected callable is itself rejected, even if the call would not
-have reached the fault.
+that calls an unknown or rejected callable, or asserts a fact that cannot suit
+its [template](#slots), is itself rejected before any of it runs, even if it
+would not have reached the fault.
 
 A rule, deffunction or defmethod that names a defglobal its module cannot see,
 because it is undefined, defined later or not imported, is rejected at load
@@ -1225,7 +1258,9 @@ Ferric supports user-defined functions via `deffunction`.
 Within a deffunction or method, `(bind ?name <value>)` creates or updates a
 local that lasts for the rest of the call, and can rebind a parameter; each
 call has its own locals. `(bind ?name)` removes the local, so a parameter reads
-its argument again. Loop iterators cannot be rebound.
+its argument again. Loop iterators cannot be rebound. As in a
+[rule's RHS](#variable-binding), a body that reads a name which is neither a
+parameter nor bound anywhere in it is rejected at load (`[PRCCODE3]`).
 
 ```clp
 (deffunction double (?x) (* ?x 2))
@@ -1238,6 +1273,7 @@ its argument again. Loop iterators cannot be rebound.
 - **Regular parameters**: `?x`, `?y`
 - **Wildcard parameter**: `$?rest` (collects remaining arguments as a
   multifield; must be the last parameter)
+- Each name may appear once (`[PRCCODE7]`), also in a method
 
 A wildcard flattens multifield arguments into its collected sequence. A fixed
 parameter preserves a supplied multifield as one argument. For example,
@@ -1323,6 +1359,17 @@ Known differences from CLIPS 6.30:
 - CLIPS also removes an existing defrule, deffacts or deftemplate before parsing
   its redefinition, so a replacement that is rejected leaves nothing of that
   name. Ferric keeps the previous definition: the old rule still fires.
+
+### Reserved Names
+
+As in CLIPS, a deffunction cannot take the name of a construct type such as
+`defrule` or `defclass` (`[DFFNXPSR1]`), or of a system function such as `time`
+or `if` (`[DFFNXPSR2]`). A deffunction named after a CLIPS function that Ferric
+does not implement loads, so it can supply the missing one.
+
+`atan2`, `ceiling`, `floor` and `println` are not CLIPS 6.30 functions but Ferric
+additions. A deffunction or defgeneric with one of these names replaces the
+built-in wherever it is visible.
 
 ### Conflict with defgeneric
 
@@ -1475,6 +1522,14 @@ visibility rules as deffunctions.
 A `defgeneric` and `deffunction` with the same name in the same module
 is a compile error with a diagnostic message.
 
+### Names of system functions
+
+A defgeneric or defmethod cannot take the name of a construct type
+(`[GENRCPSR3]`) or of a function that CLIPS does not let methods overload, such
+as `progn`, `if` or `assert` (`[GENRCPSR16]`). CLIPS lets methods extend the other
+system functions, such as `+` or `str-cat`. Ferric does not: it accepts the
+`defgeneric`, which changes no call, and rejects the `defmethod`.
+
 ### Method Bodies
 
 Method bodies use the same evaluator expression model as deffunction bodies,
@@ -1583,13 +1638,18 @@ For example, `(abs 1 2)`, `(eq a)`, and `(min 1 a)` reject the containing rule
 with an `ARGACCES4` or `ARGACCES5` diagnostic. What becomes of the previous
 definition is described under
 [Rejected Redefinitions](#rejected-redefinitions). Independent later
-definitions can still load. Computed values and dynamically selected `funcall`
-targets retain runtime checks. Ferric does not check the declared result type
-of a nested built-in call at load: CLIPS rejects `(abs (str-cat a))`,
-`(str-length (+ 1 2))` or `(+ 1 (sym-cat a))` with the containing rule, and
-later rules still run, whereas Ferric loads the rule and stops the run when the
-call is evaluated. An explicit `expand$` defers the surrounding call's arity check until
-its fields have been expanded.
+definitions can still load. A nested built-in call is checked by the result type
+that CLIPS declares for it, so `(abs (str-cat a))`, `(length$ (+ 1 2))` and
+`(+ 1 (printout t x))` are rejected as well. So are bounds of a `loop-for-count`
+that cannot be an INTEGER and a `progn$` or `foreach` list that cannot be a
+multifield (`[PRNTUTIL2]`). The values of variables, globals, user callables,
+`if`, `progn`, `nth$` and other calls without a declared type, and dynamically
+selected `funcall` targets, retain runtime checks. An explicit `expand$` defers
+the surrounding call's checks until its fields have been expanded.
+
+Unlike CLIPS, Ferric does not infer the types of variables. CLIPS rejects
+`(defrule r (t (n ?x)) => (+ ?x 1))` with `[RULECSTR3]` if slot `n` holds only
+strings, and Ferric reports the error when the call runs.
 
 ### Math Functions
 
@@ -1966,6 +2026,17 @@ to `fact-index`, and a literal STRING slot name to `fact-slot-value` reject the
 containing rule at load with `ARGACCES5`. A SYMBOL literal designator loads and
 is checked when evaluated.
 
+`modify` and `duplicate` take a variable or a global that holds an address or an
+index. As in CLIPS, a literal index is accepted only in a top-level command,
+not in a construct or in `eval` source (`[TMPLTFUN1]`). Any other literal target
+(`[ARGACCES5]`) and a slot that is given twice (`[PRNTUTIL5]`) are rejected at
+load. When a rule names the address of one of its own patterns, `?f <- (item)`,
+the slots are also checked against the template at load, like those of an
+`assert` (see [Slots](#slots)): an unknown slot, a constant that violates a
+constraint, or a multifield for a single-field slot rejects the rule. Any other
+target is checked when the action runs. Ferric also accepts a call as the
+target, as in `(modify (nth$ 1 ?found) (n 2))`, which CLIPS 6.30 rejects.
+
 A missing or negative fact index, or a designator that is neither an address
 nor an INTEGER, also returns `FALSE` from `fact-existp`, `fact-relation`,
 `fact-slot-names`, and `fact-slot-value`, and the rule continues. `fact-index`
@@ -2203,8 +2274,9 @@ The following features are explicitly out of scope.
 | Legacy aliases `mv-append`, `str-implode`, `wordp`, `subset` | Not supported | Use `create$`, `implode$`, `symbolp`, and `subsetp` |
 | `set-salience-evaluation` | Not supported | Only definition-time salience evaluation is supported; when-activated/every-cycle modes are unavailable |
 | Random draws consumed by activation creation | Not supported | CLIPS 6.30 draws once per new activation; Ferric's seeded stream matches only when no activation is created between `seed` and a draw |
-| Load-time result-type checks of nested built-in calls | Not supported | CLIPS rejects e.g. `(abs (str-cat a))` at load; Ferric checks the value when evaluated, so the run stops there |
+| Load-time checks of the inferred types of variables | Not supported | CLIPS rejects a rule that passes a variable to a function that its slot types or other uses rule out (`RULECSTR1`-`RULECSTR3`); Ferric checks the value when evaluated, so the run stops there |
 | Reentrant `build` during construct initialization | Explicitly rejected | Invoke it after loading; the pinned reference crashes on these initializer cases |
+| Methods for system functions, such as `(defmethod + ...)` | Explicitly rejected | Give the generic function a name of its own; see [Names of system functions](#names-of-system-functions) |
 | Generic and method redefinition through `build` or source loading | Partial support | Repeated `defgeneric` declarations and an occupied explicit method index are rejected. An implicit method with equivalent restrictions is added with a new index instead of replacing the prior method, unlike CLIPS. New methods with distinct restrictions are supported. |
 | Other absent non-COOL built-ins | Not supported | A name omitted from the supported surface is not implicitly provided; unknown calls report `EXPRNPSR3` |
 

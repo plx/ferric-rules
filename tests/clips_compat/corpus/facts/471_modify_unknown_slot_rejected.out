@@ -1,0 +1,8 @@
+
+[TMPLTDEF1] Invalid slot count not defined in corresponding deftemplate item.
+
+ERROR:
+(defrule MAIN::r
+   ?f <- (item (n 1))
+   =>
+   (modify ?f (count 2)))

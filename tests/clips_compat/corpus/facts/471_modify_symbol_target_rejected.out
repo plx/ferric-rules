@@ -1,0 +1,6 @@
+[ARGACCES5] Function modify expected argument #1 to be of type non-void return value
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (modify item

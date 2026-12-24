@@ -1,0 +1,12 @@
+
+[CSTRNCHK1] Literal slot values found in the modify command
+does not satisfy the cardinality restrictions for slot m.
+
+ERROR:
+(defrule MAIN::r
+   (size ?x)
+   ?f <- (item)
+   =>
+   (if (> ?x 1)
+      then
+      (modify ?f (m a b ?x c))))

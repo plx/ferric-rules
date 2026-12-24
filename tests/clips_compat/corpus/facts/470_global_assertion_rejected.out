@@ -1,0 +1,8 @@
+
+[CSTRNCHK1] A literal slot value found in the assert command
+does not match the allowed types for slot n.
+
+ERROR:
+(defglobal MAIN ?*g* = (progn
+      (printout t "unexpected" crlf)
+      (assert (item (n (

@@ -1,0 +1,7 @@
+
+[PRNTUTIL5] The slot n has already been parsed.
+
+ERROR:
+(deffunction MAIN::change
+   (?f)
+   (duplicate ?f (n 2) (n

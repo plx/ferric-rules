@@ -1,0 +1,9 @@
+
+[CSTRNCHK1] A literal slot value found in the duplicate command
+does not match the allowed types for slot n.
+
+ERROR:
+(defrule MAIN::r
+   ?f <- (item (n 1))
+   =>
+   (duplicate ?f (n abc)))

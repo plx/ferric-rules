@@ -47,13 +47,11 @@ fn invalid_literal_rule_replacement_preserves_the_previous_consumer() {
 
 #[test]
 fn every_literal_multislot_field_is_checked_before_rule_installation() {
-    for value in [
-        "1 wrong",
-        "(create$ 1 wrong)",
-        "(create$ 1 (create$ wrong))",
-    ] {
-        let mut engine =
-            Engine::with_rules("(deftemplate item (multislot n (type NUMBER)))").unwrap();
+    for value in ["1 wrong", "(create$ 1) wrong", "wrong ?*later*"] {
+        let mut engine = Engine::with_rules(
+            "(defglobal ?*later* = 1) (deftemplate item (multislot n (type NUMBER)))",
+        )
+        .unwrap();
         let errors = engine
             .load_str(&format!("(defrule invalid => (assert (item (n {value}))))"))
             .unwrap_err();
@@ -62,6 +60,90 @@ fn every_literal_multislot_field_is_checked_before_rule_installation() {
             .any(|error| error.to_string().contains("allowed types")));
         assert!(engine.rules().is_empty());
     }
+}
+
+/// CLIPS 6.30 checks an assertion wherever it is parsed.
+#[test]
+fn assertions_in_conditions_and_globals_are_checked_at_load() {
+    const TEMPLATES: &str = "(deftemplate item (slot n (type INTEGER) (range 1 5)) (multislot m))
+         (deftemplate strict (slot k (default ?NONE)) (slot v))
+         (deffacts d (x 3 4))";
+    let constructs = |fact: &str| {
+        let form = format!("(if FALSE then (assert {fact}) else TRUE)");
+        [
+            format!("(defglobal ?*g* = {form})"),
+            format!("(defrule r (x $?y) (test {form}) =>)"),
+            format!("(defrule r (x $?y ?z&:{form}) =>)"),
+            format!("(defrule r (x $?y) (x ={form} ?) =>)"),
+            format!("(defrule r (x $?y) (not (and (x ? ?z) (test {form}))) =>)"),
+            format!("(defrule r (or (x $?y) (test (progn$ (?v (create$ 1)) {form}))) =>)"),
+        ]
+    };
+    for (fact, reason) in [
+        ("(item (n 99))", "range"),
+        ("(item (n (str-cat a)))", "allowed types"),
+        ("(item (nosuch 1))", "unknown slot `nosuch`"),
+        ("(item (n 3 4))", "exactly one value"),
+        ("(item (n (create$ 3)))", "one scalar value"),
+        ("(strict (v 1))", "requires a value"),
+        ("(row (assert (item (n abc))))", "allowed types"),
+    ] {
+        for construct in constructs(fact) {
+            let mut engine = Engine::with_rules(TEMPLATES).unwrap();
+            let errors = engine.load_str(&construct).unwrap_err();
+            assert_eq!(errors.len(), 1, "{construct}: {errors:?}");
+            assert!(
+                errors[0].to_string().contains(reason),
+                "{construct}: {errors:?}"
+            );
+            assert!(engine.get_global("g").is_none(), "{construct}");
+            assert!(engine.rules().is_empty(), "{construct}");
+        }
+    }
+    for fact in [
+        "(item (n 3) (m 7 abc))",
+        "(item (n (+ 1 99)) (m (create$ a)))",
+        "(strict (k 1))",
+        "(row 99 (str-cat a))",
+    ] {
+        for construct in constructs(fact) {
+            let mut engine = Engine::with_rules(TEMPLATES).unwrap();
+            if let Err(errors) = engine.load_str(&construct) {
+                panic!("{construct}: {errors:?}");
+            }
+        }
+    }
+    // An initializer is checked before any of it runs.
+    let mut engine = Engine::with_rules(TEMPLATES).unwrap();
+    engine
+        .load_str("(defglobal ?*g* = (progn (printout t side-effect) (assert (item (n abc)))))")
+        .unwrap_err();
+    assert_eq!(engine.get_output("t"), None);
+}
+
+#[test]
+fn fields_that_create_supplies_are_checked_when_it_runs() {
+    // CLIPS 6.30 loads both constructs. It then stores the value, which
+    // Ferric's run-time check refuses.
+    let mut engine = Engine::with_rules(
+        "(deftemplate item (multislot n (type NUMBER) (cardinality 0 2)))
+         (defrule wrong-type (declare (salience 1)) => (assert (item (n (create$ 1 wrong)))))
+         (defrule too-many => (assert (item (n (create$ 1 2 3)))))",
+    )
+    .unwrap();
+    for reason in ["allowed types", "cardinality"] {
+        assert_eq!(engine.run(RunLimit::Count(1)).unwrap().rules_fired, 1);
+        let [error] = engine.action_diagnostics() else {
+            panic!("{reason}")
+        };
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(engine.fact_count(), 0);
+    }
+    engine
+        .load_str("(deffacts seed (item (n (create$ wrong))))")
+        .unwrap();
+    let error = engine.reset().unwrap_err();
+    assert!(error.to_string().contains("allowed types"), "{error}");
 }
 
 #[test]

@@ -94,7 +94,8 @@ fn println_prints_expanded_fields_without_a_literal_form() {
 
 #[test]
 fn println_expansion_of_a_non_multifield_is_a_type_error() {
-    let engine = run(r#"(defrule run => (println "before" (expand$ (+ 1 2)) "after"))"#);
+    let engine =
+        run(r#"(defrule run => (println "before" (expand$ (nth$ 1 (create$ 3))) "after"))"#);
     assert!(
         engine
             .action_diagnostics()

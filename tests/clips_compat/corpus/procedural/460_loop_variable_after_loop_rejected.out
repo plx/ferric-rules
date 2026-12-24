@@ -1,0 +1,9 @@
+
+[PRCCODE3] Undefined variable i referenced in RHS of defrule.
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (progn$ (?i (create$ a b)) 
+      (printout t ?i crlf))
+   (printout t ?i crlf))

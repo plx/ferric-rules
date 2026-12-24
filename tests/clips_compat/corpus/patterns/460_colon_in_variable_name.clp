@@ -1,0 +1,11 @@
+; A colon between a name and a symbol belongs to the variable.
+(deftemplate t (slot s) (multislot m))
+(deffacts d (a 1) (a 1 2) (b 1) (b 2) (t (s 3) (m x y z)) (c 1 1) (c 1 2))
+(defrule r1 (declare (salience 9)) (a ?x:n) => (printout t "r1 " ?x:n crlf))
+(defrule r2 (declare (salience 8)) (b ?x:n&:(> ?x:n 1)) => (printout t "r2 " ?x:n crlf))
+(defrule r3 (declare (salience 7)) (t (s ?q:s) (m ?f:g $?r:s)) => (printout t "r3 " ?q:s ?f:g ?r:s crlf))
+(defrule r4 (declare (salience 6)) (c ?x:n ~?x:n) => (printout t "r4 " ?x:n crlf))
+(defrule r5 (declare (salience 5)) (c ?x:n ?x:n) => (printout t "r5 " ?x:n crlf))
+(defrule r6 (declare (salience 4)) (b ?x:n) (test (= ?x:n 2)) => (printout t "r6 " ?x:n crlf))
+(defrule r7 (declare (salience 3)) (c ?x:n ?y&5|~?x:n) => (printout t "r7 " ?x:n ?y crlf))
+(defrule r8 (declare (salience 2)) (c ?x&:(> ?x 0) ?y) => (printout t "r8 " ?x ?y crlf))

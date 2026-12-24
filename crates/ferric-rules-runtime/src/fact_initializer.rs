@@ -12,6 +12,7 @@ use crate::engine::{Engine, FactIdentity};
 use crate::evaluator::{self, EvalContext, RuntimeExpr};
 use crate::loader::{LoadError, TemplateLookupError};
 use crate::modules::ModuleId;
+use crate::variable_validation::CheckedReads;
 
 /// Fact identity is fixed when a definition is registered. Values are evaluated
 /// against the current globals and callable definitions whenever it is asserted.
@@ -217,7 +218,13 @@ impl Engine {
                     if !fact.values.is_empty() {
                         return Err(invalid_at(fact.span, "template facts require named slots"));
                     }
-                    return self.prepare_template_initializer(template_id, &[], module, false);
+                    return self.prepare_template_initializer(
+                        template_id,
+                        &[],
+                        fact.span,
+                        module,
+                        false,
+                    );
                 }
                 let fields = fact
                     .values
@@ -243,7 +250,7 @@ impl Engine {
                             })
                         })
                         .collect::<Result<Vec<_>, LoadError>>()?;
-                    self.prepare_template_initializer(template_id, &slots, module, false)
+                    self.prepare_template_initializer(template_id, &slots, fact.span, module, false)
                 } else if literal_only {
                     // `load-facts` has no ordered-expression reading of slot lists.
                     Err(invalid_at(
@@ -315,7 +322,7 @@ impl Engine {
             let refused = (single && values.is_empty())
                 || interpret_action_exprs(values).is_ok_and(|values| {
                     template
-                        .validate_literal_expressions(index, &values, &self.symbol_table)
+                        .validate_supplied_slot(index, &values, &self.symbol_table)
                         .is_err()
                 });
             if refused {
@@ -357,7 +364,7 @@ impl Engine {
                     })
                 })
                 .collect::<Result<Vec<_>, LoadError>>()?;
-            self.prepare_template_initializer(template_id, &slots, module, true)
+            self.prepare_template_initializer(template_id, &slots, expression.span(), module, true)
         } else {
             let values = interpret_action_exprs(&fields[1..]).map_err(LoadError::Interpret)?;
             self.prepare_ordered_initializer(name, &values, module, true)
@@ -426,14 +433,15 @@ impl Engine {
         )
         .map_err(|(span, message)| invalid_at(span, &message))?;
         self.validate_expression_query_declarations(expression, module, None)?;
-        crate::query_validation::validate_query_scopes(
-            std::iter::once(expression),
-            HashSet::new(),
-            &HashSet::new(),
+        self.validate_fact_mutations(vec![expression], module, true)?;
+        crate::variable_validation::check_body(
             self,
             module,
+            std::iter::once(expression),
+            &HashSet::new(),
+            CheckedReads::ResultQueries,
         )
-        .map_err(|(span, message)| invalid_at(span, &message))?;
+        .map_err(|undefined| undefined.into_error("root expression"))?;
         self.validate_action_expr_as_expression(
             expression,
             module,
@@ -463,6 +471,7 @@ impl Engine {
         )
         .map_err(|(span, message)| invalid_at(span, &message))?;
         self.validate_expression_query_declarations(expression, module, None)?;
+        self.validate_fact_mutations(vec![expression], module, false)?;
         self.validate_action_expr_as_expression(expression, module, "salience", &HashSet::new())?;
         evaluator::from_action_expr(expression, &mut self.symbol_table, &self.config)
             .map_err(|error| LoadError::Compile(format!("salience: {error}")))
@@ -501,7 +510,13 @@ impl Engine {
         allow_local_reads: bool,
     ) -> Result<RuntimeExpr, LoadError> {
         if !allow_local_reads {
-            self.validate_fact_initializer_bindings(expression, module)?;
+            crate::variable_validation::check_closed_expression(
+                self,
+                module,
+                expression,
+                &HashSet::new(),
+            )
+            .map_err(|undefined| undefined.into_error("fact initializer"))?;
         }
         // Reading an undefined global waits until the field is evaluated, but
         // CLIPS resolves a `bind` target when it parses the call.
@@ -517,6 +532,8 @@ impl Engine {
         )
         .map_err(|(span, message)| invalid_at(span, &message))?;
         self.validate_expression_query_declarations(expression, module, None)?;
+        // Only the fields of a top-level assertion are a top-level command.
+        self.validate_fact_mutations(vec![expression], module, allow_local_reads)?;
         self.validate_action_expr_as_expression(
             expression,
             module,
@@ -554,6 +571,7 @@ impl Engine {
         &mut self,
         template_id: TemplateId,
         slots: &[FunctionCall],
+        span: Span,
         module: ModuleId,
         allow_local_reads: bool,
     ) -> Result<PreparedFact, LoadError> {
@@ -563,9 +581,7 @@ impl Engine {
             .cloned()
             .map(ActionExpr::FunctionCall)
             .collect();
-        let validated = template
-            .slot_overrides(&overrides, &self.symbol_table)
-            .map_err(LoadError::Compile)?;
+        let validated = self.validate_asserted_slots(&template, &overrides, &span)?;
         self.declare_expression_query_order(
             validated.iter().flat_map(|(_, slot)| &slot.args),
             module,
@@ -575,18 +591,12 @@ impl Engine {
             if !assigned.contains(&index) && template.dynamic_defaults[index].is_none() {
                 template
                     .validate_slot(index, default)
-                    .map_err(LoadError::Compile)?;
+                    .map_err(|message| invalid_at(span, &message))?;
             }
         }
         let slots = validated
             .into_iter()
             .map(|(index, slot)| {
-                if template.slot_types[index] == SlotType::Single
-                    && matches!(&slot.args[0], ActionExpr::FunctionCall(call) if call.name == "create$") {
-                    return Err(invalid_at(slot.span, &format!(
-                        "single-field slot `{}` in template `{}` requires one scalar value",
-                        slot.name, template.name)));
-                }
                 let fields = slot
                     .args
                     .iter()

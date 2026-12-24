@@ -1,0 +1,7 @@
+
+[EXPRNPSR3] Missing function declaration for nosuch.
+
+ERROR:
+(defglobal MAIN ?*g* = (if FALSE
+      then
+      (nosuch

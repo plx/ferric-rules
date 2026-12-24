@@ -567,7 +567,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Validate literal elements independently, then a known complete aggregate length.
+    /// Validate literal elements independently, then the length of an aggregate
+    /// without calls or variables, as loading does.
     fn validate_snapshot_slot_expressions(
         template: &crate::templates::RegisteredTemplate,
         index: usize,
@@ -587,10 +588,9 @@ impl Engine {
             }
             return Ok(());
         }
-        let mut pending: Vec<_> = expressions.iter().collect();
         let mut length = 0_usize;
         let mut complete = true;
-        while let Some(expression) = pending.pop() {
+        for expression in expressions {
             match expression {
                 RuntimeExpr::Literal(Value::Void) => {}
                 RuntimeExpr::Literal(Value::Multifield(values)) => {
@@ -607,7 +607,6 @@ impl Engine {
                         .checked_add(1)
                         .ok_or(SnapshotValidationError::LimitExceeded("initializer length"))?;
                 }
-                RuntimeExpr::Call { name, args, .. } if name == "create$" => pending.extend(args),
                 _ => complete = false,
             }
         }

@@ -1,0 +1,9 @@
+
+[CSTRNCHK1] Literal slot values found in the assert command
+does not satisfy the cardinality restrictions for slot tags.
+
+ERROR:
+(defrule MAIN::r
+   (n ?x)
+   =>
+   (assert (item (tags a b ?x)

@@ -160,6 +160,60 @@ something calls it, and is removed otherwise (see
 reloads deffunctions should not rely on the old one surviving an `Err`. Rules,
 deffacts, deftemplates and methods still keep their previous definition.
 
+## Pre-1.0 load-time validation
+
+Ferric now rejects more constructs when it loads them, as CLIPS 6.30 does.
+These used to load and fail, or silently never match, when they ran:
+
+- A deffunction or method body that reads a variable it does not define
+  (`[PRCCODE3]`).
+- `?f:slot` outside a fact query of `?f`, including for the address of a rule
+  pattern. Bind the slot in the pattern, `(item (n ?n))`, or call
+  `(fact-slot-value ?f n)`.
+- A predicate, return-value or connected field constraint that reads a variable
+  nothing before it binds (`[ANALYSIS4]`), such as `(a ?x&~?y)` or `(a 5&?y)`
+  without an earlier `?y`.
+- A rule that binds the variable of a surrounding `loop-for-count`
+  (`[PRCDRPSR1]`), `progn$` or `foreach` (`[MULTIFUN2]`). Callables already
+  rejected it.
+- A deffunction, defgeneric or defmethod named after a construct type or a
+  system function (`[DFFNXPSR1]`, `[DFFNXPSR2]`, `[GENRCPSR3]`, `[GENRCPSR16]`).
+  Its calls used to run the built-in. A defmethod for a function that CLIPS lets
+  methods overload, such as `+`, is rejected as unsupported; rename the generic.
+- A deffunction with two parameters of the same name (`[PRCCODE7]`).
+- A built-in call whose argument is another built-in call with an unsuitable
+  result type, such as `(+ 1 (str-cat a))` (`[ARGACCES5]`), and a
+  `loop-for-count` bound or `progn$`/`foreach` list of the wrong type
+  (`[PRNTUTIL2]`). Only the construct that contains the call is rejected.
+- A slot value in an `assert`, `deffacts` or `default-dynamic` whose built-in
+  call has an unsuitable result type, or whose known fields already exceed the
+  slot's cardinality (`[CSTRNCHK1]`), and a call that returns a multifield, or a
+  `$?` variable, in a single-field slot (`[TMPLTDEF2]`).
+- An `assert` in a defglobal initializer or a condition that cannot suit its
+  template, and a call of an unknown function in an initializer
+  (`[EXPRNPSR3]`), also in a branch that does not run. An initializer is now
+  checked before any of it runs.
+- A `modify` or `duplicate` of a rule's own pattern address whose slots cannot
+  suit the template: an unknown slot (`[TMPLTDEF1]`), a constant that violates
+  a constraint (`[CSTRNCHK1]`), or not one value for a single-field slot
+  (`[TMPLTDEF2]`).
+- A `modify` or `duplicate` in a construct with a literal target, such as
+  `(modify 1 (n 2))` (`[TMPLTFUN1]`, `[ARGACCES5]`), or with a slot given twice
+  (`[PRNTUTIL5]`). Bind the index to a variable first, or match the fact.
+
+- A `:` that touches a variable but forms no name that Ferric can read, such as
+  `(a ?x:(> ?x 1))`, which CLIPS rejects too, or `(a ?x:01)`. A pattern used to take
+  it for a second field and never match. Write `?x&:(> ?x 1)` for a predicate.
+
+A rule may now read a local above its `bind`, which was rejected before. In a
+`progn$` or `foreach` over `?x`, a rule's `(bind ?x-index ...)` no longer changes
+what the loop body reads, but sets a local that lasts after the loop. A
+deffunction or defgeneric named `atan2`, `ceiling`, `floor` or `println` now
+replaces the Ferric built-in of that name, which CLIPS 6.30 does not have; calls
+used to run the built-in. Loading no longer looks into `(create$ ...)` in a slot:
+a fragment that violates the slot's constraints is reported when the fact is
+built, so an unused `default-dynamic` or a rule that never fires may hold one.
+
 ## Expression effects and source lifecycle
 
 Fact mutation, `halt`, `focus`, `reset`, `clear`, and action queries now work
