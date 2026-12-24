@@ -17,6 +17,7 @@ use ferric_rules_parser::{Action, ActionExpr, FunctionCall, LiteralKind, Literal
 use crate::builtin_validation::is_expansion;
 use crate::evaluator::{CompactFactBinding, EvalError};
 use crate::query_cursor::{ActionQueryCursor, QueryCandidate};
+use crate::sequence_expansion::Sequence;
 use crate::tracing_support::{ferric_event, ferric_span};
 use crate::Engine;
 
@@ -422,7 +423,10 @@ pub(crate) fn runtime_expr_reads(
             cases.iter().any(|(_, body)| raw_reads(body))
                 || default.as_deref().is_some_and(raw_reads)
         }
-        RuntimeExpr::Literal(_) | RuntimeExpr::GlobalVar { .. } | RuntimeExpr::Call { .. } => false,
+        RuntimeExpr::Literal(_)
+        | RuntimeExpr::GlobalVar { .. }
+        | RuntimeExpr::Call { .. }
+        | RuntimeExpr::FailedExpansion(_) => false,
     })
 }
 
@@ -1524,9 +1528,10 @@ fn execute_query_action_inner(
     eval_env: &mut ActionEvalEnv,
     collected_facts: &[FactId],
 ) -> Result<(), ActionError> {
-    let delayed = name == "delayed-do-for-all-facts";
-    let stop_after_first = name == "do-for-fact";
-    if !delayed && !stop_after_first && name != "do-for-all-facts" {
+    if !matches!(
+        name,
+        "do-for-fact" | "do-for-all-facts" | "delayed-do-for-all-facts"
+    ) {
         return Err(ActionError::UnknownAction(name.into()));
     }
     crate::evaluator::validate_query_predicate(
@@ -1544,16 +1549,62 @@ fn execute_query_action_inner(
     )
     .map_err(ActionError::from)?;
     let expanded = crate::query_targets::expand_operands(name, query, bindings, |operand| {
-        eval_env.eval_runtime_expr(token, rule_info, operand, context)
+        let value = match eval_env.eval_runtime_expr(token, rule_info, operand, context) {
+            Ok(value) => Ok(value),
+            Err(ActionError::Evaluator(error)) => Err(error),
+            Err(error) => return Err(error),
+        };
+        Sequence::new(value, context.engine).map_err(ActionError::Evaluator)
     })?;
-    let (query, bindings) = expanded
-        .as_ref()
-        .map_or((query, bindings), |(query, bindings)| (query, bindings));
+    let Some(expanded) = expanded else {
+        return execute_expanded_query(
+            token,
+            rule_info,
+            name,
+            bindings,
+            query,
+            body,
+            context,
+            eval_env,
+            collected_facts,
+        );
+    };
+    let result = execute_expanded_query(
+        token,
+        rule_info,
+        name,
+        &expanded.members,
+        &expanded.predicate,
+        body,
+        context,
+        eval_env,
+        collected_facts,
+    );
+    expanded.expansion.end_call(context.engine);
+    result
+}
+
+/// Execute a query whose operands need no expansion any more.
+#[allow(clippy::too_many_arguments)]
+fn execute_expanded_query(
+    token: &Token,
+    rule_info: &CompiledRuleInfo,
+    name: &str,
+    bindings: &[crate::evaluator::RuntimeQueryBinding],
+    query: &crate::evaluator::RuntimeExpr,
+    body: &[(ActionExpr, Option<Box<crate::evaluator::RuntimeExpr>>)],
+    context: &mut ActionExecutionContext<'_>,
+    eval_env: &mut ActionEvalEnv,
+    collected_facts: &[FactId],
+) -> Result<(), ActionError> {
+    let delayed = name == "delayed-do-for-all-facts";
+    let stop_after_first = name == "do-for-fact";
     let members = crate::query_targets::prepare_query_members(bindings, |expression, span| {
         let value = eval_env.eval_runtime_expr(token, rule_info, expression, context)?;
-        context
-            .engine
-            .retain_query_targets(&value, context.current_module, span)
+        let engine = &mut *context.engine;
+        let module = engine.query_target_module(expression, context.current_module);
+        engine
+            .retain_query_targets(&value, module, span)
             .map_err(ActionError::from)
     })?;
     let mut cursor = ActionQueryCursor::new(members, context.engine)?;

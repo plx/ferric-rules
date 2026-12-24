@@ -19781,6 +19781,66 @@
           ]
         }
       }
+    },
+    {
+      "path": "stdlib/546_failed_sequence_not_needed.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "and",
+        "or",
+        "eq",
+        "defmethod",
+        "any-factp",
+        "predicate-constraint",
+        "test"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "stdlib/546_failed_sequence.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "deffunction",
+        "printout",
+        "create$",
+        "retract",
+        "focus",
+        "do-for-all-facts",
+        "bind",
+        "predicate-constraint",
+        "run-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(facts)",
+        "(printout t ?*facts* crlf)"
+      ]
+    },
+    {
+      "path": "modules/546_expanded_templates_in_another_module.clp",
+      "level": "interaction",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "defmodule",
+        "do-for-all-facts",
+        "find-all-facts",
+        "run-error"
+      ],
+      "error": "run"
     }
   ]
 }

@@ -2,14 +2,12 @@
 
 use std::collections::HashSet;
 
-use ferric_rules_core::{Multifield, Symbol, TemplateId, Value};
+use ferric_rules_core::{Symbol, TemplateId, Value};
 
-use crate::evaluator::{
-    expanded_fields, is_expansion, query_error, EvalError, RuntimeExpr, RuntimeQueryBinding,
-    SourceSpan,
-};
+use crate::evaluator::{query_error, EvalError, RuntimeExpr, RuntimeQueryBinding, SourceSpan};
 use crate::loader::TemplateLookupError;
 use crate::modules::ModuleId;
+use crate::sequence_expansion::{is_expansion, Operand, Sequence, SequenceExpansion};
 use crate::Engine;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +43,20 @@ impl Engine {
                 .template_resolver()
                 .resolve_reference(name, module)
                 .map(Some),
+        }
+    }
+
+    /// The module in which a query of `module` looks up what a restriction names: a
+    /// name in its source belongs to `module`, a computed one to the current module.
+    pub(crate) fn query_target_module(
+        &self,
+        restriction: &RuntimeExpr,
+        module: ModuleId,
+    ) -> ModuleId {
+        if matches!(restriction, RuntimeExpr::Literal(Value::Symbol(_))) {
+            module
+        } else {
+            self.module_registry.current_module()
         }
     }
 
@@ -89,44 +101,59 @@ impl Engine {
     }
 }
 
-/// The predicate and the members of a query with an `expand$` call among its
-/// operands. As in every call, those are evaluated first. One among the restrictions
-/// becomes a multifield, which may be empty here.
+/// A query with an `expand$` call among its operands, ready to run.
+pub(crate) struct ExpandedQuery {
+    pub(crate) predicate: RuntimeExpr,
+    pub(crate) members: Vec<RuntimeQueryBinding>,
+    pub(crate) expansion: SequenceExpansion,
+}
+
+/// Expand the operands of a query. As in every call, that comes first. An `expand$`
+/// call among the restrictions becomes one multifield, which may be empty here.
 pub(crate) fn expand_operands<E: From<EvalError>>(
     name: &str,
     predicate: &RuntimeExpr,
     members: &[RuntimeQueryBinding],
-    mut evaluate: impl FnMut(&RuntimeExpr) -> Result<Value, E>,
-) -> Result<Option<(RuntimeExpr, Vec<RuntimeQueryBinding>)>, E> {
+    mut evaluate: impl FnMut(&RuntimeExpr) -> Result<Sequence, E>,
+) -> Result<Option<ExpandedQuery>, E> {
     let mut restrictions = members.iter().flat_map(|member| &member.restrictions);
     if !is_expansion(predicate) && !restrictions.any(is_expansion) {
         return Ok(None);
     }
-    let predicate_fields = expanded_fields(predicate, &mut evaluate)?;
+    let mut expansion = SequenceExpansion::default();
     let mut members = members.to_vec();
+    let predicate = expansion.expand(predicate, &mut evaluate)?;
     for restriction in members.iter_mut().flat_map(|it| &mut it.restrictions) {
-        if let Some(fields) = expanded_fields(restriction, &mut evaluate)? {
-            *restriction = RuntimeExpr::Literal(Value::Multifield(fields));
-        }
+        *restriction = match expansion.expand(restriction, &mut evaluate)? {
+            Operand::Fields(fields) => RuntimeExpr::Literal(Value::Multifield(fields)),
+            Operand::Expression(expression) => expression,
+        };
     }
-    let predicate = match predicate_fields.as_deref().map(Multifield::as_slice) {
-        None => predicate.clone(),
-        Some([field]) => RuntimeExpr::Literal(field.clone()),
-        // CLIPS takes other operands for the predicate and the templates then. It
-        // finds no fact if there is no field, and more fields are an error.
-        Some([]) => {
-            let nothing = RuntimeExpr::Literal(Value::Multifield(Box::default()));
-            for member in &mut members {
-                member.restrictions = vec![nothing.clone()];
+    let predicate = match predicate {
+        Operand::Expression(expression) => expression,
+        Operand::Fields(fields) => match fields.as_slice() {
+            [field] => RuntimeExpr::Literal(field.clone()),
+            // Without a condition, the query finds no fact. CLIPS takes the operand
+            // that follows for it, such as the first template, and queries with the
+            // rest.
+            [] => {
+                let nothing = RuntimeExpr::Literal(Value::Multifield(Box::default()));
+                for member in &mut members {
+                    member.restrictions = vec![nothing.clone()];
+                }
+                nothing
             }
-            nothing
-        }
-        Some(_) => {
-            let message = "the predicate of a query is one value";
-            return Err(query_error(name, message, None).into());
-        }
+            _ => {
+                let message = "the predicate of a query is one value";
+                return Err(query_error(name, message, None).into());
+            }
+        },
     };
-    Ok(Some((predicate, members)))
+    Ok(Some(ExpandedQuery {
+        predicate,
+        members,
+        expansion,
+    }))
 }
 
 pub(crate) fn prepare_query_members<E: From<EvalError>>(

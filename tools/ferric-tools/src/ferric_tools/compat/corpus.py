@@ -89,8 +89,8 @@ BUILD_NOTICE = re.compile(
 # that reaches no visible function or one that CLIPS parses specially, a funcall
 # with an argument count that a deffunction or construct command refuses, a sort
 # predicate that reaches no function or cannot take two arguments, a defrule or
-# deffacts that is missing, in use or not named by a symbol, or a file that
-# cannot be loaded.
+# deffacts that is missing, in use or not named by a symbol, a file that cannot be
+# loaded, or an expand$ operand that has no multifield and is not needed.
 INTROSPECTION_NOTICE = re.compile(
     r"\[PRNTUTIL1\] Unable to find (?:deftemplate|defrule|deffacts) [A-Za-z0-9_:*-]+\.\n"
     r"|\[PRNTUTIL4\] Unable to delete (?:defrule|deffacts) [A-Za-z0-9_:-]+\.\n"
@@ -116,6 +116,7 @@ INTROSPECTION_NOTICE = re.compile(
     r"|\[ARGACCES5\] Function sort expected argument #1 to be of type "
     r"(?:function name, deffunction name, or defgeneric name"
     r"|(?:def)?function name expecting two arguments)\n"
+    r"|\[ARGACCES5\] Function expand\$ expected argument #1 to be of type multifield\n"
 )
 # An assert-string of a fact that CLIPS refuses: its relation has a module
 # qualifier or the name of a conditional element, or its text names an unknown

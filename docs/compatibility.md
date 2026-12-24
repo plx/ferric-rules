@@ -2267,10 +2267,10 @@ is an action error. So is a syntax form such as `if`, which CLIPS accepts as a
 predicate with meaningless results.
 
 Explicit `expand$` operands are evaluated first, in source order; remaining
-operands keep their ordinary evaluation order and short-circuit behavior. An
-`expand$` inside a nested call is evaluated when that call runs. CLIPS evaluates it
-before the outer call if that one has an `expand$` operand too, so it misses what the
-outer call changes before.
+operands keep their ordinary evaluation order and short-circuit behavior. One that has
+no multifield to supply is an error only for a call that evaluates this argument. If
+`?*one*` is `1`, `(or TRUE $?*one*)` prints CLIPS's `[ARGACCES5]` notice and is `TRUE`,
+and `(printout t "total " $?*one*)` prints `total ` before it stops the rule.
 
 `$?*name*` is `(expand$ ?*name*)`: if `?*g*` holds `(1 2)`, `(+ $?*g* 3)` is `6` and
 `(create$ 0 $?*g*)` is `(0 1 2)`. The global has to hold a multifield, which may be

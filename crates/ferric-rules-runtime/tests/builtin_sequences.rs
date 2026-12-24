@@ -327,7 +327,64 @@ fn a_global_sequence_follows_the_value_of_the_global() {
     assert!(error.contains("type error in `expand$`"), "{error}");
 }
 
-/// CLIPS crashes or takes other operands for the condition.
+/// An argument without a multifield is reported once: as the error of a call that
+/// evaluates it, and as a notice or diagnostic if none does.
+#[test]
+fn a_failed_expansion_is_the_error_of_an_argument() {
+    const NOTICE: &str =
+        "[ARGACCES5] Function expand$ expected argument #1 to be of type multifield\n";
+    let mut engine = Engine::with_rules(
+        "(defglobal ?*one* = 1 ?*two* = 2)
+         (deffunction half (?x) (/ ?x 2))
+         (deftemplate a (slot v))",
+    )
+    .unwrap();
+    let yes = format!("{:?}", engine.eval_str("TRUE").unwrap());
+    for (expression, notices) in [
+        ("(or TRUE $?*one*)", 1),
+        ("(or TRUE $?*one* $?*two*)", 2),
+        ("(not (any-factp ((?f a)) $?*one*))", 1),
+        ("(or TRUE (create$ $?*one*))", 0),
+    ] {
+        let value = engine.eval_str(expression).unwrap();
+        assert_eq!(format!("{value:?}"), yes, "{expression}");
+        let output = engine.get_output("werror").unwrap_or_default().to_owned();
+        assert_eq!(output, NOTICE.repeat(notices), "{expression}");
+        engine.clear_output_channel("werror");
+        assert!(engine.action_diagnostics().is_empty(), "{expression}");
+    }
+    for expression in [
+        "(create$ $?*one*)",
+        "(or FALSE $?*one*)",
+        "(any-factp ((?f $?*one*)) TRUE)",
+    ] {
+        let error = engine.eval_str(expression).unwrap_err().to_string();
+        assert!(error.contains("type error in `expand$`"), "{error}");
+        assert_eq!(engine.get_output("werror"), None, "{expression}");
+        assert!(engine.action_diagnostics().is_empty(), "{expression}");
+    }
+    let value = engine.eval_str("(or TRUE (expand$ (half x)))").unwrap();
+    assert_eq!(format!("{value:?}"), yes);
+    let [error] = engine.action_diagnostics() else {
+        panic!("{:?}", engine.action_diagnostics());
+    };
+    assert!(error.to_string().contains("type error in `/`"), "{error}");
+}
+
+/// A limit of the engine stops the evaluation even if no call needs the argument.
+#[test]
+fn a_limit_in_an_expansion_is_not_deferred() {
+    let mut config = EngineConfig::utf8();
+    config.max_action_loop_iterations = 10;
+    let mut engine = Engine::new(config);
+    let error = engine
+        .eval_str("(or TRUE (expand$ (progn (while TRUE do 1) (create$))))")
+        .unwrap_err();
+    assert!(error.to_string().contains("iteration limit"), "{error}");
+}
+
+/// For the missing condition, CLIPS takes the next operand, and for templates the
+/// values after the first.
 #[test]
 fn the_condition_of_a_query_expands_to_one_value() {
     let mut engine = Engine::with_rules(

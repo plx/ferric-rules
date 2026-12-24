@@ -9,8 +9,9 @@ use ferric_rules_parser::{ActionExpr, FunctionCall, LiteralKind, SlotType, SlotV
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::builtin_validation::{supplied_fields, SuppliedFields, ValueTypes};
-use crate::evaluator::{is_expansion, RuntimeExpr};
+use crate::evaluator::RuntimeExpr;
 use crate::modules::ModuleId;
+use crate::sequence_expansion::is_expansion;
 pub(crate) use crate::slot_constraints::RuntimeSlotConstraints;
 
 #[derive(Clone, Debug)]

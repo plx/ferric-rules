@@ -1,0 +1,39 @@
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+prefix [PRCCODE4] Execution halted during the actions of defrule prefix.
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+show 1
+[PRCCODE4] Execution halted during the actions of defrule before.
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule retracts.
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+[PRCCODE4] Execution halted during the actions of defrule focuses.
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+[PRCCODE4] Execution halted during the actions of defrule queries.
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+[PRCCODE4] Execution halted during the actions of defrule queries-nothing.
+[ARGACCES4] Function half expected exactly 1 argument(s)
+[PRCCODE4] Execution halted during the actions of defrule counts.
+[ARGACCES5] Function / expected argument #1 to be of type integer or float
+[PRCCODE4] Execution halted during the actions of deffunction half.
+TRUE
+[ARGACCES5] Function / expected argument #1 to be of type integer or float
+[PRCCODE4] Execution halted during the actions of deffunction half.
+[PRCCODE4] Execution halted during the actions of defrule nested.
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+[PRCCODE4] Execution halted during the actions of defrule binds.
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (n 2)
+   Problem resides in field #1
+      Of pattern #1 in rule condition
+
+[PRCCODE4] Execution halted during the actions of defrule matches.
+f-0     (initial-fact)
+f-2     (item (v 2))
+f-3     (n 1)
+f-4     (n 2)
+For a total of 4 facts.
+()

@@ -414,6 +414,17 @@ impl GlobalStore {
         self.printout_events.push((channel, text));
     }
 
+    /// How many `printout` events are queued.
+    pub(crate) fn queued_output(&self) -> usize {
+        self.printout_events.len()
+    }
+
+    /// Queue an event in front of those that followed the first `position` ones.
+    pub(crate) fn insert_printout_event(&mut self, position: usize, channel: String, text: String) {
+        let position = position.min(self.printout_events.len());
+        self.printout_events.insert(position, (channel, text));
+    }
+
     /// Drain queued deferred `printout` events in FIFO order.
     pub fn take_printout_events(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.printout_events)

@@ -602,9 +602,8 @@ impl Engine {
                 RuntimeExpr::Literal(value) => template.validate_slot(index, value)?,
                 RuntimeExpr::Call { name, args, .. } if name == "create$" => {
                     // Loading does not know what a call with an `expand$` returns.
-                    let is_expansion = |arg: &RuntimeExpr| matches!(arg, RuntimeExpr::Call { name, .. } if name == "expand$");
                     ensure(
-                        args.iter().any(is_expansion),
+                        args.iter().any(crate::sequence_expansion::is_expansion),
                         "single-field initializer requires one scalar value",
                     )?;
                 }
@@ -715,6 +714,7 @@ impl Engine {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     fn validate_expression(
         &self,
         root: &RuntimeExpr,
@@ -737,6 +737,9 @@ impl Engine {
                 }
                 RuntimeExpr::Literal(value) => self.validate_snapshot_value(value)?,
                 RuntimeExpr::BoundVar { .. } | RuntimeExpr::GlobalVar { .. } => {}
+                RuntimeExpr::FailedExpansion(_) => {
+                    return Err("an expression holds the argument of a running call".into())
+                }
                 RuntimeExpr::Call { args, .. } => {
                     pending.extend(args.iter().map(|expr| (expr, depth + 1)));
                 }

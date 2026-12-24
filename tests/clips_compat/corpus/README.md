@@ -147,7 +147,9 @@ and retain failure artifacts as well as successful results.
     those for a `sort` predicate that reaches no function or cannot take two
     arguments, and the notices for a `funcall` with the wrong number of arguments
     for a deffunction (`[ARGACCES4]` with `[MISCFUN4]`) or for `undefrule`,
-    `undeffacts` and `ppdefrule`. Also the notices of `agenda`, `rules`, `undefrule`, `undeffacts`,
+    `undeffacts` and `ppdefrule`, and the `[ARGACCES5]` notice for an `expand$` operand
+    that has no multifield and that the call does not evaluate. Also the notices of
+    `agenda`, `rules`, `undefrule`, `undeffacts`,
     `ppdefrule` and `load`: `[ARGACCES5]` for a first argument of the wrong kind,
     `[PRNTUTIL1]` for a missing defrule or deffacts, `[PRNTUTIL4]` for one in
     use, and `[ARGACCES2]` for a file that `load` cannot open.

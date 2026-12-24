@@ -632,6 +632,7 @@ INTROSPECTION_NOTICES = (
     "[ARGACCES5] Function list-defrules expected argument #1 to be of type defmodule name\n"
     "[ARGACCES5] Function load expected argument #1 to be of type file name\n"
     "[ARGACCES2] Function load was unable to open file no/such.clp.\n"
+    "[ARGACCES5] Function expand$ expected argument #1 to be of type multifield\n"
 )
 
 
@@ -663,6 +664,7 @@ def test_introspection_notice_requires_opt_in_and_remains_in_captured_output():
         "[ARGACCES5] Function funcall expected argument #2 to be of type function without "
         "specialized parser\n",
         "[ARGACCES5] Function sort expected argument #1 to be of type symbol\n",
+        "[ARGACCES5] Function expand$ expected argument #2 to be of type multifield\n",
         "[PRNTUTIL1] Unable to find defmodule missing.\n",
         "[PRNTUTIL4] Unable to delete deftemplate busy.\n",
         "[ARGACCES5] Function undefrule expected argument #1 to be of type symbol\n",

@@ -80,7 +80,8 @@ impl<'a> Iterator for RuntimeExpressions<'a> {
             RuntimeExpr::EffectCall { .. }
             | RuntimeExpr::Literal(_)
             | RuntimeExpr::BoundVar { .. }
-            | RuntimeExpr::GlobalVar { .. } => {}
+            | RuntimeExpr::GlobalVar { .. }
+            | RuntimeExpr::FailedExpansion(_) => {}
             RuntimeExpr::Call { args, .. } => self.pending.extend(args),
             RuntimeExpr::If {
                 condition,

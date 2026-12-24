@@ -766,7 +766,7 @@ fn calls_user_callable(ctx: &EvalContext<'_>, expression: &RuntimeExpr) -> bool 
 /// Whether an evaluation error leaves the enclosing call at once instead of
 /// failing one operand: a control signal, or an exhausted evaluation limit
 /// that the remaining operands would only exhaust again.
-fn unwinds(error: &EvalError) -> bool {
+pub(crate) fn unwinds(error: &EvalError) -> bool {
     matches!(
         error,
         EvalError::ReturnControl { .. }
