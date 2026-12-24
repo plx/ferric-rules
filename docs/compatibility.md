@@ -629,7 +629,11 @@ or a nonempty multifield of symbols. Restrictions evaluate in source order
 before traversal, including for an empty query or an early `any-factp` result.
 Alternatives retain their order and duplicates. Each alternative visits live
 facts in assertion order, with the last member varying fastest. An immediate
-query sees facts its bodies assert and skips facts they retract;
+query sees facts its bodies assert and skips facts they retract. As in CLIPS 6.30,
+it goes on from a retracted fact to the one that followed it when it was
+retracted. A body that retracts or modifies the last fact of its template
+therefore ends that template's part of the query, even if it asserts another
+fact afterwards, while a fact it asserts before the retraction is still visited.
 `delayed-do-for-all-facts` selects every tuple before it runs a body, and its
 members keep their slot values after a body retracts them. Predicates and
 bodies can read `?f:slot`, and bodies can `retract`, `modify` or `duplicate`

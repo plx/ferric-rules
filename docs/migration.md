@@ -569,6 +569,10 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
   `(data ?x)` no longer matches `(data 1 2)`. Use `$?` to match the rest.
 - A multislot pattern matches the whole multislot: `(tags ?t)` needs exactly
   one value. Use `(tags $? ?t $?)` to match any member.
+- An immediate fact query whose body retracts or modifies the last fact of its
+  template ends there. It previously went on to a fact that the body asserted
+  afterwards, so `(do-for-all-facts ((?c counter)) TRUE (modify ?c (n (+ ?c:n 1))))`
+  ran until the iteration limit.
 - `sort` asks its predicate whether two fields should be exchanged, so
   `(sort > ...)` sorts ascending and `(sort < ...)` descending.
 - `string-to-field`, `explode$` and `read` use the CLIPS field scanner: a

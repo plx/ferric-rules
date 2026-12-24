@@ -17768,6 +17768,43 @@
         "(run)",
         "(printout t (get-focus) \" \" (get-current-module) crlf)"
       ]
+    },
+    {
+      "path": "queries/523_query_ends_after_last_fact.clp",
+      "level": "basic",
+      "covers": [
+        "fact-query",
+        "modify",
+        "retract"
+      ]
+    },
+    {
+      "path": "queries/523_query_reaches_one_replacement.clp",
+      "level": "basic",
+      "covers": [
+        "fact-query",
+        "modify"
+      ]
+    },
+    {
+      "path": "queries/523_query_follows_retracted_successors.clp",
+      "level": "interaction",
+      "covers": [
+        "fact-query",
+        "retract",
+        "assert-string",
+        "deffunction"
+      ]
+    },
+    {
+      "path": "queries/523_query_members_end_separately.clp",
+      "level": "interaction",
+      "covers": [
+        "fact-query",
+        "retract",
+        "deffunction",
+        "defglobal"
+      ]
     }
   ]
 }
