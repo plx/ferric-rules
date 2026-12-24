@@ -16,7 +16,7 @@ acceptable license is selected for notice generation.
 
 ## License Overview
 
-- MIT License: 188
+- MIT License: 190
 - Apache License 2.0: 4
 - Boost Software License 1.0: 2
 - ISC License: 1
@@ -1943,6 +1943,8 @@ Used by:
 - ferric-rules-napi 0.1.0 (`MIT OR Apache-2.0`) - https://github.com/plx/ferric-rules
 - ferric-rules-parser 0.1.0 (`MIT OR Apache-2.0`) - https://github.com/plx/ferric-rules
 - ferric-rules-runtime 0.1.0 (`MIT OR Apache-2.0`) - https://github.com/plx/ferric-rules
+- users-guide-00-getting-started 0.1.0 (`MIT OR Apache-2.0`)
+- users-guide-00-landing 0.1.0 (`MIT OR Apache-2.0`)
 - users-guide-01-minimal-embedding 0.1.0 (`MIT OR Apache-2.0`)
 - users-guide-02-ordered-vs-template 0.1.0 (`MIT OR Apache-2.0`)
 - users-guide-03-salience-and-guards 0.1.0 (`MIT OR Apache-2.0`)

@@ -139,18 +139,20 @@ their checksum is valid.
 Supported persistence bounds are 16 MiB including the envelope, 128 Serde nesting
 levels, and 4,194,304 Serde decode steps across the whole payload. The step budget
 is derived from the configured byte cap (one step per four maximum bytes), not
-from the size of the particular input. Scalars, struct field names, options, enum
-tags, and containers consume steps; this is a work bound, not a count of facts or
-an exact heap-memory allowance. Ignored fields consume the same budget.
-Because steps count Serde operations rather than bytes, payloads made mostly of
-small values can reach the step limit before the byte cap: facts of repeated
-symbols do so at about 10.5 MB of CBOR, and indexed join pairs or small-integer
-facts at about 14 MB, while rule bases and two-slot template facts reach the byte
-cap first. `Engine::serialize` reports either case as `LimitExceeded`.
-Collection length hints are checked before allocation and do not control
-allocation capacity. Regression tests cover 50,000 runtime-asserted two-slot
+from the size of the particular input. Scalars, options, enums, containers and
+map keys consume steps. Struct field names, enum tags, newtype wrappers and the
+bytes of ASCII-mode strings do not, because decoding them cannot take more memory
+than the input that spells them. This is a work bound, not a count of facts or an
+exact heap-memory allowance. Ignored fields consume the same budget.
+Facts, join tokens and rules average five bytes or more per step, so snapshots
+made of them reach the byte cap first, even when most values are repeated symbols
+or small integers. The step limit mainly bounds forged payloads of one-byte
+elements. `Engine::serialize` reports either limit as `LimitExceeded`.
+Declared collection lengths do not control allocation capacity, and one above the
+byte cap is rejected before any element is read.
+Regression tests cover 50,000 runtime-asserted two-slot
 template facts, 5,000 pending indexed join matches, and a 2,500-rule base in both
-JSON and CBOR.
+JSON and CBOR, and facts of repeated symbols close to the byte cap in both.
 Runtime values allow 32 nested multifields; stored action/expression trees allow
 16 levels, alpha paths 64 value tests plus one ordered field-count test,
 beta parent paths 66 nodes (including root
@@ -166,15 +168,21 @@ facts supplied explicitly. Static values already stored in a snapshot remain
 subject to the ordinary snapshot byte and decode-step limits.
 A multifield join token is checked by rebuilding its recorded split; other splits
 are not re-enumerated. The facts recorded as supporting a negated or existential
-multifield pattern must be exactly those that match through some split. Each
-capture length the split search tries is charged, plus the size of the fact
-whenever a test or binding copies a capture. That search makes some engines too
-large to save: a negated member test such as `(key ?k) (not (lst $? ?k $?))`
+multifield pattern must be exactly those that match through some split. As in
+matching, a bound field that rejects a value prunes every split sharing it:
+`(key ?a) (key ?b) (not (lst $? ?a $? ?b $?))` costs at most about two passes
+over the list for each pair of keys, provided the list does not repeat them.
+Each capture length the split search tries is charged, plus the size of the fact
+whenever a test or binding copies a capture. A join that compares a capture with
+a bound multifield of the same length is charged for each value it reads, up to
+the first difference, plus one operation per 64 bytes of equally long strings.
+That search still
+makes some engines too large to save: a negated member test such as `(key ?k) (not (lst $? ?k $?))`
 searches about N²/2 splits for a list of N keys, which exceeds the allowance
 at about 1,500 keys (the positive form stays within it). In general the
 validation of a negated or existential multifield pattern searches every fact
-in its alpha memory for every parent token, about tokens × facts × splits per
-fact: `(tag ?t) (exists (item (tags $? ?t $?)))` with four-value lists fails
+in its alpha memory for every parent token, up to about tokens × facts × splits
+per fact: `(tag ?t) (exists (item (tags $? ?t $?)))` with four-value lists fails
 to save at about 530 tags and 530 items, matching or not.
 Graph validation has a 10,000,000-operation work allowance and a separate equal
 allowance for compiler-cache validation. It charges cross-products and test/index

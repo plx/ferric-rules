@@ -2863,8 +2863,24 @@ pub(crate) fn evaluate_pattern(
 }
 
 /// Join predicates read one logical field and an immutable parent binding.
-/// Test only fields placed since the previous readiness boundary; the complete
-/// fallback still checks invalid selectors and missing parent bindings.
+/// Select the tests of fields placed since the previous readiness boundary; the
+/// complete fallback includes invalid selectors, so that they still fail.
+#[inline]
+pub(crate) fn ready_join_tests<'t>(
+    split: &SplitView<'_>,
+    checked: usize,
+    complete: bool,
+    tests: &'t [JoinTest],
+) -> impl Iterator<Item = &'t JoinTest> {
+    let placed = split.placed_fields();
+    tests.iter().filter(move |test| {
+        let (SlotIndex::Ordered(index) | SlotIndex::Template(index)) = test.alpha_slot;
+        let need = index.saturating_add(1);
+        need > checked && (need <= placed || complete)
+    })
+}
+
+/// Whether the join tests that became ready accept this prefix of a split.
 fn sequence_join_prefix_matches(
     split: &SplitView<'_>,
     checked: usize,
@@ -2872,26 +2888,30 @@ fn sequence_join_prefix_matches(
     bindings: &BindingSet,
     tests: &[JoinTest],
 ) -> bool {
-    let placed = split.placed_fields();
-    tests.iter().all(|test| {
-        let (SlotIndex::Ordered(index) | SlotIndex::Template(index)) = test.alpha_slot;
-        let need = index.saturating_add(1);
-        if need <= checked || (need > placed && !complete) {
-            return true;
-        }
-        // Compare a capture in place: copying every candidate capture would
-        // make a search that later rejects the split quadratic in its length.
-        if let Some(values) = split.capture(test.alpha_slot) {
-            return bindings
-                .get(test.beta_var)
-                .is_some_and(|token| capture_join_matches(values, token, test.test_type));
-        }
-        evaluate_join_fields(
-            |slot| split.get(slot),
-            Some(bindings),
-            std::slice::from_ref(test),
-        )
-    })
+    ready_join_tests(split, checked, complete, tests)
+        .all(|test| split_join_test_matches(split, bindings, test))
+}
+
+/// Whether one ready join test accepts a split. Snapshot validation prunes with
+/// the same ready tests, one at a time, to charge for each.
+#[inline]
+pub(crate) fn split_join_test_matches(
+    split: &SplitView<'_>,
+    bindings: &BindingSet,
+    test: &JoinTest,
+) -> bool {
+    // Compare a capture in place: copying every candidate capture would
+    // make a search that later rejects the split quadratic in its length.
+    if let Some(values) = split.capture(test.alpha_slot) {
+        return bindings
+            .get(test.beta_var)
+            .is_some_and(|token| capture_join_matches(values, token, test.test_type));
+    }
+    evaluate_join_fields(
+        |slot| split.get(slot),
+        Some(bindings),
+        std::slice::from_ref(test),
+    )
 }
 
 #[inline(never)]

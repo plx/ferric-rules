@@ -781,6 +781,9 @@ interface WorkerResponse {
    fail before loading a native package when libc detection is inconclusive.
 10. Full release verification across all declared OS, architecture, and libc
     combinations is deferred; CI requires the host consumer check above.
+11. In a packed install the loader `MUST` resolve native addons only through
+    the declared optional dependencies. The lookup of an addon built in a source
+    checkout `MUST` depend on a file that the main package does not ship.
 
 ## 10. Required Test Gating
 

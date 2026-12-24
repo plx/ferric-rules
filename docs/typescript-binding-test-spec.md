@@ -70,7 +70,8 @@ At minimum, test suite `MUST` include all items below.
 7. `EnginePool` API signatures compile for documented usage.
 8. `using`/`await using` signatures compile (`Symbol.dispose`, `Symbol.asyncDispose`).
 9. Error classes are importable and constructible.
-10. All code snippets from normative docs compile unchanged.
+10. All code snippets from normative docs compile unchanged. `A-008` compiles
+    the usage examples in the API reference and the package README.
 11. `A-007` `FactId`/`FactIdInput` exports and sync, worker, and pool fact-ID
     signatures compile with `bigint` outputs and safe-number-compatible inputs.
 
@@ -370,6 +371,7 @@ E-017 independently validates the waiting-entry limit before construction.
 Must include:
 - Entrypoint exports availability (`G-001`).
 - Native load failure is explicit and deterministic (`G-002`).
+- A packed install never probes the source-checkout addon path (`G-005`).
 - Runtime smoke checks across documented import patterns.
 
 ## 5. Test Data and Fixtures

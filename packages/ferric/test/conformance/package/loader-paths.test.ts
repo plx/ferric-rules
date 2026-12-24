@@ -6,7 +6,7 @@
  */
 import { test } from "node:test";
 import * as assert from "node:assert/strict";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { createRequire } from "node:module";
 
 import {
@@ -380,6 +380,91 @@ test("G-002 napi loader falls back from local node file to platform package", ()
       },
     ),
   );
+});
+
+// ---------------------------------------------------------------------------
+// G-005: only a checkout, which has development-addon.js, may probe crates/
+// ---------------------------------------------------------------------------
+test("G-005 packaged native loader never probes outside its own package", () => {
+  const releaseLoaderPath = resolve(__dirname, "../../../native/index.js");
+  const packageRoot = resolve(__dirname, "../../..");
+  const developmentResolver = join(packageRoot, "development-addon.js");
+  const siblingPath = requireFromHere(developmentResolver) as string;
+  const fs = requireFromHere("node:fs") as typeof import("node:fs");
+  const originalExistsSync = fs.existsSync;
+
+  // The path a node_modules/crates tree would occupy beside an installed
+  // package. It exists here; only the resolver file is missing, as when packed.
+  assert.strictEqual(
+    siblingPath,
+    resolve(packageRoot, "../../crates/ferric-rules-napi/ferric-rules-napi.node"),
+  );
+  for (const platformPackageInstalled of [true, false]) {
+    const probed: string[] = [];
+    const nativeRequests: string[] = [];
+    clearModule(releaseLoaderPath);
+    fs.existsSync = (path) => {
+      probed.push(String(path));
+      return path !== developmentResolver;
+    };
+    try {
+      withProcessTarget("darwin", "arm64", () =>
+        withModuleLoad(
+          (request, parent, isMain, originalLoad) => {
+            if (
+              request.endsWith(".node") ||
+              request.startsWith("@ferric-rules/napi-")
+            ) {
+              nativeRequests.push(request);
+              if (!platformPackageInstalled) {
+                throw new Error(`Cannot find module '${request}'`);
+              }
+              return request.endsWith("/package.json")
+                ? { version: "0.1.0" }
+                : fakeNativeBinding();
+            }
+            return originalLoad(request, parent, isMain);
+          },
+          () => {
+            if (platformPackageInstalled) {
+              const mod = requireFromHere(releaseLoaderPath);
+              assert.strictEqual(typeof mod.Engine, "function");
+              return;
+            }
+            assert.throws(
+              () => requireFromHere(releaseLoaderPath),
+              (error: Error) => {
+                assert.match(
+                  error.message,
+                  /Could not load @ferric-rules\/napi-darwin-arm64@0\.1\.0/,
+                );
+                assert.doesNotMatch(error.message, /development addon/);
+                return true;
+              },
+            );
+          },
+        ),
+      );
+    } finally {
+      fs.existsSync = originalExistsSync;
+      clearModule(releaseLoaderPath);
+    }
+    // The test's TypeScript loader probes too, but only inside this package.
+    assert.ok(probed.includes(developmentResolver));
+    assert.deepStrictEqual(
+      probed.filter((path) => relative(packageRoot, path).startsWith("..")),
+      [],
+    );
+    assert.deepStrictEqual(
+      nativeRequests,
+      platformPackageInstalled
+        ? [
+            "@ferric-rules/napi-darwin-arm64/package.json",
+            "@ferric-rules/napi-darwin-arm64",
+          ]
+        : ["@ferric-rules/napi-darwin-arm64/package.json"],
+    );
+  }
 });
 
 // ---------------------------------------------------------------------------

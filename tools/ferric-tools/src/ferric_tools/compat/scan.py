@@ -28,8 +28,8 @@ from ferric_tools._harness import (
     sha256_bytes,
 )
 from ferric_tools._manifest import save_manifest, utc_now_iso
+from ferric_tools._paths import default_harness_dir, repo_root
 from ferric_tools._paths import examples_dir as default_examples_dir
-from ferric_tools._paths import repo_root
 from ferric_tools.compat.assessment import ASSESSMENT_CATEGORIES, assessment_view
 from ferric_tools.compat.oracle import (
     ORACLE_PROTOCOL_VERSION,
@@ -407,7 +407,7 @@ def scan_examples(
             root = examples_path.parent.parent
         else:
             root = repo_root()
-    output_dir = harness_dir or root / "tests" / "harnesses"
+    output_dir = harness_dir or default_harness_dir(root)
     declarations = _load_oracle_registry(examples_path / "compat-oracles.json")
     eligible_keys = {
         key
@@ -499,13 +499,8 @@ def main(
         raise typer.Exit(1)
 
     console.print(f"Scanning {examples_path} ...")
-    root = repo_root()
     try:
-        files = scan_examples(
-            examples_path,
-            root=root,
-            harness_dir=root / "tests" / "harnesses",
-        )
+        files = scan_examples(examples_path, root=repo_root())
     except (OracleRegistryError, HarnessContractError) as error:
         console.print(f"[red]error:[/] {error}")
         raise typer.Exit(1) from error

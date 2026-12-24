@@ -33,6 +33,7 @@ from ferric_tools._manifest import load_manifest, save_manifest
 from ferric_tools._paths import repo_root
 from ferric_tools.bat import harness as harness_module
 from ferric_tools.compat import run as run_module
+from ferric_tools.compat import scan as scan_module
 from ferric_tools.compat.oracle import canonical_scenario_plan
 from ferric_tools.compat.scan import (
     OracleRegistryError,
@@ -55,7 +56,7 @@ def _declare_library(root, source):
     examples = root / "tests" / "examples"
     key = source.relative_to(examples).as_posix()
     plan = harness_core.build_harness_plan(
-        key, examples_dir=examples, output_dir=root / "tests" / "harnesses", root=root
+        key, examples_dir=examples, output_dir=root / ".ferric-compat" / "harnesses", root=root
     )
     assert plan.harness_bytes is not None
     declaration = _oracle_declaration(
@@ -95,7 +96,7 @@ def _materialized_library_harness(tmp_path):
     plans = build_harness_plans(
         files,
         examples_dir=examples,
-        output_dir=root / "tests" / "harnesses",
+        output_dir=root / ".ferric-compat" / "harnesses",
         root=root,
     )
     plan = plans["libraries/facts.clp"]
@@ -118,7 +119,7 @@ def _generated_harness_for_source(
     plans = build_harness_plans(
         {manifest_key: {"runability": "library"}},
         examples_dir=examples,
-        output_dir=root / "tests" / "harnesses",
+        output_dir=root / ".ferric-compat" / "harnesses",
         root=root,
     )
     harness_bytes = plans[manifest_key].harness_bytes
@@ -362,14 +363,14 @@ def test_harness_generation_attaches_structured_manifest_contract(
             "--manifest",
             str(manifest_path),
             "--output-dir",
-            str(root / "tests" / "harnesses"),
+            str(root / ".ferric-compat" / "harnesses"),
         ],
     )
 
     assert result.exit_code == 0, result.output
     entry = load_manifest(manifest_path)["files"]["libraries/facts.clp"]
     assert entry["harness"] == {
-        "path": "tests/harnesses/libraries/facts-harness.clp",
+        "path": ".ferric-compat/harnesses/libraries/facts-harness.clp",
         "source_sha256": ("9cbd4ed905513641a466371ad9acd658ef729cd071739ad84340b30273cfa088"),
         "harness_sha256": ("688b349b774260e05fe36879a6af9a8bb15af3c835fcf601b56a97b201930ce3"),
         "generation_version": HARNESS_GENERATION_VERSION,
@@ -415,13 +416,13 @@ def test_harness_generation_is_deterministic(tmp_path, monkeypatch):
         "--manifest",
         str(manifest_path),
         "--output-dir",
-        str(root / "tests" / "harnesses"),
+        str(root / ".ferric-compat" / "harnesses"),
     ]
 
     first = CliRunner().invoke(harness_module.app, args)
     assert first.exit_code == 0, first.output
     first_manifest = manifest_path.read_bytes()
-    harness_path = root / "tests" / "harnesses" / "library-harness.clp"
+    harness_path = root / ".ferric-compat" / "harnesses" / "library-harness.clp"
     first_harness = harness_path.read_bytes()
 
     second = CliRunner().invoke(harness_module.app, args)
@@ -498,7 +499,7 @@ def test_harness_generation_rejects_control_bearing_manifest_path(tmp_path):
         build_harness_plans(
             {"fixture.clp\n(defrule injected =>)": {"runability": "library"}},
             examples_dir=examples,
-            output_dir=root / "tests" / "harnesses",
+            output_dir=root / ".ferric-compat" / "harnesses",
             root=root,
         )
 
@@ -579,7 +580,7 @@ def test_generated_verifier_executes_after_trailing_module_without_changing_feat
     plan = build_harness_plans(
         {"trailing.clp": {"runability": "library"}},
         examples_dir=examples,
-        output_dir=root / "tests" / "harnesses",
+        output_dir=root / ".ferric-compat" / "harnesses",
         root=root,
     )["trailing.clp"]
     assert plan.harness_bytes is not None
@@ -652,7 +653,7 @@ def test_harness_generation_uses_stable_library_identity(tmp_path, monkeypatch):
             "--manifest",
             str(manifest_path),
             "--output-dir",
-            str(root / "tests" / "harnesses"),
+            str(root / ".ferric-compat" / "harnesses"),
         ],
     )
 
@@ -686,7 +687,7 @@ def test_harness_generation_rejects_stale_declared_source_before_writes(tmp_path
             "--manifest",
             str(manifest_path),
             "--output-dir",
-            str(root / "tests" / "harnesses"),
+            str(root / ".ferric-compat" / "harnesses"),
         ],
     )
 
@@ -711,11 +712,11 @@ def test_generation_rejects_duplicate_output_mapping_before_writing(tmp_path):
         build_harness_plans(
             files,
             examples_dir=examples,
-            output_dir=root / "tests" / "harnesses",
+            output_dir=root / ".ferric-compat" / "harnesses",
             root=root,
         )
 
-    assert not (root / "tests" / "harnesses").exists()
+    assert not (root / ".ferric-compat" / "harnesses").exists()
 
 
 def test_generation_rejects_harness_leaf_symlink(tmp_path):
@@ -724,7 +725,7 @@ def test_generation_rejects_harness_leaf_symlink(tmp_path):
     source = examples / "library.clp"
     source.parent.mkdir(parents=True)
     source.write_text("(deffacts sample (value 1))\n", encoding="utf-8")
-    output_dir = root / "tests" / "harnesses"
+    output_dir = root / ".ferric-compat" / "harnesses"
     output_dir.mkdir(parents=True)
     other_target = output_dir / "other.clp"
     other_target.write_text("; old target\n", encoding="utf-8")
@@ -771,7 +772,7 @@ def test_generation_failure_does_not_publish_updated_manifest(tmp_path, monkeypa
             "--manifest",
             str(manifest_path),
             "--output-dir",
-            str(root / "tests" / "harnesses"),
+            str(root / ".ferric-compat" / "harnesses"),
         ],
     )
 
@@ -831,7 +832,7 @@ def test_resolver_rejects_stale_or_missing_harness_contract(tmp_path, mutation, 
     [
         "/tmp/outside-harness.clp",
         "../outside-harness.clp",
-        "tests/harnesses/../outside-harness.clp",
+        ".ferric-compat/harnesses/../outside-harness.clp",
         "C:/outside-harness.clp",
     ],
 )
@@ -853,10 +854,10 @@ def test_resolver_rejects_symlink_escape(tmp_path):
     root, source, entry, _plan = _materialized_library_harness(tmp_path)
     outside_harness = tmp_path / "outside-harness.clp"
     outside_harness.write_text("; outside\n", encoding="utf-8")
-    symlink = root / "tests" / "harnesses" / "escape.clp"
+    symlink = root / ".ferric-compat" / "harnesses" / "escape.clp"
     symlink.symlink_to(outside_harness)
     escaped_entry = copy.deepcopy(entry)
-    escaped_entry["harness"]["path"] = "tests/harnesses/escape.clp"
+    escaped_entry["harness"]["path"] = ".ferric-compat/harnesses/escape.clp"
     escaped_entry["harness"]["harness_sha256"] = sha256_bytes(outside_harness.read_bytes())
 
     with pytest.raises(HarnessContractError, match="escapes repository root"):
@@ -904,7 +905,7 @@ def test_compat_runner_rejects_duplicate_selected_harness_mapping(tmp_path, monk
     plans = build_harness_plans(
         files,
         examples_dir=examples,
-        output_dir=root / "tests" / "harnesses",
+        output_dir=root / ".ferric-compat" / "harnesses",
         root=root,
     )
     first_plan = plans["a.clp"]
@@ -1269,7 +1270,7 @@ def _declared_library_manifest(tmp_path):
     source = examples / "library.clp"
     source.parent.mkdir(parents=True)
     source.write_bytes(b"(deffacts setup (result 1))\n")
-    output_dir = root / "tests" / "harnesses"
+    output_dir = root / ".ferric-compat" / "harnesses"
     planned = build_harness_plans(
         {"library.clp": {"runability": "library"}},
         examples_dir=examples,
@@ -1355,6 +1356,41 @@ def test_declared_library_scans_without_output_then_generation_and_check_pass(
     assert "Verified 1 executable harnesses." in check_after.output
     assert run_after.exit_code == 0, run_after.output
     assert "library.clp" in run_after.output
+
+
+def test_default_harness_directory_is_shared_by_scan_generation_and_run(tmp_path, monkeypatch):
+    root, examples, _source, _output, manifest_path, _planned = _declared_library_manifest(tmp_path)
+    recorded = ".ferric-compat/harnesses/library-harness.clp"
+    monkeypatch.setattr(scan_module, "repo_root", lambda: root)
+    monkeypatch.setattr(harness_module, "repo_root", lambda: root)
+    monkeypatch.setattr(run_module, "repo_root", lambda: root)
+    monkeypatch.setattr(run_module, "default_examples_dir", lambda: examples)
+
+    # No command names a harness directory, so all three must agree on the default.
+    scanned = CliRunner().invoke(scan_module.app, ["--examples-dir", str(examples)])
+    assert scanned.exit_code == 0, scanned.output
+    assert load_manifest(manifest_path)["files"]["library.clp"]["harness"]["path"] == recorded
+
+    generated = CliRunner().invoke(harness_module.app, ["--manifest", str(manifest_path)])
+    assert generated.exit_code == 0, generated.output
+    assert (root / recorded).is_file()
+    assert not (root / "tests" / "harnesses").exists()
+
+    entry = load_manifest(manifest_path)["files"]["library.clp"]
+    assert entry["harness"]["path"] == recorded
+    resolved = run_module._resolve_harness(
+        entry,
+        source_path=examples / "library.clp",
+        root=root,
+        manifest_key="library.clp",
+    )
+    assert resolved is not None
+    assert resolved.path == root / recorded
+    run = CliRunner().invoke(
+        run_module.app,
+        ["--manifest", str(manifest_path), "--file", "library.clp", "--dry-run"],
+    )
+    assert run.exit_code == 0, run.output
 
 
 @pytest.mark.parametrize(
@@ -1770,7 +1806,7 @@ def test_no_oracle_generation_and_check_ignore_obsolete_harness_metadata(tmp_pat
     assert generated.exit_code == 0, generated.output
     assert "harness" not in load_manifest(manifest)["files"]["library.clp"]
     assert "harness_skip" not in load_manifest(manifest)["files"]["library.clp"]
-    assert not (root / "tests" / "harnesses").exists()
+    assert not (root / ".ferric-compat").exists()
 
 
 @pytest.mark.parametrize("mutation", ["forged", "removed", "symlink", "digest"])
@@ -1815,7 +1851,7 @@ def test_declared_empty_library_cannot_silently_skip_harness_generation(tmp_path
     )
     with pytest.raises(OracleRegistryError, match="no executable harness"):
         scan_examples(examples, root=root)
-    assert not (root / "tests" / "harnesses").exists()
+    assert not (root / ".ferric-compat").exists()
 
 
 def test_harness_generation_detects_source_change_during_planning(tmp_path, monkeypatch):

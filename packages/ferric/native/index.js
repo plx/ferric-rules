@@ -40,20 +40,18 @@ function verifyBindingVersion(binding, source) {
   }
 }
 
+// Only a source checkout has development-addon.js, which names the locally
+// built addon. The npm tarball omits it, so a packed install looks for an addon
+// only in its declared platform package.
+function developmentAddonPath() {
+  const resolver = resolve(__dirname, "..", "development-addon.js");
+  return existsSync(resolver) ? require(resolver) : undefined;
+}
+
 function loadNativeBinding() {
-  // A source checkout keeps the development binary in crates/ferric-rules-napi.
-  // This path cannot exist in a normal npm consumer install.
-  const developmentBinary = resolve(
-    __dirname,
-    "..",
-    "..",
-    "..",
-    "crates",
-    "ferric-rules-napi",
-    "ferric-rules-napi.node",
-  );
+  const developmentBinary = developmentAddonPath();
   let developmentError;
-  if (existsSync(developmentBinary)) {
+  if (developmentBinary !== undefined && existsSync(developmentBinary)) {
     try {
       const binding = require(developmentBinary);
       verifyBindingVersion(binding, developmentBinary);

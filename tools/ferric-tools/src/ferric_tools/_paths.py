@@ -27,6 +27,11 @@ def compat_manifest_path() -> Path:
     return examples_dir() / "compat-manifest.json"
 
 
+def default_harness_dir(root: Path) -> Path:
+    """Return the git-ignored default directory for generated oracle harnesses."""
+    return root / ".ferric-compat" / "harnesses"
+
+
 def target_dir() -> Path:
     """Return the path to the target/ directory."""
     return repo_root() / "target"

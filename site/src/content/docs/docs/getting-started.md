@@ -26,6 +26,8 @@ Commit your project's `Cargo.lock` (or specify `rev = "..."` in `Cargo.toml`) if
 
 Save this as `src/rules.clp`:
 
+<!-- example-file: 00-getting-started/src/rules.clp -->
+
 ```lisp
 (defrule flag-faulty-sensor
   (declare (salience 10))
@@ -50,6 +52,8 @@ Two rules interact here through working memory:
 ## Drive the engine from Rust
 
 Save this as `src/main.rs` and run `cargo run`:
+
+<!-- example-file: 00-getting-started/src/main.rs -->
 
 ```rust
 use ferric_rules::runtime::{Engine, HaltReason, RunLimit};

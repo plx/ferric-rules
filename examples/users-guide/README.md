@@ -4,6 +4,10 @@ Runnable companions to [`docs/users-guide.md`](../../docs/users-guide.md).
 Each subfolder is a small Cargo binary that demonstrates one section of the
 guide end-to-end. The folder index follows the guide's section numbering.
 
+The `00-` folders hold the programs published on the documentation site:
+[`00-landing/`](00-landing/) for the landing page and
+[`00-getting-started/`](00-getting-started/) for the getting-started page.
+
 | Section | Example folder |
 | ------: | --------------------------------------------------------------- |
 |     §2  | [`01-minimal-embedding/`](01-minimal-embedding/)                 |
@@ -35,11 +39,12 @@ From the workspace root:
 ```sh
 just build-examples       # build every example
 just check-examples       # build + run every example
-just check-examples-sync  # verify guide snippets are in sync
+just check-examples-sync  # verify guide and site snippets are in sync
 ```
 
 CI runs `check-examples` and `check-examples-sync` on every PR — see
-`.github/workflows/ci.yml`.
+`.github/workflows/ci.yml`. A PR that changes only `site/` runs just the sync
+check, in `.github/workflows/site-check.yml`.
 
 ## Layout
 
@@ -57,9 +62,10 @@ NN-slug/
 
 Trivial "hello world" examples inline the rule source as a string literal
 in `main.rs`; everything else lives in `rules/` so the rule logic stays
-readable and re-usable.
+readable and re-usable. The `00-` examples keep `rules.clp` in `src/`, where the
+published pages tell readers to save it.
 
-## Keeping the guide in sync
+## Keeping the guide and the site in sync
 
 Each runnable code block in the guide may carry an HTML-comment marker
 immediately above the fence, e.g.
@@ -75,4 +81,13 @@ The `users-guide-sync` tool (`tools/users-guide-sync/`) reads the guide,
 finds every marked block, and verifies (after light whitespace
 normalization: trimming lines and dropping blank lines) that the snippet
 appears in the named example file. If guide and example drift apart, CI
-fails with a pointer to the offending block. Untagged blocks are ignored.
+fails with a pointer to the offending block. Untagged blocks are ignored, but
+the tool records how many tagged blocks each document has: update that number
+when you add or remove one.
+
+The tool also reads the site's getting-started page and its landing page, where
+the marker is a comment line above the `String.raw` constant. Blocks that readers
+use as they stand have stricter markers than `example:`, which accepts any
+fragment. A block marked `example-file:` must equal the named file, and one marked
+`example-region:` must equal the lines of the file between `// begin example` and
+`// end example`.

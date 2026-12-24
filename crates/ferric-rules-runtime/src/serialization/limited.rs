@@ -5,8 +5,14 @@ use std::cell::Cell;
 use std::fmt;
 
 pub(super) const MAX_DEPTH: usize = 128;
-// Charge Serde operations, including keys and wrappers, independently of the
-// actual encoded length. The complete input still has its separate byte cap.
+// Charge each Serde operation that can take more memory than input, whatever
+// the actual encoded length. The complete input still has its separate byte cap,
+// which facts, joins and rules reach first: they average five bytes or more per
+// step. This limit bounds forged payloads of one-byte elements.
+// The operations marked `free` below cannot amplify the input. A newtype wrapper
+// always holds another operation; an identifier (a struct field name or an enum
+// tag) allocates nothing; a `u8` is a character of an ASCII-mode string, which
+// takes one byte in memory and at least one in the payload.
 pub(super) const MAX_STEPS: usize = super::MAX_SNAPSHOT_BYTES / 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,8 +65,10 @@ impl Budget {
         Ok(())
     }
 
+    /// Every element takes at least one byte, so no payload holds a collection
+    /// longer than the byte cap. The elements of a shorter one spend the steps.
     fn check_hint<E: de::Error>(&self, hint: Option<usize>) -> Result<(), E> {
-        if hint.is_some_and(|size| size > self.remaining.get()) {
+        if hint.is_some_and(|size| size > super::MAX_SNAPSHOT_BYTES) {
             return Err(self.fail(LimitKind::Collection));
         }
         Ok(())
@@ -129,8 +137,14 @@ impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for Seed<'_, S> {
 
 macro_rules! forward {
     ($name:ident $(, $arg:ident: $ty:ty)*) => {
+        forward!(charge enter: $name $(, $arg: $ty)*);
+    };
+    (free $name:ident $(, $arg:ident: $ty:ty)*) => {
+        forward!(charge check_depth: $name $(, $arg: $ty)*);
+    };
+    (charge $charge:ident: $name:ident $(, $arg:ident: $ty:ty)*) => {
         fn $name<V: Visitor<'de>>(self, $($arg: $ty,)* visitor: V) -> Result<V::Value, Self::Error> {
-            self.budget.enter(self.depth)?;
+            self.budget.$charge(self.depth)?;
             self.inner.$name($($arg,)* LimitVisitor { inner: visitor, budget: self.budget, depth: self.depth })
         }
     };
@@ -145,7 +159,7 @@ impl<'de, D: de::Deserializer<'de>> de::Deserializer<'de> for Decoder<'_, D> {
     forward!(deserialize_i32);
     forward!(deserialize_i64);
     forward!(deserialize_i128);
-    forward!(deserialize_u8);
+    forward!(free deserialize_u8);
     forward!(deserialize_u16);
     forward!(deserialize_u32);
     forward!(deserialize_u64);
@@ -160,14 +174,14 @@ impl<'de, D: de::Deserializer<'de>> de::Deserializer<'de> for Decoder<'_, D> {
     forward!(deserialize_option);
     forward!(deserialize_unit);
     forward!(deserialize_unit_struct, name: &'static str);
-    forward!(deserialize_newtype_struct, name: &'static str);
+    forward!(free deserialize_newtype_struct, name: &'static str);
     forward!(deserialize_seq);
     forward!(deserialize_tuple, len: usize);
     forward!(deserialize_tuple_struct, name: &'static str, len: usize);
     forward!(deserialize_map);
     forward!(deserialize_struct, name: &'static str, fields: &'static [&'static str]);
     forward!(deserialize_enum, name: &'static str, variants: &'static [&'static str]);
-    forward!(deserialize_identifier);
+    forward!(free deserialize_identifier);
     // Native JSON ignored_any skips entire subtrees outside these wrappers.
     // Traversing through any keeps ignored descendants under the same guards.
     fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {

@@ -1,3 +1,4 @@
+# Runs on changes to the docs site, which ci.yml skips when nothing else changed.
 name: Site checks
 
 on:
@@ -15,6 +16,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RUST_TOOLCHAIN: "1.93.0"
+
 jobs:
   site:
     name: Validate ferric-rules site
@@ -27,6 +31,15 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+      # The published examples must match crates under examples/users-guide/.
+      # ci.yml compiles and runs those crates, and repeats this check for every
+      # change outside site/, so this workflow needs no trigger for them.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Check published examples
+        working-directory: .
+        run: cargo run --locked -p users-guide-sync -- check
       - name: Install dependencies
         run: |
           if [ -f package-lock.json ]; then

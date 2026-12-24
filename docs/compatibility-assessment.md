@@ -271,8 +271,8 @@ docker build -t ferric-rules/clips-reference:latest docker/clips-reference/
 just compat-corpus-evidence "$PWD/.ferric-compat/corpus-evidence"
 just compat-observer-test
 just compat-scan
-just harness-gen --output-dir "$PWD/.ferric-compat/harnesses"
-just harness-gen --output-dir "$PWD/.ferric-compat/harnesses" --check
+just harness-gen
+just harness-gen --check
 just compat-run --all --require-selected --candidate-sha "$(git rev-parse HEAD)"
 just compat-ci-gate --expected-commit-sha "$(git rev-parse HEAD)"
 just compat-report --corpus-summary "$PWD/.ferric-compat/corpus-evidence/summary.json"

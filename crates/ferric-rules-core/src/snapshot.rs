@@ -306,10 +306,10 @@ impl FactBase {
 }
 
 use crate::alpha::{AlphaEntryType, AlphaMemory, AlphaMemoryId, AlphaNode, ConstantTestType};
-use crate::beta::{BetaNode, JoinTest, RuleId};
+use crate::beta::{BetaNode, JoinTest, JoinTestType, RuleId};
 use crate::binding::VarMap;
 use crate::rete::ReteNetwork;
-use crate::sequence::{SequencePattern, SplitEvent};
+use crate::sequence::{SequencePattern, SplitEvent, SplitView};
 use crate::token::NodeId;
 use std::ops::ControlFlow;
 
@@ -325,6 +325,9 @@ const MAX_BETA_PATH_NODES: usize = 66;
 // dependency bound, separate from source syntax and the beta parent path.
 const MAX_COMPILED_NCC_DEPTH: usize = 8;
 const MAX_VALIDATION_WORK: usize = 10_000_000;
+/// String bytes a comparison may read per operation of the validation allowance.
+/// Comparing one such block takes about as long as any other operation.
+const COMPARED_BYTES_PER_OPERATION: usize = 64;
 
 fn snapshot_limit(allowed: bool, limit: &'static str) -> Result<(), SnapshotValidationError> {
     if allowed {
@@ -438,11 +441,54 @@ fn split_cost(sequence: &SequencePattern, tests: &[JoinTest]) -> usize {
     )
 }
 
+/// Compare two value lists as [`Value::structural_eq`] does, adding the work to
+/// `cost`. The comparison stops at the first difference, and lengths differ
+/// before contents do, so only what it reads is charged.
+fn compare_values(values: &[Value], others: &[Value], cost: &mut usize) -> bool {
+    values.len() == others.len()
+        && values.iter().zip(others).all(|(value, other)| {
+            *cost = cost.saturating_add(1);
+            match (value, other) {
+                (Value::Multifield(value), Value::Multifield(other)) => {
+                    compare_values(value.as_slice(), other.as_slice(), cost)
+                }
+                (Value::String(value), Value::String(other)) if value.len() == other.len() => {
+                    *cost = cost.saturating_add(value.len() / COMPARED_BYTES_PER_OPERATION);
+                    value == other
+                }
+                _ => value.structural_eq(other),
+            }
+        })
+}
+
+/// Work that `test` spends comparing a capture with a bound multifield in
+/// place. `split_cost` counts the test itself, which is all that any other
+/// comparison takes.
+fn capture_join_cost(
+    split: &SplitView<'_>,
+    bindings: &crate::binding::BindingSet,
+    test: &JoinTest,
+) -> usize {
+    let mut cost = 0;
+    if matches!(test.test_type, JoinTestType::Equal | JoinTestType::NotEqual) {
+        let bound = bindings.get(test.beta_var).map(|value| &**value);
+        if let (Some(values), Some(Value::Multifield(bound))) =
+            (split.capture(test.alpha_slot), bound)
+        {
+            compare_values(values, bound.as_slice(), &mut cost);
+        }
+    }
+    cost
+}
+
 /// Whether some split of `fact` satisfies the plan and the join tests.
-/// The search is combinatorial, so every capture length it tries is
-/// charged before it runs, including those its tests reject; each step of a
-/// plan whose tests read a capture is also charged for copying and comparing
-/// one, as is a split whose join tests copy one.
+/// Bound join fields prune the search exactly as they do at runtime. What is
+/// left is still combinatorial, so every capture length it tries is charged
+/// before it runs, including those its tests reject. Each step of a plan whose
+/// tests read a capture is also charged for copying and comparing one, as is a
+/// split those tests copied one for. What a join reads to compare a capture with
+/// a bound multifield is charged at the next event of the search, so the search
+/// overruns its allowance by the comparisons of one step at most.
 fn any_sequence_match(
     fact: &Fact,
     bindings: Option<&crate::binding::BindingSet>,
@@ -459,26 +505,38 @@ fn any_sequence_match(
         split_cost
     };
     work.spend(split_cost)?;
-    let search = sequence.search(fact, &mut |event| {
-        let charged = match event {
-            SplitEvent::Step => work.spend(step_cost),
-            SplitEvent::Match(split) => {
-                let matched =
-                    crate::rete::evaluate_join_fields(|slot| split.get(slot), bindings, tests);
-                match work.spend(if split.copied_capture() { copy_cost } else { 0 }) {
-                    Ok(()) if matched => return ControlFlow::Break(Ok(true)),
-                    charged => charged,
-                }
+    // Comparison work since the last event. The filter can only reject a
+    // prefix, so the visitor and the end of the search report the limit.
+    let compared = std::cell::Cell::new(0_usize);
+    let search = sequence.search_with_prefix(
+        fact,
+        &mut |split, checked, complete| {
+            let Some(bindings) = bindings else {
+                return tests.is_empty();
+            };
+            crate::rete::ready_join_tests(split, checked, complete, tests).all(|test| {
+                let cost = capture_join_cost(split, bindings, test);
+                compared.set(compared.get().saturating_add(cost));
+                crate::rete::split_join_test_matches(split, bindings, test)
+            })
+        },
+        &mut |event| {
+            let (cost, next) = match event {
+                SplitEvent::Step => (step_cost, ControlFlow::Continue(())),
+                SplitEvent::Match(split) => (
+                    if split.copied_capture() { copy_cost } else { 0 },
+                    ControlFlow::Break(Ok(true)),
+                ),
+            };
+            match work.spend(compared.take().saturating_add(cost)) {
+                Ok(()) => next,
+                Err(error) => ControlFlow::Break(Err(error)),
             }
-        };
-        match charged {
-            Ok(()) => ControlFlow::Continue(()),
-            Err(error) => ControlFlow::Break(Err(error)),
-        }
-    });
+        },
+    );
     match search {
         ControlFlow::Break(result) => result,
-        ControlFlow::Continue(()) => Ok(false),
+        ControlFlow::Continue(()) => work.spend(compared.take()).map(|()| false),
     }
 }
 
@@ -2570,6 +2628,115 @@ mod tests {
             }],
         };
         assert!(sequence_tests_read_captures(&plan));
+    }
+
+    #[test]
+    fn bound_captures_prune_validation_and_charge_their_comparison() {
+        use crate::alpha::SlotIndex;
+        use crate::beta::{JoinTest, JoinTestType};
+        use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
+        let mut symbols = SymbolTable::new();
+        let relation = symbols
+            .intern_symbol("row", crate::StringEncoding::Ascii)
+            .unwrap();
+        let row = |fields: Vec<Value>| {
+            Fact::Ordered(crate::fact::OrderedFact {
+                relation,
+                fields: fields.into(),
+            })
+        };
+        let text = |byte: u8, length: usize| {
+            Value::String(crate::string::FerricString::Ascii(
+                vec![byte; length].into_boxed_slice(),
+            ))
+        };
+        let list = |fields: Vec<Value>| Value::Multifield(Box::new(fields.into_iter().collect()));
+        // (row $?whole) against a bound multifield.
+        let whole = SequencePattern {
+            segments: vec![SequenceSegment {
+                source: SequenceSource::Ordered,
+                fields: vec![SequenceField::Multi],
+            }],
+            tests: Vec::new(),
+        };
+        let variable = crate::binding::VarId(0);
+        let tests = [JoinTest {
+            alpha_slot: SlotIndex::Ordered(0),
+            beta_var: variable,
+            test_type: JoinTestType::Equal,
+        }];
+        let (a, b) = (|| text(b'a', 1600), || text(b'b', 1600));
+        let fact = row(vec![a(), a()]);
+        // Sizing the fact and viewing its only split.
+        let fixed = 2 * 1601 + 4;
+        for (bound, comparison, matched) in [
+            // 1,600 bytes are 25 blocks, plus one for the value.
+            (vec![a(), a()], 52, true),
+            (vec![a(), b()], 52, false),
+            // Nothing after the first difference is read.
+            (vec![b(), a()], 26, false),
+            (vec![text(b'a', 1599), a()], 1, false),
+            (vec![Value::Void, a()], 1, false),
+            (vec![list(vec![a()]), a()], 1, false),
+            // Nor anything of a list of another length.
+            (vec![a()], 0, false),
+        ] {
+            let mut bindings = crate::binding::BindingSet::new();
+            bindings.set(variable, crate::binding::ValueRef::new(list(bound)));
+            for (test_type, comparison, matched) in [
+                (JoinTestType::Equal, comparison, matched),
+                (JoinTestType::NotEqual, comparison, !matched),
+                (JoinTestType::LexEqual, 0, false),
+            ] {
+                let tests = [JoinTest {
+                    test_type,
+                    ..tests[0].clone()
+                }];
+                let run = |work: &mut Work| {
+                    any_sequence_match(&fact, Some(&bindings), &tests, &whole, work)
+                };
+                let mut work = Work(fixed + comparison);
+                assert_eq!(run(&mut work), Ok(matched));
+                assert_eq!(work.0, 0);
+                // A rejected comparison reports the limit too, never "no match".
+                assert_eq!(
+                    run(&mut Work(fixed + comparison - 1)).unwrap_err(),
+                    SnapshotValidationError::LimitExceeded("validation work")
+                );
+            }
+        }
+        // Nested values are compared one by one.
+        let mut cost = 0;
+        let nested = |last: Value| [list(vec![a(), last]), a()];
+        assert!(!compare_values(&nested(a()), &nested(b()), &mut cost));
+        assert_eq!(cost, 53);
+        assert!(compare_values(&nested(a()), &nested(a()), &mut cost));
+        assert_eq!(cost, 53 + 79);
+
+        // (row $? ?value $? $?): a rejected value prunes the later captures.
+        let member = SequencePattern {
+            segments: vec![SequenceSegment {
+                source: SequenceSource::Ordered,
+                fields: vec![
+                    SequenceField::Multi,
+                    SequenceField::Single,
+                    SequenceField::Multi,
+                    SequenceField::Multi,
+                ],
+            }],
+            tests: Vec::new(),
+        };
+        let tests = [JoinTest {
+            alpha_slot: SlotIndex::Ordered(1),
+            ..tests[0].clone()
+        }];
+        let mut bindings = crate::binding::BindingSet::new();
+        bindings.set(variable, crate::binding::ValueRef::new(Value::Integer(-1)));
+        let fact = row((0..200).map(Value::Integer).collect());
+        assert_eq!(
+            any_sequence_match(&fact, Some(&bindings), &tests, &member, &mut Work(3000)),
+            Ok(false)
+        );
     }
 
     #[test]

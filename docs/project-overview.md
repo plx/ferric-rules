@@ -26,8 +26,9 @@ The C handle has its own serialized-call contract (section 16.13 of
 [`compatibility.md`](compatibility.md)).
 
 Other workspace members: `examples/users-guide/*` (one crate per guide
-chapter), `tools/users-guide-sync` (checks that code in
-[`users-guide.md`](users-guide.md) matches those crates), and
+chapter, plus the site's published examples), `tools/users-guide-sync` (checks
+that code in [`users-guide.md`](users-guide.md), the site's getting-started page
+and its landing page matches those crates), and
 `tools/bindings-conformance-adapter` (Rust adapter for the cross-binding
 corpus).
 
@@ -137,7 +138,8 @@ that touch Rust crates or Cargo manifests (`scaling.yml`).
     `main`, where `compat-standalone.yml` runs the compatibility gate;
   - path-filtered: `scaling.yml` (Rust crates or manifests), `swift.yml`
     (the Swift binding, the crates beneath it, and the conformance corpus,
-    which it runs through the Rust and Swift adapters), and `site-check.yml` /
+    which it runs through the Rust and Swift adapters), and `site-check.yml`
+    (site checks, and the published examples against their crates) /
     `site-publish.yml` (`site/`);
   - weekly or manual: `benchmarks.yml`, and `dependency-update.yml` (refreshes
     every lockfile in one pull request on Monday and merges it on Thursday if
