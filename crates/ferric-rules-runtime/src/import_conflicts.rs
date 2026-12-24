@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 
 use ferric_rules_parser::{ModuleConstruct, SExpr, Span};
+use rustc_hash::FxHashSet;
 
 use crate::engine::Engine;
 use crate::loader::LoadError;
@@ -41,11 +42,10 @@ impl Engine {
         module: ModuleId,
         name: &str,
     ) -> bool {
-        let mut owners = self.defining_modules(construct, name);
-        if !owners.contains(&module) {
-            owners.push(module);
-        }
-        self.module_registry.sees_several(construct, name, &owners)
+        let mut owners: FxHashSet<_> = self.defining_modules(construct, name).into_iter().collect();
+        owners.insert(module);
+        self.module_registry
+            .any_sees_several(construct, name, &owners)
     }
 
     /// Refuse to define `name` in `module` if its imports or exports conflict.
@@ -162,13 +162,13 @@ impl Engine {
             .iter()
             .filter(|((kind, name), owners)| {
                 owners.len() > 1
-                    && self.module_registry.imported_owners(
+                    && self.module_registry.sees_several(
                         importer,
                         &module.imports,
                         IMPORTABLE[*kind],
                         name,
-                        owners,
-                    ) > 1
+                        &owners.iter().copied().collect(),
+                    )
             })
             .map(|((kind, name), owners)| (owners.iter().map(|owner| owner.0).min(), *kind, *name))
             .min();

@@ -5,7 +5,7 @@
 //! templates/constructs are visible across module boundaries.
 
 use ferric_rules_parser::{ImportSpec, ModuleSpec};
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 use std::collections::HashSet;
 
 /// Simple module identifier.
@@ -370,20 +370,23 @@ impl ModuleRegistry {
         visible
     }
 
-    /// How many of `owners`, the modules that define a construct, `imports`
-    /// reach. Like CLIPS, this counts each module once, whatever leads to it, and
-    /// not the importing one.
-    pub(crate) fn imported_owners(
+    /// Whether `importer`, with these `imports`, sees more than one of `owners`,
+    /// the modules that define a construct. Like CLIPS, this counts each module
+    /// once, whatever leads to it.
+    pub(crate) fn sees_several(
         &self,
         importer: Option<ModuleId>,
         imports: &[ImportSpec],
         construct_type: &str,
         construct_name: &str,
-        owners: &[ModuleId],
-    ) -> usize {
-        let mut visited: Vec<_> = importer.into_iter().collect();
+        owners: &FxHashSet<ModuleId>,
+    ) -> bool {
+        if imports.is_empty() {
+            return false;
+        }
+        let mut visited: FxHashSet<_> = importer.into_iter().collect();
+        let mut count = visited.intersection(owners).count();
         let mut pending: Vec<_> = imports.iter().collect();
-        let mut count = 0;
         while let Some(import) = pending.pop() {
             if !Self::spec_matches(&import.spec, construct_type, construct_name) {
                 continue;
@@ -396,11 +399,14 @@ impl ModuleRegistry {
             {
                 continue;
             }
-            visited.push(module);
+            visited.insert(module);
             count += usize::from(owners.contains(&module));
+            if count > 1 {
+                return true;
+            }
             pending.extend(&self.modules[&module].imports);
         }
-        count
+        false
     }
 
     /// The modules that `imports` lead to, whatever they name.
@@ -424,22 +430,21 @@ impl ModuleRegistry {
 
     /// Whether any module sees more than one of `owners`, the modules that
     /// define a construct.
-    pub(crate) fn sees_several(
+    pub(crate) fn any_sees_several(
         &self,
         construct_type: &str,
         construct_name: &str,
-        owners: &[ModuleId],
+        owners: &FxHashSet<ModuleId>,
     ) -> bool {
         owners.len() > 1
             && self.modules.iter().any(|(id, module)| {
-                let imported = self.imported_owners(
+                self.sees_several(
                     Some(*id),
                     &module.imports,
                     construct_type,
                     construct_name,
                     owners,
-                );
-                imported + usize::from(owners.contains(id)) > 1
+                )
             })
     }
 
