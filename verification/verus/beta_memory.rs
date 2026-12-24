@@ -141,7 +141,7 @@ pub proof fn lemma_os_remove<K>(s: Seq<K>, k: K)
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-/// Models `struct BetaMemory` (beta.rs:202), without the `id` and
+/// Models `struct BetaMemory` (beta.rs:138), without the `id` and
 /// `late_orders` fields.
 pub struct BetaMem {
     /// `tokens: OrderedSet<TokenId>`
@@ -204,7 +204,7 @@ pub open spec fn index_agrees_with(m: BetaMem, key: spec_fn(Tok, Var) -> Option<
         m.tokens.contains(t) && key(t, v) == Some(k)))
 }
 
-/// Models `BetaMemory::lookup_by_var` (beta.rs:286).
+/// Models `BetaMemory::lookup_by_var` (beta.rs:223).
 pub open spec fn lookup_by_var(m: BetaMem, v: Var, k: Key) -> Option<Seq<Tok>> {
     if has(m.var_indices, v, k) {
         Some(m.var_indices[v][k])
@@ -216,7 +216,7 @@ pub open spec fn lookup_by_var(m: BetaMem, v: Var, k: Key) -> Option<Seq<Tok>> {
 // ---------------------------------------------------------------------------
 // Operations
 // ---------------------------------------------------------------------------
-/// Models `BetaMemory::new` (beta.rs:222).
+/// Models `BetaMemory::new` (beta.rs:159).
 pub open spec fn new_mem() -> BetaMem {
     BetaMem {
         tokens: Seq::empty(),
@@ -225,7 +225,7 @@ pub open spec fn new_mem() -> BetaMem {
     }
 }
 
-/// Models `BetaMemory::insert` (beta.rs:293): `self.tokens.insert(t)`.
+/// Models `BetaMemory::insert` (beta.rs:230): `self.tokens.insert(t)`.
 pub open spec fn insert(m: BetaMem, t: Tok) -> BetaMem {
     if m.tokens.contains(t) {
         m
@@ -235,7 +235,7 @@ pub open spec fn insert(m: BetaMem, t: Tok) -> BetaMem {
 }
 
 /// `self.var_indices.entry(v).or_default().entry(k).or_default().push(t)`
-/// (beta.rs:308-313 and 245-250).
+/// (beta.rs:245-250 and 182-187).
 pub open spec fn push_entry(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, k: Key, t: Tok) -> Map<
     Var,
     Map<Key, Seq<Tok>>,
@@ -254,7 +254,7 @@ pub open spec fn push_entry(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, k: Key, t:
 }
 
 /// The `for &var_id in &self.indexed_vars` loop of `insert_indexed`
-/// (beta.rs:305-316), over `vars[i..]`.
+/// (beta.rs:242-253), over `vars[i..]`.
 pub open spec fn index_add(vi: Map<Var, Map<Key, Seq<Tok>>>, t: Tok, vars: Seq<Var>, i: int) -> Map<
     Var,
     Map<Key, Seq<Tok>>,
@@ -273,7 +273,7 @@ pub open spec fn index_add(vi: Map<Var, Map<Key, Seq<Tok>>>, t: Tok, vars: Seq<V
     }
 }
 
-/// Models `BetaMemory::insert_indexed` (beta.rs:301).
+/// Models `BetaMemory::insert_indexed` (beta.rs:238).
 pub open spec fn insert_indexed(m: BetaMem, t: Tok) -> BetaMem {
     if m.tokens.contains(t) {
         m
@@ -283,7 +283,7 @@ pub open spec fn insert_indexed(m: BetaMem, t: Tok) -> BetaMem {
     }
 }
 
-/// Models `BetaMemory::remove` (beta.rs:339).
+/// Models `BetaMemory::remove` (beta.rs:276).
 pub open spec fn remove(m: BetaMem, t: Tok) -> BetaMem {
     BetaMem {
         tokens: os_remove(m.tokens, t),
@@ -291,7 +291,7 @@ pub open spec fn remove(m: BetaMem, t: Tok) -> BetaMem {
     }
 }
 
-/// The loop body of `remove_indexed` for one variable (beta.rs:350-366).
+/// The loop body of `remove_indexed` for one variable (beta.rs:287-303).
 pub open spec fn index_remove_one(vi: Map<Var, Map<Key, Seq<Tok>>>, t: Tok, v: Var) -> Map<
     Var,
     Map<Key, Seq<Tok>>,
@@ -336,13 +336,13 @@ pub open spec fn index_remove(vi: Map<Var, Map<Key, Seq<Tok>>>, t: Tok, vars: Se
     }
 }
 
-/// Models `BetaMemory::remove_indexed` (beta.rs:347).
+/// Models `BetaMemory::remove_indexed` (beta.rs:284).
 pub open spec fn remove_indexed(m: BetaMem, t: Tok) -> BetaMem {
     let m1 = remove(m, t);
     BetaMem { var_indices: index_remove(m1.var_indices, t, m1.indexed_vars, 0), ..m1 }
 }
 
-/// Models `BetaMemory::clear` (beta.rs:420).
+/// Models `BetaMemory::clear` (beta.rs:479).
 pub open spec fn clear(m: BetaMem) -> BetaMem {
     BetaMem {
         tokens: Seq::empty(),
@@ -351,7 +351,7 @@ pub open spec fn clear(m: BetaMem) -> BetaMem {
     }
 }
 
-/// The backfill loop of `request_var_index` (beta.rs:245-261), over `tokens[i..]`.
+/// The backfill loop of `request_var_index` (beta.rs:182-198), over `tokens[i..]`.
 pub open spec fn backfill(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, tokens: Seq<Tok>, i: int) -> Map<
     Var,
     Map<Key, Seq<Tok>>,
@@ -370,7 +370,7 @@ pub open spec fn backfill(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, tokens: Seq<
     }
 }
 
-/// Models `BetaMemory::request_var_index` (beta.rs:238).
+/// Models `BetaMemory::request_var_index` (beta.rs:175).
 pub open spec fn request_var_index(m: BetaMem, v: Var) -> BetaMem {
     if m.indexed_vars.contains(v) {
         m
@@ -383,7 +383,7 @@ pub open spec fn request_var_index(m: BetaMem, v: Var) -> BetaMem {
     }
 }
 
-/// Models `BetaMemory::request_var_index_empty` (beta.rs:265); the `assert!`
+/// Models `BetaMemory::request_var_index_empty` (beta.rs:202); the `assert!`
 /// becomes a precondition.
 pub open spec fn request_var_index_empty(m: BetaMem, v: Var) -> BetaMem {
     if !m.indexed_vars.contains(v) {
@@ -393,7 +393,7 @@ pub open spec fn request_var_index_empty(m: BetaMem, v: Var) -> BetaMem {
     }
 }
 
-/// Models `BetaMemory::index_late_binding` (beta.rs:323) with the value that `t`
+/// Models `BetaMemory::index_late_binding` (beta.rs:260) with the value that `t`
 /// is about to gain for `v`.
 pub open spec fn index_late_binding(m: BetaMem, t: Tok, v: Var) -> BetaMem {
     if !m.indexed_vars.contains(v) {
@@ -704,7 +704,7 @@ pub proof fn lemma_index_remove(vi: Map<Var, Map<Key, Seq<Tok>>>, t: Tok, vars: 
     }
 }
 
-/// Models `SmallVec::retain(|tid| *tid != token_id)` (beta.rs:354): keeps
+/// Models `SmallVec::retain(|tid| *tid != token_id)` (beta.rs:291): keeps
 /// every other element, in order.
 pub open spec fn without(s: Seq<Tok>, t: Tok) -> Seq<Tok>
     decreases s.len(),
@@ -952,7 +952,7 @@ pub proof fn theorem_remove_indexed_index(m: BetaMem, t: Tok)
     }
 }
 
-/// Backfilling `v` over `tokens[i..]` (beta.rs:245-261) lists exactly the
+/// Backfilling `v` over `tokens[i..]` (beta.rs:182-198) lists exactly the
 /// tokens of `tokens[i..]` whose key for `v` is `k`, after what was already
 /// there, and leaves other variables alone.
 pub proof fn lemma_backfill(vi: Map<Var, Map<Key, Seq<Tok>>>, v: Var, tokens: Seq<Tok>, i: int)
