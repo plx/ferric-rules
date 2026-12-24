@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1760
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1761
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -297,7 +297,7 @@ that calls a function defined later. Ferric accepts it if a later form of the
 same load defines that function: it sets the caller aside and defines it right
 after that form, as if it had been written there. Nothing evaluated in between
 can use the caller, or a relation that only the caller names after the missing
-function. A previous deffunction of its name is dropped at once as for a
+function, but a `defmodule` can import it by name. A previous deffunction of its name is dropped at once as for a
 [rejected body](#rejected-redefinitions), and a rule set aside this way is
 installed after the rules it was written before. If another form defines the
 same deffunction, defrule or method while one is set aside, the newer definition
@@ -1790,6 +1790,7 @@ visibility, and focus-stack-driven execution.
 
 ```clp
 (defmodule SENSORS (export deftemplate reading))
+(deftemplate reading (slot value))
 (defmodule MAIN (import SENSORS deftemplate reading))
 ```
 

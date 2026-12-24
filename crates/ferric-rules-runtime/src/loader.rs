@@ -1318,7 +1318,7 @@ impl Engine {
                     load.result.globals.push(global);
                 }
                 Construct::Module(module) => {
-                    self.define_module(&module)?;
+                    self.define_module(&module, &load.forward)?;
                     load.result.modules.push(module);
                 }
                 Construct::Generic(generic) => self.load_generic(generic, load)?,
@@ -1330,7 +1330,11 @@ impl Engine {
 
     /// Define a module and make it current. A rejected definition changes
     /// neither the module it names nor the current one.
-    fn define_module(&mut self, module: &ModuleConstruct) -> Result<(), LoadError> {
+    fn define_module(
+        &mut self,
+        module: &ModuleConstruct,
+        forward: &ForwardReferences<'_>,
+    ) -> Result<(), LoadError> {
         if !self.module_registry.can_define(&module.name) {
             return Err(Self::compile_error_at(
                 &module.span,
@@ -1340,7 +1344,7 @@ impl Engine {
                 ),
             ));
         }
-        self.check_imports(module)?;
+        self.check_imports(module, forward)?;
         let id = self.module_registry.register(
             &module.name,
             module.exports.clone(),

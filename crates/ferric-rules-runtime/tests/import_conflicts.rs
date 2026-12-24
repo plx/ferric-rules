@@ -116,6 +116,42 @@ fn a_definition_that_waited_for_a_function_is_checked_again() {
 }
 
 #[test]
+fn a_function_that_waits_for_another_can_be_imported_by_name() {
+    // `A::f`, `A::h` and `B::g` call each other across modules, and `C` imports
+    // through `B`.
+    let mut engine = engine(
+        "(defmodule A (export ?ALL))
+         (deffunction A::f (?x) (B::g ?x))
+         (defmethod A::h ((?x INTEGER)) (B::g ?x))
+         (defmodule B (import A deffunction f) (import A defgeneric h) (export ?ALL))
+         (defmodule C (import B deffunction f))
+         (deffunction B::g (?x) (+ ?x 1))",
+    );
+    assert_eq!(print(&mut engine, "(f 1)"), "2");
+    engine
+        .load_str("(defmodule B2 (import A defgeneric h))")
+        .unwrap();
+    assert_eq!(print(&mut engine, "(h 2)"), "3");
+
+    // It has to be exported, and a rule that waits defines nothing to import.
+    for (export, import) in [("?NONE", "deffunction f"), ("?ALL", "deffunction r")] {
+        let mut engine = Engine::new(EngineConfig::default());
+        let source = format!(
+            "(defmodule A (export {export}))
+             (deffunction A::f () (g))
+             (defrule A::r => (g))
+             (defmodule B (import A {import}))
+             (deffunction A::g () 1)"
+        );
+        let errors = errors(&mut engine, &source);
+        assert!(
+            matches!(errors.as_slice(), [error] if error.contains("[MODULPSR1] Module A does not export")),
+            "{source}: {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn modules_that_do_not_see_each_other_share_the_facts_of_a_relation() {
     let mut engine = engine(
         "(defmodule A) (deffacts A::d (p 1))

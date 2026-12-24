@@ -16,6 +16,7 @@ use rustc_hash::FxHashSet;
 
 use crate::engine::Engine;
 use crate::evaluator::is_system_class;
+use crate::forward_references::ForwardReferences;
 use crate::loader::LoadError;
 use crate::modules::ModuleId;
 
@@ -122,12 +123,20 @@ impl Engine {
     }
 
     /// Whether `module` defines `name`, a construct of this kind, or imports it.
-    fn finds_construct(&self, module: ModuleId, construct: &str, name: &str) -> bool {
+    /// A function or method that waits for another function counts as defined.
+    fn finds_construct(
+        &self,
+        module: ModuleId,
+        construct: &str,
+        name: &str,
+        forward: &ForwardReferences<'_>,
+    ) -> bool {
         if construct == "defclass" {
             return is_system_class(name);
         }
         self.defining_modules(construct, name)
             .into_iter()
+            .chain(forward.modules_awaiting(construct, name))
             .any(|owner| {
                 self.module_registry
                     .is_construct_visible(module, owner, construct, name)
@@ -136,11 +145,15 @@ impl Engine {
 
     /// Refuse a defmodule that imports what is not there, or whose imports reach
     /// two definitions of one name.
-    pub(crate) fn check_imports(&self, module: &ModuleConstruct) -> Result<(), LoadError> {
+    pub(crate) fn check_imports(
+        &self,
+        module: &ModuleConstruct,
+        forward: &ForwardReferences<'_>,
+    ) -> Result<(), LoadError> {
         for import in &module.imports {
             self.module_registry
                 .validate_import(import, |module, construct, name| {
-                    self.finds_construct(module, construct, name)
+                    self.finds_construct(module, construct, name, forward)
                 })
                 .map_err(|message| Self::compile_error_at(&import.span, &message))?;
         }
