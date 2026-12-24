@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "suite_version": "1.7.0",
+  "suite_version": "1.8.0",
   "bindings": ["rust", "c", "go", "node", "python", "swift"],
   "cases": [
     {
