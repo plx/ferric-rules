@@ -4,6 +4,7 @@
 use super::activation_order_tests::{node, path, Network};
 use super::test_host::condition;
 use crate::alpha::AlphaMemoryId;
+use crate::SequenceField::{Multi, Single};
 use crate::{
     AtomKey, Comparison, ComparisonOp, CompilableCondition, CompilablePattern,
     ConflictResolutionStrategy, ConstantTest, ConstantTestType, ExpressionKey, ExpressionToken,
@@ -66,6 +67,36 @@ fn tested_member(network: &mut Network, tests: Vec<PatternTest>) -> CompilablePa
     path.nodes.insert(1, tested);
     pattern.walk = Some(Box::new(PatternWalk {
         tests: vec![vec![], tests, vec![]],
+        remaining: vec![],
+    }));
+    pattern
+}
+
+/// `(item ?x ? $?)`, or `(item ?x $? ?)`, which is the same pattern to CLIPS, with
+/// tests on `?x`.
+fn tested_first(
+    network: &mut Network,
+    capture_last: bool,
+    tests: Vec<PatternTest>,
+) -> CompilablePattern {
+    let mut pattern = tested_member(network, vec![]);
+    pattern.variable_slots[0].0 = SlotIndex::Ordered(0);
+    let sequence = pattern.sequence.as_mut().unwrap();
+    sequence.segments[0].fields = if capture_last {
+        vec![Single, Single, Multi]
+    } else {
+        vec![Single, Multi, Single]
+    };
+    let mut tested = node(1, None);
+    tested.ends_slot = true;
+    if !tests.is_empty() {
+        tested.tests = vec![ExpressionKey::new(ExpressionToken::Constant(
+            AtomKey::Integer(500),
+        ))];
+    }
+    pattern.path = Some(path(vec![tested]));
+    pattern.walk = Some(Box::new(PatternWalk {
+        tests: vec![tests],
         remaining: vec![],
     }));
     pattern
@@ -165,6 +196,48 @@ fn a_new_pattern_walks_the_present_facts_in_order() {
     network.install_conditions(2, &[positive(&item)]);
     assert_eq!(take_values(&mut network), []);
     assert_eq!(network.rules().len(), 2);
+}
+
+#[test]
+fn a_match_enters_all_layouts_of_its_pattern_in_one_turn() {
+    let mut network = network();
+    let [first, second] = [false, true].map(|capture_last| {
+        let limit = PatternTest::Constant(above(0, 1));
+        tested_first(&mut network, capture_last, vec![limit])
+    });
+    for (rule, pattern) in [(1, &first), (2, &second), (3, &first), (4, &second)] {
+        let tested = CompilablePattern {
+            conditions: vec![condition(rule)],
+            ..pattern.clone()
+        };
+        network.install_conditions(rule, &[exists(&tested)]);
+    }
+    // The second condition holds what the first one passes on before it can match,
+    // whichever layout the walk comes to first.
+    network.install_conditions(5, &[exists(&first), negated(&second)]);
+    network.install_conditions(6, &[exists(&second), negated(&first)]);
+    network
+        .host
+        .rete
+        .auto_focus_rules
+        .extend([RuleId(5), RuleId(6)]);
+    network.host.reset();
+    network.assert("item", &[2, 3]);
+    assert_eq!(network.rules(), [4, 3, 2, 1]);
+    assert_eq!(network.host.take_notices(), []);
+
+    // One test, and one error for all rules.
+    let relation = network.symbols.intern_symbol("item", StringEncoding::Ascii);
+    let symbol = network.symbols.intern_symbol("a", StringEncoding::Ascii);
+    let fields = [Value::Symbol(symbol.unwrap()), Value::Integer(1)];
+    let facts = &mut network.host.facts;
+    let id = facts.assert_ordered(relation.unwrap(), fields.into_iter().collect());
+    network.host.assert(id);
+    let [(_, rules)] = &mut network.host.errors[..] else {
+        panic!("one test is one error");
+    };
+    rules.sort_unstable_by_key(|rule| rule.0);
+    assert_eq!(*rules, [1, 2, 3, 4, 5, 6].map(RuleId));
 }
 
 #[test]

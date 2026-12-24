@@ -13,7 +13,7 @@ use super::{
     JoinTest, JoinTestType, MatchHost, NetworkDrive, NodeId, PatternNodeId, Place, PredicateMatch,
     SlotIndex, SplitLengths, TestOutcome, Token, TokenId, ValueRef, VarId,
 };
-use crate::alpha::{check_field_test, field_test_error, AlphaNetwork, AlphaNode};
+use crate::alpha::{check_field_test, field_test_error, AlphaMemoryId, AlphaNode};
 use crate::comparison::non_number;
 use crate::pattern_walk::{
     place_of, Check, FieldView, Marker, WalkEnd, WalkNode, WalkPart, WalkTree, WalkedTest,
@@ -30,8 +30,8 @@ struct Level<'t> {
 }
 
 impl<H: MatchHost> NetworkDrive<H> {
-    /// Walk a fact through a tree and keep the matches it finds. They enter the
-    /// joins in turn with those of other patterns.
+    /// Walk a fact through a tree and keep the matches it finds. Those of the
+    /// arriving fact enter the joins in turn with those of other patterns.
     pub(super) fn walk_patterns(&mut self, tree: &WalkTree, fact_id: FactId) {
         let mut markers = SmallVec::<[Marker; 4]>::new();
         let mut place = Place::new();
@@ -86,9 +86,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                     continue;
                 }
             }
-            for end in &node.ends {
-                self.end_pattern(end, fact_id, &markers, &place);
-            }
+            self.end_patterns(&node.ends, fact_id, &markers, &place);
             if !node.children.is_empty() {
                 levels.push(Level {
                     nodes: &node.children,
@@ -177,47 +175,56 @@ impl<H: MatchHost> NetworkDrive<H> {
         TestOutcome::Pass
     }
 
-    /// Keep a match of a pattern and let it enter the joins in its `place`.
-    fn end_pattern(&mut self, end: &WalkEnd, fact_id: FactId, markers: &[Marker], place: &Place) {
-        let &WalkEnd {
-            memory, pattern, ..
-        } = end;
-        let outcome = self.run_checks(WalkPart::End(end), fact_id, markers);
-        if !outcome.passed() {
-            return;
+    /// Keep a match of the patterns that end at one node and let it enter the joins
+    /// in its `place`. Without an arriving fact, only keep it.
+    ///
+    /// These are one pattern to CLIPS, but each has a memory of its own, because
+    /// their fields have other places or they have tests that CLIPS drops.
+    fn end_patterns(
+        &mut self,
+        ends: &[WalkEnd],
+        fact_id: FactId,
+        markers: &[Marker],
+        place: &Place,
+    ) {
+        let mut accepted = SmallVec::<[(AlphaMemoryId, Option<SplitLengths>); 1]>::new();
+        for end in ends {
+            let outcome = self.run_checks(WalkPart::End(end), fact_id, markers);
+            if !outcome.passed() {
+                continue;
+            }
+            if end.checks.sequence.is_some() && !self.admits_listed_facts(1, |_| None) {
+                return;
+            }
+            let (rete, facts) = self.host.split();
+            let Some(entry) = facts.get(fact_id) else {
+                return;
+            };
+            let Some(view) = FieldView::new(&end.checks, &entry.fact, markers) else {
+                continue;
+            };
+            let lengths = view.lengths();
+            rete.alpha
+                .accept(end.memory, fact_id, &entry.fact, lengths.clone());
+            accepted.push((end.memory, lengths));
         }
-        let keeps_split = |alpha: &AlphaNetwork| {
-            let memory = alpha.get_memory(memory)?;
-            memory.walk.as_ref()?.plan.sequence.as_ref().map(|_| ())
-        };
-        if self.partial_match_limit.is_some()
-            && keeps_split(&self.alpha).is_some()
-            && !self.admits_listed_facts(1, |_| None)
-        {
-            return;
-        }
-        let (rete, facts) = self.host.split();
-        let Some(entry) = facts.get(fact_id) else {
+        let (Some(arriving), Some(end), false) =
+            (&mut self.arriving, ends.first(), accepted.is_empty())
+        else {
             return;
         };
-        let Some(view) = FieldView::new(&end.checks, &entry.fact, markers) else {
-            return;
-        };
-        let lengths = view.lengths();
-        rete.alpha
-            .accept(memory, fact_id, &entry.fact, lengths.clone());
-        if let Some(arriving) = &mut self.arriving {
-            arriving.place.clone_from(place);
-        }
+        arriving.place.clone_from(place);
         // Nodes that need no walk can be entered from the same pattern. They read
         // another memory, but take the match here too, in the order of all nodes.
+        let pattern = end.pattern;
         let turn = self.take_turn(pattern, place);
         let mut index = self.beta.patterns.node(pattern).subscribers.len();
         while index > 0 {
             index -= 1;
             let node = self.beta.patterns.node(pattern).subscribers[index];
-            if self.beta.pattern_entry(node) == Some((pattern, memory)) {
-                match &lengths {
+            let memory = self.beta.pattern_entry(node).map(|(_, memory)| memory);
+            if let Some((_, lengths)) = accepted.iter().find(|it| Some(it.0) == memory) {
+                match lengths {
                     Some(lengths) => self.right_activate_split(node, fact_id, lengths),
                     None => self.right_activate(node, fact_id),
                 }

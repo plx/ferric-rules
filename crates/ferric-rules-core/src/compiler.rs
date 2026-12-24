@@ -1342,9 +1342,11 @@ impl ReteCompiler {
             return Some(node);
         }
         // `(a $? ?)` is `(a ? $?)` to CLIPS. That their fields have other places
-        // does not matter to a rule that reads none of them.
+        // does not matter to a rule that reads none of them. Only a join hands its
+        // fields on.
         input.sequence.as_ref()?;
-        if !fields.is_empty() || !input.tests.is_empty() || key.matching.is_some() {
+        let reads = !input.tests.is_empty() || key.matching.is_some();
+        if reads || (!fields.is_empty() && matches!(key.kind, NodeKind::Join(_))) {
             return None;
         }
         let beta = &build.rete.beta;

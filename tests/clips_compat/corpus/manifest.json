@@ -20236,6 +20236,95 @@
         "test-ce",
         "retract"
       ]
+    },
+    {
+      "path": "modules/488_auto_focus_two_places_of_one_multifield.clp",
+      "level": "interaction",
+      "covers": [
+        "auto-focus",
+        "multifield",
+        "not",
+        "exists",
+        "test-ce",
+        "focus"
+      ],
+      "commands": [
+        "(printout t (get-focus-stack) crlf)",
+        "(assert (t (s 1 2)))",
+        "(printout t (get-focus-stack) crlf)",
+        "(run)",
+        "(assert (t (s 1)))",
+        "(printout t (get-focus-stack) crlf)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/488_places_of_one_multifield_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "breadth",
+        "multifield",
+        "template-slots",
+        "exists",
+        "not",
+        "test-ce"
+      ],
+      "strategy": "breadth",
+      "commands": [
+        "(run)",
+        "(assert (k 1))",
+        "(assert (l 2))",
+        "(assert (m 2))",
+        "(assert (n 2))",
+        "(assert (t (s 1 2) (m 1 2)))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/488_one_constraint_beside_other_slots.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "multifield",
+        "template-slots",
+        "deffunction",
+        "exists",
+        "not",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(reset)",
+        "(run)",
+        "(assert (t (m 5 1)))",
+        "(assert (t (m 1 b)))",
+        "(assert (t (s 1) (m 2 3)))",
+        "(run)"
+      ],
+      "resets": 0
+    },
+    {
+      "path": "patterns/479_gap_join_shared_across_places_of_a_multifield_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "breadth",
+        "multifield",
+        "shared-beta"
+      ],
+      "strategy": "breadth",
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/479"
+        ],
+        "summary": "Activation order: CLIPS takes `(item ? $?)` and `(item $? ?x)` for one pattern, so the rules share a join and the turn of the oldest one. In Ferric a rule that binds a field of a joined pattern, or has a test CE for it, has a join of its own unless the `$?` is in the same place.",
+        "observed": {
+          "phase": "complete",
+          "output": "unread\nlast 1\ntested\nany\n",
+          "diagnostics": []
+        }
+      }
     }
   ]
 }

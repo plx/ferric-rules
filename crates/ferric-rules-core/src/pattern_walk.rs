@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use smallvec::SmallVec;
 
-use crate::alpha::{get_slot_value, AlphaMemoryId, ConstantTest, SlotIndex};
+use crate::alpha::{get_slot_value, AlphaMemoryId, ConstantTest, ConstantTestType, SlotIndex};
 use crate::beta::RuleId;
 use crate::binding::VarId;
 use crate::fact::Fact;
@@ -77,6 +77,70 @@ impl PatternWalk {
 pub(crate) enum WalkTest {
     Constant(ConstantTest),
     Expression(ExpressionKey),
+}
+
+impl WalkTest {
+    /// Whether tests of two plans are one test to CLIPS, which is the case if they
+    /// read the same field constraints. The plans can number these differently.
+    fn all_agree(
+        (tests, plan): (&[Self], Option<&SequencePattern>),
+        (others, other_plan): (&[Self], Option<&SequencePattern>),
+    ) -> bool {
+        let same_field = |field, other_field| {
+            let place = constraint_place(plan, field);
+            place.is_some() && place == constraint_place(other_plan, other_field)
+        };
+        tests.len() == others.len()
+            && tests.iter().zip(others).all(|pair| match pair {
+                (Self::Constant(test), Self::Constant(other)) => {
+                    is_same_test(test, other, &same_field)
+                }
+                (test, other) => test == other,
+            })
+    }
+}
+
+/// Whether two tests are the same if `same_field` pairs the fields they read.
+fn is_same_test(
+    test: &ConstantTest,
+    other: &ConstantTest,
+    same_field: &impl Fn(SlotIndex, SlotIndex) -> bool,
+) -> bool {
+    use ConstantTestType::{Any, CompareSlot, EqualSlot, NotEqualSlot};
+    let same_branch = |branch: &[ConstantTest], other: &[ConstantTest]| {
+        let mut pairs = branch.iter().zip(other);
+        branch.len() == other.len() && pairs.all(|(a, b)| is_same_test(a, b, same_field))
+    };
+    same_field(test.slot, other.slot)
+        && match (&test.test_type, &other.test_type) {
+            (EqualSlot(a), EqualSlot(b)) | (NotEqualSlot(a), NotEqualSlot(b)) => same_field(*a, *b),
+            (CompareSlot(comparison, a), CompareSlot(other, b)) => {
+                comparison == other && same_field(*a, *b)
+            }
+            (Any(a), Any(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_branch(a, b))
+            }
+            (a, b) => a == b,
+        }
+}
+
+/// The slot of the fact and the place among its constraints that a selector of a
+/// plan stands for. Without a plan, selectors name physical fields.
+fn constraint_place(plan: Option<&SequencePattern>, selector: SlotIndex) -> Option<(usize, usize)> {
+    let (SlotIndex::Ordered(mut index) | SlotIndex::Template(mut index)) = selector;
+    let Some(plan) = plan else {
+        return Some(match selector {
+            SlotIndex::Ordered(field) => (0, field),
+            SlotIndex::Template(slot) => (slot, 0),
+        });
+    };
+    for segment in &plan.segments {
+        if index < segment.fields.len() {
+            return Some((segment.source.slot(), index));
+        }
+        index -= segment.fields.len();
+    }
+    None
 }
 
 impl From<&PatternTest> for WalkTest {
@@ -357,7 +421,10 @@ impl WalkTree {
             let same = level[start..]
                 .iter()
                 .take_while(|node| node.step.shape.number == step.shape.number)
-                .position(|node| node.step.tests == step.tests);
+                .position(|node| {
+                    let known = (&node.step.tests[..], node.checks.sequence.as_deref());
+                    WalkTest::all_agree(known, (&step.tests, sequence.map(Arc::as_ref)))
+                });
             let position = if let Some(offset) = same {
                 start + offset
             } else {
@@ -505,4 +572,56 @@ pub(crate) fn place_of(node: &WalkNode, length: usize) -> impl Iterator<Item = R
             .places_length
             .then_some(Reverse(length as u64)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
+    use crate::value::AtomKey;
+
+    #[test]
+    fn plans_can_number_the_fields_of_one_test_differently() {
+        let plan = |slots: &[usize]| SequencePattern {
+            segments: slots
+                .iter()
+                .map(|&slot| SequenceSegment {
+                    source: SequenceSource::TemplateScalar(slot),
+                    fields: vec![SequenceField::Single],
+                })
+                .collect(),
+            tests: vec![],
+        };
+        // Slot 2 is the second field of one plan and the third one of the other, as
+        // slot 0 is the first and the second.
+        let (short, long) = (plan(&[0, 2]), plan(&[1, 0, 2]));
+        let agree = |build: &dyn Fn(usize, usize) -> ConstantTestType, fields: [usize; 4]| {
+            let test = |slot, other| {
+                WalkTest::Constant(ConstantTest {
+                    slot: SlotIndex::Template(slot),
+                    test_type: build(slot, other),
+                })
+            };
+            let [slot, other, long_slot, long_other] = fields;
+            WalkTest::all_agree(
+                (&[test(slot, other)], Some(&short)),
+                (&[test(long_slot, long_other)], Some(&long)),
+            )
+        };
+        let same_slot = |_, other| ConstantTestType::EqualSlot(SlotIndex::Template(other));
+        let either = |slot, other| {
+            let test = |test_type| ConstantTest {
+                slot: SlotIndex::Template(slot),
+                test_type,
+            };
+            let one = ConstantTestType::Equal(AtomKey::Integer(1));
+            ConstantTestType::Any(vec![vec![test(one)], vec![test(same_slot(slot, other))]])
+        };
+        for build in [&same_slot as &dyn Fn(usize, usize) -> _, &either] {
+            assert!(agree(build, [1, 0, 2, 1]));
+            assert!(!agree(build, [1, 0, 1, 0]));
+            assert!(!agree(build, [1, 0, 2, 0]));
+            assert!(!agree(build, [2, 0, 3, 1]), "neither plan has the field");
+        }
+    }
 }

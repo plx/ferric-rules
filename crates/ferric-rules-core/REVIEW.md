@@ -157,6 +157,10 @@ regressions, and they rarely show up in a small test.
   `replay_facts` sends the facts through the new pattern nodes one by one, and no
   join may see a match of a new pattern before that, although its alpha memory
   can hold the fact already. Tests should assert facts _before_ loading the rule.
+- **One turn for a pattern node.** A match enters all nodes below a pattern node in
+  one turn, newest first, whichever of the node's alpha memories they read
+  (`end_patterns`, `enter_pattern`). Every memory must hold it before the first
+  node is entered.
 - **Per-fact or per-token loops.** Check new loops against
   `crates/ferric-rules/tests/scaling_tests.rs`. Those tests are `#[ignore]`, but
   the `scaling.yml` workflow runs `just scaling-check` on PRs to `main` that

@@ -37,7 +37,7 @@ pub enum SequenceSource {
 
 impl SequenceSource {
     /// The slot that supplies the sequence. An ordered fact is slot 0.
-    fn slot(self) -> usize {
+    pub(crate) fn slot(self) -> usize {
         match self {
             Self::Ordered => 0,
             Self::TemplateSlot(index) | Self::TemplateScalar(index) => index,

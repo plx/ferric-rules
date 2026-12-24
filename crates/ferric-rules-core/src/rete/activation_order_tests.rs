@@ -586,6 +586,11 @@ fn reset_groups_leading_negations_by_their_structure() {
     let some = fields(&[single, multi], path(vec![node(1, None)]));
     // `(a $? ?)` accepts what `(a ? $?)` does, and CLIPS treats them alike.
     let some_reversed = fields(&[multi, single], path(vec![node(1, None)]));
+    let x = network.symbols.intern_symbol("x", StringEncoding::Ascii);
+    let some_named = CompilablePattern {
+        variable_slots: vec![(SlotIndex::Ordered(1), x.unwrap())],
+        ..some_reversed.clone()
+    };
     let pair = fields(&[single, single], path(vec![node(2, None)]));
     let any = fields(
         &[multi],
@@ -617,6 +622,8 @@ fn reset_groups_leading_negations_by_their_structure() {
         ncc(vec![positive(&b), ncc(vec![positive(&c)]), negated(&pair)]),
         // As rule 14.
         ncc(vec![positive(&b), ncc(vec![positive(&c), negated(&pair)])]),
+        // As rule 1, because a negation hands no field on.
+        negated(&some_named),
     ];
     for (id, condition) in (1..).zip(rules) {
         network.install_conditions(id, &[condition]);
@@ -624,7 +631,7 @@ fn reset_groups_leading_negations_by_their_structure() {
     network.host.reset();
     assert_eq!(
         network.rules(),
-        [16, 15, 17, 14, 13, 12, 11, 9, 10, 8, 7, 6, 5, 3, 2, 4, 1]
+        [16, 15, 17, 14, 13, 12, 11, 9, 10, 8, 7, 6, 5, 3, 2, 18, 4, 1]
     );
     network.host.rete.debug_assert_consistency();
 }

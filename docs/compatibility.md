@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1837
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1841
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -51,8 +51,9 @@ permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
 twelve record CLIPS defects that Ferric does not copy (see
 [CLIPS 6.30 condition defects](#clips-630-condition-defects)), two record
-[expansions](#multifield-functions) that CLIPS handles wrongly, and one records what an
-[evaluation error](#rhs-evaluation-errors) leaves behind:
+[expansions](#multifield-functions) that CLIPS handles wrongly, one records what an
+[evaluation error](#rhs-evaluation-errors) leaves behind, and one records an order of
+activations (see [Activation Ordering Contract](#activation-ordering-contract)):
 
 | Area | Difference from CLIPS 6.30 | Cases |
 |------|----------------------------|-------|
@@ -751,6 +752,15 @@ constraint `(b ?y&:(> ?y ?x))` is the same as `(b ?y) (test (> ?y ?x))`, and
 consecutive test CEs are the same as one `and` of them, but `(> ?y ?x)` and
 `(< ?x ?y)` are different tests. Of the rules that share a join, the newest is
 visited first.
+
+There is one exception. If a slot has a single `$?` or `$?x`, CLIPS does not see
+where it stands among fields without a constraint, so `(a ? $?)` and `(a $? ?x)`
+are one pattern. Rules that place it differently share a join in Ferric only if the
+later one binds no variable in the pattern, unless it only says `not` or `exists` of
+it, has no test CE for it, and constrains no field except by constants before the
+`$?`. Otherwise that rule has a join of its own and takes its own turn, not that of
+the older rule
+(`patterns/479_gap_join_shared_across_places_of_a_multifield_breadth`).
 
 `(exists (a) (b))` and the double negation `(not (not (and (a) (b))))` are one
 condition, which the first result of the conjunction satisfies and the loss of

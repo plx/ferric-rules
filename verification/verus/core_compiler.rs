@@ -27,7 +27,7 @@
 //!   - the error list is exactly the in-order list of per-node diagnostics
 //!     (`top_errors`), all of kind E0005, and acceptance implies every NCC at
 //!     every depth is non-empty (the `debug_assert!` in `group_node`,
-//!     compiler.rs:1618).
+//!     compiler.rs:1620).
 //! * `validate_pattern_structure` (compiler.rs:1102): the variable-reuse loop
 //!   over a hash map reports a diagnostic exactly when the most recent earlier
 //!   binding of the same variable used a different slot, and reports none at
@@ -62,7 +62,7 @@
 //!   owner lookup, test-by-test walk, entry match) returns `Ok` on every state
 //!   produced by any sequence of `ensure_alpha_path` calls.
 //! * Beta-node sharing (`join_node`, `quantified_node`, `predicate_node` and
-//!   `group_node`, compiler.rs:1426/1545/1627/1653, interleaved with the creation of
+//!   `group_node`, compiler.rs:1428/1545/1627/1653, interleaved with the creation of
 //!   nodes that are never shared): `shared_wf` states that node ids are distinct and
 //!   allocated, cached keys and cached nodes are distinct, each cached node is what
 //!   its key describes, and every node that can be shared is cached; it holds for
@@ -142,7 +142,7 @@
 //!   snapshot/kani_proofs.rs check the production code on bounded inputs.
 //! * Beta-node sharing is modeled at the level of keys only. Not modeled are two
 //!   exceptions to it: `shared_node` also finds a node whose sequence plan differs
-//!   if the rule reads nothing of the pattern, and `has_room` makes a rule with tens
+//!   if the rule reads nothing of the pattern (nor hands on what it binds), and `has_room` makes a rule with tens
 //!   of thousands of variables create a join of its own, which the snapshot check
 //!   allows. Nor are the contents of beta nodes (tests, bindings, late bindings,
 //!   memories, children), `remove_rules` cache remapping, backfill, memory indexes,
@@ -798,7 +798,7 @@ pub open spec fn top_member_ok(c: CondM) -> bool {
 }
 
 /// Every NCC at every depth has at least one subcondition (the
-/// `debug_assert!` in `group_node`, compiler.rs:1618).
+/// `debug_assert!` in `group_node`, compiler.rs:1620).
 pub open spec fn nccs_nonempty(c: CondM) -> bool
     decreases c, 1nat,
 {
@@ -1151,7 +1151,7 @@ fn single_node(beta: &mut BetaM, hit: bool)
     }
 }
 
-/// Models the node allocations of `group_node` (compiler.rs:1618): those of the
+/// Models the node allocations of `group_node` (compiler.rs:1620): those of the
 /// subnetwork, then the NCC node and its partner, unless another rule has them.
 fn group_node(beta: &mut BetaM, subconditions: &Vec<CondM>, hits: &Vec<bool>, hit: bool)
     requires
@@ -2766,7 +2766,7 @@ fn create_other_node(b: &mut BetaNetM, Ghost(c): Ghost<Seq<(NodeKeyM, u32)>>) ->
 }
 
 /// Models what `join_node`, `quantified_node`, `predicate_node` and `group_node`
-/// (compiler.rs:1426/1545/1627/1653) do with the cache: the node that is cached
+/// (compiler.rs:1428/1545/1627/1653) do with the cache: the node that is cached
 /// under the key, or a new one, which the cache then lists. `matching` and
 /// `passing` say whether this rule has tests for the host. The keys that
 /// `test_key` makes exist whenever there are such tests.
