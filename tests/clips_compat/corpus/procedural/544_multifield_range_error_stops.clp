@@ -1,0 +1,16 @@
+(deffunction without (?list ?from ?to)
+   (printout t "in")
+   (bind ?list (delete$ ?list ?from ?to))
+   (printout t " out" crlf)
+   ?list)
+(defrule shorten
+   (declare (salience 10))
+   (items $?items)
+   =>
+   (printout t "before" crlf)
+   (printout t (without ?items 2 3) crlf)
+   (printout t (without ?items 2 4) crlf)
+   (printout t "after" crlf))
+(defrule later (items $?) => (printout t "later" crlf))
+(defrule matched (count ?n) (test (neq (insert$ (create$ a) ?n b) c)) => (printout t "matched " ?n crlf))
+(deffacts data (items a b c))

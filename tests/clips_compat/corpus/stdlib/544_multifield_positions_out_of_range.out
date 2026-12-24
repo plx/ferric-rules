@@ -1,0 +1,25 @@
+delete ()(a)
+delete past the end
+[MULTIFUN1] Multifield index range 1..5 out of range 1..2 in function delete$.
+delete from zero
+[MULTIFUN1] Multifield index range 0..1 out of range 1..2 in function delete$.
+delete backwards
+[MULTIFUN1] Multifield index range 2..1 out of range 1..2 in function delete$.
+delete nothing
+[MULTIFUN1] Multifield index 1 out of range 1..0 in function delete$.
+replace (x)(a)
+replace backwards
+[MULTIFUN1] Multifield index range 2..1 out of range 1..2 in function replace$.
+replace past the end
+<3><3><x><y>[MULTIFUN1] Multifield index 3 out of range 1..2 in function replace$.
+replace a symbol
+[ARGACCES5] Function replace$ expected argument #1 to be of type multifield
+insert (x a b)(a b x)
+insert at zero
+[MULTIFUN1] Multifield index 0 out of range 1..3 in function insert$.
+insert at a fraction
+<x>[MULTIFUN1] Multifield index 0 out of range 1..3 in function insert$.
+subseq (a b)()nilnil
+replace members (x b)
+replace members again
+[MULTIFUN1] Multifield index range 3..2 out of range 1..3 in function replace-member$.

@@ -263,6 +263,9 @@ These used to load, and such rules could fire. CLIPS rejects them too:
   wording of CLIPS now.
 - A deftemplate with two slots of one name (`[PRNTUTIL5]`). Its facts used to have
   both.
+- A slot whose `type` names a kind of value twice, such as `(type INTEGER INTEGER)` or
+  `(type NUMBER INTEGER)`, and `?none` or `?derive` for `(default ?NONE)` or
+  `(default ?DERIVE)` (`[PRNTUTIL2]`).
 - A `switch` with two cases of one expression (`[PRCDRPSR3]`), an `assert` without a
   fact, a `bind` without a variable (`[PRNTUTIL2]`), and a condition that binds the
   member of a surrounding fact query (`[FACTQPSR3]`).
@@ -809,7 +812,10 @@ Snapshots do not contain it.
 `InterpretErrorKind` has new variants: `ReservedName` for a relation or deftemplate
 with the name of a conditional element, `FunctionName` for a call that does not start
 with a symbol, `ExpectedExpression` for an operand that is none, and
-`DuplicateQueryMember`. Exhaustive matches must handle them. `ModuleConstruct` has a
+`DuplicateQueryMember`. Exhaustive matches must handle them. The kind stays
+`InvalidStructure` where CLIPS does not look for just a call or an operand: for a field
+or slot of a fact, an action of a form such as `if`, the target of a `bind`, and a loop
+bound or list such as `(5)`. `ModuleConstruct` has a
 new field, `export_spans`, with the place of each export.
 
 `interpret_constructs_with` and `interpret_action_expr_with` take a function that
@@ -854,7 +860,8 @@ silent before and still return the same values:
 
 - `assert-string` of a fact that CLIPS refuses when it reads it, such as one with an
   unknown function, an unknown slot or a slot given twice, prints the error and
-  returns `FALSE`. Only a syntax error or a local variable still stops the rule.
+  returns `FALSE`. Only a syntax error, a local variable or an error among the actions
+  of a fact query still stops the rule.
 
 ## Pre-1.0 results that changed
 
@@ -875,6 +882,11 @@ silent before and still return the same values:
 - An ordered fact may have the name of a deftemplate that its module does not see,
   also one that the host asserts, for which the current module counts. It used to be
   rejected.
+- `delete$` and `replace$` with a range that is not within the multifield, and
+  `insert$` at a position below 1, are errors that stop the rule (`[MULTIFUN1]`).
+  They used to change the fields that exist, or none: `(delete$ (create$ a b) 1 5)`
+  returned `()`. Test the length first, or take the fields to keep with `subseq$`,
+  which still accepts any range.
 
 ## Pre-1.0 retract targets
 
@@ -1311,6 +1323,12 @@ use `SlotConstraints::default()` when unconstrained. `DefaultValue` has new
 `Expressions(Vec<ActionExpr>)` and `Dynamic(Vec<ActionExpr>)` variants;
 exhaustive consumers must handle them without treating dynamic expressions
 as definition-time values.
+
+A default of a single-field slot that is not one value, such as `(default)`,
+`(default 1 2)` or `(default (create$ 1))`, is now found by the loader and no longer by
+the parser. It is a `LoadError::Compile` instead of a `LoadError::Interpret`, and a
+compile error instead of a parse error in the bindings. The parser returns such a
+default as `DefaultValue::Expressions` or `DefaultValue::Dynamic`.
 
 Ferric retains primitive `(type ...)` unions, `allowed-symbols`,
 `allowed-strings`, `allowed-lexemes`, `allowed-integers`, `allowed-floats`,

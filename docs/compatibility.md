@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1782
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1790
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -846,6 +846,9 @@ activation order and the blocker history used for future activations.
 | `find-fact` | Find first matching fact |
 | `find-all-facts` | Find all matching facts |
 
+An action can also be a constant or a variable, as in the body of a callable. It
+has no effect, but an undefined variable is an error.
+
 `assert`, `retract`, `modify`, `duplicate`, `halt`, `focus`, `reset`, and
 `clear` also work as expressions and in deffunction/method bodies. Effects
 happen as their expressions are evaluated. `focus` evaluates and pushes its
@@ -955,6 +958,14 @@ An action that exceeds the [limit on partial matches](#limit-on-partial-matches)
 the host has set one, is the exception: it empties the agenda, and the engine must be
 reset or cleared.
 
+Ferric leaves out the failing action, while CLIPS 6.30 completes it with a substitute
+value for what failed before it stops the rule. In CLIPS,
+`(modify ?f (tags (delete$ ?tags 1 5)))` with only two tags empties the slot, an
+`assert` still adds its fact, an ordered one without any fields, and a `bind` still sets
+its global. In Ferric the facts and the global stay as they were. Only a `bind` of a
+global to several values, of which one fails, sets it to `()` as in CLIPS. See
+[`(reset)`](#semantics) for facts of a `deffacts`.
+
 An action error does not set the engine's persistent halt flag. `step()` still
 returns the processed activation and exposes the diagnostic without consuming
 the next activation.
@@ -1008,16 +1019,22 @@ floats and positive from negative floating zero. `allowed-values` also covers
 instance-name literals; fact addresses are outside its literal whitelist.
 Overlapping attributes, incompatible types, reversed bounds, and invalid
 literal values are rejected. `?VARIABLE` removes the corresponding value or
-bound restriction, while duplicate and overlapping attributes remain invalid.
+bound restriction, while duplicate and overlapping attributes remain invalid. A
+`type` cannot name a kind of value twice, also not through `NUMBER` or `LEXEME`; a
+value may be repeated in an allowed list.
 
 As in CLIPS, loading checks what an `assert` in any construct, a `deffacts` or a
 `default-dynamic` attribute shows of a slot's value (`[CSTRNCHK1]`): its
 constants, the declared result types of its built-in calls, and the number of
 its fields. A call that returns a multifield, such as `create$`, may supply any
 number of fields of any value, so `(tags (create$ z))` loads even if the slot
-excludes `z`; in a single-field slot it is rejected (`[TMPLTDEF2]`). With a
-variable, or a call of unknown result, only the known fields count, so
-`(tags a b ?x)` cannot fit `(cardinality 0 1)`.
+excludes `z`; in a single-field slot it is rejected (`[TMPLTDEF2]`, or `[DEFAULT1]`
+for a default). With a variable, or a call of unknown result, only the known fields
+count, so `(tags a b ?x)` cannot fit `(cardinality 0 1)`. A call with an `expand$`
+among its arguments is one of unknown result: a single-field slot with
+`(default-dynamic (create$ (expand$ ?*values*)))` loads, and a fact that needs this
+default is an error (`[TMPLTFUN2]`). That also goes for `assert-string`, where CLIPS
+6.30 stores the multifield in the single-field slot and may crash later.
 
 Ferric checks every complete value again when a fact is asserted, modified or
 duplicated. CLIPS 6.30 does so only after `(set-dynamic-constraint-checking
@@ -2192,7 +2209,7 @@ load error.
 | `nth$` | Get nth element (1-indexed), `nil` if absent | `(nth$ 2 (create$ a b c))` => `b` |
 | `member$` | Find element position or contiguous subsequence range | `(member$ b (create$ a b c))` => `2` |
 | `subsetp` | Subset test | `(subsetp (create$ a) (create$ a b))` => `TRUE` |
-| `insert$` | Insert values at position | `(insert$ (create$ a c) 2 b)` => `(a b c)` |
+| `insert$` | Insert values before a position, or after the last field | `(insert$ (create$ a c) 2 b)` => `(a b c)` |
 | `delete$` | Remove range (1-indexed, inclusive) | `(delete$ (create$ a b c) 2 2)` => `(a c)` |
 | `replace$` | Replace range with values | `(replace$ (create$ a b c) 2 2 x)` => `(a x c)` |
 | `first$` | First element as multifield | `(first$ (create$ a b c))` => `(a)` |
@@ -2202,7 +2219,12 @@ load error.
 | `replace-member$` | Replace matching fields or subsequences | `(replace-member$ (create$ a b a) x a)` => `(x b x)` |
 | `sort` | Stable predicate sort of scalar and multifield arguments | `(sort > (create$ 3 1 2))` => `(1 2 3)` |
 
-`nth$` returns `nil` for a position that is zero, negative or past the end.
+`nth$` returns `nil` for a position that is zero, negative or past the end, and
+`subseq$` the fields that exist between its two positions. For `delete$` and
+`replace$`, a position outside the multifield or an end before the beginning is an
+error (`[MULTIFUN1]`), which stops the rule: `(delete$ (create$ a b) 1 5)`. So is a
+position below 1 for `insert$`, which appends if the position is past the end. The
+action with such a call has [no effect](#rhs-evaluation-errors), unlike in CLIPS.
 `member$` returns an INTEGER for a single-field match and a `(start end)`
 pair for a longer contiguous one: `(member$ (create$ b c) (create$ a b c d))`
 is `(2 3)`.
@@ -2298,7 +2320,9 @@ As in CLIPS, `assert-string` prints a notice on `werror` and returns FALSE if it
 text calls an unknown function, names an unknown slot, gives one slot twice or a
 single-valued slot not one value, or has another error that CLIPS finds when it
 reads the fact. A syntax error (`[PRNTUTIL2]`), a local variable (`[PRNTUTIL6]`) and
-an error while the fields are evaluated stop the rule instead.
+an error while the fields are evaluated stop the rule instead. So does any error among
+the actions of a `do-for-fact`, `do-for-all-facts` or `delayed-do-for-all-facts` in the
+text, which CLIPS also reports as a syntax error of the query.
 
 Dynamic source uses the active module and does not capture surrounding local
 variables or method-chain state. Normal expression, source-size, and execution

@@ -377,7 +377,7 @@ fn dynamic_defaults_keep_literals_globals_and_lexical_loop_query_forms() {
 }
 
 #[test]
-fn conflicting_defaults_and_scalar_multifields_reject_before_evaluation() {
+fn conflicting_defaults_are_rejected() {
     for attributes in [
         "(default 1) (default 2)",
         "(default 1) (default-dynamic 2)",
@@ -390,21 +390,80 @@ fn conflicting_defaults_and_scalar_multifields_reject_before_evaluation() {
     ] {
         rejected(attributes, "default");
     }
-    for attributes in [
-        "(default)",
-        "(default 1 2)",
-        "(default (create$ 7))",
-        "(default-dynamic)",
-        "(default-dynamic 1 2)",
-        "(default-dynamic (create$ 7))",
+}
+
+#[test]
+fn a_type_cannot_name_a_value_kind_twice() {
+    for types in [
+        "INTEGER INTEGER",
+        "INTEGER NUMBER",
+        "NUMBER FLOAT",
+        "LEXEME LEXEME",
+        "STRING SYMBOL LEXEME",
+        "FACT-ADDRESS FACT-ADDRESS",
+        "INTEGER SYMBOL FLOAT INTEGER",
     ] {
-        let errors = interpret(&format!("(deftemplate p (slot x {attributes}))")).unwrap_err();
+        rejected(&format!("(type {types})"), "overlaps");
+    }
+    for types in [
+        "?VARIABLE ?VARIABLE",
+        "?VARIABLE INTEGER",
+        "INTEGER ?VARIABLE",
+    ] {
+        rejected(&format!("(type {types})"), "slot type");
+    }
+    assert_eq!(
+        slot("(type STRING NUMBER SYMBOL INSTANCE-NAME)")
+            .allowed_types
+            .map(|types| types.len()),
+        Some(5)
+    );
+}
+
+#[test]
+fn placeholders_can_be_repeated_but_not_spelled_in_lower_case() {
+    let free = slot("(allowed-integers ?VARIABLE ?VARIABLE)");
+    assert!(free.constraints.allowed_values.is_empty());
+    for attribute in [
+        "(allowed-integers ?VARIABLE 1)",
+        "(allowed-integers 1 ?VARIABLE)",
+        "(allowed-integers ?variable)",
+        "(type ?variable)",
+        "(range ?variable 1)",
+    ] {
+        rejected(attribute, "");
+    }
+    for attribute in ["(default ?none)", "(default ?derive)"] {
+        // The loader refuses the local variable.
         assert!(
-            errors
-                .iter()
-                .any(|error| error.to_string().contains("DEFAULT1")),
-            "{attributes}: {errors:?}"
+            matches!(slot(attribute).default, Some(DefaultValue::Expressions(_))),
+            "{attribute}"
         );
+    }
+}
+
+#[test]
+fn a_single_field_default_keeps_what_only_the_loader_can_count() {
+    for (attributes, count) in [
+        ("(default)", 0),
+        ("(default 1 2)", 2),
+        ("(default (create$ 7))", 1),
+        ("(default (create$ (expand$ (create$ 7))))", 1),
+    ] {
+        let Some(DefaultValue::Expressions(values)) = slot(attributes).default else {
+            panic!("{attributes}: expected expressions")
+        };
+        assert_eq!(values.len(), count, "{attributes}");
+    }
+    for (attributes, count) in [
+        ("(default-dynamic)", 0),
+        ("(default-dynamic 1 2)", 2),
+        ("(default-dynamic (create$ 7))", 1),
+    ] {
+        let Some(DefaultValue::Dynamic(values)) = slot(attributes).default else {
+            panic!("{attributes}: expected dynamic expressions")
+        };
+        assert_eq!(values.len(), count, "{attributes}");
     }
 }
 

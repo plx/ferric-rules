@@ -1,0 +1,82 @@
+(FLOAT INTEGER SYMBOL STRING)(FLOAT INTEGER SYMBOL STRING)
+(a b a 1 1.0 1)(FLOAT INTEGER SYMBOL STRING EXTERNAL-ADDRESS FACT-ADDRESS INSTANCE-ADDRESS INSTANCE-NAME)
+(3 3)(2 2)(nil nil)
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for type attribute.
+
+ERROR:
+(deftemplate MAIN::a1
+   (slot v (type INTEGER INTEGER 
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for type attribute.
+
+ERROR:
+(deftemplate MAIN::a2
+   (slot v (type NUMBER FLOAT 
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for type attribute.
+
+ERROR:
+(deftemplate MAIN::a3
+   (multislot v (type SYMBOL INTEGER LEXEME 
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for type attribute.
+
+ERROR:
+(deftemplate MAIN::a4
+   (slot v (type ?VARIABLE ?VARIABLE 
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for type attribute.
+
+ERROR:
+(deftemplate MAIN::a5
+   (slot v (type INTEGER ?VARIABLE 
+
+[PRNTUTIL5] The type attribute has already been parsed.
+
+ERROR:
+(deftemplate MAIN::a6
+   (slot v (type INTEGER) (type
+
+[PRNTUTIL5] The allowed-symbols attribute has already been parsed.
+
+ERROR:
+(deftemplate MAIN::a7
+   (slot v (allowed-symbols a) (allowed-symbols
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for allowed-symbols attribute.
+
+ERROR:
+(deftemplate MAIN::a8
+   (slot v (allowed-symbols ?VARIABLE a 
+
+[PRNTUTIL5] The cardinality attribute has already been parsed.
+
+ERROR:
+(deftemplate MAIN::a9
+   (multislot v (cardinality 1 2) (cardinality
+
+[PRNTUTIL5] The range attribute has already been parsed.
+
+ERROR:
+(deftemplate MAIN::a10
+   (slot v (range 1 2) (range
+
+[PRNTUTIL5] The default attribute has already been parsed.
+
+ERROR:
+(deftemplate MAIN::a11
+   (slot v (default 1) (default-dynamic
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for default attribute.
+
+ERROR:
+(deftemplate MAIN::a12
+   (slot v (default ?none
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for type attribute.
+
+ERROR:
+(deftemplate MAIN::a13
+   (slot v (default 1) (type SYMBOL SYMBOL 
+(initial-fact all pairs values free exact)

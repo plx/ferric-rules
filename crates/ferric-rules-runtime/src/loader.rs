@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
 
+use crate::builtin_validation::{supplied_fields, SuppliedFields};
 use crate::qualified_name::{parse_qualified_name, QualifiedName};
 
 use ferric_rules_core::{
@@ -2072,6 +2073,21 @@ impl Engine {
             }
             Ok(())
         };
+        // CLIPS counts the values once it has read them all, and evaluates them after.
+        // Of a call it knows the declared result.
+        let check_count = |expressions: &[ActionExpr]| {
+            let one = matches!(expressions, [value] if supplied_fields(value) != SuppliedFields::Multifield);
+            if one || slot.slot_type == ferric_rules_parser::SlotType::Multi {
+                return Ok(());
+            }
+            Err(Self::compile_error_at(
+                &slot.span,
+                &format!(
+                    "[DEFAULT1] The default value for the single field slot `{}` must be a single field value",
+                    slot.name
+                ),
+            ))
+        };
         let value = match &slot.default {
             Some(DefaultValue::None) => Value::Void,
             Some(DefaultValue::Value(literal)) => self
@@ -2092,17 +2108,19 @@ impl Engine {
             Some(DefaultValue::Expressions(expressions)) => {
                 let compiled = self.prepare_default_expressions(expressions, module)?;
                 reject_self_reference(self, &compiled)?;
+                check_count(expressions)?;
                 self.evaluate_static_default(slot.slot_type, &slot.name, &compiled, module)
                     .map_err(|error| Self::compile_error_at(&slot.span, &error))?
             }
             Some(DefaultValue::Dynamic(expressions)) => {
-                let expressions = self.prepare_default_expressions(expressions, module)?;
-                reject_self_reference(self, &expressions)?;
+                let compiled = self.prepare_default_expressions(expressions, module)?;
+                reject_self_reference(self, &compiled)?;
+                check_count(expressions)?;
                 return Ok((
                     Value::Void,
                     Some(crate::templates::DynamicSlotDefault {
                         module,
-                        expressions,
+                        expressions: compiled,
                     }),
                 ));
             }
@@ -2843,7 +2861,7 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) fn validate_mutation_slots(call: &FunctionCall) -> Result<(), LoadError> {
+    fn validate_mutation_slots(call: &FunctionCall) -> Result<(), LoadError> {
         let reject = |detail: &str| Err(Self::compile_error_at(&call.span, detail));
         let mut seen = HashSet::new();
         for slot in call.args.iter().skip(1) {
@@ -3504,6 +3522,10 @@ impl Engine {
                     call,
                 ));
             } else {
+                // CLIPS has read the operand when it finds that its type is wrong.
+                if let Some(operand) = crate::builtin_validation::rejected_iteration_operand(expr) {
+                    self.validate_expression_query_structure(operand, current_module)?;
+                }
                 crate::builtin_validation::validate_iteration(expr)
                     .and_then(|()| self.duplicate_case(expr, current_module))
                     .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;

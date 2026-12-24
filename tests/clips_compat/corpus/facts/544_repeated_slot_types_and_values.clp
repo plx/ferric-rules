@@ -1,0 +1,5 @@
+(deftemplate all (slot v (type INTEGER FLOAT SYMBOL STRING)))
+(deftemplate pairs (slot v (type NUMBER LEXEME)))
+(deftemplate values (slot v (allowed-symbols a b a) (allowed-numbers 1 1.0 1)))
+(deftemplate free (slot v (type ?VARIABLE) (allowed-integers ?VARIABLE ?VARIABLE)))
+(deftemplate exact (multislot v (range 3 3) (cardinality 2 2)))

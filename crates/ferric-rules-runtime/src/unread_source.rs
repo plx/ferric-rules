@@ -44,8 +44,10 @@ use crate::Engine;
 /// An error that CLIPS finds while it reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ReadError {
-    /// A syntax error (PRNTUTIL2). In the text of `assert-string`, it stops the
-    /// evaluation, as an error does that is found later.
+    /// A syntax error (PRNTUTIL2), or another error that CLIPS turns into one, as
+    /// it does with every error among the actions of a fact query. In the text of
+    /// `assert-string`, it stops the evaluation, as an error does that is found
+    /// later.
     Syntax,
     /// Any other error, such as an unknown function or slot. `assert-string`
     /// prints what CLIPS says, if that is known here, and returns FALSE.
@@ -95,7 +97,9 @@ impl Engine {
         module: ModuleId,
         end: usize,
     ) -> Option<ReadError> {
-        let (end, error) = self.first_read_error(source, module, end);
+        // An error that CLIPS finds when it has read an item, such as a call, counts at
+        // its end, which can be where the next one starts.
+        let (end, error) = self.first_read_error(source, module, end.saturating_add(1));
         self.declare_relations_until(source, module, end)
             .map_or_else(|(_, refused)| refused, |()| error)
     }
@@ -216,6 +220,25 @@ fn is_qualified(relation: &str) -> bool {
     relation.contains("::")
 }
 
+/// Whether `offset` is among the actions of a fact query. After any error there, CLIPS
+/// also reports a syntax error of the query.
+pub(crate) fn is_in_query_actions(expression: &ActionExpr, offset: usize) -> bool {
+    let mut pending = vec![expression];
+    while let Some(expression) = pending.pop() {
+        let Span { start, end, .. } = expression_span(expression);
+        if !(start.offset..end.offset).contains(&offset) {
+            continue;
+        }
+        if let ActionExpr::QueryAction { query, .. } = expression {
+            if offset >= expression_span(query).end.offset {
+                return true;
+            }
+        }
+        expression.push_children(&mut pending);
+    }
+    false
+}
+
 /// Whether CLIPS knows that the value of an expression is a multifield.
 fn is_multifield(expression: &ActionExpr) -> bool {
     matches!(expression, ActionExpr::Variable(name, _) if name.starts_with("$?"))
@@ -255,6 +278,13 @@ impl<'a> Reader<'a> {
     /// Ferric does, or that its text cannot have.
     fn refuse_unworded_at(&mut self, offset: usize) {
         self.stop_at(offset, ReadError::Refused(None));
+    }
+
+    fn refuse_supplied_slot(&mut self, offset: usize, slot: &str) {
+        self.refuse_at(
+            offset,
+            &format!("[PRNTUTIL5] The slot {slot} has already been parsed."),
+        );
     }
 
     fn syntax_error_at(&mut self, offset: usize) {
@@ -511,6 +541,11 @@ impl<'a> Reader<'a> {
                 (members.cloned().collect(), true)
             }
             _ => {
+                for expression in operands {
+                    self.expression(expression, operand);
+                }
+                // CLIPS has read the operand or case then, so that an error in it
+                // comes first.
                 if let Some(operand) =
                     crate::builtin_validation::rejected_iteration_operand(expression)
                 {
@@ -518,9 +553,6 @@ impl<'a> Reader<'a> {
                 }
                 if let Err((case, text)) = self.engine.duplicate_case(expression, self.module) {
                     self.refuse_at(case.end.offset, &text);
-                }
-                for expression in operands {
-                    self.expression(expression, operand);
                 }
                 match expression {
                     ActionExpr::LoopForCount { var_name, .. } => {
@@ -535,12 +567,16 @@ impl<'a> Reader<'a> {
         let outer = self.fixed.len();
         let end = expression_span(expression).end.offset;
         self.fixed.extend(fixed.into_iter().map(|name| (name, end)));
+        let read = self.end.min(end);
         for action in body {
             let place = Place {
                 breaks: place.breaks || repeats,
                 ..place
             };
             self.expression(action, place);
+        }
+        if self.end < read && matches!(expression, ActionExpr::QueryAction { .. }) {
+            self.error = Some(ReadError::Syntax);
         }
         self.fixed.truncate(outer);
     }
@@ -580,20 +616,7 @@ impl<'a> Reader<'a> {
                     }
                 }
             }
-            ("modify" | "duplicate", _) => {
-                for slot in call.args.iter().skip(1) {
-                    if let ActionExpr::FunctionCall(slot) = slot {
-                        if let Some(equals) = misplaced_equals(&slot.args) {
-                            self.syntax_error_at(equals.start.offset);
-                        }
-                    }
-                }
-                if Engine::validate_mutation_target(call, self.top_level).is_err() {
-                    self.refuse_unworded_at(start.offset);
-                } else if Engine::validate_mutation_slots(call).is_err() {
-                    self.refuse_unworded_at(end.offset);
-                }
-            }
+            ("modify" | "duplicate", _) => self.mutation(call),
             _ => {}
         }
         let calls_itself = self.callable.filter(|callable| {
@@ -646,6 +669,27 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The target and the names of the slots of a `modify` or `duplicate`.
+    fn mutation(&mut self, call: &FunctionCall) {
+        if Engine::validate_mutation_target(call, self.top_level).is_err() {
+            self.refuse_unworded_at(call.span.start.offset);
+        }
+        let mut supplied = HashSet::new();
+        for slot in call.args.iter().skip(1) {
+            let start = expression_span(slot).start.offset;
+            let ActionExpr::FunctionCall(slot) = slot else {
+                self.syntax_error_at(start);
+                continue;
+            };
+            if !supplied.insert(slot.name.as_str()) {
+                self.refuse_supplied_slot(start, &slot.name);
+            }
+            if let Some(equals) = misplaced_equals(&slot.args) {
+                self.syntax_error_at(equals.start.offset);
+            }
+        }
+    }
+
     /// The value of a local variable. CLIPS refuses it, if at all, once it has
     /// read the form that does not allow it.
     fn bind(&mut self, variable: &str, place: Place) {
@@ -683,10 +727,7 @@ impl<'a> Reader<'a> {
             };
             let label = &template.slot_names[index];
             if !supplied.insert(index) {
-                return self.refuse_at(
-                    slot.span.start.offset,
-                    &format!("[PRNTUTIL5] The slot {label} has already been parsed."),
-                );
+                return self.refuse_supplied_slot(slot.span.start.offset, label);
             }
             let single = template.slot_types[index] == SlotType::Single;
             let values = &slot.args;

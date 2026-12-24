@@ -184,6 +184,64 @@ fn dynamic_expansion_arity_type_and_empty_search_errors_stop_actions() {
 }
 
 #[test]
+fn positions_outside_a_multifield_are_errors_with_the_message_of_clips() {
+    for (expression, message) in [
+        (
+            "(delete$ (create$ a b) 1 5)",
+            "range 1..5 out of range 1..2",
+        ),
+        ("(delete$ (create$ a b) 3 3)", "3 out of range 1..2"),
+        (
+            "(delete$ (create$ a b) 0 1)",
+            "range 0..1 out of range 1..2",
+        ),
+        ("(delete$ (create$) 1 1)", "1 out of range 1..0"),
+        (
+            "(delete$ (create$ a) -9223372036854775808 9223372036854775807)",
+            "range -9223372036854775808..9223372036854775807 out of range 1..1",
+        ),
+        (
+            "(replace$ (create$ a b) 2 1 x)",
+            "range 2..1 out of range 1..2",
+        ),
+        (
+            "(replace$ (create$ a b) 2 3 (create$))",
+            "range 2..3 out of range 1..2",
+        ),
+        ("(insert$ (create$ a b) 0 x)", "0 out of range 1..3"),
+        (
+            "(insert$ (create$) -9223372036854775808 x)",
+            "-9223372036854775808 out of range 1..1",
+        ),
+        (
+            "(delete-member$ (create$ a b) (create$))",
+            "range 1..0 out of range 1..2",
+        ),
+        (
+            "(replace-member$ (create$ a b c) x a (create$))",
+            "range 3..2 out of range 1..3",
+        ),
+    ] {
+        let error = Engine::new(EngineConfig::utf8())
+            .eval_str(expression)
+            .unwrap_err()
+            .to_string();
+        let message = format!("[MULTIFUN1] Multifield index {message}");
+        assert!(error.contains(&message), "{expression}: {error}");
+    }
+    assert_eq!(
+        output(
+            r"(defrule run => (printout t
+                (delete$ (create$ a b) 1 2) (delete$ (create$ a b c) 2 2)
+                (replace$ (create$ a b c) 2 3 (create$)) (replace$ (create$ a) 1 1 x (create$ y))
+                (insert$ (create$ a) 1 x) (insert$ (create$ a) 9223372036854775807 x)
+                (replace-member$ (create$ a b) x a (create$))))"
+        ),
+        "()(a c)(a)(x y)(x a)(a x)(x b)"
+    );
+}
+
+#[test]
 fn invalid_expansion_placement_and_progn_operand_return_are_load_errors() {
     for source in [
         "(defrule r => (expand$ (create$ a b)))",

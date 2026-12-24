@@ -11,7 +11,7 @@ use ferric_rules_parser::{
 
 use crate::loader::{method_queries, CallableDefinition, LoadError};
 use crate::modules::ModuleId;
-use crate::unread_source::ReadError;
+use crate::unread_source::{is_in_query_actions, ReadError};
 use crate::Engine;
 
 /// Source whose relations are declared together before it is checked.
@@ -86,7 +86,12 @@ impl Engine {
             }
         }
         events.retain(|event| event.span.start.offset < end);
-        self.apply_query_source_events(events, module)
+        let expressions = match source {
+            Source::Expressions(expressions) => expressions,
+            Source::Command(expression) => std::slice::from_ref(expression),
+            _ => &[],
+        };
+        self.apply_query_source_events(events, module, expressions)
     }
 
     /// Salience is not included: it is read and evaluated before the patterns.
@@ -176,25 +181,36 @@ impl Engine {
         }
     }
 
+    /// The events are those of `expressions`, or of a construct.
     fn apply_query_source_events(
         &mut self,
         mut events: Vec<Event>,
         module: ModuleId,
+        expressions: &[ActionExpr],
     ) -> Result<(), (LoadError, Option<ReadError>)> {
         events.sort_by_key(|event| event.span.start.offset);
         for event in events {
+            let read_error = |refused| {
+                let offset = event.span.start.offset;
+                let is_action = |expression| is_in_query_actions(expression, offset);
+                Some(if expressions.iter().any(is_action) {
+                    ReadError::Syntax
+                } else {
+                    refused
+                })
+            };
             match event.kind {
                 EventKind::DeclareOrdered(name) => self
                     .declare_implicit_template(&name, module)
                     .map_err(|message| {
                         let error = Self::compile_error_at(&event.span, &message);
-                        (error, Some(ReadError::refused(&message)))
+                        (error, read_error(ReadError::refused(&message)))
                     })?,
                 EventKind::QueryLiteral(name) => {
                     self.query_reference(&name, module).map_err(|message| {
                         let error = Self::compile_error_at(&event.span, &message);
                         let text = format!("[PRNTUTIL1] Unable to find deftemplate {name}.\n");
-                        (error, Some(ReadError::Refused(Some(text))))
+                        (error, read_error(ReadError::Refused(Some(text))))
                     })?;
                 }
                 EventKind::InvalidExpression(error) => {

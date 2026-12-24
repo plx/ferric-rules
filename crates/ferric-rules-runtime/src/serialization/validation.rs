@@ -600,8 +600,13 @@ impl Engine {
             )?;
             match &expressions[0] {
                 RuntimeExpr::Literal(value) => template.validate_slot(index, value)?,
-                RuntimeExpr::Call { name, .. } if name == "create$" => {
-                    return Err("single-field initializer requires one scalar value".into());
+                RuntimeExpr::Call { name, args, .. } if name == "create$" => {
+                    // Loading does not know what a call with an `expand$` returns.
+                    let is_expansion = |arg: &RuntimeExpr| matches!(arg, RuntimeExpr::Call { name, .. } if name == "expand$");
+                    ensure(
+                        args.iter().any(is_expansion),
+                        "single-field initializer requires one scalar value",
+                    )?;
                 }
                 _ => {}
             }

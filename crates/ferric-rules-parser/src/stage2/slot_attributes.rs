@@ -101,7 +101,6 @@ pub(super) fn interpret_attributes(
                     values,
                     slot_type,
                     name == "default-dynamic",
-                    span,
                     templates,
                 )?);
             }
@@ -188,15 +187,16 @@ fn interpret_allowed(
             ));
         }
     }
-    if values.len() == 1 && variable_placeholder(&values[0]) {
+    if values.is_empty() {
+        return Err(InterpretError::missing("allowed value or ?VARIABLE", span));
+    }
+    // CLIPS accepts a repeated ?VARIABLE, but none beside a constant.
+    if values.iter().all(variable_placeholder) {
         return Ok(AllowedAttribute {
             facet,
             values: None,
             span,
         });
-    }
-    if values.is_empty() {
-        return Err(InterpretError::missing("allowed value or ?VARIABLE", span));
     }
     let values = values
         .iter()
@@ -369,19 +369,18 @@ fn interpret_default(
     values: &[SExpr],
     slot_type: SlotType,
     dynamic: bool,
-    span: Span,
     templates: Templates<'_>,
 ) -> Result<DefaultValue, InterpretError> {
     for value in values {
         if let Some(Atom::SingleVar(name)) = value.as_atom() {
-            if name.eq_ignore_ascii_case("NONE") || name.eq_ignore_ascii_case("DERIVE") {
+            if name == "NONE" || name == "DERIVE" {
                 if values.len() != 1 || dynamic {
                     return Err(InterpretError::invalid(
                         "?NONE and ?DERIVE must be the entire static default",
                         value.span(),
                     ));
                 }
-                return Ok(if name.eq_ignore_ascii_case("NONE") {
+                return Ok(if name == "NONE" {
                     DefaultValue::None
                 } else {
                     DefaultValue::Derive
@@ -389,21 +388,17 @@ fn interpret_default(
             }
         }
     }
+    // Whether they supply one value to a single-field slot depends on the functions
+    // that they call, which the loader knows.
     let expressions = interpret_action_expr_sequence(values, templates)?;
-    if slot_type == SlotType::Single
-        && (expressions.len() != 1
-            || matches!(&expressions[0], ActionExpr::FunctionCall(call) if call.name == "create$"))
-    {
-        return Err(InterpretError::invalid(
-            "[DEFAULT1] single-field default requires one scalar value",
-            span,
-        ));
-    }
     if dynamic {
         return Ok(DefaultValue::Dynamic(expressions));
     }
     if let [ActionExpr::Literal(literal)] = expressions.as_slice() {
         return Ok(DefaultValue::Value(literal.clone()));
+    }
+    if slot_type == SlotType::Single {
+        return Ok(DefaultValue::Expressions(expressions));
     }
     let mut literals = Vec::new();
     if expressions

@@ -1,0 +1,49 @@
+before
+
+[EXPRNPSR3] Missing function declaration for nofun.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for fact-set query function.
+[PRCCODE4] Execution halted during the actions of defrule stopped.
+
+[EXPRNPSR2] Expected a constant, variable, or expression.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for fact-set query function.
+[PRNTUTIL1] Unable to find deftemplate nosuch.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for fact-set query function.
+
+[PRNTUTIL5] The slot id has already been parsed.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for fact-set query function.
+[ARGACCES4] Function abs expected exactly 1 argument(s)
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for fact-set query function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for bind function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for loop-for-count function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for if function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for duplicate/modify function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for duplicate/modify function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for duplicate/modify function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for deftemplate pattern.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for deftemplate pattern.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for switch function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for switch function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for bind function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for bind function.
+
+[EXPRNPSR3] Missing function declaration for nofun.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for fact-set query function.
+(initial-fact part go total seen t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11 t12 t13 t14 t15 t16)

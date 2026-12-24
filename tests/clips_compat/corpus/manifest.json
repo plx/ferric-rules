@@ -19352,6 +19352,211 @@
         "(defmethod bad ((?x NOCLASS (assert (v1 1))) (?y INTEGER (assert (v2 1)))) (if))",
         "(printout t (get-deftemplate-list) crlf)"
       ]
+    },
+    {
+      "path": "stdlib/544_multifield_positions_out_of_range.clp",
+      "level": "boundary",
+      "covers": [
+        "delete$",
+        "replace$",
+        "insert$",
+        "subseq$",
+        "nth$",
+        "replace-member$",
+        "printout"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(printout t \"delete \" (delete$ (create$ a b) 1 2) (delete$ (create$ a b) 2 2) crlf)",
+        "(printout t \"delete past the end\" crlf (delete$ (create$ a b) 1 5) crlf)",
+        "(printout t \"delete from zero\" crlf (delete$ (create$ a b) (id 0) (id 1)) crlf)",
+        "(printout t \"delete backwards\" crlf (delete$ (create$ a b) 2 1) crlf)",
+        "(printout t \"delete nothing\" crlf (delete$ (create$) 1 1) crlf)",
+        "(printout t \"replace \" (replace$ (create$ a b) 1 2 x) (replace$ (create$ a b) 2 2 (create$)) crlf)",
+        "(printout t \"replace backwards\" crlf (replace$ (create$ a b) 2 1 x) crlf)",
+        "(printout t \"replace past the end\" crlf (replace$ (create$ a b) (said 3) (said 3) (said x) (said y)) crlf)",
+        "(printout t \"replace a symbol\" crlf (replace$ (id a) (said 1) (said 1) (said x)) crlf)",
+        "(printout t \"insert \" (insert$ (create$ a b) 1 x) (insert$ (create$ a b) 9 x) crlf)",
+        "(printout t \"insert at zero\" crlf (insert$ (create$ a b) 0 x) crlf)",
+        "(printout t \"insert at a fraction\" crlf (insert$ (create$ a b) (id 0.9) (said x)) crlf)",
+        "(printout t \"subseq \" (subseq$ (create$ a b) 0 5) (subseq$ (create$ a b) 2 1) (nth$ 0 (create$ a b)) (nth$ 3 (create$ a b)) crlf)",
+        "(printout t \"replace members \" (replace-member$ (create$ a b) x a (create$)) crlf)",
+        "(printout t \"replace members again\" crlf (replace-member$ (create$ a b c) x a (create$)) crlf)"
+      ]
+    },
+    {
+      "path": "procedural/544_multifield_range_error_stops.clp",
+      "level": "boundary",
+      "covers": [
+        "delete$",
+        "insert$",
+        "deffunction",
+        "defrule",
+        "test",
+        "bind",
+        "agenda"
+      ],
+      "error": "run",
+      "commands": [
+        "(run)",
+        "(assert (count 0))",
+        "(run)",
+        "(assert (count 1))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "procedural/544_constants_and_variables_as_actions.clp",
+      "level": "basic",
+      "covers": [
+        "defrule",
+        "defglobal",
+        "bind",
+        "progn",
+        "printout"
+      ]
+    },
+    {
+      "path": "procedural/544_unbound_variables_as_actions.clp",
+      "level": "boundary",
+      "covers": [
+        "defrule",
+        "bind",
+        "ordered-fact",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(defrule bad (item ?x) => (printout t never) ?y)",
+        "(defrule bad => ?*nosuch*)",
+        "(defrule bad (first 1) => 5 (assert (second 1)) ? (assert (third 1)))",
+        "(defrule bad => $?)",
+        "(defrule bad => a|b)",
+        "(printout t (get-defrule-list) (get-deftemplate-list) crlf)",
+        "(defrule unbound (declare (salience 1)) => (printout t \"before \") (if (no) then (bind ?x 3)) ?x (printout t \"after\" crlf))",
+        "(defrule bound => (bind ?x 3) ?x (printout t \"bound \" ?x crlf))",
+        "(reset)",
+        "(run)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "facts/544_assert_string_error_in_query_actions.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "eval",
+        "fact-query",
+        "bind",
+        "modify",
+        "ordered-fact",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "commands": [
+        "(assert (go))",
+        "(run)",
+        "(printout t (assert-string \"(t1 (do-for-fact ((?p part)) TRUE (create$ ?)))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t2 (delayed-do-for-all-facts ((?p part)) TRUE (any-factp ((?q nosuch)) TRUE)))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t3 (do-for-fact ((?p part)) TRUE (assert (part (id 1) (id 2)))))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t4 (do-for-fact ((?p part)) TRUE (if TRUE then (abs))))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t5 (bind ? 1))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t6 (loop-for-count (5) do))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t7 (if TRUE then ?))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t8 (modify ?*g* id))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t9 (modify ?*g* (id 1) ?))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t10 (duplicate ?*g* $?))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t11 (assert (part ?)))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t12 (assert (part (id 1) $?)))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t13 (switch 1 (default ? 1)))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t14 (switch 1 (case 1 then 2 ? 3)))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t15 (bind (5) 1))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t16 (bind (if) (assert (unread 1))))\") \" after\" crlf)",
+        "(printout t (eval \"(do-for-fact ((?p part)) TRUE (nofun))\") \" after\" crlf)",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
+    },
+    {
+      "path": "facts/544_assert_string_error_outside_query_actions.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "fact-query",
+        "bind",
+        "modify",
+        "ordered-fact"
+      ],
+      "recoverable_relation_notices": true
+    },
+    {
+      "path": "facts/544_default_of_an_expanded_call.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "default",
+        "expand$",
+        "create$",
+        "find-fact",
+        "deffacts",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "commands": [
+        "(assert (go))",
+        "(run)",
+        "(assert (item (id 2) (size 5)))",
+        "(run)",
+        "(deffacts items (item (id 3)) (item (id 4) (size 6)))",
+        "(reset)",
+        "(run)",
+        "(deftemplate one (slot size (default-dynamic (create$ (expand$ (create$ 1))))))",
+        "(assert (one))",
+        "(deftemplate two (slot size (default (create$ (expand$ (create$ (say 1)))))))",
+        "(deftemplate three (slot size (default (create$ (say 1)))))",
+        "(deftemplate four (slot size (default-dynamic (create$ (say 1)))))",
+        "(deftemplate five (slot size (default-dynamic (find-fact ((?i item)) TRUE))))",
+        "(deftemplate six (slot size (default (say 1) (assert (seen 1)))))",
+        "(deftemplate seven (multislot size (default (create$ (expand$ (create$ (say 1) 2))))))",
+        "(printout t (get-deftemplate-list) crlf)",
+        "(assert (seven))",
+        "(facts)"
+      ]
+    },
+    {
+      "path": "facts/544_repeated_slot_types_and_values.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "default",
+        "deftemplate-slot-types",
+        "deftemplate-slot-allowed-values",
+        "deftemplate-slot-range",
+        "deftemplate-slot-cardinality",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(printout t (deftemplate-slot-types all v) (deftemplate-slot-types pairs v) crlf)",
+        "(printout t (deftemplate-slot-allowed-values values v) (deftemplate-slot-types free v) crlf)",
+        "(printout t (deftemplate-slot-range exact v) (deftemplate-slot-cardinality exact v) (deftemplate-slot-default-value exact v) crlf)",
+        "(deftemplate a1 (slot v (type INTEGER INTEGER)))",
+        "(deftemplate a2 (slot v (type NUMBER FLOAT)))",
+        "(deftemplate a3 (multislot v (type SYMBOL INTEGER LEXEME)))",
+        "(deftemplate a4 (slot v (type ?VARIABLE ?VARIABLE)))",
+        "(deftemplate a5 (slot v (type INTEGER ?VARIABLE)))",
+        "(deftemplate a6 (slot v (type INTEGER) (type INTEGER)))",
+        "(deftemplate a7 (slot v (allowed-symbols a) (allowed-symbols a)))",
+        "(deftemplate a8 (slot v (allowed-symbols ?VARIABLE a)))",
+        "(deftemplate a9 (multislot v (cardinality 1 2) (cardinality 1 2)))",
+        "(deftemplate a10 (slot v (range 1 2) (range 1 2)))",
+        "(deftemplate a11 (slot v (default 1) (default-dynamic 1)))",
+        "(deftemplate a12 (slot v (default ?none)))",
+        "(deftemplate a13 (slot v (default 1) (type SYMBOL SYMBOL)))",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
     }
   ]
 }

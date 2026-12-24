@@ -1,0 +1,43 @@
+
+[PRCCODE3] Undefined variable y referenced in RHS of defrule.
+
+ERROR:
+(defrule MAIN::bad
+   (item ?x)
+   =>
+   (printout t never)
+   ?y)
+
+[GLOBLPSR1] 
+Global variable ?*nosuch* was referenced, but is not defined.
+
+ERROR:
+(defrule MAIN::bad
+   =>
+   ?*nosuch*)
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for defrule.
+
+ERROR:
+(defrule MAIN::bad
+   (first 1)
+   =>
+   5
+   (assert (second 1))?
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for defrule.
+
+ERROR:
+(defrule MAIN::bad
+   =>$?
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for defrule.
+
+ERROR:
+(defrule MAIN::bad
+   =>
+   a|
+()(initial-fact item first second)
+before [PRCCODE5] Variable x unbound.
+[PRCCODE4] Execution halted during the actions of defrule unbound.
+bound 3

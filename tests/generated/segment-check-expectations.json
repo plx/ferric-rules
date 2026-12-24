@@ -157,14 +157,16 @@
     "co-drtest08-48.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "expected function call (list)"
-      ]
+        "[PRCCODE3] Undefined variable st_B1"
+      ],
+      "note": "CLIPS 6.30 refuses the same rule (PRCCODE3)."
     },
     "t64x-drtest08-48.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "expected function call (list)"
-      ]
+        "[PRCCODE3] Undefined variable st_B1"
+      ],
+      "note": "CLIPS 6.30 refuses the same rule (PRCCODE3)."
     },
     "co-drtest05-10.clp": {
       "category": "intentional-invalid-fixture",
@@ -398,7 +400,7 @@
     "drtest04-05.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "invalid [DEFAULT1] single-field default requires one scalar value"
+        "[DEFAULT1] The default value for the single field slot `one` must be a single field value"
       ],
       "note": "CLIPS 6.30 refuses the same construct (DEFAULT1)."
     },
