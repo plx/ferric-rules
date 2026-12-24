@@ -11,7 +11,7 @@ use crate::evaluator::{self, boolean, EvalContext, EvalError, RuntimeExpr, Sourc
 use crate::loader::LoadError;
 use crate::modules::ModuleId;
 use crate::query_source_order::Source;
-use crate::unread_source::ReadError;
+use crate::unread_source::{is_in_query_actions, ReadError};
 
 pub(crate) fn is_builtin(name: &str) -> bool {
     matches!(
@@ -323,7 +323,9 @@ fn read_fact(
     engine
         .interpret_expression(&command, module)
         .map_err(|error| {
+            let mut in_query = false;
             if let Some((part, end)) = engine.expression_before(&command, &error, module) {
+                in_query = is_in_query_actions(&part, end);
                 let source = Source::Expressions(std::slice::from_ref(&part));
                 if let earlier @ Some(_) = engine.declare_part(source, module, end) {
                     let rejected = engine.prepare_eval_expression(&part, module);
@@ -333,6 +335,7 @@ fn read_fact(
                 }
             }
             let refused = match error.kind {
+                _ if in_query => ReadError::Syntax,
                 // CLIPS breaks this line.
                 InterpretErrorKind::ReservedName => {
                     ReadError::refused(&error.message.replace(" meaning and ", " meaning\nand "))

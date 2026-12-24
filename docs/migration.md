@@ -854,7 +854,8 @@ silent before and still return the same values:
 
 - `assert-string` of a fact that CLIPS refuses when it reads it, such as one with an
   unknown function, an unknown slot or a slot given twice, prints the error and
-  returns `FALSE`. Only a syntax error or a local variable still stops the rule.
+  returns `FALSE`. Only a syntax error, a local variable or an error among the actions
+  of a fact query still stops the rule.
 
 ## Pre-1.0 results that changed
 

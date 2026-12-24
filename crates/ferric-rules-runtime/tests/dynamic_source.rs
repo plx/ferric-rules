@@ -148,6 +148,23 @@ fn assert_string_goes_on_after_what_it_refuses() {
             "(b (break))",
             "[PRCDRPSR2] The break function not valid in this context.",
         ),
+        // Only the actions of a query make another error a syntax error.
+        (
+            "(b (any-factp ((?f t)) (nosuch)))",
+            "[EXPRNPSR3] Missing function declaration for nosuch.",
+        ),
+        (
+            "(b (do-for-fact ((?f t)) (+ 1 ?) 1))",
+            "[EXPRNPSR2] Expected a constant, variable, or expression.",
+        ),
+        (
+            "(b (assert (do-for-fact ((?f t)) TRUE (nosuch))))",
+            "[EXPRNPSR1] A function name must be a symbol",
+        ),
+        (
+            "(b (modify ?*g* (a 1) (a 2)))",
+            "[PRNTUTIL5] The slot a has already been parsed.",
+        ),
         // The first error decides, and variables come last.
         (
             "(b ?x (nosuch) (bind 1 2))",
@@ -210,6 +227,20 @@ fn assert_string_stops_for_syntax_errors_and_variables() {
         "(b (any-factp () TRUE))",
         "(initial-fact 1)",
         "(b (bind 1 2) (nosuch))",
+        "(b (bind ? 1))",
+        "(b (bind $? 1))",
+        "(b (bind | 1))",
+        "(b (if TRUE then ?))",
+        "(b (while FALSE do $?))",
+        "(b (loop-for-count (5) do))",
+        "(b (progn$ ((f)) 1))",
+        "(b (modify ?*g* a))",
+        "(b (do-for-fact ((?f t)) TRUE (nosuch)))",
+        "(b (do-for-all-facts ((?f t)) TRUE (create$ (+ 1 ?))))",
+        "(b (delayed-do-for-all-facts ((?f t)) TRUE 1 (one) 2))",
+        "(b (do-for-fact ((?f t)) TRUE (any-factp ((?g nosuch)) TRUE)))",
+        "(b (do-for-fact ((?f t)) TRUE (do-for-fact ((?g t)) (bind ?q 1) 1)))",
+        "(b (do-for-fact ((?f t)) TRUE (assert (not 1))))",
         "(b (/ 1 0))",
     ] {
         let (engine, halt_reason) = assert_string(fact);

@@ -19441,6 +19441,46 @@
         "(run)",
         "(run)"
       ]
+    },
+    {
+      "path": "facts/544_assert_string_error_in_query_actions.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "eval",
+        "fact-query",
+        "bind",
+        "modify",
+        "ordered-fact",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "commands": [
+        "(assert (go))",
+        "(run)",
+        "(printout t (assert-string \"(t1 (do-for-fact ((?p part)) TRUE (create$ ?)))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t2 (delayed-do-for-all-facts ((?p part)) TRUE (any-factp ((?q nosuch)) TRUE)))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t3 (do-for-fact ((?p part)) TRUE (assert (part (id 1) (id 2)))))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t4 (do-for-fact ((?p part)) TRUE (if TRUE then (abs))))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t5 (bind ? 1))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t6 (loop-for-count (5) do))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t7 (if TRUE then ?))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t8 (modify ?*g* id))\") \" after\" crlf)",
+        "(printout t (eval \"(do-for-fact ((?p part)) TRUE (nofun))\") \" after\" crlf)",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
+    },
+    {
+      "path": "facts/544_assert_string_error_outside_query_actions.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "fact-query",
+        "bind",
+        "modify",
+        "ordered-fact"
+      ],
+      "recoverable_relation_notices": true
     }
   ]
 }

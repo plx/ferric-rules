@@ -2594,16 +2594,21 @@ fn interpret_fields<'a>(
     templates: Templates<'_>,
 ) -> Result<Vec<ActionExpr>, InterpretError> {
     let interpret = |expr| {
-        interpret_action_expr_inner(expr, templates).map_err(|error| match expr {
-            // This is where CLIPS looks for a field, and not for an operand.
-            SExpr::Atom(..) => InterpretError {
-                kind: InterpretErrorKind::InvalidStructure,
-                ..error
-            },
-            SExpr::List(..) => error,
-        })
+        interpret_action_expr_inner(expr, templates).map_err(|error| misplaced_atom(expr, error))
     };
     values.into_iter().map(interpret).collect()
+}
+
+/// The error for a wildcard or connective where CLIPS looks for something else than
+/// an operand, such as a field or an action.
+fn misplaced_atom(expr: &SExpr, error: InterpretError) -> InterpretError {
+    match expr {
+        SExpr::Atom(..) => InterpretError {
+            kind: InterpretErrorKind::InvalidStructure,
+            ..error
+        },
+        SExpr::List(..) => error,
+    }
 }
 
 /// The values of an asserted fact or slot. As in CLIPS, a call may have a `=` in
@@ -2650,10 +2655,12 @@ fn interpret_function_call(
     // A bind target is a variable name, not an evaluated expression: it may
     // contain a colon, while such a name elsewhere can be a slot reference.
     let args = match &list[1..] {
-        [target @ SExpr::Atom(Atom::SingleVar(_) | Atom::MultiVar(_), _), values @ ..]
-            if name == "bind" =>
-        {
-            let mut args = vec![interpret_variable_name(target)?];
+        [target @ SExpr::Atom(atom, _), values @ ..] if name == "bind" => {
+            let target_expr = match atom {
+                Atom::SingleVar(_) | Atom::MultiVar(_) => interpret_variable_name(target),
+                _ => interpret_action_expr_inner(target, templates),
+            };
+            let mut args = vec![target_expr.map_err(|error| misplaced_atom(target, error))?];
             args.extend(interpret_action_expr_sequence(values, templates)?);
             args
         }
@@ -2783,6 +2790,34 @@ fn bind_loop_variable(body: &mut [ActionExpr], variable: &str, indexed: bool) {
     }
 }
 
+/// Interpret the actions of an `if`, `while`, `loop-for-count` or fact query. To
+/// CLIPS, a wildcard or connective among them is a syntax error of the form.
+fn interpret_actions(
+    exprs: &[SExpr],
+    templates: Templates<'_>,
+) -> Result<Vec<ActionExpr>, InterpretError> {
+    interpret_fields(exprs, templates)
+}
+
+/// Interpret the bound or list of a loop that has no variable for it.
+fn interpret_unnamed_operand(
+    expr: &SExpr,
+    templates: Templates<'_>,
+) -> Result<ActionExpr, InterpretError> {
+    interpret_action_expr_inner(expr, templates).map_err(|error| {
+        let head = expr.as_list().map(|call| call.first());
+        if head.is_some_and(|head| head.and_then(SExpr::as_symbol).is_none()) {
+            // CLIPS looks for a variable or the name of a function.
+            InterpretError {
+                kind: InterpretErrorKind::InvalidStructure,
+                ..error
+            }
+        } else {
+            error
+        }
+    })
+}
+
 /// Interpret every expression in an argument list or body.
 fn interpret_action_expr_sequence(
     exprs: &[SExpr],
@@ -2825,9 +2860,8 @@ fn interpret_if_expr(
         .position(|e| e.as_symbol() == Some("else"))
         .unwrap_or(branches.len());
     let (then_branch, else_branch) = branches.split_at(else_pos);
-    let then_actions = interpret_action_expr_sequence(then_branch, templates)?;
-    let mut else_actions =
-        interpret_action_expr_sequence(else_branch.get(1..).unwrap_or_default(), templates)?;
+    let then_actions = interpret_actions(then_branch, templates)?;
+    let mut else_actions = interpret_actions(else_branch.get(1..).unwrap_or_default(), templates)?;
     if else_branch.len() == 1 {
         // CLIPS reads an `else` without actions as `else (progn)`, which is not
         // the same expression as an `if` without `else`.
@@ -2870,7 +2904,7 @@ fn interpret_loop_body(
             ));
         }
     };
-    interpret_action_expr_sequence(body, templates)
+    interpret_actions(body, templates)
 }
 
 /// Interpret a CLIPS `(while <cond> do <action>*)` form.
@@ -3034,7 +3068,7 @@ fn interpret_loop_for_count_expr(
         None => (
             None,
             default_start,
-            interpret_action_expr_inner(&rest[0], templates)?,
+            interpret_unnamed_operand(&rest[0], templates)?,
         ),
     };
 
@@ -3080,16 +3114,15 @@ fn interpret_progn_dollar_expr(
                 first.span(),
             ));
         }
-        Some((name, [list])) => (name, list),
+        Some((name, [list])) => (name, interpret_action_expr_inner(list, templates)?),
         Some((_, [_, extra, ..])) => {
             return Err(InterpretError::invalid(
                 "progn$ spec must contain exactly one list expression after ?variable",
                 extra.span(),
             ));
         }
-        None => (UNNAMED_FIELD, first),
+        None => (UNNAMED_FIELD, interpret_unnamed_operand(first, templates)?),
     };
-    let list_expr = interpret_action_expr_inner(list_expr, templates)?;
 
     // The remaining elements are body actions: progn$ has no `do` delimiter.
     let mut body = interpret_action_expr_sequence(body, templates)?;
@@ -3239,7 +3272,7 @@ fn interpret_query_action_expr(
             body_exprs[0].span(),
         ));
     }
-    let body = interpret_action_expr_sequence(body_exprs, templates)?;
+    let body = interpret_actions(body_exprs, templates)?;
 
     Ok(ActionExpr::QueryAction {
         name: name.to_string(),

@@ -2843,7 +2843,7 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) fn validate_mutation_slots(call: &FunctionCall) -> Result<(), LoadError> {
+    fn validate_mutation_slots(call: &FunctionCall) -> Result<(), LoadError> {
         let reject = |detail: &str| Err(Self::compile_error_at(&call.span, detail));
         let mut seen = HashSet::new();
         for slot in call.args.iter().skip(1) {

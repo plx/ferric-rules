@@ -2305,7 +2305,9 @@ As in CLIPS, `assert-string` prints a notice on `werror` and returns FALSE if it
 text calls an unknown function, names an unknown slot, gives one slot twice or a
 single-valued slot not one value, or has another error that CLIPS finds when it
 reads the fact. A syntax error (`[PRNTUTIL2]`), a local variable (`[PRNTUTIL6]`) and
-an error while the fields are evaluated stop the rule instead.
+an error while the fields are evaluated stop the rule instead. So does any error among
+the actions of a `do-for-fact`, `do-for-all-facts` or `delayed-do-for-all-facts` in the
+text, which CLIPS also reports as a syntax error of the query.
 
 Dynamic source uses the active module and does not capture surrounding local
 variables or method-chain state. Normal expression, source-size, and execution
