@@ -18524,6 +18524,38 @@
         "(focus B)",
         "(run)"
       ]
+    },
+    {
+      "path": "stdlib/537_str_compare_length.clp",
+      "level": "basic",
+      "covers": [
+        "str-compare"
+      ]
+    },
+    {
+      "path": "stdlib/537_str_compare_length_type_error.clp",
+      "level": "boundary",
+      "covers": [
+        "str-compare",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "io/537_close_without_open_file.clp",
+      "level": "basic",
+      "covers": [
+        "close"
+      ]
+    },
+    {
+      "path": "io/537_close_default_router_error.clp",
+      "level": "boundary",
+      "covers": [
+        "close",
+        "runtime-error"
+      ],
+      "error": "run"
     }
   ]
 }

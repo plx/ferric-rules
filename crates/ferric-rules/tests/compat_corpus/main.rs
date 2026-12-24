@@ -318,6 +318,7 @@ fn diagnostic_offset(line: &[u8]) -> Option<usize> {
         b"[GENRCEXE4] ",
         b"[GLOBLDEF1] ",
         b"[INSFUN3] ",
+        b"[IOFUN1] ",
         b"[FACTMCH1] ",
         b"[DRIVE1] ",
     ];

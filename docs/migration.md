@@ -819,6 +819,13 @@ silent before and still return the same values:
   `TRUE`, printing `[SCANNER1]` for an unterminated string. It previously stopped
   the rule.
 
+
+## Pre-1.0 results that changed
+
+- `(close NAME)` returns `FALSE`, since no file is open; it returned `TRUE`.
+  `(close t)` is an error.
+- `str-compare` takes a third argument, the number of bytes to compare.
+
 ## Pre-1.0 retract targets
 
 - `(retract *)` retracts every fact, including `initial-fact`, and the rule
