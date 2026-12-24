@@ -9,7 +9,7 @@ fn recursive_engine(source: &str, requested: usize) -> Engine {
 }
 
 /// Recurses `n` calls deep before it returns TRUE.
-const DEEP: &str = "(deffunction deep (?n) (if (> ?n 0) then (+ 0 (deep (- ?n 1))) else TRUE))";
+const DEEP: &str = "(deffunction deep (?n) (if (> ?n 0) then (+ 0 (deep (- ?n 1))) else 0))";
 
 /// The condition runs inside the propagation that reaches it, so the
 /// longest join chain a rule can have comes on top of the evaluator's

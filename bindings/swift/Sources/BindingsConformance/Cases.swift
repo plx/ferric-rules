@@ -50,6 +50,7 @@ func observe(_ caseID: String) async throws -> JSON {
   case "execution.step": return try await step()
   case "execution.halt": return try await run("halt.clp")
   case "execution.diagnostic": return try await diagnostic()
+  case "execution.diagnostic.condition": return try await conditionDiagnostic()
   case "execution.batch-boundary-halt": return try await run("batch-boundary-halt.clp")
   case "execution.host-halt.idle": return try await idleHostHalt()
   case "execution.host-halt.active": return try await activeHostHalt()
@@ -263,6 +264,22 @@ private func diagnostic() async throws -> JSON {
       "diagnostic_count": .int(result.diagnostics.count),
       "fired": .int(Int(result.rulesFired)),
       "reason": normalize(result.haltReason),
+    ])
+  }
+}
+
+/// An error in a condition ends the reset, but is reported by the next run.
+private func conditionDiagnostic() async throws -> JSON {
+  try await withEngine(fixture: "condition-diagnostic.clp") { engine in
+    _ = try await engine.assertFact("reading", fields: [.string("worse")])
+    let facts = try await engine.facts().count
+    let result = try await engine.run()
+    let next = try await engine.run()
+    return .object([
+      "diagnostic_count": .int(result.diagnostics.count),
+      "facts": .int(facts),
+      "next_diagnostic_count": .int(next.diagnostics.count),
+      "run": normalize(result),
     ])
   }
 }

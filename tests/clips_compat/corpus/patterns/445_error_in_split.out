@@ -1,0 +1,22 @@
+length 3
+length 2
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (w 5 b 3 4)
+   Problem resides in field #1
+      Of pattern #1 in rule multifield
+
+field 4
+field 3
+field b
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (v 5 b 3 4)
+   Problem resides in field #2
+      Of pattern #1 in rule single
+
+single (5 b)3
+single (5 b 3)4
+multifield (5 b 3)

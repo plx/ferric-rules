@@ -40,7 +40,7 @@ See the repository's [host API notes](https://github.com/plx/ferric-rules/blob/m
 | `HaltRequested` | A rule action or host call requested `(halt)`.                                                      |
 | `ActionError`   | An expression on a rule's right-hand side failed; the remainder of that rule's actions was skipped. |
 
-Matching CLIPS behavior, a runtime error inside one rule's actions (such as dividing by zero) records diagnostics and halts the run as `Ok(RunResult { halt_reason: HaltReason::ActionError, .. })` rather than discarding earlier side effects. Inspect `engine.action_diagnostics()` before the next `run`, `step`, or `reset` call (which clear the buffer).
+Matching CLIPS behavior, a runtime error inside one rule's actions (such as dividing by zero) records diagnostics and halts the run as `Ok(RunResult { halt_reason: HaltReason::ActionError, .. })` rather than discarding earlier side effects. A condition that cannot be evaluated also ends the `reset` or the actions that led to it. Inspect `engine.action_diagnostics()` after each run: it holds the errors of the run and of what came before it since the previous one.
 
 Output from `printout` and `format` accumulates in named per-engine string buffers (`engine.get_output("t")`). Callers that need interleaved chronological ordering across multiple channels can opt into `enable_output_events()` and consume `drain_output_events()`.
 
@@ -48,7 +48,7 @@ Output from `printout` and `format` accumulates in named per-engine string buffe
 
 Enabling the Cargo `serde` feature (`ferric-rules = { ..., features = ["serde"] }`) adds snapshot serialization via versioned CBOR (`SerializationFormat::Cbor`), along with JSON for debugging and inspection.
 
-A snapshot captures the full state needed to resume execution identically—compiled constructs, facts, internal Rete tokens, blocker chronology for `not`/`exists`/negated conjunctions, refraction history, module focus, and pending agenda activations—without executing code or installing callbacks during decode. Because Rete state is tightly coupled to compiler invariants, snapshots use an explicit schema version (currently `19`) with checksum and structural validation on restore; older schema versions are rejected rather than auto-migrated. See [`docs/snapshots.md`](https://github.com/plx/ferric-rules/blob/main/docs/snapshots.md).
+A snapshot captures the full state needed to resume execution identically—compiled constructs, facts, internal Rete tokens, blocker chronology for `not`/`exists`/negated conjunctions, refraction history, module focus, and pending agenda activations—without executing code or installing callbacks during decode. Because Rete state is tightly coupled to compiler invariants, snapshots use an explicit schema version (currently `20`) with checksum and structural validation on restore; older schema versions are rejected rather than auto-migrated. See [`docs/snapshots.md`](https://github.com/plx/ferric-rules/blob/main/docs/snapshots.md).
 
 ## C ABI and language bindings
 

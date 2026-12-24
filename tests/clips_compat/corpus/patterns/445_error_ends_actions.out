@@ -1,0 +1,33 @@
+second
+before
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #1 in rule tested
+
+[PRCCODE4] Execution halted during the actions of defrule asserts.
+seen b
+retract
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #2 in rule released
+
+[PRCCODE4] Execution halted during the actions of defrule retracts.
+replace
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #2 in rule released
+
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #1 in rule tested
+
+[PRCCODE4] Execution halted during the actions of defrule modifies.
+seen c

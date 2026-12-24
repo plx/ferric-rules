@@ -2,12 +2,46 @@
 //!
 //! The loader replaces a call such as `(> (+ ?x 1) ?y)` with a [`Comparison`],
 //! which an alpha or join test evaluates without the expression evaluator. A
-//! comparison gives the result of the CLIPS 6.30 call and fails where the call
-//! is an error.
+//! comparison gives the result of the CLIPS 6.30 call, which can be an error.
 
 use std::cmp::Ordering;
 
 use crate::value::{AtomKey, Value};
+
+/// What a test of a condition decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestOutcome {
+    Fail,
+    Pass,
+    /// The test could not be evaluated. CLIPS then gives up on the whole
+    /// expression that the test belongs to: later alternatives do not count.
+    Error,
+}
+
+impl TestOutcome {
+    #[must_use]
+    pub const fn passed(self) -> bool {
+        matches!(self, Self::Pass)
+    }
+}
+
+impl From<bool> for TestOutcome {
+    fn from(passed: bool) -> Self {
+        if passed {
+            Self::Pass
+        } else {
+            Self::Fail
+        }
+    }
+}
+
+/// Why a [`Comparison`] is an error: an operand of `function` is no number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComparisonError {
+    pub function: &'static str,
+    /// The type of the operand, as [`Value::type_name`] gives it.
+    pub actual: &'static str,
+}
 
 /// The function of a [`Comparison`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -35,6 +69,18 @@ impl ComparisonOp {
             Self::LessThan => Self::GreaterThan,
             Self::GreaterOrEqual => Self::LessOrEqual,
             Self::LessOrEqual => Self::GreaterOrEqual,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Equal => "eq",
+            Self::NotEqual => "neq",
+            Self::NumericNotEqual => "<>",
+            Self::GreaterThan => ">",
+            Self::LessThan => "<",
+            Self::GreaterOrEqual => ">=",
+            Self::LessOrEqual => "<=",
         }
     }
 }
@@ -66,46 +112,88 @@ impl Comparison {
     /// Whether the call is TRUE for these operands. `Void` is no operand.
     #[must_use]
     pub fn holds(self, field: &Value, other: &Value) -> bool {
-        !matches!((field, other), (Value::Void, _) | (_, Value::Void))
-            && self.decide(Number::of_value(field), Number::of_value(other))
+        self.evaluate(field, other).passed()
     }
 
-    /// [`Self::holds`] with a constant as the other operand.
-    pub(crate) fn holds_for_key(self, field: &Value, other: &AtomKey) -> bool {
-        !matches!(field, Value::Void) && self.decide(Number::of_value(field), Number::of_key(other))
-    }
-
-    /// [`Self::holds`] for a field that is a multifield.
-    pub(crate) fn holds_for_multifield(self, other: &Value) -> bool {
-        !matches!(other, Value::Void) && self.decide(None, Number::of_value(other))
-    }
-
-    /// Whether the call is an error for these operands: `+` and every function but
-    /// `eq` and `neq` require numbers. `None` is a field that is a multifield.
-    pub(crate) fn is_error(self, field: Option<&Value>, other: &Value) -> bool {
-        if matches!((field, other), (Some(Value::Void), _) | (_, Value::Void)) {
-            return false;
+    /// The result of the call for these operands. `Void` is no operand.
+    #[must_use]
+    pub fn evaluate(self, field: &Value, other: &Value) -> TestOutcome {
+        if matches!((field, other), (Value::Void, _) | (_, Value::Void)) {
+            return TestOutcome::Fail;
         }
-        let numeric = !matches!(self.op, ComparisonOp::Equal | ComparisonOp::NotEqual);
-        (numeric || self.field_offset != 0) && field.and_then(Number::of_value).is_none()
-            || (numeric || self.other_offset != 0) && Number::of_value(other).is_none()
+        self.decide(Number::of_value(field), Number::of_value(other))
+    }
+
+    /// [`Self::evaluate`] with a constant as the other operand.
+    pub(crate) fn evaluate_key(self, field: &Value, other: &AtomKey) -> TestOutcome {
+        if matches!(field, Value::Void) {
+            return TestOutcome::Fail;
+        }
+        self.decide(Number::of_value(field), Number::of_key(other))
+    }
+
+    /// [`Self::evaluate`] for a field that is a multifield.
+    pub(crate) fn evaluate_multifield(self, other: &Value) -> TestOutcome {
+        if matches!(other, Value::Void) {
+            return TestOutcome::Fail;
+        }
+        self.decide(None, Number::of_value(other))
+    }
+
+    /// Whether some operands make the call an error.
+    pub(crate) fn can_err(self) -> bool {
+        self.is_numeric() || self.field_offset != 0 || self.other_offset != 0
+    }
+
+    /// Whether the function itself accepts numbers only.
+    fn is_numeric(self) -> bool {
+        !matches!(self.op, ComparisonOp::Equal | ComparisonOp::NotEqual)
+    }
+
+    /// Explain an [`TestOutcome::Error`] for operands of these types; `None` is
+    /// a number.
+    pub(crate) fn error(
+        self,
+        field: Option<&'static str>,
+        other: Option<&'static str>,
+    ) -> Option<ComparisonError> {
+        [(field, self.field_offset), (other, self.other_offset)]
+            .into_iter()
+            .find_map(|(actual, offset)| {
+                let function = if offset != 0 {
+                    "+"
+                } else if self.is_numeric() {
+                    self.op.name()
+                } else {
+                    return None;
+                };
+                Some(ComparisonError {
+                    function,
+                    actual: actual?,
+                })
+            })
     }
 
     /// Decide from the numbers among the operands; `None` is any other value.
-    fn decide(self, field: Option<Number>, other: Option<Number>) -> bool {
-        let (field, other) = match (field, other) {
-            (Some(field), Some(other)) => {
-                (field.plus(self.field_offset), other.plus(self.other_offset))
-            }
-            // Only `neq` accepts a value that is no number, and `+` does not.
-            (Some(_), None) => return self.op == ComparisonOp::NotEqual && self.other_offset == 0,
-            (None, Some(_)) => return self.op == ComparisonOp::NotEqual && self.field_offset == 0,
-            (None, None) => return false,
+    fn decide(self, field: Option<Number>, other: Option<Number>) -> TestOutcome {
+        let (Some(field), Some(other)) = (field, other) else {
+            // Only `eq` and `neq` accept a value that is no number, and `+`
+            // does not.
+            let error = self.is_numeric()
+                || (field.is_none() && self.field_offset != 0)
+                || (other.is_none() && self.other_offset != 0);
+            return if error {
+                TestOutcome::Error
+            } else {
+                // Two values of which neither is a number are not compared here.
+                (self.op == ComparisonOp::NotEqual && field.is_some() != other.is_some()).into()
+            };
         };
+        let (field, other) = (field.plus(self.field_offset), other.plus(self.other_offset));
         // CLIPS returns FALSE when the opposite relation holds. No relation
         // holds for NaN, so it makes every one of these but `eq` TRUE.
         let order = field.compare(other);
-        match self.op {
+        let holds = match self.op {
             ComparisonOp::Equal => field.is_same(other),
             ComparisonOp::NotEqual => !field.is_same(other),
             ComparisonOp::NumericNotEqual => order != Some(Ordering::Equal),
@@ -113,8 +201,14 @@ impl Comparison {
             ComparisonOp::LessThan => !matches!(order, Some(Ordering::Greater | Ordering::Equal)),
             ComparisonOp::GreaterOrEqual => order != Some(Ordering::Less),
             ComparisonOp::LessOrEqual => order != Some(Ordering::Greater),
-        }
+        };
+        holds.into()
     }
+}
+
+/// The type of a value for [`Comparison::error`].
+pub(crate) fn non_number(value: &Value) -> Option<&'static str> {
+    Number::of_value(value).is_none().then(|| value.type_name())
 }
 
 #[derive(Clone, Copy)]
@@ -231,47 +325,30 @@ mod tests {
         let text = Value::String(crate::FerricString::Ascii((*b"a").into()));
         let one = Value::Integer(1);
         for (op, expected) in [
-            (ComparisonOp::Equal, false),
-            (ComparisonOp::NotEqual, true),
-            (ComparisonOp::NumericNotEqual, false),
-            (ComparisonOp::GreaterOrEqual, false),
+            (ComparisonOp::Equal, TestOutcome::Fail),
+            (ComparisonOp::NotEqual, TestOutcome::Pass),
+            (ComparisonOp::NumericNotEqual, TestOutcome::Error),
+            (ComparisonOp::GreaterOrEqual, TestOutcome::Error),
         ] {
-            assert_eq!(comparison(0, op, 1).holds(&text, &one), expected, "{op:?}");
-            assert_eq!(comparison(1, op, 0).holds(&one, &text), expected, "{op:?}");
-            assert_eq!(comparison(0, op, 1).holds_for_multifield(&one), expected);
-            // `(+ a 1)` is an error.
-            assert!(!comparison(1, op, 0).holds(&text, &one), "{op:?}");
-            assert!(!comparison(0, op, 1).holds(&one, &text), "{op:?}");
-            assert!(!comparison(0, op, 1).holds(&text, &text), "{op:?}");
-            assert!(!comparison(0, op, 1).holds(&Value::Void, &one), "{op:?}");
-        }
-    }
-
-    #[test]
-    fn sums_and_numeric_functions_of_other_values_are_errors() {
-        let text = Value::String(crate::FerricString::Ascii((*b"a").into()));
-        let one = Value::Integer(1);
-        for (op, numeric) in [
-            (ComparisonOp::Equal, false),
-            (ComparisonOp::NotEqual, false),
-            (ComparisonOp::NumericNotEqual, true),
-            (ComparisonOp::GreaterThan, true),
-            (ComparisonOp::LessThan, true),
-            (ComparisonOp::GreaterOrEqual, true),
-            (ComparisonOp::LessOrEqual, true),
-        ] {
-            let error = |offset, other_offset, field: Option<&Value>, other| -> bool {
-                comparison(offset, op, other_offset).is_error(field, other)
+            let sum_of = |field_offset, other_offset, field: &Value, other: &Value| {
+                comparison(field_offset, op, other_offset).evaluate(field, other)
             };
-            assert!(!error(1, 1, Some(&one), &Value::Float(1.0)), "{op:?}");
-            assert_eq!(error(0, 1, Some(&text), &one), numeric, "{op:?}");
-            assert_eq!(error(0, 1, None, &one), numeric, "{op:?}");
-            assert_eq!(error(1, 0, Some(&one), &text), numeric, "{op:?}");
-            assert!(error(1, 0, Some(&text), &one), "{op:?}");
-            assert!(error(1, 0, None, &one), "{op:?}");
-            assert!(error(0, 1, Some(&one), &text), "{op:?}");
-            assert!(!error(1, 1, Some(&Value::Void), &text), "{op:?}");
-            assert!(!error(1, 1, Some(&text), &Value::Void), "{op:?}");
+            assert_eq!(sum_of(0, 1, &text, &one), expected, "{op:?}");
+            assert_eq!(sum_of(1, 0, &one, &text), expected, "{op:?}");
+            assert_eq!(comparison(0, op, 1).evaluate_multifield(&one), expected);
+            // `(+ a 1)` is an error.
+            for (field_offset, other_offset, field, other) in [
+                (1, 0, &text, &one),
+                (0, 1, &one, &text),
+                (0, 1, &text, &text),
+            ] {
+                let outcome = sum_of(field_offset, other_offset, field, other);
+                assert_eq!(outcome, TestOutcome::Error, "{op:?}");
+                let types = [field, other].map(non_number);
+                let error = comparison(field_offset, op, other_offset).error(types[0], types[1]);
+                assert_eq!(error.map(|error| error.actual), Some("STRING"), "{op:?}");
+            }
+            assert_eq!(sum_of(0, 1, &Value::Void, &one), TestOutcome::Fail);
         }
     }
 }

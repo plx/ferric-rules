@@ -22,12 +22,13 @@
 //!   field, an unbound or out-of-range variable, or a missing token fails;
 //!   an empty list passes (the same guard for the other test types is not
 //!   checked: those harnesses ran out of memory).
-//! * `indexable_tests`: without a plan, exactly the plain `Equal` tests in
-//!   order; with a plan, exactly the `Equal` tests whose logical field has a
+//! * `indexable_tests`, up to the first test that can be an error: without a
+//!   plan, exactly the plain `Equal` tests in order; with a plan, exactly the
+//!   `Equal` tests whose logical field has a
 //!   physical selector, mapped to it, where the expected selector comes
 //!   from an independent reference for `physical_selector` (so the harness
 //!   also checks `physical_selector` on these plans).
-//! * The capture fast path (`capture_join_matches`) agrees with evaluating
+//! * The capture fast path (`check_capture_join`) agrees with evaluating
 //!   the test on the copied multifield for every comparison with an integer
 //!   (only `neq` without an offset on the capture admits one).
 //! * Corollary for the two compilations of one predicate (alpha
@@ -63,10 +64,9 @@
 //! model in the Verus file) and `evaluate_pattern`/`split_matches` with a
 //! sequence plan against a naive split enumeration (both harnesses ran out
 //! of memory in symbolic execution, even with two-field plans and facts).
-//! Not attempted: `collect_candidate_parent_tokens` (beta-memory index), the
-//! `sequence_matches` binding extraction and `negated_pattern.rs`.
-//! Harness-built values are `mem::forget`-ed instead of dropped, so drop glue
-//! is not checked.
+//! Not attempted: `collect_candidate_parent_tokens` (beta-memory index) and
+//! the `sequence_matches` binding extraction. Harness-built values are
+//! `mem::forget`-ed instead of dropped, so drop glue is not checked.
 
 use super::*;
 use crate::comparison::{Comparison, ComparisonOp};
@@ -648,10 +648,24 @@ fn any_join_test() -> JoinTest {
     join(slot, kani::any(), any_join_test_type())
 }
 
+/// Reference for `JoinTestType::can_err`: a call is an error for operands that
+/// are no numbers if it compares numbers or adds to an operand.
+fn oracle_can_err(test_type: JoinTestType) -> bool {
+    match test_type {
+        JoinTestType::Compare(comparison) => {
+            !matches!(comparison.op, ComparisonOp::Equal | ComparisonOp::NotEqual)
+                || comparison.field_offset != 0
+                || comparison.other_offset != 0
+        }
+        _ => false,
+    }
+}
+
 /// Without a sequence plan, `indexable_tests` yields exactly the plain
-/// `Equal` tests, in order, as (field selector, variable) pairs. Every other
-/// test kind — including a `Compare` with `eq`, whose matches are not
-/// determined by `AtomKey` identity — is excluded.
+/// `Equal` tests before the first test that can be an error, in order, as
+/// (field selector, variable) pairs. Every other test kind — including a
+/// `Compare` with `eq`, whose matches are not determined by `AtomKey`
+/// identity — is excluded.
 #[kani::proof]
 #[kani::unwind(5)]
 fn indexable_tests_selects_exactly_plain_equality() {
@@ -659,6 +673,9 @@ fn indexable_tests_selects_exactly_plain_equality() {
     let mut actual = indexable_tests(&tests, None);
     let mut selected = 0;
     for test in &tests {
+        if oracle_can_err(test.test_type) {
+            break;
+        }
         if matches!(test.test_type, JoinTestType::Equal) {
             assert_eq!(actual.next(), Some((test.alpha_slot, test.beta_var)));
             selected += 1;
@@ -869,11 +886,11 @@ fn any_capture() -> ([Value; 2], usize, Value) {
     (capture, len, Value::Multifield(Box::new(copied)))
 }
 
-/// `capture_join_matches` (the in-place fast path) against
+/// `check_capture_join` (the in-place fast path) against
 /// `evaluate_join_fields` on the copied multifield, for one test type and
 /// one bound value.
 fn check_capture(capture: &[Value], copied: &Value, test_type: JoinTestType, bound: Value) -> bool {
-    let fast = capture_join_matches(capture, &bound, test_type);
+    let fast = check_capture_join(capture, &bound, test_type).passed();
     let bindings = bindings_of(smallvec::smallvec![Some(ValueRef::new(bound))]);
     let slow = evaluate_join_fields(
         |_| Some(copied),

@@ -15452,58 +15452,6 @@
       ]
     },
     {
-      "path": "patterns/499_gap_comparison_error_blocks_negation.clp",
-      "level": "boundary",
-      "covers": [
-        "not",
-        "forall",
-        "exists",
-        "join",
-        "numeric-comparison",
-        "evaluation-error"
-      ],
-      "error": "run",
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/445"
-        ],
-        "summary": "Ferric reports no diagnostic for a native comparison that is an error. It matches the same facts as CLIPS, which takes the error for a match of a negated pattern after another condition.",
-        "observed": {
-          "phase": "complete",
-          "output": "universal 3\nend\n",
-          "diagnostics": []
-        }
-      }
-    },
-    {
-      "path": "patterns/446_gap_expression_error_in_negated_pattern.clp",
-      "level": "boundary",
-      "covers": [
-        "not",
-        "and",
-        "test",
-        "predicate-constraint",
-        "evaluation-error"
-      ],
-      "error": "run",
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/445"
-        ],
-        "summary": "CLIPS takes an error in the join tests of a negated pattern for a match, so the fact blocks the rule. In Ferric an expression that is evaluated, or an `eq` after the erroneous comparison, fails instead and the rule fires.",
-        "observed": {
-          "phase": "complete",
-          "output": "call\nalternatives\ncomplement\ngroup\nequality\nend\n",
-          "diagnostics": [
-            "expression evaluation error: type error in `>`: expected INTEGER or FLOAT, got SYMBOL at line 4:72",
-            "expression evaluation error: type error in `>`: expected INTEGER or FLOAT, got SYMBOL at line 6:78",
-            "expression evaluation error: type error in `>`: expected INTEGER or FLOAT, got SYMBOL at line 5:71",
-            "expression evaluation error: type error in `*`: expected INTEGER or FLOAT, got SYMBOL at line 3:67"
-          ]
-        }
-      }
-    },
-    {
       "path": "patterns/484_gap_return_value_of_multifield.clp",
       "level": "boundary",
       "covers": [
@@ -16489,6 +16437,558 @@
         "field-constraints",
         "join",
         "activation-order"
+      ]
+    },
+    {
+      "path": "patterns/499_comparison_error_blocks_negation.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "forall",
+        "exists",
+        "join",
+        "numeric-comparison",
+        "evaluation-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "patterns/446_expression_error_in_negated_pattern.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "and",
+        "test",
+        "predicate-constraint",
+        "evaluation-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "patterns/488_query_before_fact.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "queries",
+        "joins"
+      ]
+    },
+    {
+      "path": "patterns/488_global_at_assertion.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "return-value-constraint",
+        "defglobal",
+        "not",
+        "joins"
+      ]
+    },
+    {
+      "path": "patterns/488_rule_after_facts.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "defrule",
+        "defglobal",
+        "not"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(defrule late (go ?n) (item ?x&:(check ?x)) => (printout t \"late \" ?n \" \" ?x crlf))",
+        "(bind ?*limit* 0)",
+        "(defrule later (go ?n) (item ?y&:(check ?y)) => (printout t \"later \" ?n \" \" ?y crlf))",
+        "(defrule none (go ?n) (not (item ?y&:(check ?y))) => (printout t \"none \" ?n crlf))",
+        "(assert (go 2))",
+        "(run)",
+        "(assert (item 1 2))",
+        "(assert (item 4))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/488_one_evaluation_per_fact.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "deffunction",
+        "not",
+        "joins"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/488_accepted_splits.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "multifield",
+        "deffunction",
+        "not",
+        "exists"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/488_join_constraint_at_match.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "joins",
+        "defglobal"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/488_template_slots.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "template-slots",
+        "multifield",
+        "deffunction"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/488_negated_local_tests.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "not",
+        "exists",
+        "retract"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/445_alternative_after_error.clp",
+      "level": "boundary",
+      "covers": [
+        "or-constraint",
+        "predicate-constraint",
+        "joins",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/445_alternative_before_error.clp",
+      "level": "boundary",
+      "covers": [
+        "or-constraint",
+        "predicate-constraint",
+        "joins"
+      ]
+    },
+    {
+      "path": "patterns/445_error_ends_field.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "deffunction",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(assert (u b c))",
+        "(assert (v b c))",
+        "(assert (w b c))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/445_error_in_split.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "multifield",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(assert (w 5 b 3 4))",
+        "(assert (v 5 b 3 4))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/445_errors_in_joins.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "not",
+        "exists",
+        "forall",
+        "test",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (k 0))",
+        "(run)",
+        "(assert (item b))",
+        "(assert (k 1))",
+        "(run)",
+        "(printout t \"retract\" crlf)",
+        "(retract 2)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/445_errors_in_first_condition.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "exists",
+        "forall",
+        "test",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/445_error_after_retraction.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "exists",
+        "retract",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (k 0))",
+        "(assert (item 5))",
+        "(assert (item b))",
+        "(assert (item 7))",
+        "(retract 2)",
+        "(printout t \"decided\" crlf)",
+        "(assert (go))",
+        "(run)",
+        "(retract 3)",
+        "(run)",
+        "(retract 4)",
+        "(run)",
+        "(assert (item c))",
+        "(assert (item 8))",
+        "(retract 6)",
+        "(retract 7)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/445_replacement_order.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "exists",
+        "retract",
+        "predicate-constraint",
+        "deffunction"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (item 4))",
+        "(assert (item 5))",
+        "(assert (key 2))",
+        "(assert (item 6))",
+        "(printout t \"retract 4\" crlf)",
+        "(retract 1)",
+        "(printout t \"retract 5\" crlf)",
+        "(retract 2)",
+        "(printout t \"retract 6\" crlf)",
+        "(retract 4)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/445_error_ends_actions.clp",
+      "level": "interaction",
+      "covers": [
+        "assert",
+        "retract",
+        "test",
+        "expression-effects",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (hold))",
+        "(assert (go 1))",
+        "(assert (go 2))",
+        "(run)",
+        "(run)",
+        "(printout t \"retract\" crlf)",
+        "(assert (go 3))",
+        "(run)",
+        "(run)",
+        "(printout t \"replace\" crlf)",
+        "(assert (go 4))",
+        "(run)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/445_conditions_after_error.clp",
+      "level": "interaction",
+      "covers": [
+        "test",
+        "deffunction",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(assert (item c))",
+        "(run)",
+        "(printout t \"next\" crlf)",
+        "(assert (item 5))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/445_build_with_error.clp",
+      "level": "interaction",
+      "covers": [
+        "build",
+        "predicate-constraint",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(run)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "lifecycle/445_error_ends_reset.clp",
+      "level": "boundary",
+      "covers": [
+        "reset",
+        "deffacts",
+        "predicate-constraint",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(facts)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "lifecycle/445_error_in_nested_reset.clp",
+      "level": "boundary",
+      "covers": [
+        "reset",
+        "deffacts",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(run)",
+        "(facts)",
+        "(assert (go))",
+        "(printout t \"go\" crlf)",
+        "(run)",
+        "(facts)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/445_error_ends_bodies.clp",
+      "level": "interaction",
+      "covers": [
+        "deffunction",
+        "loop-for-count",
+        "queries",
+        "bind",
+        "printout",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(assert (go 1))",
+        "(run)",
+        "(assert (go 2))",
+        "(run)",
+        "(assert (go 3))",
+        "(run)",
+        "(assert (go 4))",
+        "(run)",
+        "(assert (go 5))",
+        "(run)",
+        "(assert (go 6))",
+        "(run)",
+        "(assert (go 7))",
+        "(run)",
+        "(assert (go 8))",
+        "(run)",
+        "(assert (go 9))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "lifecycle/445_error_ends_reset_early.clp",
+      "level": "boundary",
+      "covers": [
+        "reset",
+        "test",
+        "defglobal",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(defrule erring (test (> ?*limit* 0)) => (printout t \"erring\" crlf))",
+        "(defrule newer (test (say newer)) => (printout t \"newer\" crlf))",
+        "(printout t \"reset\" crlf)",
+        "(reset)",
+        "(facts)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "agenda/488_leading_constraints_and_tests.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "not",
+        "test",
+        "predicate-constraint"
+      ]
+    },
+    {
+      "path": "patterns/488_constraint_call_with_address.clp",
+      "level": "interaction",
+      "covers": [
+        "predicate-constraint",
+        "deffunction",
+        "pattern-address",
+        "join",
+        "multifield",
+        "not",
+        "test"
+      ]
+    },
+    {
+      "path": "patterns/445_errors_in_nested_exists.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "forall",
+        "predicate-constraint",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(printout t \"more\" crlf)",
+        "(assert (reading n/a))",
+        "(assert (reading 12))",
+        "(run)",
+        "(printout t \"retract\" crlf)",
+        "(retract 4)",
+        "(run)",
+        "(facts)",
+        "(printout t \"retract the error\" crlf)",
+        "(retract 5)",
+        "(run)",
+        "(printout t \"retract the last\" crlf)",
+        "(retract 6)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/488_calls_in_nested_exists.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "forall",
+        "predicate-constraint",
+        "deffunction"
+      ],
+      "commands": [
+        "(assert (reading 5))",
+        "(run)",
+        "(assert (reading 11))",
+        "(run)",
+        "(assert (reading 12))",
+        "(run)",
+        "(printout t \"retract\" crlf)",
+        "(retract 4)",
+        "(run)",
+        "(retract 5)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/445_error_ends_asserts.clp",
+      "level": "boundary",
+      "covers": [
+        "assert",
+        "predicate-constraint",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(assert (go 1))",
+        "(run)",
+        "(assert (go b))",
+        "(run)",
+        "(facts)",
+        "(run)",
+        "(assert (item c) (item 6) (item 7))",
+        "(facts)",
+        "(run)"
       ]
     }
   ]

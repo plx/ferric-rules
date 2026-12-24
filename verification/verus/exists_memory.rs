@@ -38,10 +38,12 @@
 //! `exists_left_activate` / `support_parent` call it right after
 //! `add_support`).
 //!
-//! Known gaps: model fidelity is checked by review (each spec function cites
-//! its production function and mirrors its branches), not mechanically. The
-//! bounded Kani harnesses in crates/ferric-rules-core/src/exists/kani_proofs.rs
-//! exercise the production code itself.
+//! Known gaps: `set_support` and `support_order`, which only nodes that search
+//! for one match at a time use, are not modelled. Model fidelity is checked by
+//! review (each spec function cites its production function and mirrors its
+//! branches), not mechanically. The bounded Kani harnesses in
+//! crates/ferric-rules-core/src/exists/kani_proofs.rs exercise the production
+//! code itself.
 use vstd::prelude::*;
 
 verus! {

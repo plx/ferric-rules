@@ -671,6 +671,41 @@ func executionDiagnostic() (any, error) {
 	}, nil
 }
 
+// executionConditionDiagnostic asserts a fact whose condition is an error, after
+// another one has ended the reset. The next run reports both.
+func executionConditionDiagnostic() (any, error) {
+	source, err := fixture("condition-diagnostic.clp")
+	if err != nil {
+		return nil, err
+	}
+	engine, err := withEngine(ferric.WithSource(source))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = engine.Close() }()
+	if _, err = engine.AssertFact("reading", "worse"); err != nil {
+		return nil, err
+	}
+	facts, err := engine.FactCount()
+	if err != nil {
+		return nil, err
+	}
+	result, err := engine.Run(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	count := len(engine.Diagnostics())
+	if _, err = engine.Run(context.Background()); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"diagnostic_count":      count,
+		"facts":                 facts,
+		"next_diagnostic_count": len(engine.Diagnostics()),
+		"run":                   normalizeRun(result),
+	}, nil
+}
+
 func snapshotRoundtrip() (any, error) {
 	source, err := fixture("snapshot.clp")
 	if err != nil {
@@ -797,6 +832,8 @@ func runCase(caseID string) (any, error) {
 		return normalizeRun(result), nil
 	case "execution.diagnostic":
 		return executionDiagnostic()
+	case "execution.diagnostic.condition":
+		return executionConditionDiagnostic()
 	case "execution.batch-boundary-halt":
 		result, engine, err := runFixture("batch-boundary-halt.clp", 0, true)
 		if engine != nil {

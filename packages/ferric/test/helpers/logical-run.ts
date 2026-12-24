@@ -28,19 +28,17 @@ export function haltAtActivationSource(boundary: number): string {
 }
 
 /**
- * Emits a non-fatal match diagnostic in the first native chunk, then needs a
- * second 100-activation chunk to drain the agenda.
+ * Emits a match diagnostic in the first native chunk, then needs a second
+ * 100-activation chunk to drain the agenda. The error does not end the run,
+ * because the rule that has the condition is built after the fact.
  */
 export const EARLY_DIAGNOSTIC_SOURCE = `
 (defrule seed
   (initial-fact)
   =>
   (assert (candidate 1))
+  (build "(defrule bad-match (candidate ?value&:(/ 1 0)) => (assert (must-not-fire)))")
   (assert (position 0)))
-(defrule bad-match
-  (candidate ?value&:(/ 1 0))
-  =>
-  (assert (must-not-fire)))
 (defrule advance
   ?current <- (position ?n&:(< ?n 100))
   =>
@@ -58,11 +56,8 @@ export const HALT_WITH_DIAGNOSTIC_SOURCE = `
   (initial-fact)
   =>
   (assert (candidate 1))
+  (build "(defrule bad-match (candidate ?value&:(/ 1 0)) => (assert (must-not-fire)))")
   (halt))
-(defrule bad-match
-  (candidate ?value&:(/ 1 0))
-  =>
-  (assert (must-not-fire)))
 (defrule after-halt
   (declare (salience -100))
   (initial-fact)

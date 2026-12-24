@@ -110,6 +110,8 @@
 //! * Not modelled: the NCC batch path (`pending_ncc_results`,
 //!   `drain_ncc_results` with reserved orders, `deferred_left`); only the
 //!   immediate path.
+//! * Negative and exists nodes that search for one match at a time
+//!   (`rete/search.rs`), with `ExistsMemory::set_support`.
 //! * Network-wide uniqueness of block orders across memories
 //!   (`validate_block_orders`) and the renumbering in `allocate_block_order`.
 //! * Node-level ordering (blockers in fact-assertion order, snapshot.rs:1602-1621);

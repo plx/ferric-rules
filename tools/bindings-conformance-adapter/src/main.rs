@@ -457,6 +457,35 @@ fn execution_diagnostic() -> Result<JsonValue, String> {
     Ok(result)
 }
 
+/// An error in a condition ends the reset, but is reported by the next run.
+fn execution_condition_diagnostic() -> Result<JsonValue, String> {
+    let mut engine = new_with_fixture("condition-diagnostic.clp")?;
+    let worse = engine
+        .symbol_value("worse")
+        .map_err(|error| error.to_string())?;
+    engine
+        .assert_ordered("reading", worse)
+        .map_err(|error| error.to_string())?;
+    let facts = engine.facts().map_err(|error| error.to_string())?.count();
+    let mut run = || {
+        let result = engine
+            .run(RunLimit::Unlimited)
+            .map_err(|error| error.to_string())?;
+        Ok::<_, String>((result, engine.action_diagnostics().len()))
+    };
+    let (result, diagnostic_count) = run()?;
+    let (_, next_diagnostic_count) = run()?;
+    Ok(json!({
+        "diagnostic_count": diagnostic_count,
+        "facts": facts,
+        "next_diagnostic_count": next_diagnostic_count,
+        "run": {
+            "fired": result.rules_fired,
+            "reason": halt_reason(result.halt_reason)
+        }
+    }))
+}
+
 fn execution_idle_host_halt() -> Result<JsonValue, String> {
     let mut engine = new_with_fixture("run-limits.clp")?;
     engine.halt();
@@ -538,6 +567,7 @@ fn run_case(case_id: &str) -> Result<JsonValue, String> {
         "execution.step" => execution_step(),
         "execution.halt" => execution_fixture("halt.clp").map(|(_, result)| result),
         "execution.diagnostic" => execution_diagnostic(),
+        "execution.diagnostic.condition" => execution_condition_diagnostic(),
         "execution.batch-boundary-halt" => {
             execution_fixture("batch-boundary-halt.clp").map(|(_, result)| result)
         }

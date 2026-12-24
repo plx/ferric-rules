@@ -1,0 +1,17 @@
+say newer
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #1 in rule errs
+
+negates c
+newer c
+next
+say newer
+say negates
+say calls
+calls
+compares 5
+errs 5
+newer 5

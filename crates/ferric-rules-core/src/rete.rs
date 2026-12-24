@@ -7,11 +7,14 @@
 mod activation_order_tests;
 #[cfg(test)]
 mod fact_address_tests;
-mod negated_pattern;
+mod search;
 #[cfg(test)]
 mod sequence_prefix_tests;
 #[cfg(test)]
 mod test_host;
+mod walk;
+#[cfg(test)]
+mod walk_tests;
 
 use smallvec::SmallVec;
 use std::cmp::{Ordering, Reverse};
@@ -22,34 +25,39 @@ use std::sync::Arc;
 use crate::tracing_support::ferric_span;
 
 use crate::agenda::{Activation, ActivationId, ActivationSeq, Agenda, RecencyTag};
-use crate::alpha::{get_slot_value, AlphaMemory, AlphaMemoryId, AlphaNetwork, SlotIndex};
+use crate::alpha::{
+    get_slot_value, AlphaEntryType, AlphaMemory, AlphaMemoryId, AlphaNetwork, SlotIndex, Withdrawal,
+};
 use crate::beta::{
     BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, JoinTest, JoinTestType, RuleId,
 };
 use crate::binding::{BindingSet, ValueRef, VarId};
+use crate::comparison::{ComparisonError, TestOutcome};
 use crate::fact::{Fact, FactBase, FactId, Timestamp};
 use crate::ordered_set::OrderedSet;
 use crate::pattern_network::{ExpressionKey, PatternNodeId, Place};
+use crate::pattern_walk::WalkedTest;
 use crate::sequence::{SequencePattern, SplitEvent, SplitView};
 use crate::strategy::ConflictResolutionStrategy;
 use crate::token::{NodeId, Token, TokenId, TokenStore};
 use crate::value::{AtomKey, FactAddress, Value};
 
-pub(crate) use negated_pattern::{
-    can_be_error, evaluate_negated_join, negated_split_can_match, negated_split_matches,
-};
-use negated_pattern::{evaluate_negated_pattern, first_blocking_split};
-
-/// A partial match that has reached a test CE.
+/// A partial match that has reached a match-time condition: a test CE, or a
+/// field constraint that needs the host.
 #[derive(Clone, Copy, Debug)]
 pub struct PredicateMatch<'t> {
-    /// The rule that owns the test CE.
+    /// The rule that owns the condition.
     pub rule: RuleId,
-    /// The test's index among that rule's match-time conditions.
+    /// Its index among that rule's match-time conditions.
     pub condition_index: u32,
-    /// The partial match in the network's token store.
-    pub parent_token: TokenId,
-    /// A copy of that token, so the host can stay mutably borrowed.
+    /// The latest partial match in the network's token store that the condition
+    /// can read, or `None` if it reads a single fact alone.
+    pub parent_token: Option<TokenId>,
+    /// The part of a pattern that a condition on a single fact belongs to. Other
+    /// rules can share it; see [`ReteNetwork::rules_with_condition`].
+    pub walked: Option<WalkedTest<'t>>,
+    /// A copy of the bindings to evaluate with, so the host can stay mutably
+    /// borrowed.
     pub token: &'t Token,
 }
 
@@ -74,11 +82,17 @@ pub trait MatchHost {
     /// fact, and no address of another fact, a retracted one included.
     fn fact_address(&self, fact: FactId) -> Option<FactAddress>;
 
-    /// Evaluate a test CE for one partial match.
+    /// Evaluate a match-time condition for one partial match.
     ///
     /// The drive waits for the answer and continues depth first from it, as
-    /// CLIPS does. The host must not change the network or the facts here.
-    fn test(&mut self, candidate: PredicateMatch<'_>) -> bool;
+    /// CLIPS does. The host must not change the network or the facts here. It
+    /// takes note of an error itself and answers [`TestOutcome::Error`]. The
+    /// error concerns all of [`ReteNetwork::rules_with_condition`].
+    fn test(&mut self, candidate: PredicateMatch<'_>) -> TestOutcome;
+
+    /// A comparison in a condition of `rules`, which the network evaluates
+    /// itself, was an error.
+    fn comparison_error(&mut self, error: ComparisonError, rules: &[RuleId]);
 
     /// Identify the one expression that CLIPS compiles a rule's consecutive
     /// test CEs into, so rules that have the same one can be recognized.
@@ -107,8 +121,12 @@ impl<H: MatchHost + ?Sized> MatchHost for &mut H {
         (**self).fact_address(fact)
     }
 
-    fn test(&mut self, candidate: PredicateMatch<'_>) -> bool {
+    fn test(&mut self, candidate: PredicateMatch<'_>) -> TestOutcome {
         (**self).test(candidate)
+    }
+
+    fn comparison_error(&mut self, error: ComparisonError, rules: &[RuleId]) {
+        (**self).comparison_error(error, rules);
     }
 
     fn test_identity(&self, rule: RuleId, condition_indices: &[u32]) -> Option<ExpressionKey> {
@@ -134,7 +152,16 @@ enum Priming {
     /// New children of the beta root, in a network that holds no facts.
     RootChildren(Vec<NodeId>),
     /// Every node from this ID on, in a network that already holds matches.
-    Frontier(NodeId),
+    Frontier(NodeId, UnmatchedFacts),
+}
+
+/// What building a rule leaves to the host about the facts that are there.
+#[derive(Debug, Default)]
+pub(crate) struct UnmatchedFacts {
+    /// New walked patterns, whose memories are still empty.
+    pub(crate) walks: Vec<(AlphaEntryType, AlphaMemoryId)>,
+    /// Facts for which a constant test of a new pattern is an error.
+    pub(crate) errors: Vec<(FactId, NodeId)>,
 }
 
 impl RulePriming {
@@ -142,8 +169,8 @@ impl RulePriming {
         Self(Priming::RootChildren(children))
     }
 
-    pub(crate) fn frontier(first_new_node: NodeId) -> Self {
-        Self(Priming::Frontier(first_new_node))
+    pub(crate) fn frontier(first_new_node: NodeId, unmatched: UnmatchedFacts) -> Self {
+        Self(Priming::Frontier(first_new_node, unmatched))
     }
 }
 
@@ -172,9 +199,11 @@ impl MatchHost for Hostless<'_> {
         Some(FactAddress::new(fact, 0, timestamp, timestamp.get()))
     }
 
-    fn test(&mut self, _candidate: PredicateMatch<'_>) -> bool {
-        false
+    fn test(&mut self, _candidate: PredicateMatch<'_>) -> TestOutcome {
+        TestOutcome::Fail
     }
+
+    fn comparison_error(&mut self, _error: ComparisonError, _rules: &[RuleId]) {}
 
     fn test_identity(&self, _rule: RuleId, _condition_indices: &[u32]) -> Option<ExpressionKey> {
         None
@@ -227,10 +256,20 @@ struct Arriving {
     fact: FactId,
     /// The latest match of the fact. Any later one is still to come.
     place: Place,
+    /// Patterns whose turn is still to come, the next one last.
+    turns: SmallVec<[Turn; 4]>,
     /// Matches still to come for patterns that match the fact in several ways.
     splits: BinaryHeap<SplitMatch>,
     /// Orders partial matches by age for `splits`.
     arrivals: i64,
+}
+
+/// What a pattern with constant tests does with the arriving fact.
+struct Turn {
+    place: Place,
+    pattern: PatternNodeId,
+    /// The test that is an error. Without one, the fact matches.
+    error: Option<NodeId>,
 }
 
 /// A coming match of the arriving fact with a partial match on the left of a
@@ -313,6 +352,8 @@ enum NegatedCondition<'a> {
         bindings: &'a [(SlotIndex, VarId)],
         /// What the tests and bindings select fields from.
         sequence: Option<&'a SequencePattern>,
+        /// What the host evaluates for each match.
+        evaluated: Option<ExpressionKey>,
     },
     /// The conditions up to the matching start form a negated conjunction.
     NccEnd,
@@ -416,6 +457,12 @@ impl ReteNetwork {
                         .iter_mut()
                         .flat_map(crate::ncc::NccMemory::block_orders_mut),
                 )
+                .chain(
+                    self.beta
+                        .exists_memories
+                        .iter_mut()
+                        .flat_map(crate::exists::ExistsMemory::support_orders_mut),
+                )
                 .chain(self.pending_ncc_results.iter_mut().flat_map(|batch| {
                     batch.reserved_orders.values_mut().chain(
                         batch
@@ -451,6 +498,12 @@ impl ReteNetwork {
                     .ncc_memories
                     .iter()
                     .flat_map(crate::ncc::NccMemory::block_orders),
+            )
+            .chain(
+                self.beta
+                    .exists_memories
+                    .iter()
+                    .flat_map(crate::exists::ExistsMemory::support_orders),
             )
         {
             crate::snapshot::require!(
@@ -675,9 +728,19 @@ impl ReteNetwork {
             self.unprimed.remove(node);
         }
         let alpha_memories = self.beta.retain_nodes(&retained);
-        let mapping = self.alpha.retain_memories(&alpha_memories);
+        let mapping = self.alpha.retain_memories(&alpha_memories, &removed);
         self.beta.remap_alpha_memories(&mapping);
         mapping
+    }
+
+    /// The rules that a condition decides about: its owner, or all that share its
+    /// evaluation.
+    #[must_use]
+    pub fn rules_with_condition(&self, condition: &PredicateMatch<'_>) -> Vec<RuleId> {
+        match condition.walked {
+            Some(WalkedTest(part)) => self.beta.rules_with(&part.patterns()),
+            None => vec![condition.rule],
+        }
     }
 
     /// Return whether a rule's retained network nodes have been disabled.
@@ -789,6 +852,35 @@ impl ReteNetwork {
                 )
             })
             .unwrap_or_default()
+    }
+
+    /// Whether a node searches an alpha memory for one match at a time.
+    fn is_searched(&self, memory: AlphaMemoryId) -> bool {
+        let patterns = &self.beta.patterns;
+        let mut nodes = patterns
+            .nodes_for_memory(memory)
+            .iter()
+            .flat_map(|&pattern| &patterns.node(pattern).subscribers);
+        nodes.any(|&node| {
+            let node = self.beta.get_node(node);
+            node.is_some_and(|node| node.search().is_some())
+        })
+    }
+
+    /// The turns of the patterns that constant tests are errors for.
+    fn erring_turns(&self, tests: &[NodeId], fact: &Fact) -> SmallVec<[Turn; 4]> {
+        tests
+            .iter()
+            .filter_map(|&test| {
+                let memory = self.alpha.erring_memory(test, fact)?;
+                let pattern = *self.beta.patterns.nodes_for_memory(memory).first()?;
+                Some(Turn {
+                    place: self.match_place(pattern, None, &[]),
+                    pattern,
+                    error: Some(test),
+                })
+            })
+            .collect()
     }
 
     /// The pattern nodes whose memories hold a fact in `memories`.
@@ -1009,6 +1101,10 @@ pub struct NetworkDrive<H: MatchHost> {
     host: H,
     new_activations: Vec<ActivationId>,
     arriving: Option<Arriving>,
+    /// What the memories of the fact being retracted knew about it.
+    withdrawing: SmallVec<[Withdrawal; 4]>,
+    /// Whether the leading conditions of a reset are being matched.
+    priming: bool,
 }
 
 impl<H: MatchHost> Deref for NetworkDrive<H> {
@@ -1032,6 +1128,8 @@ impl<H: MatchHost> NetworkDrive<H> {
             host,
             new_activations: Vec::new(),
             arriving: None,
+            withdrawing: SmallVec::new(),
+            priming: false,
         }
     }
 
@@ -1056,21 +1154,26 @@ impl<H: MatchHost> NetworkDrive<H> {
             .get(fact_id)
             .expect("an asserted fact must be in the host's facts")
             .fact;
-        let memories = rete.alpha.assert_fact(fact_id, fact);
-        let mut patterns = rete.pattern_nodes(&memories);
+        let admission = rete.alpha.admit_fact(fact_id, fact);
+        let mut patterns = rete.pattern_nodes(&admission.memories);
         let place = Place::new();
         // The only match of a fact has no other to wait for.
-        if let [pattern] = patterns[..] {
-            if !self.beta.patterns.node(pattern).has_choices() {
+        if let ([pattern], [], false) = (&patterns[..], &admission.errors[..], admission.walks) {
+            let pattern = *pattern;
+            if !rete.beta.patterns.node(pattern).has_choices() {
                 self.enter_pattern(pattern, place, fact_id);
                 return self.new_activations;
             }
         }
-        let splits = BinaryHeap::new();
+        let tree = admission
+            .walks
+            .then(|| rete.alpha.walk_tree(&AlphaEntryType::of(fact), None));
+        let mut turns = rete.erring_turns(&admission.errors, fact);
         self.arriving = Some(Arriving {
             fact: fact_id,
             place,
-            splits,
+            turns: SmallVec::new(),
+            splits: BinaryHeap::new(),
             arrivals: 0,
         });
 
@@ -1083,15 +1186,40 @@ impl<H: MatchHost> NetworkDrive<H> {
             }
             one_match
         });
-        let network = &self.beta.patterns;
-        patterns.sort_unstable_by(|a, b| network.compare(*a, *b));
-        for pattern in patterns {
-            let place = self.match_place(pattern, None, &[]);
-            self.enter_splits(Some(&place), fact_id);
-            self.enter_pattern(pattern, place, fact_id);
+        turns.extend(patterns.into_iter().map(|pattern| Turn {
+            place: self.match_place(pattern, None, &[]),
+            pattern,
+            error: None,
+        }));
+        turns.sort_unstable_by(|a, b| b.place.cmp(&a.place));
+        if let Some(arriving) = &mut self.arriving {
+            arriving.turns = turns;
         }
-        self.enter_splits(None, fact_id);
+        if let Some(tree) = tree {
+            self.walk_patterns(&tree, fact_id, true);
+        }
+        self.advance(None, fact_id);
         self.new_activations
+    }
+
+    /// Let the matches that come before `limit` enter the join network.
+    fn advance(&mut self, limit: Option<&Place>, fact_id: FactId) {
+        while let Some(turn) = self.next_turn(limit) {
+            self.enter_splits(Some(&turn.place), fact_id);
+            match turn.error {
+                Some(test) => self.report_constant_error(test, fact_id),
+                None => self.enter_pattern(turn.pattern, turn.place, fact_id),
+            }
+        }
+        self.enter_splits(limit, fact_id);
+    }
+
+    fn next_turn(&mut self, limit: Option<&Place>) -> Option<Turn> {
+        let turns = &mut self.arriving.as_mut()?.turns;
+        let next = turns.last()?;
+        limit
+            .map_or(true, |limit| next.place < *limit)
+            .then(|| turns.pop())?
     }
 
     /// Let the only match of the arriving fact for a pattern enter the join
@@ -1110,7 +1238,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     /// A node that a pattern enters, unless its alpha memory is one that did
-    /// not accept the fact.
+    /// not accept the fact or that a walk fills.
     fn pattern_subscriber(
         &self,
         pattern: PatternNodeId,
@@ -1124,7 +1252,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 .beta
                 .pattern_entry(node)
                 .and_then(|(_, memory)| self.alpha.get_memory(memory))
-                .is_some_and(|memory| memory.contains(fact_id));
+                .is_some_and(|memory| memory.walk.is_none() && memory.contains(fact_id));
         accepted.then_some(node)
     }
 
@@ -1222,9 +1350,9 @@ impl<H: MatchHost> NetworkDrive<H> {
 
     /// Whether the newest candidate is the arriving fact and `pattern`, which
     /// matches it once, has not done so yet.
-    fn awaits_arrival(&self, pattern: PatternNodeId, candidates: &[FactId]) -> bool {
+    fn awaits_arrival(&self, pattern: PatternNodeId, newest: Option<&FactId>) -> bool {
         self.arriving.as_ref().is_some_and(|arriving| {
-            candidates.last() == Some(&arriving.fact) && {
+            newest == Some(&arriving.fact) && {
                 let pattern = self.beta.patterns.node(pattern);
                 !pattern.has_choices()
                     && pattern.place(None, &[]).gt(arriving.place.iter().copied())
@@ -1238,22 +1366,23 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some(arriving) = self.arriving.as_ref().filter(|it| it.fact == fact_id) else {
             return false;
         };
-        let (pattern, tests, sequence, first): (_, _, _, fn(&_, &_, &_, &_) -> _) =
-            match self.beta.get_node(node) {
-                Some(BetaNode::Negative {
-                    pattern,
-                    tests,
-                    sequence: Some(sequence),
-                    ..
-                }) => (pattern, tests, sequence, first_blocking_split),
-                Some(BetaNode::Exists {
-                    pattern,
-                    tests,
-                    sequence: Some(sequence),
-                    ..
-                }) => (pattern, tests, sequence, first_split),
-                _ => return false,
-            };
+        let Some(
+            BetaNode::Negative {
+                pattern,
+                tests,
+                sequence: Some(sequence),
+                ..
+            }
+            | BetaNode::Exists {
+                pattern,
+                tests,
+                sequence: Some(sequence),
+                ..
+            },
+        ) = self.beta.get_node(node)
+        else {
+            return false;
+        };
         if !self.beta.patterns.node(*pattern).has_choices() {
             return false;
         }
@@ -1261,7 +1390,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             .token_store
             .get(parent)
             .zip(self.host.facts().get(fact_id))
-            .and_then(|(parent, entry)| first(&entry.fact, parent, tests, sequence))
+            .and_then(|(parent, entry)| first_split(&entry.fact, parent, tests, sequence))
             .map(|lengths| self.match_place(*pattern, Some(sequence), &lengths));
         match place {
             Some(place) if place > arriving.place => {
@@ -1312,6 +1441,14 @@ impl<H: MatchHost> NetworkDrive<H> {
 
         // A replacement match must never see the fact being withdrawn.
         let affected_alpha_mems = self.alpha.memories_containing_fact(fact_id);
+        if !(self.beta.neg_memories.is_empty() && self.beta.exists_memories.is_empty()) {
+            self.withdrawing = affected_alpha_mems
+                .iter()
+                .filter_map(|&id| self.alpha.get_memory(id))
+                .filter(|memory| memory.walk.is_some() || self.is_searched(memory.id))
+                .map(|memory| memory.withdraw(fact_id, fact))
+                .collect();
+        }
         self.alpha.retract_fact(fact_id, fact);
 
         // CLIPS retracts the fact's pattern matches one at a time, the last one
@@ -1416,6 +1553,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     fn prime_all_cleared(&mut self) {
+        self.priming = true;
         let children = std::mem::take(&mut self.unprimed);
         let root_token = self.seed_root_token();
         for &child in &children {
@@ -1586,6 +1724,15 @@ impl<H: MatchHost> NetworkDrive<H> {
             };
             let (pattern, alpha_memory) = self.beta.pattern_entry(current)?;
             let selects_fields = !tests.is_empty() || !bindings.is_empty();
+            let evaluated = match node.search() {
+                Some(search) if !search.conditions.is_empty() => {
+                    let rule = search.conditions[0].0;
+                    let indices: SmallVec<[u32; 4]> =
+                        search.conditions.iter().map(|&(_, index)| index).collect();
+                    Some(self.host.test_identity(rule, &indices)?)
+                }
+                _ => None,
+            };
             conditions.push(NegatedCondition::Pattern {
                 node_kind: std::mem::discriminant(node),
                 pattern,
@@ -1593,6 +1740,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 tests,
                 bindings,
                 sequence: sequence.as_deref().filter(|_| selects_fields),
+                evaluated,
             });
             current = node.parent_node()?;
         }
@@ -1624,7 +1772,10 @@ impl<H: MatchHost> NetworkDrive<H> {
         self.bind_matched_facts();
         match &priming.0 {
             Priming::RootChildren(children) => self.activate_root_children(children),
-            Priming::Frontier(first_new_node) => self.initialize_beta_frontier(*first_new_node),
+            Priming::Frontier(first_new_node, unmatched) => {
+                self.match_present_facts(unmatched);
+                self.initialize_beta_frontier(*first_new_node);
+            }
         }
     }
 
@@ -1759,6 +1910,9 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let parents = rete.right_parent_candidates(node, &entry.fact);
         match rete.beta.get_node(node) {
+            Some(searching) if searching.search().is_some() => {
+                self.search_right(node, &parents, fact_id, None);
+            }
             Some(BetaNode::Join { .. }) => {
                 let owns_batch = self.begin_ncc_result_batch();
                 for parent in parents {
@@ -1792,6 +1946,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// of the arriving fact that are still to come are queued instead.
     fn propagate_join_fact(&mut self, node: NodeId, parent: TokenId, fact_id: FactId) {
         let Some(BetaNode::Join {
+            alpha_memory,
             pattern,
             tests,
             bindings,
@@ -1813,8 +1968,13 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some(sequence) = sequence else {
             // Ordinary joins reject before copying bindings and copy exactly
             // once for a successful match, as in the scalar-only network.
-            if !evaluate_join(fact, Some(parent_token), tests) {
-                return;
+            match check_join(fact, Some(parent_token), tests) {
+                TestOutcome::Pass => {}
+                TestOutcome::Fail => return,
+                TestOutcome::Error => {
+                    self.report_join_error(node, parent, fact_id, None);
+                    return;
+                }
             }
             let mut extracted = parent_token.bindings.clone();
             for &(slot, variable) in bindings.iter() {
@@ -1828,6 +1988,12 @@ impl<H: MatchHost> NetworkDrive<H> {
             self.emit_join_match(node, parent, fact_id, extracted, None);
             return;
         };
+        if let Some(accepted) = self.alpha.accepted_splits(*alpha_memory, fact_id) {
+            for lengths in accepted.clone() {
+                self.join_split(node, parent, fact_id, &lengths);
+            }
+            return;
+        }
         // Matching reads only the fact and parent bindings, so collect every
         // split before emission mutates the network.
         let mut matches = sequence_matches(fact, &parent_token.bindings, tests, bindings, sequence);
@@ -1928,7 +2094,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             indexable_tests(tests, sequence.as_deref()),
             &parent_token.bindings,
         );
-        if self.awaits_arrival(*pattern, &fact_ids) {
+        if self.awaits_arrival(*pattern, fact_ids.last()) {
             fact_ids.pop();
         }
         for fact_id in fact_ids {
@@ -1946,6 +2112,10 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some(neg_node) = self.beta.get_node(neg_node_id) else {
             return;
         };
+        if neg_node.search().is_some() {
+            self.search_left(neg_node_id, parent_token_id);
+            return;
+        }
 
         let (sequence, pattern) = match neg_node {
             BetaNode::Negative {
@@ -1988,7 +2158,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             &parent_bindings,
         );
 
-        if self.awaits_arrival(pattern, &fact_ids) {
+        if self.awaits_arrival(pattern, fact_ids.last()) {
             fact_ids.pop();
         }
 
@@ -2004,7 +2174,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 return;
             };
 
-            if evaluate_negated_pattern(fact, parent_token, &tests, sequence.as_deref())
+            if evaluate_pattern(fact, parent_token, &tests, sequence.as_deref())
                 && !self.defer_first_split(neg_node_id, parent_token_id, fact_id)
             {
                 blocking_facts.push(fact_id);
@@ -2060,16 +2230,17 @@ impl<H: MatchHost> NetworkDrive<H> {
         parents: &[TokenId],
         fact_id: FactId,
     ) -> SmallVec<[TokenId; 8]> {
-        let (tests, sequence, matches): (_, _, fn(&_, &_, &_, _) -> _) =
-            match self.beta.get_node(node) {
-                Some(BetaNode::Negative {
-                    tests, sequence, ..
-                }) => (tests, sequence, evaluate_negated_pattern),
-                Some(BetaNode::Exists {
-                    tests, sequence, ..
-                }) => (tests, sequence, evaluate_pattern),
-                _ => return SmallVec::new(),
-            };
+        let Some(
+            BetaNode::Negative {
+                tests, sequence, ..
+            }
+            | BetaNode::Exists {
+                tests, sequence, ..
+            },
+        ) = self.beta.get_node(node)
+        else {
+            return SmallVec::new();
+        };
         let Some(entry) = self.host.facts().get(fact_id) else {
             return SmallVec::new();
         };
@@ -2077,9 +2248,9 @@ impl<H: MatchHost> NetworkDrive<H> {
             .iter()
             .copied()
             .filter(|&parent| {
-                self.token_store
-                    .get(parent)
-                    .is_some_and(|parent| matches(&entry.fact, parent, tests, sequence.as_deref()))
+                self.token_store.get(parent).is_some_and(|parent| {
+                    evaluate_pattern(&entry.fact, parent, tests, sequence.as_deref())
+                })
             })
             .collect()
     }
@@ -2179,14 +2350,16 @@ impl<H: MatchHost> NetworkDrive<H> {
                         }
                     }
                     Some(BetaNode::Exists { exists_memory, .. }) => {
-                        let parents = self
-                            .beta
-                            .get_exists_memory(*exists_memory)
-                            .map(|memory| memory.parents_supported_by(fact_id))
-                            .unwrap_or_default();
-                        for parent in parents {
+                        let Some(memory) = self.beta.get_exists_memory(*exists_memory) else {
+                            continue;
+                        };
+                        for parent in memory.parents_supported_by(fact_id) {
+                            // The one match that a search has found is on the
+                            // same list as those that block.
+                            let (kind, order) =
+                                memory.support_order(parent).map_or((2, 0), |it| (1, it));
                             transitions.push((
-                                (Reverse(place(self, node, parent)), 2, Reverse(0)),
+                                (Reverse(place(self, node, parent)), kind, Reverse(order)),
                                 Transition::Exists(node, parent),
                             ));
                         }
@@ -2201,26 +2374,57 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// exists node, which is the one that blocks or supports it. Only a pattern
     /// with choices has to look for it.
     fn first_match_place(&self, node: NodeId, parent: TokenId, fact: &Fact) -> Place {
-        let (pattern, tests, sequence, first): (_, _, _, fn(&_, &_, &_, &_) -> _) =
-            match self.beta.get_node(node) {
-                Some(BetaNode::Negative {
-                    pattern,
-                    tests,
-                    sequence,
-                    ..
-                }) => (pattern, tests, sequence, first_blocking_split),
-                Some(BetaNode::Exists {
-                    pattern,
-                    tests,
-                    sequence,
-                    ..
-                }) => (pattern, tests, sequence, first_split),
-                _ => return Place::new(),
-            };
+        let Some(
+            BetaNode::Negative {
+                alpha_memory,
+                pattern,
+                tests,
+                sequence,
+                ..
+            }
+            | BetaNode::Exists {
+                alpha_memory,
+                pattern,
+                tests,
+                sequence,
+                ..
+            },
+        ) = self.beta.get_node(node)
+        else {
+            return Place::new();
+        };
+        let accepted = self.withdrawing.iter().find_map(|withdrawal| {
+            let splits = withdrawal.splits.as_ref()?;
+            (withdrawal.memory == *alpha_memory).then_some(splits)
+        });
         let lengths = sequence
             .as_deref()
             .zip(self.token_store.get(parent))
-            .and_then(|(sequence, parent)| first(fact, parent, tests, sequence))
+            .and_then(|(sequence, parent)| {
+                let Some(splits) = accepted else {
+                    return first_split(fact, parent, tests, sequence);
+                };
+                let outcome = |lengths: &SplitLengths| {
+                    sequence
+                        .project(fact, lengths)
+                        .map_or(TestOutcome::Fail, |split| {
+                            check_split_join(&split, &parent.bindings, tests)
+                        })
+                };
+                // An error blocks like a match, but supports only where no
+                // match is left.
+                let negative = matches!(self.beta.get_node(node), Some(BetaNode::Negative { .. }));
+                let decides = |lengths: &&SplitLengths| match outcome(lengths) {
+                    TestOutcome::Error => negative,
+                    outcome => outcome.passed(),
+                };
+                let errs = |lengths: &&SplitLengths| outcome(lengths) == TestOutcome::Error;
+                splits
+                    .iter()
+                    .find(decides)
+                    .or_else(|| splits.iter().find(errs))
+                    .cloned()
+            })
             .unwrap_or_default();
         self.match_place(*pattern, sequence.as_deref(), &lengths)
     }
@@ -2243,6 +2447,9 @@ impl<H: MatchHost> NetworkDrive<H> {
             return;
         };
         if negative.primary_blocker(parent) != Some(fact_id) {
+            return;
+        }
+        if self.search_next(node, parent, fact_id) {
             return;
         }
         let order = self.allocate_block_order();
@@ -2737,6 +2944,10 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some(exists_node) = self.beta.get_node(exists_node_id) else {
             return;
         };
+        if exists_node.search().is_some() {
+            self.search_left(exists_node_id, parent_token_id);
+            return;
+        }
 
         let (sequence, pattern) = match exists_node {
             BetaNode::Exists {
@@ -2780,7 +2991,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             &parent_bindings,
         );
 
-        if self.awaits_arrival(pattern, &fact_ids) {
+        if self.awaits_arrival(pattern, fact_ids.last()) {
             fact_ids.pop();
         }
 
@@ -2914,6 +3125,9 @@ impl<H: MatchHost> NetworkDrive<H> {
             return;
         };
         let (exists_memory_id, beta_memory_id) = (*exists_memory, *memory);
+        if self.search_next(exists_node_id, parent_token_id, fact_id) {
+            return;
+        }
         let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) else {
             return;
         };
@@ -3031,13 +3245,14 @@ impl<H: MatchHost> NetworkDrive<H> {
         let (rule, condition_index, memory) = (*rule, *condition_index, *memory);
         let children = children.clone();
         let token = self.token_store.get(parent_token)?.clone();
-        let passed = self.host.test(PredicateMatch {
+        let outcome = self.host.test(PredicateMatch {
             rule,
             condition_index,
-            parent_token,
+            parent_token: Some(parent_token),
+            walked: None,
             token: &token,
         });
-        passed.then(|| {
+        outcome.passed().then(|| {
             let token = self.store_passthrough(node, memory, parent_token, token.bindings);
             (token, children)
         })
@@ -3197,7 +3412,13 @@ fn collect_candidate_parent_tokens(
 ///
 /// If `token` is `None`, treats this as a root-level match (no bindings to check).
 pub(crate) fn evaluate_join(fact: &Fact, token: Option<&Token>, tests: &[JoinTest]) -> bool {
-    evaluate_join_fields(
+    check_join(fact, token, tests).passed()
+}
+
+/// Evaluate join tests as [`evaluate_join`] does, telling an error from a test
+/// that fails.
+pub(crate) fn check_join(fact: &Fact, token: Option<&Token>, tests: &[JoinTest]) -> TestOutcome {
+    check_join_fields(
         |slot| get_slot_value(fact, slot),
         token.map(|token| &token.bindings),
         tests,
@@ -3210,40 +3431,55 @@ pub(crate) fn evaluate_join_fields<'v>(
     bindings: Option<&BindingSet>,
     tests: &[JoinTest],
 ) -> bool {
+    check_join_fields(field, bindings, tests).passed()
+}
+
+/// The outcome of the first join test that does not pass.
+fn check_join_fields<'v>(
+    field: impl Fn(SlotIndex) -> Option<&'v Value>,
+    bindings: Option<&BindingSet>,
+    tests: &[JoinTest],
+) -> TestOutcome {
     for test in tests {
         let Some(fact_value) = field(test.alpha_slot) else {
-            return false;
+            return TestOutcome::Fail;
         };
 
         let Some(token_value) = bindings.and_then(|bindings| bindings.get(test.beta_var)) else {
-            return false;
+            return TestOutcome::Fail;
         };
 
-        let matches = match test.test_type {
-            JoinTestType::Equal => values_join_eq(fact_value, token_value).unwrap_or(false),
-            JoinTestType::NotEqual => values_join_eq(fact_value, token_value).is_some_and(|eq| !eq),
-            JoinTestType::Compare(comparison) => comparison.holds(fact_value, token_value),
+        let outcome = match test.test_type {
+            JoinTestType::Equal => values_join_eq(fact_value, token_value)
+                .unwrap_or(false)
+                .into(),
+            JoinTestType::NotEqual => values_join_eq(fact_value, token_value)
+                .is_some_and(|eq| !eq)
+                .into(),
+            JoinTestType::Compare(comparison) => comparison.evaluate(fact_value, token_value),
         };
 
-        if !matches {
-            return false;
+        if !outcome.passed() {
+            return outcome;
         }
     }
 
-    true
+    TestOutcome::Pass
 }
 
 /// Equality keys as physical fact selectors paired with their beta variables.
 /// In a sequence pattern only fields with a fixed physical position qualify:
 /// ordered single fields before the first capture and scalar template slots
 /// (see `SequencePattern::physical_selector`). Captures and shifted fields
-/// are evaluated against each projected match instead.
+/// are evaluated against each projected match instead. So are tests after one
+/// that can be an error, which an index must not hide.
 /// Use this same selection when requesting indexes and collecting candidates.
 pub(crate) fn indexable_tests<'a>(
     tests: &'a [JoinTest],
     sequence: Option<&'a SequencePattern>,
 ) -> impl Iterator<Item = (SlotIndex, VarId)> + 'a {
-    tests.iter().filter_map(move |test| {
+    let certain = tests.iter().take_while(|test| !test.test_type.can_err());
+    certain.filter_map(move |test| {
         if test.test_type != JoinTestType::Equal {
             return None;
         }
@@ -3257,7 +3493,6 @@ pub(crate) fn indexable_tests<'a>(
 /// Whether `fact` matches `token` through the join tests, or through some
 /// split when the pattern has a sequence plan. Inlined so that the scans of
 /// negative and exists nodes over scalar patterns stay a direct join test.
-/// [`negated_pattern`] adds the errors that match a negated pattern.
 #[inline]
 pub(crate) fn evaluate_pattern(
     fact: &Fact,
@@ -3309,14 +3544,37 @@ pub(crate) fn split_join_test_matches(
     bindings: &BindingSet,
     test: &JoinTest,
 ) -> bool {
+    check_split_join_test(split, bindings, test).passed()
+}
+
+/// Evaluate join tests on a split up to the first one that does not pass.
+pub(crate) fn check_split_join(
+    split: &SplitView<'_>,
+    bindings: &BindingSet,
+    tests: &[JoinTest],
+) -> TestOutcome {
+    tests
+        .iter()
+        .map(|test| check_split_join_test(split, bindings, test))
+        .find(|outcome| !outcome.passed())
+        .unwrap_or(TestOutcome::Pass)
+}
+
+fn check_split_join_test(
+    split: &SplitView<'_>,
+    bindings: &BindingSet,
+    test: &JoinTest,
+) -> TestOutcome {
     // Compare a capture in place: copying every candidate capture would
     // make a search that later rejects the split quadratic in its length.
     if let Some(values) = split.capture(test.alpha_slot) {
         return bindings
             .get(test.beta_var)
-            .is_some_and(|token| capture_join_matches(values, token, test.test_type));
+            .map_or(TestOutcome::Fail, |token| {
+                check_capture_join(values, token, test.test_type)
+            });
     }
-    evaluate_join_fields(
+    check_join_fields(
         |slot| split.get(slot),
         Some(bindings),
         std::slice::from_ref(test),
@@ -3425,7 +3683,7 @@ fn values_join_eq(a: &Value, b: &Value) -> Option<bool> {
 /// `evaluate_join_fields` gives for the copied multifield: equality is
 /// [`values_join_eq`] on multifields, and a [`Comparison`](crate::Comparison)
 /// takes a multifield for a value that is no number.
-fn capture_join_matches(values: &[Value], token: &Value, test_type: JoinTestType) -> bool {
+fn check_capture_join(values: &[Value], token: &Value, test_type: JoinTestType) -> TestOutcome {
     let same = || match token {
         Value::Multifield(bound) => {
             values.len() == bound.len()
@@ -3437,9 +3695,9 @@ fn capture_join_matches(values: &[Value], token: &Value, test_type: JoinTestType
         _ => false,
     };
     match test_type {
-        JoinTestType::Equal => same(),
-        JoinTestType::NotEqual => !matches!(token, Value::Void) && !same(),
-        JoinTestType::Compare(comparison) => comparison.holds_for_multifield(token),
+        JoinTestType::Equal => same().into(),
+        JoinTestType::NotEqual => (!matches!(token, Value::Void) && !same()).into(),
+        JoinTestType::Compare(comparison) => comparison.evaluate_multifield(token),
     }
 }
 
@@ -5238,6 +5496,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
         let ncc_sub_1 = CompilablePattern {
             fact_variable: None,
@@ -5249,6 +5509,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
         let ncc_sub_2 = CompilablePattern {
             fact_variable: None,
@@ -5260,6 +5522,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let conditions = vec![
@@ -5403,6 +5667,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
         let exists = |inner| CompilableCondition::Ncc(vec![CompilableCondition::Ncc(inner)]);
         // (s ?x) (exists (exists (a) (b)))
@@ -5598,6 +5864,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
         let rule_id = compiler.allocate_rule_id();
         compiler
@@ -6454,6 +6722,8 @@ mod tests {
                 negated: false,
                 exists: false,
                 path: None,
+                walk: None,
+                conditions: Vec::new(),
             };
             let mut fields = vec![SequenceField::Single; prefix + 1];
             fields.push(SequenceField::Multi);
@@ -6473,6 +6743,8 @@ mod tests {
                 negated: false,
                 exists: false,
                 path: None,
+                walk: None,
+                conditions: Vec::new(),
             };
             Self {
                 symbols,
@@ -7007,6 +7279,8 @@ mod predicate_and_auto_focus_tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         })
     }
 
@@ -7394,6 +7668,8 @@ mod activation_basis_tests {
             negated,
             exists,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         })
     }
 

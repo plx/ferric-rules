@@ -98,6 +98,36 @@ test(
 );
 
 test(
+  "E-011 EnginePool.evaluate reports the condition that cut its reset short",
+  { timeout: 10_000 },
+  async () => {
+    const source = `
+      (deffacts seed (limit 10) (reading bad) (unasserted))
+      (defrule high (limit ?max) (reading ?value&:(> ?value ?max)) =>)`;
+    const pool = await EnginePool.create([{ name: "readings", source }], { threads: 1 });
+    try {
+      for (let call = 0; call < 2; call += 1) {
+        const result = await pool.evaluate("readings", {
+          facts: [{ kind: "ordered", relation: "reading", fields: [11] }],
+        });
+        assert.deepStrictEqual(result.runResult, {
+          rulesFired: 1,
+          haltReason: HaltReason.AgendaEmpty,
+        });
+        assert.deepStrictEqual(
+          result.facts.map((fact) => fact.relation),
+          ["limit", "reading", "reading"],
+        );
+        assert.strictEqual(result.diagnostics.length, 1);
+        assert.match(result.diagnostics[0] ?? "", /condition of rule `high`/);
+      }
+    } finally {
+      await pool.close();
+    }
+  },
+);
+
+test(
   "E-011 EnginePool exact caller limit wins at a pending halt boundary",
   { timeout: 10_000 },
   async () => {

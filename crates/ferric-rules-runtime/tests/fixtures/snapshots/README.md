@@ -158,14 +158,22 @@ that the first still runs and that a method with its restrictions replaces it in
 place.
 Schema 17 bytes remain unchanged and are explicitly rejected.
 
-`schema-19.cbor` is the current format. Its source adds two seed facts and two
+`schema-19.cbor` preserves the previous format. Its source adds two seed facts and two
 dormant rules that join on the address of the fact that their first pattern
 matched, one of them in a `not`. New facts after restoration check that a saved
 match and a later one both join on their own address.
 Schema 18 bytes remain unchanged and are explicitly rejected.
 
-Regenerate schema 19 only after an intentional change to its unreleased layout:
+`schema-20.cbor` is the current format. Its source adds rules with constraints
+that call a function: one on a pattern that matches a fact in several ways, and
+negated and existential ones that keep the match that decided. The resume test
+changes the global that the function reads, which counts for new facts only, and
+retracts the deciding facts one by one, up to one that a comparison is an error
+for.
+Schema 19 bytes remain unchanged and are explicitly rejected.
+
+Regenerate schema 20 only after an intentional change to its unreleased layout:
 
 ```sh
-cargo test -p ferric-rules-runtime --features serde regenerate_schema_nineteen_fixture -- --ignored
+cargo test -p ferric-rules-runtime --features serde regenerate_schema_twenty_fixture -- --ignored
 ```

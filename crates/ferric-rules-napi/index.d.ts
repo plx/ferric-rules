@@ -177,7 +177,11 @@ export declare class Engine {
   get focus(): string | null
   /** Full focus stack as an array of module names (bottom to top). */
   get focusStack(): Array<string>
-  /** Action evaluation diagnostics from the most recent `run()`/`step()`. */
+  /**
+   * Action evaluation diagnostics from the most recent `run()`/`step()`, and
+   * from the resets, loads, assertions and retractions since the one before
+   * it, which report only here that a condition could not be evaluated.
+   */
   get diagnostics(): Array<string>
   /** List all registered rules with their names and salience values. */
   rules(): Array<RuleInfo>

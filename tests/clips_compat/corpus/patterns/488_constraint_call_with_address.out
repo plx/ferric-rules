@@ -1,0 +1,6 @@
+split 4
+split 3
+join 1
+call 1
+lacks 2
+group 2

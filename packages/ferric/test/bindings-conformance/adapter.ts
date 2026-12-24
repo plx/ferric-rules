@@ -377,6 +377,26 @@ function executionDiagnostic(): unknown {
   }
 }
 
+/** An error in a condition ends the reset, but is reported by the next run. */
+function executionConditionDiagnostic(): unknown {
+  const engine = Engine.fromSource(fixture("condition-diagnostic.clp"));
+  try {
+    engine.assertFact("reading", "worse");
+    const facts = engine.factCount;
+    const run = normalizeRun(engine.run());
+    const count = engine.diagnostics.length;
+    engine.run();
+    return {
+      diagnostic_count: count,
+      facts,
+      next_diagnostic_count: engine.diagnostics.length,
+      run,
+    };
+  } finally {
+    engine.close();
+  }
+}
+
 async function idleHostHalt(): Promise<unknown> {
   const handle = await EngineHandle.create({ source: fixture("run-limits.clp") });
   try {
@@ -539,6 +559,8 @@ async function runCase(caseId: string): Promise<unknown> {
     }
     case "execution.diagnostic":
       return executionDiagnostic();
+    case "execution.diagnostic.condition":
+      return executionConditionDiagnostic();
     case "execution.host-halt.idle":
       return idleHostHalt();
     case "execution.host-halt.active":

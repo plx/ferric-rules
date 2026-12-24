@@ -202,6 +202,7 @@ function handleEvaluate(
     runResult: { rulesFired: runResult.rulesFired, haltReason: runResult.haltReason },
     facts,
     output,
+    diagnostics: engine.diagnostics,
   };
 }
 

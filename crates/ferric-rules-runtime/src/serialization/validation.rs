@@ -329,6 +329,10 @@ impl Engine {
         if let Some(id) = self.initial_fact_id {
             ensure(self.fact_base.get(id).is_some_and(|entry| matches!(&entry.fact, Fact::Ordered(fact) if fact.fields.is_empty() && self.symbol_table.resolve_symbol_str(fact.relation) == Some("initial-fact"))), "invalid initial-fact identity")?;
         }
+        ensure(
+            self.reported_diagnostics <= self.action_diagnostics.len(),
+            "more reported diagnostics than recorded",
+        )?;
         if let Some(module) = self.suspended_module {
             ensure(
                 modules.get(module).is_some(),

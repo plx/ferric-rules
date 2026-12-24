@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "suite_version": "1.6.0",
+  "suite_version": "1.7.0",
   "bindings": ["rust", "c", "go", "node", "python", "swift"],
   "cases": [
     {
@@ -281,6 +281,16 @@
         "diagnostic_count": 1,
         "fired": 1,
         "reason": "action_error"
+      }
+    },
+    {
+      "id": "execution.diagnostic.condition",
+      "semantic": "execution.diagnostic",
+      "canonical": {
+        "diagnostic_count": 2,
+        "facts": 3,
+        "next_diagnostic_count": 0,
+        "run": {"fired": 1, "reason": "agenda_empty"}
       }
     },
     {

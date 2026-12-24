@@ -31,6 +31,8 @@ impl Network {
     ) -> CompilablePattern {
         CompilablePattern {
             path: None,
+            walk: None,
+            conditions: vec![],
             entry_type: AlphaEntryType::OrderedRelation(self.symbol(relation)),
             fact_variable: address.map(|name| self.symbol(name)),
             constant_tests: vec![],

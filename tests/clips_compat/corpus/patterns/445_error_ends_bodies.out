@@ -1,0 +1,72 @@
+a [ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item 1 b)
+   Problem resides in field #2
+      Of pattern #1 in rule bad
+
+[PRCCODE4] Execution halted during the actions of defrule printed.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item d)
+   Problem resides in field #2
+      Of pattern #1 in rule bad
+
+[PRCCODE4] Execution halted during the actions of defrule bound.
+TRUE
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item e)
+   Problem resides in field #2
+      Of pattern #1 in rule bad
+
+[PRCCODE4] Execution halted during the actions of defrule branch.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item f)
+   Problem resides in field #2
+      Of pattern #1 in rule bad
+
+[PRCCODE4] Execution halted during the actions of defrule sequence.
+(<Fact-8> FALSE 3)
+loop 1
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item z1)
+   Problem resides in field #2
+      Of pattern #1 in rule bad
+
+[PRCCODE4] Execution halted during the actions of defrule loop.
+body
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item c)
+   Problem resides in field #2
+      Of pattern #1 in rule bad
+
+[PRCCODE4] Execution halted during the actions of deffunction body.
+[PRCCODE4] Execution halted during the actions of defrule callee.
+query
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item g)
+   Problem resides in field #2
+      Of pattern #1 in rule bad
+
+[PRCCODE4] Execution halted during the actions of defrule query.
+while
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item h)
+   Problem resides in field #2
+      Of pattern #1 in rule bad
+
+[PRCCODE4] Execution halted during the actions of defrule while.
+end

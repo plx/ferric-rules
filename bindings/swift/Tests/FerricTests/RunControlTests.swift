@@ -283,8 +283,12 @@ struct RunControlTests {
   @Test(.timeLimit(.minutes(1)))
   func diagnosticsSurviveInternalContinuationAndOrdinaryOperationsWait() async throws {
     let engine = try await loopingEngine(stopAt: 65)
+    // Building a rule whose condition cannot be evaluated does not end the run.
     try await engine.load(
-      "(defrule invalid (n 64) (test (> (/ 1 0) 0)) => (assert (unreachable)))"
+      """
+      (defrule fail (declare (salience 10)) (n 1) =>
+        (build "(defrule invalid (n 1) (test (> (/ 1 0) 0)) => (assert (unreachable)))"))
+      """
     )
     let gate = RunGate()
     engine.storage.observeRuns { event in
@@ -302,7 +306,7 @@ struct RunControlTests {
     #expect(!completed.withLock { $0 })
     gate.open()
     let result = try await task.value
-    #expect(result.rulesFired == 65)
+    #expect(result.rulesFired == 66)
     #expect(result.haltReason == .agendaEmpty)
     #expect(result.diagnostics.count == 1)
     #expect(result.diagnostics.first?.contains("zero") == true)

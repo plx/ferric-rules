@@ -482,7 +482,9 @@ impl Engine {
             .collect())
     }
 
-    /// Action evaluation diagnostics from the most recent `run()`/`step()`.
+    /// Action evaluation diagnostics from the most recent `run()`/`step()`, and
+    /// from the resets, loads, assertions and retractions since the one before
+    /// it, which report only here that a condition could not be evaluated.
     #[napi(getter)]
     pub fn diagnostics(&self) -> Result<Vec<String>> {
         Ok(self

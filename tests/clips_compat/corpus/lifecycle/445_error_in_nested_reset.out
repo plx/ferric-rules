@@ -1,0 +1,31 @@
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item b)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+seen b
+positive 3
+seen 3
+f-0     (initial-fact)
+f-1     (item 3)
+f-2     (item b)
+For a total of 3 facts.
+go
+again
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item b)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of defrule again.
+f-0     (initial-fact)
+f-1     (item 3)
+f-2     (item b)
+For a total of 3 facts.
+seen b
+positive 3
+seen 3

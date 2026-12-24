@@ -151,13 +151,7 @@ fn strategy(
         ));
     }
     if let Some(argument) = args.first() {
-        if !ctx.allow_engine_effects {
-            return Err(failure(
-                name,
-                &"engine mutation is unavailable while evaluating a match condition",
-                span,
-            ));
-        }
+        crate::effects::require_effects(ctx, name, span)?;
         let value = evaluator::eval_inner(ctx, argument)?;
         let Value::Symbol(symbol) = value else {
             return Err(EvalError::TypeError {
@@ -377,13 +371,7 @@ fn build(
     first: &SExpr,
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
-    if !ctx.allow_engine_effects {
-        return Err(failure(
-            "build",
-            &"engine mutation is unavailable while evaluating a match condition",
-            span,
-        ));
-    }
+    crate::effects::require_effects(ctx, "build", span)?;
     if !is_construct(first) {
         return Ok(boolean(ctx, false));
     }

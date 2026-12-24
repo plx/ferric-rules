@@ -3,13 +3,17 @@
 //! The alpha network is the first stage of the Rete algorithm. It discriminates
 //! facts by type (template or ordered relation) and applies constant tests.
 
+use std::sync::Arc;
+
 use crate::ordered_set::OrderedSet;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use slotmap::SparseSecondaryMap;
 use smallvec::SmallVec;
 
-use crate::comparison::Comparison;
+use crate::beta::RuleId;
+use crate::comparison::{non_number, Comparison, ComparisonError, TestOutcome};
 use crate::fact::{Fact, FactBase, FactId, TemplateId};
+use crate::pattern_walk::{WalkOwner, WalkPlan, WalkTree};
 use crate::symbol::Symbol;
 use crate::token::NodeId;
 use crate::tracing_support::ferric_span;
@@ -31,6 +35,15 @@ pub enum SlotIndex {
 pub enum AlphaEntryType {
     Template(TemplateId),
     OrderedRelation(Symbol),
+}
+
+impl AlphaEntryType {
+    pub(crate) fn of(fact: &Fact) -> Self {
+        match fact {
+            Fact::Ordered(ordered) => Self::OrderedRelation(ordered.relation),
+            Fact::Template(template) => Self::Template(template.template_id),
+        }
+    }
 }
 
 /// Unique identifier for an alpha memory.
@@ -78,6 +91,27 @@ pub enum ConstantTestType {
     Any(Vec<Vec<ConstantTest>>),
 }
 
+impl ConstantTest {
+    /// Whether the test is an error for some values.
+    #[must_use]
+    pub fn can_err(&self) -> bool {
+        let mut pending = vec![self];
+        while let Some(test) = pending.pop() {
+            match &test.test_type {
+                ConstantTestType::Compare(comparison, _)
+                | ConstantTestType::CompareSlot(comparison, _)
+                    if comparison.can_err() =>
+                {
+                    return true;
+                }
+                ConstantTestType::Any(branches) => pending.extend(branches.iter().flatten()),
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
 /// Number of test nodes, including nested disjunctions and empty branches.
 /// Count iteratively so validation can reject deeply nested input safely.
 #[must_use]
@@ -113,34 +147,69 @@ pub enum AlphaNode {
         children: Vec<NodeId>,
         memory: Option<AlphaMemoryId>,
     },
+    /// A [walked pattern](crate::pattern_walk), below the entry of its relation.
+    /// The walk fills its memory, not propagation.
+    Walk { memory: Option<AlphaMemoryId> },
 }
+
+/// What an alpha memory knows about the walked pattern that fills it.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct WalkedPattern {
+    pub(crate) plan: Arc<WalkPlan>,
+    /// The rules that use the pattern. The first one evaluates its expressions.
+    pub(crate) owners: Vec<WalkOwner>,
+    /// The splits of each fact that a sequence pattern has accepted, in the
+    /// order of the walk.
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
+    pub(crate) splits: HashMap<FactId, AcceptedSplits>,
+}
+
+/// The capture lengths of several splits of one fact.
+pub(crate) type AcceptedSplits = SmallVec<[SmallVec<[usize; 2]>; 1]>;
 
 impl AlphaNode {
     #[must_use]
-    fn memory(&self) -> Option<AlphaMemoryId> {
+    pub(crate) fn memory(&self) -> Option<AlphaMemoryId> {
         match self {
-            Self::Entry { memory, .. } | Self::ConstantTest { memory, .. } => *memory,
+            Self::Entry { memory, .. }
+            | Self::ConstantTest { memory, .. }
+            | Self::Walk { memory } => *memory,
         }
     }
 
     fn memory_mut(&mut self) -> &mut Option<AlphaMemoryId> {
         match self {
-            Self::Entry { memory, .. } | Self::ConstantTest { memory, .. } => memory,
+            Self::Entry { memory, .. }
+            | Self::ConstantTest { memory, .. }
+            | Self::Walk { memory } => memory,
         }
     }
 
     #[must_use]
-    fn children(&self) -> &[NodeId] {
+    pub(crate) fn children(&self) -> &[NodeId] {
         match self {
             Self::Entry { children, .. } | Self::ConstantTest { children, .. } => children,
+            Self::Walk { .. } => &[],
         }
     }
 
-    fn children_mut(&mut self) -> &mut Vec<NodeId> {
+    fn children_mut(&mut self) -> Option<&mut Vec<NodeId>> {
         match self {
-            Self::Entry { children, .. } | Self::ConstantTest { children, .. } => children,
+            Self::Entry { children, .. } | Self::ConstantTest { children, .. } => Some(children),
+            Self::Walk { .. } => None,
         }
     }
+}
+
+/// What an alpha memory holds about a fact that is about to leave it.
+pub(crate) struct Withdrawal {
+    pub(crate) memory: AlphaMemoryId,
+    /// The fact after it.
+    pub(crate) next: Option<FactId>,
+    /// The fact after it that has the same value in an indexed slot.
+    pub(crate) next_in_index: SmallVec<[(SlotIndex, FactId); 1]>,
+    /// Its splits, if a walked sequence pattern fills the memory.
+    pub(crate) splits: Option<AcceptedSplits>,
 }
 
 /// Alpha memory: stores facts that match a particular alpha network path.
@@ -159,6 +228,8 @@ pub struct AlphaMemory {
     pub(crate) slot_indices: HashMap<SlotIndex, HashMap<AtomKey, OrderedSet<FactId>>>,
     /// Which slots are currently indexed.
     pub(crate) indexed_slots: SmallVec<[SlotIndex; 4]>,
+    /// Set if the memory belongs to a walked pattern.
+    pub(crate) walk: Option<Box<WalkedPattern>>,
 }
 
 impl AlphaMemory {
@@ -170,6 +241,7 @@ impl AlphaMemory {
             facts: OrderedSet::default(),
             slot_indices: HashMap::default(),
             indexed_slots: SmallVec::new(),
+            walk: None,
         }
     }
 
@@ -206,6 +278,9 @@ impl AlphaMemory {
             // Fact not present, no-op
             return;
         }
+        if let Some(walk) = &mut self.walk {
+            walk.splits.remove(&fact_id);
+        }
 
         // Update all indexed slots
         for &slot in &self.indexed_slots {
@@ -214,6 +289,32 @@ impl AlphaMemory {
                     remove_from_slot_index(&mut self.slot_indices, slot, &key, fact_id);
                 }
             }
+        }
+    }
+
+    /// Describe a fact of this memory before it is removed.
+    pub(crate) fn withdraw(&self, fact_id: FactId, fact: &Fact) -> Withdrawal {
+        let walk = self.walk.as_ref();
+        let next_in_index = self.indexed_slots.iter().filter_map(|&slot| {
+            let key = AtomKey::from_value(get_slot_value(fact, slot)?)?;
+            Some((slot, self.facts_under(Some(&(slot, key)))?.after(&fact_id)?))
+        });
+        Withdrawal {
+            memory: self.id,
+            next: self.facts.after(&fact_id),
+            next_in_index: next_in_index.collect(),
+            splits: walk.and_then(|walk| walk.splits.get(&fact_id)).cloned(),
+        }
+    }
+
+    /// The facts under one key of a slot index, or all facts, oldest first.
+    pub(crate) fn facts_under(
+        &self,
+        key: Option<&(SlotIndex, AtomKey)>,
+    ) -> Option<&OrderedSet<FactId>> {
+        match key {
+            Some((slot, key)) => self.slot_indices.get(slot)?.get(key),
+            None => Some(&self.facts),
         }
     }
 
@@ -281,6 +382,9 @@ impl AlphaMemory {
     pub fn clear(&mut self) {
         self.facts.clear();
         self.slot_indices.clear();
+        if let Some(walk) = &mut self.walk {
+            walk.splits.clear();
+        }
         // indexed_slots stays — it tracks which slots SHOULD be indexed
     }
 
@@ -359,6 +463,20 @@ pub struct AlphaNetwork {
     pub(crate) fact_to_memories: SparseSecondaryMap<FactId, SmallVec<[AlphaMemoryId; 4]>>,
     pub(crate) next_node_id: u32,
     pub(crate) next_memory_id: u32,
+    /// The trees of the walked patterns, built when a fact first needs them.
+    #[cfg_attr(feature = "serde", serde(skip, default))]
+    walks: HashMap<AlphaEntryType, Arc<WalkTree>>,
+}
+
+/// What asserting a fact did in the alpha network.
+#[derive(Default)]
+pub(crate) struct Admission {
+    /// The memories that accepted the fact.
+    pub(crate) memories: Vec<AlphaMemoryId>,
+    /// Tests of patterns that are errors for the fact.
+    pub(crate) errors: SmallVec<[NodeId; 1]>,
+    /// Whether some patterns still have to be walked.
+    pub(crate) walks: bool,
 }
 
 impl AlphaNetwork {
@@ -372,6 +490,7 @@ impl AlphaNetwork {
             fact_to_memories: SparseSecondaryMap::new(),
             next_node_id: 0,
             next_memory_id: 0,
+            walks: HashMap::default(),
         }
     }
 
@@ -384,12 +503,15 @@ impl AlphaNetwork {
         self.entry_nodes.keys()
     }
 
-    /// Reclaim paths no longer consumed by a live beta node. Compaction
-    /// preserves fact membership and returns the old-to-new memory mapping.
+    /// Reclaim paths no longer consumed by a live beta node and let go of the
+    /// `removed` rules. Compaction preserves fact membership and returns the
+    /// old-to-new memory mapping.
     pub(crate) fn retain_memories(
         &mut self,
         retained: &HashSet<AlphaMemoryId>,
+        removed: &HashSet<RuleId>,
     ) -> Vec<Option<AlphaMemoryId>> {
+        self.walks.clear();
         let mut memory_map = vec![None; self.memories.len()];
         let mut memories = Vec::with_capacity(retained.len());
         for mut memory in self.memories.drain(..) {
@@ -397,6 +519,9 @@ impl AlphaNetwork {
                 let new_id = AlphaMemoryId(u32::try_from(memories.len()).unwrap());
                 memory_map[memory.id.0 as usize] = Some(new_id);
                 memory.id = new_id;
+                if let Some(walk) = &mut memory.walk {
+                    walk.owners.retain(|owner| !removed.contains(&owner.rule));
+                }
                 memories.push(memory);
             }
         }
@@ -425,11 +550,15 @@ impl AlphaNetwork {
                 if !keep[index] {
                     return None;
                 }
-                *node.children_mut() = node
-                    .children()
-                    .iter()
-                    .filter_map(|id| node_map[id.0 as usize])
-                    .collect();
+                if let Some(children) = node.children_mut() {
+                    children.retain_mut(|id| match node_map[id.0 as usize] {
+                        Some(new_id) => {
+                            *id = new_id;
+                            true
+                        }
+                        None => false,
+                    });
+                }
                 *node.memory_mut() = node.memory().and_then(|id| memory_map[id.0 as usize]);
                 Some(node)
             })
@@ -503,11 +632,145 @@ impl AlphaNetwork {
         self.nodes.push(node);
 
         // Add this node as a child of the parent
-        if let Some(parent_node) = self.node_mut(parent) {
-            parent_node.children_mut().push(node_id);
+        if let Some(children) = self.node_mut(parent).and_then(AlphaNode::children_mut) {
+            children.push(node_id);
         }
 
         node_id
+    }
+
+    /// Create a node for a walked pattern of a relation, with its memory.
+    pub(crate) fn create_walk(
+        &mut self,
+        entry_type: AlphaEntryType,
+        plan: Arc<WalkPlan>,
+    ) -> AlphaMemoryId {
+        let entry = self.create_entry_node(entry_type);
+        let node_id = NodeId(self.next_node_id);
+        self.next_node_id += 1;
+        debug_assert_eq!(self.nodes.len(), node_id.0 as usize);
+        self.nodes.push(AlphaNode::Walk { memory: None });
+        if let Some(children) = self.node_mut(entry).and_then(AlphaNode::children_mut) {
+            children.push(node_id);
+        }
+        let memory_id = self.create_memory(node_id);
+        if let Some(memory) = self.memory_mut(memory_id) {
+            memory.walk = Some(Box::new(WalkedPattern {
+                plan,
+                owners: Vec::new(),
+                splits: HashMap::default(),
+            }));
+        }
+        memory_id
+    }
+
+    /// Let a rule use the walked pattern that fills `memory`.
+    pub(crate) fn add_walk_owner(&mut self, memory: AlphaMemoryId, owner: WalkOwner) {
+        self.walks.clear();
+        if let Some(walk) = self.memory_mut(memory).and_then(|it| it.walk.as_mut()) {
+            // A rule that repeats a pattern needs to evaluate it once only.
+            if walk.owners.last().map(|other| other.rule) != Some(owner.rule) {
+                walk.owners.push(owner);
+            }
+        }
+    }
+
+    /// The tree of the walked patterns of a relation. Only those that fill one
+    /// of the memories `among`, if it is given.
+    pub(crate) fn walk_tree(
+        &mut self,
+        entry_type: &AlphaEntryType,
+        among: Option<&[AlphaMemoryId]>,
+    ) -> Arc<WalkTree> {
+        if among.is_none() {
+            if let Some(tree) = self.walks.get(entry_type) {
+                return Arc::clone(tree);
+            }
+        }
+        let mut tree = WalkTree::default();
+        let entry = self
+            .entry_nodes
+            .get(entry_type)
+            .and_then(|id| self.node(*id));
+        for child in entry.into_iter().flat_map(AlphaNode::children) {
+            let Some(AlphaNode::Walk {
+                memory: Some(memory),
+            }) = self.node(*child)
+            else {
+                continue;
+            };
+            let walk = self.memory(*memory).and_then(|it| it.walk.as_ref());
+            if let Some((plan, owner)) = walk
+                .filter(|_| among.map_or(true, |memories| memories.contains(memory)))
+                .and_then(|walk| Some((&walk.plan, walk.owners.first()?)))
+            {
+                tree.insert(*memory, plan, owner);
+            }
+        }
+        let tree = Arc::new(tree);
+        if among.is_none() {
+            self.walks.insert(entry_type.clone(), Arc::clone(&tree));
+        }
+        tree
+    }
+
+    /// Add a fact that the walk of a pattern has accepted to its memory, with
+    /// the split for a sequence pattern.
+    pub(crate) fn accept(
+        &mut self,
+        memory_id: AlphaMemoryId,
+        fact_id: FactId,
+        fact: &Fact,
+        lengths: Option<SmallVec<[usize; 2]>>,
+    ) {
+        let Some(memory) = self.memory_mut(memory_id) else {
+            return;
+        };
+        memory.insert(fact_id, fact);
+        if let (Some(lengths), Some(walk)) = (lengths, &mut memory.walk) {
+            walk.splits.entry(fact_id).or_default().push(lengths);
+        }
+        self.record_membership(fact_id, memory_id);
+    }
+
+    fn record_membership(&mut self, fact_id: FactId, memory_id: AlphaMemoryId) {
+        if let Some(memories) = self.fact_to_memories.get_mut(fact_id) {
+            if !memories.contains(&memory_id) {
+                memories.push(memory_id);
+            }
+        } else {
+            self.fact_to_memories
+                .insert(fact_id, SmallVec::from_slice(&[memory_id]));
+        }
+    }
+
+    /// The splits of a fact that a walked sequence pattern has accepted, or
+    /// `None` if the memory belongs to any other pattern.
+    pub(crate) fn accepted_splits(
+        &self,
+        memory: AlphaMemoryId,
+        fact: FactId,
+    ) -> Option<&AcceptedSplits> {
+        self.memory(memory)?.walk.as_ref()?.splits.get(&fact)
+    }
+
+    /// The memory at the end of the path that a test belongs to, or `None` if
+    /// the fact has the wrong number of fields for the pattern. CLIPS counts
+    /// them first and then has no reason to run the test.
+    pub(crate) fn erring_memory(&self, test: NodeId, fact: &Fact) -> Option<AlphaMemoryId> {
+        let mut node = self.node(test)?;
+        loop {
+            if let AlphaNode::ConstantTest { test, .. } = node {
+                let counts = matches!(test.test_type, ConstantTestType::OrderedFieldCount { .. });
+                if counts && !evaluate_test(fact, test) {
+                    return None;
+                }
+            }
+            if let Some(memory) = node.memory() {
+                return Some(memory);
+            }
+            node = self.node(*node.children().first()?)?;
+        }
     }
 
     /// Create and attach a memory to a node.
@@ -535,23 +798,34 @@ impl AlphaNetwork {
     /// This is used when rules are compiled after facts have already been
     /// asserted. It updates both the memory and the fact-to-memory reverse
     /// index without replaying facts through pre-existing alpha descendants.
+    /// Returns the facts for which a test is an error, with that test.
     pub(crate) fn backfill_memory(
         &mut self,
         memory_id: AlphaMemoryId,
         entry_type: &AlphaEntryType,
         tests: &[ConstantTest],
         fact_base: &FactBase,
-    ) {
+    ) -> Vec<(FactId, usize)> {
         debug_assert!(
             self.memory(memory_id).is_some_and(AlphaMemory::is_empty),
             "only newly created alpha memories may be backfilled"
         );
 
+        let mut errors = Vec::new();
         let mut matching_facts: Vec<(FactId, crate::fact::Timestamp)> = fact_base
             .iter()
-            .filter(|(_, entry)| {
-                fact_matches_entry_type(&entry.fact, entry_type)
-                    && tests.iter().all(|test| evaluate_test(&entry.fact, test))
+            .filter(|(fact_id, entry)| {
+                fact_matches_entry_type(&entry.fact, entry_type) && {
+                    let failed = tests
+                        .iter()
+                        .map(|test| check_test(&entry.fact, test))
+                        .enumerate()
+                        .find(|(_, outcome)| !outcome.passed());
+                    if let Some((index, TestOutcome::Error)) = failed {
+                        errors.push((*fact_id, index));
+                    }
+                    failed.is_none()
+                }
             })
             .map(|(fact_id, entry)| (fact_id, entry.timestamp))
             .collect();
@@ -564,16 +838,9 @@ impl AlphaNetwork {
             self.memory_mut(memory_id)
                 .expect("new alpha memory must exist")
                 .insert(fact_id, &entry.fact);
-
-            if let Some(memories) = self.fact_to_memories.get_mut(fact_id) {
-                if !memories.contains(&memory_id) {
-                    memories.push(memory_id);
-                }
-            } else {
-                self.fact_to_memories
-                    .insert(fact_id, SmallVec::from_slice(&[memory_id]));
-            }
+            self.record_membership(fact_id, memory_id);
         }
+        errors
     }
 
     /// Get a reference to a memory.
@@ -591,25 +858,26 @@ impl AlphaNetwork {
     ///
     /// Propagates the fact through the network and returns all memories that accepted it.
     pub fn assert_fact(&mut self, fact_id: FactId, fact: &Fact) -> Vec<AlphaMemoryId> {
+        self.admit_fact(fact_id, fact).memories
+    }
+
+    /// Propagate a fact as [`Self::assert_fact`] does and report what is left to
+    /// the caller: errors, and patterns that have to be walked.
+    pub(crate) fn admit_fact(&mut self, fact_id: FactId, fact: &Fact) -> Admission {
         ferric_span!(trace_span, "alpha_assert", fact_id = ?fact_id);
-        let entry_type = match fact {
-            Fact::Ordered(ordered) => AlphaEntryType::OrderedRelation(ordered.relation),
-            Fact::Template(template) => AlphaEntryType::Template(template.template_id),
-        };
-
-        let Some(&entry_node) = self.entry_nodes.get(&entry_type) else {
+        let mut admission = Admission::default();
+        let Some(&entry_node) = self.entry_nodes.get(&AlphaEntryType::of(fact)) else {
             // No rules match this fact type
-            return Vec::new();
+            return admission;
         };
 
-        let mut accepted_memories = Vec::new();
-        self.propagate(entry_node, fact_id, fact, &mut accepted_memories);
+        self.propagate(entry_node, fact_id, fact, &mut admission);
         // Populate reverse index for O(1) retraction lookup
-        if !accepted_memories.is_empty() {
+        if !admission.memories.is_empty() {
             self.fact_to_memories
-                .insert(fact_id, SmallVec::from_slice(&accepted_memories));
+                .insert(fact_id, SmallVec::from_slice(&admission.memories));
         }
-        accepted_memories
+        admission
     }
 
     /// Retract a fact from the alpha network.
@@ -724,13 +992,23 @@ impl AlphaNetwork {
         node_id: NodeId,
         fact_id: FactId,
         fact: &Fact,
-        accepted: &mut Vec<AlphaMemoryId>,
+        admission: &mut Admission,
     ) {
         let Some(node) = self.node(node_id) else {
             return;
         };
-        if let AlphaNode::ConstantTest { test, .. } = node {
-            if !evaluate_test(fact, test) {
+        match node {
+            AlphaNode::Entry { .. } => {}
+            AlphaNode::ConstantTest { test, .. } => match check_test(fact, test) {
+                TestOutcome::Pass => {}
+                TestOutcome::Fail => return,
+                TestOutcome::Error => {
+                    admission.errors.push(node_id);
+                    return;
+                }
+            },
+            AlphaNode::Walk { .. } => {
+                admission.walks = true;
                 return;
             }
         }
@@ -739,7 +1017,7 @@ impl AlphaNetwork {
         if let Some(mem_id) = node.memory() {
             if let Some(memory) = self.memory_mut(mem_id) {
                 memory.insert(fact_id, fact);
-                accepted.push(mem_id);
+                admission.memories.push(mem_id);
             }
         }
 
@@ -750,7 +1028,7 @@ impl AlphaNetwork {
             .node(node_id)
             .and_then(|node| node.children().get(index))
         {
-            self.propagate(child_id, fact_id, fact, accepted);
+            self.propagate(child_id, fact_id, fact, admission);
             index += 1;
         }
     }
@@ -761,8 +1039,11 @@ impl AlphaNetwork {
         fact: &Fact,
     ) -> Option<(Option<AlphaMemoryId>, Vec<NodeId>)> {
         let node = self.node(node_id)?;
-        if let AlphaNode::ConstantTest { test, .. } = node {
-            evaluate_test(fact, test).then_some(())?;
+        match node {
+            AlphaNode::Entry { .. } => {}
+            AlphaNode::ConstantTest { test, .. } => evaluate_test(fact, test).then_some(())?,
+            // The memory of a walked pattern is checked on its own.
+            AlphaNode::Walk { .. } => return None,
         }
         Some((node.memory(), node.children().to_vec()))
     }
@@ -802,69 +1083,110 @@ fn fact_matches_entry_type(fact: &Fact, entry_type: &AlphaEntryType) -> bool {
     )
 }
 
-/// Evaluate a constant test against a fact.
+/// Whether a constant test accepts a fact.
 pub(crate) fn evaluate_test(fact: &Fact, test: &ConstantTest) -> bool {
+    check_test(fact, test).passed()
+}
+
+/// Evaluate a constant test against a fact.
+pub(crate) fn check_test(fact: &Fact, test: &ConstantTest) -> TestOutcome {
     match &test.test_type {
         ConstantTestType::OrderedFieldCount { min, max } => {
             return matches!(fact, Fact::Ordered(ordered)
                 if ordered.fields.len() >= *min
-                    && max.map_or(true, |max| ordered.fields.len() <= max));
+                    && max.map_or(true, |max| ordered.fields.len() <= max))
+            .into();
         }
-        ConstantTestType::Sequence(plan) => return plan.admits(fact),
+        ConstantTestType::Sequence(plan) => return plan.admits(fact).into(),
         _ => {}
     }
-    evaluate_field_test(test, |slot| get_slot_value(fact, slot))
+    check_field_test(test, &|slot| get_slot_value(fact, slot))
 }
 
-/// Evaluate a field test, reading each selected field through `field`.
+/// Whether a field test passes, reading each selected field through `field`.
 /// Field-count tests need the whole fact and never match here.
 pub(crate) fn evaluate_field_test<'v>(
     test: &ConstantTest,
     field: impl Fn(SlotIndex) -> Option<&'v Value>,
 ) -> bool {
-    evaluate_field_test_inner(test, &field)
+    check_field_test(test, &field).passed()
 }
 
-fn evaluate_field_test_inner<'v>(
+/// Evaluate a field test as [`evaluate_field_test`] does, telling an error from
+/// a test that fails.
+pub(crate) fn check_field_test<'v>(
     test: &ConstantTest,
     field: &impl Fn(SlotIndex) -> Option<&'v Value>,
-) -> bool {
+) -> TestOutcome {
     match (&test.test_type, field(test.slot)) {
         (ConstantTestType::OrderedFieldCount { .. } | ConstantTestType::Sequence(_), _)
-        | (_, None) => false,
-        (ConstantTestType::Any(branches), Some(_)) => branches.iter().any(|branch| {
-            branch
-                .iter()
-                .all(|test| evaluate_field_test_inner(test, field))
-        }),
+        | (_, None) => TestOutcome::Fail,
+        // CLIPS evaluates one `or` of `and` calls, from left to right.
+        (ConstantTestType::Any(branches), Some(_)) => branches
+            .iter()
+            .map(|branch| {
+                branch
+                    .iter()
+                    .map(|test| check_field_test(test, field))
+                    .find(|outcome| !outcome.passed())
+                    .unwrap_or(TestOutcome::Pass)
+            })
+            .find(|outcome| *outcome != TestOutcome::Fail)
+            .unwrap_or(TestOutcome::Fail),
         (ConstantTestType::Equal(test_key), Some(slot_value)) => {
-            atom_key_matches(slot_value, |slot_key| slot_key == test_key)
+            atom_key_matches(slot_value, |slot_key| slot_key == test_key).into()
         }
         (ConstantTestType::NotEqual(test_key), Some(slot_value)) => {
-            atom_key_matches(slot_value, |slot_key| slot_key != test_key)
+            atom_key_matches(slot_value, |slot_key| slot_key != test_key).into()
         }
         (ConstantTestType::EqualAny(keys), Some(slot_value)) => {
-            atom_key_matches(slot_value, |slot_key| keys.contains(slot_key))
+            atom_key_matches(slot_value, |slot_key| keys.contains(slot_key)).into()
         }
         (ConstantTestType::Compare(comparison, test_key), Some(slot_value)) => {
-            comparison.holds_for_key(slot_value, test_key)
+            comparison.evaluate_key(slot_value, test_key)
         }
         (ConstantTestType::EqualSlot(other_slot), Some(slot_value)) => {
             compare_other_slot(field, *other_slot, |other_value| {
-                slot_value.structural_eq(other_value)
+                slot_value.structural_eq(other_value).into()
             })
         }
         (ConstantTestType::NotEqualSlot(other_slot), Some(slot_value)) => {
             compare_other_slot(field, *other_slot, |other_value| {
-                !slot_value.structural_eq(other_value)
+                (!slot_value.structural_eq(other_value)).into()
             })
         }
         (ConstantTestType::CompareSlot(comparison, other_slot), Some(slot_value)) => {
             compare_other_slot(field, *other_slot, |other_value| {
-                comparison.holds(slot_value, other_value)
+                comparison.evaluate(slot_value, other_value)
             })
         }
     }
+}
+
+/// Why a field test is an error: its first comparison that is one.
+pub(crate) fn field_test_error<'v>(
+    test: &ConstantTest,
+    field: &impl Fn(SlotIndex) -> Option<&'v Value>,
+) -> Option<ComparisonError> {
+    let mut pending = vec![test];
+    while let Some(test) = pending.pop() {
+        if check_field_test(test, field) != TestOutcome::Error {
+            continue;
+        }
+        let non_number = |slot| field(slot).and_then(non_number);
+        match &test.test_type {
+            ConstantTestType::Any(branches) => pending.extend(branches.iter().flatten().rev()),
+            ConstantTestType::Compare(comparison, key) => {
+                let key = crate::comparison::non_number(&key.to_value());
+                return comparison.error(non_number(test.slot), key);
+            }
+            ConstantTestType::CompareSlot(comparison, other) => {
+                return comparison.error(non_number(test.slot), non_number(*other));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn atom_key_matches<F>(value: &Value, predicate: F) -> bool
@@ -881,11 +1203,11 @@ fn compare_other_slot<'v, F>(
     field: &impl Fn(SlotIndex) -> Option<&'v Value>,
     other_slot: SlotIndex,
     predicate: F,
-) -> bool
+) -> TestOutcome
 where
-    F: FnOnce(&Value) -> bool,
+    F: FnOnce(&Value) -> TestOutcome,
 {
-    field(other_slot).is_some_and(predicate)
+    field(other_slot).map_or(TestOutcome::Fail, predicate)
 }
 
 #[cfg(test)]

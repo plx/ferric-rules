@@ -39,23 +39,23 @@ const TWO_ACTIVATION_PROGRAM: &str = r"
     (defrule second (next) => (assert (done)))
 ";
 
-const EARLY_DIAGNOSTIC_PROGRAM: &str = r"
+/// The first rule leaves a diagnostic without ending the run: a condition that
+/// cannot be evaluated for a fact stops the actions that assert the fact, but not
+/// those that build the rule.
+const EARLY_DIAGNOSTIC_PROGRAM: &str = r#"
     (defrule seed
         (initial-fact)
         =>
         (assert (marker keep))
         (assert (candidate 1))
+        (build "(defrule bad-match (candidate ?value&:(/ 1 0)) => (assert (must-not-fire)))")
         (assert (follow-up)))
-    (defrule bad-match
-        (candidate ?value&:(/ 1 0))
-        =>
-        (assert (must-not-fire)))
     (defrule finish
         ?pending <- (follow-up)
         =>
         (retract ?pending)
         (assert (done)))
-";
+"#;
 
 #[test]
 fn continuation_rejects_invalid_lifecycle_without_writing_outputs() {

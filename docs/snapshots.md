@@ -25,7 +25,15 @@ of persisting a handle. See [host-api.md](host-api.md).
 
 ## Versions and application updates
 
-The current schema is 19. A join records whether later patterns read the address
+The current schema is 20. The matches that CLIPS's pattern network finds are
+retained with the constraints that decided them: which facts, and which splits
+of their multislots, passed a constraint that calls a function. A negated or
+existential condition that looks for one match at a time retains the match that
+decided. Restoration does not evaluate a constraint again. Schema 19 evaluated
+such constraints for each partial match and is rejected with
+`UnsupportedVersion(19)`.
+
+A join records whether later patterns read the address
 of its fact, and its matches then store that address, which restoration checks
 against the fact and the working-memory epoch. Schema 18 compiled a field that
 reads one into a new variable that matches any value, and is rejected with
@@ -157,7 +165,7 @@ Every format uses the same binary envelope, including JSON:
 | Bytes | Meaning |
 | --- | --- |
 | 0–7 | Magic `FERRIC\0S` |
-| 8–9 | Little-endian schema version (`19`) |
+| 8–9 | Little-endian schema version (`20`) |
 | 10 | Codec: JSON `1`, CBOR `2` (`0`, `3`, `4` were removed codecs) |
 | 11 | Capability flags (`0`; unknown flags are rejected) |
 | 12–19 | Little-endian payload byte length |
@@ -231,20 +239,22 @@ and rejected rather than changed to null.
 
 ## Validation and errors
 
-Restoration checks symbol pools and value references; fact identities, timestamps
-and indexes; template slot types, allowed values, ranges, cardinalities, defaults
-and indexes; module and construct
-ownership; runtime rule metadata; graph ancestry and memory ownership; exact
-positive joins and their bindings; complete negative/exists support and NCC
-ownership; the numbers, branches and subscribers of pattern nodes; token reverse
-indexes; activation identity, chronology, recency and strategy keys; and
-compiler-cache references. It rejects unfinished predicate
-work. Historical predicate outcomes are retained, since re-evaluating a predicate
-against globals changed later would alter refraction and resume behavior.
-Dynamic default expressions receive the same value-identity and depth checks as
-other compiled expressions, and their owning module must match their template.
-Literal portions of initializers are checked without executing calls or reading
-globals; unresolved globals can remain deferred until assertion or reset.
+Restoration checks symbol pools and value references; fact identities,
+timestamps and indexes; template slot types, allowed values, ranges,
+cardinalities, defaults and indexes; module and construct ownership; runtime
+rule metadata; graph ancestry and memory ownership; exact positive joins and
+their bindings; complete negative/exists support and NCC ownership; the numbers,
+branches and subscribers of pattern nodes; token reverse indexes; activation
+identity, chronology, recency and strategy keys; and compiler-cache references.
+The splits retained for a constraint must divide their fact, pass the constant
+tests and be in the order in which they were found. It rejects unfinished
+predicate work. Historical predicate outcomes are retained, since re-evaluating
+a predicate against globals changed later would alter refraction and resume
+behavior. Dynamic default expressions receive the same value-identity and depth
+checks as other compiled expressions, and their owning module must match their
+template. Literal portions of initializers are checked without executing calls
+or reading globals; unresolved globals can remain deferred until assertion or
+reset.
 
 These checks run at snapshot boundaries, not on ordinary evaluation paths.
 Decoding creates a separate engine; an error cannot partially replace the caller's

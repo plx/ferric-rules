@@ -191,13 +191,6 @@ fn offset_inequality_wraps_and_rejects_symbols_in_alpha_and_join_forms() {
     engine
         .load_str(
             r#"
-        (deffacts seed
-            (alpha-overflow 9223372036854775807 0)
-            (alpha-symbol abc 5)
-            (alpha-defined 1 5)
-            (left-overflow 9223372036854775807) (right-overflow 0)
-            (left-symbol abc) (right-symbol 5)
-            (left-defined 1) (right-defined 5))
         (defrule alpha-overflow (alpha-overflow ?x ?y&:(neq ?y (+ ?x 1))) => (printout t "a1 "))
         (defrule alpha-symbol (alpha-symbol ?x ?y&:(<> ?y (+ ?x 1))) => (printout t "a2 "))
         (defrule alpha-defined (alpha-defined ?x ?y&:(neq ?y (+ ?x 1))) => (printout t "a3 "))
@@ -211,6 +204,21 @@ fn offset_inequality_wraps_and_rejects_symbols_in_alpha_and_join_forms() {
         )
         .unwrap();
     engine.reset().unwrap();
+    // A symbol makes the sum an error, which would end the reset for deffacts.
+    for fact in [
+        "(alpha-overflow 9223372036854775807 0)",
+        "(alpha-symbol abc 5)",
+        "(alpha-defined 1 5)",
+        "(left-overflow 9223372036854775807)",
+        "(right-overflow 0)",
+        "(left-symbol abc)",
+        "(right-symbol 5)",
+        "(left-defined 1)",
+        "(right-defined 5)",
+    ] {
+        engine.eval_str(&format!("(assert {fact})")).unwrap();
+    }
+    assert_eq!(engine.action_diagnostics().len(), 2);
     engine.run(RunLimit::Unlimited).unwrap();
     let mut fired: Vec<_> = engine
         .get_output("t")

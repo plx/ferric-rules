@@ -887,8 +887,10 @@ func (e *Engine) PushInputE(line string) error {
 
 // --- Diagnostics ---
 
-// Diagnostics returns all action diagnostic messages from recent execution. It
-// returns nil after Close; use DiagnosticsE to distinguish an error.
+// Diagnostics returns the action diagnostic messages of the most recent run or
+// step, and of the resets, loads, assertions and retractions since the one before
+// it, which report only here that a condition could not be evaluated. It returns
+// nil after Close; use DiagnosticsE to distinguish an error.
 func (e *Engine) Diagnostics() []string {
 	handle, release, err := e.leaseHandle()
 	if err != nil {

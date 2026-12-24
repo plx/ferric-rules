@@ -14,7 +14,7 @@ const STRATEGIES: [ConflictResolutionStrategy; 2] = [
 
 /// A pattern node for the `field`-th field, which must equal `value` if there
 /// is one.
-fn node(field: usize, value: Option<i64>) -> PatternNodeKey {
+pub(super) fn node(field: usize, value: Option<i64>) -> PatternNodeKey {
     let test = |value| ExpressionKey::new(ExpressionToken::Constant(AtomKey::Integer(value)));
     PatternNodeKey {
         field,
@@ -23,7 +23,7 @@ fn node(field: usize, value: Option<i64>) -> PatternNodeKey {
     }
 }
 
-fn path(nodes: Vec<PatternNodeKey>) -> PatternPath {
+pub(super) fn path(nodes: Vec<PatternNodeKey>) -> PatternPath {
     PatternPath {
         nodes,
         variables: vec![],
@@ -31,14 +31,14 @@ fn path(nodes: Vec<PatternNodeKey>) -> PatternPath {
     }
 }
 
-struct Network {
-    host: TestHost,
-    compiler: ReteCompiler,
-    symbols: SymbolTable,
+pub(super) struct Network {
+    pub(super) host: TestHost,
+    pub(super) compiler: ReteCompiler,
+    pub(super) symbols: SymbolTable,
 }
 
 impl Network {
-    fn new(strategy: ConflictResolutionStrategy) -> Self {
+    pub(super) fn new(strategy: ConflictResolutionStrategy) -> Self {
         Self {
             host: TestHost {
                 rete: ReteNetwork::with_strategy(strategy),
@@ -49,7 +49,7 @@ impl Network {
         }
     }
 
-    fn pattern(&mut self, relation: &str, bind: bool) -> CompilablePattern {
+    pub(super) fn pattern(&mut self, relation: &str, bind: bool) -> CompilablePattern {
         let relation = self
             .symbols
             .intern_symbol(relation, StringEncoding::Ascii)
@@ -74,11 +74,13 @@ impl Network {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         }
     }
 
     /// `(item 1 $?)`, or `(item ?x $?)` without a value.
-    fn item(&mut self, value: Option<i64>) -> CompilablePattern {
+    pub(super) fn item(&mut self, value: Option<i64>) -> CompilablePattern {
         let mut pattern = self.pattern("item", value.is_none());
         pattern
             .constant_tests
@@ -91,7 +93,7 @@ impl Network {
     }
 
     /// `(item $? ?x $?)`, or `(item $? 1 $?)` with a value.
-    fn any_item(&mut self, value: Option<i64>) -> CompilablePattern {
+    pub(super) fn any_item(&mut self, value: Option<i64>) -> CompilablePattern {
         let mut pattern = self.pattern("item", false);
         let field = SlotIndex::Ordered(1);
         if value.is_none() {
@@ -116,7 +118,7 @@ impl Network {
                 .collect(),
         });
         let capture = |field, ends_slot| PatternNodeKey {
-            multifield: Some(2 - field / 2),
+            multifield: Some(1 - field / 2),
             ends_slot,
             ..node(field, None)
         };
@@ -135,7 +137,7 @@ impl Network {
         self.install_conditions(id, &conditions);
     }
 
-    fn install_conditions(&mut self, id: u32, conditions: &[CompilableCondition]) {
+    pub(super) fn install_conditions(&mut self, id: u32, conditions: &[CompilableCondition]) {
         let plan = self
             .compiler
             .plan_conditions(Salience::DEFAULT, conditions.to_vec())
@@ -163,7 +165,7 @@ impl Network {
         created
     }
 
-    fn assert(&mut self, relation: &str, fields: &[i64]) -> FactId {
+    pub(super) fn assert(&mut self, relation: &str, fields: &[i64]) -> FactId {
         let relation = self
             .symbols
             .intern_symbol(relation, StringEncoding::Ascii)
@@ -176,11 +178,11 @@ impl Network {
         id
     }
 
-    fn retract(&mut self, id: FactId) {
+    pub(super) fn retract(&mut self, id: FactId) {
         self.host.retract(id);
     }
 
-    fn drain(&mut self) -> Vec<(u32, Vec<i64>)> {
+    pub(super) fn drain(&mut self) -> Vec<(u32, Vec<i64>)> {
         let mut results = Vec::new();
         while let Some(activation) = self.host.rete.agenda.pop() {
             let fields = self
@@ -213,7 +215,7 @@ impl Network {
         rules
     }
 
-    fn rules(&mut self) -> Vec<u32> {
+    pub(super) fn rules(&mut self) -> Vec<u32> {
         self.drain().into_iter().map(|(rule, _)| rule).collect()
     }
 
@@ -594,6 +596,8 @@ fn reset_groups_leading_negations_by_their_structure() {
     // Every pattern over `a` selects its facts through the same alpha memory.
     let fields = |fields: &[SequenceField], path: PatternPath| CompilablePattern {
         path: Some(path),
+        walk: None,
+        conditions: Vec::new(),
         sequence: Some(SequencePattern {
             segments: vec![SequenceSegment {
                 source: SequenceSource::Ordered,

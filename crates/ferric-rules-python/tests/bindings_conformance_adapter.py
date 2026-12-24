@@ -371,6 +371,25 @@ def execution_diagnostic() -> Any:
         engine.close()
 
 
+def execution_condition_diagnostic() -> Any:
+    """An error in a condition ends the reset, but is reported by the next run."""
+    engine = ferric.Engine.from_source(fixture("condition-diagnostic.clp"))
+    try:
+        engine.assert_fact("reading", "worse")
+        facts = engine.fact_count
+        run = normalize_run(engine.run())
+        count = len(engine.diagnostics)
+        engine.run()
+        return {
+            "diagnostic_count": count,
+            "facts": facts,
+            "next_diagnostic_count": len(engine.diagnostics),
+            "run": run,
+        }
+    finally:
+        engine.close()
+
+
 def snapshot_roundtrip() -> Any:
     engine = ferric.Engine.from_source(fixture("snapshot.clp"))
     try:
@@ -440,6 +459,8 @@ def run_case(case_id: str) -> Any:
         return result
     if case_id == "execution.diagnostic":
         return execution_diagnostic()
+    if case_id == "execution.diagnostic.condition":
+        return execution_condition_diagnostic()
     if case_id == "execution.batch-boundary-halt":
         result, engine = run_fixture("batch-boundary-halt.clp")
         engine.close()

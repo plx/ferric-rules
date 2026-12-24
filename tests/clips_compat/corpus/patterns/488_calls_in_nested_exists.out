@@ -1,0 +1,15 @@
+fire none
+fire none for all
+all 5
+some 5
+none 5
+all 11
+some 11
+none 11
+fire some
+retract
+none 12
+some 12
+all 12
+fire none
+fire none for all

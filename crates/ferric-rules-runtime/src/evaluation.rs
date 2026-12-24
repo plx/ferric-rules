@@ -109,6 +109,7 @@ impl Engine {
                 )
             });
         self.flush_expression_output();
+        self.halted_by_condition = false;
         self.host.prune(&self.fact_base);
         result.map_err(EvalStrError::Evaluation)
     }

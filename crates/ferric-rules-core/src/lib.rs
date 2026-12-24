@@ -44,6 +44,7 @@ pub mod fact;
 pub mod ncc;
 pub mod negative;
 pub mod pattern_network;
+pub mod pattern_walk;
 pub mod rete;
 pub mod sequence;
 pub mod strategy;
@@ -62,10 +63,11 @@ pub use alpha::{
     ConstantTestType, SlotIndex,
 };
 pub use beta::{
-    BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, JoinTest, JoinTestType, RuleId, Salience,
+    BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, JoinTest, JoinTestType, MatchSearch, RuleId,
+    Salience,
 };
 pub use binding::{BindingSet, VarId, VarMap};
-pub use comparison::{Comparison, ComparisonOp};
+pub use comparison::{Comparison, ComparisonError, ComparisonOp, TestOutcome};
 pub use compiler::{
     CompilableCondition, CompilablePattern, CompilableRule, CompileError, CompileResult,
     ConditionCompilationPlan, ReteCompiler,
@@ -82,6 +84,7 @@ pub use pattern_network::{
     ExpressionKey, ExpressionToken, FieldAccess, PatternEntry, PatternNodeId, PatternNodeKey,
     PatternPath,
 };
+pub use pattern_walk::{PatternExpression, PatternTest, PatternWalk, WalkedTest};
 pub use rete::{
     MatchHost, NetworkDrive, PredicateMatch, ReteCardinality, ReteNetwork, RulePriming,
 };

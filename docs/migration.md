@@ -347,9 +347,56 @@ name of the pattern's address (`None` without one), `MatchHost` a new required
 method `fact_address`, which returns the address to bind for a fact, and
 `BetaNode::Join` a new `fact_binding` field.
 
+## Pre-1.0 constraints and errors in conditions
+
+A constraint that reads only its own pattern, such as `?x&:(> ?x ?*limit*)`, is
+now evaluated once for each fact, when the fact is asserted, as in CLIPS. Ferric
+used to evaluate it for each partial match, with the globals and facts of that
+moment. A rule that relied on that can use a test CE after the pattern instead. An
+error in a condition now ends the actions, the run or the reset that led to it;
+see [Errors in conditions](compatibility.md#errors-in-conditions). Rust hosts need
+these changes:
+
+- `ActionError` has a new variant, `Condition { rules, error }`, for an error in a
+  constraint or test CE. It used to be reported as the error itself, without the
+  rule, and errors of simple comparisons were not reported at all.
+  `EvalError::HaltedByCondition` is a new variant for the actions that stop
+  because of one, and `EvalError::EffectInCondition` for a change of the engine in
+  a condition, which used to be an `UnsupportedOperation`. Exhaustive matches need
+  all three.
+- Text of an `EvalError` without a source location no longer ends in
+  `at unknown location`.
+- `run` and `step` drop only the action diagnostics of the previous run or step.
+  Those of a reset, load, assertion or retraction since then used to be lost and
+  are now reported with the run, in every binding. The result of
+  `EnginePool.evaluate` in Node has a new field `diagnostics`.
+
+Hosts that build `ferric_rules_core` rules themselves also need these:
+
+- `MatchHost::test` returns a `TestOutcome` instead of a `bool`. The host takes
+  note of the error itself. `MatchHost::comparison_error` is a new method that
+  receives the errors of comparisons, with the rules that they belong to.
+- `PredicateMatch::parent_token` is an `Option`: a constraint of one pattern is
+  tested without a partial match. Rules share the test of such a constraint, and
+  `ReteNetwork::rules_with_condition` names all that an error concerns.
+- `CompilablePattern` has two new public fields. `walk` holds the tests of a
+  pattern that calls on the host, or whose captures and tests depend on their
+  order; `conditions` lists the tests of a negated or existential pattern that the
+  host evaluates. `None` and an empty list keep the previous meaning.
+- `AlphaNode` has a new variant, `Walk`, and `BetaNode::Negative` and
+  `BetaNode::Exists` have a new field, `search`.
+
+## Pre-1.0 snapshot schema 20
+
+Snapshots are written with schema 20. Schema 19 snapshots are rejected with
+`UnsupportedVersion(19)` because the network now stores the matches that
+constraints with calls have accepted, and the one match that decides about some
+negated and existential conditions. It also stores how many of the diagnostics a
+run has reported. Restoring a snapshot does not evaluate those constraints again.
+
 ## Pre-1.0 snapshot schema 19
 
-Snapshots are written with schema 19. Schema 18 snapshots are rejected with
+Schema 18 snapshots are rejected with
 `UnsupportedVersion(18)` because their networks hold the wrong joins described
 [above](#pre-10-joins-on-pattern-addresses).
 
@@ -552,11 +599,14 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
   can add an absent recency position, and `(exists (exists (a)) (test ...))` can
   have a lower specificity. Rules with such conditions may fire in a different
   order.
-- A test CE, or a constraint evaluated like one, runs as soon as a partial
-  match reaches it instead of after the whole `assert`, `retract`, `reset` or
+- A test CE, or a constraint that reads an earlier pattern, runs as soon as a
+  partial match reaches it instead of after the whole `assert`, `retract`, `reset` or
   rule installation. Rules with a test CE can therefore fire in a different
   order from rules of equal salience, and output from such a condition
   can appear earlier.
+- A constraint that reads only its own pattern is evaluated once for each fact,
+  and an error in a condition ends the actions, run or reset that led to it (see
+  [above](#pre-10-constraints-and-errors-in-conditions)).
 - On reset, rules with an empty LHS or a leading test CE activate before rules
   that start with a negation, whichever is defined first. Under depth, a rule
   that starts with a negation now fires first.
@@ -1097,12 +1147,12 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 19); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 20); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
   schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13,
-  schema-14, schema-15, schema-16, schema-17 and schema-18 snapshots are
-  rejected explicitly. Export durable application data through the producing
+  schema-14, schema-15, schema-16, schema-17, schema-18 and schema-19 snapshots
+  are rejected explicitly. Export durable application data through the producing
   version before upgrading; see [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.

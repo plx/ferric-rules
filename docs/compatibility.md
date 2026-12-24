@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1541
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1569
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -50,10 +50,8 @@ direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
 nine record CLIPS defects that Ferric does not copy (see
-[CLIPS 6.30 condition defects](#clips-630-condition-defects)), two track errors
-in conditions for [#445](https://github.com/plx/ferric-rules/issues/445), and
-eight track network topology and installation-history differences: five
-equal-salience ties described with
+[CLIPS 6.30 condition defects](#clips-630-condition-defects)), and eight track
+network topology and installation-history differences: five equal-salience ties described with
 [#400](https://github.com/plx/ferric-rules/issues/400), one tracked in
 [#479](https://github.com/plx/ferric-rules/issues/479), and two
 auto-focus histories from late installation tracked in
@@ -69,7 +67,6 @@ auto-focus histories from late installation tracked in
 | Nested NCC on a shared subnetwork entry | CLIPS can decide a nested NCC before its shared entry join has seen the token, transiently retracting and refiring the enclosing rule; Ferric waits for the entry and does not refire it. | `patterns/400o_gap_nested_ncc_shared_entry_refire_depth` |
 | Late-installed blocked NCC with auto-focus | Building an auto-focus rule whose NCC is blocked when it is installed can miss the transient focus push CLIPS performs during installation, because a fresh subnetwork does not replay historical fact order. | `modules/398_gap_late_ncc_fresh_parent_first` |
 | Late-installed `(exists (and ...))` holding a negation | Building an auto-focus rule whose `(exists (and ...))` conjunction contains a `not` and does not hold when it is installed can make a transient focus push that CLIPS does not make. | `modules/398_gap_late_exists_conjunction_negation` |
-| Errors in the conditions of a rule | CLIPS prints a diagnostic and stops the rule or reset that caused the error; Ferric prints none for a native comparison and goes on. CLIPS also takes an error in a join test of a negated pattern for a match; Ferric does not do that for every test (see [Predicate and return-value constraints](#predicate-and-return-value-constraints)). | `patterns/499_gap_comparison_error_blocks_negation`, `patterns/446_gap_expression_error_in_negated_pattern` |
 
 One CLIPS-valid form is rejected at load instead of running differently: more
 than four nested quantifiers (see
@@ -394,28 +391,90 @@ it updates the agenda at once (`patterns/446_*`). CLIPS can test the wrong value
 with an `=(call)` at or after a `$?`; see
 [CLIPS 6.30 condition defects](#clips-630-condition-defects).
 
+As in CLIPS, a constraint that reads only variables of its own pattern is
+evaluated once for each fact, when the fact is asserted or when the rule is built
+over it, and once for each way to split a multislot. The result is kept: it sees
+the globals and the other facts of that moment, and a later change to them or a
+later partial match does not evaluate it again. Rules that have the same
+constraint in the same place share its evaluation. A constraint that reads a
+variable of an earlier pattern is evaluated when the partial match and the fact
+meet (`patterns/488_*`).
+
 Ferric runs simple comparisons as native tests, with the result that calling
 the function would give. A native test replaces one call of `eq`, `neq`, `<>`,
 `!=`, `<`, `>`, `<=` or `>=` between the constrained field and a literal or a
 variable. Either variable may have one INTEGER literal added or subtracted, as in
 `(> (+ ?x 1) ?min)`, and a return-value constraint such as `=(- ?min 1)` is an
-`eq` of that kind. Every other expression is evaluated for each candidate match.
+`eq` of that kind. Every other expression is evaluated as a call.
 
 As in CLIPS, `eq`, `neq` and `=(...)` distinguish the types, so
 `(eq (+ ?x 1) ?y)` is FALSE for `1` and `2.0`; `<>` and the orderings compare
 numbers of either type; and an INTEGER sum wraps at the 64-bit limits
-(`patterns/499_*`).
+(`patterns/499_*`). A comparison that is an error in CLIPS, such as `(<> ?x 2)`
+for a SYMBOL, is one here too, as the next section describes.
 
-A constraint whose call is an error, such as `(<> ?x 2)` for a SYMBOL, does not
-match. A native test reports no diagnostic for it. A negated pattern is
-different if the call also reads a variable of an earlier pattern, as in
-`(limit ?l) (not (item (price ?p&:(<> ?p ?l))))`: CLIPS takes the error for a
-match, so an `item` whose price is `nil` blocks the rule. Ferric does the same
-for native tests, but not yet
-([#445](https://github.com/plx/ferric-rules/issues/445)) for an expression that
-it evaluates, a `test` CE in the negated group, or a pattern in which an `eq`
-call fails after the error. There the rule fires
-(`patterns/446_gap_expression_error_in_negated_pattern`).
+### Errors in conditions
+
+A constraint or test CE that cannot be evaluated, such as `(> ?x 0)` for a SYMBOL
+or a division by zero, has the effects that it has in CLIPS (`patterns/445_*`,
+`lifecycle/445_*`):
+
+- The tests of a field run from left to right, and an error ends the field. An
+  alternative after it does not count: `?x&:(> ?x 0)|b` does not match `b`, while
+  `?x&b|:(> ?x 0)` does. Tests of a pattern run only for facts with the number of
+  fields that it needs.
+- The fact does not match. If the test reads an earlier pattern, or is a test CE
+  in the group, the error blocks a `not` as a match would, unless the `not` is the
+  first condition of its rule. It does not support an `exists`.
+- A `not` or `exists` of one pattern, also inside another group, stops at the
+  match that decides, so a later fact cannot be an error there. Only the first
+  condition of a rule tests every fact.
+- When the match that blocks a `not` or supports an `exists` is retracted, a
+  later fact can take its place, and there an error counts as a match for both.
+- The error ends what led to it. The rest of the actions does not run, with the
+  loops and callables that they are in, and `run()` returns
+  `HaltReason::ActionError`. An `assert` of several facts stops after the first
+  with an error. An asserted fact stays, a retracted one is gone, and
+  the next `run()` goes on with the agenda. A reset stops after the fact that it
+  asserted; `reset()` succeeds, and the facts that would have followed are
+  missing. Building a rule with `build` is the exception: the actions go on.
+- In the rest of the assertion, retraction or reset, comparisons are still
+  evaluated, but a call to a deffunction or generic function in a condition gives
+  FALSE without running it.
+
+The error is added to `action_diagnostics()` as `ActionError::Condition`, with the
+rules whose condition it is, for example ``condition of rule `r`: expression
+evaluation error: type error in `>`: expected INTEGER or FLOAT, got SYMBOL``.
+CLIPS prints its message with the location in the pattern or join network
+instead. A host's `assert`, `retract`, `load_str` or `reset` does not fail for it:
+the diagnostics are the only sign. The next `run()` or `step()` keeps them, so
+they can also be read after it.
+
+A condition that Ferric gives up on where CLIPS has no error, because it calls for
+a change of the engine such as `(assert ...)` or reaches the limit of recursion,
+nesting or loop iterations, just fails: its diagnostic is recorded, and the
+actions, the run or the reset go on.
+
+These cases differ from CLIPS:
+
+- For a rule that is built over existing facts, CLIPS runs the pattern and join
+  tests fact by fact, while Ferric runs all tests of the patterns first
+  ([#480](https://github.com/plx/ferric-rules/issues/480)).
+- CLIPS evaluates a test CE behind a `not` once more when the `not` becomes
+  blocked, although the result cannot matter. Ferric does not evaluate it then.
+- To clear working memory, a CLIPS reset retracts the facts one by one, which can
+  evaluate the conditions of a `not` or `exists` again. An error there ends the
+  reset with no facts at all. Ferric drops all facts and matches at once and
+  evaluates nothing, so the reset goes on.
+- In a field that reads an earlier pattern, an alternative can itself be a call of
+  a deffunction or generic function. If the error is in the body of that function,
+  CLIPS goes on to the next alternative: a variable can still match, and another
+  such call counts as FALSE and makes CLIPS forget the error, so that a `not` is
+  not blocked. In Ferric the error ends the field there too.
+- After an error, CLIPS can still use the matches that it has found for a
+  `(not (and ...))` or `exists` group that reads no variable from outside. Ferric
+  tests the group for each match of the earlier conditions, where calls give FALSE
+  by then.
 
 ### Conflict Resolution Strategies
 
@@ -569,13 +628,8 @@ token. Queries can compare members with fact addresses bound by
 earlier patterns. Unbound or later-bound variable references in these queries
 are load errors. Match-time expressions cannot mutate the engine, except that
 `undeffacts` can remove a definition (see [Prompt commands](#prompt-commands)).
-
-Ferric evaluates predicate and return-value constraints the same way,
-when the token reaches them. CLIPS instead evaluates a constraint that
-references only its own pattern's variables once, in the pattern network, when
-the fact is asserted, so a query or global read in such a constraint can see
-different facts or values in CLIPS
-([#488](https://github.com/plx/ferric-rules/issues/488)).
+[Predicate and return-value constraints](#predicate-and-return-value-constraints)
+describes when a constraint is evaluated.
 
 Each visited query member costs one iteration of the action-loop budget
 (`EngineConfig::max_action_loop_iterations`), as does each delayed body.
@@ -653,11 +707,10 @@ network, as `(a ? $?)` and `(a $? ?)` do. A leading `exists` over negations or
 test CEs matches with its first condition.
 
 Some of these conditions count as different here although CLIPS shares them:
-queries and procedural forms such as `if` in a test CE, a negated conjunction
-that holds a test CE, and a negated pattern with a field constraint that Ferric
-evaluates like one. Removing or redefining the oldest rule of a condition makes
-the condition as old as the oldest rule that is left, while CLIPS keeps its age
-until no rule uses it
+queries and procedural forms such as `if` in a test CE, and a negated
+conjunction with a test CE that reads its variables. Removing or redefining the
+oldest rule of a condition makes the condition as old as the oldest rule that is
+left, while CLIPS keeps its age until no rule uses it
 ([#479](https://github.com/plx/ferric-rules/issues/479)).
 
 CLIPS also shares identical negative and NCC joins between rules; Ferric
@@ -668,8 +721,9 @@ recorded by exact corpus characterizations. A further pre-existing difference
 occurs for selected multi-pattern `exists` ties: Ferric lowers the conjunction
 through nested NCC nodes, while CLIPS uses a distinct existential join topology.
 Its independent-support example remains characterized. CLIPS also makes a test
-CE, or a field constraint that Ferric evaluates like one, part of its join, so a
-rule with a test does not share that join with rules that lack it; Ferric shares the join and puts the test behind it,
+CE, or a field constraint that reads an earlier pattern, part of its join, so a
+rule with a test does not share that join with rules that lack it. Unless the
+constraint is a native test, Ferric shares the join and puts the test behind it,
 which can change ties among three or more rules over one pattern. For the same
 reason, rules whose equal patterns bind different fields to variables share a
 join in CLIPS but not in Ferric
@@ -828,6 +882,10 @@ Ferric matches CLIPS when evaluating an RHS action fails:
 An action error does not set the engine's persistent halt flag. `step()` still
 returns the processed activation and exposes the diagnostic without consuming
 the next activation.
+
+An error in a condition that an action leads to, as by asserting a fact, ends the
+actions in the same way (see [Errors in conditions](#errors-in-conditions)). It
+adds two diagnostics: the error itself, and that the actions stopped.
 
 **Example -- modify and retract:**
 
@@ -1000,6 +1058,9 @@ introspection functions remain unsupported.
   returns `EngineError::FactInitialization { definition, reason }`; Python and
   Node raise `FerricRuntimeError`; C (and Go through it) returns
   `FERRIC_ERROR_RUNTIME_ERROR`.
+- An error in a condition that a fact is matched against also stops the reset,
+  after that fact, but it is no failure of the reset (see
+  [Errors in conditions](#errors-in-conditions)).
 
 ---
 
@@ -1059,8 +1120,8 @@ Each compiled rule allows at most 64 condition nodes, counting predicates and
 nested NCC wrappers/children, and each alpha path allows at most 64 constant
 tests, including the children of compound field tests. When a pattern's
 field disjunctions would take it past that alpha budget, the widest ones are
-evaluated as match-time predicates instead. These bounds keep recursive propagation practical without adding a
-resumable execution subsystem.
+evaluated as calls instead. These bounds keep recursive propagation practical
+without adding a resumable execution subsystem.
 Boundary regressions exercise combined alpha
 and beta depth, assertion, run, reset, and retraction on a 512 KiB native stack.
 Over-limit constructs fail before installation; previously installed rules and
@@ -2626,7 +2687,8 @@ ferric_value_free(&val);
 
 Rule-action evaluation failures are collected as action diagnostics, distinct
 from API/ABI failures. They do not invalidate the engine, but they stop the
-current activation and `run()` as described above:
+current activation and `run()` as described above. An error in a condition is
+also collected here, whatever call led to it, and that call still succeeds:
 
 ```c
 size_t diag_count;

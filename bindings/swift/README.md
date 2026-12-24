@@ -64,7 +64,9 @@ for omitted slots. `reset()` reinstalls named deffacts. `output(channel:)`
 returns a copied string, or `nil` when the channel has no output. Loads are
 incremental according to the engine's supported CLIPS contract. A run that
 stops with `.actionError` includes owned messages in `RunResult.diagnostics`;
-inspect them when handling a failed rule action.
+inspect them when handling a failed rule action. They also hold the errors in
+conditions that a reset, load, assertion or retraction has met since the previous
+run. A reset with such an error succeeds but leaves out the rest of the deffacts.
 
 Create a configured engine with
 `Engine.create(config: EngineConfig(stringEncoding: .utf8, strategy: .breadth))`.
