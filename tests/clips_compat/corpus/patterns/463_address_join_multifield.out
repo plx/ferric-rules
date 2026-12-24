@@ -1,0 +1,10 @@
+box q holds 2 after 1
+box p holds 2 after 1
+box q starts with 1
+box q starts and ends with 1
+box q holds <Fact-2>
+row ends with 2
+row ends with 1
+row 2 to 1
+no row holds 3
+1 and 2 are boxed

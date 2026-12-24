@@ -1,0 +1,43 @@
+step 0
+  unheld 2
+  unheld 1
+  only 2
+  only 1
+  not-predicate 2
+  not-predicate 1
+  not-and 2
+  not-and 1
+  nested 2
+  nested 1
+  all
+hold 1
+step 1
+  held 1
+  either 1
+mark 1
+step 2
+  exists-and 1
+  nested 1
+  either 1
+  grouped
+hold 2
+step 3
+  held 2
+  either 2
+drop 1
+step 4
+  unheld 1
+  only 2
+  not-predicate 1
+  not-and 1
+unmark 1
+step 5
+  all
+replace 2
+step 6
+  unheld 2
+  not-predicate 2
+  not-and 2
+  nested 2
+  all
+done

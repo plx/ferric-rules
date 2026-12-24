@@ -16293,6 +16293,203 @@
         "parameter-query",
         "if"
       ]
+    },
+    {
+      "path": "patterns/463_address_test_ce.clp",
+      "level": "basic",
+      "covers": [
+        "fact-address",
+        "test",
+        "not",
+        "ncc"
+      ]
+    },
+    {
+      "path": "patterns/463_address_join.clp",
+      "level": "basic",
+      "covers": [
+        "fact-address",
+        "join",
+        "field-constraints",
+        "predicate-constraint",
+        "return-value-constraint",
+        "retract"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "patterns/463_address_join_quantified.clp",
+      "level": "interaction",
+      "covers": [
+        "fact-address",
+        "join",
+        "not",
+        "exists",
+        "forall",
+        "and",
+        "or"
+      ]
+    },
+    {
+      "path": "patterns/463_address_join_multifield.clp",
+      "level": "interaction",
+      "covers": [
+        "fact-address",
+        "join",
+        "multislot",
+        "multifield",
+        "not",
+        "exists"
+      ]
+    },
+    {
+      "path": "patterns/463_address_graph.clp",
+      "level": "interaction",
+      "covers": [
+        "fact-address",
+        "join",
+        "not",
+        "retract"
+      ]
+    },
+    {
+      "path": "patterns/463_address_late_rules.clp",
+      "level": "interaction",
+      "covers": [
+        "fact-address",
+        "join",
+        "build",
+        "not",
+        "ncc"
+      ]
+    },
+    {
+      "path": "patterns/463_address_own_fields.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-address",
+        "field-constraints",
+        "multifield"
+      ]
+    },
+    {
+      "path": "patterns/463_address_names.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-address",
+        "variable-scope",
+        "not",
+        "exists",
+        "forall",
+        "or"
+      ]
+    },
+    {
+      "path": "patterns/463_address_shared_join_depth.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-address",
+        "join",
+        "activation-order"
+      ]
+    },
+    {
+      "path": "patterns/463_address_shared_join_breadth.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-address",
+        "join",
+        "activation-order"
+      ],
+      "strategy": "breadth"
+    },
+    {
+      "path": "patterns/463_duplicate_address_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-address",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/463_duplicate_address_in_branch_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-address",
+        "or",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/463_address_of_field_variable_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-address",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/463_address_after_join_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-address",
+        "join",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/463_address_as_multifield_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-address",
+        "multifield",
+        "not",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/463_multifield_as_address_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-address",
+        "multifield",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/463_mixed_variable_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "multifield",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/463_mixed_variable_expressions.clp",
+      "level": "boundary",
+      "covers": [
+        "multifield",
+        "test",
+        "predicate-constraint",
+        "variable-scope"
+      ]
+    },
+    {
+      "path": "patterns/463_address_own_test_ties.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-address",
+        "field-constraints",
+        "join",
+        "activation-order"
+      ]
     }
   ]
 }

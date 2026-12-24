@@ -205,6 +205,17 @@ These used to load and fail, or silently never match, when they ran:
   `(a ?x:(> ?x 1))`, which CLIPS rejects too, or `(a ?x:01)`. A pattern used to take
   it for a second field and never match. Write `?x&:(> ?x 1)` for a predicate.
 
+These used to load, and such rules could fire. CLIPS rejects them too:
+
+- A pattern address whose name another pattern address (`[ANALYSIS1]`) or an
+  earlier pattern field (`[ANALYSIS2]`) in the same scope has, such as
+  `?f <- (a) ?f <- (b)` or `(a ?f) ?f <- (b)`. Rename one of them; to match only
+  a fact whose address is `?f`, write `?g <- (b) (test (eq ?g ?f))`.
+- A rule whose pattern fields spell one variable both `?x` and `$?x`
+  (`[ANALYSIS3]`). No single field equals a multifield, so after `(a $?x)` the
+  pattern `(b ?x)` never matched, but `(b ~?x)` matched every `(b ?)` and
+  `(not (b ?x))` always held. Rename one of the variables or drop the comparison.
+
 A rule may now read a local above its `bind`, which was rejected before. In a
 `progn$` or `foreach` over `?x`, a rule's `(bind ?x-index ...)` no longer changes
 what the loop body reads, but sets a local that lasts after the loop. A
@@ -322,9 +333,29 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
   `negative_nodes_for_alpha` and `exists_nodes_for_alpha`.
 - `MatchHost::test_identity` returns an `ExpressionKey` instead of a hash.
 
+## Pre-1.0 joins on pattern addresses
+
+The variable of `?f <- (pattern)` now holds the fact's address in the rest of the
+LHS, as in CLIPS. In `?f <- (item) (holder (ref ?f))` the field used to bind a new
+variable, so the rule matched every holder, and `(not (holder (ref ?f)))` was
+blocked by any holder. `~?f` and comparisons such as `:(eq ?r ?f)` never matched.
+A rule that worked around this with `(holder (ref ?r)) (test (eq ?r ?f))` still
+works, but a direct join finds its facts through an index.
+
+In `ferric-rules-core`, `CompilablePattern` has a new `fact_variable` field, the
+name of the pattern's address (`None` without one), `MatchHost` a new required
+method `fact_address`, which returns the address to bind for a fact, and
+`BetaNode::Join` a new `fact_binding` field.
+
+## Pre-1.0 snapshot schema 19
+
+Snapshots are written with schema 19. Schema 18 snapshots are rejected with
+`UnsupportedVersion(18)` because their networks hold the wrong joins described
+[above](#pre-10-joins-on-pattern-addresses).
+
 ## Pre-1.0 snapshot schema 18
 
-Snapshots are written with schema 18. Schema 17 snapshots are rejected with
+Schema 17 snapshots are rejected with
 `UnsupportedVersion(17)` because a generic's methods are now stored in
 dispatch order instead of index order.
 
@@ -1066,13 +1097,13 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 18); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 19); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
   schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13,
-  schema-14, schema-15, schema-16 and schema-17 snapshots are rejected
-  explicitly. Export durable application data through the producing version
-  before upgrading; see [snapshots.md](snapshots.md).
+  schema-14, schema-15, schema-16, schema-17 and schema-18 snapshots are
+  rejected explicitly. Export durable application data through the producing
+  version before upgrading; see [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.
   Python `None`, Node `null`, and Swift `.void` cannot be stored in facts.

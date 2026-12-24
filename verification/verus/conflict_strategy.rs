@@ -1443,7 +1443,7 @@ pub proof fn theorem_mea_tie_is_lex(a: SAct, b: SAct)
 {
 }
 
-/// Sequence rebasing (crates/ferric-rules-core/src/agenda.rs:283 `rebase_sequences`) renumbers live
+/// Sequence rebasing (crates/ferric-rules-core/src/agenda.rs:304 `rebase_sequences`) renumbers live
 /// activations by an order-preserving map; this never changes the outcome of
 /// any comparison, under any strategy.
 pub proof fn theorem_order_preserving_renumbering_preserves_order(

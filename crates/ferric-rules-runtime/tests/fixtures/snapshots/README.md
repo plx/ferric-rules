@@ -151,15 +151,21 @@ replaced after restoration. The asserted fact precedes the initial fact, so the
 saved fact indices start at zero.
 Schema 16 bytes remain unchanged and are explicitly rejected.
 
-`schema-18.cbor` is the current format. A generic's methods are stored in their
+`schema-18.cbor` preserves the previous format. A generic's methods are stored in their
 dispatch order rather than in index order. Its source adds two methods that do
 not outrank each other, the first with the higher index. The resume test checks
 that the first still runs and that a method with its restrictions replaces it in
 place.
 Schema 17 bytes remain unchanged and are explicitly rejected.
 
-Regenerate schema 18 only after an intentional change to its unreleased layout:
+`schema-19.cbor` is the current format. Its source adds two seed facts and two
+dormant rules that join on the address of the fact that their first pattern
+matched, one of them in a `not`. New facts after restoration check that a saved
+match and a later one both join on their own address.
+Schema 18 bytes remain unchanged and are explicitly rejected.
+
+Regenerate schema 19 only after an intentional change to its unreleased layout:
 
 ```sh
-cargo test -p ferric-rules-runtime --features serde regenerate_schema_eighteen_fixture -- --ignored
+cargo test -p ferric-rules-runtime --features serde regenerate_schema_nineteen_fixture -- --ignored
 ```

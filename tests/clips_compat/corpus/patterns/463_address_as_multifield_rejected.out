@@ -1,0 +1,10 @@
+
+[ANALYSIS3] Variable ?f is used as both a single and multifield variable in the LHS
+
+ERROR:
+(defrule MAIN::r
+   ?f <- (a ?)
+   (not (and (b ?)
+             (c $?f)))
+   =>
+   (printout t loaded crlf))

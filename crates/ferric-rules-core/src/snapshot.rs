@@ -47,7 +47,7 @@ pub(crate) use require_eq;
 
 use crate::fact::{Fact, FactBase};
 use crate::symbol::SymbolTable;
-use crate::value::{AtomKey, Value};
+use crate::value::{AtomKey, FactAddress, Value};
 
 fn validate_index_key_metadata(
     actual: &AtomKey,
@@ -146,7 +146,7 @@ impl FactBase {
     #[doc(hidden)]
     pub fn validate_snapshot_fact_address(
         &self,
-        address: &crate::value::FactAddress,
+        address: &FactAddress,
         epoch: u64,
         initial_fact_id: Option<crate::fact::FactId>,
         zero_based: bool,
@@ -159,7 +159,7 @@ impl FactBase {
     #[doc(hidden)]
     pub fn validate_snapshot_fact_address_checked(
         &self,
-        address: &crate::value::FactAddress,
+        address: &FactAddress,
         epoch: u64,
         initial_fact_id: Option<crate::fact::FactId>,
         zero_based: bool,
@@ -613,11 +613,13 @@ fn sequence_tests_read_captures(sequence: &SequencePattern) -> bool {
     false
 }
 
-/// Bindings a join token must carry for the fields of its fact or split.
+/// Bindings a join token must carry for the fields of its fact or split, and
+/// for the address of its fact.
 fn join_bindings<'v>(
     parent: &crate::token::Token,
     field: impl Fn(crate::alpha::SlotIndex) -> Option<&'v Value>,
     bindings: &[(crate::alpha::SlotIndex, crate::binding::VarId)],
+    address: Option<(crate::binding::VarId, Value)>,
 ) -> crate::binding::BindingSet {
     let mut expected = parent.bindings.clone();
     for &(slot, variable) in bindings {
@@ -625,7 +627,24 @@ fn join_bindings<'v>(
             expected.set(variable, crate::binding::ValueRef::new(value.clone()));
         }
     }
+    if let Some((variable, address)) = address {
+        expected.set(variable, crate::binding::ValueRef::new(address));
+    }
     expected
+}
+
+/// The address that a join must bind for the fact of one of its tokens. Its
+/// public index takes no part in equality; the check of all binding values
+/// covers it.
+fn bound_address(
+    variable: Option<crate::binding::VarId>,
+    entry: &crate::fact::FactEntry,
+    fact_epoch: u64,
+) -> Option<(crate::binding::VarId, Value)> {
+    let variable = variable?;
+    let index = entry.timestamp.get();
+    let address = FactAddress::new(entry.id, fact_epoch, entry.timestamp, index);
+    Some((variable, Value::FactAddress(address)))
 }
 
 fn validate_sequence_plan(
@@ -661,16 +680,20 @@ fn same_members<T: Eq + std::hash::Hash>(actual: &[T], expected: &[T]) -> bool {
 }
 
 fn same_bindings(left: &crate::binding::BindingSet, right: &crate::binding::BindingSet) -> bool {
-    left.capacity() == right.capacity()
-        && left
-            .bindings
-            .iter()
-            .zip(&right.bindings)
-            .all(|(a, b)| match (a, b) {
+    type Values<'a> = &'a [Option<crate::binding::ValueRef>];
+    let same = |left: Values, right: Values| {
+        left.len() == right.len()
+            && left.iter().zip(right).all(|(a, b)| match (a, b) {
                 (Some(a), Some(b)) => a.structural_eq(b),
                 (None, None) => true,
                 _ => false,
             })
+    };
+    same(&left.bindings, &right.bindings)
+        && same(
+            left.addresses.as_deref().unwrap_or_default(),
+            right.addresses.as_deref().unwrap_or_default(),
+        )
 }
 
 fn validate_constant(
@@ -767,7 +790,7 @@ impl ReteNetwork {
         validate: impl Fn(&Value) -> Result<(), SnapshotValidationError>,
     ) -> Result<(), SnapshotValidationError> {
         for token in self.token_store.tokens.values() {
-            for value in token.bindings.bindings.iter().flatten() {
+            for value in token.bindings.values() {
                 validate(value)?;
             }
         }
@@ -777,16 +800,18 @@ impl ReteNetwork {
     /// Validate persisted graph identities, runtime memberships, and reverse indexes.
     #[doc(hidden)]
     pub fn validate_snapshot(&self, facts: &FactBase, symbols: &SymbolTable) -> Result<(), String> {
-        self.validate_snapshot_checked(facts, symbols)
+        self.validate_snapshot_checked(facts, 0, symbols)
             .map_err(|error| error.to_string())
     }
 
     /// Validate while retaining the distinction between malformed state and resource limits.
+    /// `fact_epoch` is the working-memory epoch of the addresses that joins bind.
     #[doc(hidden)]
     #[allow(clippy::too_many_lines)]
     pub fn validate_snapshot_checked(
         &self,
         facts: &FactBase,
+        fact_epoch: u64,
         symbols: &SymbolTable,
     ) -> Result<(), SnapshotValidationError> {
         self.validate_consistency()?;
@@ -794,6 +819,10 @@ impl ReteNetwork {
         require!(
             self.pending_ncc_results.is_none(),
             "snapshot has unfinished NCC results"
+        );
+        require!(
+            self.beta.late_fact_bindings.is_empty(),
+            "snapshot has an unfinished rule installation"
         );
         let mut work = Work(MAX_VALIDATION_WORK);
         self.validate_alpha_snapshot(facts, symbols, &mut work)?;
@@ -855,6 +884,12 @@ impl ReteNetwork {
             match node {
                 BetaNode::Terminal { complexity, .. } => {
                     require!(*complexity <= 0x07ff, "invalid terminal complexity");
+                }
+                BetaNode::Join {
+                    fact_binding: Some(variable),
+                    ..
+                } if self.beta.fact_variable(id) != Some(*variable) => {
+                    return Err("join binds its fact to a variable of another node".into());
                 }
                 BetaNode::Join {
                     sequence: Some(sequence),
@@ -1105,7 +1140,7 @@ impl ReteNetwork {
                 require!(facts.get(fact).is_some(), "dangling token fact");
             }
             snapshot_limit(token.bindings.capacity() <= 65_536, "65,536 token bindings")?;
-            for value in token.bindings.bindings.iter().flatten() {
+            for value in token.bindings.values() {
                 symbols.validate_snapshot_value_checked(value)?;
             }
         }
@@ -1161,7 +1196,7 @@ impl ReteNetwork {
                 "activation does not match a terminal"
             );
         }
-        self.validate_join_memberships(facts, &mut work)?;
+        self.validate_join_memberships(facts, fact_epoch, &mut work)?;
         self.validate_conditional_memories(facts, &mut work)?;
         Ok(())
     }
@@ -1815,6 +1850,7 @@ impl ReteNetwork {
     fn validate_join_memberships(
         &self,
         facts: &FactBase,
+        fact_epoch: u64,
         work: &mut Work,
     ) -> Result<(), SnapshotValidationError> {
         for (&node_id, node) in &self.beta.nodes {
@@ -1823,6 +1859,7 @@ impl ReteNetwork {
                 alpha_memory,
                 tests,
                 bindings,
+                fact_binding,
                 memory,
                 sequence,
                 ..
@@ -1836,7 +1873,17 @@ impl ReteNetwork {
                 .get_memory(*alpha_memory)
                 .ok_or("missing join alpha memory")?;
             if let Some(sequence) = sequence.as_deref() {
-                self.validate_sequence_join(memory, alpha, tests, bindings, sequence, facts, work)?;
+                self.validate_sequence_join(
+                    memory,
+                    alpha,
+                    tests,
+                    bindings,
+                    *fact_binding,
+                    sequence,
+                    facts,
+                    fact_epoch,
+                    work,
+                )?;
                 continue;
             }
             let mut pairs = rustc_hash::FxHashSet::default();
@@ -1849,15 +1896,16 @@ impl ReteNetwork {
                     .token_store
                     .get(parent_id)
                     .ok_or("missing join parent")?;
-                let fact = &facts.get(fact_id).ok_or("missing join fact")?.fact;
+                let entry = facts.get(fact_id).ok_or("missing join fact")?;
                 work.spend(bindings.len() + parent_token.bindings.capacity() + 1)?;
                 require!(
                     same_bindings(
                         &token.bindings,
                         &join_bindings(
                             parent_token,
-                            |slot| crate::alpha::get_slot_value(fact, slot),
-                            bindings
+                            |slot| crate::alpha::get_slot_value(&entry.fact, slot),
+                            bindings,
+                            bound_address(*fact_binding, entry, fact_epoch)
                         )
                     ),
                     "inconsistent join token bindings"
@@ -1904,8 +1952,10 @@ impl ReteNetwork {
         alpha: &AlphaMemory,
         tests: &[JoinTest],
         bindings: &[(crate::alpha::SlotIndex, crate::binding::VarId)],
+        fact_binding: Option<crate::binding::VarId>,
         sequence: &SequencePattern,
         facts: &FactBase,
+        fact_epoch: u64,
         work: &mut Work,
     ) -> Result<(), SnapshotValidationError> {
         let mut seen = rustc_hash::FxHashSet::default();
@@ -1930,7 +1980,8 @@ impl ReteNetwork {
                 .token_store
                 .get(parent_id)
                 .ok_or("missing join parent")?;
-            let fact = &facts.get(fact_id).ok_or("missing join fact")?.fact;
+            let entry = facts.get(fact_id).ok_or("missing join fact")?;
+            let fact = &entry.fact;
             let binding_cost = bindings.len() + parent_token.bindings.capacity() + 2;
             work.spend(split_cost(sequence, tests).saturating_add(binding_cost))?;
             let split = sequence
@@ -1943,7 +1994,12 @@ impl ReteNetwork {
             require!(
                 same_bindings(
                     &token.bindings,
-                    &join_bindings(parent_token, |slot| split.get(slot), bindings)
+                    &join_bindings(
+                        parent_token,
+                        |slot| split.get(slot),
+                        bindings,
+                        bound_address(fact_binding, entry, fact_epoch)
+                    )
                 ),
                 "inconsistent join token bindings"
             );
@@ -2319,6 +2375,7 @@ mod tests {
             .unwrap();
         for depth in [8, 9] {
             let mut condition = CompilableCondition::Pattern(CompilablePattern {
+                fact_variable: None,
                 entry_type: AlphaEntryType::OrderedRelation(relation),
                 constant_tests: vec![],
                 sequence: None,
@@ -2344,19 +2401,19 @@ mod tests {
                 .unwrap();
             if depth == 9 {
                 assert_eq!(
-                    rete.validate_snapshot_checked(&facts, &symbols)
+                    rete.validate_snapshot_checked(&facts, 0, &symbols)
                         .unwrap_err(),
                     SnapshotValidationError::LimitExceeded("8-level compiled NCC nesting")
                 );
                 continue;
             }
-            rete.validate_snapshot_checked(&facts, &symbols).unwrap();
+            rete.validate_snapshot_checked(&facts, 0, &symbols).unwrap();
             let id = facts.assert_ordered(relation, smallvec::smallvec![]);
             rete.assert_fact(id, &facts.get(id).unwrap().fact, &facts);
-            rete.validate_snapshot_checked(&facts, &symbols).unwrap();
+            rete.validate_snapshot_checked(&facts, 0, &symbols).unwrap();
             let removed = facts.retract(id).unwrap();
             rete.retract_fact(id, &removed.fact, &facts);
-            rete.validate_snapshot_checked(&facts, &symbols).unwrap();
+            rete.validate_snapshot_checked(&facts, 0, &symbols).unwrap();
         }
     }
 
@@ -2482,7 +2539,6 @@ mod tests {
 
     #[test]
     fn snapshot_rejects_impossible_public_indexes_from_older_epochs() {
-        use crate::value::FactAddress;
         let mut symbols = SymbolTable::new();
         let relation = symbols
             .intern_symbol("item", crate::StringEncoding::Ascii)
@@ -2513,7 +2569,6 @@ mod tests {
         use crate::alpha::SlotIndex;
         use crate::beta::{JoinTestType, RuleId, Salience};
         use crate::binding::VarId;
-        use crate::value::{AtomKey, FactAddress};
 
         for (corrupt_alpha, invalid_index) in [(true, 0), (true, 99), (false, 0), (false, 99)] {
             let mut symbols = SymbolTable::new();

@@ -1,0 +1,11 @@
+;; No fact holds its own address, so a pattern never finds it in its fields.
+(deftemplate box (slot ref) (multislot refs))
+(deffacts d (a 1))
+(defrule fill (declare (salience 100)) ?a <- (a ?) => (assert (box (ref ?a) (refs ?a x)) (o 1) (o ?a ?a)))
+(defrule holds (declare (salience 50)) ?f <- (o $? ?f $?) => (printout t "holds itself" crlf))
+(defrule slot (declare (salience 49)) ?f <- (box (ref ?f)) => (printout t "slot holds itself" crlf))
+(defrule bound (declare (salience 48)) ?f <- (o ?x&?f $?) => (printout t "bound to itself" crlf))
+(defrule either (declare (salience 47)) ?f <- (o ?x&1|?f $?) => (printout t "either " ?x crlf))
+(defrule other (declare (salience 46)) ?f <- (o ?x ~?f) => (printout t "other " ?x crlf))
+(defrule either-other (declare (salience 45)) ?f <- (o ?x&1|~?f) => (printout t "either-other " ?x crlf))
+(defrule members (declare (salience 44)) ?f <- (box (ref ~?f) (refs ?x&~?f $?)) => (printout t "members " ?x crlf))

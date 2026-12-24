@@ -13,10 +13,32 @@ use crate::value::Value;
 /// Variable identifier within a rule or pattern.
 ///
 /// `VarIds` are assigned sequentially starting from 0 when variables are
-/// encountered during pattern compilation.
+/// encountered during pattern compilation. The highest ones stand for the
+/// addresses of matched facts instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VarId(pub u16);
+
+impl VarId {
+    /// The first fact address. There is one for each condition of a rule.
+    #[allow(clippy::cast_possible_truncation)] // The limit is far below `u16::MAX`.
+    pub(crate) const FIRST_FACT_ADDRESS: u16 =
+        u16::MAX - (crate::compiler::MAX_RULE_CONDITIONS as u16 - 1);
+
+    /// The variable that holds the address of the fact matched by the positive
+    /// pattern with `position` others before it, if a rule can have so many. It
+    /// does not depend on what a rule calls the address or its other variables,
+    /// so rules that differ in these can still share the pattern's join.
+    pub(crate) fn fact_address(position: u16) -> Option<Self> {
+        Self::FIRST_FACT_ADDRESS.checked_add(position).map(Self)
+    }
+
+    fn fact_position(self) -> Option<usize> {
+        self.0
+            .checked_sub(Self::FIRST_FACT_ADDRESS)
+            .map(usize::from)
+    }
+}
 
 /// Maps variable names (symbols) to their IDs.
 ///
@@ -160,6 +182,9 @@ impl std::ops::Deref for ValueRef {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BindingSet {
     pub(crate) bindings: SmallVec<[Option<ValueRef>; 4]>,
+    /// The values of [`VarId::fact_address`] variables by position. Only
+    /// matches of a pattern whose address a later one joins on have any.
+    pub(crate) addresses: Option<Arc<[Option<ValueRef>]>>,
 }
 
 impl BindingSet {
@@ -168,19 +193,31 @@ impl BindingSet {
     pub fn new() -> Self {
         Self {
             bindings: SmallVec::new(),
+            addresses: None,
         }
     }
 
     /// Get the value bound to a variable, if any.
     #[must_use]
     pub fn get(&self, var: VarId) -> Option<&ValueRef> {
-        self.bindings.get(var.0 as usize)?.as_ref()
+        match self.bindings.get(var.0 as usize) {
+            Some(binding) => binding.as_ref(),
+            None => self.addresses.as_ref()?.get(var.fact_position()?)?.as_ref(),
+        }
     }
 
     /// Bind a variable to a value.
     ///
     /// Extends the binding vector if necessary to accommodate the `VarId`.
     pub fn set(&mut self, var: VarId, value: ValueRef) {
+        if let Some(position) = var.fact_position() {
+            let bound = self.addresses.as_deref().unwrap_or_default();
+            let mut addresses = bound.to_vec();
+            addresses.resize(bound.len().max(position + 1), None);
+            addresses[position] = Some(value);
+            self.addresses = Some(addresses.into());
+            return;
+        }
         let idx = var.0 as usize;
         if idx >= self.bindings.len() {
             self.bindings.resize(idx + 1, None);
@@ -201,9 +238,17 @@ impl BindingSet {
                 }
             }
         }
+        let addresses = other.addresses.as_deref().unwrap_or_default();
+        for (position, maybe_val) in (0..).zip(addresses) {
+            if let (Some(var), Some(val)) = (VarId::fact_address(position), maybe_val) {
+                if self.get(var).is_none() {
+                    self.set(var, val.clone());
+                }
+            }
+        }
     }
 
-    /// Returns the number of variables that can be addressed (including unbound slots).
+    /// Returns the number of rule variables that can be addressed (including unbound slots).
     #[must_use]
     pub fn capacity(&self) -> usize {
         self.bindings.len()
@@ -212,12 +257,19 @@ impl BindingSet {
     /// Returns the number of variables that are actually bound.
     #[must_use]
     pub fn bound_count(&self) -> usize {
-        self.bindings.iter().filter(|x| x.is_some()).count()
+        self.values().count()
+    }
+
+    /// The bound values, fact addresses included.
+    pub(crate) fn values(&self) -> impl Iterator<Item = &ValueRef> {
+        let addresses = self.addresses.as_deref().unwrap_or_default();
+        self.bindings.iter().chain(addresses).flatten()
     }
 
     /// Remove every binding, keeping the allocated capacity for reuse.
     pub fn clear(&mut self) {
         self.bindings.clear();
+        self.addresses = None;
     }
 }
 
@@ -350,6 +402,48 @@ mod tests {
         assert_eq!(bs.bound_count(), 1);
         assert!(bs.get(VarId(0)).is_none());
         assert!(bs.get(VarId(5)).is_some());
+    }
+
+    #[test]
+    fn fact_addresses_have_variables_of_their_own() {
+        let last = VarId(u16::MAX);
+        assert_eq!(VarId::fact_address(63), Some(last));
+        assert_eq!(VarId::fact_address(64), None);
+        let (first, third) = (
+            VarId::fact_address(0).unwrap(),
+            VarId::fact_address(2).unwrap(),
+        );
+
+        let mut bindings = BindingSet::new();
+        assert!(bindings.get(first).is_none());
+        bindings.set(VarId(1), ValueRef::new(Value::Integer(1)));
+        bindings.set(third, ValueRef::new(Value::Integer(3)));
+        assert!(bindings.get(first).is_none());
+        assert!(bindings.get(last).is_none());
+        assert!(matches!(
+            bindings.get(third).map(|value| &**value),
+            Some(Value::Integer(3))
+        ));
+        // They take no room among the rule's variables.
+        assert_eq!(bindings.capacity(), 2);
+        assert_eq!(bindings.bound_count(), 2);
+
+        let mut other = bindings.clone();
+        other.set(first, ValueRef::new(Value::Integer(4)));
+        other.set(third, ValueRef::new(Value::Integer(5)));
+        bindings.extend_from(&other);
+        let values: Vec<_> = [first, third]
+            .into_iter()
+            .map(|var| match **bindings.get(var).unwrap() {
+                Value::Integer(value) => value,
+                _ => panic!("expected an integer"),
+            })
+            .collect();
+        assert_eq!(values, [4, 3]);
+
+        bindings.clear();
+        assert!(bindings.get(third).is_none());
+        assert_eq!(bindings.bound_count(), 0);
     }
 
     #[test]

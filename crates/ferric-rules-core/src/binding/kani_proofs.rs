@@ -13,8 +13,8 @@
 //!   `# Panics` contract), on a map holding one name; `name` is the only
 //!   call in that harness that can panic.
 //!
-//! Bounds: binding sets of width at most two holding integers; a `VarMap`
-//! holding one concrete name.
+//! Bounds: binding sets of width at most two holding integers and no fact
+//! address; a `VarMap` holding one concrete name.
 //!
 //! Known gaps. Not checked by Kani but proved for the executable Verus model
 //! in verification/verus/core_matching.rs: `BindingSet::set`, `extend_from`,
@@ -128,7 +128,11 @@ fn binding_set_of(shape: Shape) -> (BindingSet, Model) {
             bindings.push(None);
         }
     }
-    (BindingSet { bindings }, model)
+    let set = BindingSet {
+        bindings,
+        addresses: None,
+    };
+    (set, model)
 }
 
 /// Run `check` on a binding set of every shape, one copy per shape.

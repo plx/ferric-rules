@@ -25,7 +25,13 @@ of persisting a handle. See [host-api.md](host-api.md).
 
 ## Versions and application updates
 
-The current schema is 18. A generic's methods are stored in dispatch order, which
+The current schema is 19. A join records whether later patterns read the address
+of its fact, and its matches then store that address, which restoration checks
+against the fact and the working-memory epoch. Schema 18 compiled a field that
+reads one into a new variable that matches any value, and is rejected with
+`UnsupportedVersion(18)`.
+
+A generic's methods are stored in dispatch order, which
 depends on the order of their definitions. Schema 17 stored them in index order and is rejected with
 `UnsupportedVersion(17)`.
 
@@ -151,7 +157,7 @@ Every format uses the same binary envelope, including JSON:
 | Bytes | Meaning |
 | --- | --- |
 | 0–7 | Magic `FERRIC\0S` |
-| 8–9 | Little-endian schema version (`18`) |
+| 8–9 | Little-endian schema version (`19`) |
 | 10 | Codec: JSON `1`, CBOR `2` (`0`, `3`, `4` were removed codecs) |
 | 11 | Capability flags (`0`; unknown flags are rejected) |
 | 12–19 | Little-endian payload byte length |

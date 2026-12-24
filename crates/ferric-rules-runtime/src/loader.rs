@@ -344,8 +344,9 @@ pub(crate) fn method_queries(method: &MethodConstruct) -> impl Iterator<Item = &
 struct RuleVariables {
     /// Number of the next internal variable for an unnamed field.
     next_internal: usize,
-    /// Pattern addresses such as `?f <- (item)`. Join tests cannot read them.
-    fact_addresses: HashSet<String>,
+    /// The address `?f` of the pattern `?f <- (item)` being translated. Only
+    /// a later pattern can join on it.
+    own_address: Option<ferric_rules_core::Symbol>,
     /// Variables bound as `$?x`. Literal tests reject every multifield.
     multifields: HashSet<String>,
 }
@@ -4010,7 +4011,6 @@ impl Engine {
                 _ => (None, false),
             };
 
-            rule_variables.fact_addresses.extend(var_name.clone());
             let mut generated_tests = Vec::new();
             let mut embedded_generated_tests = HashSet::new();
             let condition = self.translate_condition(
@@ -4099,13 +4099,6 @@ impl Engine {
         embedded_generated_tests: &mut HashSet<usize>,
     ) -> Result<CompilableCondition, LoadError> {
         match pattern {
-            Pattern::Assigned { pattern, .. } => self.translate_condition(
-                pattern,
-                generated_tests,
-                rule_variables,
-                test_condition_base,
-                embedded_generated_tests,
-            ),
             Pattern::Not(inner, span) => {
                 match inner.as_ref() {
                     Pattern::And(inner_patterns, _) => {
@@ -4460,6 +4453,7 @@ impl Engine {
                     self.pattern_path(ordered_fields.as_slice(), ordered_fields.is_some())?;
                 Ok(CompilablePattern {
                     entry_type,
+                    fact_variable: None,
                     constant_tests,
                     sequence,
                     variable_slots,
@@ -4469,9 +4463,17 @@ impl Engine {
                     path: Some(path),
                 })
             }
-            Pattern::Assigned { pattern, .. } => {
-                // Unwrap the assignment and compile the inner pattern
-                self.translate_pattern(pattern, generated_tests, rule_variables)
+            Pattern::Assigned {
+                variable, pattern, ..
+            } => {
+                let address = self.compile_symbol(variable)?;
+                rule_variables.own_address = Some(address);
+                let translated = self.translate_pattern(pattern, generated_tests, rule_variables);
+                rule_variables.own_address = None;
+                Ok(CompilablePattern {
+                    fact_variable: Some(address),
+                    ..translated?
+                })
             }
             Pattern::Template(template) => {
                 let current_module = self.module_registry.current_module();
@@ -4659,6 +4661,7 @@ impl Engine {
                 let path = self.pattern_path(&slots, false)?;
                 Ok(CompilablePattern {
                     entry_type: AlphaEntryType::Template(template_id),
+                    fact_variable: None,
                     constant_tests,
                     sequence,
                     variable_slots,
@@ -4799,6 +4802,7 @@ impl Engine {
                     constant_tests,
                     variable_slots,
                     seen_variable_slots,
+                    rule_variables,
                 )?;
             }
             Constraint::Wildcard(_) | Constraint::MultiWildcard(_) => {
@@ -4814,6 +4818,7 @@ impl Engine {
                     constant_tests,
                     variable_slots,
                     seen_variable_slots,
+                    rule_variables,
                 )?;
             }
             Constraint::Not(inner, span) => match inner.as_ref() {
@@ -4828,7 +4833,15 @@ impl Engine {
                 }
                 Constraint::Variable(name, _) | Constraint::MultiVariable(name, _) => {
                     let sym = self.compile_symbol(name)?;
-                    if let Some(previous_slot) = seen_variable_slots.get(&sym).copied() {
+                    if rule_variables.own_address == Some(sym) {
+                        // No fact holds its own address, so every field passes. As
+                        // in CLIPS, the pattern still differs from one without the
+                        // test and shares no join with it, which decides ties.
+                        constant_tests.push(ConstantTest {
+                            slot,
+                            test_type: ConstantTestType::EqualSlot(slot),
+                        });
+                    } else if let Some(previous_slot) = seen_variable_slots.get(&sym).copied() {
                         // `?x&~?x` on the same slot is unsatisfiable, and a distinct
                         // previously-bound slot is the normal inequality case.
                         constant_tests.push(ConstantTest {
@@ -5295,10 +5308,10 @@ impl Engine {
             }
             ComparisonOperand::Variable { name, offset } => (name, offset),
         };
-        if rule_variables.fact_addresses.contains(&name) {
+        let symbol = self.compile_symbol(&name)?;
+        if rule_variables.own_address == Some(symbol) {
             return Ok(false);
         }
-        let symbol = self.compile_symbol(&name)?;
         let plain = field_offset == 0 && other_offset == 0;
         let comparison = Comparison::new(op, field_offset, other_offset);
         if let Some(other_slot) = seen_variable_slots.get(&symbol).copied() {
@@ -5404,9 +5417,16 @@ impl Engine {
         constant_tests: &mut Vec<ConstantTest>,
         variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol)>,
         seen_variable_slots: &mut HashMap<ferric_rules_core::Symbol, SlotIndex>,
+        rule_variables: &RuleVariables,
     ) -> Result<(), LoadError> {
         let sym = self.compile_symbol(name)?;
-        if let Some(previous_slot) = seen_variable_slots.get(&sym).copied() {
+        if rule_variables.own_address == Some(sym) {
+            // No fact holds its own address, so no field passes.
+            constant_tests.push(ConstantTest {
+                slot,
+                test_type: ConstantTestType::NotEqualSlot(slot),
+            });
+        } else if let Some(previous_slot) = seen_variable_slots.get(&sym).copied() {
             if previous_slot != slot {
                 constant_tests.push(ConstantTest {
                     slot,

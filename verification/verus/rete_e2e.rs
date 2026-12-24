@@ -793,7 +793,7 @@ pub enum Op {
 }
 
 /// Models the engine's calls into the network:
-/// crates/ferric-rules-runtime/src/engine.rs:687 `Engine::assert_with_result`
+/// crates/ferric-rules-runtime/src/engine.rs:713 `Engine::assert_with_result`
 /// (`FactBase` insertion, then `NetworkDrive::assert_fact`), engine.rs:965
 /// `Engine::retract` (`FactBase::retract`, then `NetworkDrive::retract_fact`
 /// with the removed fact; an unknown handle is an error, here a no-op), and

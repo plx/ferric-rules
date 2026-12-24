@@ -1,0 +1,9 @@
+
+[ANALYSIS3] Variable ?x is used as both a single and multifield variable in the LHS
+
+ERROR:
+(defrule MAIN::r
+   (a $?x)
+   (b ?y&~?x)
+   =>
+   (printout t loaded crlf))

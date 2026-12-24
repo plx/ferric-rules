@@ -201,3 +201,148 @@ fn invalid_slots_and_slot_argument_types_on_live_facts_still_stop() {
         assert_eq!(engine.fact_count(), 1);
     }
 }
+
+/// Rules over `(item ?n)`, whose addresses `holder` and `row` facts store.
+const ADDRESS_JOINS: &str = r#"
+    (defrule held (declare (salience 5))
+      ?f <- (item ?n) (holder ?f) => (printout t "held " ?n crlf))
+    (defrule free (declare (salience 4))
+      ?f <- (item ?n) (not (holder ?f)) => (printout t "free " ?n crlf))
+    (defrule listed (declare (salience 3))
+      ?f <- (item ?n) (exists (row $? ?f $?)) => (printout t "listed " ?n crlf))
+    (defrule spare (declare (salience 2))
+      ?f <- (item ?n) (row $? ?r&~?f&:(neq ?r none) $?) => (printout t "spare " ?n crlf))
+    (defrule loose (declare (salience 1))
+      ?f <- (item ?n) (not (and (holder ?f) (row $? ?f $?))) => (printout t "loose " ?n crlf))
+"#;
+
+/// Working-memory changes, each with what [`ADDRESS_JOINS`] prints after it.
+const ADDRESS_STEPS: [(&str, &str); 8] = [
+    ("(bind ?*a* (assert (item 1)))", "free 1\nloose 1\n"),
+    ("(bind ?*b* (assert (item 2)))", "free 2\nloose 2\n"),
+    ("(assert (holder ?*a*))", "held 1\n"),
+    ("(assert (row none ?*a*))", "listed 1\nspare 2\n"),
+    ("(retract ?*a*)", ""),
+    // An equal fact is another one, which the stored addresses do not name.
+    (
+        "(bind ?*a* (assert (item 1)))",
+        "free 1\nspare 1\nloose 1\n",
+    ),
+    ("(assert (row ?*b* none))", "listed 2\nspare 1\n"),
+    ("(assert (holder ?*b*))", "held 2\n"),
+];
+
+fn verify_address_steps(rules_before: usize, mut between: impl FnMut(&mut Engine)) {
+    let mut engine = Engine::with_rules("(defglobal ?*a* = none ?*b* = none)").unwrap();
+    // Shares the first pattern, so that a late rule finds its matches.
+    engine
+        .load_str("(defrule never (item ?x) (item ?y) (never) =>)")
+        .unwrap();
+    let mut late = Vec::new();
+    for (index, (step, expected)) in ADDRESS_STEPS.into_iter().enumerate() {
+        if index == rules_before {
+            engine.load_str(ADDRESS_JOINS).unwrap();
+            run_clean(&mut engine);
+            let output = engine.get_output("t").unwrap_or_default();
+            late = output.lines().map(str::to_owned).collect();
+            between(&mut engine);
+        }
+        engine.clear_output_channel("t");
+        engine.eval_str(step).unwrap();
+        between(&mut engine);
+        run_clean(&mut engine);
+        between(&mut engine);
+        if index >= rules_before {
+            let output = engine.get_output("t").unwrap_or_default();
+            assert_eq!(output, expected, "{step} after rules at {rules_before}");
+        }
+        engine.debug_assert_consistency();
+    }
+    // CLIPS takes the matches that a late rule finds from hash tables keyed by
+    // the addresses, so their order within one rule means nothing.
+    late.sort_unstable();
+    let expected: &[&str] = match rules_before {
+        0 => &[],
+        2 => &["free 1", "free 2", "loose 1", "loose 2"],
+        4 => &["free 2", "held 1", "listed 1", "loose 2", "spare 2"],
+        5 => &["free 2", "loose 2", "spare 2"],
+        6 => &[
+            "free 1", "free 2", "loose 1", "loose 2", "spare 1", "spare 2",
+        ],
+        _ => unreachable!(),
+    };
+    assert_eq!(late, expected, "rules at {rules_before}");
+    // Working memory starts over, and the global still names an old fact.
+    engine.reset().unwrap();
+    engine.clear_output_channel("t");
+    engine.eval_str("(assert (item 3))").unwrap();
+    run_clean(&mut engine);
+    assert_eq!(engine.get_output("t"), Some("free 3\nloose 3\n"));
+}
+
+#[test]
+fn addresses_join_across_late_rules_retraction_and_reset() {
+    for rules_before in [0, 2, 4, 5, 6] {
+        verify_address_steps(rules_before, |_| {});
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn addresses_join_in_an_engine_restored_at_any_point() {
+    use ferric_rules_runtime::SerializationFormat;
+    for rules_before in [0, 2, 4, 5, 6] {
+        for &format in SerializationFormat::ALL {
+            verify_address_steps(rules_before, |engine| {
+                let bytes = engine.serialize(format).unwrap();
+                *engine = Engine::deserialize(&bytes, format).unwrap();
+            });
+        }
+    }
+}
+
+#[test]
+fn an_address_kept_across_a_reset_joins_none_of_the_new_facts() {
+    let mut engine = Engine::with_rules(
+        r#"
+        (defglobal ?*now* = none)
+        (deffacts seed (item 1))
+        (defrule same ?f <- (item ?n) (kept ?f) => (printout t "same " ?n crlf))
+        (defrule other ?f <- (item ?n) (kept ~?f) => (printout t "other " ?n crlf))
+        "#,
+    )
+    .unwrap();
+    engine
+        .eval_str("(bind ?*now* (nth$ 1 (find-fact ((?f item)) TRUE)))")
+        .unwrap();
+    // The value that a defglobal has when it is defined survives a reset.
+    engine.load_str("(defglobal ?*kept* = ?*now*)").unwrap();
+    for expected in ["same 1\n", "other 1\n"] {
+        engine.eval_str("(assert (kept ?*kept*))").unwrap();
+        run_clean(&mut engine);
+        assert_eq!(engine.get_output("t"), Some(expected));
+        engine.reset().unwrap();
+    }
+}
+
+#[test]
+fn a_test_against_the_own_address_keeps_the_join_of_the_pattern_apart() {
+    // Both tests always hold. CLIPS 6.30 orders the ties the same with either.
+    for test in ["~?f", "~none"] {
+        let mut engine = Engine::with_rules(&format!(
+            r#"
+            (deffacts seed (i 1) (i 2) (go))
+            (defrule tested ?f <- (i ?n&{test}) (go) => (printout t "tested " ?n crlf))
+            (defrule plain (i ?n) (go) => (printout t "plain " ?n crlf))
+            (defrule tested-too ?f <- (i ?n&{test}) (go) => (printout t "too " ?n crlf))
+            "#
+        ))
+        .unwrap();
+        run_clean(&mut engine);
+        assert_eq!(
+            engine.get_output("t"),
+            Some("tested 1\ntoo 1\ntested 2\ntoo 2\nplain 1\nplain 2\n"),
+            "{test}"
+        );
+    }
+}

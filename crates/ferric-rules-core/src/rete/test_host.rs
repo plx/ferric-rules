@@ -1,7 +1,7 @@
 //! A [`MatchHost`] for core tests: scripted test CEs and a log of the calls.
 
 use super::{MatchHost, NetworkDrive, PredicateMatch, ReteNetwork};
-use crate::{AtomKey, ExpressionKey, ExpressionToken, FactBase, FactId, RuleId};
+use crate::{AtomKey, ExpressionKey, ExpressionToken, FactAddress, FactBase, FactId, RuleId};
 
 /// Owns a network and its facts. A test CE passes unless its rule and
 /// condition index are listed in `failing`.
@@ -14,6 +14,8 @@ pub(crate) struct TestHost {
     pub(crate) tested: Vec<(RuleId, u32)>,
     /// Auto-focus notices in emission order.
     pub(crate) notices: Vec<RuleId>,
+    /// The epoch of the addresses it gives facts.
+    pub(crate) epoch: u64,
 }
 
 impl TestHost {
@@ -68,6 +70,16 @@ impl MatchHost for TestHost {
 
     fn split(&mut self) -> (&mut ReteNetwork, &FactBase) {
         (&mut self.rete, &self.facts)
+    }
+
+    fn fact_address(&self, fact: FactId) -> Option<FactAddress> {
+        let timestamp = self.facts.get(fact)?.timestamp;
+        Some(FactAddress::new(
+            fact,
+            self.epoch,
+            timestamp,
+            timestamp.get(),
+        ))
     }
 
     fn test(&mut self, candidate: PredicateMatch<'_>) -> bool {

@@ -97,8 +97,11 @@ impl Engine {
         self.globals.random.validate_snapshot()?;
         self.fact_base
             .validate_snapshot_checked(&self.symbol_table)?;
-        self.rete
-            .validate_snapshot_checked(&self.fact_base, &self.symbol_table)?;
+        self.rete.validate_snapshot_checked(
+            &self.fact_base,
+            self.fact_epoch,
+            &self.symbol_table,
+        )?;
         ensure(
             self.config.strategy == self.rete.agenda.strategy(),
             "configured strategy disagrees with restored agenda",

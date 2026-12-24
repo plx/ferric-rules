@@ -1,0 +1,11 @@
+;; One name for an address and for variables of other scopes.
+(deftemplate item (slot n))
+(deftemplate holder (slot ref))
+(deffacts d (item (n 1)) (item (n 2)) (pair 1 1))
+(defrule hold (declare (salience 100)) ?f <- (item (n 1)) => (assert (holder (ref ?f))))
+(defrule after-not (declare (salience 50)) (not (pair ?f 2)) ?f <- (item (n ?n)) (holder (ref ?f)) => (printout t "after-not " ?n crlf))
+(defrule after-exists (declare (salience 49)) (exists (pair $?f)) ?f <- (item (n ?n)) (not (holder (ref ?f))) => (printout t "after-exists " ?n crlf))
+(defrule after-forall (declare (salience 48)) (forall (pair ?f ?) (pair ? ?f)) ?f <- (holder (ref ?r)) => (printout t "after-forall " (eq ?r ?f) crlf))
+(defrule either (declare (salience 47)) (or ?f <- (item (n 1)) ?f <- (item (n 2))) (holder (ref ?f)) => (printout t "either " (fact-slot-value ?f n) crlf))
+(defrule branches (declare (salience 46)) (or (and ?f <- (item (n 1)) (holder (ref ?f))) (and (item (n 2)) ?f <- (pair ? ?))) => (printout t "branch " (fact-relation ?f) crlf))
+(defrule spelling (declare (salience 45)) ?f <- (item (n ?n)) (holder (ref ?r&:(eq ?r $?f))) (test (eq ?r $?f)) => (printout t "spelling " ?n crlf))

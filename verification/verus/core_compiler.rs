@@ -84,7 +84,9 @@
 //!   `exists` and its variable bindings (symbol and slot as `u64` codes);
 //!   `validate_pattern_tests` (compiler.rs:614) is abstracted to its outcome
 //!   `tests_ok`, and its error to `CompileErrorM::PatternTests` (Kani checks
-//!   that function on production code). Predicates keep their index.
+//!   that function on production code). Predicates keep their index. No
+//!   pattern has a `fact_variable`, so `validate_fact_variables`, which only
+//!   rejects misplaced ones, is not modeled.
 //! * Diagnostic strings are abstracted to `ViolationM` tags; every one of
 //!   them is built by `push_unsupported_structure_error` as an E0005
 //!   `UnsupportedNestingCombination` (compiler.rs:812). `ResourceLimit`
