@@ -3078,7 +3078,7 @@ fn interpret_progn_dollar_expr(
     })
 }
 
-/// Interpret a CLIPS `(foreach ?var <expr> do <action>*)` form.
+/// Interpret a CLIPS `(foreach ?var <expr> <action>*)` form.
 ///
 /// `rest` is the elements after the `foreach` keyword.
 /// This is semantically equivalent to `progn$` but uses a different syntax.
