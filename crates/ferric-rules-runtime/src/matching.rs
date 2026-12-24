@@ -22,6 +22,13 @@ use crate::tracing_support::ferric_event;
 
 pub(crate) struct EngineHost<'e>(&'e mut Engine);
 
+impl Drop for EngineHost<'_> {
+    /// End the operation: nothing is pending between two of them.
+    fn drop(&mut self) {
+        self.0.settle_activation_draws();
+    }
+}
+
 impl MatchHost for EngineHost<'_> {
     fn network(&self) -> &ReteNetwork {
         &self.0.rete
@@ -141,13 +148,24 @@ impl Engine {
     /// Remove a live fact from working memory, then from the network. CLIPS
     /// unlinks a fact before it retracts the fact's matches, so a test CE that
     /// the retraction unblocks no longer sees it. Returns whether it was live.
+    /// The running evaluation can still copy its contents.
     pub(crate) fn retract_fact_internal(&mut self, id: FactId) -> bool {
         let Some(entry) = self.fact_base.retract(id) else {
             return false;
         };
         self.host.remove(id);
         self.drive().retract_fact(id, &entry.fact);
+        if self.config.action_loop_budget_is_active() {
+            self.retired_facts
+                .retire(self.fact_epoch, entry.timestamp, entry.fact);
+        }
         true
+    }
+
+    /// Advance the random stream by one draw for each activation created since
+    /// the last call, as CLIPS does when it creates them.
+    pub(crate) fn settle_activation_draws(&mut self) {
+        self.globals.random.skip(self.rete.agenda.take_created());
     }
 
     fn report_invariant_violation(&mut self, message: &str) {

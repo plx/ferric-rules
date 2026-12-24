@@ -103,9 +103,10 @@ regressions, and they rarely show up in a small test.
   empty-prefix token (`seed_root_token`), and `validate_consistency` requires
   it. Nothing may retract or cascade-remove it. A leading `not`, `exists`,
   `test` or NCC, and an empty-LHS rule, start matching only from a left
-  activation by that token: `activate_root_children` at installation and the
-  re-seed in `clear_working_memory` on reset. A path that skips either leaves
-  those rules silently never firing.
+  activation by that token: `activate_root_children` at installation and
+  `prime_cleared` on reset. A path that skips either leaves those rules silently
+  never firing. Between `clear_matches` and `prime_cleared`, `unprimed` lists the
+  root's children that wait for it.
 
 ## Always check
 

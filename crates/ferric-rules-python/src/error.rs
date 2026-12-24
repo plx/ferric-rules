@@ -77,6 +77,7 @@ pub fn engine_error_to_pyerr(err: EngineError) -> PyErr {
         EngineError::FactTimestampExhausted(_)
         | EngineError::FactEpochExhausted
         | EngineError::FactInitialization { .. }
+        | EngineError::GlobalInitialization { .. }
         | EngineError::ForeignHandle
         | EngineError::InvalidHostValue(_)
         | EngineError::NotATemplateFact(_)

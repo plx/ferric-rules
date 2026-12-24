@@ -198,7 +198,11 @@ impl FactBase {
                     initial.timestamp == timestamp,
                     "fact address has inconsistent initial timestamp"
                 );
-                0
+                if zero_based {
+                    timestamp.get()
+                } else {
+                    0
+                }
             } else if zero_based
                 || initial_fact_id
                     .and_then(|id| self.get(id))
@@ -1490,6 +1494,7 @@ impl ReteNetwork {
         work: &mut Work,
     ) -> Result<(), SnapshotValidationError> {
         for (&node_id, node) in &self.beta.nodes {
+            let unprimed = self.unprimed.contains(&node_id);
             let (parent_id, alpha_id, tests, sequence, negative, exists) = match node {
                 BetaNode::Negative {
                     parent,
@@ -1589,12 +1594,16 @@ impl ReteNetwork {
                             previous_rank = rank;
                         }
                     }
-                    for owner in upstream.iter() {
-                        require!(
-                            memory.result_count.contains_key(&owner)
-                                != memory.unblocked.contains_key(&owner),
-                            "NCC parent must be exactly blocked or unblocked"
-                        );
+                    if unprimed {
+                        require!(memory.unblocked.is_empty(), "unprimed NCC passed a match");
+                    } else {
+                        for owner in upstream.iter() {
+                            require!(
+                                memory.result_count.contains_key(&owner)
+                                    != memory.unblocked.contains_key(&owner),
+                                "NCC parent must be exactly blocked or unblocked"
+                            );
+                        }
                     }
                     for (token, owner) in &memory.result_owner {
                         require!(
@@ -1613,6 +1622,17 @@ impl ReteNetwork {
                 }
                 _ => continue,
             };
+            if let (true, Some(id)) = (unprimed, negative) {
+                let memory = self
+                    .beta
+                    .get_neg_memory(id)
+                    .ok_or("missing negative memory")?;
+                require!(
+                    memory.blocked.is_empty() && memory.unblocked.is_empty(),
+                    "unprimed negative node holds a match"
+                );
+                continue;
+            }
             let upstream = self
                 .beta
                 .memory_id_for_node(parent_id)

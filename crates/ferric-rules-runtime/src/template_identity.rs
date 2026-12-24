@@ -108,13 +108,15 @@ impl Engine {
                     .flatten()
                     .any(|default| self.dynamic_default_uses_ordered_name(default, name))
             })
-            || self.active_expressions.iter().any(|(module, expression)| {
-                self.runtime_expressions_use_ordered_name(
-                    std::slice::from_ref(expression.as_ref()),
-                    *module,
-                    name,
-                )
-            })
+            || self
+                .initializers_and_active_expressions()
+                .any(|(module, expression)| {
+                    self.runtime_expressions_use_ordered_name(
+                        std::slice::from_ref(expression),
+                        module,
+                        name,
+                    )
+                })
             // A rule that removed itself keeps running its actions.
             || self.active_rules.iter().any(|(module, info)| {
                 info.actions

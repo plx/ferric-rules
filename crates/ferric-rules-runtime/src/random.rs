@@ -1,4 +1,8 @@
 //! Per-engine version of the CLIPS reference platform's additive random stream.
+//!
+//! `random` draws from it, and so does every new activation: CLIPS stores a draw
+//! in each one for the `random` conflict strategy, whatever strategy is in use.
+//! Ferric only advances the stream for them.
 
 /// The pinned Linux CLIPS 6.30 reference uses glibc's 31-word `random` generator.
 /// Keep state inside the engine rather than touching the embedding process RNG.
@@ -42,6 +46,13 @@ impl RandomState {
         self.words[self.front] = next;
         self.front = (self.front + 1) % 31;
         i64::from(next >> 1)
+    }
+
+    /// Discard the next `count` values.
+    pub(crate) fn skip(&mut self, count: u64) {
+        for _ in 0..count {
+            self.next();
+        }
     }
 
     #[cfg(feature = "serde")]

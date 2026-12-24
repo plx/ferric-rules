@@ -73,7 +73,13 @@ def test_other_source_scanner_notices_remain_protocol_failures(notice):
 
 @pytest.mark.parametrize(
     "construct",
-    ["deffunction: APP::value", "deftemplate: value", "defrule: value", "defrule: APP::value =j+j"],
+    [
+        "deffunction: APP::value",
+        "defglobal: value",
+        "deftemplate: value",
+        "defrule: value",
+        "defrule: APP::value =j+j",
+    ],
 )
 def test_construct_redefinition_warnings_are_allowed_only_during_load(construct):
     warning = f"[CSTRCPSR1] WARNING: Redefining {construct}\n"
@@ -89,7 +95,8 @@ def test_construct_redefinition_warnings_are_allowed_only_during_load(construct)
     [
         "[CSTRCPSR1] WARNING: Redefining deftemplate: value extra\n",
         "[CSTRCPSR1] WARNING: Redefining defrule: value =j+j extra\n",
-        "[CSTRCPSR1] WARNING: Redefining defglobal: value\n",
+        "[CSTRCPSR1] WARNING: Redefining defglobal: value extra\n",
+        "[CSTRCPSR1] WARNING: Redefining deffacts: value\n",
         "[CSTRCPSR1] WARNING: Redefining deffunction: value extra\n",
         "prefix [CSTRCPSR1] WARNING: Redefining deffunction: value\n",
         "[CSTRCPSR1] WARNING: Redefining deffunction: \n",
@@ -509,8 +516,9 @@ BUILD_NOTICE = (
 )
 
 
-def test_build_notice_requires_opt_in_and_remains_in_captured_output():
-    output = f"before{BUILD_NOTICE}<Fact-1>\n"
+@pytest.mark.parametrize("kind", ["deftemplate", "deffacts"])
+def test_build_notice_requires_opt_in_and_remains_in_captured_output(kind):
+    output = f"before{BUILD_NOTICE.replace('deftemplate', kind)}<Fact-1>\n"
     assert (
         extract_output(f"BEGIN\n{output}END\n", "", "BEGIN", "END", recoverable_build_notices=True)
         == output
@@ -527,6 +535,8 @@ def test_build_notice_requires_opt_in_and_remains_in_captured_output():
         BUILD_NOTICE.replace("MAIN::p", "MAIN::q"),
         BUILD_NOTICE.replace("ERROR:\n", ""),
         BUILD_NOTICE.replace("deftemplate p", "defrule p"),
+        BUILD_NOTICE.replace("deftemplate p", "deffacts p"),
+        BUILD_NOTICE.replace("deftemplate", "defrule"),
         "\n[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.\n",
         "[PRCCODE4] Execution halted.\n",
     ],

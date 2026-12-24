@@ -282,10 +282,11 @@ fn classify(engine: &mut Engine, smoke: &str, temperature: f64) -> anyhow::Resul
 
 Two points about this shape:
 
-- `engine.reset()` is the usual "clean slate" between decisions. It retracts
-  user facts, re-asserts `(initial-fact)` and any `deffacts` groups, and
-  restores globals to their declared values. It also clears captured output
-  and action diagnostics.
+- `engine.reset()` is the usual "clean slate" between decisions. It clears
+  captured output and action diagnostics, retracts user facts, evaluates each
+  global's initial value expression again, and re-asserts `(initial-fact)` and
+  any `deffacts` groups. What those expressions print is captured after the
+  earlier output is cleared.
 - `find_facts("alert")` is a read-only lookup by *ordered-fact* relation
   name. It does not intern the symbol, so a missing relation just returns
   an empty vector. (Template facts aren't returned by `find_facts`; iterate
@@ -521,10 +522,8 @@ allowed values, bounds, and defaults. Asking for a dynamic default's value
 evaluates it, including its effects.
 
 `seed` and `random` provide an engine-owned random stream; `time` returns wall
-clock seconds. Snapshots preserve the random state. Explicit seeded draws
-match the pinned CLIPS reference, but agenda activation creation does not
-consume that stream, so interleaving activations and draws can differ from
-CLIPS. See [the compatibility reference](compatibility.md#1610-standard-library)
+clock seconds. Snapshots preserve the random state. Seeded draws match the
+pinned CLIPS reference; as there, each new activation also takes a draw. See [the compatibility reference](compatibility.md#1610-standard-library)
 for exact signatures and remaining boundaries.
 
 ---
@@ -561,7 +560,7 @@ if let Some(Value::Integer(n)) = engine.get_global("session-count") {
 }
 ```
 
-Globals reset to their declared initial values on `(reset)`.
+`(reset)` evaluates each global's initial value expression again.
 
 ---
 

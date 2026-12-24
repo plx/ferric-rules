@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1481
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1505
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -284,13 +284,14 @@ later.
 
 ### initial-fact
 
-On `(reset)`, Ferric asserts the protected `(initial-fact)` first and then the
-registered `deffacts`, the same order as CLIPS. The fact supports explicit
-`(initial-fact)` patterns; rules with no patterns or a leading negation match
-without it. Host fact queries do not return it, and it cannot be retracted,
-modified, or duplicated, except that `(retract *)` removes it with every other
-fact until the next reset, as in CLIPS. Its fact index is 0 and, as for CLIPS's
-slotless `initial-fact` deftemplate, `fact-slot-names` and
+On `(reset)`, Ferric evaluates the [defglobal initializers](#reset-behavior),
+then asserts the protected `(initial-fact)` and then the registered `deffacts`,
+the same order as CLIPS. The fact supports explicit `(initial-fact)` patterns;
+rules with no patterns or a leading negation match without it. Host fact queries
+do not return it, and it cannot be retracted, modified, or duplicated, except
+that `(retract *)` removes it with every other fact until the next reset, as in
+CLIPS. Its fact index is 0, or higher after facts that defglobal initializers
+assert, and, as for CLIPS's slotless `initial-fact` deftemplate, `fact-slot-names` and
 `deftemplate-slot-names` of it are `()`. An `initial-fact` the host asserts
 through the engine API is an ordinary user fact with an ordinary index; CLIPS
 gives it index 0.
@@ -595,13 +596,9 @@ can read caller locals and bind locals; nested query and iterator bindings can
 shadow member names. Unshadowed reads of the current query's own members in its
 restrictions are rejected explicitly: those forms crash pinned CLIPS 6.30.
 Binding a query member in its body, or binding a local in its predicate, is a
-load error. Qualified target names remain unsupported. Queries and engine
-effects in defglobal initializers run once at load; on reset Ferric restores
-the stored value instead of re-evaluating the initializer (CLIPS 6.30
-re-evaluates; [#451](https://github.com/plx/ferric-rules/issues/451)), so
-captured fact addresses become stale and effects are not repeated. Ferric
-retains owned candidate payloads across delayed query resets instead of
-reproducing CLIPS's stale-pointer reuse behavior.
+load error. Qualified target names remain unsupported. Ferric retains owned
+candidate payloads across delayed query resets instead of reproducing CLIPS's
+stale-pointer reuse behavior.
 
 ### Activation Ordering Contract
 
@@ -698,8 +695,8 @@ activation order and the blocker history used for future activations.
 |--------|-------|
 | `assert` | Assert ordered or template facts; return the last address, or `FALSE` if that assertion is a duplicate |
 | `retract` | Retract by address or public index, or every fact with `*`; return no value |
-| `modify` | Retract the original template fact and assert its replacement; return the new address or `FALSE` for a duplicate |
-| `duplicate` | Assert a template copy with slot overrides; return its address or `FALSE` for a duplicate |
+| `modify` | Retract the original template fact and assert its replacement; return the new address, or `FALSE` for a duplicate or an ordered fact |
+| `duplicate` | Assert a template copy with slot overrides; return its address, or `FALSE` for a duplicate or an ordered fact |
 | `printout` | Write to a channel named by any expression (`t` for stdout) |
 | `halt` | Stop the run once the current RHS finishes (loops and queries in it run to completion) |
 | `focus` | Push one or more modules onto the focus stack, skipping a module already on top; return `TRUE`, or `FALSE` with a `[PRNTUTIL1]` notice for a missing module |
@@ -981,12 +978,15 @@ introspection functions remain unsupported.
   deffacts in a specific module context.
 - On each `(reset)`, existing user facts are retracted and deffacts are
   reasserted.
-- Field expressions and globals are evaluated on every reset, after globals
-  are restored, in the definition's module. Loading a definition does not
+- Field expressions and globals are evaluated on every reset, after the
+  defglobal initializers, in the definition's module. Loading a definition does not
   execute its expressions. A global may be defined after the deffacts, and
   replacing a called function affects the next reset. Template slot
   expressions run in slot declaration order, as for `assert`. Local variables
   and unknown calls are rejected during loading.
+- As in CLIPS, a definition cannot be replaced while a reset is running. When an
+  expression that the reset evaluates tries to, with `build` or `load`, the
+  definition stays and `[CSTRCPSR4]` is printed.
 - An evaluation error during reset stops the reset at that fact. Facts already
   asserted, including those of earlier definitions, remain; later facts and
   definitions are not asserted. CLIPS 6.30 behaves the same, except that it
@@ -1177,13 +1177,18 @@ ignore invalid patterns.
 Ferric supports `defglobal` with the `?*name*` naming convention.
 
 Each named global is installed after its initializer succeeds. Earlier names in
-one `defglobal` group remain available to later initializers. If an initializer
-fails, including when a query in it names an unknown deftemplate, its name and
-later names in that group are not installed; earlier globals and following
-top-level constructs retain their incremental load behavior. An initializer
-that calls an unknown or rejected callable, or asserts a fact that cannot suit
-its [template](#slots), is itself rejected before any of it runs, even if it
-would not have reached the fault.
+one `defglobal` group remain available to later initializers, and so do the
+local variables that their initializers `bind`. If an initializer fails,
+including when a query in it names an unknown deftemplate, its name and later
+names in that group are not installed; earlier globals and following top-level
+constructs retain their incremental load behavior. An initializer that calls an
+unknown or rejected callable, or asserts a fact that cannot suit its
+[template](#slots), is itself rejected before any of it runs, even if it would
+not have reached the fault.
+
+Defining an existing global again replaces its value and its initializer; it
+keeps its place in the definition order. If the new initializer fails, the
+previous definition stays.
 
 A rule, deffunction or defmethod that names a defglobal its module cannot see,
 because it is undefined, defined later or not imported, is rejected at load
@@ -1198,7 +1203,9 @@ its defglobal to exist already.
 
 ### Module Scoping
 
-- Globals are scoped to the module in which they are defined.
+- Globals are scoped to the module in which they are defined: the one that is
+  current once the initializer has run. An initializer that calls `reset`
+  therefore defines its global in MAIN.
 - Cross-module access requires `import`/`export` declarations.
 - Module-qualified references use `?*MODULE::name*` syntax:
 
@@ -1223,11 +1230,35 @@ its defglobal to exist already.
 
 ### Reset Behavior
 
-On `(reset)`, globals are restored to their declared initial values. Ferric
-restores the value each initializer produced at load instead of re-evaluating
-it (CLIPS 6.30 re-evaluates; [#451](https://github.com/plx/ferric-rules/issues/451)),
-so an initializer's queries and engine effects are not repeated and a fact
-address it captured becomes stale.
+As in CLIPS, `(reset)` evaluates every initializer again, with its output,
+queries and engine effects: a `(gensym*)` initializer gives a new symbol, and
+`(defglobal ?*f* = (assert (p)))` asserts `(p)` again and holds its new address.
+
+- Initializers run module by module in creation order, and in definition order
+  within a module, which is current meanwhile. One that reads another global sees
+  its new value if that one ran before, and otherwise the value it has kept.
+- They run after the facts and the focus stack are cleared and before the initial
+  fact and the deffacts are asserted. Facts that they assert come first, from
+  f-0, and match the rules that start with a pattern at once. Rules that start
+  with a negation or a test CE, or have no conditions, match only once all
+  initializers have run.
+- An error stops the reset. That global becomes `FALSE`, the later ones keep
+  their current values. The initial fact and the deffacts are not asserted, and
+  the rules that need no fact do not match until the next reset. Rust `reset()`
+  returns
+  `EngineError::GlobalInitialization { global, reason }`; the bindings report it
+  as they do a [failed deffacts field](#164-deffacts).
+
+Known differences from CLIPS 6.30:
+
+- CLIPS activates a rule that starts with a negation at that point even if facts
+  from the initializers make the negation false. Ferric activates it only if the
+  negation holds.
+- What an initializer defines during the reset, through `build`, takes effect
+  once. CLIPS evaluates such a global again if its place in the order comes
+  later, and activates such a rule twice if it needs no fact. CLIPS also asserts
+  a new deffacts that a deffacts field defines, which Ferric does only from the
+  next reset on.
 
 ---
 
@@ -1322,17 +1353,14 @@ execution errors.
 
 As in CLIPS, a deffunction whose new body is rejected does not keep its
 previous body. If a rule (its salience expression included), callable, deffacts,
-dynamic default or running expression calls it, an empty function with the new
-parameters remains, which returns `FALSE`; otherwise the function is gone and
-later callers are rejected. An invalid name or parameter list leaves the previous
+defglobal initializer, dynamic default or running expression calls it, an empty
+function with the new parameters remains, which returns `FALSE`; otherwise the
+function is gone and later callers are rejected. An invalid name or parameter list leaves the previous
 function untouched, and a rejected `defmethod` leaves the generic and its methods
 as they were.
 
 Known differences from CLIPS 6.30:
 
-- CLIPS also counts a call in a defglobal initializer, which Ferric does not keep
-  once it has the value. A function that nothing else calls is removed, so its
-  later callers are rejected where CLIPS gives them `FALSE`.
 - A caller that passes the old number of arguments gets `FALSE` in CLIPS. Ferric
   checks the argument count of a deffunction call when it runs, so with a
   different new parameter list the call is an error and stops the run.
@@ -1584,7 +1612,8 @@ its defglobals included, stays bound to the module that defines it.
   run that stops with modules left in the focus stack selects the top one.
 - A rule, deffunction or method body starts in its own module and restores its
   caller's when it ends, whatever it focused, built, loaded or reset.
-- `reset` makes each module current while it asserts that module's `deffacts`.
+- `reset` makes each module current while it evaluates that module's defglobal
+  initializers, and again while it asserts that module's `deffacts`.
 - A condition does not change the current module. While it is matched, that is
   the module of the rule, callable or `deffacts` that changed the fact.
 
@@ -1958,11 +1987,17 @@ explicit draws match the pinned glibc-based CLIPS 6.30 reference where its
 signed range arithmetic is defined. Ferric supports the full inclusive i64
 range using widened arithmetic. CLIPS 6.30 overflows when the inclusive width
 exceeds `i64::MAX`, and can crash; those ranges are not a conformance claim.
-CLIPS 6.30 also draws one value for every new activation, whatever the
-strategy; Ferric consumes the stream only for explicit `random` calls. A seeded
-sequence therefore matches only while no activation is created between `seed`
-and a draw (see §16.11). This does not add support for the Random conflict
-strategy.
+As in CLIPS, every new activation also takes one draw, whatever the strategy, so
+asserting a fact between `seed` and `random` changes the result. This does not
+add support for the Random conflict strategy.
+
+Known difference: CLIPS retracts the facts one at a time when it resets or
+clears, which can briefly satisfy a negation and create an activation that takes
+a draw. Ferric drops all matches at once. After a `reset` with a rule such as
+`(p ?x) (not (q ?x))` whose negation was blocked, or a `clear` with a rule whose
+leading negation was blocked, the streams can therefore differ. So they do
+wherever the two engines create a different number of transient activations.
+
 `time` is inherently nondeterministic. Reversed `random` bounds produce a
 recoverable `MISCFUN3` notice and return the unbounded draw. A wrong argument
 count that reaches execution likewise consumes and returns a draw, emits
@@ -2053,9 +2088,18 @@ generic function reached through such a builtin, whether nested in it or called
 through `funcall`, still runs in Ferric; CLIPS 6.30 does not call it. `modify`
 and `duplicate` given a missing index do nothing, without evaluating their slot
 overrides, and the rule continues; a negative index or a target of another type
-stops the rule, as in CLIPS. Given a stale address, `modify` and `duplicate`
-also stop the rule, whereas CLIPS 6.30 asserts a new fact from the retracted
-fact's data.
+stops the rule, as in CLIPS. Given an ordered fact, both return `FALSE` and do
+nothing, without evaluating the overrides.
+
+As in CLIPS, `modify` and `duplicate` accept the address of a retracted fact and
+assert a new fact from its old slot values, so two `modify` actions on one
+address give two facts. Known difference: Ferric keeps the old values only for
+the rule, the top-level command or construct, or the host's `reset()` that
+retracted the fact, until it ends. Of a very large number of facts it keeps only
+the last 32,768, or the last 16 MiB if that is less, besides those that its last
+`reset` removed. Elsewhere, such as in another rule or a later defglobal that
+reads the address from a global, a stale address is an error. CLIPS 6.30 still
+copies the fact, but can already have freed some of its values.
 
 As in CLIPS, each recoverable case prints a notice on `werror`. A missing
 index prints `[PRNTUTIL1] Unable to find fact f-N.` from `retract`, `modify`,
@@ -2251,7 +2295,6 @@ The following features are explicitly out of scope.
 | Remaining `ppdef*`, `list-def*`, and `undef*` commands | Not supported | See [Prompt commands](#prompt-commands) for the implemented ones; construct-list getters are listed in §16.10 |
 | Legacy aliases `mv-append`, `str-implode`, `wordp`, `subset` | Not supported | Use `create$`, `implode$`, `symbolp`, and `subsetp` |
 | `set-salience-evaluation` | Not supported | Only definition-time salience evaluation is supported; when-activated/every-cycle modes are unavailable |
-| Random draws consumed by activation creation | Not supported | CLIPS 6.30 draws once per new activation; Ferric's seeded stream matches only when no activation is created between `seed` and a draw |
 | Load-time checks of the inferred types of variables | Not supported | CLIPS rejects a rule that passes a variable to a function that its slot types or other uses rule out (`RULECSTR1`-`RULECSTR3`); Ferric checks the value when evaluated, so the run stops there |
 | Reentrant `build` during construct initialization | Explicitly rejected | Invoke it after loading; the pinned reference crashes on these initializer cases |
 | Methods for system functions, such as `(defmethod + ...)` | Explicitly rejected | Give the generic function a name of its own; see [Names of system functions](#names-of-system-functions) |

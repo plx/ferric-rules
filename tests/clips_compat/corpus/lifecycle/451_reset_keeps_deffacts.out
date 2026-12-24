@@ -1,0 +1,31 @@
+
+[CSTRCPSR4] Cannot redefine deffacts seed while it is in use.
+
+ERROR:
+(deffacts MAIN::seed
+
+[CSTRCPSR4] Cannot redefine deffacts last while it is in use.
+
+ERROR:
+(deffacts MAIN::last
+f-0     (initial-fact)
+f-1     (item old)
+f-2     (last FALSE)
+f-3     (item more)
+For a total of 4 facts.
+FALSE TRUE
+
+[CSTRCPSR4] Cannot redefine deffacts seed while it is in use.
+
+ERROR:
+(deffacts MAIN::seed
+
+[CSTRCPSR4] Cannot redefine deffacts last while it is in use.
+
+ERROR:
+(deffacts MAIN::last
+f-0     (initial-fact)
+f-1     (last FALSE)
+f-2     (item new)
+f-3     (item more)
+For a total of 4 facts.

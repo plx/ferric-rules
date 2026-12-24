@@ -406,7 +406,10 @@ fn run(
             span,
         ));
     }
+    // Each activation keeps and releases the facts that it retracts itself.
+    let retired_facts = std::mem::take(&mut ctx.engine.retired_facts);
     let fired = with_depth_floor(ctx, |ctx| fire_rules(ctx, limit, span));
+    ctx.engine.retired_facts = retired_facts;
     ctx.engine.finish_run();
     let fired = fired?;
     // CLIPS counts its limit down and then compares what is left with the

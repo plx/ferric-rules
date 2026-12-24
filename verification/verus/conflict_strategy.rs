@@ -1865,7 +1865,8 @@ pub proof fn lemma_map_remove(s: Entries, k: SKey)
 // =====================================================================
 
 /// Models `Agenda` (crates/ferric-rules-core/src/agenda.rs:152-170). Ids are `nat`s (SlotMap keys);
-/// `rule_ordering`, the lazily built per-rule index, is not modelled.
+/// `rule_ordering`, the lazily built per-rule index, and `created`, a count
+/// that no ordering reads, are not modelled.
 pub struct AgendaModel {
     /// `ordering: BTreeMap<AgendaKey, ActivationId>` as its in-order entries.
     pub ordering: Entries,

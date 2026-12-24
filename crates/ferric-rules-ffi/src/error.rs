@@ -157,7 +157,9 @@ pub(crate) fn map_engine_error(err: &EngineError) -> FerricError {
         EngineError::FactTimestampExhausted(_) | EngineError::FactEpochExhausted => {
             FerricError::InternalError
         }
-        EngineError::FactInitialization { .. } => FerricError::RuntimeError,
+        EngineError::FactInitialization { .. } | EngineError::GlobalInitialization { .. } => {
+            FerricError::RuntimeError
+        }
     }
 }
 

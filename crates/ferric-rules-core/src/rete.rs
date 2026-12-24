@@ -26,6 +26,7 @@ use crate::beta::{
 };
 use crate::binding::{BindingSet, ValueRef, VarId};
 use crate::fact::{Fact, FactBase, FactId, Timestamp};
+use crate::ordered_set::OrderedSet;
 use crate::pattern_network::{ExpressionKey, PatternNodeId, Place};
 use crate::sequence::{SequencePattern, SplitEvent, SplitView};
 use crate::strategy::ConflictResolutionStrategy;
@@ -342,6 +343,11 @@ pub struct ReteNetwork {
     #[cfg_attr(feature = "serde", serde(skip, default))]
     pub(crate) pending_ncc_results: Option<NccResultBatch>,
     pub(crate) next_block_order: u64,
+    /// The beta root's children that can match without a fact and that a reset
+    /// has yet to visit, in its order. Empty except between
+    /// [`NetworkDrive::clear_matches`] and [`NetworkDrive::prime_cleared`], or
+    /// after a reset that stopped there.
+    pub(crate) unprimed: OrderedSet<NodeId>,
 }
 
 impl ReteNetwork {
@@ -373,6 +379,7 @@ impl ReteNetwork {
             auto_focus_rules: rustc_hash::FxHashSet::default(),
             pending_ncc_results: None,
             next_block_order: 0,
+            unprimed: OrderedSet::default(),
         };
         rete.seed_root_token();
         rete
@@ -640,6 +647,15 @@ impl ReteNetwork {
             self.agenda.remove_activations_for_rule(*rule);
             self.disabled_rules.remove(rule);
             self.auto_focus_rules.remove(rule);
+        }
+        let stale: SmallVec<[NodeId; 4]> = self
+            .unprimed
+            .iter()
+            .filter(|node| !retained.contains(node))
+            .copied()
+            .collect();
+        for node in &stale {
+            self.unprimed.remove(node);
         }
         let alpha_memories = self.beta.retain_nodes(&retained);
         let mapping = self.alpha.retain_memories(&alpha_memories);
@@ -937,6 +953,21 @@ impl ReteNetwork {
         crate::snapshot::require!(root_token.fact.is_none());
         crate::snapshot::require!(root_token.parent.is_none());
         crate::snapshot::require_eq!(root_token.bindings.bound_count(), 0);
+
+        for &node in &self.unprimed {
+            crate::snapshot::require!(
+                matches!(
+                    self.beta.get_node(node),
+                    Some(
+                        BetaNode::Terminal { parent, .. }
+                            | BetaNode::Predicate { parent, .. }
+                            | BetaNode::Negative { parent, .. }
+                            | BetaNode::Ncc { parent, .. }
+                    ) if *parent == self.beta.root_id()
+                ),
+                "unprimed node cannot match without a fact"
+            );
+        }
 
         // Cross-check: every token referenced by an agenda activation exists.
         for activation in self.agenda.iter_activations() {
@@ -1349,33 +1380,62 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// Clear all runtime state (tokens, activations) while preserving the
     /// compiled network structure, then match every rule whose LHS can start
     /// without a fact. The host clears its facts first.
-    ///
-    /// This is used during `reset` to return to a clean state before re-asserting deffacts.
     pub fn clear_working_memory(mut self) {
+        self.clear_all_matches();
+        self.prime_all_cleared();
+    }
+
+    /// The first half of [`Self::clear_working_memory`]. A rule whose LHS is
+    /// empty or starts with a negation or a test CE matches nothing until
+    /// [`Self::prime_cleared`]; facts asserted before then reach the others.
+    pub fn clear_matches(mut self) {
+        self.clear_all_matches();
+    }
+
+    /// The second half of [`Self::clear_working_memory`]: match the rules that
+    /// [`Self::clear_matches`] left out, against the facts asserted since.
+    pub fn prime_cleared(mut self) {
+        self.prime_all_cleared();
+    }
+
+    fn prime_all_cleared(&mut self) {
+        let children = std::mem::take(&mut self.unprimed);
+        let root_token = self.seed_root_token();
+        for &child in &children {
+            self.propagate_to_child(root_token, child);
+        }
+    }
+
+    fn clear_all_matches(&mut self) {
         self.alpha.clear_all_memories();
         self.token_store.clear();
         self.beta.clear_all_runtime();
         self.next_block_order = 0;
         // Only a host that panicked during a drive leaves a batch behind.
         self.pending_ncc_results = None;
-        let strategy = self.agenda.strategy();
-        self.agenda = Agenda::with_strategy(strategy);
+        self.agenda.renew();
 
         let root_token = self.seed_root_token();
         let root_children: SmallVec<[NodeId; 8]> = match self.beta.get_node(self.beta.root_id()) {
             Some(BetaNode::Root { children, .. }) => SmallVec::from_slice(children),
-            _ => return,
+            _ => SmallVec::new(),
         };
-        self.prime_root_children(root_token, &root_children);
+        let (leading, others) = self.reset_order(&root_children);
+        // Patterns match nothing until facts arrive, and neither does an
+        // `exists` that starts with one, but both must know the root token by
+        // then.
+        self.propagate_token(root_token, &others);
+        self.unprimed = leading;
     }
 
-    /// Send the root token to its children in the order CLIPS primes on reset.
+    /// Split the root's children into those that can match without a fact, in
+    /// the order CLIPS primes them on reset, and the others.
     ///
     /// CLIPS keeps the first joins that need no fact in two lists and walks one
     /// after the other, each newest join first. Rules that share such a join
     /// take its place in the list and are visited newest first there, so their
     /// place is that of the oldest among them.
-    fn prime_root_children(&mut self, root_token: TokenId, children: &[NodeId]) {
+    fn reset_order(&self, children: &[NodeId]) -> (OrderedSet<NodeId>, SmallVec<[NodeId; 8]>) {
         // `(exists (and ...))` lowers to a pure double negation. CLIPS has one
         // join for it, on neither list, which matches as soon as its
         // conjunction does. Both NCCs therefore decide right after the first
@@ -1419,7 +1479,6 @@ impl<H: MatchHost> NetworkDrive<H> {
             }
             leading.push((list, group, age, child));
         }
-        drop(groups); // They borrow the network.
         leading.sort_unstable_by_key(|&(list, group, age, _)| {
             (
                 list,
@@ -1428,20 +1487,17 @@ impl<H: MatchHost> NetworkDrive<H> {
             )
         });
 
-        let mut decided = rustc_hash::FxHashSet::default();
+        let mut order = OrderedSet::default();
         for (_, _, _, child) in leading {
-            self.propagate_to_child(root_token, child);
+            order.insert(child);
             let mut last = child;
             while let Some(&ncc) = decides_after.get(&last) {
-                self.propagate_to_child(root_token, ncc);
-                decided.insert(ncc);
+                order.insert(ncc);
                 last = ncc;
             }
         }
-        // Patterns match nothing until facts arrive, and neither does an
-        // `exists` that starts with one.
-        others.retain(|child| !decided.contains(child));
-        self.propagate_token(root_token, &others);
+        others.retain(|child| !order.contains(child));
+        (order, others)
     }
 
     /// The first join behind a root child that can match without a fact: which
@@ -1946,6 +2002,10 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// later matching fact recorded: otherwise retracting that blocker would
     /// let it through while another one remains in working memory.
     fn block_parent(&mut self, neg_node_id: NodeId, parent_token_id: TokenId, fact_id: FactId) {
+        // The token has yet to reach this node, which will look for blockers then.
+        if self.unprimed.contains(&neg_node_id) {
+            return;
+        }
         let Some(BetaNode::Negative {
             memory, neg_memory, ..
         }) = self.beta.get_node(neg_node_id)
@@ -2568,6 +2628,10 @@ impl<H: MatchHost> NetworkDrive<H> {
             .unwrap()
             .reassign_primary(parent_token_id, order)
         {
+            return;
+        }
+        // The token has yet to reach this NCC, which will decide then.
+        if self.unprimed.contains(&ncc_node_id) {
             return;
         }
         // Pending replacement results suppress pass-through creation here too,

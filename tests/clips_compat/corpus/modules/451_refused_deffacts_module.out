@@ -1,0 +1,12 @@
+
+[CSTRCPSR4] Cannot redefine deffacts seed while it is in use.
+
+ERROR:
+(deffacts OTHER::seed
+later
+For a total of 1 defrule.
+MAIN:
+   first
+OTHER:
+   later
+For a total of 2 defrules.

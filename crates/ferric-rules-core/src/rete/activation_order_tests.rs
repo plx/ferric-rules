@@ -516,6 +516,77 @@ fn reset_visits_factless_rules_before_negations_and_newest_join_first() {
 }
 
 #[test]
+fn facts_asserted_before_priming_match_once_and_leave_factless_rules_waiting() {
+    let mut network = Network::new(ConflictResolutionStrategy::Breadth);
+    let [a, b, c] = ["a", "b", "c"].map(|relation| network.pattern(relation, true));
+    let positive = |pattern: &CompilablePattern| CompilableCondition::Pattern(pattern.clone());
+    let negated = |pattern: &CompilablePattern| {
+        CompilableCondition::Pattern(CompilablePattern {
+            negated: true,
+            ..pattern.clone()
+        })
+    };
+    let exists = CompilablePattern {
+        exists: true,
+        ..a.clone()
+    };
+    let rules = [
+        vec![],
+        vec![positive(&a)],
+        vec![
+            CompilableCondition::Predicate {
+                condition_index: 0,
+                own_join: false,
+            },
+            positive(&a),
+        ],
+        vec![negated(&a)],
+        vec![negated(&c)],
+        // (forall (a ?x) (b ?x))
+        vec![CompilableCondition::Ncc(vec![positive(&a), negated(&b)])],
+        vec![CompilableCondition::Pattern(exists)],
+        // (exists (and (a ?x) (b ?x)))
+        vec![CompilableCondition::Ncc(vec![CompilableCondition::Ncc(
+            vec![positive(&a), positive(&b)],
+        )])],
+        vec![negated(&c), positive(&b)],
+        // Removed before it can match.
+        vec![negated(&c)],
+    ];
+    for (id, conditions) in (1..).zip(&rules) {
+        network.install_conditions(id, conditions);
+    }
+    for _ in 0..2 {
+        network.host.facts = crate::FactBase::new();
+        network.host.drive().clear_matches();
+        assert_eq!(network.rules(), []);
+        // The unmatched `a` blocks rule 6 until `b` follows, which does not
+        // let the rule through early.
+        network.assert("a", &[1]);
+        let mut matched = network.rules();
+        matched.sort_unstable();
+        assert_eq!(matched, [2, 7]);
+        network.assert("b", &[1]);
+        assert_eq!(network.rules(), [8]);
+        network
+            .compiler
+            .remove_rules(&mut network.host.rete, &[RuleId(10)]);
+        let retracted = network.assert("a", &[2]);
+        network.retract(retracted);
+        assert_eq!(network.rules(), []);
+        network.host.rete.debug_assert_consistency();
+
+        network.host.drive().prime_cleared();
+        // CLIPS 6.30 also admits rule 4, whose negation does not hold.
+        assert_eq!(network.rules(), [3, 1, 6, 9, 5]);
+        network.host.rete.debug_assert_consistency();
+        // Nothing is left to prime.
+        network.host.drive().prime_cleared();
+        assert_eq!(network.rules(), []);
+    }
+}
+
+#[test]
 fn reset_groups_leading_negations_by_their_structure() {
     let mut network = Network::new(ConflictResolutionStrategy::Breadth);
     let [a, b, c] = ["a", "b", "c"].map(|relation| network.pattern(relation, false));

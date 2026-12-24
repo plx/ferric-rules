@@ -253,7 +253,7 @@ pub(crate) fn evaluate_slots(
     let result = evaluate_slots_inner(ctx, template, sources);
     ctx.engine.active_fact_initializers -= 1;
     if owns_budget {
-        ctx.engine.config.end_action_loop_budget();
+        ctx.engine.end_evaluation();
     }
     result
 }
@@ -349,7 +349,7 @@ impl Engine {
         };
         let result = evaluate(&mut ctx);
         if owns_budget {
-            self.config.end_action_loop_budget();
+            self.end_evaluation();
         }
         self.flush_expression_output();
         result

@@ -1,6 +1,6 @@
 //! Engine effects share their values, ordering, and lifecycle across expression roots.
 
-use ferric_rules_runtime::{Engine, EngineConfig, HaltReason, RunLimit};
+use ferric_rules_runtime::{Engine, EngineConfig, HaltReason, RunLimit, Value};
 
 fn run(source: &str) -> Engine {
     let mut engine = Engine::new(EngineConfig::utf8());
@@ -80,34 +80,149 @@ fn duplicate_suppression_and_missing_mutation_targets_return_false() {
 }
 
 #[test]
-fn negative_and_stale_mutation_targets_stop_expression_evaluation() {
+fn negative_mutation_targets_stop_expression_evaluation() {
     // CLIPS 6.30 halts the rule for a negative index after earlier operands
-    // have printed. Ferric also stops for a stale source address, where CLIPS
-    // copies the retracted fact's data (a documented boundary).
-    for (target, expected) in [
-        ("(bind ?t -1)", "FALSE "),
-        ("(bind ?t (assert (p (v 9)))) (retract ?t)", "FALSE "),
-    ] {
-        let mut engine = Engine::new(EngineConfig::utf8());
-        engine
-            .load_str(&format!(
-                "(deftemplate p (slot v))
-                 (defrule probe =>
-                   {target}
-                   (bind ?m 99)
-                   (printout t (modify ?m (v 3)) \" \" (duplicate ?t (v 4)) \" continued\" crlf)
-                   (printout t unexpected crlf))"
-            ))
-            .unwrap();
-        engine.reset().unwrap();
-        assert_eq!(
-            engine.run(RunLimit::Count(10)).unwrap().halt_reason,
-            HaltReason::ActionError,
-            "{target}"
-        );
-        assert_eq!(engine.get_output("t"), Some(expected), "{target}");
-        assert_eq!(engine.fact_count(), 0, "{target}");
+    // have printed.
+    let mut engine = Engine::with_rules(
+        r#"(deftemplate p (slot v))
+           (defrule probe =>
+             (bind ?t -1)
+             (bind ?m 99)
+             (printout t (modify ?m (v 3)) " " (duplicate ?t (v 4)) " continued" crlf)
+             (printout t unexpected crlf))"#,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.run(RunLimit::Count(10)).unwrap().halt_reason,
+        HaltReason::ActionError
+    );
+    assert_eq!(engine.get_output("t"), Some("FALSE "));
+    assert_eq!(engine.fact_count(), 0);
+}
+
+/// Issue #462: the running evaluation can copy a fact that it has retracted.
+/// Unlike CLIPS 6.30, a later one cannot (a documented boundary).
+#[test]
+fn retracted_facts_can_be_copied_until_the_evaluation_ends() {
+    let mut engine = Engine::with_rules(
+        r#"(deftemplate p (slot v) (slot w (default 7)))
+           (defglobal ?*t* = FALSE)
+           (deffacts seed (p (v 1)))
+           (defrule first ?f <- (p (v 1)) =>
+             (bind ?*t* ?f)
+             (printout t (modify ?f (v (+ 1 (progn (retract ?f) 1)))) " ")
+             (printout t (modify ?f (v 3)) (duplicate ?f (v 3)) crlf)
+             (assert (next)))
+           (defrule second (next) =>
+             (printout t (fact-existp ?*t*) (duplicate ?*t* (v 4)) unexpected crlf))"#,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.run(RunLimit::Count(10)).unwrap().halt_reason,
+        HaltReason::ActionError
+    );
+    assert_eq!(
+        engine.get_output("t"),
+        Some("<Fact-2> <Fact-3>FALSE\nFALSE")
+    );
+    assert_eq!(engine.find_facts("next").unwrap().len(), 1);
+    assert_eq!(engine.fact_count(), 3);
+    // The slots that `modify` left alone keep their old values.
+    let copied = engine.eval_str("(length$ (find-all-facts ((?f p)) (= ?f:w 7)))");
+    assert!(matches!(copied, Ok(Value::Integer(2))), "{copied:?}");
+
+    // One host expression is one evaluation.
+    engine
+        .eval_str("(bind ?*t* (nth$ 1 (find-fact ((?f p)) (= ?f:v 2))))")
+        .unwrap();
+    engine
+        .eval_str("(progn (retract ?*t*) (modify ?*t* (v 5)))")
+        .unwrap();
+    assert!(engine.eval_str("(modify ?*t* (v 6))").is_err());
+    // A host retraction happens outside every evaluation.
+    engine
+        .eval_str("(bind ?*t* (nth$ 1 (find-fact ((?f p)) (= ?f:v 5))))")
+        .unwrap();
+    let facts: Vec<_> = engine.facts().unwrap().map(|(handle, _)| handle).collect();
+    for fact in facts {
+        engine.retract(fact).unwrap();
     }
+    assert!(engine.eval_str("(modify ?*t* (v 6))").is_err());
+    assert_eq!(engine.fact_count(), 0);
+}
+
+/// Everything that one loaded form or one reset evaluates shares the facts it
+/// removes, as in CLIPS 6.30. Unlike there, they do not outlive it.
+#[test]
+fn a_loaded_form_and_a_reset_keep_the_facts_that_they_remove() {
+    let mut engine = Engine::new(EngineConfig::utf8());
+    engine
+        .load_str(
+            "(deftemplate p (slot v))
+             (defglobal ?*a* = (assert (p (v 1)))
+                        ?*b* = (modify ?*a* (v 2))
+                        ?*c* = (duplicate ?*a* (v 3)))
+             (deftemplate q
+               (slot gone (default (progn (retract ?*b*) 0)))
+               (slot copy (default (progn (duplicate ?*b* (v 4)) 0))))
+             (assert (gone (progn (retract ?*c*) 0)) (copy (duplicate ?*c* (v 5))))",
+        )
+        .unwrap();
+    let values = |engine: &mut Engine| -> Vec<i64> {
+        let list = engine
+            .eval_str(
+                "(progn (bind ?all (create$))
+                   (do-for-all-facts ((?p p)) TRUE (bind ?all (create$ ?all ?p:v))) ?all)",
+            )
+            .unwrap();
+        let Value::Multifield(list) = list else {
+            panic!("{list:?}")
+        };
+        list.iter()
+            .map(|value| match value {
+                Value::Integer(value) => *value,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(values(&mut engine), [4, 5]);
+    assert!(engine
+        .load_str("(assert (p2 (modify ?*b* (v 6))))")
+        .is_err());
+
+    // The host's reset copies what `(reset)` does, from before it as well.
+    engine
+        .load_str(
+            "(defglobal ?*old* = none)
+             (defglobal ?*old* = (if (symbolp ?*old*)
+               then (assert (p (v 7))) else (duplicate ?*old* (v 8))))
+             (deffacts seed (copy (duplicate ?*a* (v 9))))",
+        )
+        .unwrap();
+    for source in [false, true, false] {
+        if source {
+            engine.eval_str("(reset)").unwrap();
+        } else {
+            engine.reset().unwrap();
+        }
+        assert_eq!(values(&mut engine), [2, 3, 8, 9]);
+        assert!(engine.eval_str("(modify ?*a* (v 6))").is_err());
+    }
+}
+
+/// CLIPS 6.30 has no slots to change in an ordered fact and returns FALSE.
+#[test]
+fn modify_of_an_ordered_fact_does_not_reassert_it() {
+    let mut engine = Engine::with_rules(
+        "(deffacts d (count 1)) (defrule r ?f <- (count ?n) => (modify ?f (n 2)) (duplicate ?f))",
+    )
+    .unwrap();
+    let result = engine.run(RunLimit::Count(10)).unwrap();
+    assert_eq!(result.rules_fired, 1);
+    assert_eq!(result.halt_reason, HaltReason::AgendaEmpty);
+    let facts = engine.find_facts("count").unwrap();
+    assert_eq!(facts.len(), 1);
+    assert_eq!(engine.public_fact_index(facts[0].0), Some(1));
 }
 
 #[test]

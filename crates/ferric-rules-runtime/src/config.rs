@@ -150,12 +150,17 @@ impl EngineConfig {
     ///
     /// Returns whether this call started the budget.
     pub(crate) fn begin_action_loop_budget_if_inactive(&self) -> bool {
-        if self.action_loop_budget_active.load(Ordering::Relaxed) {
+        if self.action_loop_budget_is_active() {
             false
         } else {
             self.begin_action_loop_budget();
             true
         }
+    }
+
+    /// Whether an activation or a root evaluation is running.
+    pub(crate) fn action_loop_budget_is_active(&self) -> bool {
+        self.action_loop_budget_active.load(Ordering::Relaxed)
     }
 
     /// Finish the active per-action loop budget.

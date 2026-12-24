@@ -83,9 +83,15 @@ impl Engine {
 
     #[allow(clippy::too_many_lines)]
     fn validate_snapshot_metadata(&self) -> Result<(), SnapshotValidationError> {
+        // Only defglobal initializers assert facts before the initial fact of a
+        // zero-based chronology.
         ensure(
-            !self.fact_index_starts_at_zero || self.initial_fact_id.is_none(),
-            "zero-based cleared fact chronology has an initial fact",
+            !self.fact_index_starts_at_zero
+                || !self
+                    .initial_fact_id
+                    .and_then(|id| self.fact_base.get(id))
+                    .is_some_and(|entry| entry.timestamp.get() == 0),
+            "zero-based fact chronology starts with the initial fact",
         )?;
         self.symbol_table.validate_snapshot_checked()?;
         self.globals.random.validate_snapshot()?;
@@ -343,9 +349,10 @@ impl Engine {
         }
         ensure(self.globals.gensym_counter >= 1, "invalid gensym counter")?;
         let mut global_names = rustc_hash::FxHashSet::default();
-        for (module, name, value) in &self.registered_globals {
+        for global in &self.registered_globals {
+            let (module, name) = (&global.module, &global.name);
             ensure(
-                modules.get(*module).is_some(),
+                modules.get(*module).is_some() && modules.get(global.initializer_module).is_some(),
                 "registered global has dangling module",
             )?;
             ensure(
@@ -362,7 +369,7 @@ impl Engine {
                         == Some(*module),
                 "registered global missing from runtime or owner index",
             )?;
-            self.validate_snapshot_value(value)?;
+            self.validate_expression(&global.initializer, global.initializer_module)?;
         }
         for (module, functions) in &self.functions.functions {
             ensure(

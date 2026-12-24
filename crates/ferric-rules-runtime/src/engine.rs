@@ -58,6 +58,20 @@ pub(crate) struct RegisteredDeffacts {
     pub facts: Vec<crate::fact_initializer::PreparedFact>,
 }
 
+/// A defglobal definition. Vector order is definition order; a redefinition
+/// keeps its place.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct RegisteredGlobal {
+    /// The module that owns the global.
+    pub module: ModuleId,
+    pub name: String,
+    /// The module the initializer was written in, where its names resolve. An
+    /// initializer that selects another module gives that one its global.
+    pub initializer_module: ModuleId,
+    pub initializer: Arc<RuntimeExpr>,
+}
+
 pub(crate) fn rule_index_get<T>(entries: &[Option<T>], rule_id: RuleId) -> Option<&T> {
     entries.get(rule_id.0 as usize)?.as_ref()
 }
@@ -118,15 +132,6 @@ impl<Id: Copy> FactAssertionResult<Id> {
 pub(crate) enum FactIdentity {
     Template(TemplateId),
     Ordered(Symbol),
-}
-
-impl FactIdentity {
-    pub(crate) fn of(fact: &Fact) -> Self {
-        match fact {
-            Fact::Template(fact) => Self::Template(fact.template_id),
-            Fact::Ordered(fact) => Self::Ordered(fact.relation),
-        }
-    }
 }
 
 /// The Ferric rules engine.
@@ -193,8 +198,8 @@ pub struct Engine {
     pub(crate) functions: FunctionEnv,
     /// Runtime storage for `defglobal` variables.
     pub(crate) globals: GlobalStore,
-    /// Snapshot of global initial values for re-initialization on reset.
-    pub(crate) registered_globals: Vec<(ModuleId, String, Value)>,
+    /// Registered defglobals, whose initializers every reset evaluates.
+    pub(crate) registered_globals: Vec<RegisteredGlobal>,
     /// Registry of generic functions and methods loaded via `defgeneric`/`defmethod`.
     pub(crate) generics: GenericRegistry,
     /// Module registry: module definitions, focus stack, visibility.
@@ -219,8 +224,10 @@ pub struct Engine {
     /// removes it.
     pub(crate) initial_fact_id: Option<FactId>,
     pub(crate) fact_epoch: u64,
-    /// Working memory has no initial fact before the next reset, and a fact's
-    /// index is its timestamp: after a refused `clear` or a `(retract *)`.
+    /// A fact's index is its timestamp: working memory has no initial fact
+    /// before the next reset (after a refused `clear`, a `(retract *)` or a
+    /// reset that a defglobal initializer stopped), or defglobal initializers
+    /// asserted facts before it.
     pub(crate) fact_index_starts_at_zero: bool,
     pub(crate) reset_in_progress: bool,
     pub(crate) source_load_depth: usize,
@@ -252,6 +259,9 @@ pub struct Engine {
     /// Nesting of `with_active_expressions` scopes. Unlike
     /// `active_expressions`, a source `clear` does not reset it.
     pub(crate) active_expression_scopes: usize,
+    /// Contents of the facts that the running evaluation has removed;
+    /// transient, and empty between evaluations.
+    pub(crate) retired_facts: crate::retired_facts::RetiredFacts,
     /// Currently executing RHS definitions; transient across snapshot transfer.
     pub(crate) active_rules: Vec<(ModuleId, Arc<CompiledRuleInfo>)>,
     /// Transient host/session tracing state; never restored from snapshots.
@@ -392,6 +402,7 @@ impl Engine {
             active_templates: Vec::new(),
             active_ordered_relations: Vec::new(),
             active_expressions: Vec::new(),
+            retired_facts: crate::retired_facts::RetiredFacts::default(),
             active_rules: Vec::new(),
             watch: crate::inspection::WatchState::default(),
             action_diagnostics: Vec::new(),
@@ -557,6 +568,10 @@ impl Engine {
         if self.initial_fact_id.is_some() || self.fact_index_starts_at_zero {
             return Ok(());
         }
+        self.assert_initial_fact()
+    }
+
+    fn assert_initial_fact(&mut self) -> Result<(), EngineError> {
         let relation = self
             .symbol_table
             .intern_symbol("initial-fact", self.config.string_encoding)?;
@@ -568,6 +583,13 @@ impl Engine {
         // Predicates may introspect indices during propagation. Publish the
         // protected identity before any match-time expression can run.
         self.initial_fact_id = Some(fact_id);
+        if self
+            .fact_base
+            .get(fact_id)
+            .is_some_and(|entry| entry.timestamp.get() == 0)
+        {
+            self.fact_index_starts_at_zero = false;
+        }
         self.trace_fact(fact_id, true);
         self.drive().assert_fact(fact_id);
         Ok(())
@@ -1569,8 +1591,13 @@ impl Engine {
         self.halted = true;
     }
 
-    /// Reset the engine: clear all facts, tokens, and activations, then
-    /// assert the protected initial fact and all registered deffacts.
+    /// Reset the engine: clear all facts, tokens, and activations, evaluate
+    /// every defglobal initializer again, then assert the protected initial
+    /// fact and all registered deffacts.
+    ///
+    /// Initializers run module by module in creation order, then in definition
+    /// order within each module. Output they print is captured after that of
+    /// earlier runs has been cleared.
     ///
     /// Loading deffacts only registers seeds. Reset asserts them in module
     /// creation order, then definition order within each module. Replacing a
@@ -1578,7 +1605,10 @@ impl Engine {
     ///
     /// The compiled rule network is preserved — only runtime state is cleared.
     ///
-    /// Evaluation errors stop reset before publishing the failing fact.
+    /// Evaluation errors stop reset before publishing the failing fact. The
+    /// global whose initializer failed becomes `FALSE`, later ones keep their
+    /// current values, and neither the initial fact nor any deffacts are
+    /// asserted.
     pub fn reset(&mut self) -> Result<(), EngineError> {
         self.reset_with_output(false, true)
     }
@@ -1602,7 +1632,8 @@ impl Engine {
             return Ok(());
         }
         self.reset_in_progress = true;
-        let result = self.reset_state(preserve_output, clear_halt);
+        let result =
+            self.with_retired_facts(|engine| engine.reset_state(preserve_output, clear_halt));
         self.module_registry
             .set_current_module(self.module_registry.main_module_id());
         self.reset_in_progress = false;
@@ -1610,13 +1641,14 @@ impl Engine {
     }
 
     fn reset_state(&mut self, preserve_output: bool, clear_halt: bool) -> Result<(), EngineError> {
-        self.fact_epoch = self
-            .fact_epoch
+        let previous_epoch = self.fact_epoch;
+        self.fact_epoch = previous_epoch
             .checked_add(1)
             .ok_or(EngineError::FactEpochExhausted)?;
         self.host.clear_facts();
         ferric_span!(info_span, "engine_reset");
 
+        self.flush_expression_output();
         if !preserve_output {
             self.router.clear();
             self.action_diagnostics.clear();
@@ -1624,30 +1656,29 @@ impl Engine {
         self.trace_fact_removals();
 
         // Clear all runtime state
-        self.fact_base = FactBase::new();
+        let facts = std::mem::take(&mut self.fact_base);
+        self.retired_facts.retire_all(previous_epoch, facts);
         self.initial_fact_id = None;
-        self.fact_index_starts_at_zero = false;
+        self.fact_index_starts_at_zero = true;
         if clear_halt {
             self.halted = false;
         }
         // Note: input_buffer is intentionally NOT cleared on reset.
         // Input is live I/O state that should persist across resets.
 
-        // Re-initialize globals from registered initial values
-        self.globals.clear();
-        for (module_id, name, value) in &self.registered_globals {
-            self.globals.set(*module_id, name, value.clone());
-        }
+        // The initializers may push focuses and assert facts, which rules that
+        // start with a pattern match at once.
+        self.module_registry.reset_focus();
+        self.drive().clear_matches();
+        self.initialize_globals()?;
 
         // Rules that can match without a fact do so now, after the globals and
-        // before the deffacts. Their auto-focus pushes need the focus stack
-        // reset first, and their leading test CEs the globals.
-        self.module_registry.reset_focus();
-        self.drive().clear_working_memory();
+        // before the deffacts. Their leading test CEs may read the globals.
+        self.drive().prime_cleared();
 
         // Establish the built-in initial fact before any application seed.
         // Unconditional/leading-negative matches already use the non-fact root.
-        self.ensure_initial_fact()?;
+        self.assert_initial_fact()?;
 
         // CLIPS traverses modules in creation order, then each module's current
         // deffacts definitions in definition order. Stable sort preserves both.
@@ -1675,6 +1706,81 @@ impl Engine {
         }
 
         Ok(())
+    }
+
+    /// Evaluate every defglobal initializer for a reset.
+    ///
+    /// CLIPS traverses modules in creation order, then each module's globals in
+    /// definition order, with that module current until an initializer selects
+    /// another. Initializers share the local variables they bind.
+    fn initialize_globals(&mut self) -> Result<(), EngineError> {
+        let caller_module = self.module_registry.current_module();
+        let mut positions: Vec<_> = (0..self.registered_globals.len()).collect();
+        positions.sort_by_key(|&position| self.registered_globals[position].module.0);
+        let mut locals = crate::evaluator::CallableLocals::default();
+        let mut module = None;
+        for position in positions {
+            // An earlier initializer may have redefined this global.
+            let global = self.registered_globals[position].clone();
+            if module != Some(global.module) {
+                module = Some(global.module);
+                self.module_registry.set_current_module(global.module);
+            }
+            let value = self.evaluate_global_initializer(
+                &global.initializer,
+                global.initializer_module,
+                &mut locals,
+            );
+            let (value, failure) = match value {
+                Ok(value) => (value, None),
+                Err(reason) => {
+                    let encoding = self.config.string_encoding;
+                    let value = crate::evaluator::clips_false(&mut self.symbol_table, encoding);
+                    (value, Some(reason))
+                }
+            };
+            self.globals.set(global.module, &global.name, value);
+            if let Some(reason) = failure {
+                return Err(EngineError::GlobalInitialization {
+                    global: global.name,
+                    reason: reason.to_string(),
+                });
+            }
+        }
+        self.module_registry.set_current_module(caller_module);
+        Ok(())
+    }
+
+    /// Evaluate a defglobal initializer written in `module` and write what it
+    /// prints.
+    pub(crate) fn evaluate_global_initializer(
+        &mut self,
+        initializer: &RuntimeExpr,
+        module: ModuleId,
+        locals: &mut crate::evaluator::CallableLocals,
+    ) -> Result<Value, crate::evaluator::EvalError> {
+        let bindings = ferric_rules_core::binding::BindingSet::new();
+        let var_map = ferric_rules_core::binding::VarMap::new();
+        // An engine effect that loads or resets continues its caller's depth.
+        let (call_depth, expression_depth) = self.eval_depth_floor;
+        let result = crate::evaluator::eval(
+            &mut crate::evaluator::EvalContext {
+                engine: self,
+                bindings: &bindings,
+                var_map: &var_map,
+                callable_locals: Some(locals),
+                call_depth,
+                expression_depth,
+                current_module: module,
+                global_module: None,
+                method_chain: None,
+                compact_fact_bindings: None,
+                allow_engine_effects: true,
+            },
+            initializer,
+        );
+        self.flush_expression_output();
+        result
     }
 
     /// Push a line of input for `read`/`readline` to consume.
@@ -1768,6 +1874,7 @@ impl Engine {
         // clear recreates template keys, so stale entries would alias new ones.
         self.active_query_targets.clear();
         self.active_callables.clear();
+        self.retired_facts = crate::retired_facts::RetiredFacts::default();
         if !preserve_io {
             self.router.clear();
         }
@@ -1798,6 +1905,24 @@ impl Engine {
             self.active_expression_scopes = 0;
             self.root_cleared = false;
         }
+    }
+
+    /// End an activation or a root evaluation that owns the loop budget.
+    pub(crate) fn end_evaluation(&mut self) {
+        self.config.end_action_loop_budget();
+        self.retired_facts.end_evaluation();
+    }
+
+    /// Keep the facts that the evaluations of `run` remove until all of them are
+    /// done, or longer if an enclosing evaluation still needs them.
+    pub(crate) fn with_retired_facts<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let held = std::mem::replace(&mut self.retired_facts.held, true);
+        let result = run(self);
+        self.retired_facts.held = held;
+        if !self.config.action_loop_budget_is_active() {
+            self.retired_facts.end_evaluation();
+        }
+        result
     }
 
     /// Drain expression output before an effect can clear or replace globals.
@@ -2148,7 +2273,8 @@ impl Engine {
         }
 
         let mut seen_globals = HashSet::new();
-        for (module_id, name, _) in &self.registered_globals {
+        for global in &self.registered_globals {
+            let (module_id, name) = (&global.module, &global.name);
             assert!(
                 seen_globals.insert((*module_id, name.as_str())),
                 "duplicate registered global definition `{name}` in module {module_id:?}"
@@ -2220,6 +2346,10 @@ impl Engine {
 pub enum EngineError {
     #[error("deffacts `{definition}` initializer failed: {reason}")]
     FactInitialization { definition: String, reason: String },
+
+    /// A defglobal initializer failed during a reset, which stopped there.
+    #[error("defglobal `{global}` initializer failed: {reason}")]
+    GlobalInitialization { global: String, reason: String },
 
     #[error("handle belongs to a different or cleared engine, or its template has changed")]
     ForeignHandle,

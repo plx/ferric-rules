@@ -507,9 +507,9 @@ pub(crate) fn execute_actions(
     );
     let mut errors = Vec::new();
     let mut eval_env = ActionEvalEnv::default();
-    // Defensive: clear any stale deferred events that might have accumulated
-    // in non-action evaluation contexts.
-    let _ = context.engine.globals.take_printout_events();
+    // Every evaluation boundary writes what it printed; keep the order if one
+    // has not.
+    context.engine.flush_expression_output();
     let layout = rule_info.activation_layout(
         &context.engine.symbol_table,
         context.engine.config.string_encoding,
@@ -575,7 +575,7 @@ pub(crate) fn execute_actions(
         error_count = errors.len(),
         "execute_actions_complete"
     );
-    context.engine.config.end_action_loop_budget();
+    context.engine.end_evaluation();
     (true, errors)
 }
 
@@ -2323,7 +2323,7 @@ mod action_query_validation_tests {
             &mut env,
             &[],
         );
-        context.engine.config.end_action_loop_budget();
+        context.engine.end_evaluation();
         assert_eq!(context.engine.fact_base.len(), initial_count);
         assert!(matches!(
             context.engine.globals.get(context.current_module, "hits"),

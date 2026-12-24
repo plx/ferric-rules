@@ -25,7 +25,13 @@ of persisting a handle. See [host-api.md](host-api.md).
 
 ## Versions and application updates
 
-The current schema is 16. The compiled network retains its pattern nodes: where
+The current schema is 17. Defglobals retain their initializer expressions and the
+modules that these were written in. Restoration validates the expressions
+without executing them; each later reset evaluates them. Schema 16 stored only
+the values that the initializers produced at load and is rejected with
+`UnsupportedVersion(16)`.
+
+The compiled network retains its pattern nodes: where
 each pattern belongs in CLIPS's pattern network, how old its branches are, and
 which conditions a fact enters from it. Facts asserted and rules added after
 restoring therefore activate rules in the same order as uninterrupted execution.
@@ -80,8 +86,9 @@ Schema 7 lacks this metadata and is rejected with `UnsupportedVersion(7)`.
 
 Expressions retain executable engine effects, and
 source reset/clear now apply immediately while preserving active execution.
-The chronology flag used after a refused source clear is persisted so restored
-fact indices continue from zero. Schema 6 lacks this flag and the corrected
+The flag for a fact chronology whose indices start at zero, after a refused
+source clear or when defglobal initializers assert facts, is persisted so that
+restored fact indices continue. Schema 6 lacks this flag and the corrected
 execution contract and is rejected with `UnsupportedVersion(6)`.
 
 Typed fact addresses retain their assertion identity,
@@ -140,7 +147,7 @@ Every format uses the same binary envelope, including JSON:
 | Bytes | Meaning |
 | --- | --- |
 | 0–7 | Magic `FERRIC\0S` |
-| 8–9 | Little-endian schema version (`16`) |
+| 8–9 | Little-endian schema version (`17`) |
 | 10 | Codec: JSON `1`, CBOR `2` (`0`, `3`, `4` were removed codecs) |
 | 11 | Capability flags (`0`; unknown flags are rejected) |
 | 12–19 | Little-endian payload byte length |

@@ -26,8 +26,10 @@ pub(crate) fn live_fact_id(facts: &FactBase, epoch: u64, address: &FactAddress) 
     (Some(entry.timestamp) == address.timestamp()).then_some(fact_id)
 }
 
-/// CLIPS reserves index zero for `initial-fact`; application facts start at one.
-/// Host-created facts can precede the protected fact in assertion chronology.
+/// CLIPS numbers facts in assertion order, so `initial-fact` is normally f-0.
+/// Facts the host asserts before it are numbered as if they came after. In a
+/// zero-based chronology every index is the timestamp: there is no initial
+/// fact, or defglobal initializers asserted facts before it.
 pub(crate) fn public_fact_index(
     facts: &FactBase,
     initial_fact_id: Option<FactId>,
@@ -35,13 +37,16 @@ pub(crate) fn public_fact_index(
     fact_id: FactId,
 ) -> Option<u64> {
     let entry = facts.get(fact_id)?;
+    if zero_based {
+        return Some(entry.timestamp.get());
+    }
     if initial_fact_id == Some(fact_id) {
         return Some(0);
     }
     let initial_precedes = initial_fact_id
         .and_then(|id| facts.get(id))
         .is_some_and(|initial| initial.timestamp < entry.timestamp);
-    if initial_precedes || zero_based {
+    if initial_precedes {
         Some(entry.timestamp.get())
     } else {
         entry.timestamp.get().checked_add(1)

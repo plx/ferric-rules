@@ -224,8 +224,9 @@ impl Engine {
 
     /// List every live fact with its CLIPS index, in index order.
     ///
-    /// Unlike [`Self::facts`], this includes the protected `(initial-fact)` as
-    /// `f-0`, as the CLIPS `facts` command does.
+    /// Unlike [`Self::facts`], this includes the protected `(initial-fact)`, as
+    /// the CLIPS `facts` command does. It is `f-0` unless defglobal initializers
+    /// asserted facts before it.
     #[must_use]
     pub fn fact_listing(&self) -> Vec<(u64, &Fact)> {
         let mut facts: Vec<_> = self
@@ -374,11 +375,11 @@ impl Engine {
 
     fn public_index_for_timestamp(&self, timestamp: Timestamp) -> u64 {
         let initial = self.initial_fact_id.and_then(|id| self.fact_base.get(id));
-        if initial.is_some_and(|initial| initial.timestamp == timestamp) {
+        if self.fact_index_starts_at_zero {
+            timestamp.get()
+        } else if initial.is_some_and(|initial| initial.timestamp == timestamp) {
             0
-        } else if self.fact_index_starts_at_zero
-            || initial.is_some_and(|initial| initial.timestamp < timestamp)
-        {
+        } else if initial.is_some_and(|initial| initial.timestamp < timestamp) {
             timestamp.get()
         } else {
             // The fact store never assigns u64::MAX.

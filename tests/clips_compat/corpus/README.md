@@ -1,9 +1,9 @@
 # Granular CLIPS compatibility corpus
 
 This is a systematic discovery and characterization suite for Ferric's targeted
-CLIPS subset. Its 1481 small programs progress from individual features to
+CLIPS subset. Its 1505 small programs progress from individual features to
 boundary cases and controlled interactions. Each program has a nonempty,
-CLIPS-verified output oracle. There are 1457 clean conformance cases, 301 of which
+CLIPS-verified output oracle. There are 1481 clean conformance cases, 302 of which
 reproduce a CLIPS error, and 24 active characterizations of documented
 differences: CLIPS output that is not UTF-8, malformed `format` directives,
 conditions that CLIPS decides wrongly, errors in the conditions of negated
@@ -148,11 +148,12 @@ and retain failure artifacts as well as successful results.
     `[PRNTUTIL1]` for a missing defrule or deffacts, `[PRNTUTIL4]` for one in
     use, and `[ARGACCES2]` for a file that `load` cannot open.
   - `recoverable_build_notices`: CLIPS's rejection of a `build` that would
-    redefine a deftemplate in use, `[CSTRCPSR4] Cannot redefine deftemplate NAME
-    while it is in use.` with its leading newline and the `ERROR:` echo of the
-    construct up to its module-qualified name. Ferric words this rejection
-    differently, so the runner compares both as one message line in place: the
-    number, order and names of rejected builds must still agree.
+    redefine a deftemplate or deffacts in use, `[CSTRCPSR4] Cannot redefine
+    deftemplate NAME while it is in use.` with its leading newline and the
+    `ERROR:` echo of the construct up to its module-qualified name. Ferric prints
+    no echo and words a deftemplate's rejection differently, so the runner
+    compares both as one message line in place: the number, order and names of
+    rejected builds must still agree.
 - Any golden may hold the two `[SCANNER1]` scanner notices (integer overflow,
   unterminated string) without a flag. They are compared in place too, except
   those written while the program loads, which precede the oracle's frame.
@@ -204,8 +205,9 @@ use the same configured deadline. Timed-out containers are
 removed explicitly. Load success, complete output/statistics frames, diagnostics,
 and the firing bound are all checked before accepting output. During source
 loading, the specific warnings for redefining the built-in MAIN module or a
-deffunction, deftemplate, or defrule (with the defrule warning's `+j`/`=j`-style
-suffixes), and the exact integer-overflow scanner notice are allowed.
+deffunction, defglobal, deftemplate, or defrule (with the defrule warning's
+`+j`/`=j`-style suffixes), and the exact integer-overflow scanner notice are
+allowed.
 Other diagnostic codes fail reference verification unless the case
 declares an `error`. A load-error case is loaded with `load*`, which must fail
 with a diagnostic; a run-error case must print at least one run-time diagnostic.

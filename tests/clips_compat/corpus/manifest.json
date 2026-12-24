@@ -15816,6 +15816,311 @@
         "activation-order",
         "depth"
       ]
+    },
+    {
+      "path": "lifecycle/451_initializers_reevaluated.clp",
+      "level": "interaction",
+      "covers": [
+        "defglobal",
+        "reset",
+        "gensym*",
+        "assert",
+        "queries",
+        "fact-index",
+        "deffacts"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "lifecycle/451_initializer_output.clp",
+      "level": "basic",
+      "covers": [
+        "defglobal",
+        "reset",
+        "format",
+        "printout",
+        "deffunction"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(run)",
+        "(reset)"
+      ]
+    },
+    {
+      "path": "lifecycle/451_initializer_match_order.clp",
+      "level": "interaction",
+      "covers": [
+        "defglobal",
+        "reset",
+        "assert",
+        "retract",
+        "not",
+        "exists",
+        "forall",
+        "test",
+        "agenda"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "lifecycle/451_defglobal_redefinition.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "reset",
+        "build",
+        "get-defglobal-list"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "modules/451_initializer_module_order.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "modules",
+        "reset",
+        "auto-focus"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "modules/451_reset_in_initializer_moves_module.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "modules",
+        "reset",
+        "get-defglobal-list"
+      ]
+    },
+    {
+      "path": "modules/451_initializer_focus.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "modules",
+        "focus",
+        "reset"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "facts/451_initializer_template_in_use.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "deftemplate",
+        "queries"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/451_initializer_locals.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "bind",
+        "loop-for-count",
+        "reset"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "io/451_initializer_reads_input_again.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "read",
+        "readline",
+        "reset"
+      ]
+    },
+    {
+      "path": "stdlib/474_seed_assert_random.clp",
+      "level": "basic",
+      "covers": [
+        "random",
+        "seed",
+        "assert",
+        "agenda"
+      ]
+    },
+    {
+      "path": "stdlib/474_random_network_shapes.clp",
+      "level": "interaction",
+      "covers": [
+        "random",
+        "seed",
+        "agenda",
+        "or",
+        "exists",
+        "not",
+        "retract"
+      ]
+    },
+    {
+      "path": "stdlib/474_random_across_reset.clp",
+      "level": "interaction",
+      "covers": [
+        "random",
+        "seed",
+        "reset",
+        "deffacts",
+        "agenda"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "stdlib/474_random_in_condition.clp",
+      "level": "boundary",
+      "covers": [
+        "random",
+        "seed",
+        "test",
+        "agenda"
+      ]
+    },
+    {
+      "path": "lifecycle/474_random_reset_order.clp",
+      "level": "boundary",
+      "covers": [
+        "random",
+        "reset",
+        "defglobal",
+        "deffacts",
+        "not",
+        "agenda"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "facts/462_modify_stale_same_rhs.clp",
+      "level": "boundary",
+      "covers": [
+        "modify",
+        "duplicate",
+        "retract",
+        "deftemplate"
+      ]
+    },
+    {
+      "path": "facts/462_modify_stale_scopes.clp",
+      "level": "interaction",
+      "covers": [
+        "modify",
+        "duplicate",
+        "retract",
+        "deffunction",
+        "defglobal",
+        "do-for-all-facts",
+        "find-all-facts",
+        "progn$"
+      ]
+    },
+    {
+      "path": "facts/462_modify_ordered_fact.clp",
+      "level": "boundary",
+      "covers": [
+        "modify",
+        "duplicate",
+        "retract"
+      ]
+    },
+    {
+      "path": "lifecycle/462_modify_after_removal.clp",
+      "level": "boundary",
+      "covers": [
+        "modify",
+        "duplicate",
+        "clear",
+        "retract",
+        "reset"
+      ],
+      "recoverable_control_notices": true
+    },
+    {
+      "path": "lifecycle/462_modify_stale_command.clp",
+      "level": "boundary",
+      "covers": [
+        "modify",
+        "duplicate",
+        "retract"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(progn (bind ?f (nth$ 1 (find-fact ((?i item)) TRUE))) (retract ?f) (printout t (fact-existp ?f) (modify ?f (n 4)) (duplicate ?f) crlf))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "facts/462_modify_stale_constructs.clp",
+      "level": "interaction",
+      "covers": [
+        "modify",
+        "duplicate",
+        "defglobal",
+        "deftemplate",
+        "deffacts",
+        "reset"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "lifecycle/451_reset_keeps_deffacts.clp",
+      "level": "boundary",
+      "covers": [
+        "reset",
+        "defglobal",
+        "deffacts",
+        "build"
+      ],
+      "recoverable_build_notices": true,
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(facts)",
+        "(printout t ?*seed* \" \" ?*more* crlf)",
+        "(build \"(deffacts seed (item new))\")",
+        "(undeffacts more)",
+        "(reset)",
+        "(facts)"
+      ]
+    },
+    {
+      "path": "modules/451_refused_deffacts_module.clp",
+      "level": "interaction",
+      "covers": [
+        "reset",
+        "defglobal",
+        "deffacts",
+        "build",
+        "defmodule",
+        "rules"
+      ],
+      "recoverable_build_notices": true,
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(rules *)"
+      ]
+    },
+    {
+      "path": "lifecycle/451_initializer_takes_blocker_back.clp",
+      "level": "interaction",
+      "covers": [
+        "defglobal",
+        "reset",
+        "assert",
+        "retract",
+        "not",
+        "exists",
+        "agenda"
+      ],
+      "resets": 2
     }
   ]
 }

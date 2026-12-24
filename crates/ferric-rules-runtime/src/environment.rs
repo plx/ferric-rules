@@ -65,12 +65,17 @@ pub(crate) fn eval(
                 return Err(arity(name, args, "1", span));
             };
             let seed = integer(ctx, argument, name, span)?;
+            // Activations created so far drew from the old stream.
+            ctx.engine.settle_activation_draws();
             ctx.engine.globals.random = crate::random::RandomState::seeded(seed as u32);
             Ok(Value::Void)
         }
         "random" => {
             // The reference draws before evaluating its bounds: nested random
-            // calls in argument expressions consume the following values.
+            // calls in argument expressions consume the following values. A
+            // condition can draw in the middle of a change that has already
+            // created activations.
+            ctx.engine.settle_activation_draws();
             let draw = ctx.engine.globals.random.next();
             if args.is_empty() {
                 return Ok(Value::Integer(draw));

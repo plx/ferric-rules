@@ -102,8 +102,7 @@ impl Engine {
     }
 
     /// Whether a construct or running expression calls the deffunction `name`
-    /// of `owner`. As in CLIPS, its calls to itself do not count. Callers in a
-    /// defglobal initializer are missed, because only its value is kept.
+    /// of `owner`. As in CLIPS, its calls to itself do not count.
     pub(crate) fn function_is_referenced(&self, owner: ModuleId, name: &str) -> bool {
         let source = |expressions: Vec<&ActionExpr>, module| {
             self.called_names(expressions, module)
@@ -182,9 +181,27 @@ impl Engine {
                     })
                 })
             })
-            || self.active_expressions.iter().any(|(module, expression)| {
-                RuntimeExpressions::new(expression).any(|expression| compiled(expression, *module))
-            })
+            || self
+                .initializers_and_active_expressions()
+                .any(|(module, expression)| {
+                    RuntimeExpressions::new(expression)
+                        .any(|expression| compiled(expression, module))
+                })
+    }
+
+    /// The defglobal initializers and the running expressions that belong to
+    /// no construct, each with the module its names resolve in.
+    pub(crate) fn initializers_and_active_expressions(
+        &self,
+    ) -> impl Iterator<Item = (ModuleId, &RuntimeExpr)> {
+        self.registered_globals
+            .iter()
+            .map(|global| (global.initializer_module, &*global.initializer))
+            .chain(
+                self.active_expressions
+                    .iter()
+                    .map(|(module, expression)| (*module, &**expression)),
+            )
     }
 
     /// Whether `call`, written in `module`, names the deffunction `name` of

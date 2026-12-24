@@ -306,7 +306,8 @@ fn excessive_expanded_random_arguments_fail_before_consuming_a_draw() {
         engine.run(RunLimit::Unlimited).unwrap().halt_reason,
         HaltReason::AgendaEmpty
     );
-    assert_eq!(engine.get_output("t"), Some("1804289383\n"));
+    // The activation of `after` took the first draw.
+    assert_eq!(engine.get_output("t"), Some("846930886\n"));
 }
 
 #[test]
