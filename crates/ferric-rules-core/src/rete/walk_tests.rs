@@ -1,6 +1,8 @@
 //! Walked patterns, conditions that search for one match, and errors in the
 //! comparisons that the network evaluates itself.
 
+use smallvec::SmallVec;
+
 use super::activation_order_tests::{node, path, Network};
 use super::test_host::condition;
 use crate::alpha::AlphaMemoryId;
@@ -196,6 +198,72 @@ fn a_new_pattern_walks_the_present_facts_in_order() {
     network.install_conditions(2, &[positive(&item)]);
     assert_eq!(take_values(&mut network), []);
     assert_eq!(network.rules().len(), 2);
+}
+
+#[test]
+fn a_late_rule_tests_nothing_again_for_a_pattern_that_an_older_rule_has() {
+    let mut network = network();
+    let [older, newer] = [false, true].map(|capture_last| {
+        let test = expression(&mut network, 1, 0, 0);
+        tested_first(&mut network, capture_last, vec![test])
+    });
+    let key = network.pattern("key", false);
+    network.install_conditions(1, &[positive(&key), positive(&older)]);
+    network.assert("key", &[1]);
+    network.assert("key", &[2]);
+    network.host.erring = vec![(RuleId(1), 0)];
+    let refused = network.assert("item", &[9, 1]);
+    network.host.erring.clear();
+    let item = network.assert("item", &[3, 1, 4]);
+    assert_eq!(take_values(&mut network), [9, 3]);
+    assert_eq!(network.host.errors.len(), 1);
+    assert_eq!(network.drain().len(), 2);
+
+    // The matches of the shared first condition find the fact, newest first.
+    network.install_conditions(2, &[positive(&key), exists(&newer)]);
+    network.install_conditions(3, &[positive(&key), negated(&newer)]);
+    assert_eq!(network.drain(), [(2, vec![2]), (2, vec![1])]);
+    assert_eq!(take_values(&mut network), []);
+    assert_eq!(network.host.errors.len(), 1);
+    let splits = |network: &Network, fact| {
+        let accepted = |memory| {
+            let alpha = &network.host.rete.alpha;
+            alpha.accepted_splits(AlphaMemoryId(memory), fact).cloned()
+        };
+        [accepted(1), accepted(2)]
+    };
+    let one: SmallVec<[_; 1]> = smallvec::smallvec![smallvec::smallvec![1_usize]];
+    assert_eq!(splits(&network, item), [Some(one.clone()), Some(one)]);
+    assert_eq!(splits(&network, refused), [None, None]);
+    network.retract(item);
+    assert_eq!(network.rules(), [3, 3]);
+}
+
+#[test]
+fn a_late_rule_with_a_test_finds_all_matches_of_a_known_pattern() {
+    let mut network = network();
+    let plain = CompilablePattern {
+        walk: None,
+        ..tested_first(&mut network, false, vec![])
+    };
+    let tested = CompilablePattern {
+        conditions: vec![condition(0)],
+        ..tested_first(&mut network, true, vec![])
+    };
+    let key = network.pattern("key", false);
+    network.install_conditions(1, &[positive(&key), positive(&plain)]);
+    for value in 1..=2 {
+        network.assert("key", &[value]);
+        network.assert("item", &[value, 0]);
+    }
+    network.drain();
+    network.install_conditions(2, &[positive(&key), exists(&tested)]);
+    assert_eq!(network.drain(), [(2, vec![2]), (2, vec![1])]);
+    // Only the first fact is tested, once for each match of the first condition.
+    assert_eq!(take_values(&mut network), [1, 1]);
+    network.install_conditions(3, &[positive(&key), negated(&tested)]);
+    assert_eq!(network.drain(), []);
+    assert_eq!(take_values(&mut network), [1, 1]);
 }
 
 #[test]

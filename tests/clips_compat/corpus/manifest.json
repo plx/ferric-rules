@@ -20325,6 +20325,60 @@
           "diagnostics": []
         }
       }
+    },
+    {
+      "path": "patterns/480_late_rule_finds_known_multifield_matches_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "online-rule-installation",
+        "breadth",
+        "multifield",
+        "exists",
+        "not",
+        "test-ce",
+        "predicate-constraint",
+        "retract"
+      ],
+      "strategy": "breadth",
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(run)",
+        "(defrule some (b ?n) (exists (l ?y $?) (test (> ?y 0))) => (printout t \"some \" ?n crlf))",
+        "(defrule none (b ?n) (not (and (l ?x $?) (test (> ?x 0)))) (test (> (div 1 ?n) 0)) => (printout t \"none \" ?n crlf))",
+        "(run)",
+        "(undefrule none)",
+        "(defrule elsewhere (b ?n) (exists (l $? ?z) (test (> ?z 1))) (not (and (l ? $?) (test (> ?n 1)))) => (printout t \"elsewhere \" ?n crlf))",
+        "(defrule called (b ?n) (exists (m ?x&:(called ?x) ? $?) (test (< ?x ?n))) => (printout t \"called \" ?n crlf))",
+        "(defrule called-member (b ?n) (t (s $? ?z) (m $? ?x&:(called ?x) $?)) => (printout t \"member \" ?n \" \" ?x crlf))",
+        "(run)",
+        "(defrule free (b ?n) (not (and (l ?x $?) (test (> ?x 0)))) => (printout t \"free \" ?n crlf))",
+        "(do-for-all-facts ((?f l)) TRUE (retract ?f))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "modules/480_late_auto_focus_known_multifield_pattern.clp",
+      "level": "interaction",
+      "covers": [
+        "auto-focus",
+        "online-rule-installation",
+        "multifield",
+        "not",
+        "exists",
+        "test-ce",
+        "focus"
+      ],
+      "commands": [
+        "(run)",
+        "(defrule A::none (declare (auto-focus TRUE)) (b (v ?n)) (not (and (t (s ?y $?)) (test (> ?y 0)))) => (printout t \"none\" crlf))",
+        "(defrule A::none-last (declare (auto-focus TRUE)) (b (v ?n)) (not (and (t (s $? ?y)) (test (> ?y 0)))) => (printout t \"none last\" crlf))",
+        "(printout t (get-focus-stack) crlf)",
+        "(defrule A::some (declare (auto-focus TRUE)) (b (v ?n)) (exists (t (s $? ?y)) (test (> ?y 1))) => (printout t \"some\" crlf))",
+        "(printout t (get-focus-stack) crlf)",
+        "(run)"
+      ]
     }
   ]
 }

@@ -406,7 +406,7 @@ pub open spec fn index_late_binding(m: BetaMem, t: Tok, v: Var) -> BetaMem {
     }
 }
 
-/// The `for token_id in tokens` loop of `bind_late_values` (rete/install.rs:131-154)
+/// The `for token_id in tokens` loop of `bind_late_values` (rete/install.rs:217-240)
 /// over the members `m.tokens[i..]`, oldest first. A member without a value to
 /// bind (`continue`) has no key for `v`.
 pub open spec fn bind_late(m: BetaMem, v: Var, i: int) -> BetaMem

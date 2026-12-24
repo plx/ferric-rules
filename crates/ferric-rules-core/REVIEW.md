@@ -156,7 +156,10 @@ regressions, and they rarely show up in a small test.
   facts already exist (`request_index`, `request_var_index`, `rete/install.rs`).
   `replay_facts` sends the facts through the new pattern nodes one by one, and no
   join may see a match of a new pattern before that, although its alpha memory
-  can hold the fact already. Tests should assert facts _before_ loading the rule.
+  can hold the fact already. The opposite goes for a pattern node that an older
+  rule has: whatever memory the new rule reads there, `prime_upward` must find all
+  matches in it, and no test of the pattern may run again. Tests should assert
+  facts _before_ loading the rule.
 - **One turn for a pattern node.** A match enters all nodes below a pattern node in
   one turn, newest first, whichever of the node's alpha memories they read
   (`end_patterns`, `enter_pattern`). Every memory must hold it before the first

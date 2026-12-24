@@ -5,19 +5,21 @@
 //! there because the rule shares it: from the last join of the rule to the first,
 //! and at a join from the right with the subnetwork before the joins above. Then it
 //! sends every fact, the oldest first, through the patterns that no other rule has.
-//! A join does not see a match of such a pattern before that.
+//! A join does not see a match of such a pattern before that, but it finds all
+//! matches of a pattern that an older rule has too. If the new rule keeps those in a
+//! memory of its own, that is filled before anything else.
 
 use std::sync::Arc;
 
 use smallvec::SmallVec;
 
 use super::{
-    AlphaEntryType, AlphaMemory, AlphaMemoryId, BetaMemory, BetaNode, FactId, MatchHost,
+    AlphaEntryType, AlphaMemory, AlphaMemoryId, BetaMemory, BetaNode, Fact, FactId, MatchHost,
     NetworkDrive, NodeId, PatternNodeId, Place, SlotIndex, Timestamp, TokenId, Value, ValueRef,
 };
 use crate::beta::LateBinding;
 use crate::pattern_network::LatePattern;
-use crate::pattern_walk::WalkTree;
+use crate::pattern_walk::{translate_lengths, WalkPlan, WalkTree};
 
 /// The matching a newly built rule still needs.
 ///
@@ -34,11 +36,14 @@ pub struct RulePriming {
     unmatched: UnmatchedFacts,
 }
 
+/// A walked pattern: its relation and the memory that holds its matches.
+type Walk = (AlphaEntryType, AlphaMemoryId);
+
 /// What building a rule leaves to the host about the facts that are there.
 #[derive(Debug, Default)]
 pub(crate) struct UnmatchedFacts {
     /// New walked patterns, whose memories are still empty.
-    pub(crate) walks: Vec<(AlphaEntryType, AlphaMemoryId)>,
+    pub(crate) walks: Vec<Walk>,
     /// Facts for which a constant test of a new pattern is an error.
     pub(crate) errors: Vec<(FactId, NodeId)>,
 }
@@ -82,6 +87,12 @@ impl<H: MatchHost> NetworkDrive<H> {
     pub fn prime_rule(mut self, priming: &RulePriming) {
         self.bind_late_values();
         let patterns = self.new_patterns(priming.first_new_node);
+        let (new, known): (Vec<_>, Vec<_>) =
+            priming.unmatched.walks.iter().cloned().partition(|walk| {
+                let pattern = self.walked_plan(walk.1).map(|plan| plan.pattern);
+                pattern.is_some_and(|pattern| patterns.contains(&pattern))
+            });
+        self.fill_known_patterns(known);
         let facts = self.host.facts();
         let before = facts.next_timestamp;
         if !facts.is_empty() {
@@ -103,8 +114,83 @@ impl<H: MatchHost> NetworkDrive<H> {
         for &terminal in &priming.terminals {
             self.prime_upward(terminal, priming.first_new_node, &mut primed);
         }
-        self.replay_facts(&priming.unmatched);
+        self.replay_facts(&new, &priming.unmatched.errors);
         self.installing = None;
+    }
+
+    fn walked_plan(&self, memory: AlphaMemoryId) -> Option<&Arc<WalkPlan>> {
+        let walk = self.alpha.get_memory(memory)?.walk.as_ref()?;
+        Some(&walk.plan)
+    }
+
+    /// Fill new memories of walked patterns that an older rule has too.
+    ///
+    /// CLIPS tests nothing again there. If the older rule needs a walk as well, the
+    /// matches come from its memory, and otherwise there is no test whose evaluation
+    /// can be observed, except those that CLIPS drops.
+    fn fill_known_patterns(&mut self, mut walks: Vec<Walk>) {
+        let new: SmallVec<[AlphaMemoryId; 4]> = walks.iter().map(|walk| walk.1).collect();
+        walks.retain(|walk| !self.take_over_splits(walk.1, &new));
+        let trees = self.walk_trees(&walks);
+        if trees.is_empty() {
+            return;
+        }
+        let facts = self.host.facts().iter();
+        let mut facts: Vec<_> = facts
+            .filter_map(|(id, entry)| Some((entry.timestamp, id, trees.of(&entry.fact)?)))
+            .collect();
+        facts.sort_unstable_by_key(|(timestamp, _, _)| *timestamp);
+        for (_, fact, tree) in facts {
+            self.walk_patterns(tree, fact);
+        }
+    }
+
+    /// Fill a memory from an older one with the same matches, whose plan can number
+    /// their fields differently. Returns whether there is one.
+    fn take_over_splits(&mut self, memory: AlphaMemoryId, new: &[AlphaMemoryId]) -> bool {
+        let source = self.walked_plan(memory).and_then(|plan| {
+            let known = &self.beta.patterns.node(plan.pattern).memories;
+            let mut known = known.iter().filter(|other| !new.contains(other));
+            known.find_map(|&other| {
+                let known = self.walked_plan(other).filter(|known| known.agrees(plan))?;
+                Some((other, known.sequence.clone()?, plan.sequence.clone()?))
+            })
+        });
+        let Some((source, from, to)) = source else {
+            return false;
+        };
+        let facts: Vec<FactId> = self
+            .alpha
+            .get_memory(source)
+            .map_or_else(Vec::new, |memory| memory.iter().collect());
+        for fact in facts {
+            let splits = self.alpha.accepted_splits(source, fact).cloned();
+            for lengths in splits.into_iter().flatten() {
+                if !self.admits_listed_facts(1, |_| None) {
+                    return true;
+                }
+                let (rete, facts) = self.host.split();
+                let entry = facts.get(fact);
+                let split = entry.and_then(|it| translate_lengths(&it.fact, &from, &lengths, &to));
+                if let (Some(entry), Some(split)) = (entry, split) {
+                    rete.alpha.accept(memory, fact, &entry.fact, Some(split));
+                }
+            }
+        }
+        true
+    }
+
+    /// The walks that fill some memories.
+    fn walk_trees(&mut self, walks: &[Walk]) -> WalkTrees {
+        let memories: Vec<AlphaMemoryId> = walks.iter().map(|walk| walk.1).collect();
+        let mut trees = WalkTrees::default();
+        for (relation, _) in walks {
+            if trees.0.iter().all(|(other, _)| other != relation) {
+                let tree = self.alpha.walk_tree(relation, Some(&memories));
+                trees.0.push((relation.clone(), tree));
+            }
+        }
+        trees
     }
 
     /// Add what the new rule reads to the existing matches of the joins that did
@@ -299,12 +385,13 @@ impl<H: MatchHost> NetworkDrive<H> {
         order
     }
 
-    /// Send the facts that are there through the new patterns.
-    fn replay_facts(&mut self, unmatched: &UnmatchedFacts) {
+    /// Send the facts that are there through the new patterns, of which `walks` are
+    /// walked.
+    fn replay_facts(&mut self, walks: &[Walk], errors: &[(FactId, NodeId)]) {
         let Some(installing) = &self.installing else {
             return;
         };
-        let mut arrivals = rustc_hash::FxHashMap::<FactId, Arrival>::default();
+        let mut arrivals = rustc_hash::FxHashMap::<FactId, Arrival<'_>>::default();
         for &pattern in &installing.patterns {
             for &memory in &self.beta.patterns.node(pattern).memories {
                 let memory = self.alpha.get_memory(memory);
@@ -313,22 +400,14 @@ impl<H: MatchHost> NetworkDrive<H> {
                 }
             }
         }
-        for &(fact, test) in &unmatched.errors {
+        for &(fact, test) in errors {
             arrivals.entry(fact).or_default().errors.push(test);
         }
-        let walks: Vec<AlphaMemoryId> = unmatched.walks.iter().map(|it| it.1).collect();
-        let mut trees: Vec<(AlphaEntryType, Arc<WalkTree>)> = Vec::new();
-        for (relation, _) in &unmatched.walks {
-            if trees.iter().all(|(other, _)| other != relation) {
-                let tree = self.alpha.walk_tree(relation, Some(&walks));
-                trees.push((relation.clone(), tree));
-            }
-        }
+        let trees = self.walk_trees(walks);
         let facts = self.host.facts();
         if !trees.is_empty() {
             for (id, entry) in facts.iter() {
-                let relation = AlphaEntryType::of(&entry.fact);
-                if let Some(tree) = trees.iter().position(|(other, _)| *other == relation) {
+                if let Some(tree) = trees.of(&entry.fact) {
                     arrivals.entry(id).or_default().tree = Some(tree);
                 }
             }
@@ -348,8 +427,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             }
             arrival.patterns.sort_unstable();
             arrival.patterns.dedup();
-            let tree = arrival.tree.map(|tree| &*trees[tree].1);
-            match (&arrival.patterns[..], &arrival.errors[..], tree) {
+            match (&arrival.patterns[..], &arrival.errors[..], arrival.tree) {
                 ([pattern], [], None) if !self.beta.patterns.node(*pattern).has_choices() => {
                     self.enter_pattern(*pattern, Place::new(), fact);
                 }
@@ -361,13 +439,29 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 }
 
+/// The trees for the walked patterns of some relations.
+#[derive(Default)]
+struct WalkTrees(Vec<(AlphaEntryType, Arc<WalkTree>)>);
+
+impl WalkTrees {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Which walk to send a fact on.
+    fn of(&self, fact: &Fact) -> Option<&WalkTree> {
+        let relation = AlphaEntryType::of(fact);
+        let tree = self.0.iter().find(|(other, _)| *other == relation);
+        tree.map(|(_, tree)| &**tree)
+    }
+}
+
 /// How the new patterns match a fact.
 #[derive(Default)]
-struct Arrival {
+struct Arrival<'t> {
     /// Those whose alpha memories hold it.
     patterns: SmallVec<[PatternNodeId; 4]>,
     /// Constant tests that are errors.
     errors: SmallVec<[NodeId; 1]>,
-    /// Which walk to send it on.
-    tree: Option<usize>,
+    tree: Option<&'t WalkTree>,
 }

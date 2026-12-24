@@ -761,6 +761,8 @@ const SHARING_RULES: &str = "
     (defrule splits-more (a ?k ?) (seq $? ?k $?z) (not (d ?k)) =>)
     (defrule walk (a ?x ?) (seq $? ?y&:(called ?y) $?) =>)
     (defrule walk-more (a ?p ?) (seq $?s ?q&:(called ?q) $?) (c ?q) =>)
+    (defrule places (a ? ?) (seq ?p $?) =>)
+    (defrule places-more (a ? ?) (seq ?p&:(called ?p) $? ?) =>)
     (defrule address ?f <- (a ? ?) (b ?) =>)";
 
 /// Changes for [`SHARING_RULES`], with rules that share what older ones have
@@ -783,6 +785,9 @@ const SHARING_CHANGES: &[&str] = &[
     "-(b 1)",
     "(defrule late-splits (seq $?l ?m $?r) (or (a ?m ?) (b ?m) (not (d ?m))) =>)
      (defrule late-walk (a ?x ?y) (seq $? ?z&:(called ?z) $?r) (not (seq $? ?y $?)) =>)",
+    "(defrule late-places (a ?x ?) (exists (seq $? ?z) (test (called ?z))) (b ?x) =>)
+     (defrule late-places-more (a ?x ?)
+       (not (and (seq ?z&:(called ?z) ? $?) (test (> ?z ?x)))) (c ?) =>)",
     "run",
     "+(c 1)",
     "!(undefrule group)",
@@ -991,4 +996,33 @@ fn the_splits_that_a_pattern_keeps_count() {
         .unwrap();
     engine.load_str(&wide).unwrap_err();
     assert_stopped(&mut engine, 100);
+}
+
+/// A late rule that needs matches of a known pattern in a memory of its own takes
+/// them over, or finds them, only as far as the limit allows.
+#[test]
+fn the_matches_that_a_late_rule_keeps_count() {
+    let rules = "(deffunction any (?x) TRUE)
+         (defrule called (never) (seq ?x&:(any ?x) $? ?) =>)
+         (defrule plain (never) (row ?x $?) =>)
+         (deffacts d (seq 1 2) (seq 3 4) (row 1) (row 2) (row 3))";
+    let elsewhere = "(defrule late (never) (seq ?x&:(any ?x) ? $?) =>)";
+    let tested = "(defrule late (never) (exists (row $? ?x) (test (any ?x))) =>)";
+    for (late, count) in [(elsewhere, 4), (tested, 5)] {
+        for limit in [count - 1, count] {
+            let mut engine = limited(limit);
+            engine.load_str(rules).unwrap();
+            engine.reset().unwrap();
+            assert_eq!(engine.rete().partial_matches(), 2);
+            let loaded = engine.load_str(late);
+            if limit < count {
+                loaded.unwrap_err();
+                assert_stopped(&mut engine, limit);
+            } else {
+                loaded.unwrap();
+                assert_eq!(engine.rete().partial_matches(), count);
+                assert_consistent(&engine);
+            }
+        }
+    }
 }

@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1841
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1843
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -810,8 +810,10 @@ A rule that is added over existing facts continues from the matches that older
 rules share with it. It receives the matches of a shared join newest first and
 keeps them in the opposite order, so a fact that arrives later meets the newer
 matches first and then these, oldest first. The next late rule that shares the
-join takes over this order in the same way. Then the facts go through the new
-patterns of the rule one by one, in the order in which they were asserted. When
+join takes over this order in the same way. All matches of a pattern that an older
+rule has are there by then, and none of its constraints runs again. Then the facts
+go through the new patterns of the rule one by one, in the order in which they were
+asserted. When
 such a fact is retracted, its matches with the patterns of late rules are handled
 first. Snapshots preserve all of this.
 

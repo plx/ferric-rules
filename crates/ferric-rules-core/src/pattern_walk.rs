@@ -23,7 +23,7 @@ use crate::beta::RuleId;
 use crate::binding::VarId;
 use crate::fact::Fact;
 use crate::pattern_network::{
-    ExpressionKey, ExpressionToken, PathStep, PatternNodeId, PatternNodeKey,
+    Choice, ExpressionKey, ExpressionToken, PathStep, PatternNodeId, PatternNodeKey,
 };
 use crate::sequence::{SequencePattern, SplitView};
 use crate::symbol::Symbol;
@@ -143,6 +143,24 @@ fn constraint_place(plan: Option<&SequencePattern>, selector: SlotIndex) -> Opti
     None
 }
 
+/// The capture lengths in the plan `to` of the match that has `lengths` in the plan
+/// `from` for the same pattern node. Such plans have the same captures with a choice.
+pub(crate) fn translate_lengths(
+    fact: &Fact,
+    from: &SequencePattern,
+    lengths: &[usize],
+    to: &SequencePattern,
+) -> Option<SmallVec<[usize; 2]>> {
+    let chosen = |slot, field| {
+        let mut captures = from.captures().zip(lengths);
+        captures
+            .find(|((choice, last), _)| !last && *choice == Choice { slot, field })
+            .map(|(_, &length)| length)
+    };
+    let split = to.project_fields(fact, to.logical_width(), chosen)?;
+    Some(split.lengths)
+}
+
 impl From<&PatternTest> for WalkTest {
     fn from(test: &PatternTest) -> Self {
         match test {
@@ -257,6 +275,20 @@ impl WalkPlan {
             .iter()
             .flat_map(|step| &step.tests)
             .chain(&self.remaining)
+    }
+
+    /// Whether a plan for the same pattern node accepts the same matches, although it
+    /// can number the fields differently. One with tests on other fields, which CLIPS
+    /// drops, agrees with none.
+    pub(crate) fn agrees(&self, other: &Self) -> bool {
+        let (sequence, other_sequence) = (self.sequence.as_deref(), other.sequence.as_deref());
+        let mut steps = self.steps.iter().zip(&other.steps);
+        self.pattern == other.pattern
+            && self.remaining.is_empty()
+            && other.remaining.is_empty()
+            && steps.all(|(step, other)| {
+                WalkTest::all_agree((&step.tests, sequence), (&other.tests, other_sequence))
+            })
     }
 
     pub(crate) fn expression_count(&self) -> usize {
@@ -577,8 +609,60 @@ pub(crate) fn place_of(node: &WalkNode, length: usize) -> impl Iterator<Item = R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact::TemplateFact;
     use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
     use crate::value::AtomKey;
+
+    #[test]
+    fn plans_for_one_pattern_node_translate_their_lengths() {
+        use SequenceField::{Multi, Single};
+        let plan = |segments: &[(usize, &[SequenceField])]| SequencePattern {
+            segments: segments
+                .iter()
+                .map(|&(slot, fields)| SequenceSegment {
+                    source: SequenceSource::TemplateSlot(slot),
+                    fields: fields.to_vec(),
+                })
+                .collect(),
+            tests: vec![],
+        };
+        // `(s ? $?) (m $? ? $?)` and `(s $? ?) (m $? ? $?)` are one pattern to
+        // CLIPS, and so are `(s $?) (m $? ? $?)` and `(m $? ? $?)`.
+        let member = (1, &[Multi, Single, Multi][..]);
+        let first = plan(&[(0, &[Single, Multi]), member]);
+        let second = plan(&[(0, &[Multi, Single]), member]);
+        let third = plan(&[(0, &[Multi]), member]);
+        let fourth = plan(&[member]);
+        let slot = |width| {
+            let values = (0..width).map(Value::Integer);
+            Value::Multifield(Box::new(values.collect()))
+        };
+        let fact = Fact::Template(TemplateFact {
+            template_id: crate::TemplateId::default(),
+            slots: [slot(2), slot(5)].into(),
+        });
+        let lengths = |plan: &SequencePattern| -> Vec<Vec<usize>> {
+            let matches = plan.matches(&fact);
+            matches.map(|matched| matched.lengths.to_vec()).collect()
+        };
+        assert_eq!(lengths(&third).first(), Some(&vec![2, 4, 0]));
+        for from in [&first, &second, &third, &fourth] {
+            for to in [&first, &second, &third, &fourth] {
+                let translated = lengths(from).into_iter().map(|lengths| {
+                    let lengths = translate_lengths(&fact, from, &lengths, to);
+                    lengths.unwrap().to_vec()
+                });
+                assert_eq!(translated.collect::<Vec<_>>(), lengths(to));
+            }
+        }
+        let place = |plan, field| constraint_place(Some(plan), SlotIndex::Template(field));
+        assert_eq!(place(&first, 3), Some((1, 1)));
+        assert_eq!(place(&third, 2), Some((1, 1)));
+        assert_eq!(place(&fourth, 1), Some((1, 1)));
+        assert_eq!(place(&fourth, 3), None);
+        let whole = constraint_place(None, SlotIndex::Template(0));
+        assert_eq!(whole, place(&third, 0));
+    }
 
     #[test]
     fn plans_can_number_the_fields_of_one_test_differently() {
