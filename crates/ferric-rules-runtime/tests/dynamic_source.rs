@@ -33,6 +33,54 @@ fn eval_and_assert_string_evaluate_first_form_and_ignore_trailing_source() {
     assert_eq!(engine.fact_count(), 2);
 }
 
+/// As in CLIPS 6.30, the rule goes on. In a construct, Ferric's error says that the
+/// deftemplate is hidden.
+#[test]
+fn assert_string_returns_false_for_a_relation_that_is_refused() {
+    const MODULE: &str = "\n[MODULDEF1] Illegal use of the module specifier.\n";
+    let reserved = "\n[PATTERN1] The symbol and has special meaning\nand may not be used as a relation name.\n";
+    for (fact, notice) in [
+        ("(A::item (v 1))", MODULE),
+        ("(A::item 1)", MODULE),
+        ("(A::other 1)", MODULE),
+        ("(A::item (v (nosuch)) (assert (and)))", MODULE),
+        ("(A::item (v ?) (and))", MODULE),
+        ("(b (assert (A::item (v 1))))", MODULE),
+        ("(and 1)", reserved),
+        ("(b (assert (and 1)))", reserved),
+    ] {
+        let engine = run(&format!(
+            r#"(defmodule A) (deftemplate A::item (slot v))
+               (defrule MAIN::r => (printout t (assert-string "{fact}") after))"#
+        ));
+        assert_eq!(engine.get_output("t"), Some("FALSEafter"), "{fact}");
+        assert_eq!(engine.get_output("werror"), Some(notice), "{fact}");
+        assert_eq!(engine.facts().unwrap().count(), 0, "{fact}");
+    }
+    let source = "(defmodule A) (deftemplate A::item (slot v))
+         (defrule MAIN::r => (assert (A::item (v 1))))";
+    let error = Engine::with_rules(source).err().unwrap().to_string();
+    assert!(
+        error.contains("is not visible from module `MAIN`"),
+        "{error}"
+    );
+}
+
+/// The error is told by its kind, whatever names or texts the fact quotes.
+#[test]
+fn assert_string_errors_that_quote_a_notice_are_not_taken_for_it() {
+    let source = r#"(defrule r => (assert-string "(a (x[MODULDEF1] 1))"))"#;
+    let mut engine = Engine::with_rules(source).unwrap();
+    let result = engine.run(RunLimit::Count(30)).unwrap();
+    assert_eq!(result.halt_reason, HaltReason::ActionError);
+    assert_eq!(engine.get_output("werror"), None);
+    let error = engine.action_diagnostics()[0].to_string();
+    assert!(
+        error.contains("Missing function declaration for x[MODULDEF1]"),
+        "{error}"
+    );
+}
+
 #[test]
 fn build_installs_executable_constructs_during_a_run() {
     let engine = run(r#"(defrule run =>

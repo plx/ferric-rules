@@ -71,7 +71,31 @@ impl Engine {
         self.read_facts_of_body(call.args.iter_mut(), module)
     }
 
-    /// Refuse a module qualifier on a relation that names no template.
+    /// Whether `name` has a module qualifier and names no visible template.
+    pub(crate) fn refuses_qualifier(&self, name: &str, module: ModuleId) -> bool {
+        name.contains("::") && self.resolve_template_id(name, module).is_err()
+    }
+
+    /// Whether `expression` asserts a fact of a relation that
+    /// [`Self::refuses_qualifier`] refuses.
+    pub(crate) fn asserts_refused_qualifier(
+        &self,
+        expression: &ActionExpr,
+        module: ModuleId,
+    ) -> bool {
+        let mut pending = vec![expression];
+        while let Some(next) = pending.pop() {
+            if let ActionExpr::FunctionCall(call) = next {
+                if asserted_facts(call).any(|fact| self.refuses_qualifier(&fact.name, module)) {
+                    return true;
+                }
+            }
+            next.push_children(&mut pending);
+        }
+        false
+    }
+
+    /// Refuse a module qualifier on a relation that names no visible template.
     pub(crate) fn check_relation_qualifier(
         &self,
         name: &str,
@@ -99,15 +123,8 @@ impl Engine {
         call: &FunctionCall,
         module: ModuleId,
     ) -> Result<(), LoadError> {
-        if call.name != "assert" {
-            return Ok(());
-        }
-        call.args.iter().try_for_each(|fact| match fact {
-            ActionExpr::FunctionCall(fact) => {
-                self.check_relation_qualifier(&fact.name, module, &fact.span)
-            }
-            _ => Ok(()),
-        })
+        asserted_facts(call)
+            .try_for_each(|fact| self.check_relation_qualifier(&fact.name, module, &fact.span))
     }
 
     fn read_facts_of_call(
@@ -134,6 +151,16 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+/// The facts that `call` asserts.
+fn asserted_facts(call: &FunctionCall) -> impl Iterator<Item = &FunctionCall> {
+    let is_assert = call.name == "assert";
+    let facts = if is_assert { &call.args[..] } else { &[] };
+    facts.iter().filter_map(|fact| match fact {
+        ActionExpr::FunctionCall(fact) => Some(fact),
+        _ => None,
+    })
 }
 
 /// Drop each `=` in the values of a slot. Only a call may follow one.

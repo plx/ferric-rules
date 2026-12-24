@@ -17593,6 +17593,17 @@
         "deffacts",
         "source-scanner"
       ]
+    },
+    {
+      "path": "facts/522_assert_string_of_a_hidden_template.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "module-qualifier",
+        "deftemplate",
+        "recoverable-notice"
+      ],
+      "recoverable_relation_notices": true
     }
   ]
 }

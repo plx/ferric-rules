@@ -2,10 +2,12 @@
 
 use ferric_rules_core::Value;
 use ferric_rules_parser::{
-    interpret_action_expr, parse_first_sexpr, Atom, FileId, ParseResult, SExpr,
+    interpret_action_expr, parse_first_sexpr, ActionExpr, Atom, FileId, InterpretError,
+    InterpretErrorKind, ParseResult, SExpr,
 };
 
 use crate::effects::dynamic_module;
+use crate::engine::Engine;
 use crate::evaluator::{self, boolean, EvalContext, EvalError, RuntimeExpr, SourceSpan};
 use crate::loader::LoadError;
 use crate::modules::ModuleId;
@@ -260,52 +262,67 @@ fn dynamic_source(
     if name == "build" {
         return build(ctx, source, &first, span);
     }
+    let module = dynamic_module(ctx);
     let expression = if name == "eval" {
         interpret_action_expr(&first)
+            .map_err(|error| failure(name, &LoadError::Interpret(error), span))?
     } else {
-        let first_span = first.span();
-        let wrapped = SExpr::List(
-            vec![
-                SExpr::Atom(Atom::Symbol("assert".to_owned()), first_span),
-                first,
-            ],
-            first_span,
-        );
-        interpret_action_expr(&wrapped)
-    }
-    .map_err(LoadError::Interpret);
-    let module = dynamic_module(ctx);
-    let prepared =
-        expression.and_then(|expression| ctx.engine.prepare_eval_expression(&expression, module));
-    match prepared {
-        Ok(expression) => eval_detached(ctx, module, &std::sync::Arc::new(expression)),
-        Err(error) => match relation_notice(&error).filter(|_| name != "eval") {
-            Some(notice) => {
+        // As in CLIPS, a fact whose relation is refused gives a notice and FALSE,
+        // and is not an evaluation error.
+        match read_fact(ctx.engine, first, module) {
+            Ok(fact) => fact,
+            Err(RejectedFact::Relation(notice)) => {
                 evaluator::notice(ctx, notice);
-                Ok(boolean(ctx, false))
+                return Ok(boolean(ctx, false));
             }
-            None => Err(failure(name, &error, span)),
-        },
-    }
+            Err(RejectedFact::Syntax(error)) => {
+                return Err(failure(name, &LoadError::Interpret(error), span))
+            }
+        }
+    };
+    let expression = ctx
+        .engine
+        .prepare_eval_expression(&expression, module)
+        .map_err(|error| failure(name, &error, span))?;
+    eval_detached(ctx, module, &std::sync::Arc::new(expression))
 }
 
-/// The notice that CLIPS prints for a fact whose relation it refuses. An
-/// `assert-string` of such a fact is no evaluation error and returns FALSE.
-fn relation_notice(error: &LoadError) -> Option<String> {
-    let message = match error {
-        LoadError::Interpret(error) => error.message.as_str(),
-        LoadError::Compile(message) => message.as_str(),
-        _ => return None,
+/// Why `assert-string` does not evaluate a fact.
+enum RejectedFact {
+    /// CLIPS does not allow the relation, and prints this.
+    Relation(String),
+    Syntax(InterpretError),
+}
+
+/// Read the text of a fact as an `assert` of it. Its relation comes before any
+/// error in its fields.
+fn read_fact(engine: &Engine, fact: SExpr, module: ModuleId) -> Result<ActionExpr, RejectedFact> {
+    let qualified = || {
+        RejectedFact::Relation("\n[MODULDEF1] Illegal use of the module specifier.\n".to_owned())
     };
-    if message.contains("[MODULDEF1]") {
-        return Some("\n[MODULDEF1] Illegal use of the module specifier.\n".to_owned());
+    let span = fact.span();
+    let relation = fact
+        .as_list()
+        .and_then(|fields| fields.first()?.as_symbol());
+    if relation.is_some_and(|name| engine.refuses_qualifier(name, module)) {
+        return Err(qualified());
     }
-    // CLIPS breaks this line.
-    let (start, end) = message.split_once(" has special meaning and ")?;
-    let (_, symbol) = start.split_once("[PATTERN1] The symbol ")?;
-    Some(format!(
-        "\n[PATTERN1] The symbol {symbol} has special meaning\nand {end}\n"
-    ))
+    let assert = SExpr::Atom(Atom::Symbol("assert".to_owned()), span);
+    let expression =
+        interpret_action_expr(&SExpr::List(vec![assert, fact], span)).map_err(|error| {
+            if error.kind == InterpretErrorKind::ReservedName {
+                // CLIPS breaks this line.
+                let text = error.message.replace(" meaning and ", " meaning\nand ");
+                RejectedFact::Relation(format!("\n{text}\n"))
+            } else {
+                RejectedFact::Syntax(error)
+            }
+        })?;
+    // The fields may assert facts of their own.
+    if engine.asserts_refused_qualifier(&expression, module) {
+        return Err(qualified());
+    }
+    Ok(expression)
 }
 
 /// Evaluate prepared `eval`/`assert-string` source in a fresh local scope.

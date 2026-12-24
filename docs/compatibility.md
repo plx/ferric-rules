@@ -178,7 +178,9 @@ As in CLIPS, neither a relation nor a deftemplate can be named `and`, `or`, `not
 `test`, `exists`, `forall`, `logical` or `object` (`[PATTERN1]`), and an ordered
 relation has no module: `(assert (MAIN::item 9))` is refused in facts and patterns
 (`[MODULDEF1]`). Both errors reject the construct and stop `load-facts`, while
-`assert-string` prints the notice and returns `FALSE`.
+`assert-string` prints the notice and returns `FALSE`. The same goes for the
+qualified name of a deftemplate that the module cannot see, except that the error
+for a construct or a fact file says so instead of `[MODULDEF1]`.
 
 As in CLIPS, every fact of an `assert` command is parsed before any is
 asserted. A statically invalid field (an unknown function, an unknown slot, or

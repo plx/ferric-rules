@@ -741,6 +741,9 @@ it: for `parse_sexprs` and `lex` it is a symbol character.
 `foreach`: whether the loop was written with that name, which its errors now use.
 Snapshots do not contain it.
 
+`InterpretErrorKind` has a new variant, `ReservedName`, for a relation or deftemplate
+with the name of a conditional element. Exhaustive matches must handle it.
+
 In the parser, `Token` and `Connective` lost `Colon`, `Equals` and `LeftArrow` /
 `Assign`; these tokens are now `Symbol`s. A name such as `?x:n` is one
 `SingleVar` atom instead of three atoms.

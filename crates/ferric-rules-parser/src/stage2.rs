@@ -735,6 +735,9 @@ pub enum InterpretErrorKind {
     InvalidStructure,
     /// S-expression list nesting exceeded the shared parser safety limit.
     NestingDepthExceeded,
+    /// The name of a conditional element, or `object`, names a relation or a
+    /// deftemplate.
+    ReservedName,
 }
 
 impl InterpretError {
@@ -1926,7 +1929,7 @@ fn reject_reserved_name(name: &str, role: &str, span: Span) -> Result<(), Interp
             "[PATTERN1] The symbol {name} has special meaning and may not be used as {role}."
         ),
         span,
-        kind: InterpretErrorKind::InvalidStructure,
+        kind: InterpretErrorKind::ReservedName,
         suggestions: Vec::new(),
     })
 }
@@ -6246,6 +6249,7 @@ mod tests {
             ] {
                 let errors = interpret_source_inner(&source).errors;
                 assert_eq!(errors.len(), 1, "{source}");
+                assert_eq!(errors[0].kind, InterpretErrorKind::ReservedName, "{source}");
                 assert_eq!(
                     errors[0].message,
                     format!(
