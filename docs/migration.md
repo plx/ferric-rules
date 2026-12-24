@@ -495,7 +495,9 @@ all of them.
 A test CE that compares a field of the pattern before it with a variable of an
 earlier pattern, such as `(a ?x) (b ?y) (test (> ?y ?x))`, now runs as a native
 comparison, like the constraint `?y&:(> ?y ?x)`. The diagnostic of an error in it
-therefore no longer ends in a location such as `at line 1:33`.
+therefore no longer ends in a location such as `at line 1:33`. The error of a native
+comparison names the function that the source has, also in a constraint such as
+`?y&:(> ?x ?y)`, for which it named `<`, and `-` for a subtraction.
 
 A test CE after a `not` or `exists` runs again when what decided the condition goes
 or, as long as the test fails, for every further fact that could decide it. A test
@@ -531,6 +533,8 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
 - In a `SequencePattern` of a template, `SlotIndex::Ordered` selects a logical field, as
   for ordered facts, and `SlotIndex::Template` a slot of the fact. Slots that no split
   concerns need no segment.
+- `Comparison::exchanged` makes a comparison whose first argument is not the field, so
+  that an error names the function in the source.
 - `CompilableCondition::Predicate` holds a `MatchCondition` too, and
   `CompilableCondition::Exists` is new. Give an `exists` over several conditions
   as that instead of two nested `Ncc`.

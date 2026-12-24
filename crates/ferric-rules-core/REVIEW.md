@@ -47,6 +47,8 @@ regressions, and they rarely show up in a small test.
   - INTEGER sums wrap, and an offset stays on its own operand, because moving it
     changes how FLOATs round;
   - every function but `eq` is true for NaN;
+  - an error names the function in the source, and the first of its arguments that is
+    no number. A comparison with the field on the right is `Comparison::exchanged`;
   - `NotEqual` is not `!Equal`: a call that is an error, such as a sum with a
     non-numeric operand, is `TestOutcome::Error` for both, and `Void` operands
     fail both.

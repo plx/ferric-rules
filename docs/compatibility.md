@@ -464,8 +464,8 @@ meet (`patterns/488_*`), once for all rules that share the join.
 Ferric runs simple comparisons as native tests, with the result that calling
 the function would give. A native test replaces one call of `eq`, `neq`, `<>`,
 `!=`, `<`, `>`, `<=` or `>=` between the constrained field and a literal or a
-variable. Either variable may have one INTEGER literal added or subtracted, as in
-`(> (+ ?x 1) ?min)`, and a return-value constraint such as `=(- ?min 1)` is an
+variable. Either variable may have one INTEGER literal above 0 added or subtracted, as
+in `(> (+ ?x 1) ?min)`, and a return-value constraint such as `=(- ?min 1)` is an
 `eq` of that kind. Every other expression is evaluated as a call.
 
 As in CLIPS, `eq`, `neq` and `=(...)` distinguish the types, so

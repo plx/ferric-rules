@@ -31,13 +31,14 @@ const VALUES: [&str; 18] = [
 const FUNCTIONS: [&str; 8] = ["eq", "neq", "<>", "!=", "<", ">", "<=", ">="];
 
 /// The operands of `variable` that native tests read directly.
-fn operands(variable: &str) -> [String; 5] {
+fn operands(variable: &str) -> [String; 6] {
     [
         variable.to_owned(),
         format!("(+ {variable} 1)"),
         format!("(+ 1 {variable})"),
         format!("(- {variable} 1)"),
-        format!("(+ {variable} -9223372036854775808)"),
+        format!("(+ {variable} 9223372036854775807)"),
+        format!("(- {variable} 9223372036854775807)"),
     ]
 }
 
@@ -292,7 +293,10 @@ fn calls_that_native_tests_cannot_reproduce_stay_calls() {
         // `(+ ?x 0)` is an error for a value that is no number.
         "(neq (+ ?y 0) ?x)",
         "(neq (- ?y 0) ?x)",
-        // The literal has no INTEGER opposite.
+        // The sign of an offset tells an error whether to name `+` or `-`.
+        "(> (+ ?y -1) ?x)",
+        "(<= (+ -9223372036854775808 ?y) ?x)",
+        "(neq (- ?y -1) ?x)",
         "(> (- ?y -9223372036854775808) ?x)",
         "(> (+ ?y 0.5) ?x)",
         // `str-compare` takes any lexeme and `=` is no symbol.

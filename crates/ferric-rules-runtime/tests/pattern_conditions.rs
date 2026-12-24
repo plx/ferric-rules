@@ -139,6 +139,33 @@ fn an_error_names_its_rules_and_does_not_fail_a_host_call() {
     engine.debug_assert_consistency();
 }
 
+/// A comparison is an error of the function that the rule calls, wherever the field
+/// stands in the call.
+#[test]
+fn an_error_names_the_function_in_the_source() {
+    for (condition, function) in [
+        ("(b ?y&:(> ?x ?y))", ">"),
+        ("(b ?y&:(> ?y ?x))", ">"),
+        ("(b ?y) (test (> ?x ?y))", ">"),
+        ("(b ?y) (test (<= ?x ?y))", "<="),
+        ("(b ?y&:(< 1 ?y))", "<"),
+        ("(b ?y&:(>= ?x (+ ?y 1)))", "+"),
+        ("(b ?y&:(eq (- ?y 1) ?x))", "-"),
+        ("(b =(- ?x 1))", "-"),
+        ("(b ?y&:(> (+ ?x 1) ?y))", ">"),
+        ("(b ?y&:(> (+ ?y -1) ?x))", "+"),
+        ("(b ?y&:(!= ?x ?y))", "<>"),
+    ] {
+        let mut engine = load(&format!("(defrule r (a ?x) {condition} =>)"));
+        let first = if condition.contains("=(-") { "s" } else { "1" };
+        engine.load_str(&format!("(assert (a {first}))")).unwrap();
+        engine.load_str("(assert (b s))").unwrap();
+        let error = engine.action_diagnostics()[0].to_string();
+        let expected = format!("type error in `{function}`: expected INTEGER or FLOAT, got SYMBOL");
+        assert!(error.contains(&expected), "{condition}: {error}");
+    }
+}
+
 #[test]
 fn an_error_names_all_rules_that_share_the_condition() {
     for (one, two, fact) in [

@@ -5297,7 +5297,7 @@ impl Engine {
                 (slot, right, comparison)
             }
             (None, Some(&slot)) => {
-                let comparison = Comparison::new(op.swapped(), right_offset, left_offset);
+                let comparison = Comparison::exchanged(op, right_offset, left_offset);
                 (slot, left, comparison)
             }
             _ => return Ok(false),
@@ -6075,7 +6075,7 @@ impl Engine {
             return self.lower_field_comparison(slot, comparison, right, tests, rule_variables);
         }
         if let Some(offset) = self.field_offset(&right, slot, own)? {
-            let comparison = |other| Comparison::new(op.swapped(), offset, other);
+            let comparison = |other| Comparison::exchanged(op, offset, other);
             return self.lower_field_comparison(slot, comparison, left, tests, rule_variables);
         }
         Ok(false)
@@ -6179,7 +6179,8 @@ impl Engine {
     /// Read an operand that needs no evaluator: a literal, a variable, or one
     /// addition or subtraction of an INTEGER literal, to a variable or to
     /// another literal. Longer sums stay calls, because folding their literals
-    /// would change how FLOATs round.
+    /// would change how FLOATs round. So do those with a literal below 0, since the
+    /// sign of the offset tells an error which function it was.
     fn comparison_operand(expr: &SExpr) -> Option<ComparisonOperand> {
         if let Some(atom) = expr.as_atom() {
             return Some(match atom {
@@ -6206,8 +6207,12 @@ impl Engine {
         };
         let (name, offset) = match (function.as_symbol()?, first.as_atom()?, second.as_atom()?) {
             ("+", Atom::SingleVar(name), Atom::Integer(value))
-            | ("+", Atom::Integer(value), Atom::SingleVar(name)) => (name, *value),
-            ("-", Atom::SingleVar(name), Atom::Integer(value)) => (name, value.checked_neg()?),
+            | ("+", Atom::Integer(value), Atom::SingleVar(name))
+                if *value > 0 =>
+            {
+                (name, *value)
+            }
+            ("-", Atom::SingleVar(name), Atom::Integer(value)) if *value > 0 => (name, -value),
             (function @ ("+" | "-"), Atom::Integer(first), Atom::Integer(second)) => {
                 let value = if function == "+" {
                     first.checked_add(*second)
@@ -6218,8 +6223,7 @@ impl Engine {
             }
             _ => return None,
         };
-        // `(+ ?x 0)` still rejects a value that is no number.
-        (offset != 0).then(|| ComparisonOperand::Variable {
+        Some(ComparisonOperand::Variable {
             name: name.clone(),
             offset,
         })
