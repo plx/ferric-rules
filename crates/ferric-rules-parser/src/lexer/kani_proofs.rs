@@ -7,24 +7,20 @@
 //! `lex_first` and `lex_at` on concrete sources (with a symbolic start line
 //! and column for `lex_at`). The independent specifications are: a
 //! line/column count from the documented line-ending rule (CR, LF and CRLF
-//! each end one line, lexer.rs:311 and docs/compatibility.md; a column
+//! each end one line, lexer.rs:288 and docs/compatibility.md; a column
 //! counts characters); CLIPS 6.30's symbol characters (printable ASCII
 //! except `<"()&|~;`, as documented for
 //! `numeric_scanner::is_symbol_continuation`); CLIPS 6.30 `ScanString`'s
-//! escape rule (a backslash makes the next character literal, as lexer.rs:355
+//! escape rule (a backslash makes the next character literal, as lexer.rs:332
 //! and docs/compatibility.md document); and declarative maximal-munch
 //! descriptions of each token.
 //!
-//! Character predicates:
-//! - `is_symbol_char_on_ascii_is_clips_minus_four_plus_less_than`: on ASCII,
-//!   `is_symbol_char` (and `is_symbol_start`) accepts exactly CLIPS's symbol
-//!   characters minus `,`, `` ` ``, `?` and `:`, plus `<` (83 characters)
-//!   [all 128, enumerated].
-//! - `is_symbol_char_off_ascii_examples`: off ASCII it follows
-//!   `char::is_alphanumeric`: `é`, `中`, `²` accepted; U+00A0, `€`, `😀`
-//!   rejected [six concrete characters].
-//! - `is_bracket_symbol_char_matches_doc`: `is_bracket_symbol_char` is
-//!   exactly its documentation [every `char`].
+//! Character predicate:
+//! - `is_symbol_char_on_ascii_is_clips`: on ASCII, `is_symbol_char` accepts
+//!   exactly CLIPS's symbol characters (86 of them) [all 128, enumerated].
+//! - `is_symbol_char_off_ascii_accepts_every_character`: off ASCII it accepts
+//!   everything, as CLIPS accepts every byte of a UTF-8 sequence [every
+//!   non-ASCII `char`].
 //!
 //! Token methods. Besides its own property, each harness checks that exactly
 //! one token (or error) is emitted and that its span runs from the start
@@ -51,22 +47,21 @@
 //!   [`"\c"` and `"c"` for `c` in `n`, `t`, `r`, `"`, `\`, `q`, `a`, LF, CR,
 //!   space, `é`; concrete].
 //! - `lex_variable_reads_single_names`, `lex_variable_reads_global_names`,
-//!   `lex_multivar_reads_names`: a variable's name is exactly the source
-//!   text it spans, made of symbol characters, stops before `<-`, is
-//!   maximal, and (globals) ends at a closing `*` and takes at most one `::`
-//!   module separator after a non-empty name [the templates `?ca`, `?a<c`,
-//!   `?*acb*`, `?*a:cb`, `$?a<c` for every `c` in a letter, `*`, `:`, `<`,
-//!   `-`, space, `é`; concrete].
+//!   `lex_variable_reads_multifield_names`: a name starts with a letter, a
+//!   non-ASCII character or `*`, and is then the maximal run of symbol
+//!   characters; after anything else the `?` or `$?` is a token of its own,
+//!   with an empty name. `?` before a run that starts and ends with `*`, two
+//!   characters at least, is the global of the text in between [the templates
+//!   `?ca`, `?a<c`, `?*acb*`, `?*a:cb`, `$?ca` and `$?a<c` for every `c` in a
+//!   letter, `*`, `:`, `<`, `-`, space, `é`; concrete].
 //! - `lex_symbol_spelling_is_the_maximal_source_text`: a symbol's spelling
-//!   is exactly the source text, made of symbol characters and `::`
-//!   separators followed by a symbol character, and maximal; a
-//!   `[`-prefixed token is the maximal run of bracket characters and is the
-//!   `InstanceName` of the text between the brackets exactly when longer
-//!   than two bytes and closed by `]` [the templates `a:cb` and `[a]c` for
-//!   the same seven characters; concrete].
+//!   is exactly the source text, its first character and the maximal run of
+//!   symbol characters after it, and is the `InstanceName` of the text between
+//!   the brackets exactly when it is longer than two bytes, starts with `[` and
+//!   ends with `]` [the templates `a:cb`, `[a]c` and `<c` for the same seven
+//!   characters; concrete].
 //! - `lex_variable_and_symbol_boundaries`: the cases those templates miss:
-//!   `?*::b*` (no separator before a name), `?*a::b::c*` (at most one
-//!   separator in a global), `a::b::c` (any number in a symbol) and `[]`
+//!   `?*`, `?**`, `?*a*b*`, `?*a*b`, `$?*a*`, `a::b::c`, `M::`, `=?x` and `[]`
 //!   (a `Symbol`, not an empty `InstanceName`) [concrete].
 //!
 //! Whole sources:
@@ -87,7 +82,7 @@
 //!   spans are exactly the byte ranges written by hand from the token
 //!   grammar, and the source text under each span, lexed on its own, is
 //!   exactly that token, so no token depends on context outside its span
-//!   [the concrete sources `?x<-$?y`, `(=&|~:)`, `?*M::g* [i] =>` and
+//!   [the concrete sources `?x<-($?y`, `(=&|~:)`, `?*M::g* [i] =>` and
 //!   `"a\"\n" 1st -7`].
 //! - `lex_reports_unterminated_strings_in_bounds` [concrete sources].
 //! - `lex_at_shifts_positions_by_the_start`: `lex_at` equals `lex` with
@@ -117,14 +112,6 @@
 //!    (CLIPS: 1). The lexer now follows `ScanString`
 //!    (`lex_string_matches_clips_scanstring`).
 //!
-//! Documented difference (kept on purpose: module separators, variables
-//! and `<-` / `<=` depend on it): the symbol-character characterization
-//! above differs from CLIPS 6.30 and from Ferric's own CLIPS field scanner:
-//! `a<b` is one symbol in source but two fields for `(explode$ "a<b")`,
-//! while `a,b`, `a:b`, `a?b` and `a` U+00A0 `b` are one field for
-//! `explode$` but, in source, a lexical error, a `Colon` token, a variable,
-//! and a lexical error. docs/compatibility.md lists the difference.
-//!
 //! Gaps (measured): `lex` on two symbolic characters ran out of the 7 GB
 //! budget. Any symbolic character can reach `lex_number`, whose
 //! `scan_number` calls `str::parse::<f64>` (see
@@ -133,8 +120,8 @@
 //! neither for alphabets that avoid them (building each byte from `match`
 //! arms that assign constants did not prune `scan_number`'s float branch
 //! either; see numeric_scanner/kani_proofs.rs). So the dispatcher `lex_until`
-//! itself (its whitespace, delimiter and operator arms, the `=`/`<`/`$`
-//! look-ahead, the `first_only` depth logic) is checked only on the
+//! itself (its whitespace, delimiter and connective arms, the `$?`
+//! look-ahead, the byte order mark, the `first_only` depth logic) is checked only on the
 //! concrete sources above, which hold no form feed, NUL or ETX (whitespace
 //! and end of source; unit tests in lexer.rs cover them) and stay far below
 //! `MAX_SOURCE_TOKENS` and `MAX_SYNTAX_ERRORS` (unit tests in lexer.rs lower
@@ -148,10 +135,9 @@
 //! `String`, and reading even one byte of the decoded heap buffer with a
 //! symbolic input ran out of memory, so escape decoding is checked on 11
 //! concrete samples. Variables and symbols are checked on concrete samples
-//! only: with any symbolic character (even one ASCII byte in `?ca`),
-//! `is_symbol_char` sends CBMC through the Unicode tables behind
-//! `char::is_alphanumeric` and ran out of memory, as did `lex_multivar` on
-//! two symbolic bytes. Multi-byte characters inside tokens are covered only
+//! only: symbolic characters ran out of memory when the character predicate
+//! read the Unicode tables behind `char::is_alphanumeric`. It no longer does,
+//! and symbolic templates have not been tried again. Multi-byte characters inside tokens are covered only
 //! by `é` in the samples and concrete sources and by
 //! `advance`/`skip_comment`; the lexer's character iterator is checked
 //! against its position only in those two harnesses (peeking it in the
@@ -196,7 +182,7 @@ fn as_source(bytes: &[u8]) -> &str {
 }
 
 /// Independent line/column count at byte `offset` of `bytes`, from the
-/// lexer's line-ending rule (CR, LF and CRLF each end one line: lexer.rs:311
+/// lexer's line-ending rule (CR, LF and CRLF each end one line: lexer.rs:288
 /// "CRLF is one line ending", docs/compatibility.md "Comments end at CR or
 /// LF, including files that use CR-only line endings"): the line is 1 plus
 /// the number of line endings before `offset`; the column is 1 plus the
@@ -256,80 +242,52 @@ fn spec_clips_symbol_ascii(c: char) -> bool {
     c.is_ascii_graphic() && !matches!(c, '<' | '"' | '(' | ')' | '&' | '|' | '~' | ';')
 }
 
-/// Ferric's ASCII symbol characters: CLIPS's, minus `,`, `` ` ``, `?` and
-/// `:` (variables and the `Colon` token), plus `<`.
-fn spec_ferric_symbol_ascii(c: char) -> bool {
-    (spec_clips_symbol_ascii(c) && !matches!(c, ',' | '`' | '?' | ':')) || c == '<'
-}
-
-/// `is_symbol_char` restricted to the harness alphabets: the ASCII
-/// characterization above, and `é` (alphabetic).
+/// CLIPS's symbol characters: the ASCII ones above, and every other character,
+/// since CLIPS accepts every byte of a UTF-8 sequence.
 fn spec_symbol_char(c: char) -> bool {
-    if c.is_ascii() {
-        spec_ferric_symbol_ascii(c)
-    } else {
-        c == 'é'
-    }
+    !c.is_ascii() || spec_clips_symbol_ascii(c)
+}
+
+/// Whether CLIPS 6.30 `GetToken` starts the name of a variable at `c`:
+/// `isalpha`, a UTF-8 sequence, or `*`.
+fn spec_name_start(c: char) -> bool {
+    matches!(c, 'a'..='z' | 'A'..='Z' | '*') || !c.is_ascii()
 }
 
 // ---------------------------------------------------------------------------
-// Character predicates.
+// Character predicate.
 // ---------------------------------------------------------------------------
 
-/// On ASCII, `is_symbol_char` (and `is_symbol_start`, which delegates to it)
-/// accepts exactly CLIPS 6.30's printable non-delimiter characters except
-/// `,`, `` ` ``, `?` and `:`, plus `<`; no control character, space, or
-/// other delimiter. This characterizes where Ferric's symbols diverge from
-/// CLIPS (see the module doc). The 128 characters are enumerated with a
-/// concrete counter: with a symbolic character, CBMC unrolls the Unicode
-/// table search behind `char::is_alphanumeric` (1519 entries) even though
-/// ASCII never reaches it.
+/// On ASCII, `is_symbol_char` accepts exactly CLIPS 6.30's printable
+/// non-delimiter characters; no control character or space.
 #[kani::proof]
 #[kani::unwind(130)]
-fn is_symbol_char_on_ascii_is_clips_minus_four_plus_less_than() {
+fn is_symbol_char_on_ascii_is_clips() {
     let mut accepted = 0;
     let mut b: u8 = 0;
     while b < 0x80 {
         let c = char::from(b);
         let actual = is_symbol_char(c);
-        assert_eq!(actual, spec_ferric_symbol_ascii(c));
-        assert_eq!(is_symbol_start(c), actual);
+        assert_eq!(actual, spec_clips_symbol_ascii(c));
         if actual {
             accepted += 1;
         }
         b += 1;
     }
-    // 62 alphanumerics and 21 punctuation characters.
-    assert_eq!(accepted, 83);
+    // 62 alphanumerics and 24 punctuation characters.
+    assert_eq!(accepted, 86);
 }
 
-/// Off ASCII, `is_symbol_char` accepts exactly the Unicode alphanumerics:
-/// `é`, `中` and `²` are symbol characters; `U+00A0`, `€` and `😀` are not,
-/// although CLIPS 6.30 accepts every UTF-8 byte in a symbol.
+/// Off ASCII, `is_symbol_char` accepts every `char`, U+00A0 and the characters
+/// whose code point is no byte of UTF-8 included.
 #[kani::proof]
-#[kani::unwind(1600)]
-fn is_symbol_char_off_ascii_examples() {
-    assert!(is_symbol_char('é'));
-    assert!(is_symbol_char('中'));
-    assert!(is_symbol_char('²'));
-    assert!(!is_symbol_char('\u{a0}'));
-    assert!(!is_symbol_char('€'));
-    assert!(!is_symbol_char('😀'));
-}
-
-/// `is_bracket_symbol_char` is exactly its documentation: every non-ASCII
-/// character and every printable ASCII character except the CLIPS
-/// delimiters `<"()&|~;` (space is not printable in `is_ascii_graphic`'s
-/// sense and is a delimiter), for every `char`.
-#[kani::proof]
-fn is_bracket_symbol_char_matches_doc() {
+fn is_symbol_char_off_ascii_accepts_every_character() {
     let c: char = kani::any();
-    let actual = is_bracket_symbol_char(c);
-    assert_eq!(actual, !c.is_ascii() || spec_clips_symbol_ascii(c));
-    kani::cover!(actual && c == '?');
-    kani::cover!(actual && c == '\u{a0}');
-    kani::cover!(!actual && c == ' ');
-    kani::cover!(!actual && c == ';');
+    kani::assume(!c.is_ascii());
+    assert!(is_symbol_char(c));
+    kani::cover!(c == '\u{a0}');
+    kani::cover!(c == '\u{ff}');
+    kani::cover!(c == '\u{10ffff}');
 }
 
 // ---------------------------------------------------------------------------
@@ -375,7 +333,7 @@ fn comment_byte(b: u8) -> bool {
     matches!(b, b'a' | b' ' | b';' | b'"' | b'\n' | b'\r') || E_ACUTE.contains(&b)
 }
 
-/// After the dispatcher consumes `;` (lexer.rs:175), `skip_comment` stops at
+/// After the dispatcher consumes `;` (lexer.rs:179), `skip_comment` stops at
 /// the first CR or LF (which it leaves for the dispatcher) or at the end of
 /// input, emits nothing, and keeps the position consistent [every valid
 /// 5-byte source starting with `;` over the alphabet].
@@ -487,7 +445,7 @@ fn any_ascii_byte() -> u8 {
 }
 
 /// Runs `lex_string` on `source` (which starts with `"`, the dispatcher's
-/// precondition at lexer.rs:182) and checks the outcome against the oracle:
+/// precondition at lexer.rs:187) and checks the outcome against the oracle:
 /// a terminated literal yields one `String` token with the decoded content,
 /// spanning the opening through the closing quote; an unterminated one
 /// yields one `UnterminatedString` error spanning to the end of input;
@@ -628,30 +586,13 @@ fn symbol_char_at(bytes: &[u8], i: usize) -> bool {
     char_at(bytes, i).is_some_and(|(c, _)| spec_symbol_char(c))
 }
 
-/// Whether the source has `<-` at byte `i`.
-fn arrow_at(bytes: &[u8], i: usize) -> bool {
-    i + 1 < bytes.len() && bytes[i] == b'<' && bytes[i + 1] == b'-'
-}
-
-/// Whether the source has a module separator `::` followed by a symbol
-/// character at byte `i`.
-fn separator_at(bytes: &[u8], i: usize) -> bool {
-    i + 2 < bytes.len() && bytes[i] == b':' && bytes[i + 1] == b':' && symbol_char_at(bytes, i + 2)
-}
-
-/// Checks the name of a single-field or multi-field variable that starts at
-/// byte `name_start` and whose span ends at `end`: it is exactly the source
-/// bytes in between, made of symbol characters with no `<-` starting inside,
-/// and maximal (the next character is not a symbol character, or starts
-/// `<-`).
-fn check_variable_name(bytes: &[u8], name: &str, name_start: usize, end: usize) {
-    assert!(bytes_equal(name.as_bytes(), &bytes[name_start..end]));
-    let mut i = name_start;
-    while i < end {
-        assert!(symbol_char_at(bytes, i) && !arrow_at(bytes, i));
+/// The end of the maximal run of symbol characters that starts at byte `start`.
+fn spec_symbol_run_end(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    while symbol_char_at(bytes, i) {
         i += char_at(bytes, i).map_or(1, |(_, w)| w);
     }
-    assert!(!symbol_char_at(bytes, end) || arrow_at(bytes, end));
+    i
 }
 
 /// Runs a token method on `source` and checks that it emits exactly one
@@ -675,49 +616,43 @@ fn lex_one<'a>(source: &'a str, method: fn(&mut Lexer<'a>)) -> (Lexer<'a>, usize
     (lexer, end)
 }
 
-/// `lex_variable` on `source` (which starts with `?`, the dispatcher's
-/// precondition at lexer.rs:186): one token from the start to the lexer's
-/// next character. `?*` starts a `GlobalVar` whose name is the span's text
-/// after `?*`, minus the closing `*` when there is one; that name has no
-/// `*` and at most one `::`, which follows a non-empty name and precedes a
-/// symbol character, and without a closing `*` it is maximal. Otherwise the
-/// token is a `SingleVar` whose name is the maximal run of symbol
-/// characters that stops before `<-`.
-fn check_variable(source: &str) -> usize {
+/// `lex_variable` on `source`, which starts with `?`, or with `$?` when
+/// `multiple` (the dispatcher's precondition at lexer.rs:191 and :192): one
+/// token from the start to the lexer's next character. If the character after
+/// the `?` starts a name, the name is the maximal run of symbol characters from
+/// there; otherwise it is empty and the token ends after the `?`. A run of two
+/// characters or more that starts and ends with `*` is, after a lone `?`, the
+/// `GlobalVar` of what is in between.
+fn check_variable(source: &str, multiple: bool) -> usize {
     let bytes = source.as_bytes();
-    let (lexer, end) = lex_one(source, Lexer::lex_variable);
+    let start = if multiple { 2 } else { 1 };
+    let (lexer, end) = if multiple {
+        lex_one(source, |lexer| lexer.lex_variable(true))
+    } else {
+        lex_one(source, |lexer| lexer.lex_variable(false))
+    };
+    let named = char_at(bytes, start).is_some_and(|(c, _)| spec_name_start(c));
+    let spec_end = if named {
+        spec_symbol_run_end(bytes, start)
+    } else {
+        start
+    };
+    assert_eq!(end, spec_end);
+    let starred = end >= start + 2 && bytes[start] == b'*' && bytes[end - 1] == b'*';
     match &lexer.tokens[0].token {
         Token::SingleVar(name) => {
-            assert!(bytes.len() < 2 || bytes[1] != b'*');
-            check_variable_name(bytes, name, 1, end);
+            assert!(!multiple && !starred);
+            assert!(bytes_equal(name.as_bytes(), &bytes[start..end]));
+        }
+        Token::MultiVar(name) => {
+            assert!(multiple);
+            assert!(bytes_equal(name.as_bytes(), &bytes[start..end]));
         }
         Token::GlobalVar(name) => {
-            assert!(bytes[1] == b'*');
-            let closed = end > 2 && bytes[end - 1] == b'*';
-            let name_end = if closed { end - 1 } else { end };
-            assert!(bytes_equal(name.as_bytes(), &bytes[2..name_end]));
-            let mut separators = 0;
-            let mut i = 2;
-            while i < name_end {
-                if bytes[i] == b':' {
-                    // `*` is a symbol character, so `?*a::*` is the name
-                    // `a::` (the separator then ends the name).
-                    assert!(i > 2 && i + 1 < name_end && separator_at(bytes, i));
-                    separators += 1;
-                    i += 2;
-                } else {
-                    assert!(bytes[i] != b'*' && symbol_char_at(bytes, i));
-                    i += char_at(bytes, i).map_or(1, |(_, w)| w);
-                }
-            }
-            assert!(separators <= 1);
-            if !closed {
-                let continues = symbol_char_at(bytes, end)
-                    || (separators == 0 && name_end > 2 && separator_at(bytes, end));
-                assert!(!continues);
-            }
+            assert!(!multiple && starred);
+            assert!(bytes_equal(name.as_bytes(), &bytes[start + 1..end - 1]));
         }
-        _ => panic!("lex_variable emits a SingleVar or a GlobalVar"),
+        _ => panic!("lex_variable emits a variable"),
     }
     std::mem::forget(lexer);
     end
@@ -726,10 +661,8 @@ fn check_variable(source: &str) -> usize {
 /// Characters substituted into the token templates: a letter, the
 /// characters with special roles in variables and symbols (`*`, `:`, `<`,
 /// `-`), space and `é`. The templates are lexed concretely, one per sample:
-/// with a symbolic character, `is_symbol_char` sends CBMC through the
-/// Unicode tables behind `char::is_alphanumeric`, which ran out of memory
-/// even for `?ca`; and about 30 concrete token lexes per harness already
-/// exhaust the memory budget, which bounds the samples and templates.
+/// about 30 concrete token lexes per harness already exhaust the memory
+/// budget, which bounds the samples and templates.
 const TOKEN_SAMPLES: [char; 7] = ['a', '*', ':', '<', '-', ' ', '\u{e9}'];
 
 /// `prefix`, then `c`, then `suffix`.
@@ -742,98 +675,62 @@ fn template(prefix: &str, c: char, suffix: &str) -> String {
 }
 
 /// `lex_variable` on `?ca` and `?a<c` for every `c` in `TOKEN_SAMPLES`
-/// (see `check_variable`): a name starts with a symbol character (`?*`
-/// starts a global), stops before `<-` and otherwise keeps `<`.
+/// (see `check_variable`): `:`, `<`, `-` and a space start no name, and `<`
+/// ends one.
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_variable_reads_single_names() {
     let mut i = 0;
     while i < TOKEN_SAMPLES.len() {
         let c = TOKEN_SAMPLES[i];
-        check_variable(&template("?", c, "a"));
-        check_variable(&template("?a<", c, ""));
+        check_variable(&template("?", c, "a"), false);
+        check_variable(&template("?a<", c, ""), false);
         i += 1;
     }
 }
 
 /// `lex_variable` on `?*acb*` and `?*a:cb` for every `c` in
-/// `TOKEN_SAMPLES` (see `check_variable`): `*` closes a global, a single
-/// `:` or another non-symbol character ends it unclosed, and `::` followed
-/// by a symbol character is a module separator.
+/// `TOKEN_SAMPLES` (see `check_variable`): only the last `*` closes a global,
+/// and a name without one is a local variable.
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_variable_reads_global_names() {
     let mut i = 0;
     while i < TOKEN_SAMPLES.len() {
         let c = TOKEN_SAMPLES[i];
-        check_variable(&template("?*a", c, "b*"));
-        check_variable(&template("?*a:", c, "b"));
+        check_variable(&template("?*a", c, "b*"), false);
+        check_variable(&template("?*a:", c, "b"), false);
         i += 1;
     }
 }
 
-/// `lex_multivar` on `source` (which starts with `$?`, the dispatcher's
-/// precondition at lexer.rs:190): one `MultiVar` token whose name is the
-/// maximal run of symbol characters that stops before `<-`.
-fn check_multivar(source: &str) -> usize {
-    let bytes = source.as_bytes();
-    let (lexer, end) = lex_one(source, Lexer::lex_multivar);
-    match &lexer.tokens[0].token {
-        Token::MultiVar(name) => check_variable_name(bytes, name, 2, end),
-        _ => panic!("lex_multivar emits a MultiVar"),
-    }
-    std::mem::forget(lexer);
-    end
-}
-
-/// `lex_multivar` on `$?a<c` for every `c` in `TOKEN_SAMPLES` (see
-/// `check_multivar`): the name stops before `<-` and otherwise keeps `<`.
+/// `lex_variable` on `$?ca` and `$?a<c` for every `c` in `TOKEN_SAMPLES`
+/// (see `check_variable`).
 #[kani::proof]
 #[kani::unwind(24)]
-fn lex_multivar_reads_names() {
+fn lex_variable_reads_multifield_names() {
     let mut i = 0;
     while i < TOKEN_SAMPLES.len() {
-        check_multivar(&template("$?a<", TOKEN_SAMPLES[i], ""));
+        let c = TOKEN_SAMPLES[i];
+        check_variable(&template("$?", c, "a"), true);
+        check_variable(&template("$?a<", c, ""), true);
         i += 1;
     }
 }
 
 /// `lex_symbol` on `source`, whose first character is one the dispatcher
-/// hands it (a symbol character or `[`: lexer.rs:193, 204, 216, 224): one
-/// token from the start to the lexer's next character. A `[`-prefixed
-/// token is the maximal run of bracket-symbol characters and is the
-/// `InstanceName` of the text between the brackets exactly when it is
-/// longer than two bytes and ends in `]`; any other token is the `Symbol`
-/// spelled exactly as the source text, made of symbol characters and `::`
-/// separators followed by a symbol character, and maximal.
+/// hands it (a symbol character or `<`: lexer.rs:202 and :203): one token from
+/// the start to the lexer's next character, which ends the maximal run of
+/// symbol characters after the first one. It is the `InstanceName` of the text
+/// between the brackets exactly when it is longer than two bytes, starts with
+/// `[` and ends in `]`; any other token is the `Symbol` spelled exactly as the
+/// source text.
 fn check_symbol(source: &str) -> usize {
     let bytes = source.as_bytes();
     let (lexer, end) = lex_one(source, Lexer::lex_symbol);
-    let bracketed = bytes[0] == b'[';
-    let instance = bracketed && end > 2 && bytes[end - 1] == b']';
-    if bracketed {
-        let mut i = 0;
-        while i < end {
-            let (c, w) = char_at(bytes, i).unwrap();
-            assert!(!c.is_ascii() || spec_clips_symbol_ascii(c));
-            i += w;
-        }
-        if let Some((c, _)) = char_at(bytes, end) {
-            assert!(c.is_ascii() && !spec_clips_symbol_ascii(c));
-        }
-    } else {
-        let mut i = 0;
-        while i < end {
-            if bytes[i] == b':' {
-                assert!(i + 2 < end && separator_at(bytes, i));
-                i += 2;
-            } else {
-                assert!(symbol_char_at(bytes, i));
-                i += char_at(bytes, i).map_or(1, |(_, w)| w);
-            }
-        }
-        assert!(!symbol_char_at(bytes, end) && !separator_at(bytes, end));
-    }
+    let first = char_at(bytes, 0).map_or(1, |(_, w)| w);
+    assert_eq!(end, spec_symbol_run_end(bytes, first));
+    let instance = bytes[0] == b'[' && end > 2 && bytes[end - 1] == b']';
     match &lexer.tokens[0].token {
         Token::InstanceName(name) => {
             assert!(instance);
@@ -849,11 +746,10 @@ fn check_symbol(source: &str) -> usize {
     end
 }
 
-/// `lex_symbol` on `a:cb` and `[a]c` for every `c` in `TOKEN_SAMPLES` (see
-/// `check_symbol`): a single `:` ends a symbol and `::` followed by a
-/// symbol character continues it; a bracket token runs on after `]`
-/// through bracket characters, as in CLIPS, and is an instance name only
-/// when it ends in `]`.
+/// `lex_symbol` on `a:cb`, `[a]c` and `<c` for every `c` in `TOKEN_SAMPLES`
+/// (see `check_symbol`): `:` continues a symbol, `<` starts one and ends the
+/// one before it, and a bracket token runs on after `]` and is an instance name
+/// only when it ends in `]`.
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_symbol_spelling_is_the_maximal_source_text() {
@@ -862,23 +758,28 @@ fn lex_symbol_spelling_is_the_maximal_source_text() {
         let c = TOKEN_SAMPLES[i];
         check_symbol(&template("a:", c, "b"));
         check_symbol(&template("[a]", c, ""));
+        check_symbol(&template("<", c, ""));
         i += 1;
     }
 }
 
-/// The boundaries the templates above never reach (the first, second and
-/// fourth were found by mutations the template harnesses did not detect):
-/// a global's module separator needs a non-empty name before it (`?*::b*`
-/// is the empty global `?*`), a global takes at most one separator
-/// (`?*a::b::c*` is `?*a::b`), a symbol takes any number (`a::b::c` is one
-/// symbol), and `[]` (two bytes) is a `Symbol`, not an empty
-/// `InstanceName` (see `check_variable` and `check_symbol`).
+/// The boundaries the templates above never reach: `?*` alone is a local
+/// variable, `?**` a global with an empty name, an inner `*` belongs to the
+/// name of a global and does not make one, `$?` never names a global, module
+/// separators and operators are symbol text, and `[]` (two bytes) is a
+/// `Symbol`, not an empty `InstanceName` (see `check_variable` and
+/// `check_symbol`).
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_variable_and_symbol_boundaries() {
-    assert_eq!(check_variable("?*::b*"), 2);
-    assert_eq!(check_variable("?*a::b::c*"), 6);
+    assert_eq!(check_variable("?*", false), 2);
+    assert_eq!(check_variable("?**", false), 3);
+    assert_eq!(check_variable("?*a*b*", false), 6);
+    assert_eq!(check_variable("?*a*b", false), 5);
+    assert_eq!(check_variable("$?*a*", true), 5);
     assert_eq!(check_symbol("a::b::c"), 7);
+    assert_eq!(check_symbol("M::"), 3);
+    assert_eq!(check_symbol("=?x"), 3);
     assert_eq!(check_symbol("[]"), 2);
 }
 
@@ -991,11 +892,11 @@ fn check_source_relexes(source: &str, bounds: &[(usize, usize)]) {
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_whole_source_rule_shape() {
-    check_whole_source("(r ?x<-$?y)");
+    check_whole_source("(r ?x<- $?y)");
 }
 
-/// `check_whole_source` on globals, instance names, `=>`, CRLF and every
-/// single-character operator: `?*M::g* [i] =>`, CRLF, `= &|~:`.
+/// `check_whole_source` on globals, instance names, `=>`, CRLF, every
+/// connective and the symbols `=` and `:`: `?*M::g* [i] =>`, CRLF, `= &|~:`.
 #[kani::proof]
 #[kani::unwind(24)]
 fn lex_whole_source_globals_and_operators() {
@@ -1023,12 +924,12 @@ fn lex_whole_source_nested_expression() {
 }
 
 /// `check_relex` on the variables of the rule-shaped source: `?x` stops
-/// before `<-`, and `$?y`.
+/// before `<-`, which stops before `(`, and `$?y`.
 #[kani::proof]
 #[kani::unwind(12)]
 fn lex_tokens_relex_variables() {
-    let bounds = [(0, 2), (2, 4), (4, 7)];
-    check_source_relexes("?x<-$?y", &bounds);
+    let bounds = [(0, 2), (2, 4), (4, 5), (5, 8)];
+    check_source_relexes("?x<-($?y", &bounds);
 }
 
 /// `check_relex` on a module-qualified global, an instance name and `=>`.
@@ -1039,8 +940,8 @@ fn lex_tokens_relex_globals_and_instances() {
     check_source_relexes("?*M::g* [i] =>", &bounds);
 }
 
-/// `check_relex` on parentheses and every single-character operator (`=`
-/// before a non-symbol character is `Equals`).
+/// `check_relex` on parentheses, every connective, and `=` and `:`, which are
+/// symbols that end at a delimiter.
 #[kani::proof]
 #[kani::unwind(12)]
 fn lex_tokens_relex_operators() {

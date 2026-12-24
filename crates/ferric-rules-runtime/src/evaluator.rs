@@ -1246,9 +1246,11 @@ fn query_error(name: &str, actual: impl Into<String>, span: Option<&SourceSpan>)
 
 pub(crate) fn valid_query_member(name: &str) -> bool {
     use ferric_rules_parser::{lex, FileId, Token};
-    !name.is_empty() && lex(&format!("?{name}"), FileId(0)).is_ok_and(|tokens| {
-        matches!(tokens.as_slice(), [token] if matches!(&token.token, Token::SingleVar(parsed) if parsed == name))
-    })
+    // The parser refuses a colon, which would hide the slot of `?member:slot`.
+    let one_name = |tokens: Vec<ferric_rules_parser::SpannedToken>| matches!(tokens.as_slice(), [token] if matches!(&token.token, Token::SingleVar(parsed) if parsed == name));
+    !name.is_empty()
+        && !name.contains(':')
+        && lex(&format!("?{name}"), FileId(0)).is_ok_and(one_name)
 }
 
 fn validate_query_predicate_body(
@@ -3050,10 +3052,6 @@ fn from_sexpr_inner(
                 ferric_rules_parser::SExpr::Atom(ferric_rules_parser::Atom::Symbol(s), _) => {
                     s.clone()
                 }
-                ferric_rules_parser::SExpr::Atom(
-                    ferric_rules_parser::Atom::Connective(connective),
-                    _,
-                ) => connective_to_function_name(*connective).to_string(),
                 other => {
                     return Err(EvalError::UnknownFunction {
                         name: format!("{other:?}"),
@@ -3167,18 +3165,6 @@ fn sexpr_atom_to_runtime(
                 column: span.start.column,
             }),
         }),
-    }
-}
-
-/// Map a parser connective to its corresponding builtin function name.
-fn connective_to_function_name(connective: ferric_rules_parser::Connective) -> &'static str {
-    match connective {
-        ferric_rules_parser::Connective::And => "and",
-        ferric_rules_parser::Connective::Or => "or",
-        ferric_rules_parser::Connective::Not => "not",
-        ferric_rules_parser::Connective::Equals => "=",
-        ferric_rules_parser::Connective::Colon => ":",
-        ferric_rules_parser::Connective::Assign => "<-",
     }
 }
 

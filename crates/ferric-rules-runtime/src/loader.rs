@@ -1388,7 +1388,7 @@ impl Engine {
             module,
             body.iter(),
             &parameters.cloned().collect(),
-            CheckedReads::Named,
+            CheckedReads::All,
         )
         .map_err(|undefined| undefined.into_error(construct))?;
         crate::callable_validation::validate_iterator_binds_with_templates(body, &|name| {
@@ -4939,15 +4939,6 @@ impl Engine {
                     };
                     Self::add_expression(test, None, key, slot, tests);
                 }
-                // Only `=(` starts a return-value constraint in CLIPS, which reads
-                // `~=?x` as `~` before the symbol `=?x`.
-                Constraint::ReturnValue(expr, span) if expr.as_list().is_none() => {
-                    return Err(Self::unsupported_constraint(
-                        "not",
-                        span,
-                        "`~=` requires a function call in parentheses",
-                    ));
-                }
                 Constraint::ReturnValue(expr, _) => self.translate_return_value_constraint(
                     constraint,
                     expr,
@@ -6634,8 +6625,10 @@ mod tests {
         assert_eq!(find_facts_by_relation(&engine, "min-answer").len(), 1);
     }
 
+    /// CLIPS reads `=?x` as a symbol, which no pair holds here, and not as a
+    /// return value of `?x`.
     #[test]
-    fn negated_return_value_constraint_filters_with_simple_variable_expression() {
+    fn an_equals_sign_before_a_variable_is_part_of_a_symbol() {
         let mut engine = new_utf8_engine();
         load_ok(
             &mut engine,
@@ -6655,8 +6648,8 @@ mod tests {
         engine.reset().unwrap();
 
         let run = run_to_completion(&mut engine);
-        assert_eq!(run.rules_fired, 1);
-        assert_eq!(find_facts_by_relation(&engine, "missing").len(), 1);
+        assert_eq!(run.rules_fired, 2);
+        assert_eq!(find_facts_by_relation(&engine, "missing").len(), 2);
     }
 
     #[test]

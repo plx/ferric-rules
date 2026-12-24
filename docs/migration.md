@@ -201,9 +201,8 @@ These used to load and fail, or silently never match, when they ran:
   `(modify 1 (n 2))` (`[TMPLTFUN1]`, `[ARGACCES5]`), or with a slot given twice
   (`[PRNTUTIL5]`). Bind the index to a variable first, or match the fact.
 
-- A `:` that touches a variable but forms no name that Ferric can read, such as
-  `(a ?x:(> ?x 1))`, which CLIPS rejects too, or `(a ?x:01)`. A pattern used to take
-  it for a second field and never match. Write `?x&:(> ?x 1)` for a predicate.
+- A `:` between a variable and a call, such as `(a ?x:(> ?x 1))`. A pattern used to
+  take it for a second field and never match. Write `?x&:(> ?x 1)` for a predicate.
 
 These used to load, and such rules could fire. CLIPS rejects them too:
 
@@ -689,6 +688,28 @@ it into several loads. A source with more than 1,000 syntax errors reports the
 first 1,000 and one final error. `ParseErrorKind` has two new variants for
 these, `TokenLimitExceeded` and `ErrorLimitExceeded`, which exhaustive matches
 must handle.
+
+## Pre-1.0 symbols and variables in source text
+
+Source text is now split into symbols and variables as CLIPS 6.30 does it (see
+[String / Symbol Functions](compatibility.md#string--symbol-functions)). `=`, `:`,
+`<-`, `,`, a backquote and `?` can be, or be part of, a symbol, and `load-facts`
+reads back every symbol that `save-facts` writes. Sources that relied on the
+earlier rules need changes:
+
+- `=?x` in a pattern is a symbol and no longer compares with `?x`. Write `?x`, or
+  `?y&:(eq ?y ?x)`.
+- `<` ends a symbol: `a<b` is `a` and `<b`. A variable name ends there too.
+- `?1`, `?_x` and `?-x` are the wildcard `?` followed by another field. Start the
+  name of a variable with a letter.
+- `?*a*b*` is one global. `?*a` is a local variable named `*a`, not a global.
+- `?` and `$?` are rejected as an argument, as a field of a fact, and as the name
+  of a parameter, a loop variable or a fact address.
+- `(& ...)`, `(| ...)` and `(~ ...)` no longer call `and`, `or` and `not`.
+
+In the parser, `Token` and `Connective` lost `Colon`, `Equals` and `LeftArrow` /
+`Assign`; these tokens are now `Symbol`s. A name such as `?x:n` is one
+`SingleVar` atom instead of three atoms.
 
 ## Pre-1.0 recoverable notices
 

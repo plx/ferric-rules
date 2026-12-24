@@ -310,13 +310,28 @@ fn a_variable_name_may_contain_several_colons() {
     ] {
         rejected(rule, &format!("Undefined variable {name} "));
     }
-    // CLIPS loads these. The error replaces a pattern of two fields.
-    for name in ["?x:01", "?x:1.5", "?x:?y"] {
-        rejected(
-            &format!("(defrule r (a {name}) =>)"),
-            "invalid variable name",
-        );
-    }
+    // Whatever follows a colon belongs to the name, in every place that names a
+    // variable. Only a query member may not have a colon in Ferric.
+    assert_eq!(
+        output(
+            r"(deffacts d (a 1 2 3 4))
+               (deffunction f (?p:1 $?q:n)
+                 (loop-for-count (?i:n 1 2) (printout t ?i:n))
+                 (progn$ (?e:f ?q:n) (printout t ?e:f ?e:f-index))
+                 (foreach ?g:h ?q:n (printout t ?g:h ?g:h-index))
+                 ?p:1)
+               (defmethod g ((?m:n INTEGER)) ?m:n)
+               (defrule r ?f:x <- (a ?x:01 ?x:1.5 ?x:?y ?x:+1) (not (b ?x:01)) =>
+                 (assert (b ?x:01))
+                 (printout t (f 7 u) (g 8) ?x:01 ?x:1.5 ?x:?y ?x:+1)
+                 (retract ?f:x))"
+        ),
+        "12u1u1781234"
+    );
+    rejected(
+        "(deffunction f () (any-factp ((?f:n p)) TRUE))",
+        "its name cannot contain a colon",
+    );
 }
 
 /// The calls that no native test replaces are checked in quantified patterns too.

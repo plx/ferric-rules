@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use ferric_rules_core::{
     AtomKey, ExpressionKey, ExpressionToken, FieldAccess, PatternNodeKey, PatternPath, Symbol,
 };
-use ferric_rules_parser::{Atom, Connective, Constraint, LiteralKind, SExpr};
+use ferric_rules_parser::{Atom, Constraint, LiteralKind, SExpr};
 
 use crate::engine::Engine;
 use crate::loader::LoadError;
@@ -439,11 +439,15 @@ impl PathBuilder<'_> {
     fn expression(&mut self, expression: &SExpr) -> Result<ExpressionKey, LoadError> {
         let items = match expression {
             SExpr::List(items, _) => items.as_slice(),
-            SExpr::Atom(atom, _) => return Ok(ExpressionKey::new(self.atom(atom)?)),
+            SExpr::Atom(atom, _) => {
+                return match self.member_slot(expression)? {
+                    Some(key) => Ok(key),
+                    None => Ok(ExpressionKey::new(self.atom(atom)?)),
+                };
+            }
         };
         let function = match items.first() {
             Some(SExpr::Atom(Atom::Symbol(name), _)) => name.clone(),
-            Some(SExpr::Atom(Atom::Connective(connective), _)) => connective.to_string(),
             _ => return Ok(ExpressionKey::list(self.expressions(items)?)),
         };
         let outer_locals = self.locals.len();
@@ -505,8 +509,7 @@ impl PathBuilder<'_> {
                     _ => (None, std::slice::from_ref(range)),
                 };
                 locals.push(counter.map(str::to_owned));
-                // `?fact:slot` is one bound.
-                if let [_] | [_, SExpr::Atom(Atom::Connective(Connective::Colon), _), _] = bounds {
+                if let [_] = bounds {
                     let start = ExpressionToken::Constant(AtomKey::Integer(1));
                     keys.push(ExpressionKey::new(start));
                 }
@@ -542,6 +545,27 @@ impl PathBuilder<'_> {
             Some(id) => Ok(ExpressionKey::new(ExpressionToken::Template(id))),
             None => self.expression(restriction),
         }
+    }
+
+    /// The slot that `?member:slot` reads in a query of `?member`.
+    fn member_slot(&mut self, expression: &SExpr) -> Result<Option<ExpressionKey>, LoadError> {
+        let Some((member, slot)) = variable(expression).and_then(|name| name.split_once(':'))
+        else {
+            return Ok(None);
+        };
+        let local = |local: &Option<String>| local.as_deref() == Some(member);
+        let Some(index) = self.locals.iter().rposition(local) else {
+            return Ok(None);
+        };
+        let slot = self.constant(&LiteralKind::Symbol(slot.to_owned()))?;
+        let operands = [
+            ExpressionToken::Local(index),
+            ExpressionToken::Constant(slot),
+        ];
+        Ok(Some(ExpressionKey::call(
+            crate::evaluator::COMPACT_FACT_SLOT_REF,
+            operands.map(ExpressionKey::new).into(),
+        )))
     }
 
     fn atom(&mut self, atom: &Atom) -> Result<ExpressionToken, LoadError> {

@@ -117,7 +117,7 @@ pub enum Atom {
     InstanceName(String),
 }
 
-/// Connective operators in CLIPS.
+/// Connective operators in CLIPS. `=`, `:` and `<-` are symbols.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Connective {
@@ -127,12 +127,6 @@ pub enum Connective {
     Or,
     /// `~` (not)
     Not,
-    /// `:` (colon)
-    Colon,
-    /// `=` (equals)
-    Equals,
-    /// `<-` (assign)
-    Assign,
 }
 
 impl std::fmt::Display for Connective {
@@ -141,9 +135,6 @@ impl std::fmt::Display for Connective {
             Self::And => "&",
             Self::Or => "|",
             Self::Not => "~",
-            Self::Colon => ":",
-            Self::Equals => "=",
-            Self::Assign => "<-",
         };
         f.write_str(symbol)
     }
@@ -386,9 +377,6 @@ impl Parser {
                 Token::Ampersand => Atom::Connective(Connective::And),
                 Token::Pipe => Atom::Connective(Connective::Or),
                 Token::Tilde => Atom::Connective(Connective::Not),
-                Token::Colon => Atom::Connective(Connective::Colon),
-                Token::Equals => Atom::Connective(Connective::Equals),
-                Token::LeftArrow => Atom::Connective(Connective::Assign),
             };
             (atom, span)
         };
@@ -526,9 +514,9 @@ mod tests {
 
     #[test]
     fn parse_connectives() {
-        let result = parse_sexprs("& | ~ : = <-", file());
+        let result = parse_sexprs("& | ~", file());
         assert!(result.errors.is_empty());
-        assert_eq!(result.exprs.len(), 6);
+        assert_eq!(result.exprs.len(), 3);
         assert!(matches!(
             result.exprs[0],
             SExpr::Atom(Atom::Connective(Connective::And), _)
@@ -540,18 +528,6 @@ mod tests {
         assert!(matches!(
             result.exprs[2],
             SExpr::Atom(Atom::Connective(Connective::Not), _)
-        ));
-        assert!(matches!(
-            result.exprs[3],
-            SExpr::Atom(Atom::Connective(Connective::Colon), _)
-        ));
-        assert!(matches!(
-            result.exprs[4],
-            SExpr::Atom(Atom::Connective(Connective::Equals), _)
-        ));
-        assert!(matches!(
-            result.exprs[5],
-            SExpr::Atom(Atom::Connective(Connective::Assign), _)
         ));
     }
 
@@ -630,7 +606,7 @@ mod tests {
                 .collect()
         };
         let quiet = format!(
-            "(a 9223372036854775807 -9223372036854775808 1e400 {big}.0 {big}x x{big} \"{big}\" ?{big}) ; {big}"
+            "(a 9223372036854775807 -9223372036854775808 1e400 {big}.0 {big}x x{big} \"{big}\" ?x{big}) ; {big}"
         );
         let result = parse_sexprs(&quiet, file());
         assert!(result.errors.is_empty());

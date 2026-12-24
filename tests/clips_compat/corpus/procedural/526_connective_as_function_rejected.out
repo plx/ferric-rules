@@ -1,0 +1,7 @@
+
+[EXPRNPSR1] A function name must be a symbol
+
+ERROR:
+(defrule MAIN::bad
+   =>
+   (printout t (|

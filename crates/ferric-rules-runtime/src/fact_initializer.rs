@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use ferric_rules_core::{Fact, OrderedFact, Symbol, TemplateFact, TemplateId, Value};
 use ferric_rules_parser::{
-    interpret_action_exprs, ActionExpr, Atom, Connective, FactBody, FactValue, FunctionCall, SExpr,
-    SlotType, Span,
+    interpret_action_exprs, ActionExpr, Atom, FactBody, FactValue, FunctionCall, SExpr, SlotType,
+    Span,
 };
 
 use crate::engine::{Engine, FactIdentity};
@@ -188,18 +188,12 @@ fn fact_expression(value: &FactValue, literal_only: bool) -> Result<ActionExpr, 
     }
 }
 
-/// Whether CLIPS takes a field of a `load-facts` file as a value. It reads `:`
-/// and `<-` there as symbols.
+/// Whether CLIPS takes a field of a `load-facts` file as a value. It refuses
+/// the `=` that would introduce an expression.
 fn is_literal(field: &SExpr) -> bool {
     match field.as_atom() {
-        Some(
-            Atom::Integer(_)
-            | Atom::Float(_)
-            | Atom::String(_)
-            | Atom::Symbol(_)
-            | Atom::InstanceName(_)
-            | Atom::Connective(Connective::Colon | Connective::Assign),
-        ) => true,
+        Some(Atom::Symbol(symbol)) => symbol != "=",
+        Some(Atom::Integer(_) | Atom::Float(_) | Atom::String(_) | Atom::InstanceName(_)) => true,
         Some(Atom::SingleVar(_) | Atom::MultiVar(_) | Atom::GlobalVar(_) | Atom::Connective(_))
         | None => false,
     }

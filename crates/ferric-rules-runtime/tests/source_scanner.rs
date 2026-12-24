@@ -395,3 +395,45 @@ fn source_strings_follow_the_field_scanner_backslash_rule() {
         Value::Integer(4)
     ));
 }
+
+/// CLIPS 6.30 loads the same facts from this file. `save-facts` writes these
+/// symbols as they are, so it must be able to read its own files.
+#[test]
+fn load_facts_reads_operator_symbols_and_save_facts_round_trips_them() {
+    let contents = "(b x : 1)\n(b y <- =?x)\n(<- M:: ::n a:b a?b a,b `)\n(p (x :) (y a<b))\n";
+    let (mut engine, _) = run_load_facts(contents, "(deftemplate p (slot x) (multislot y))");
+    assert_eq!(engine.get_output("t"), Some("TRUE\n"));
+    assert!(engine.action_diagnostics().is_empty());
+    let directory = tempfile::tempdir().unwrap();
+    let saved = directory.path().join("saved.fct");
+    let quoted = saved.to_str().unwrap().replace('\\', "/");
+    for _ in 0..2 {
+        engine
+            .eval_str(&format!("(save-facts \"{quoted}\")"))
+            .unwrap();
+        // The slot is two symbols, which are written apart.
+        assert_eq!(
+            std::fs::read_to_string(&saved).unwrap(),
+            format!("(initial-fact)\n{}", contents.replace("a<b", "a <b"))
+        );
+        engine.reset().unwrap();
+        engine
+            .eval_str(&format!("(load-facts \"{quoted}\")"))
+            .unwrap();
+    }
+}
+
+/// CLIPS skips the byte order mark of a file that it opens.
+#[test]
+fn a_byte_order_mark_before_a_source_is_skipped() {
+    let (engine, _) = run_load_facts("\u{feff}(a 1)", "");
+    assert_eq!(engine.find_facts("a").unwrap().len(), 1);
+    let mut engine = Engine::new(EngineConfig::utf8());
+    let loaded = engine.load_str("\u{feff}(deffacts seed (a 1))").unwrap();
+    assert!(loaded.warnings.is_empty());
+    let errors = engine.load_str("\u{feff}(deffacts)").unwrap_err();
+    assert!(
+        errors[0].to_string().contains("line 1, column 1"),
+        "{errors:?}"
+    );
+}

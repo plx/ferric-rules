@@ -1,0 +1,7 @@
+
+[EXPRNPSR2] Expected a constant, variable, or expression.
+
+ERROR:
+(defrule MAIN::bad
+   =>
+   (printout t ?

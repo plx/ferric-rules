@@ -490,6 +490,43 @@ mod tests {
             assert!(first(input).token.print_form().is_none());
         }
     }
+
+    /// The token this scanner reads where the source lexer reads `token`.
+    fn from_source(token: ferric_rules_parser::Token) -> FieldToken<'static> {
+        use ferric_rules_parser::Token;
+        let bytes = |text: String| Cow::Owned(text.into_bytes());
+        match token {
+            Token::Integer(value) => FieldToken::Integer(value),
+            Token::Float(value) => FieldToken::Float(value),
+            Token::Symbol(name) => FieldToken::Symbol(bytes(name)),
+            Token::String(text) => FieldToken::String(bytes(text)),
+            Token::InstanceName(name) => FieldToken::InstanceName(bytes(name)),
+            Token::LeftParen => FieldToken::Other(bytes("(".into())),
+            Token::RightParen => FieldToken::Other(bytes(")".into())),
+            Token::Ampersand => FieldToken::Other(bytes("&".into())),
+            Token::Pipe => FieldToken::Other(bytes("|".into())),
+            Token::Tilde => FieldToken::Other(bytes("~".into())),
+            Token::SingleVar(name) => FieldToken::Other(bytes(format!("?{name}"))),
+            Token::MultiVar(name) => FieldToken::Other(bytes(format!("$?{name}"))),
+            Token::GlobalVar(name) => FieldToken::Other(bytes(format!("?*{name}*"))),
+        }
+    }
+
+    proptest::proptest! {
+        /// Both scanners are ports of CLIPS's `GetToken`.
+        #[test]
+        fn the_source_lexer_reads_the_same_tokens(
+            source in "[a1?$:=<>*\\[\\]()&|~;\"\\\\ .+,`é€\u{a0}\n-]{0,16}"
+        ) {
+            if let Ok(tokens) = ferric_rules_parser::lex(&source, ferric_rules_parser::FileId(0)) {
+                let expected: Vec<_> = tokens
+                    .into_iter()
+                    .map(|token| from_source(token.token))
+                    .collect();
+                proptest::prop_assert_eq!(super::tests::tokens(source.as_bytes()), expected);
+            }
+        }
+    }
 }
 
 #[cfg(kani)]

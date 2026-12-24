@@ -344,8 +344,7 @@ including all commonly used conditional elements and RHS actions.
   `?x&~?y`, `5&?y` or `?y|5`, `?y` has to be bound already.
 - As in CLIPS, a variable name may contain colons: `?x:n`, `?x:n:m` and `?x:1` are
   variables of that whole name. Unlike CLIPS, Ferric rejects such a name for a
-  parameter, a loop variable, a query member or a fact address, and after a colon
-  accepts only a symbol or a plain integer, so `?x:01` is an error.
+  query member.
 - Fact-address variables (`?f <- (pattern)`) capture the fact identity for
   use in `retract`/`modify`/`duplicate` and in later conditions.
 - As in CLIPS, fields spell a variable either `?x` or `$?x` in all patterns that
@@ -1974,7 +1973,8 @@ rejects has none past its error.
 
 Comments end at CR or LF, including files that use CR-only line endings. A form
 feed is whitespace within a line. A NUL or ETX (U+0003) between tokens ends the
-source, so the text after it is not read.
+source, so the text after it is not read. A byte order mark at the start of a
+source is skipped.
 
 In source strings, as in CLIPS, a backslash makes the next character literal:
 `"a\"b"` contains a quote and `"a\\b"` one backslash, but `"a\nb"` is `anb`
@@ -1985,20 +1985,24 @@ scanner reads quoted strings the same way, so `(eq "a\nb" (string-to-field
 inside a source string is kept, while CLIPS and the field scanner delete the
 character before it.
 
-Symbol characters differ between source text (including `load-facts`) and the
-field scanner. CLIPS and the field scanner continue a symbol through every
-printable ASCII character except `<"()&|~;` and space, and through every byte
-of a non-ASCII character. Ferric's source lexer instead stops a symbol at `,`,
-`` ` ``, `?` and `:`, treats `<` as a symbol character, and accepts only
-alphanumeric non-ASCII characters; this keeps module separators (`MAIN::x`),
-variables and the `<-` and `<=` spellings working. So in Ferric source
-`(create$ a<b)` is one symbol (CLIPS reads `a` and `<b`), but
-`(explode$ "a<b")` gives two fields, `a` and `<b`. In the other direction,
-`(explode$ "a,b")` is one symbol, as are `a?b`, `a:b`, `` a`b `` and text with a
-non-ASCII character that is not alphanumeric, such as U+00A0 (no-break space)
-or `€`. In source, `,`, `` ` ``, U+00A0 and `€` are "unexpected character"
-errors, `a?b` reads as `a` followed by the variable `?b`, and `a:b` as `a`, the
-`:` connective and `b`.
+Source text (including `load-facts`) and the field scanner share CLIPS's rules
+for symbols and variables. A symbol continues through every printable ASCII
+character except `<"()&|~;` and space, and through every non-ASCII character. A
+`<` starts a symbol, so `a<b` is `a` and `<b`. `=`, `:`, `<-` and `=>` are
+symbols too, and have a special meaning only in these places:
+
+- `=` before a call in a pattern field, and `:` before a call in a pattern field;
+- `<-` between a variable and its pattern, and `=>` in a `defrule`;
+- `=` between the name and the value in a `defglobal`.
+
+So `=?x`, `a:b` and `M::` are symbols, `(b y <- 2)` is a fact of three fields, and
+`(defrule = ...)` is a rule. As in CLIPS, a relation cannot be named `=` or `:`.
+
+The name of a variable starts with a letter, a non-ASCII character or `*`, and
+continues like a symbol: `?x?`, `?x:n`. After anything else the `?` is a wildcard
+of its own, so `?1` is `?` and `1`. A name of two characters or more that starts
+and ends with `*` is a global. A wildcard is not a value: `(printout t ?)` is a
+load error.
 
 ### Multifield Functions
 
