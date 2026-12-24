@@ -168,30 +168,30 @@
     "co-drtest05-10.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "single-field slot `one` requires exactly one field constraint"
+        "[PATTERN1] The symbol not has special meaning"
       ],
-      "note": "CLIPS 6.30 also rejects several field constraints on a single-field slot (PRNTUTIL2)."
+      "note": "Its fact is named `not`. CLIPS 6.30 first rejects several field constraints on a single-field slot."
     },
     "t64x-drtest05-10.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "single-field slot `one` requires exactly one field constraint"
+        "[PATTERN1] The symbol not has special meaning"
       ],
-      "note": "CLIPS 6.30 also rejects several field constraints on a single-field slot (PRNTUTIL2)."
+      "note": "Its fact is named `not`. CLIPS 6.30 first rejects several field constraints on a single-field slot."
     },
     "co-drtest07-24.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "single-field slot `one` requires exactly one field constraint"
+        "[PATTERN1] The symbol not has special meaning"
       ],
-      "note": "CLIPS 6.30 also rejects several field constraints on a single-field slot (PRNTUTIL2)."
+      "note": "Its fact is named `not`. CLIPS 6.30 first rejects several field constraints on a single-field slot."
     },
     "t64x-drtest07-24.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "single-field slot `one` requires exactly one field constraint"
+        "[PATTERN1] The symbol not has special meaning"
       ],
-      "note": "CLIPS 6.30 also rejects several field constraints on a single-field slot (PRNTUTIL2)."
+      "note": "Its fact is named `not`. CLIPS 6.30 first rejects several field constraints on a single-field slot."
     },
     "co-misclns4-04.clp": {
       "category": "intentional-invalid-fixture",

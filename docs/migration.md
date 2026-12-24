@@ -225,6 +225,10 @@ These used to load, and such rules could fire. CLIPS rejects them too:
   after the first used to be ignored: write `(test (and ... ...))`.
 - A `while` or `loop-for-count` without `do` whose body is empty or starts with a
   constant or variable. Insert `do`.
+- A pattern field that mixes a single value and a multifield (`[PATTERN2]`), such as
+  `$?x&1` or `$?r&~?f`. The second one used to match every field.
+- A pattern field whose literals contradict each other (`[RULECSTR1]`), such as
+  `red&blue`, for which `red|blue` is probably meant. It never matched.
 - A fact or deftemplate named `and`, `or`, `not`, `test`, `exists`, `forall`, `logical`
   or `object` (`[PATTERN1]`), also in a `load-facts` file. Rename it.
 - A module qualifier on the relation of an ordered fact or pattern (`[MODULDEF1]`).

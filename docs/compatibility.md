@@ -384,6 +384,14 @@ rest of the field: `?x&a|b` means `?x&(a|b)`. Variables used inside
 alternatives must already be bound. As in CLIPS, the wildcards `?` and `$?` are
 whole fields, so `?&~1`, `~?` and `?x&?` are errors, and so is a second `~`.
 
+A field is one value or a multifield. As in CLIPS, `$?x&1`, `$?x&~?y` and
+`?x&=(create$ 1)` are rejected (`[PATTERN2]`). A return-value constraint counts as
+the declared result of its built-in function; one whose result can be either,
+such as `nth$` or `if`, and every deffunction and generic agree with both. A field
+whose literals leave it no value is rejected too, in every kind of condition
+(`[RULECSTR1]`): `1&2`, `1&1.0`, `?x&a&~a`, or `~a&~b` in a slot that allows only
+`a` and `b`. With alternatives, as in `a&b|c`, every one has to conflict.
+
 ### Predicate and return-value constraints
 
 A field may be tested by any function call: a predicate constraint
@@ -2472,7 +2480,7 @@ The following features are explicitly out of scope.
 | Remaining `ppdef*`, `list-def*`, and `undef*` commands | Not supported | See [Prompt commands](#prompt-commands) for the implemented ones; construct-list getters are listed in §16.10 |
 | Legacy aliases `mv-append`, `str-implode`, `wordp`, `subset` | Not supported | Use `create$`, `implode$`, `symbolp`, and `subsetp` |
 | `set-salience-evaluation` | Not supported | Only definition-time salience evaluation is supported; when-activated/every-cycle modes are unavailable |
-| Load-time checks of the inferred types of variables | Not supported | CLIPS rejects a rule that passes a variable to a function that its slot types or other uses rule out (`RULECSTR1`-`RULECSTR3`); Ferric checks the value when evaluated, so the run stops there |
+| Load-time checks of the inferred types of variables | Not supported | CLIPS rejects a rule that passes a variable to a function that its slot types or other uses rule out, or that connects a literal with a function that cannot return it, such as `a&=(+ 1 2)` (`RULECSTR1`-`RULECSTR3`); Ferric checks the value when evaluated, so the run stops there, or the pattern does not match |
 | Reentrant `build` during construct initialization | Explicitly rejected | Invoke it after loading; the pinned reference crashes on these initializer cases |
 | Methods for system functions, such as `(defmethod + ...)` | Explicitly rejected | Give the generic function a name of its own; see [Names of system functions](#names-of-system-functions) |
 | Other absent non-COOL built-ins | Not supported | A name omitted from the supported surface is not implicitly provided; unknown calls report `EXPRNPSR3` |

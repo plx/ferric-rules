@@ -1,0 +1,6 @@
+
+[PATTERN2] Single and multifield constraints cannot be mixed in a field constraint
+
+ERROR:
+(defrule MAIN::bad
+   (a ?x&$?y)

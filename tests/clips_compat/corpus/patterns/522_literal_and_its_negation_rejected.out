@@ -1,0 +1,9 @@
+
+[RULECSTR1] Variable ?x in CE #1 field #1
+has constraint conflicts which make the pattern unmatchable.
+
+ERROR:
+(defrule MAIN::bad
+   (r ?x&1&~1)
+   =>
+   (printout t "bad" crlf))

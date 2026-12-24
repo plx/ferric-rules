@@ -17407,6 +17407,120 @@
         "recoverable-notice"
       ],
       "recoverable_relation_notices": true
+    },
+    {
+      "path": "patterns/522_multifield_and_literal_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "multifield",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_multifield_and_negated_variable_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "multifield",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_two_kinds_of_variable_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "multifield",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_multislot_mixture_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "multifield",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_multifield_and_single_return_value_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "multifield",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_two_literals_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_literal_of_two_types_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_literal_and_its_negation_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_conflicting_alternatives_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_conflicting_slot_literals_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_exhausted_allowed_values_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/522_compatible_field_constraints.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "field-disjunction",
+        "multifield",
+        "return-value-constraint"
+      ]
     }
   ]
 }

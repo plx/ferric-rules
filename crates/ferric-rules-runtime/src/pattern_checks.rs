@@ -1,10 +1,17 @@
-//! What CLIPS checks of each pattern of a rule by itself when it loads the rule.
+//! What CLIPS checks of each pattern of a rule by itself when it loads the rule:
+//! the name of its relation, and whether the constraints of a field agree.
 
-use ferric_rules_parser::{Pattern, RuleConstruct};
+use ferric_rules_core::Value;
+use ferric_rules_parser::{
+    Constraint, LiteralKind, Pattern, RuleConstruct, SlotType, SlotValueType,
+};
 
+use crate::builtin_validation::{expression_types, ValueTypes};
 use crate::engine::Engine;
 use crate::loader::LoadError;
 use crate::modules::ModuleId;
+use crate::slot_constraints::{literal_equals_value, literal_kind};
+use crate::templates::RegisteredTemplate;
 
 /// Check every pattern of `rule`, before anything else looks at its variables.
 pub(crate) fn validate_patterns(
@@ -17,9 +24,22 @@ pub(crate) fn validate_patterns(
         match pattern {
             Pattern::Ordered(pattern) => {
                 engine.check_relation_qualifier(&pattern.relation, module, &pattern.span)?;
+                for field in &pattern.constraints {
+                    validate_field(engine, field, None)?;
+                }
             }
             Pattern::Template(pattern) => {
                 engine.check_relation_qualifier(&pattern.template, module, &pattern.span)?;
+                let template = engine.resolve_template_id(&pattern.template, module).ok();
+                let template = template.map(|id| engine.template_defs[id].as_ref());
+                for slot in &pattern.slot_constraints {
+                    let declared = template.and_then(|template| {
+                        Some((template, template.slot_index(&slot.slot_name)?))
+                    });
+                    for field in &slot.constraints {
+                        validate_field(engine, field, declared)?;
+                    }
+                }
             }
             Pattern::Test(..) => {}
             Pattern::Not(inner, _) | Pattern::Assigned { pattern: inner, .. } => {
@@ -33,4 +53,335 @@ pub(crate) fn validate_patterns(
         }
     }
     Ok(())
+}
+
+fn validate_field(
+    engine: &Engine,
+    field: &Constraint,
+    slot: Option<(&RegisteredTemplate, usize)>,
+) -> Result<(), LoadError> {
+    let reject = |message| Err(Engine::compile_error_at(&field.span(), message));
+    if mixes_single_and_multifield(field)? {
+        return reject(
+            "[PATTERN2] Single and multifield constraints cannot be mixed in a field constraint",
+        );
+    }
+    let declared = slot.map(|(template, index)| DeclaredValues {
+        engine,
+        template,
+        index,
+    });
+    let conflict = alternatives(field)
+        .iter()
+        .all(|terms| literals_conflict(terms, declared.as_ref()));
+    if conflict {
+        return reject(
+            "[RULECSTR1] The field has constraint conflicts which make the pattern unmatchable",
+        );
+    }
+    Ok(())
+}
+
+/// Whether a field needs both one field and a multifield, negated or not. A
+/// return value counts as what its function declares, and not at all if that is
+/// unknown: CLIPS reads something arbitrary for a deffunction or generic.
+fn mixes_single_and_multifield(field: &Constraint) -> Result<bool, LoadError> {
+    let (mut single, mut multiple) = (false, false);
+    let mut pending = vec![field];
+    while let Some(constraint) = pending.pop() {
+        match constraint {
+            Constraint::Literal(_) | Constraint::Variable(..) => single = true,
+            Constraint::MultiVariable(..) => multiple = true,
+            Constraint::ReturnValue(call, _) => {
+                let call = ferric_rules_parser::interpret_action_expr(call)
+                    .map_err(LoadError::Interpret)?;
+                match expression_types(&call) {
+                    Some(ValueTypes::MULTIFIELD) => multiple = true,
+                    Some(_) => single = true,
+                    None => {}
+                }
+            }
+            Constraint::Not(inner, _) => pending.push(inner),
+            Constraint::And(terms, _) | Constraint::Or(terms, _) => pending.extend(terms),
+            Constraint::Wildcard(_) | Constraint::MultiWildcard(_) | Constraint::Predicate(..) => {}
+        }
+    }
+    Ok(single && multiple)
+}
+
+/// The terms of each alternative of a field, without the variable that the field
+/// binds.
+fn alternatives(field: &Constraint) -> Vec<&[Constraint]> {
+    fn terms(constraint: &Constraint) -> &[Constraint] {
+        match constraint {
+            Constraint::And(terms, _) => terms,
+            other => std::slice::from_ref(other),
+        }
+    }
+    let terms_of_field = terms(field);
+    let rest = match terms_of_field {
+        [Constraint::Variable(..) | Constraint::MultiVariable(..), rest @ ..] => rest,
+        terms => terms,
+    };
+    match rest {
+        [Constraint::Or(alternatives, _)] => alternatives.iter().map(terms).collect(),
+        rest => vec![rest],
+    }
+}
+
+/// What a slot declares about its values.
+struct DeclaredValues<'a> {
+    engine: &'a Engine,
+    template: &'a RegisteredTemplate,
+    index: usize,
+}
+
+impl DeclaredValues<'_> {
+    /// The values of `kind` that the slot lists, or `None` if it allows any.
+    fn listed(&self, kind: SlotValueType) -> Option<&[Value]> {
+        let sets = &self.template.constraints[self.index].allowed_values;
+        let set = sets.iter().find(|set| set.kind == kind)?;
+        Some(&set.values)
+    }
+
+    /// Whether the slot has `allowed-values`, whose list covers every kind.
+    fn lists_every_kind(&self) -> bool {
+        CONSTANT_KINDS
+            .iter()
+            .all(|&kind| self.listed(kind).is_some())
+    }
+
+    fn all_excluded(&self, values: &[Value], excluded: &[&LiteralKind]) -> bool {
+        let symbols = &self.engine.symbol_table;
+        values.iter().all(|value| {
+            excluded
+                .iter()
+                .any(|literal| literal_equals_value(literal, value, symbols))
+        })
+    }
+
+    /// Whether `excluded` leaves the slot no value. The field of a multislot can
+    /// always be another multifield to CLIPS.
+    fn exhausted_by(&self, excluded: &[&LiteralKind]) -> bool {
+        if self.template.slot_types[self.index] == SlotType::Multi {
+            return false;
+        }
+        let kinds = match &self.template.allowed_types[self.index] {
+            _ if self.lists_every_kind() => CONSTANT_KINDS.as_slice(),
+            Some(kinds) => kinds,
+            None => return false,
+        };
+        kinds.iter().all(|&kind| {
+            self.listed(kind)
+                .is_some_and(|values| self.all_excluded(values, excluded))
+        })
+    }
+
+    /// Whether a field that equals and excludes a literal of kind `required` still
+    /// has a value to CLIPS. It does not drop the values of the other kinds from
+    /// the list of an `allowed-values`, and only an empty list is a conflict.
+    fn keeps_other_kinds(&self, required: SlotValueType, excluded: &[&LiteralKind]) -> bool {
+        self.lists_every_kind()
+            && CONSTANT_KINDS
+                .iter()
+                .filter(|kind| **kind != required)
+                .filter_map(|kind| self.listed(*kind))
+                .any(|values| !self.all_excluded(values, excluded))
+    }
+}
+
+/// The kinds of the values that a literal can have.
+const CONSTANT_KINDS: [SlotValueType; 5] = [
+    SlotValueType::Symbol,
+    SlotValueType::String,
+    SlotValueType::Integer,
+    SlotValueType::Float,
+    SlotValueType::InstanceName,
+];
+
+/// Whether the literals among connected terms leave the field no value. As in
+/// CLIPS, what a predicate or variable would exclude does not count.
+fn literals_conflict(terms: &[Constraint], declared: Option<&DeclaredValues<'_>>) -> bool {
+    let mut required: Option<&LiteralKind> = None;
+    let mut excluded = Vec::new();
+    for term in terms {
+        match term {
+            Constraint::Literal(literal) => {
+                if required.is_some_and(|other| !same_literal(other, &literal.value)) {
+                    return true;
+                }
+                required = Some(&literal.value);
+            }
+            Constraint::Not(inner, _) => {
+                if let Constraint::Literal(literal) = inner.as_ref() {
+                    excluded.push(&literal.value);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(required) = required else {
+        return declared.is_some_and(|declared| declared.exhausted_by(&excluded));
+    };
+    excluded.iter().any(|value| same_literal(required, value))
+        && !declared
+            .is_some_and(|declared| declared.keeps_other_kinds(literal_kind(required), &excluded))
+}
+
+/// Whether two literals are one value to CLIPS, for which `0.0` is not `-0.0`.
+fn same_literal(one: &LiteralKind, other: &LiteralKind) -> bool {
+    match (one, other) {
+        (LiteralKind::Integer(one), LiteralKind::Integer(other)) => one == other,
+        (LiteralKind::Float(one), LiteralKind::Float(other)) => one.to_bits() == other.to_bits(),
+        (LiteralKind::String(one), LiteralKind::String(other))
+        | (LiteralKind::Symbol(one), LiteralKind::Symbol(other))
+        | (LiteralKind::InstanceName(one), LiteralKind::InstanceName(other)) => one == other,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Engine, EngineConfig};
+
+    /// Load a rule with one pattern after `(go ?g $?m)`, which binds two variables.
+    /// CLIPS 6.30 agrees with every verdict below, except that it reads something
+    /// arbitrary for the result types of the user functions `f` and `g`.
+    fn load(slot: &str, pattern: &str) -> Result<(), String> {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        engine
+            .load_str(&format!(
+                "(deftemplate t {slot} (multislot m))
+                 (deffunction f (?x) ?x)
+                 (defgeneric g)
+                 (defmethod g (?x) ?x)"
+            ))
+            .unwrap();
+        engine
+            .load_str(&format!("(defrule r (go ?g $?m) {pattern} =>)"))
+            .map(|_| ())
+            .map_err(|errors| errors[0].to_string())
+    }
+
+    fn assert_code(slot: &str, pattern: &str, code: Option<&str>) {
+        match (load(slot, pattern), code) {
+            (Ok(()), None) => {}
+            (Err(error), Some(code)) => {
+                assert!(error.contains(code), "{slot} {pattern}: {error}");
+                assert!(error.contains(" at line 1, column "), "{error}");
+            }
+            (result, _) => panic!("{slot} {pattern}: {result:?}"),
+        }
+    }
+
+    #[test]
+    fn a_field_is_one_value_or_a_multifield() {
+        for (field, mixed) in [
+            ("$?x&1", true),
+            ("$?x&~1", true),
+            ("$?x&~?g", true),
+            ("?x&$?m", true),
+            ("?x&$?unbound", true),
+            ("?x&1|$?m", true),
+            ("1|=(create$ 1)", true),
+            ("?x&=(create$ 1)", true),
+            ("?x&~=(first$ ?m)", true),
+            ("$?x&=(+ 1 2)", true),
+            ("$?x&:(> 1 0)&=(length$ ?x)", true),
+            ("=(+ 1 2)|=(rest$ ?m)", true),
+            ("?x&=(find-all-facts ((?f t)) TRUE)", true),
+            ("$?x&=(any-factp ((?f t)) TRUE)", true),
+            ("$?x&~$?m", false),
+            ("$?x&:(> (length$ ?x) 0)", false),
+            ("$?x&=(create$ 1)", false),
+            ("$?x&=(f 1)|=(g 1)", false),
+            ("?x&=(f 1)|=(g 1)", false),
+            ("$?x&=(nth$ 1 ?m)", false),
+            ("?x&=(nth$ 1 ?m)", false),
+            ("$?x&=(if TRUE then 1 else 2)", false),
+            ("$?x&=(progn 1)", false),
+            ("$?x&=(eval \"1\")", false),
+            ("?x&=(+ 1 2)&~?g", false),
+        ] {
+            let code = mixed.then_some("[PATTERN2]");
+            for pattern in [
+                format!("(r {field})"),
+                format!("(r ? {field} $?)"),
+                format!("(t (m a {field}))"),
+                format!("(not (r {field}))"),
+                format!("(exists (r {field}) (r 1))"),
+                format!("(or (r 1) (r {field}))"),
+                format!("?a <- (r {field})"),
+            ] {
+                assert_code("(slot s)", &pattern, code);
+            }
+        }
+        for field in ["?x&$?m", "1&~$?m", "?x&=(create$ 1)"] {
+            assert_code("(slot s)", &format!("(t (s {field}))"), Some("[PATTERN2]"));
+        }
+    }
+
+    #[test]
+    fn literals_that_leave_no_value_reject_the_pattern() {
+        const ANY: &str = "(slot s)";
+        const TWO: &str = "(slot s (type SYMBOL) (allowed-symbols a b))";
+        for (slot, field, conflict) in [
+            (ANY, "1&2", true),
+            (ANY, "1&1.0", true),
+            (ANY, "0.0&-0.0", true),
+            (ANY, "a&\"a\"", true),
+            (ANY, "a&[a]", true),
+            (ANY, "a&~a", true),
+            (ANY, "~a&a", true),
+            (ANY, "?x&1&~1", true),
+            (ANY, "?x&:(> 1 0)&a&~=(f 1)&b", true),
+            (ANY, "1&2|1&3", true),
+            (ANY, "?x&1&2|a&~a", true),
+            (ANY, "a&b|c", false),
+            (ANY, "c|a&b", false),
+            (ANY, "1&2|?g", false),
+            (ANY, "1&2|~1", false),
+            (ANY, "1&1", false),
+            (ANY, "-0.0&~0.0", false),
+            (ANY, "1&~1.0", false),
+            (ANY, "~1&~1", false),
+            (ANY, "~a&~b", false),
+            (ANY, "?x&:(integerp ?x)&a", false),
+            (ANY, "?x&?g&~?x", false),
+            (TWO, "~a&~b", true),
+            (TWO, "?x&~b&~a", true),
+            (TWO, "~a&~b|a&~a", true),
+            (TWO, "~a&~b|a", false),
+            (TWO, "~a", false),
+            (TWO, "~a&:(neq ?g b)", false),
+            // The slot takes values of other types.
+            ("(slot s (allowed-symbols a b))", "~a&~b", false),
+            ("(slot s (type SYMBOL) (allowed-symbols a))", "~a", true),
+            ("(slot s (allowed-values a))", "~a", true),
+            ("(slot s (allowed-values a 1))", "~a", false),
+            ("(slot s (allowed-values a 1))", "~a&~1", true),
+            // CLIPS overlooks these.
+            ("(slot s (allowed-values a 1))", "a&~a", false),
+            ("(slot s (allowed-values a 1))", "a&~a&~1", true),
+            (
+                "(multislot s (type SYMBOL) (allowed-symbols a))",
+                "~a",
+                false,
+            ),
+            (
+                "(multislot s (type SYMBOL) (allowed-symbols a))",
+                "a&~a",
+                true,
+            ),
+        ] {
+            let code = conflict.then_some("[RULECSTR1]");
+            assert_code(slot, &format!("(t (s {field}))"), code);
+            assert_code(slot, &format!("(not (t (s {field})))"), code);
+            if slot == ANY {
+                assert_code(slot, &format!("(r 1 {field} $?)"), code);
+                assert_code(slot, &format!("(t (m $? {field}))"), code);
+                assert_code(slot, &format!("(forall (r) (r {field}))"), code);
+            }
+        }
+    }
 }

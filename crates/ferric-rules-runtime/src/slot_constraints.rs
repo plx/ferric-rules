@@ -95,6 +95,34 @@ fn literal_value(
     })
 }
 
+pub(crate) fn literal_kind(literal: &LiteralKind) -> SlotValueType {
+    match literal {
+        LiteralKind::Integer(_) => SlotValueType::Integer,
+        LiteralKind::Float(_) => SlotValueType::Float,
+        LiteralKind::String(_) => SlotValueType::String,
+        LiteralKind::Symbol(_) => SlotValueType::Symbol,
+        LiteralKind::InstanceName(_) => SlotValueType::InstanceName,
+    }
+}
+
+/// Whether a source literal denotes a stored value.
+pub(crate) fn literal_equals_value(
+    literal: &LiteralKind,
+    value: &Value,
+    symbols: &SymbolTable,
+) -> bool {
+    match (literal, value) {
+        (LiteralKind::Integer(a), Value::Integer(b)) => a == b,
+        (LiteralKind::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
+        (LiteralKind::String(a), Value::String(b)) => a.as_bytes() == b.as_bytes(),
+        (LiteralKind::Symbol(a), Value::Symbol(b)) => a.as_bytes() == symbols.resolve_symbol(*b),
+        (LiteralKind::InstanceName(a), Value::InstanceName(b)) => {
+            a.as_bytes() == symbols.resolve_symbol(b.as_symbol())
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn compile_constraints(
     source: &ferric_rules_parser::SlotConstraints,
     symbols: &mut SymbolTable,
@@ -223,26 +251,10 @@ impl RuntimeSlotConstraints {
         literal: &LiteralKind,
         symbols: &SymbolTable,
     ) -> Result<(), String> {
-        let kind = match literal {
-            LiteralKind::Integer(_) => SlotValueType::Integer,
-            LiteralKind::Float(_) => SlotValueType::Float,
-            LiteralKind::String(_) => SlotValueType::String,
-            LiteralKind::Symbol(_) => SlotValueType::Symbol,
-            LiteralKind::InstanceName(_) => SlotValueType::InstanceName,
-        };
-        if let Some(allowed) = self.allowed(kind) {
-            let matches = allowed.iter().any(|candidate| match (literal, candidate) {
-                (LiteralKind::Integer(a), Value::Integer(b)) => a == b,
-                (LiteralKind::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
-                (LiteralKind::String(a), Value::String(b)) => a.as_bytes() == b.as_bytes(),
-                (LiteralKind::Symbol(a), Value::Symbol(b)) => {
-                    a.as_bytes() == symbols.resolve_symbol(*b)
-                }
-                (LiteralKind::InstanceName(a), Value::InstanceName(b)) => {
-                    a.as_bytes() == symbols.resolve_symbol(b.as_symbol())
-                }
-                _ => false,
-            });
+        if let Some(allowed) = self.allowed(literal_kind(literal)) {
+            let matches = allowed
+                .iter()
+                .any(|candidate| literal_equals_value(literal, candidate, symbols));
             if !matches {
                 return Err("value does not match the allowed values".to_owned());
             }
