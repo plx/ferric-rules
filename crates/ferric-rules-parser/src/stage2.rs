@@ -23,25 +23,25 @@ mod slot_attributes;
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Pattern {
-    /// Ordered fact pattern: (relation constraint ...)
+    /// Ordered fact pattern: `(relation constraint ...)`
     Ordered(OrderedPattern),
-    /// Template fact pattern: (template (slot-name constraint) ...)
+    /// Template fact pattern: `(template (slot-name constraint) ...)`
     Template(TemplatePattern),
-    /// Conjunction CE: (and <pattern> <pattern> ...)
+    /// Conjunction CE: `(and <pattern> <pattern> ...)`
     And(Vec<Pattern>, Span),
-    /// Negation CE: (not <pattern>)
+    /// Negation CE: `(not <pattern>)`
     Not(Box<Pattern>, Span),
-    /// Test CE: (test <expression>) -- kept as a raw `SExpr` for the runtime to translate
+    /// Test CE: `(test <expression>)` -- kept as a raw `SExpr` for the runtime to translate
     Test(SExpr, Span),
-    /// Exists CE: (exists <pattern> ...)
+    /// Exists CE: `(exists <pattern> ...)`
     Exists(Vec<Pattern>, Span),
-    /// Forall CE: (forall <condition> <then-clause>...)
+    /// Forall CE: `(forall <condition> <then-clause>...)`
     Forall(Vec<Pattern>, Span),
-    /// Logical CE: (logical <pattern> ...) — truth maintenance wrapper
+    /// Logical CE: `(logical <pattern> ...)` — truth maintenance wrapper
     Logical(Vec<Pattern>, Span),
-    /// Disjunction CE: (or <pattern> <pattern> ...)
+    /// Disjunction CE: `(or <pattern> <pattern> ...)`
     Or(Vec<Pattern>, Span),
-    /// Assigned fact pattern: ?var <- <ordered-or-template-pattern>
+    /// Assigned fact pattern: `?var <- <ordered-or-template-pattern>`
     Assigned {
         variable: String,
         pattern: Box<Pattern>,
@@ -83,23 +83,23 @@ pub struct SlotConstraint {
 pub enum Constraint {
     /// Literal value
     Literal(LiteralValue),
-    /// Single-field variable: ?x
+    /// Single-field variable: `?x`
     Variable(String, Span),
-    /// Multi-field variable: $?x
+    /// Multi-field variable: `$?x`
     MultiVariable(String, Span),
-    /// Wildcard: ? (matches any single value)
+    /// Wildcard: `?` (matches any single value)
     Wildcard(Span),
-    /// Multi-field wildcard: $? (matches zero or more values)
+    /// Multi-field wildcard: `$?` (matches zero or more values)
     MultiWildcard(Span),
-    /// Predicate constraint: :(<expr>)
+    /// Predicate constraint: `:(<expr>)`
     Predicate(SExpr, Span),
-    /// Return-value constraint: =(<expr>)
+    /// Return-value constraint: `=(<expr>)`
     ReturnValue(SExpr, Span),
-    /// Negation: ~<constraint>
+    /// Negation: `~<constraint>`
     Not(Box<Constraint>, Span),
-    /// Conjunction: constraint & constraint
+    /// Conjunction: `<constraint>&<constraint>`
     And(Vec<Constraint>, Span),
-    /// Disjunction: constraint | constraint
+    /// Disjunction: `<constraint>|<constraint>`
     Or(Vec<Constraint>, Span),
 }
 
@@ -437,11 +437,11 @@ pub struct Cardinality {
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DefaultValue {
-    /// (default ?NONE) - field is required
+    /// `(default ?NONE)` - field is required
     None,
-    /// (default ?DERIVE) - system derives default
+    /// `(default ?DERIVE)` - system derives default
     Derive,
-    /// (default <value>)
+    /// `(default <value>)`
     Value(LiteralValue),
     /// All literal fields of an explicit multifield default, including empty.
     Values(Vec<LiteralValue>),

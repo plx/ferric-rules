@@ -8,10 +8,10 @@
 //! fact is not yet a match of any pattern that the walk reaches later.
 //!
 //! Matching itself stays with the [alpha network](crate::alpha): a pattern node
-//! here only has a position. Its [path](PatternNode) lists the nodes that lead
-//! to it by number. Numbers are never reused, so at the first difference the
-//! larger one is the sibling in front, and a node comes before the nodes below
-//! it. The position never changes when rules are added.
+//! here only has a position. Its path lists the nodes that lead to it by number.
+//! Numbers are never reused, so at the first difference the larger one is the
+//! sibling in front, and a node comes before the nodes below it. The position
+//! never changes when rules are added.
 
 use std::cmp::Reverse;
 

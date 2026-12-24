@@ -101,7 +101,7 @@ pub enum PatternViolation {
     ForallConditionNotSinglePattern,
     /// E0003: Nested forall. Reserved: nesting is supported.
     NestedForall,
-    /// E0004: Unbound variable in forall <then> clause.
+    /// E0004: Unbound variable in forall `<then>` clause.
     ///
     /// Reserved: not produced today. The runtime loader reports such a
     /// variable with its general unbound-variable diagnostic.

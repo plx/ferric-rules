@@ -60,6 +60,8 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets --features tracing --locked -- -D warnings
           cargo test -p ferric-rules-runtime --features tracing --locked --test tracing_smoke
+      - name: Documentation
+        run: just doc
       - name: Users-guide examples
         run: |
           just check-examples

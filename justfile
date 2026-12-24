@@ -170,14 +170,14 @@ bindings-conformance:
 
 # ── Composite checks ────────────────────────────────────────────────────────
 
-# Full check (no auto-fix): formatting, clippy, tests, cargo check, examples, Python, Go/TS lint, license notices
-check: fmt-check clippy test cargo-check check-examples check-examples-sync py-fmt-check py-lint py-test py-bindings-test go-lint ts-lint license-notices-check
+# Full check (no auto-fix): formatting, clippy, tests, cargo check, rustdoc, examples, Python, Go/TS lint, license notices
+check: fmt-check clippy test cargo-check doc check-examples check-examples-sync py-fmt-check py-lint py-test py-bindings-test go-lint ts-lint license-notices-check
 
 # Alias for `check`
 preflight: check
 
 # PR preflight: like `check`, but auto-fixes formatting/lint and regenerates license notices; also checks the FFI header
-preflight-pr: fmt clippy test cargo-check check-examples check-examples-sync py-fmt py-lint-fix py-test py-bindings-test go-lint ts-lint license-notices check-ffi-header
+preflight-pr: fmt clippy test cargo-check doc check-examples check-examples-sync py-fmt py-lint-fix py-test py-bindings-test go-lint ts-lint license-notices check-ffi-header
 
 # ── User-guide examples ─────────────────────────────────────────────────────
 
@@ -415,9 +415,9 @@ clips-run *args:
 
 # ── Documentation ────────────────────────────────────────────────────────────
 
-# Build rustdoc for the workspace
+# Build rustdoc for the workspace; its warnings are errors
 doc:
-    cargo doc --workspace --no-deps
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
 # Build and open rustdoc in a browser
 doc-open:
