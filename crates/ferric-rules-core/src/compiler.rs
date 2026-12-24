@@ -1475,16 +1475,19 @@ impl ReteCompiler {
             self.shared_nodes.insert(key, join);
         }
 
+        let mut first_free = None;
         for &(slot, name) in fields {
             let bound = build.rete.beta.field_variable(join, slot);
             let variable = bound.unwrap_or_else(|| {
-                let first = build.rete.beta.first_free_variable(join);
+                let first =
+                    *first_free.get_or_insert_with(|| build.rete.beta.first_free_variable(join));
                 let own = build.own_variable(name);
                 let variable = if usize::from(own.0) >= first && !scope.taken.contains(&own) {
                     own
                 } else {
                     scope.free_variable(first.max(build.var_map.len()))
                 };
+                first_free = Some(first.max(usize::from(variable.0) + 1));
                 build.rete.beta.bind_field(join, slot, variable);
                 variable
             });

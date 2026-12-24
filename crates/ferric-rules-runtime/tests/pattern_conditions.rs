@@ -488,3 +488,36 @@ fn patterns_that_name_no_field_share_a_join_in_any_form() {
         assert_eq!(engine.agenda_len(), 4);
     }
 }
+
+/// No rule ends inside a group, so only the tests there tell which numbers a rule uses
+/// for its variables. A rule that makes the shared join bind one more field must not
+/// take one of them, here that of the address `?f`.
+#[test]
+fn a_test_in_a_group_keeps_its_variables_when_a_rule_binds_more() {
+    let reads = "(defrule reads ?f <- (order ?id)
+        (not (and (item ?i ?) (stock ?n) (test (= (fact-index ?f) ?n)))) =>)";
+    let binds = "(defrule binds (order ?id) (not (and (item ?i ?price) (cheap ?price))) =>)";
+    let facts = ["(order 7)", "(item 2 99)", "(stock 1)"];
+    for late in 0..=facts.len() {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        engine.load_str(reads).unwrap();
+        engine.reset().unwrap();
+        for (position, fact) in facts.iter().enumerate() {
+            if position == late {
+                engine.load_str(binds).unwrap();
+            }
+            engine.load_str(&format!("(assert {fact})")).unwrap();
+        }
+        if late == facts.len() {
+            engine.load_str(binds).unwrap();
+        }
+        engine.debug_assert_consistency();
+        assert!(engine.action_diagnostics().is_empty());
+        let agenda = engine.agenda_entries();
+        let rules: Vec<_> = agenda
+            .iter()
+            .map(|entry| entry.rule_name.as_str())
+            .collect();
+        assert_eq!(rules, ["binds"], "added before fact {late}");
+    }
+}

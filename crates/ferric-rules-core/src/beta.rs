@@ -1193,7 +1193,9 @@ impl BetaNetwork {
     }
 
     /// The number of the first variable that is free at a join and everywhere
-    /// below it, and that no rule there uses for a variable of its own.
+    /// below it, and that no rule there uses for a variable of its own. The rules
+    /// are those that end below the join and those that read its matches in tests:
+    /// inside a group, no rule ends below it.
     pub(crate) fn first_free_variable(&self, join: NodeId) -> usize {
         let mut free = 0;
         let mut note = |variable: VarId| {
@@ -1205,6 +1207,9 @@ impl BetaNetwork {
         let mut counts = 0;
         while let Some(node) = pending.pop().and_then(|id| self.nodes.get(&id)) {
             pending.extend(node.child_nodes().into_iter().flat_map(|it| it.iter()));
+            for owner in node.host_tests().flat_map(|tests| &tests.owners) {
+                counts = counts.max(usize::from(owner.variables.count));
+            }
             match node {
                 BetaNode::Join { bindings, .. } => {
                     bindings.iter().for_each(|&(_, variable)| note(variable));

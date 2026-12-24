@@ -20454,6 +20454,19 @@
         "(assert (go 0) (go 1) (go 5) (go 6))",
         "(run)"
       ]
+    },
+    {
+      "path": "patterns/479_group_test_beside_rule_with_more_fields.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "and",
+        "exists",
+        "ncc",
+        "test-ce",
+        "fact-address",
+        "shared-beta"
+      ]
     }
   ]
 }

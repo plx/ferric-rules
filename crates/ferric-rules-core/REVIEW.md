@@ -69,6 +69,10 @@ regressions, and they rarely show up in a small test.
   NCC subnetworks must not become visible to later patterns. Only the positive
   branch extends `bound_vars` in `compiler.rs`, and NCCs work on a clone of the
   bound set.
+- **Which rules use a node.** No rule ends inside a group, so the terminals below a node
+  are not all of its rules. Code that needs them follows an NCC partner to its node
+  (`rules_below`) or looks at the owners of the host tests as well
+  (`first_free_variable`).
 - **Failure-atomic rule installation.** Every fallible step (validation,
   variable map, node budget) runs before the network is mutated. A new `?` or
   early error return after node construction has started can leave a half-built
