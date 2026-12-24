@@ -67,6 +67,10 @@ pub enum CompilableCondition {
     Predicate {
         /// Rule-local index into the runtime's compiled match conditions.
         condition_index: u32,
+        /// Whether the condition has a join of its own in CLIPS, and so an
+        /// absent position in the recency of the rule's activations. Any other
+        /// condition is part of the join before it.
+        own_join: bool,
     },
     /// A negated conjunction CE: `(not (and ...))`.
     /// May contain nested NCCs for deeply nested `not(and(...not(and(...))))`.
@@ -485,10 +489,16 @@ impl ReteCompiler {
                         &mut alpha_memories,
                     );
                 }
-                CompilableCondition::Predicate { condition_index } => {
-                    let (predicate, _) =
-                        rete.beta
-                            .create_predicate_node(current_parent, rule_id, *condition_index);
+                CompilableCondition::Predicate {
+                    condition_index,
+                    own_join,
+                } => {
+                    let (predicate, _) = rete.beta.create_predicate_node(
+                        current_parent,
+                        rule_id,
+                        *condition_index,
+                        *own_join,
+                    );
                     current_parent = predicate;
                 }
                 CompilableCondition::Ncc(subpatterns) => {
@@ -1009,10 +1019,16 @@ impl ReteCompiler {
                         alpha_memories,
                     );
                 }
-                CompilableCondition::Predicate { condition_index } => {
-                    let (predicate, _) =
-                        rete.beta
-                            .create_predicate_node(sub_parent, rule_id, *condition_index);
+                CompilableCondition::Predicate {
+                    condition_index,
+                    own_join,
+                } => {
+                    let (predicate, _) = rete.beta.create_predicate_node(
+                        sub_parent,
+                        rule_id,
+                        *condition_index,
+                        *own_join,
+                    );
                     sub_parent = predicate;
                 }
                 CompilableCondition::Ncc(inner_conditions) => {
@@ -1726,7 +1742,10 @@ mod tests {
     fn plan_conditions_limit_error_reports_actual_demand() {
         let predicates = |n: u32| {
             (0..n)
-                .map(|condition_index| CompilableCondition::Predicate { condition_index })
+                .map(|condition_index| CompilableCondition::Predicate {
+                    condition_index,
+                    own_join: false,
+                })
                 .collect::<Vec<_>>()
         };
         let compiler = ReteCompiler::new();
@@ -2420,7 +2439,10 @@ mod tests {
                 Salience::DEFAULT,
                 &[CompilableCondition::Ncc(vec![
                     CompilableCondition::Pattern(pattern),
-                    CompilableCondition::Predicate { condition_index: 3 },
+                    CompilableCondition::Predicate {
+                        condition_index: 3,
+                        own_join: false,
+                    },
                 ])],
             )
             .unwrap();

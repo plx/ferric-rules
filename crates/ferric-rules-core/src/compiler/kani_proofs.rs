@@ -237,12 +237,15 @@ fn top_level_predicates_are_accepted() {
         let predicates = [
             CompilableCondition::Predicate {
                 condition_index: kani::any(),
+                own_join: kani::any(),
             },
             CompilableCondition::Predicate {
                 condition_index: kani::any(),
+                own_join: kani::any(),
             },
             CompilableCondition::Predicate {
                 condition_index: kani::any(),
+                own_join: kani::any(),
             },
         ];
         let result = ReteCompiler::validate_conditions(&predicates[..n]);

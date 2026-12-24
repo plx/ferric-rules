@@ -279,7 +279,10 @@ fn reset_visits_factless_rules_before_negations_and_newest_join_first() {
             })
         };
         let positive = |pattern: &CompilablePattern| CompilableCondition::Pattern(pattern.clone());
-        let test = |condition_index| CompilableCondition::Predicate { condition_index };
+        let test = |condition_index| CompilableCondition::Predicate {
+            condition_index,
+            own_join: false,
+        };
         let rules = [
             vec![negated(&a)],
             vec![],
@@ -642,7 +645,10 @@ fn only_a_nested_ncc_feeding_the_partner_is_a_pure_double_negation() {
         (
             vec![
                 nested(),
-                CompilableCondition::Predicate { condition_index: 0 },
+                CompilableCondition::Predicate {
+                    condition_index: 0,
+                    own_join: false,
+                },
             ],
             false,
         ),

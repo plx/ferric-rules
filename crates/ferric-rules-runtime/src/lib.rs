@@ -71,7 +71,7 @@ mod query_targets;
 mod query_validation;
 mod random;
 pub mod router;
-mod rule_complexity;
+mod rule_shape;
 #[cfg(feature = "serde")]
 pub mod serialization;
 pub(crate) mod slot_constraints;
@@ -84,6 +84,8 @@ pub(crate) mod templates;
 mod value_print;
 mod variable_validation;
 
+#[cfg(test)]
+mod field_comparison_tests;
 #[cfg(test)]
 mod integration_tests;
 #[cfg(test)]

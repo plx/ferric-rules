@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1420
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1459
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -49,7 +49,10 @@ exact current output, so the test fails if the behavior changes in either
 direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
-and eight track network topology and installation-history differences: five
+nine record CLIPS defects that Ferric does not copy (see
+[CLIPS 6.30 condition defects](#clips-630-condition-defects)), two track errors
+in conditions for [#445](https://github.com/plx/ferric-rules/issues/445), and
+eight track network topology and installation-history differences: five
 equal-salience ties described with
 [#400](https://github.com/plx/ferric-rules/issues/400), one tracked in
 [#479](https://github.com/plx/ferric-rules/issues/479), and two
@@ -66,19 +69,29 @@ auto-focus histories from late installation tracked in
 | Nested NCC on a shared subnetwork entry | CLIPS can decide a nested NCC before its shared entry join has seen the token, transiently retracting and refiring the enclosing rule; Ferric waits for the entry and does not refire it. | `patterns/400o_gap_nested_ncc_shared_entry_refire_depth` |
 | Late-installed blocked NCC with auto-focus | Building an auto-focus rule whose NCC is blocked when it is installed can miss the transient focus push CLIPS performs during installation, because a fresh subnetwork does not replay historical fact order. | `modules/398_gap_late_ncc_fresh_parent_first` |
 | Late-installed `(exists (and ...))` holding a negation | Building an auto-focus rule whose `(exists (and ...))` conjunction contains a `not` and does not hold when it is installed can make a transient focus push that CLIPS does not make. | `modules/398_gap_late_exists_conjunction_negation` |
+| Errors in the conditions of a rule | CLIPS prints a diagnostic and stops the rule or reset that caused the error; Ferric prints none for a native comparison and goes on. CLIPS also takes an error in a join test of a negated pattern for a match; Ferric does not do that for every test (see [Predicate and return-value constraints](#predicate-and-return-value-constraints)). | `patterns/499_gap_comparison_error_blocks_negation`, `patterns/446_gap_expression_error_in_negated_pattern` |
 
-Some CLIPS-valid programs are rejected at load instead of running
-differently. The main case is a complex non-linear predicate or return-value
-constraint inside a directly negated fact pattern (ordered field, template
-slot, or `forall` requirement), the boundary decided in
-[#300](https://github.com/plx/ferric-rules/issues/300) (see
-[Predicate and return-value constraints](#predicate-and-return-value-constraints)).
-The `gap` cases `patterns/300_gap_negated_nonlinear_predicate` and
-`patterns/300_gap_negated_nonlinear_return_value` hold Ferric's exact, located
-load error for it. Nine further `gap` cases from
-[#405](https://github.com/plx/ferric-rules/issues/405) do the same for the
-explicit conditional-element nesting and operand limits listed under
-[Pattern Nesting Restrictions](#pattern-nesting-restrictions).
+One CLIPS-valid form is rejected at load instead of running differently: more
+than four nested quantifiers (see
+[Pattern Nesting Restrictions](#pattern-nesting-restrictions)). The `gap` case
+`patterns/483_gap_five_nested_groups` holds Ferric's exact, located load error.
+
+### CLIPS 6.30 condition defects
+
+CLIPS 6.30 decides some conditions wrongly, and Ferric evaluates them logically.
+By the decision for [#484](https://github.com/plx/ferric-rules/issues/484) this
+difference is permanent, and a `gap` case records each form:
+
+| Condition | CLIPS 6.30 | Cases |
+|-----------|------------|-------|
+| An `exists` or a double negation that holds two or more nested groups sharing a variable of an earlier pattern, such as `(p ?x) (exists (a ?x) (or (b ?x) (c ?x)))`, where the `or` makes two groups | Also fires for an `?x` whose condition is false. | `patterns/484_gap_exists_or_*`, `patterns/484_gap_double_not_two_groups` |
+| Two `(not (and ...))` or `(exists ... ...)` groups in one rule that share a variable of an earlier pattern | Ties only the first group to the variable, so facts for another value satisfy or block the second one. | `patterns/484_gap_second_group_not_joined` |
+| A literal joined with other tests of its field by `&`, such as `?x&5&:(> ?x 10)` | Tests only the literal. A field that joins two equal literals, such as `1&1`, never matches. | `patterns/484_gap_literal_drops_field_tests` |
+| A return-value constraint on a multifield variable, or on a field after a `$?`, such as `$?y&=(create$ 3 2)` and `(m $? ~=(+ 1 2) ?)` | Can compare the result with another part of the fact, so the constraint and its `~` give the opposite answer. It decides the predicate `:(eq ?y (create$ 3 2))` correctly. | `patterns/484_gap_return_value_of_multifield`, `patterns/484_gap_return_value_after_multifield` |
+| A rule that starts with `(not (and (test ...) (not ...)))`, which `(forall (test ...) (P))` stands for | Fires although the group holds. | `patterns/484_gap_leading_test_in_group` |
+
+A single nested group, and groups without a shared variable, agree
+(`patterns/484_double_not_one_group`, `patterns/484_exists_or_ground`).
 
 ### Accepted UTF-8 and format divergences
 
@@ -349,7 +362,7 @@ including all commonly used conditional elements and RHS actions.
 
 | Connective | Meaning | Example |
 |------------|---------|---------|
-| `~` | Negation | `(color ~red)` |
+| `~` | Negation of one literal, variable, `:` or `=` constraint | `(color ~red)` |
 | `\|` | Disjunction | `(color red\|blue)` |
 | `&` | Conjunction | `(value ?x&~0)` |
 
@@ -359,98 +372,45 @@ alternatives must already be bound.
 
 ### Predicate and return-value constraints
 
-Directly negated fact patterns support a restricted expression subset. General
-predicate (`:`) and return-value (`=`) expressions can be valid CLIPS yet fail
-with a located Ferric load error. This is the explicit boundary decided in
-[#300](https://github.com/plx/ferric-rules/issues/300), not a firing-time filter:
-a rejected rule is not installed and never contributes an activation.
-The restriction applies to ordered fields and template slots, to the
-requirement (second operand) of `forall`, which compiles as a negated pattern,
-and to each alternative of a `|` field disjunction in those positions. The
-`forall` condition (first operand) is not restricted. Literal and
-bound-variable alternatives remain supported. Depending on where the
-expression is detected, the load error contains either
-`complex constraints inside negated patterns` or
-`predicate constraints inside negated patterns currently require` (for a
-return-value constraint, `return-value constraints inside negated patterns
-currently require`).
-
-Literal and bound-variable equality/inequality constraints remain supported.
-A direct predicate constraint must be one call of `eq`, `neq`, `<>`, `<`, `>`,
-`<=`, or `>=` involving the constrained field's variable; the other operand may
-be a literal or a previously bound variable. Integer addition and subtraction
-may reduce each operand to one variable with coefficient `+1` and a checked
-integer offset, or an integer constant. Numeric `=` and every other function
-fall outside the subset in direct negation; use the explicit NCC + `test`
-form shown below for them. For example, these conditions are supported:
+A field may be tested by any function call: a predicate constraint
+`:(call)` holds when the call is not FALSE, and a return-value constraint
+`=(call)` when the field is `eq` to its result. Both work in every fact
+pattern, including one inside `not`, `exists` or `forall`, as an alternative
+of a `|` field, and after `~`, which holds when the constraint does not:
 
 ```clp
-(anchor ?min)
-(not (data ?x&:(> (+ ?x 1) (+ ?min 2))))
-```
-
-Return-value constraints accept the same variable-plus-integer-offset subset:
-
-```clp
-(anchor ?min)
-(not (data =(+ ?min 1)))
-```
-
-This does not cover all mathematically linear expressions, floating-point
-arithmetic offsets, or Boolean wrappers around comparisons. A comparison
-with a plain float literal is supported. The existing lexeme join form also
-supports a binary comparison of `str-compare` between the current field and
-an earlier pattern's variable against zero.
-
-The lowered comparisons do not yet reproduce CLIPS on mixed operand types:
-`<>` compares types strictly, `eq`/`neq` with an integer offset and
-return-value integer offsets in negated patterns compare numerically, and the
-lowered `str-compare` form matches only when both values are strings. An
-offset that overflows 64-bit integers fails the test instead of wrapping. The
-predicate lowering also applies to positive patterns; positive return-value
-constraints are evaluated as an `eq` call and match CLIPS. These differences
-are tracked in [#499](https://github.com/plx/ferric-rules/issues/499).
-
-These direct nonlinear constraints are **CLIPS-valid but unsupported**:
-
-```clp
-;; Predicate constraint: compare the squares of two bound values.
 (anchor ?min)
 (not (data ?x&:(> (* ?x ?x) (* ?min ?min))))
-
-;; Return-value constraint: compare a field with its own square.
-(not (data ?x&=(* ?x ?x)))
 ```
 
-For the first example, an explicit negated conjunction can express the check
-at match time using the already supported NCC and `test` conditional elements:
+The call is part of the match. A `data` fact that fails it neither blocks a
+`not` nor supports an `exists`, and asserting or retracting a fact that passes
+it updates the agenda at once (`patterns/446_*`). CLIPS can test the wrong value
+with an `=(call)` at or after a `$?`; see
+[CLIPS 6.30 condition defects](#clips-630-condition-defects).
 
-```clp
-(anchor ?min)
-(not (and (data ?x)
-          (test (> (* ?x ?x) (* ?min ?min)))))
-```
+Ferric runs simple comparisons as native tests, with the result that calling
+the function would give. A native test replaces one call of `eq`, `neq`, `<>`,
+`!=`, `<`, `>`, `<=` or `>=` between the constrained field and a literal or a
+variable. Either variable may have one INTEGER literal added or subtracted, as in
+`(> (+ ?x 1) ?min)`, and a return-value constraint such as `=(- ?min 1)` is an
+`eq` of that kind. Every other expression is evaluated for each candidate match.
 
-Here the test belongs to each candidate `data` fact inside the conjunction.
-A passing candidate blocks the outer match; removing the final blocker creates
-an activation, and a new blocker cancels it before firing. Moving the test to
-the RHS or outside the negated conjunction changes these semantics. Ferric does
-not automatically rewrite direct field expressions into this form. Other
-quantified operand and nesting limits still apply; this example does not
-promise support for every equivalent `not` or `exists` spelling.
+As in CLIPS, `eq`, `neq` and `=(...)` distinguish the types, so
+`(eq (+ ?x 1) ?y)` is FALSE for `1` and `2.0`; `<>` and the orderings compare
+numbers of either type; and an INTEGER sum wraps at the 64-bit limits
+(`patterns/499_*`).
 
-#### Single-pattern `exists` expressions
-
-A single-pattern `exists` has a related load boundary. Comparisons that Ferric
-lowers to join tests, as described above, and connected field disjunctions are
-supported there. Any other predicate constraint, and every return-value
-constraint, is rejected at load with a located error containing
-`complex constraints inside existential patterns`. Lifting this restriction is
-tracked in [#446](https://github.com/plx/ferric-rules/issues/446). Until then,
-add a `test` CE to the `exists`, as in
-`(exists (item ?x) (test (> (* ?x ?x) ?k)))`, or place the predicate in a
-multi-pattern `exists`, as the corpus case
-`patterns/114_complex_predicate_multi_exists` does.
+A constraint whose call is an error, such as `(<> ?x 2)` for a SYMBOL, does not
+match. A native test reports no diagnostic for it. A negated pattern is
+different if the call also reads a variable of an earlier pattern, as in
+`(limit ?l) (not (item (price ?p&:(<> ?p ?l))))`: CLIPS takes the error for a
+match, so an `item` whose price is `nil` blocks the rule. Ferric does the same
+for native tests, but not yet
+([#445](https://github.com/plx/ferric-rules/issues/445)) for an expression that
+it evaluates, a `test` CE in the negated group, or a pattern in which an `eq`
+call fails after the error. There the rule fires
+(`patterns/446_gap_expression_error_in_negated_pattern`).
 
 ### Conflict Resolution Strategies
 
@@ -466,15 +426,19 @@ takes precedence in every strategy:
 
 LEX sorts each activation's fact recencies from newest to oldest. Negated and
 existential conditions contribute absence entries, which are older than every
-real fact. If one recency vector is a prefix of another, the longer vector
-wins. Equal vectors compare rule specificity, then prefer the older activation.
-Specificity counts source patterns and comparisons separately for each expanded
-OR branch. Each predicate or return-value call counts once and its ordinary
-arguments add nothing, but each call nested in `and`, `or`, or `not` counts
-separately (`agenda/412_predicate_call_complexity_*`). MEA first compares the
-first outer pattern's recency, including a leading absence, then uses the same
-LEX comparison. These rules also order multiple partitions of one multifield
-fact.
+real fact. A `test` CE adds one only where CLIPS keeps a join for it: at the
+start of a rule, and after a group that holds only one negated or existential
+pattern and a test, as in `(exists (not (P)) (test ...)) (test ...)`
+(`agenda/486_*`). If one recency vector is a prefix of another, the longer
+vector wins. Equal vectors compare rule specificity, then prefer the older
+activation. Specificity counts source patterns and comparisons separately for
+each expanded OR branch, after nested negations and their tests are folded as
+CLIPS folds them (`agenda/487_*`). Each predicate or return-value call counts
+once and its ordinary arguments add nothing, but each call nested in `and`,
+`or`, or `not` counts separately (`agenda/412_predicate_call_complexity_*`). MEA
+first compares the first outer pattern's recency, including a leading absence,
+then uses the same LEX comparison. These rules also order multiple partitions of
+one multifield fact.
 
 `Simplicity`, `Complexity`, and `Random` are not implemented.
 `(get-strategy)` returns the current strategy symbol. `(set-strategy breadth)`
@@ -585,23 +549,20 @@ expressions, deffunctions and methods; the find forms return a multifield of
 [fact addresses](#fact-addresses).
 
 Queries, `if`, `switch`, `progn` and the loops `while`, `loop-for-count`,
-`progn$` and `foreach` also work in LHS test CEs and supported
+`progn$` and `foreach` also work in LHS test CEs and in
 predicate/return-value constraints. As in CLIPS, a `bind` there returns its value
 but no later read in the condition sees it, since the variables of a condition
-are the matched ones. This expression grammar does not remove the
-[direct-negation restriction](#predicate-and-return-value-constraints) or the
-restrictions on general field expressions in
-[single-pattern `exists`](#single-pattern-exists-expressions). As in
-CLIPS, a test CE observes facts when the matching token reaches the test,
-which is during the `assert`, `retract`, `reset` or rule installation that
-completes the partial match: a fact being asserted is already visible and one
-being retracted is already gone. A later change to a queried relation does not
-independently reevaluate an existing token. Queries can compare members with fact addresses bound by
+are the matched ones. As in CLIPS, a test CE observes facts when
+the matching token reaches the test, which is during the `assert`, `retract`,
+`reset` or rule installation that completes the partial match: a fact being
+asserted is already visible and one being retracted is already gone. A later
+change to a queried relation does not independently reevaluate an existing
+token. Queries can compare members with fact addresses bound by
 earlier patterns. Unbound or later-bound variable references in these queries
 are load errors. Match-time expressions cannot mutate the engine, except that
 `undeffacts` can remove a definition (see [Prompt commands](#prompt-commands)).
 
-Ferric evaluates supported predicate and return-value constraints the same way,
+Ferric evaluates predicate and return-value constraints the same way,
 when the token reaches them. CLIPS instead evaluates a constraint that
 references only its own pattern's variables once, in the pattern network, when
 the fact is asserted, so a query or global read in such a constraint can see
@@ -668,10 +629,11 @@ A leading `exists` over negations or test CEs matches with its first condition.
 
 Some of these conditions count as different here although CLIPS shares them:
 queries and procedural forms such as `if` in a test CE, a negated conjunction
-that holds a test CE, and patterns that restrict a fact alike but are written
-differently, such as `(a ? $?)` and `(a $? ?)`. Removing or redefining the oldest
-rule of a condition makes the condition as old as the oldest rule that is left,
-while CLIPS keeps its age until no rule uses it
+that holds a test CE, a negated pattern with a field constraint that Ferric
+evaluates like one, and patterns that restrict a fact alike but are written
+differently, such as `(a ? $?)` and `(a $? ?)`. Removing or redefining the
+oldest rule of a condition makes the condition as old as the oldest rule that is
+left, while CLIPS keeps its age until no rule uses it
 ([#479](https://github.com/plx/ferric-rules/issues/479)).
 
 CLIPS also shares identical negative and NCC joins between rules; Ferric
@@ -682,21 +644,21 @@ recorded by exact corpus characterizations. A further pre-existing difference
 occurs for selected multi-pattern `exists` ties: Ferric lowers the conjunction
 through nested NCC nodes, while CLIPS uses a distinct existential join topology.
 Its independent-support example remains characterized. CLIPS also makes a test
-CE part of the join before it, so a rule with a test does not share that join
-with rules that lack it; Ferric shares the join and puts the test behind it,
-which can change ties among three or more rules over one pattern
-([#479](https://github.com/plx/ferric-rules/issues/479)). Ties among subscribers
-of different patterns, for example a later rule reusing an earlier rule's
-pattern behind a different first pattern, are ordered by node age rather than
-pattern by pattern as in CLIPS, and may differ. A nested NCC whose subnetwork
-entry is shared with an older rule settles after that entry, so Ferric never
-transiently retracts and refires the enclosing rule, as CLIPS can when another
-successor was linked to the same parent in between. Nested NCC chains, such as
-`(exists (exists ...))`, settle depth first as in CLIPS: when several rules'
-chains share one subnetwork, each chain finishes before the next one starts,
-so deeper and shallower nestings tie as the reference does. Equal-salience ties
-in network topologies the corpus does not cover are not a promise of
-replay-identical order across engines or versions.
+CE, or a field constraint that Ferric evaluates like one, part of its join, so a
+rule with a test does not share that join with rules that lack it; Ferric shares
+the join and puts the test behind it, which can change ties among three or more
+rules over one pattern ([#479](https://github.com/plx/ferric-rules/issues/479)).
+Ties among subscribers of different patterns, for example a later rule reusing
+an earlier rule's pattern behind a different first pattern, are ordered by node
+age rather than pattern by pattern as in CLIPS, and may differ. A nested NCC
+whose subnetwork entry is shared with an older rule settles after that entry, so
+Ferric never transiently retracts and refires the enclosing rule, as CLIPS can
+when another successor was linked to the same parent in between. Nested NCC
+chains, such as `(exists (exists ...))`, settle depth first as in CLIPS: when
+several rules' chains share one subnetwork, each chain finishes before the next
+one starts, so deeper and shallower nestings tie as the reference does.
+Equal-salience ties in network topologies the corpus does not cover are not a
+promise of replay-identical order across engines or versions.
 
 LEX and MEA first compare sorted fact recency and rule specificity, as described
 under [Conflict Resolution Strategies](#conflict-resolution-strategies).
@@ -1030,9 +992,12 @@ All of the following are supported:
 - **test CE**: `(test (> ?x 10))`
 - **not CE**: `(not (pattern))`
 - **exists CE**: `(exists (pattern) ...)`, including negated operands such as
-  `(exists (not (P)))`. A body containing `or` is one condition, as in CLIPS:
-  `(exists (or (P) (Q)))` fires once however many branches hold.
-- **forall CE**: `(forall (P) (Q))` or `(forall (P) (test expression))`
+  `(exists (not (P)))`. A body containing `or` is one condition:
+  `(exists (or (P) (Q)))` fires once however many branches hold. CLIPS agrees
+  except where the branches share a variable with an earlier pattern (see
+  [CLIPS 6.30 condition defects](#clips-630-condition-defects)).
+- **forall CE**: `(forall (P) (Q) ...)`, with any conditional elements as
+  operands and in any position (see [forall Semantics](#forall-semantics))
 - **Negated conjunction**: `(not (and (P) (Q)))`, and its double negation
   `(not (not (and (P) (Q))))`
 - **Negated disjunction**: `(not (or (P) (Q)))`
@@ -1092,16 +1057,11 @@ cyclic NCC callback dependencies.
 ### Pattern Nesting Restrictions
 
 Ferric accepts up to four nested `not`, `exists`, and `forall` operators along
-each source pattern path. `and` and `or` do not add a level; triple and
-four-deep `not` are supported. Compiled condition limits still apply after
-normalization. The following forms are **not** supported:
-
-| Unsupported Pattern | Rationale |
-|---------------------|-----------|
-| Five or more nested quantifiers | Reduce combined `not`/`exists`/`forall` depth to four |
-| Nested `(forall ...)` | Decompose into multiple rules with phase facts |
-| `forall` under `not` or `exists`, including through `and`/`or` wrappers | Universal quantification is supported only in positive rule conditions |
-| `forall` with more than two operands, a non-fact first operand, or a second operand other than a fact pattern or test-only expression | Use one fact condition and one fact/test requirement |
+each source pattern path, and rejects a deeper one with `E0001` at its position.
+`and` and `or` do not add a level. Two of three directly nested `not`s cancel, as
+in CLIPS, so a chain of them counts as at most two levels. Compiled condition
+limits still apply after normalization. CLIPS has no such limit
+(`patterns/483_gap_five_nested_groups`).
 
 Fact-address bindings must target fact patterns. They may occur inside positive
 `and`/`or` groups, but not inside `not`, `exists`, or `forall`, or around an
@@ -1136,15 +1096,13 @@ when the application owns that lifecycle.
 
 ### forall Semantics
 
-`forall` requires exactly two operands. The first is one ordered or template
-fact pattern; the second is one fact pattern or a test-only expression. The
-latter may combine `test` CEs with `and`, `or`, `not`, and `exists`. With a fact requirement,
-it means "for every fact matching P, there also exists a matching Q." With a
-test requirement, the expression must hold for every matching P. Variables
-bound by P are available to its requirement and do not escape the `forall`.
-A fact requirement is held to the
-[direct-negation expression subset](#predicate-and-return-value-constraints);
-the condition P is not.
+`(forall P Q ...)` is read as CLIPS 6.30 reads it, as
+`(not (and P (not (and Q ...))))`: for every match of the condition P, all the
+requirements Q hold together. It needs at least two operands. Each one may be any
+conditional element, including `and`, `or`, `not`, `exists`, `test` and another
+`forall`, and a `forall` may stand wherever a condition may, also below `not`,
+`exists` and `or` (`patterns/483_*`). Variables bound by P are available to the
+requirements and do not escape the `forall`.
 
 Vacuous truth: when no facts match P, the forall condition holds:
 
@@ -1745,7 +1703,8 @@ Numeric comparisons take two or more operands and stop at the first failed
 comparison: `(< 2 1 (later-call))` returns FALSE without calling `later-call`.
 `eq` and `neq` also take two or more operands and stop at the first failed
 comparison. `(neq a b b)` is TRUE: the later operands need not differ from
-each other.
+each other. As in CLIPS, `!=`, `<>` and the orderings are TRUE when an operand is
+NaN, and `=` is FALSE.
 
 ### Logical Functions
 
@@ -2264,10 +2223,7 @@ The following features are explicitly out of scope.
 | `Random` strategy | Deferred | Until fully specified |
 | General cross-engine tie equivalence | Partial | Depth/breadth traversal and blocker history match the covered cases; identical negative/NCC node sharing remains a documented boundary, shared by LEX/MEA ties whose recency and specificity are also equal |
 | Truth maintenance (`logical` CE) | Explicitly rejected | Logical support is outside the current supported subset; no performance claim is implied |
-| General predicate (`:`) or return-value (`=`) expressions in directly negated patterns | Explicitly rejected | Use the supported comparisons and integer offsets, or an explicit `(not (and (P) (test ...)))`; see [Predicate and return-value constraints](#predicate-and-return-value-constraints) |
 | More than four nested `not`/`exists`/`forall` operators | Not supported | Reduce combined source nesting depth |
-| Nested `(forall ...)` | Not supported | Decompose with phase facts |
-| `forall` under `not`/`exists`, or with unsupported operands | Not supported | Use one fact condition and one fact/test requirement in a positive rule condition |
 | File routers (`open` and file-backed logical-name I/O) | Not supported | `close` is a compatibility stub; use host I/O, captured output, `load-facts`, or `save-facts` |
 | Environment commands `load*`, `batch*`, `ppfact`, and `exit` outside the command line | Not supported | Drive loading, batching, and process lifetime from the host |
 | Remaining `ppdef*`, `list-def*`, and `undef*` commands | Not supported | See [Prompt commands](#prompt-commands) for the implemented ones; construct-list getters are listed in §16.10 |

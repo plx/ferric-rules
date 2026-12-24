@@ -39,14 +39,9 @@ These CLIPS features are not supported and fail explicitly with load or runtime 
 
 1. **UTF-8 text and checked `format` directives:**
    `ferric-rules` uses UTF-8 strings throughout its parser, runtime, C ABI, and bindings. Source and fact files must be valid UTF-8; byte operations that emit raw non-UTF-8 bytes in CLIPS 6.30 produce `U+FFFD` instead. Similarly, malformed `format` directives such as `%5-3d` (which CLIPS passes through to the platform's `libc` `printf`) fail with an explicit format error.
-2. **Load-time bounds on complex constraints inside direct negations:**
-   Directly negated patterns (`(not (data ...))` and the second operand of `forall`) lower field predicates (`:`) and return-value constraints (`=`) into indexed join checks. Comparisons against literals or earlier variables (including integer `+`/`-` offsets and binary `str-compare`) work directly, while arbitrary non-linear expressions such as `(not (data ?x&:(> (* ?x ?x) 10)))` are rejected at load time. Write those explicitly as a negated conjunction with a `test` condition:
-   ```lisp
-   (not (and (data ?x)
-             (test (> (* ?x ?x) 10))))
-   ```
-   Single-pattern `(exists ...)` has a similar load boundary; adding a `(test ...)` condition inside `exists` works around it.
-3. **Quantifier nesting limits:**
-   Patterns support up to four nested levels of `not` / `exists` / `forall` (including triple and quadruple negation), within compiled condition budgets. Nesting `forall` inside another `forall`, `not`, or `exists` is rejected at load time.
+2. **Quantifier nesting limits:**
+   Patterns support up to four nested levels of `not` / `exists` / `forall` (including triple and quadruple negation), within compiled condition budgets. Deeper nesting is rejected at load time.
+3. **Conditions that CLIPS 6.30 decides wrongly:**
+   In a few forms CLIPS 6.30 drops part of a condition, for example the other tests of a field that joins a literal with `&` (`?x&5&:(> ?x 10)`), the shared variable in the second of two `(not (and ...))` groups, or the position of a field after a `$?` that a return-value constraint `=(...)` tests. `ferric-rules` evaluates these conditions logically. The [compatibility reference](https://github.com/plx/ferric-rules/blob/main/docs/compatibility.md#clips-630-condition-defects) lists every known form.
 4. **Equal-salience tie-breaking and transient `auto-focus` edge cases:**
    CLIPS shares identical negative and negated-conjunction joins across rules; `ferric-rules` currently shares positive beta joins across rules and compiles negative/NCC subnetworks per rule. When multiple activations share the same salience (and, under `lex`/`mea`, the same recency vector and specificity), tie-breaking order can differ from CLIPS 6.30, as can focus-stack history in a handful of late-installed `auto-focus` + NCC combinations. Rule sets that depend on relative firing order should express precedence with `salience`, `focus`, or phase facts.

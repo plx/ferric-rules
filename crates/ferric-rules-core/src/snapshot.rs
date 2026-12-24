@@ -482,13 +482,6 @@ fn capture_join_cost(
 }
 
 /// Whether some split of `fact` satisfies the plan and the join tests.
-/// Bound join fields prune the search exactly as they do at runtime. What is
-/// left is still combinatorial, so every capture length it tries is charged
-/// before it runs, including those its tests reject. Each step of a plan whose
-/// tests read a capture is also charged for copying and comparing one, as is a
-/// split those tests copied one for. What a join reads to compare a capture with
-/// a bound multifield is charged at the next event of the search, so the search
-/// overruns its allowance by the comparisons of one step at most.
 fn any_sequence_match(
     fact: &Fact,
     bindings: Option<&crate::binding::BindingSet>,
@@ -496,6 +489,27 @@ fn any_sequence_match(
     sequence: &SequencePattern,
     work: &mut Work,
 ) -> Result<bool, SnapshotValidationError> {
+    any_split_match(fact, bindings, tests, false, sequence, work)
+}
+
+/// [`any_sequence_match`], or with `negated` whether `fact` blocks a negative
+/// node, where an error in a join test is a match.
+/// Bound join fields prune the search exactly as they do at runtime. What is
+/// left is still combinatorial, so every capture length it tries is charged
+/// before it runs, including those its tests reject. Each step of a plan whose
+/// tests read a capture is also charged for copying and comparing one, as is a
+/// split those tests copied one for. What a join reads to compare a capture with
+/// a bound multifield is charged at the next event of the search, so the search
+/// overruns its allowance by the comparisons of one step at most.
+fn any_split_match(
+    fact: &Fact,
+    bindings: Option<&crate::binding::BindingSet>,
+    tests: &[JoinTest],
+    negated: bool,
+    sequence: &SequencePattern,
+    work: &mut Work,
+) -> Result<bool, SnapshotValidationError> {
+    let negated = negated && crate::rete::can_be_error(tests);
     let value_cost = fact_value_cost(fact, work)?;
     let split_cost = split_cost(sequence, tests);
     let copy_cost = value_cost.saturating_mul(2);
@@ -515,18 +529,39 @@ fn any_sequence_match(
                 return tests.is_empty();
             };
             crate::rete::ready_join_tests(split, checked, complete, tests).all(|test| {
-                let cost = capture_join_cost(split, bindings, test);
+                let mut cost = capture_join_cost(split, bindings, test);
+                if negated {
+                    // A failure looks at the tests before it.
+                    cost = cost.saturating_add(tests.len());
+                }
                 compared.set(compared.get().saturating_add(cost));
-                crate::rete::split_join_test_matches(split, bindings, test)
+                if negated {
+                    crate::rete::negated_split_can_match(split, bindings, tests, test)
+                } else {
+                    crate::rete::split_join_test_matches(split, bindings, test)
+                }
             })
         },
         &mut |event| {
             let (cost, next) = match event {
                 SplitEvent::Step => (step_cost, ControlFlow::Continue(())),
-                SplitEvent::Match(split) => (
-                    if split.copied_capture() { copy_cost } else { 0 },
-                    ControlFlow::Break(Ok(true)),
-                ),
+                SplitEvent::Match(split) => {
+                    let mut cost = if split.copied_capture() { copy_cost } else { 0 };
+                    let mut matched = true;
+                    if let (true, Some(bindings)) = (negated, bindings) {
+                        for test in tests {
+                            let read = capture_join_cost(split, bindings, test);
+                            cost = cost.saturating_add(read).saturating_add(1);
+                        }
+                        matched = crate::rete::negated_split_matches(split, bindings, tests);
+                    }
+                    let next = if matched {
+                        ControlFlow::Break(Ok(true))
+                    } else {
+                        ControlFlow::Continue(())
+                    };
+                    (cost, next)
+                }
             };
             match work.spend(compared.take().saturating_add(cost)) {
                 Ok(()) => next,
@@ -564,12 +599,7 @@ fn sequence_tests_read_captures(sequence: &SequencePattern) -> bool {
                 test.test_type,
                 ConstantTestType::EqualSlot(slot)
                     | ConstantTestType::NotEqualSlot(slot)
-                    | ConstantTestType::EqualSlotOffset(slot, _)
-                    | ConstantTestType::NotEqualSlotOffset(slot, _)
-                    | ConstantTestType::GreaterThanSlotOffset(slot, _)
-                    | ConstantTestType::LessThanSlotOffset(slot, _)
-                    | ConstantTestType::GreaterOrEqualSlotOffset(slot, _)
-                    | ConstantTestType::LessOrEqualSlotOffset(slot, _)
+                    | ConstantTestType::CompareSlot(_, slot)
                     if capture(slot)
             )
         {
@@ -651,12 +681,7 @@ fn validate_constant(
     let mut pending = vec![(test, false)];
     while let Some((test, nested)) = pending.pop() {
         match &test.test_type {
-            Test::Equal(value)
-            | Test::NotEqual(value)
-            | Test::GreaterThan(value)
-            | Test::LessThan(value)
-            | Test::GreaterOrEqual(value)
-            | Test::LessOrEqual(value) => {
+            Test::Equal(value) | Test::NotEqual(value) | Test::Compare(_, value) => {
                 require!(
                     !matches!(value, crate::value::AtomKey::FactAddress(_)),
                     "fact address cannot be a source constant"
@@ -1593,16 +1618,21 @@ impl ReteNetwork {
                     let fact_value = &facts.get(fact).ok_or("missing conditional fact")?.fact;
                     // A fact counts once, through any matching split.
                     let supports = if let Some(sequence) = sequence {
-                        any_sequence_match(
+                        any_split_match(
                             fact_value,
                             Some(&token.bindings),
                             tests,
+                            negative.is_some(),
                             sequence,
                             work,
                         )?
                     } else {
                         work.spend(tests.len() + 1)?;
-                        crate::rete::evaluate_join(fact_value, Some(token), tests)
+                        if negative.is_some() {
+                            crate::rete::evaluate_negated_join(fact_value, token, tests)
+                        } else {
+                            crate::rete::evaluate_join(fact_value, Some(token), tests)
+                        }
                     };
                     if supports {
                         matches.insert(fact);
@@ -2635,6 +2665,7 @@ mod tests {
         use crate::alpha::SlotIndex;
         use crate::beta::{JoinTest, JoinTestType};
         use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
+        use crate::{Comparison, ComparisonOp};
         let mut symbols = SymbolTable::new();
         let relation = symbols
             .intern_symbol("row", crate::StringEncoding::Ascii)
@@ -2665,6 +2696,7 @@ mod tests {
             beta_var: variable,
             test_type: JoinTestType::Equal,
         }];
+        let sum = JoinTestType::Compare(Comparison::new(ComparisonOp::NotEqual, 0, 1));
         let (a, b) = (|| text(b'a', 1600), || text(b'b', 1600));
         let fact = row(vec![a(), a()]);
         // Sizing the fact and viewing its only split.
@@ -2686,7 +2718,7 @@ mod tests {
             for (test_type, comparison, matched) in [
                 (JoinTestType::Equal, comparison, matched),
                 (JoinTestType::NotEqual, comparison, !matched),
-                (JoinTestType::LexEqual, 0, false),
+                (sum, 0, false),
             ] {
                 let tests = [JoinTest {
                     test_type,

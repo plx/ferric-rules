@@ -14,11 +14,11 @@
 //!   join-equal to a scalar atom, in either order.
 //! * `evaluate_join`, one test at a time and one copy per test type:
 //!   `Equal`/`NotEqual` on scalar atoms (join equality: same type and
-//!   content, cross-type values unequal), numeric comparisons
-//!   (integer/float promotion, NaN unordered), lexeme
-//!   comparisons (strings only, byte order) and the six offset comparisons
-//!   (checked integer sum; overflow fails every offset test, including
-//!   `NotEqualOffset`, as documented). For the `Equal` test, a missing
+//!   content, cross-type values unequal), and `Compare` with each operator
+//!   and any pair of offsets (the result of the CLIPS call
+//!   `(op (+ field a) (+ bound b))`: integer/float promotion except for `eq`
+//!   and `neq`, wrapping integer sums, every relation with NaN true except
+//!   `eq`). For the `Equal` test, a missing
 //!   field, an unbound or out-of-range variable, or a missing token fails;
 //!   an empty list passes (the same guard for the other test types is not
 //!   checked: those harnesses ran out of memory).
@@ -28,19 +28,16 @@
 //!   from an independent reference for `physical_selector` (so the harness
 //!   also checks `physical_selector` on these plans).
 //! * The capture fast path (`capture_join_matches`) agrees with evaluating
-//!   the test on the copied multifield for every numeric, lexeme and offset
-//!   join test type (both reject every capture).
+//!   the test on the copied multifield for every comparison with an integer
+//!   (only `neq` without an offset on the capture admits one).
 //! * Corollary for the two compilations of one predicate (alpha
-//!   `*SlotOffset` tests, join `*Offset` tests): the join offset harnesses
-//!   here and the alpha slot-offset harnesses match the same reference, so
-//!   the two forms agree for all six comparisons, including `neq`/`<>`,
-//!   where both fail an undefined comparison (non-numeric operand, NaN or
-//!   overflowing sum). (Harnesses evaluating both forms at once ran out of
-//!   memory.)
+//!   `CompareSlot` tests, join `Compare` tests): the join comparison harnesses
+//!   here and the alpha slot-comparison harnesses match the same reference,
+//!   so the two forms agree for every operator. (Harnesses evaluating both
+//!   forms at once ran out of memory.)
 //!
-//! Bounds: scalar atoms and numbers range over all payloads; strings have
-//! at most one byte (or are one of three fixed UTF-8 texts) and appear only
-//! in the lexeme harness; multifields and captures hold at most one atom;
+//! Bounds: scalar atoms and numbers range over all payloads; the only string
+//! is the empty one; multifields and captures hold at most one atom;
 //! one join test per `evaluate_join` list (three per unplanned and two per
 //! planned `indexable_tests` list); sequence plans of at most two ordered
 //! fields or two template segments.
@@ -66,11 +63,13 @@
 //! model in the Verus file) and `evaluate_pattern`/`split_matches` with a
 //! sequence plan against a naive split enumeration (both harnesses ran out
 //! of memory in symbolic execution, even with two-field plans and facts).
-//! Not attempted: `collect_candidate_parent_tokens` (beta-memory index) and
-//! the `sequence_matches` binding extraction. Harness-built values are
-//! `mem::forget`-ed instead of dropped, so drop glue is not checked.
+//! Not attempted: `collect_candidate_parent_tokens` (beta-memory index), the
+//! `sequence_matches` binding extraction and `negated_pattern.rs`.
+//! Harness-built values are `mem::forget`-ed instead of dropped, so drop glue
+//! is not checked.
 
 use super::*;
+use crate::comparison::{Comparison, ComparisonOp};
 use crate::fact::{OrderedFact, TemplateFact, TemplateId};
 use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
 use crate::string::FerricString;
@@ -90,20 +89,6 @@ fn any_symbol() -> Symbol {
         Symbol(SymbolId::Ascii(kani::any()))
     } else {
         Symbol(SymbolId::Utf8(kani::any()))
-    }
-}
-
-/// `Ascii` with at most one symbolic ASCII byte, or `Utf8` with one of a
-/// few fixed texts (see alpha::kani_proofs::any_string); one byte keeps
-/// every byte-comparison loop to a single iteration.
-fn any_string() -> FerricString {
-    if kani::any() {
-        let len: usize = kani::any_where(|len: &usize| *len <= 1);
-        let bytes: [u8; 1] = [kani::any_where(|byte: &u8| *byte < 128)];
-        FerricString::Ascii(bytes[..len].into())
-    } else {
-        const TEXTS: [&str; 3] = ["", "a", "b"];
-        FerricString::Utf8(TEXTS[kani::any_where(|index: &usize| *index < 3)].into())
     }
 }
 
@@ -234,8 +219,12 @@ fn oracle_join_eq(a: &Value, b: &Value) -> Option<bool> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cmp {
+    /// `eq`
     Eq,
+    /// `neq`
     Ne,
+    /// `<>`
+    NumericNe,
     Gt,
     Lt,
     Ge,
@@ -243,15 +232,18 @@ enum Cmp {
 }
 
 impl Cmp {
-    fn holds(self, ordering: Ordering) -> bool {
-        match self {
-            Cmp::Eq => ordering == Ordering::Equal,
-            Cmp::Ne => ordering != Ordering::Equal,
-            Cmp::Gt => ordering == Ordering::Greater,
-            Cmp::Lt => ordering == Ordering::Less,
-            Cmp::Ge => ordering != Ordering::Less,
-            Cmp::Le => ordering != Ordering::Greater,
-        }
+    /// The production comparison `(op (+ field field_offset) (+ other other_offset))`.
+    fn comparison(self, field_offset: i64, other_offset: i64) -> Comparison {
+        let op = match self {
+            Self::Eq => ComparisonOp::Equal,
+            Self::Ne => ComparisonOp::NotEqual,
+            Self::NumericNe => ComparisonOp::NumericNotEqual,
+            Self::Gt => ComparisonOp::GreaterThan,
+            Self::Lt => ComparisonOp::LessThan,
+            Self::Ge => ComparisonOp::GreaterOrEqual,
+            Self::Le => ComparisonOp::LessOrEqual,
+        };
+        Comparison::new(op, field_offset, other_offset)
     }
 }
 
@@ -269,76 +261,82 @@ fn oracle_num(value: &Value) -> Option<Num> {
     }
 }
 
-/// Numeric comparison: integers exactly, mixed operands by promoting the
-/// integer to a double, doubles with IEEE operators; NaN is unordered so
-/// every comparison with it fails (including `Ne`).
+/// Numeric comparison: integers exactly; mixed operands by converting the
+/// integer to the nearest double (C/CLIPS promotion); doubles with IEEE
+/// operators. CLIPS 6.30 (`prdctfun.c`) answers FALSE when the opposite
+/// relation holds, so every relation with NaN is TRUE.
 #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
-fn oracle_cmp(op: Cmp, lhs: Num, rhs: Num) -> bool {
+fn oracle_numeric_cmp(op: Cmp, lhs: Num, rhs: Num) -> bool {
     let (a, b) = match (lhs, rhs) {
-        (Num::Int(a), Num::Int(b)) => return op.holds(a.cmp(&b)),
+        (Num::Int(a), Num::Int(b)) => {
+            return match op {
+                Cmp::Eq => a == b,
+                Cmp::Ne | Cmp::NumericNe => a != b,
+                Cmp::Gt => a > b,
+                Cmp::Lt => a < b,
+                Cmp::Ge => a >= b,
+                Cmp::Le => a <= b,
+            }
+        }
         (Num::Int(a), Num::Float(b)) => (a as f64, b),
         (Num::Float(a), Num::Int(b)) => (a, b as f64),
         (Num::Float(a), Num::Float(b)) => (a, b),
     };
     match op {
         Cmp::Eq => a == b,
-        Cmp::Ne => a < b || a > b,
-        Cmp::Gt => a > b,
-        Cmp::Lt => a < b,
-        Cmp::Ge => a >= b,
-        Cmp::Le => a <= b,
+        Cmp::Ne | Cmp::NumericNe => !(a == b),
+        Cmp::Gt => !(a <= b),
+        Cmp::Lt => !(a >= b),
+        Cmp::Ge => !(a < b),
+        Cmp::Le => !(a > b),
     }
 }
 
-/// Checked integer offset (overflow fails the test, docs/compatibility.md);
-/// a float base adds the offset as a double.
-#[allow(clippy::cast_precision_loss)]
-fn oracle_add_offset(base: &Value, offset: i64) -> Option<Num> {
+/// CLIPS `eq` of two numbers: the same type and the same bits.
+fn oracle_same_number(lhs: Num, rhs: Num) -> bool {
+    match (lhs, rhs) {
+        (Num::Int(a), Num::Int(b)) => a == b,
+        (Num::Float(a), Num::Float(b)) => a.to_bits() == b.to_bits(),
+        _ => false,
+    }
+}
+
+/// `(+ base offset)`: an integer sum wraps around `i64`; a float adds the
+/// offset converted to a double.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn oracle_sum(base: Num, offset: i64) -> Num {
     match base {
-        Value::Integer(i) => i64::try_from(i128::from(*i) + i128::from(offset))
-            .ok()
-            .map(Num::Int),
-        Value::Float(f) => Some(Num::Float(*f + offset as f64)),
-        _ => None,
+        Num::Int(base) => Num::Int((i128::from(base) + i128::from(offset)) as i64),
+        Num::Float(base) => Num::Float(base + offset as f64),
     }
 }
 
-fn oracle_offset_cmp(op: Cmp, lhs: &Value, base: &Value, offset: i64) -> bool {
-    match (oracle_num(lhs), oracle_add_offset(base, offset)) {
-        (Some(lhs), Some(rhs)) => oracle_cmp(op, lhs, rhs),
-        _ => false,
+/// Whether CLIPS evaluates `(op lhs rhs)` to TRUE, with an operand that has a
+/// non-zero offset written `(+ operand offset)`. A sum with a non-numeric
+/// operand is an error, as is a numeric function of one. `Void` is no operand,
+/// and two non-numeric operands are outside this test's contract.
+fn oracle_call(op: Cmp, lhs: (Option<Num>, bool, i64), rhs: (Option<Num>, bool, i64)) -> bool {
+    let (lhs, lhs_void, lhs_offset) = lhs;
+    let (rhs, rhs_void, rhs_offset) = rhs;
+    if lhs_void || rhs_void {
+        return false;
     }
-}
-
-/// Byte-wise lexicographic order (string.rs: "Ordering is lexicographic by
-/// byte value"), written out as a loop.
-fn oracle_lex(a: &[u8], b: &[u8]) -> Ordering {
-    let mut index = 0;
-    while index < a.len() && index < b.len() {
-        if a[index] != b[index] {
-            return if a[index] < b[index] {
-                Ordering::Less
-            } else {
-                Ordering::Greater
-            };
+    let sum = |base: Num, offset: i64| match offset {
+        0 => base,
+        offset => oracle_sum(base, offset),
+    };
+    match (lhs, rhs) {
+        (Some(lhs), Some(rhs)) => {
+            let (lhs, rhs) = (sum(lhs, lhs_offset), sum(rhs, rhs_offset));
+            match op {
+                Cmp::Eq => oracle_same_number(lhs, rhs),
+                Cmp::Ne => !oracle_same_number(lhs, rhs),
+                op => oracle_numeric_cmp(op, lhs, rhs),
+            }
         }
-        index += 1;
-    }
-    if a.len() < b.len() {
-        Ordering::Less
-    } else if a.len() > b.len() {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
-    }
-}
-
-/// The lowered `str-compare` form matches only when both values are strings
-/// (docs/compatibility.md).
-fn oracle_lex_cmp(op: Cmp, a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::String(a), Value::String(b)) => op.holds(oracle_lex(a.as_bytes(), b.as_bytes())),
-        _ => false,
+        (Some(_), None) => op == Cmp::Ne && rhs_offset == 0,
+        (None, Some(_)) => op == Cmp::Ne && lhs_offset == 0,
+        (None, None) => false,
     }
 }
 
@@ -488,128 +486,87 @@ fn join_not_equal_test_matches_reference() {
     check_join_equality(JoinTestType::NotEqual, true);
 }
 
-/// Ordered numeric join tests compare numerically (integer/float mixing by
-/// promotion, NaN unordered) and fail on any non-numeric operand. One copy
-/// per test type, so the type is a constant (see the cost notes).
-#[kani::proof]
-#[kani::unwind(2)]
-fn join_numeric_tests_match_reference() {
-    let check = |op: Cmp, test_type: JoinTestType| {
+fn is_void(value: &Value) -> bool {
+    matches!(value, Value::Void)
+}
+
+/// `(op (+ field a) (+ bound b))` for one operator, checked against the
+/// reference for any numeric or non-numeric operands and any offsets. One copy
+/// per kind of bound value.
+fn check_join_comparison(op: Cmp) {
+    split_number_or_other(&|bound: Value| {
         let field = any_number_or_other();
-        let bound = any_number_or_other();
-        let expected = match (oracle_num(&field), oracle_num(&bound)) {
-            (Some(lhs), Some(rhs)) => oracle_cmp(op, lhs, rhs),
-            _ => false,
-        };
+        let (field_offset, other_offset): (i64, i64) = (kani::any(), kani::any());
+        let expected = oracle_call(
+            op,
+            (oracle_num(&field), is_void(&field), field_offset),
+            (oracle_num(&bound), is_void(&bound), other_offset),
+        );
+        let wraps =
+            matches!(bound, Value::Integer(base) if base.checked_add(other_offset).is_none());
         let mixed = matches!(
             (&field, &bound),
             (Value::Integer(_), Value::Float(_)) | (Value::Float(_), Value::Integer(_))
         );
-        let actual = join_one(field, bound, test_type);
+        let actual = join_one(
+            field,
+            bound,
+            JoinTestType::Compare(op.comparison(field_offset, other_offset)),
+        );
         assert_eq!(actual, expected);
-        kani::cover!(actual && mixed, "mixed comparison passes");
-        kani::cover!(!actual && mixed, "mixed comparison fails");
-    };
-    match kani::any::<u8>() {
-        0 => check(Cmp::Gt, JoinTestType::GreaterThan),
-        1 => check(Cmp::Lt, JoinTestType::LessThan),
-        2 => check(Cmp::Ge, JoinTestType::GreaterOrEqual),
-        _ => check(Cmp::Le, JoinTestType::LessOrEqual),
-    }
-}
-
-/// Lexeme join tests (`str-compare` lowering) compare strings byte-wise and
-/// fail unless both operands are strings. One copy per test type.
-#[kani::proof]
-#[kani::unwind(2)]
-fn join_lexeme_tests_match_reference() {
-    let check = |op: Cmp, test_type: JoinTestType| {
-        let operand = || {
-            if kani::any() {
-                Value::String(any_string())
-            } else if kani::any() {
-                Value::Symbol(any_symbol())
-            } else {
-                Value::Integer(kani::any())
-            }
-        };
-        let field = operand();
-        let bound = operand();
-        let expected = oracle_lex_cmp(op, &field, &bound);
-        let strings = matches!((&field, &bound), (Value::String(_), Value::String(_)));
-        let actual = join_one(field, bound, test_type);
-        assert_eq!(actual, expected);
-        kani::cover!(actual, "strings compare");
-        kani::cover!(!strings && !actual, "non-string fails");
-    };
-    match kani::any::<u8>() {
-        0 => check(Cmp::Eq, JoinTestType::LexEqual),
-        1 => check(Cmp::Ne, JoinTestType::LexNotEqual),
-        2 => check(Cmp::Gt, JoinTestType::LexGreaterThan),
-        3 => check(Cmp::Lt, JoinTestType::LexLessThan),
-        4 => check(Cmp::Ge, JoinTestType::LexGreaterOrEqual),
-        _ => check(Cmp::Le, JoinTestType::LexLessOrEqual),
-    }
-}
-
-/// Offset join tests compare `field OP bound + offset` numerically; an
-/// integer sum outside `i64` fails every offset test, including
-/// `NotEqualOffset` (docs/compatibility.md: "An offset that overflows 64-bit
-/// integers fails the test instead of wrapping"). One copy per kind of bound
-/// value (production turns it into a `Value` and drops it).
-fn check_join_offset(op: Cmp, test_type: impl Fn(i64) -> JoinTestType) {
-    split_number_or_other(&|bound: Value| {
-        let field = any_number_or_other();
-        let offset: i64 = kani::any();
-        let expected = oracle_offset_cmp(op, &field, &bound, offset);
-        let overflow = matches!(bound, Value::Integer(base) if base.checked_add(offset).is_none());
-        let actual = join_one(field, bound, test_type(offset));
-        assert_eq!(actual, expected);
-        kani::cover!(overflow && !actual, "overflowing sum fails");
-        kani::cover!(actual && offset != 0, "passes with a non-zero offset");
+        kani::cover!(actual && wraps, "passes with a wrapping sum");
+        kani::cover!(mixed && actual == (op != Cmp::Eq), "integer/float operands");
+        kani::cover!(!actual, "fails");
     });
 }
 
-/// `EqualOffset` (see `check_join_offset`).
+/// `Compare` with `eq` (see `check_join_comparison`).
 #[kani::proof]
 #[kani::unwind(2)]
-fn join_equal_offset_matches_reference() {
-    check_join_offset(Cmp::Eq, JoinTestType::EqualOffset);
+fn join_comparison_matches_reference_equal() {
+    check_join_comparison(Cmp::Eq);
 }
 
-/// `NotEqualOffset` (see `check_join_offset`): defined and unequal.
+/// `Compare` with `neq` (see `check_join_comparison`).
 #[kani::proof]
 #[kani::unwind(2)]
-fn join_not_equal_offset_matches_reference() {
-    check_join_offset(Cmp::Ne, JoinTestType::NotEqualOffset);
+fn join_comparison_matches_reference_not_equal() {
+    check_join_comparison(Cmp::Ne);
 }
 
-/// `GreaterThanOffset` (see `check_join_offset`).
+/// `Compare` with `<>` (see `check_join_comparison`).
 #[kani::proof]
 #[kani::unwind(2)]
-fn join_greater_than_offset_matches_reference() {
-    check_join_offset(Cmp::Gt, JoinTestType::GreaterThanOffset);
+fn join_comparison_matches_reference_numeric_not_equal() {
+    check_join_comparison(Cmp::NumericNe);
 }
 
-/// `LessThanOffset` (see `check_join_offset`).
+/// `Compare` with `>` (see `check_join_comparison`).
 #[kani::proof]
 #[kani::unwind(2)]
-fn join_less_than_offset_matches_reference() {
-    check_join_offset(Cmp::Lt, JoinTestType::LessThanOffset);
+fn join_comparison_matches_reference_greater_than() {
+    check_join_comparison(Cmp::Gt);
 }
 
-/// `GreaterOrEqualOffset` (see `check_join_offset`).
+/// `Compare` with `<` (see `check_join_comparison`).
 #[kani::proof]
 #[kani::unwind(2)]
-fn join_greater_or_equal_offset_matches_reference() {
-    check_join_offset(Cmp::Ge, JoinTestType::GreaterOrEqualOffset);
+fn join_comparison_matches_reference_less_than() {
+    check_join_comparison(Cmp::Lt);
 }
 
-/// `LessOrEqualOffset` (see `check_join_offset`).
+/// `Compare` with `>=` (see `check_join_comparison`).
 #[kani::proof]
 #[kani::unwind(2)]
-fn join_less_or_equal_offset_matches_reference() {
-    check_join_offset(Cmp::Le, JoinTestType::LessOrEqualOffset);
+fn join_comparison_matches_reference_greater_or_equal() {
+    check_join_comparison(Cmp::Ge);
+}
+
+/// `Compare` with `<=` (see `check_join_comparison`).
+#[kani::proof]
+#[kani::unwind(2)]
+fn join_comparison_matches_reference_less_or_equal() {
+    check_join_comparison(Cmp::Le);
 }
 
 /// An `Equal` join test fails when its fact field is missing (wrong kind or
@@ -664,27 +621,18 @@ fn join_tests_require_field_and_binding() {
 // ---------------------------------------------------------------------------
 
 fn any_join_test_type() -> JoinTestType {
-    let offset: i64 = kani::any();
-    match kani::any::<u8>() {
-        0 => JoinTestType::Equal,
-        1 => JoinTestType::NotEqual,
-        2 => JoinTestType::GreaterThan,
-        3 => JoinTestType::LessThan,
-        4 => JoinTestType::GreaterOrEqual,
-        5 => JoinTestType::LessOrEqual,
-        6 => JoinTestType::LexEqual,
-        7 => JoinTestType::LexNotEqual,
-        8 => JoinTestType::LexGreaterThan,
-        9 => JoinTestType::LexLessThan,
-        10 => JoinTestType::LexGreaterOrEqual,
-        11 => JoinTestType::LexLessOrEqual,
-        12 => JoinTestType::EqualOffset(offset),
-        13 => JoinTestType::NotEqualOffset(offset),
-        14 => JoinTestType::GreaterThanOffset(offset),
-        15 => JoinTestType::LessThanOffset(offset),
-        16 => JoinTestType::GreaterOrEqualOffset(offset),
-        _ => JoinTestType::LessOrEqualOffset(offset),
-    }
+    let op = match kani::any::<u8>() {
+        0 => return JoinTestType::Equal,
+        1 => return JoinTestType::NotEqual,
+        2 => Cmp::Eq,
+        3 => Cmp::Ne,
+        4 => Cmp::NumericNe,
+        5 => Cmp::Gt,
+        6 => Cmp::Lt,
+        7 => Cmp::Ge,
+        _ => Cmp::Le,
+    };
+    JoinTestType::Compare(op.comparison(kani::any(), kani::any()))
 }
 
 fn any_join_test() -> JoinTest {
@@ -699,7 +647,7 @@ fn any_join_test() -> JoinTest {
 
 /// Without a sequence plan, `indexable_tests` yields exactly the plain
 /// `Equal` tests, in order, as (field selector, variable) pairs. Every other
-/// test kind — including `EqualOffset` and `LexEqual`, whose matches are not
+/// test kind — including a `Compare` with `eq`, whose matches are not
 /// determined by `AtomKey` identity — is excluded.
 #[kani::proof]
 #[kani::unwind(5)]
@@ -934,66 +882,46 @@ fn check_capture(capture: &[Value], copied: &Value, test_type: JoinTestType, bou
     fast
 }
 
-/// A non-equality join test never admits a capture, on either path.
-fn check_capture_rejected(test_type: JoinTestType) {
+/// Both paths agree on comparing a capture with an integer. A capture is no
+/// number, so only `neq` holds, and only without adding to the capture.
+fn check_capture_comparison(op: Cmp) {
     let (capture, len, copied) = any_capture();
     let bound = Value::Integer(kani::any::<i8>().into());
-    assert!(!check_capture(&capture[..len], &copied, test_type, bound));
+    let (field_offset, other_offset): (i8, i8) = (kani::any(), kani::any());
+    let admitted = check_capture(
+        &capture[..len],
+        &copied,
+        JoinTestType::Compare(op.comparison(field_offset.into(), other_offset.into())),
+        bound,
+    );
+    assert_eq!(admitted, op == Cmp::Ne && field_offset == 0);
     kani::cover!(len == 1, "one-value capture");
+    kani::cover!(!admitted, "rejected");
     std::mem::forget((capture, copied));
 }
 
-/// Numeric join tests never admit a capture on either path (one copy per
-/// test type).
+/// The numeric functions never admit a capture on either path (one copy per
+/// function).
 #[kani::proof]
 #[kani::unwind(2)]
-fn capture_fast_path_rejects_numeric_tests() {
+fn capture_fast_path_rejects_numeric_functions() {
     match kani::any::<u8>() {
-        0 => check_capture_rejected(JoinTestType::GreaterThan),
-        1 => check_capture_rejected(JoinTestType::LessThan),
-        2 => check_capture_rejected(JoinTestType::GreaterOrEqual),
-        _ => check_capture_rejected(JoinTestType::LessOrEqual),
+        0 => check_capture_comparison(Cmp::NumericNe),
+        1 => check_capture_comparison(Cmp::Gt),
+        2 => check_capture_comparison(Cmp::Lt),
+        3 => check_capture_comparison(Cmp::Ge),
+        _ => check_capture_comparison(Cmp::Le),
     }
 }
 
-/// Lexeme join tests never admit a capture on either path.
+/// `eq` and `neq` with offsets agree on both paths.
 #[kani::proof]
 #[kani::unwind(2)]
-fn capture_fast_path_rejects_lexeme_tests() {
-    match kani::any::<u8>() {
-        0 => check_capture_rejected(JoinTestType::LexEqual),
-        1 => check_capture_rejected(JoinTestType::LexNotEqual),
-        2 => check_capture_rejected(JoinTestType::LexGreaterThan),
-        3 => check_capture_rejected(JoinTestType::LexLessThan),
-        4 => check_capture_rejected(JoinTestType::LexGreaterOrEqual),
-        _ => check_capture_rejected(JoinTestType::LexLessOrEqual),
-    }
-}
-
-/// `EqualOffset`, `NotEqualOffset` and `GreaterThanOffset` never admit a
-/// capture on either path (three per harness: six at once ran out of
-/// memory).
-#[kani::proof]
-#[kani::unwind(2)]
-fn capture_fast_path_rejects_offset_tests() {
-    let offset: i64 = kani::any::<i8>().into();
-    match kani::any::<u8>() {
-        0 => check_capture_rejected(JoinTestType::EqualOffset(offset)),
-        1 => check_capture_rejected(JoinTestType::NotEqualOffset(offset)),
-        _ => check_capture_rejected(JoinTestType::GreaterThanOffset(offset)),
-    }
-}
-
-/// `LessThanOffset`, `GreaterOrEqualOffset` and `LessOrEqualOffset` never
-/// admit a capture on either path.
-#[kani::proof]
-#[kani::unwind(2)]
-fn capture_fast_path_rejects_more_offset_tests() {
-    let offset: i64 = kani::any::<i8>().into();
-    match kani::any::<u8>() {
-        0 => check_capture_rejected(JoinTestType::LessThanOffset(offset)),
-        1 => check_capture_rejected(JoinTestType::GreaterOrEqualOffset(offset)),
-        _ => check_capture_rejected(JoinTestType::LessOrEqualOffset(offset)),
+fn capture_fast_path_agrees_for_eq_and_neq() {
+    if kani::any() {
+        check_capture_comparison(Cmp::Eq);
+    } else {
+        check_capture_comparison(Cmp::Ne);
     }
 }
 

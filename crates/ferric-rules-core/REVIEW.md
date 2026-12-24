@@ -38,17 +38,20 @@ regressions, and they rarely show up in a small test.
   The compiler (`compiler.rs`) and activation (`rete.rs`) must pick tests
   through the same `indexable_tests` selection.
 
-- **Three-valued comparisons.** `NotEqual` is not `!Equal`. Undefined
-  comparisons fail both:
-  - `Void` operands;
-  - NaN in ordering tests;
-  - non-numeric operands to numeric tests;
-  - overflowing offsets.
+- **Native comparisons.** A `Comparison` (`comparison.rs`) must give the result of
+  the CLIPS call it replaces, in the alpha form (`ConstantTestType::Compare` and
+  `CompareSlot`) and in the join form (`JoinTestType::Compare`):
+  - `eq` and `neq` are type-sensitive, and the other functions numeric;
+  - INTEGER sums wrap, and an offset stays on its own operand, because moving it
+    changes how FLOATs round;
+  - every function but `eq` is true for NaN;
+  - `NotEqual` is not `!Equal`: a call that is an error, such as a sum with a
+    non-numeric operand, fails both, and so do `Void` operands;
+  - at a negative node an error is a match (`rete/negated_pattern.rs`), as CLIPS
+    has it. The live node and the snapshot validation must agree on that.
 
-  Cross-type `Equal` is false, so cross-type `NotEqual` is true. The alpha form
-  (`ConstantTestType::*SlotOffset` in `alpha.rs`) and the join form
-  (`JoinTestType::*Offset`, defined in `beta.rs` and evaluated in `rete.rs`) of
-  the same constraint must agree.
+  `field_comparison_tests.rs` in the runtime compares every lowered shape with
+  the evaluator. A new shape belongs there.
 
 - **Scoping in negated groups.** Variables bound only inside `not` / `exists` /
   NCC subnetworks must not become visible to later patterns. Only the positive

@@ -165,6 +165,8 @@ feature CI does not enable, or a workflow trigger that skips the job.
   - The 64-level S-expression nesting cap and the limit of four nested `not` /
     `exists` / `forall` levels are deliberate safety limits.
   - COOL constructs and `logical` are rejected by design.
+- **CLIPS defects.** Conditions that CLIPS 6.30 decides wrongly are evaluated
+  logically ("CLIPS 6.30 condition defects" in `docs/compatibility.md`).
 - **Empty listings.** `(facts)`, `(rules)` and `(agenda)` print nothing when
   empty, matching CLIPS.
 - **CLI.**

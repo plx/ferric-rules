@@ -1,0 +1,13 @@
+;; `~` before a predicate or return-value constraint, alone and connected.
+(deftemplate item (slot a) (slot b))
+(deffacts seed (u 1) (u 5) (u 7) (u b) (k 5) (item (a 1) (b 2)) (item (a 2) (b 2)) (w 1 2 3) (w 1 2))
+(defrule pred (declare (salience 20)) (u ?x&:(numberp ?x)&~:(> ?x 3)) => (printout t "pred " ?x crlf))
+(defrule ret (declare (salience 19)) (u ?x&~=(+ 1 4)) => (printout t "ret " ?x crlf))
+(defrule join (declare (salience 18)) (k ?k) (u ?x&~=(+ ?k 2)) => (printout t "join " ?x crlf))
+(defrule slot (declare (salience 17)) (item (a ?a) (b ~=(+ ?a 1))) => (printout t "slot " ?a crlf))
+(defrule neg (declare (salience 16)) (k ?k) (not (u ?x&~:(<> ?k 5)&5)) => (printout t "neg " ?k crlf))
+(defrule neg2 (declare (salience 15)) (k ?k) (not (item (a ?a) (b ~=(* ?a 1)&~=(* ?a 2)))) => (printout t "neg2 " ?k crlf))
+(defrule alt (declare (salience 14)) (k ?k) (u ?x&?k|~:(symbolp ?x)) => (printout t "alt " ?x crlf))
+(defrule multi (declare (salience 13)) (w $?x&~:(> (length$ $?x) 2)) => (printout t "multi " ?x crlf))
+(defrule ex (declare (salience 12)) (exists (u ?x&~:(symbolp ?x)&~=(+ 0 1))) => (printout t "exists" crlf))
+(defrule only (declare (salience 11)) (u ~=(+ 3 4)) => (printout t "only" crlf))

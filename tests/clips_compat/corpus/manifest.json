@@ -11260,20 +11260,7 @@
       "covers": [
         "conditional-elements",
         "not"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/405"
-        ],
-        "summary": "Ferric explicitly rejects forall below not; the supported forall placement is a positive rule condition.",
-        "observed": {
-          "diagnostics": [
-            "pattern validation failed: [E0005] unsupported nesting: forall inside not or exists is not supported; place forall in a positive rule condition at 2:17-39 (Rete compilation) \u2014 suggestion: try restructuring with supported nesting patterns"
-          ],
-          "output": "",
-          "phase": "load"
-        }
-      }
+      ]
     },
     {
       "path": "patterns/405_forall_three_clauses.clp",
@@ -11281,20 +11268,7 @@
       "covers": [
         "conditional-elements",
         "forall"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/405"
-        ],
-        "summary": "Ferric supports exactly one simple fact condition and one fact-or-test then-clause in forall.",
-        "observed": {
-          "diagnostics": [
-            "pattern validation failed: [E0005] unsupported nesting: forall requires exactly one fact condition and one fact-or-test then-clause; received 3 conditional elements at 2:12-41 (Rete compilation) \u2014 suggestion: try restructuring with supported nesting patterns"
-          ],
-          "output": "",
-          "phase": "load"
-        }
-      }
+      ]
     },
     {
       "path": "patterns/405_forall_not.clp",
@@ -11302,20 +11276,7 @@
       "covers": [
         "conditional-elements",
         "not"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/405"
-        ],
-        "summary": "Ferric rejects a fact-bearing negated forall then-clause; the then-clause must be one fact pattern or a test-only condition.",
-        "observed": {
-          "diagnostics": [
-            "pattern validation failed: [E0005] unsupported nesting: forall then-clause must be a single fact pattern or a test-only condition; fact conditions inside not, or, and, or exists are not supported here at 2:27-39 (Rete compilation) \u2014 suggestion: try restructuring with supported nesting patterns"
-          ],
-          "output": "",
-          "phase": "load"
-        }
-      }
+      ]
     },
     {
       "path": "patterns/405_forall_or.clp",
@@ -11323,20 +11284,7 @@
       "covers": [
         "conditional-elements",
         "forall"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/405"
-        ],
-        "summary": "Ferric rejects fact-bearing disjunction in a forall then-clause; the then-clause must be one fact pattern or a test-only condition.",
-        "observed": {
-          "diagnostics": [
-            "pattern validation failed: [E0005] unsupported nesting: forall then-clause must be a single fact pattern or a test-only condition; fact conditions inside not, or, and, or exists are not supported here at 2:27-45 (Rete compilation) \u2014 suggestion: try restructuring with supported nesting patterns"
-          ],
-          "output": "",
-          "phase": "load"
-        }
-      }
+      ]
     },
     {
       "path": "patterns/405_forall_exists.clp",
@@ -11344,20 +11292,7 @@
       "covers": [
         "conditional-elements",
         "forall"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/405"
-        ],
-        "summary": "Ferric rejects fact-bearing exists in a forall then-clause; the then-clause must be one fact pattern or a test-only condition.",
-        "observed": {
-          "diagnostics": [
-            "pattern validation failed: [E0005] unsupported nesting: forall then-clause must be a single fact pattern or a test-only condition; fact conditions inside not, or, and, or exists are not supported here at 2:27-42 (Rete compilation) \u2014 suggestion: try restructuring with supported nesting patterns"
-          ],
-          "output": "",
-          "phase": "load"
-        }
-      }
+      ]
     },
     {
       "path": "patterns/405_nested_forall.clp",
@@ -11365,20 +11300,7 @@
       "covers": [
         "conditional-elements",
         "forall"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/405"
-        ],
-        "summary": "Ferric explicitly rejects forall nested inside another forall.",
-        "observed": {
-          "diagnostics": [
-            "pattern validation failed: [E0003] forall cannot be nested inside another forall at 2:27-52 (Rete compilation) \u2014 suggestion: forall cannot be nested inside another forall"
-          ],
-          "output": "",
-          "phase": "load"
-        }
-      }
+      ]
     },
     {
       "path": "patterns/405_exists_not.clp",
@@ -11394,20 +11316,7 @@
       "covers": [
         "conditional-elements",
         "not"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/405"
-        ],
-        "summary": "Ferric limits combined source not/exists/forall nesting to four levels.",
-        "observed": {
-          "diagnostics": [
-            "pattern validation failed: [E0001] nesting depth 5 exceeds maximum of 4 at 2:32-41 (Rete compilation) \u2014 suggestion: reduce nesting depth to 4 or fewer levels"
-          ],
-          "output": "",
-          "phase": "load"
-        }
-      }
+      ]
     },
     {
       "path": "patterns/405_forall_pure_test_trees.clp",
@@ -11459,20 +11368,7 @@
       "covers": [
         "conditional-elements",
         "forall"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/405"
-        ],
-        "summary": "Ferric requires one simple ordered or template fact as the forall condition, without a grouped condition wrapper.",
-        "observed": {
-          "diagnostics": [
-            "pattern validation failed: [E0002] forall condition must be a single fact pattern at 2:20-32 (Rete compilation) \u2014 suggestion: forall condition must be a single fact pattern"
-          ],
-          "output": "",
-          "phase": "load"
-        }
-      }
+      ]
     },
     {
       "path": "patterns/405_exists_forall.clp",
@@ -11480,20 +11376,7 @@
       "covers": [
         "conditional-elements",
         "forall"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/405"
-        ],
-        "summary": "Ferric explicitly rejects forall below exists; the supported forall placement is a positive rule condition.",
-        "observed": {
-          "diagnostics": [
-            "pattern validation failed: [E0005] unsupported nesting: forall inside not or exists is not supported; place forall in a positive rule condition at 2:20-42 (Rete compilation) \u2014 suggestion: try restructuring with supported nesting patterns"
-          ],
-          "output": "",
-          "phase": "load"
-        }
-      }
+      ]
     },
     {
       "path": "patterns/405_positive_or_normalizes_wrapped_branches.clp",
@@ -13104,56 +12987,6 @@
         "agenda",
         "agenda-rendering"
       ]
-    },
-    {
-      "path": "patterns/300_gap_negated_nonlinear_predicate.clp",
-      "level": "boundary",
-      "covers": [
-        "patterns",
-        "not",
-        "predicate-constraint",
-        "join",
-        "retract",
-        "salience"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/300"
-        ],
-        "summary": "Ferric rejects a nonlinear predicate inside a directly negated pattern at load, per #300.",
-        "observed": {
-          "diagnostics": [
-            "compile error: compile error: unsupported pattern form `not` at line 7, column 3: complex constraints inside negated patterns are not supported at match time"
-          ],
-          "output": "",
-          "phase": "load"
-        }
-      }
-    },
-    {
-      "path": "patterns/300_gap_negated_nonlinear_return_value.clp",
-      "level": "boundary",
-      "covers": [
-        "patterns",
-        "not",
-        "return-value-constraint",
-        "join",
-        "retract",
-        "salience"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/300"
-        ],
-        "summary": "Ferric rejects a nonlinear return-value constraint inside a directly negated pattern at load, per #300.",
-        "observed": {
-          "diagnostics": [
-            "compile error: compile error: unsupported pattern form `not` at line 6, column 3: complex constraints inside negated patterns are not supported at match time"
-          ],
-          "output": "",
-          "phase": "load"
-        }
-      }
     },
     {
       "path": "patterns/300_ncc_test_alternative.clp",
@@ -15077,6 +14910,640 @@
         "template-constraints",
         "deffunction"
       ]
+    },
+    {
+      "path": "patterns/300_negated_nonlinear_predicate.clp",
+      "level": "boundary",
+      "covers": [
+        "patterns",
+        "not",
+        "predicate-constraint",
+        "join",
+        "retract",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/300_negated_nonlinear_return_value.clp",
+      "level": "boundary",
+      "covers": [
+        "patterns",
+        "not",
+        "return-value-constraint",
+        "join",
+        "retract",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/446_exists_complex_predicate.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "predicate-constraint",
+        "assert",
+        "retract",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/446_exists_complex_return_value.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "predicate-constraint",
+        "return-value-constraint",
+        "deftemplate",
+        "join"
+      ]
+    },
+    {
+      "path": "patterns/446_not_exists_complex_predicate.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "exists",
+        "predicate-constraint"
+      ]
+    },
+    {
+      "path": "patterns/446_negated_complex_fields.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "forall",
+        "deftemplate",
+        "predicate-constraint",
+        "return-value-constraint",
+        "field-constraints",
+        "assert",
+        "retract",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/446_negated_field_expressions.clp",
+      "level": "interaction",
+      "covers": [
+        "field-constraints",
+        "predicate-constraint",
+        "return-value-constraint",
+        "not",
+        "exists",
+        "deftemplate",
+        "multifield"
+      ]
+    },
+    {
+      "path": "patterns/499_mixed_type_comparisons.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "return-value-constraint",
+        "not",
+        "type-sensitivity",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/499_sums_wrap_and_round.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "not",
+        "integer-overflow",
+        "float",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/499_str_compare_lexemes.clp",
+      "level": "boundary",
+      "covers": [
+        "str-compare",
+        "predicate-constraint",
+        "not",
+        "symbols",
+        "strings",
+        "instance-names",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/499_nan_comparisons.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "not",
+        "test",
+        "float",
+        "nan",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/483_forall_positions.clp",
+      "level": "interaction",
+      "covers": [
+        "forall",
+        "not",
+        "exists",
+        "or",
+        "assert",
+        "retract",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/483_forall_operands.clp",
+      "level": "interaction",
+      "covers": [
+        "forall",
+        "not",
+        "exists",
+        "and",
+        "or",
+        "test",
+        "predicate-constraint",
+        "assert",
+        "retract",
+        "salience"
+      ]
+    },
+    {
+      "path": "patterns/483_gap_five_nested_groups.clp",
+      "level": "boundary",
+      "covers": [
+        "conditional-elements",
+        "not",
+        "and"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/483"
+        ],
+        "summary": "Ferric limits combined source not/exists/forall nesting to four levels. Directly nested negations cancel and do not count.",
+        "observed": {
+          "phase": "load",
+          "output": "",
+          "diagnostics": [
+            "pattern validation failed: [E0001] nesting depth 5 exceeds maximum of 4 at 3:68-77 (Rete compilation) \u2014 suggestion: reduce nesting depth to 4 or fewer levels"
+          ]
+        }
+      }
+    },
+    {
+      "path": "agenda/486_test_after_exists_not_lex.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "not",
+        "test",
+        "specificity",
+        "recency",
+        "lex"
+      ],
+      "strategy": "lex"
+    },
+    {
+      "path": "agenda/486_test_after_exists_not_mea.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "not",
+        "test",
+        "specificity",
+        "recency",
+        "mea"
+      ],
+      "strategy": "mea"
+    },
+    {
+      "path": "agenda/486_test_after_not_not_lex.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "not",
+        "ncc",
+        "test",
+        "specificity",
+        "recency",
+        "lex"
+      ],
+      "strategy": "lex"
+    },
+    {
+      "path": "agenda/486_test_after_not_not_mea.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "not",
+        "ncc",
+        "test",
+        "specificity",
+        "recency",
+        "mea"
+      ],
+      "strategy": "mea"
+    },
+    {
+      "path": "agenda/486_test_after_not_exists_lex.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "not",
+        "exists",
+        "test",
+        "specificity",
+        "recency",
+        "lex"
+      ],
+      "strategy": "lex"
+    },
+    {
+      "path": "agenda/486_test_after_not_exists_mea.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "not",
+        "exists",
+        "test",
+        "specificity",
+        "recency",
+        "mea"
+      ],
+      "strategy": "mea"
+    },
+    {
+      "path": "agenda/486_test_after_conjunction_lex.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "not",
+        "ncc",
+        "test",
+        "specificity",
+        "recency",
+        "lex"
+      ],
+      "strategy": "lex"
+    },
+    {
+      "path": "agenda/486_test_after_conjunction_mea.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "not",
+        "ncc",
+        "test",
+        "specificity",
+        "recency",
+        "mea"
+      ],
+      "strategy": "mea"
+    },
+    {
+      "path": "agenda/486_test_after_multi_exists_lex.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "test",
+        "specificity",
+        "recency",
+        "lex"
+      ],
+      "strategy": "lex"
+    },
+    {
+      "path": "agenda/486_test_after_multi_exists_mea.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "test",
+        "specificity",
+        "recency",
+        "mea"
+      ],
+      "strategy": "mea"
+    },
+    {
+      "path": "agenda/487_nested_exists_first_lex.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "test",
+        "specificity",
+        "recency",
+        "lex"
+      ],
+      "strategy": "lex"
+    },
+    {
+      "path": "agenda/487_nested_exists_first_mea.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "test",
+        "specificity",
+        "recency",
+        "mea"
+      ],
+      "strategy": "mea"
+    },
+    {
+      "path": "agenda/487_nested_exists_later_lex.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "not",
+        "test",
+        "specificity",
+        "recency",
+        "lex"
+      ],
+      "strategy": "lex"
+    },
+    {
+      "path": "agenda/487_nested_exists_later_mea.clp",
+      "level": "boundary",
+      "covers": [
+        "agenda",
+        "exists",
+        "not",
+        "test",
+        "specificity",
+        "recency",
+        "mea"
+      ],
+      "strategy": "mea"
+    },
+    {
+      "path": "patterns/484_gap_exists_or_leading_not.clp",
+      "level": "boundary",
+      "covers": [
+        "exists",
+        "or",
+        "not",
+        "join"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS activates an outer match whose condition is false, because only the first of two nested groups is joined on the outer variable; Ferric evaluates the condition.",
+        "observed": {
+          "phase": "complete",
+          "output": "r 1\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_exists_or_leading_test.clp",
+      "level": "boundary",
+      "covers": [
+        "exists",
+        "or",
+        "test",
+        "join"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS activates an outer match whose condition is false, because only the first of two nested groups is joined on the outer variable; Ferric evaluates the condition.",
+        "observed": {
+          "phase": "complete",
+          "output": "r 2\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_exists_or_shared_pattern.clp",
+      "level": "boundary",
+      "covers": [
+        "exists",
+        "or",
+        "join"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS activates an outer match whose condition is false, because only the first of two nested groups is joined on the outer variable; Ferric evaluates the condition.",
+        "observed": {
+          "phase": "complete",
+          "output": "r 2\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_double_not_two_groups.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "and",
+        "ncc",
+        "join"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS activates an outer match whose condition is false, because only the first of two nested groups is joined on the outer variable; Ferric evaluates the condition.",
+        "observed": {
+          "phase": "complete",
+          "output": "r 2\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_second_group_not_joined.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "and",
+        "ncc",
+        "join"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS joins only the first negated group on the outer variable, so the facts (r 2) and (s 2) block the rule for (x 1) too; Ferric joins every group.",
+        "observed": {
+          "phase": "complete",
+          "output": "one 1\ntwo 1\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_literal_drops_field_tests.clp",
+      "level": "boundary",
+      "covers": [
+        "field-constraints",
+        "predicate-constraint",
+        "literals"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS tests only the literal of a field that joins one with other tests by `&`, and never matches a field that joins two equal literals; Ferric applies every test.",
+        "observed": {
+          "phase": "complete",
+          "output": "c\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_leading_test_in_group.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "and",
+        "test",
+        "forall",
+        "ncc"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS fires a rule that starts with a negated group of a true test and a negation although the group holds; Ferric does not. `(forall (test ...) (q 1))` is such a group.",
+        "observed": {
+          "phase": "complete",
+          "output": "end\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_double_not_one_group.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "and",
+        "ncc",
+        "join"
+      ]
+    },
+    {
+      "path": "patterns/484_exists_or_ground.clp",
+      "level": "boundary",
+      "covers": [
+        "exists",
+        "or",
+        "assert"
+      ]
+    },
+    {
+      "path": "patterns/499_gap_comparison_error_blocks_negation.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "forall",
+        "exists",
+        "join",
+        "numeric-comparison",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/445"
+        ],
+        "summary": "Ferric reports no diagnostic for a native comparison that is an error. It matches the same facts as CLIPS, which takes the error for a match of a negated pattern after another condition.",
+        "observed": {
+          "phase": "complete",
+          "output": "universal 3\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/446_gap_expression_error_in_negated_pattern.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "and",
+        "test",
+        "predicate-constraint",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/445"
+        ],
+        "summary": "CLIPS takes an error in the join tests of a negated pattern for a match, so the fact blocks the rule. In Ferric an expression that is evaluated, or an `eq` after the erroneous comparison, fails instead and the rule fires.",
+        "observed": {
+          "phase": "complete",
+          "output": "call\nalternatives\ncomplement\ngroup\nequality\nend\n",
+          "diagnostics": [
+            "expression evaluation error: type error in `>`: expected INTEGER or FLOAT, got SYMBOL at line 4:72",
+            "expression evaluation error: type error in `>`: expected INTEGER or FLOAT, got SYMBOL at line 6:78",
+            "expression evaluation error: type error in `>`: expected INTEGER or FLOAT, got SYMBOL at line 5:71",
+            "expression evaluation error: type error in `*`: expected INTEGER or FLOAT, got SYMBOL at line 3:67"
+          ]
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_return_value_of_multifield.clp",
+      "level": "boundary",
+      "covers": [
+        "return-value-constraint",
+        "multifield",
+        "not",
+        "exists"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS compares the result of a return-value constraint on a multifield variable with another part of the fact; Ferric compares the captured fields.",
+        "observed": {
+          "phase": "complete",
+          "output": "equal\npresent\npredicate\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_return_value_after_multifield.clp",
+      "level": "boundary",
+      "covers": [
+        "return-value-constraint",
+        "multifield",
+        "not",
+        "exists"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS can compare the result of a return-value constraint on a field after a `$?` with another part of the fact; Ferric compares the field.",
+        "observed": {
+          "phase": "complete",
+          "output": "equal\npresent\npredicate\nbefore\n",
+          "diagnostics": []
+        }
+      }
     }
   ]
 }

@@ -145,8 +145,8 @@
 //!   tests and bindings, beta memories, children) are not modeled beyond the
 //!   allocation count; nor are `remove_rules` cache remapping, backfill,
 //!   memory indexes, or the runtime's `validate_pattern_tests` details.
-//! * The source-level validator that emits E0001, E0002, E0003 and E0005
-//!   (ferric-rules-runtime loader.rs:7028-7171) is modeled separately in
+//! * The source-level validator that emits E0001 (`validate_rule_patterns` in
+//!   ferric-rules-runtime loader.rs) is modeled separately in
 //!   verification/verus/pattern_restrictions.rs.
 use vstd::prelude::*;
 use vstd::hash_map::HashMapWithView;

@@ -4,7 +4,7 @@ use super::*;
 use crate::alpha::{ConstantTest, ConstantTestType};
 use crate::fact::{OrderedFact, TemplateFact};
 use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
-use crate::{FerricString, StringEncoding, SymbolTable};
+use crate::{Comparison, ComparisonOp, FerricString, StringEncoding, SymbolTable};
 
 fn ordered(values: impl IntoIterator<Item = Value>) -> Fact {
     let mut symbols = SymbolTable::new();
@@ -146,35 +146,29 @@ fn prefix_joins_match_exhaustive_splits_for_small_repeated_sequences() {
 }
 
 fn all_comparisons() -> Vec<JoinTestType> {
-    let mut kinds = vec![
-        JoinTestType::Equal,
-        JoinTestType::NotEqual,
-        JoinTestType::GreaterThan,
-        JoinTestType::LessThan,
-        JoinTestType::GreaterOrEqual,
-        JoinTestType::LessOrEqual,
-        JoinTestType::LexEqual,
-        JoinTestType::LexNotEqual,
-        JoinTestType::LexGreaterThan,
-        JoinTestType::LexLessThan,
-        JoinTestType::LexGreaterOrEqual,
-        JoinTestType::LexLessOrEqual,
-    ];
-    for offset in [-1, 1] {
-        kinds.extend([
-            JoinTestType::EqualOffset(offset),
-            JoinTestType::NotEqualOffset(offset),
-            JoinTestType::GreaterThanOffset(offset),
-            JoinTestType::LessThanOffset(offset),
-            JoinTestType::GreaterOrEqualOffset(offset),
-            JoinTestType::LessOrEqualOffset(offset),
-        ]);
+    let mut kinds = vec![JoinTestType::Equal, JoinTestType::NotEqual];
+    for op in [
+        ComparisonOp::Equal,
+        ComparisonOp::NotEqual,
+        ComparisonOp::NumericNotEqual,
+        ComparisonOp::GreaterThan,
+        ComparisonOp::LessThan,
+        ComparisonOp::GreaterOrEqual,
+        ComparisonOp::LessOrEqual,
+    ] {
+        for (field_offset, other_offset) in [(0, 0), (0, 1), (0, -1), (1, 0), (-1, 1)] {
+            kinds.push(JoinTestType::Compare(Comparison::new(
+                op,
+                field_offset,
+                other_offset,
+            )));
+        }
     }
     kinds
 }
 
 #[test]
-fn prefix_joins_share_typed_numeric_lexeme_and_offset_semantics() {
+fn prefix_joins_share_typed_numeric_and_offset_semantics() {
     let values = vec![
         Value::Integer(i64::MIN),
         Value::Integer(-1),
@@ -277,7 +271,10 @@ fn prefix_joins_preserve_independent_template_segments_and_deferred_any_tests() 
                 }],
                 vec![ConstantTest {
                     slot: SlotIndex::Template(1),
-                    test_type: ConstantTestType::EqualSlotOffset(SlotIndex::Template(5), -1),
+                    test_type: ConstantTestType::CompareSlot(
+                        Comparison::new(ComparisonOp::Equal, 0, -1),
+                        SlotIndex::Template(5),
+                    ),
                 }],
             ]),
         }],
@@ -547,4 +544,75 @@ fn capture_join_tests_match_materialized_multifield_semantics() {
             }
         }
     }
+}
+
+/// A split blocks a negated pattern if its equality tests pass and the first
+/// test that does not pass, if any, is an error.
+#[test]
+fn negated_prefix_joins_match_exhaustive_splits_with_errors() {
+    fn blocks(split: &SplitView<'_>, parent: &BindingSet, tests: &[JoinTest]) -> bool {
+        let passes = |test: &JoinTest| {
+            let test = std::slice::from_ref(test);
+            evaluate_join_fields(|slot| split.get(slot), Some(parent), test)
+        };
+        let is_error = |test: &JoinTest| {
+            let field = split.get(test.alpha_slot).unwrap();
+            let operands = [field, parent.get(test.beta_var).unwrap()];
+            let number = |value: &&Value| matches!(value, Value::Integer(_) | Value::Float(_));
+            matches!(test.test_type, JoinTestType::Compare(_))
+                && !operands.iter().any(|value| matches!(value, Value::Void))
+                && !operands.iter().all(number)
+        };
+        let mut equalities = tests
+            .iter()
+            .filter(|test| test.test_type == JoinTestType::Equal);
+        let failed = tests.iter().find(|test| !passes(test));
+        equalities.all(passes) && failed.into_iter().all(is_error)
+    }
+
+    let word = |text| Value::String(FerricString::new(text, StringEncoding::Ascii).unwrap());
+    let values = [Value::Integer(0), Value::Integer(2), word("a"), Value::Void];
+    let greater = JoinTestType::Compare(Comparison::new(ComparisonOp::GreaterThan, 0, 0));
+    let sum = JoinTestType::Compare(Comparison::new(ComparisonOp::Equal, 1, 1));
+    let kinds = [JoinTestType::Equal, JoinTestType::NotEqual, greater, sum];
+    let plan = pair_plan();
+    let mut blocked = 0;
+    for fields in 0_usize..64 {
+        let fact = ordered((0..3).map(|index| values[(fields >> (2 * index)) & 3].clone()));
+        for bound in 0_usize..16 {
+            let parent = parent([values[bound & 3].clone(), values[bound >> 2].clone()]);
+            let token = Token {
+                fact: None,
+                bindings: parent.clone(),
+                parent: None,
+                owner_node: NodeId(0),
+            };
+            // The slots of the pair and an anonymous capture, in any order.
+            for (first, second) in [(1, 3), (3, 1), (1, 1), (0, 3)] {
+                for kind in 0_usize..16 {
+                    let test = |slot, variable, kind| JoinTest {
+                        alpha_slot: SlotIndex::Ordered(slot),
+                        beta_var: VarId(variable),
+                        test_type: kind,
+                    };
+                    let tests = [
+                        test(first, 0, kinds[kind & 3]),
+                        test(second, 1, kinds[kind >> 2]),
+                    ];
+                    let expected = plan
+                        .search(&fact, &mut |event| match event {
+                            SplitEvent::Match(split) if blocks(split, &parent, &tests) => {
+                                ControlFlow::Break(())
+                            }
+                            _ => ControlFlow::Continue(()),
+                        })
+                        .is_break();
+                    let actual = evaluate_negated_pattern(&fact, &token, &tests, Some(&plan));
+                    assert_eq!(actual, expected, "{fact:?} {parent:?} {tests:?}");
+                    blocked += usize::from(actual);
+                }
+            }
+        }
+    }
+    assert!(blocked > 1000);
 }

@@ -14,16 +14,16 @@ use thiserror::Error;
 use crate::qualified_name::{parse_qualified_name, QualifiedName};
 
 use ferric_rules_core::{
-    AlphaEntryType, AtomKey, CompilableCondition, CompilablePattern, CompileResult,
-    ConditionCompilationPlan, ConstantTest, ConstantTestType, FerricString, InstanceName,
-    JoinTestType, Salience, SequenceField, SequencePattern, SequenceSegment, SequenceSource,
-    SlotIndex, Value,
+    AlphaEntryType, AtomKey, Comparison, ComparisonOp, CompilableCondition, CompilablePattern,
+    CompileResult, ConditionCompilationPlan, ConstantTest, ConstantTestType, FerricString,
+    InstanceName, JoinTestType, Salience, SequenceField, SequencePattern, SequenceSegment,
+    SequenceSource, SlotIndex, Value,
 };
 use ferric_rules_parser::{
     interpret_constructs, parse_sexprs, parse_sexprs_at, ActionExpr, Atom, Constraint, Construct,
     FileId, FunctionCall, FunctionConstruct, GenericConstruct, GlobalConstruct, InterpretError,
-    InterpreterConfig, LiteralKind, MethodConstruct, ModuleConstruct, OrderedPattern, ParseError,
-    ParseErrorKind, Pattern, RuleConstruct, SExpr, SlotType, Span, TemplateConstruct,
+    InterpreterConfig, LiteralKind, MethodConstruct, ModuleConstruct, ParseError, ParseErrorKind,
+    Pattern, RuleConstruct, SExpr, SlotType, Span, TemplateConstruct,
 };
 
 use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
@@ -330,161 +330,25 @@ pub(crate) fn method_queries(method: &MethodConstruct) -> impl Iterator<Item = &
         .chain(method.wildcard_query.as_ref())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SimpleComparisonOp {
-    Eq,
-    Ne,
-    Gt,
-    Lt,
-    Ge,
-    Le,
+/// Variables of a rule that its patterns share while they are translated.
+#[derive(Default)]
+struct RuleVariables {
+    /// Number of the next internal variable for an unnamed field.
+    next_internal: usize,
+    /// Pattern addresses such as `?f <- (item)`. Join tests cannot read them.
+    fact_addresses: HashSet<String>,
+    /// Variables bound as `$?x`. Literal tests reject every multifield.
+    multifields: HashSet<String>,
 }
 
-impl SimpleComparisonOp {
-    fn invert(self) -> Self {
-        match self {
-            Self::Eq => Self::Eq,
-            Self::Ne => Self::Ne,
-            Self::Gt => Self::Lt,
-            Self::Lt => Self::Gt,
-            Self::Ge => Self::Le,
-            Self::Le => Self::Ge,
-        }
-    }
-
-    fn to_join_test(self) -> JoinTestType {
-        match self {
-            Self::Eq => JoinTestType::Equal,
-            Self::Ne => JoinTestType::NotEqual,
-            Self::Gt => JoinTestType::GreaterThan,
-            Self::Lt => JoinTestType::LessThan,
-            Self::Ge => JoinTestType::GreaterOrEqual,
-            Self::Le => JoinTestType::LessOrEqual,
-        }
-    }
-
-    fn to_lex_join_test(self) -> JoinTestType {
-        match self {
-            Self::Eq => JoinTestType::LexEqual,
-            Self::Ne => JoinTestType::LexNotEqual,
-            Self::Gt => JoinTestType::LexGreaterThan,
-            Self::Lt => JoinTestType::LexLessThan,
-            Self::Ge => JoinTestType::LexGreaterOrEqual,
-            Self::Le => JoinTestType::LexLessOrEqual,
-        }
-    }
-
-    fn to_join_test_with_offset(self, offset: i64) -> JoinTestType {
-        match self {
-            Self::Eq => JoinTestType::EqualOffset(offset),
-            Self::Ne => JoinTestType::NotEqualOffset(offset),
-            Self::Gt => JoinTestType::GreaterThanOffset(offset),
-            Self::Lt => JoinTestType::LessThanOffset(offset),
-            Self::Ge => JoinTestType::GreaterOrEqualOffset(offset),
-            Self::Le => JoinTestType::LessOrEqualOffset(offset),
-        }
-    }
-
-    fn to_constant_test(self, key: AtomKey) -> ConstantTestType {
-        match self {
-            Self::Eq => ConstantTestType::Equal(key),
-            Self::Ne => ConstantTestType::NotEqual(key),
-            Self::Gt => ConstantTestType::GreaterThan(key),
-            Self::Lt => ConstantTestType::LessThan(key),
-            Self::Ge => ConstantTestType::GreaterOrEqual(key),
-            Self::Le => ConstantTestType::LessOrEqual(key),
-        }
-    }
-
-    fn to_slot_offset_test(self, other_slot: SlotIndex, offset: i64) -> ConstantTestType {
-        match self {
-            Self::Eq => ConstantTestType::EqualSlotOffset(other_slot, offset),
-            Self::Ne => ConstantTestType::NotEqualSlotOffset(other_slot, offset),
-            Self::Gt => ConstantTestType::GreaterThanSlotOffset(other_slot, offset),
-            Self::Lt => ConstantTestType::LessThanSlotOffset(other_slot, offset),
-            Self::Ge => ConstantTestType::GreaterOrEqualSlotOffset(other_slot, offset),
-            Self::Le => ConstantTestType::LessOrEqualSlotOffset(other_slot, offset),
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-enum PredicateOperand {
-    Variable(String),
-    VariableWithOffset { name: String, offset: i64 },
+/// An argument of a comparison that a native test can read.
+enum ComparisonOperand {
     Literal(LiteralKind),
-}
-
-#[derive(Clone, Debug)]
-struct LinearIntegerExpr {
-    variable: Option<String>,
-    coefficient: i64,
-    offset: i64,
-}
-
-impl LinearIntegerExpr {
-    fn integer(value: i64) -> Self {
-        Self {
-            variable: None,
-            coefficient: 0,
-            offset: value,
-        }
-    }
-
-    fn variable(name: String) -> Self {
-        Self {
-            variable: Some(name),
-            coefficient: 1,
-            offset: 0,
-        }
-    }
-
-    fn add(&self, other: &Self) -> Option<Self> {
-        let variable =
-            Self::merge_variables(self.variable.as_deref(), other.variable.as_deref()).ok()?;
-        let coefficient = self.coefficient.checked_add(other.coefficient)?;
-        let offset = self.offset.checked_add(other.offset)?;
-        Some(Self::new(variable, coefficient, offset))
-    }
-
-    fn sub(&self, other: &Self) -> Option<Self> {
-        let variable =
-            Self::merge_variables(self.variable.as_deref(), other.variable.as_deref()).ok()?;
-        let coefficient = self.coefficient.checked_sub(other.coefficient)?;
-        let offset = self.offset.checked_sub(other.offset)?;
-        Some(Self::new(variable, coefficient, offset))
-    }
-
-    fn negate(self) -> Option<Self> {
-        let coefficient = self.coefficient.checked_neg()?;
-        let offset = self.offset.checked_neg()?;
-        Some(Self::new(self.variable, coefficient, offset))
-    }
-
-    fn merge_variables(lhs: Option<&str>, rhs: Option<&str>) -> Result<Option<String>, ()> {
-        match (lhs, rhs) {
-            (Some(a), Some(b)) if a != b => Err(()),
-            (Some(a), _) => Ok(Some(a.to_owned())),
-            (_, Some(b)) => Ok(Some(b.to_owned())),
-            (None, None) => Ok(None),
-        }
-    }
-
-    fn new(variable: Option<String>, coefficient: i64, offset: i64) -> Self {
-        if coefficient == 0 {
-            Self {
-                variable: None,
-                coefficient,
-                offset,
-            }
-        } else {
-            Self {
-                variable,
-                coefficient,
-                offset,
-            }
-        }
-    }
+    /// A variable, or `(+ ?x offset)` when the offset is not 0.
+    Variable {
+        name: String,
+        offset: i64,
+    },
 }
 
 /// Errors that can occur during source loading.
@@ -3415,17 +3279,17 @@ impl Engine {
     ) -> Result<PreparedRuleInstallation, LoadError> {
         self.validate_rule_action_callables(rule, self.module_registry.current_module())?;
 
+        // Each normalized OR variant has its own shape. Read it off the source
+        // AST rather than the translated tests, which may already be optimized.
+        let shape = crate::rule_shape::rule_shape(rule);
+        let complexity = shape.specificity;
+
         // Translate the LHS first to preserve source-order symbol interning, but
         // do not expose any Rete nodes or consume a rule ID until every fallible
         // RHS translation has also completed.
         let translated = self
-            .translate_rule_construct(rule)
+            .translate_rule_construct(rule, &shape.standalone_tests)
             .map_err(|e| LoadError::Compile(format!("{e}")))?;
-
-        // Each normalized OR variant has its own specificity. Count the source
-        // AST rather than the translated tests, which may already be optimized.
-        // Translation first rejects unsupported CEs before this helper runs.
-        let complexity = crate::rule_complexity::rule_complexity(rule);
 
         let mut runtime_actions = Vec::with_capacity(rule.actions.len());
         for action in &rule.actions {
@@ -3526,11 +3390,15 @@ impl Engine {
         conditions: &mut Vec<CompilableCondition>,
         test_conditions: &mut Vec<CompiledTestCondition>,
         test_condition: CompiledTestCondition,
+        own_join: bool,
     ) -> Result<(), LoadError> {
         let condition_index = u32::try_from(test_conditions.len())
             .map_err(|_| LoadError::Compile("too many test CEs in one rule".to_string()))?;
         test_conditions.push(test_condition);
-        conditions.push(CompilableCondition::Predicate { condition_index });
+        conditions.push(CompilableCondition::Predicate {
+            condition_index,
+            own_join,
+        });
         Ok(())
     }
 
@@ -3695,102 +3563,6 @@ impl Engine {
         }
     }
 
-    /// Whether a negated ordered pattern contains an expression that cannot
-    /// currently be represented by the negative network.
-    fn has_complex_negated_expression(pattern: &Pattern) -> bool {
-        match pattern {
-            Pattern::Assigned { pattern, .. } => Self::has_complex_negated_expression(pattern),
-            Pattern::Not(inner, _) => {
-                let Pattern::Ordered(ordered) = inner.as_ref() else {
-                    return false;
-                };
-
-                Self::ordered_pattern_has_complex_negated_expression(ordered)
-            }
-            _ => false,
-        }
-    }
-
-    fn ordered_pattern_has_complex_negated_expression(pattern: &OrderedPattern) -> bool {
-        pattern.constraints.iter().any(|constraint| {
-            let mut slot_variables = HashSet::new();
-            Self::collect_slot_constraint_variables(constraint, &mut slot_variables);
-            Self::constraint_has_complex_negated_expression(constraint, &slot_variables)
-        })
-    }
-
-    fn collect_slot_constraint_variables(
-        constraint: &Constraint,
-        slot_variables: &mut HashSet<String>,
-    ) {
-        match constraint {
-            Constraint::Variable(name, _) | Constraint::MultiVariable(name, _) => {
-                slot_variables.insert(name.clone());
-            }
-            Constraint::And(parts, _) | Constraint::Or(parts, _) => {
-                for part in parts {
-                    Self::collect_slot_constraint_variables(part, slot_variables);
-                }
-            }
-            // `~?x` does not bind a slot-local variable; keep this strict so we
-            // don't mask unsupported unbound-expression diagnostics.
-            Constraint::Not(_, _)
-            | Constraint::Literal(_)
-            | Constraint::Wildcard(_)
-            | Constraint::MultiWildcard(_)
-            | Constraint::Predicate(_, _)
-            | Constraint::ReturnValue(_, _) => {}
-        }
-    }
-
-    fn constraint_has_complex_negated_expression(
-        constraint: &Constraint,
-        slot_variables: &HashSet<String>,
-    ) -> bool {
-        match constraint {
-            Constraint::Predicate(expr, _) => {
-                !slot_variables.is_empty()
-                    && Self::sexpr_references_any_variable(expr, slot_variables)
-                    && !Self::is_potentially_lowerable_negated_predicate_expr(expr)
-            }
-            Constraint::ReturnValue(expr, _) => {
-                !slot_variables.is_empty()
-                    && Self::sexpr_references_any_variable(expr, slot_variables)
-                    && !Self::is_potentially_lowerable_negated_return_value_expr(expr)
-            }
-            Constraint::And(parts, _) | Constraint::Or(parts, _) => parts
-                .iter()
-                .any(|part| Self::constraint_has_complex_negated_expression(part, slot_variables)),
-            Constraint::Literal(_)
-            | Constraint::Variable(_, _)
-            | Constraint::MultiVariable(_, _)
-            | Constraint::Wildcard(_)
-            | Constraint::MultiWildcard(_)
-            | Constraint::Not(_, _) => false,
-        }
-    }
-
-    fn sexpr_references_any_variable(expr: &SExpr, slot_variables: &HashSet<String>) -> bool {
-        match expr {
-            SExpr::Atom(Atom::SingleVar(name) | Atom::MultiVar(name), _) => {
-                slot_variables.contains(name)
-            }
-            SExpr::Atom(_, _) => false,
-            SExpr::List(items, _) => items
-                .iter()
-                .any(|item| Self::sexpr_references_any_variable(item, slot_variables)),
-        }
-    }
-
-    fn is_potentially_lowerable_negated_predicate_expr(expr: &SExpr) -> bool {
-        Self::parse_simple_predicate_comparison(expr).is_some()
-            || Self::parse_str_compare_predicate_comparison(expr).is_some()
-    }
-
-    fn is_potentially_lowerable_negated_return_value_expr(expr: &SExpr) -> bool {
-        Self::parse_predicate_operand(expr).is_some()
-    }
-
     /// Normalize conditional elements so that `or` survives only at rule level.
     ///
     /// Works bottom-up: every child is normalized before its parent is rebuilt.
@@ -3805,7 +3577,9 @@ impl Engine {
     /// - `exists(A, or(B, C))` → `not(and(not(and(A, B)), not(and(A, C))))`:
     ///   `exists` is one boolean condition, so it is rewritten as its double
     ///   negation instead of being split into separately firing rule variants.
-    fn normalize_nested_or_ces(rule: &RuleConstruct) -> RuleConstruct {
+    /// - `forall(P, Q ...)` → `not(and(P, not(and(Q ...))))`, as the CLIPS
+    ///   parser reads it.
+    pub(crate) fn normalize_nested_or_ces(rule: &RuleConstruct) -> RuleConstruct {
         let patterns = Self::normalize_conjunction(&rule.patterns);
 
         RuleConstruct {
@@ -3980,6 +3754,9 @@ impl Engine {
                 }
                 vec![Pattern::Exists(body, *span)]
             }
+            Pattern::Forall(children, span) => {
+                Self::normalize_pattern(&Self::forall_negation(children, *span))
+            }
             Pattern::Assigned {
                 variable,
                 pattern: inner,
@@ -3995,6 +3772,17 @@ impl Engine {
             // All other patterns pass through unchanged
             _ => vec![pattern.clone()],
         }
+    }
+
+    /// The negation that CLIPS parses `(forall condition requirement ...)` into.
+    fn forall_negation(children: &[Pattern], span: Span) -> Pattern {
+        let (condition, requirements) = children.split_at(1.min(children.len()));
+        let requirement_span = requirements.iter().map(pattern_source_span).copied();
+        let requirement_span = requirement_span.reduce(Span::merge).unwrap_or(span);
+        let requirement = Pattern::And(requirements.to_vec(), requirement_span);
+        let mut counterexample = condition.to_vec();
+        counterexample.push(Pattern::Not(Box::new(requirement), requirement_span));
+        Pattern::Not(Box::new(Pattern::And(counterexample, span)), span)
     }
 
     /// Turn a fact-free quantified CE into its boolean test. This helper is
@@ -4014,6 +3802,9 @@ impl Engine {
                 let conjunction = Pattern::And(children.clone(), *span);
                 let negated = Pattern::Not(Box::new(conjunction), *span);
                 return Self::test_only_pattern_expression(&Pattern::Not(Box::new(negated), *span));
+            }
+            Pattern::Forall(children, span) => {
+                return Self::test_only_pattern_expression(&Self::forall_negation(children, *span));
             }
             Pattern::And(children, span) => (
                 "and",
@@ -4152,6 +3943,7 @@ impl Engine {
     fn translate_rule_construct(
         &mut self,
         rule: &RuleConstruct,
+        standalone_tests: &[usize],
     ) -> Result<TranslatedRule, LoadError> {
         for pattern in &rule.patterns {
             Self::validate_lhs_control(pattern)?;
@@ -4160,7 +3952,7 @@ impl Engine {
         let mut fact_address_vars = HashMap::new();
         let mut test_conditions: Vec<CompiledTestCondition> = Vec::new();
         let mut fact_index = 0usize;
-        let mut internal_slot_var_seed = 0usize;
+        let mut rule_variables = RuleVariables::default();
         let mut exported_variables = HashSet::new();
         let mut existential_locals = HashSet::new();
 
@@ -4172,6 +3964,7 @@ impl Engine {
             Self::flatten_pattern(pattern, &mut flat_patterns);
         }
 
+        let mut test_ces = 0;
         for pattern in &flat_patterns {
             // Test CEs do not consume a fact index. Their expressions are
             // retained in rule metadata and referenced by predicate nodes at
@@ -4182,24 +3975,13 @@ impl Engine {
                     &mut conditions,
                     &mut test_conditions,
                     CompiledTestCondition::Expr(runtime_expr),
+                    standalone_tests.binary_search(&test_ces).is_ok(),
                 )?;
+                test_ces += 1;
                 continue;
             }
 
             Self::collect_existential_local_variables(pattern, &mut existential_locals);
-
-            // Fallback path for complex negated ordered constraints that cannot
-            // be lowered to join/alpha tests cannot remain a firing-time check:
-            // it would expose an invalid terminal activation and could not react
-            // to right-side assertion/retraction. Reject it until it has a real
-            // negative-network representation.
-            if Self::has_complex_negated_expression(pattern) {
-                return Err(Self::unsupported_pattern(
-                    "not",
-                    pattern_source_span(pattern),
-                    "complex constraints inside negated patterns are not supported at match time",
-                ));
-            }
 
             // Check for Pattern::Assigned to track fact-address variables
             let (var_name, is_negated) = match pattern {
@@ -4216,12 +3998,13 @@ impl Engine {
                 _ => (None, false),
             };
 
+            rule_variables.fact_addresses.extend(var_name.clone());
             let mut generated_tests = Vec::new();
             let mut embedded_generated_tests = HashSet::new();
             let condition = self.translate_condition(
                 pattern,
                 &mut generated_tests,
-                &mut internal_slot_var_seed,
+                &mut rule_variables,
                 test_conditions.len(),
                 &mut embedded_generated_tests,
             )?;
@@ -4252,6 +4035,7 @@ impl Engine {
                         &mut conditions,
                         &mut test_conditions,
                         CompiledTestCondition::Expr(generated_test),
+                        false,
                     )?;
                 }
             }
@@ -4298,7 +4082,7 @@ impl Engine {
         &mut self,
         pattern: &Pattern,
         generated_tests: &mut Vec<crate::evaluator::RuntimeExpr>,
-        internal_slot_var_seed: &mut usize,
+        rule_variables: &mut RuleVariables,
         test_condition_base: usize,
         embedded_generated_tests: &mut HashSet<usize>,
     ) -> Result<CompilableCondition, LoadError> {
@@ -4306,7 +4090,7 @@ impl Engine {
             Pattern::Assigned { pattern, .. } => self.translate_condition(
                 pattern,
                 generated_tests,
-                internal_slot_var_seed,
+                rule_variables,
                 test_condition_base,
                 embedded_generated_tests,
             ),
@@ -4326,7 +4110,7 @@ impl Engine {
                             subconditions.extend(self.translate_subcondition(
                                 sub,
                                 generated_tests,
-                                internal_slot_var_seed,
+                                rule_variables,
                                 test_condition_base,
                                 embedded_generated_tests,
                             )?);
@@ -4342,7 +4126,7 @@ impl Engine {
                             self.translate_condition(
                                 doubly_inner,
                                 generated_tests,
-                                internal_slot_var_seed,
+                                rule_variables,
                                 test_condition_base,
                                 embedded_generated_tests,
                             )
@@ -4352,7 +4136,7 @@ impl Engine {
                                 false,
                                 true,
                                 generated_tests,
-                                internal_slot_var_seed,
+                                rule_variables,
                                 test_condition_base,
                                 embedded_generated_tests,
                             )?;
@@ -4365,7 +4149,7 @@ impl Engine {
                             true,
                             false,
                             generated_tests,
-                            internal_slot_var_seed,
+                            rule_variables,
                             test_condition_base,
                             embedded_generated_tests,
                         )?;
@@ -4393,7 +4177,7 @@ impl Engine {
                         false,
                         true,
                         generated_tests,
-                        internal_slot_var_seed,
+                        rule_variables,
                         test_condition_base,
                         embedded_generated_tests,
                     )?;
@@ -4408,7 +4192,7 @@ impl Engine {
                                 tuple_conditions.extend(self.translate_subcondition(
                                     child,
                                     generated_tests,
-                                    internal_slot_var_seed,
+                                    rule_variables,
                                     test_condition_base,
                                     embedded_generated_tests,
                                 )?);
@@ -4417,7 +4201,7 @@ impl Engine {
                         _ => tuple_conditions.extend(self.translate_subcondition(
                             sub_pattern,
                             generated_tests,
-                            internal_slot_var_seed,
+                            rule_variables,
                             test_condition_base,
                             embedded_generated_tests,
                         )?),
@@ -4444,117 +4228,18 @@ impl Engine {
                 let runtime_expr = self.compile_match_expression(sexpr, "test CE translation")?;
                 embedded_generated_tests.insert(generated_tests.len());
                 generated_tests.push(runtime_expr);
-                Ok(CompilableCondition::Predicate { condition_index })
+                Ok(CompilableCondition::Predicate {
+                    condition_index,
+                    own_join: false,
+                })
             }
-            Pattern::Forall(sub_patterns, span) => {
-                // forall takes exactly 2 sub-patterns (condition + then-clause).
-                if sub_patterns.len() != 2 {
-                    return Err(Self::unsupported_pattern(
-                        "forall",
-                        span,
-                        &format!(
-                            "forall supports exactly one condition and one then-clause, got {} sub-patterns",
-                            sub_patterns.len()
-                        ),
-                    ));
-                }
-
-                let consequent_test = Self::test_only_pattern_expression(&sub_patterns[1]);
-                // The antecedent and fact consequent remain single patterns;
-                // a fact-free consequent is evaluated for each antecedent tuple.
-                for (index, sub) in sub_patterns.iter().enumerate() {
-                    if index == 1 && consequent_test.is_some() {
-                        continue;
-                    }
-                    match sub {
-                        Pattern::Ordered(_) | Pattern::Template(_) => {}
-                        Pattern::Forall(_, inner_span) => {
-                            return Err(Self::unsupported_pattern(
-                                "forall",
-                                inner_span,
-                                "nested forall is not supported",
-                            ));
-                        }
-                        _ => {
-                            return Err(Self::unsupported_pattern(
-                                "forall",
-                                span,
-                                "forall sub-patterns must be simple fact patterns (ordered or template)",
-                            ));
-                        }
-                    }
-                }
-
-                // forall(P, Q) holds while no P lacks a matching Q.
-                let mut conditions = self.translate_quantified_pattern(
-                    &sub_patterns[0],
-                    false,
-                    false,
-                    generated_tests,
-                    internal_slot_var_seed,
-                    test_condition_base,
-                    embedded_generated_tests,
-                )?;
-                if let Some(expression) = consequent_test {
-                    let expression_ast = ferric_rules_parser::interpret_action_expr(&expression)
-                        .map_err(LoadError::Interpret)?;
-                    let test = crate::evaluator::from_action_expr(
-                        &expression_ast,
-                        &mut self.symbol_table,
-                        &self.config,
-                    )
-                    .map_err(|error| Self::compile_error_at(span, &error.to_string()))?;
-                    let local_index = generated_tests.len();
-                    let condition_index = test_condition_base
-                        .checked_add(local_index)
-                        .and_then(|index| u32::try_from(index).ok())
-                        .ok_or_else(|| {
-                            Self::compile_error_at(span, "too many test CEs in one rule")
-                        })?;
-                    generated_tests.push(crate::evaluator::RuntimeExpr::Call {
-                        name: "not".to_owned(),
-                        args: vec![test],
-                        span: Some(crate::evaluator::SourceSpan {
-                            line: expression.span().start.line,
-                            column: expression.span().start.column,
-                        }),
-                    });
-                    embedded_generated_tests.insert(local_index);
-                    conditions.push(CompilableCondition::Predicate { condition_index });
-                } else {
-                    conditions.extend(self.translate_quantified_pattern(
-                        &sub_patterns[1],
-                        true,
-                        false,
-                        generated_tests,
-                        internal_slot_var_seed,
-                        test_condition_base,
-                        embedded_generated_tests,
-                    )?);
-                }
-                Ok(CompilableCondition::Ncc(conditions))
+            Pattern::Forall(_, span) | Pattern::And(_, span) | Pattern::Or(_, span) => {
+                Err(Self::unnormalized_condition(span))
             }
-            Pattern::And(_, span) => Err(Self::unsupported_pattern(
-                "and",
-                span,
-                "internal invariant violated: and groups are flattened during normalization",
-            )),
-            Pattern::Logical(_, span) => Err(Self::unsupported_pattern(
-                "logical",
-                span,
-                "truth maintenance is not implemented",
-            )),
-            Pattern::Or(_, span) => Err(Self::unsupported_pattern(
-                "or",
-                span,
-                "internal invariant violated: or CEs are expanded into rule variants during normalization",
-            )),
             _ => Ok(CompilableCondition::Pattern(self.translate_pattern(
                 pattern,
                 generated_tests,
-                &mut 0,
-                internal_slot_var_seed,
-                false,
+                rule_variables,
             )?)),
         }
     }
@@ -4565,7 +4250,7 @@ impl Engine {
         &mut self,
         pattern: &Pattern,
         generated_tests: &mut Vec<crate::evaluator::RuntimeExpr>,
-        internal_slot_var_seed: &mut usize,
+        rule_variables: &mut RuleVariables,
         test_condition_base: usize,
         embedded_generated_tests: &mut HashSet<usize>,
     ) -> Result<Vec<CompilableCondition>, LoadError> {
@@ -4573,7 +4258,7 @@ impl Engine {
         let condition = match self.translate_condition(
             pattern,
             generated_tests,
-            internal_slot_var_seed,
+            rule_variables,
             test_condition_base,
             embedded_generated_tests,
         )? {
@@ -4596,7 +4281,10 @@ impl Engine {
                     .ok_or_else(|| {
                         LoadError::Compile("too many test CEs in one rule".to_owned())
                     })?;
-                conditions.push(CompilableCondition::Predicate { condition_index });
+                conditions.push(CompilableCondition::Predicate {
+                    condition_index,
+                    own_join: false,
+                });
             }
         }
         Ok(conditions)
@@ -4612,33 +4300,16 @@ impl Engine {
         negated: bool,
         exists: bool,
         generated_tests: &mut Vec<crate::evaluator::RuntimeExpr>,
-        internal_slot_var_seed: &mut usize,
+        rule_variables: &mut RuleVariables,
         test_condition_base: usize,
         embedded_generated_tests: &mut HashSet<usize>,
     ) -> Result<Vec<CompilableCondition>, LoadError> {
         let first_test = generated_tests.len();
-        let mut disjunction_tests = 0;
-        let mut compiled = self.translate_pattern(
-            pattern,
-            generated_tests,
-            &mut disjunction_tests,
-            internal_slot_var_seed,
-            negated,
-        )?;
+        let mut compiled = self.translate_pattern(pattern, generated_tests, rule_variables)?;
         if first_test == generated_tests.len() {
             compiled.negated = negated;
             compiled.exists = exists;
             return Ok(vec![CompilableCondition::Pattern(compiled)]);
-        }
-        // Preserve the explicitly unsupported general existential-expression
-        // boundary; this lowering is for connected field disjunctions, so any
-        // other generated test keeps the pattern unsupported.
-        if exists && generated_tests.len() - first_test != disjunction_tests {
-            return Err(Self::unsupported_pattern(
-                "exists",
-                pattern_source_span(pattern),
-                "complex constraints inside existential patterns are not supported at match time",
-            ));
         }
         // The positive child carries the predicates; the wrappers below come
         // only from this call's quantifier, not from an inner `exists` that
@@ -4652,7 +4323,10 @@ impl Engine {
                 .and_then(|index| u32::try_from(index).ok())
                 .ok_or_else(|| LoadError::Compile("too many test CEs in one rule".to_owned()))?;
             embedded_generated_tests.insert(index);
-            conditions.push(CompilableCondition::Predicate { condition_index });
+            conditions.push(CompilableCondition::Predicate {
+                condition_index,
+                own_join: false,
+            });
         }
         if negated {
             conditions = vec![CompilableCondition::Ncc(conditions)];
@@ -4671,9 +4345,7 @@ impl Engine {
         &mut self,
         pattern: &Pattern,
         generated_tests: &mut Vec<crate::evaluator::RuntimeExpr>,
-        disjunction_tests: &mut usize,
-        internal_slot_var_seed: &mut usize,
-        in_negated_pattern: bool,
+        rule_variables: &mut RuleVariables,
     ) -> Result<CompilablePattern, LoadError> {
         match pattern {
             Pattern::Ordered(ordered) => {
@@ -4714,11 +4386,9 @@ impl Engine {
                         &mut negated_variable_slots,
                         &mut seen_variable_slots,
                         generated_tests,
-                        disjunction_tests,
                         &mut alpha_disjunctions,
                         &mut slot_runtime_vars,
-                        internal_slot_var_seed,
-                        in_negated_pattern,
+                        rule_variables,
                     )?;
                 }
                 self.fit_alpha_disjunctions(
@@ -4727,9 +4397,8 @@ impl Engine {
                     &mut variable_slots,
                     &mut seen_variable_slots,
                     generated_tests,
-                    disjunction_tests,
                     &mut slot_runtime_vars,
-                    internal_slot_var_seed,
+                    rule_variables,
                 )?;
 
                 let sequence = ordered
@@ -4781,57 +4450,7 @@ impl Engine {
             }
             Pattern::Assigned { pattern, .. } => {
                 // Unwrap the assignment and compile the inner pattern
-                self.translate_pattern(
-                    pattern,
-                    generated_tests,
-                    disjunction_tests,
-                    internal_slot_var_seed,
-                    in_negated_pattern,
-                )
-            }
-            Pattern::Not(inner, _span) => {
-                // Unwrap the inner pattern and set negated flag
-                let mut compilable = self.translate_pattern(
-                    inner,
-                    generated_tests,
-                    disjunction_tests,
-                    internal_slot_var_seed,
-                    true,
-                )?;
-                compilable.negated = true;
-                Ok(compilable)
-            }
-            Pattern::Exists(patterns, span) => {
-                // For single-pattern exists, compile as an exists pattern
-                if patterns.len() == 1 {
-                    let mut compilable = self.translate_pattern(
-                        &patterns[0],
-                        generated_tests,
-                        disjunction_tests,
-                        internal_slot_var_seed,
-                        in_negated_pattern,
-                    )?;
-                    compilable.exists = true;
-                    Ok(compilable)
-                } else {
-                    Err(Self::unsupported_pattern(
-                        "exists",
-                        span,
-                        &format!(
-                            "multi-pattern exists is not supported yet (received {} patterns)",
-                            patterns.len()
-                        ),
-                    ))
-                }
-            }
-            Pattern::Test(_, span) => {
-                // Safety net: test CEs should be intercepted in translate_rule_construct
-                // before reaching translate_pattern.  If we get here something has gone wrong.
-                Err(Self::unsupported_pattern(
-                    "test",
-                    span,
-                    "test cannot be used in this nested pattern position",
-                ))
+                self.translate_pattern(pattern, generated_tests, rule_variables)
             }
             Pattern::Template(template) => {
                 let current_module = self.module_registry.current_module();
@@ -4983,11 +4602,9 @@ impl Engine {
                             &mut negated_variable_slots,
                             &mut seen_variable_slots,
                             generated_tests,
-                            disjunction_tests,
                             &mut alpha_disjunctions,
                             &mut slot_runtime_vars,
-                            internal_slot_var_seed,
-                            in_negated_pattern,
+                            rule_variables,
                         )?;
                         logical_offset += 1;
                     }
@@ -4998,9 +4615,8 @@ impl Engine {
                     &mut variable_slots,
                     &mut seen_variable_slots,
                     generated_tests,
-                    disjunction_tests,
                     &mut slot_runtime_vars,
-                    internal_slot_var_seed,
+                    rule_variables,
                 )?;
 
                 let sequence = needs_sequence.then(|| {
@@ -5019,27 +4635,27 @@ impl Engine {
                 })
             }
 
-            Pattern::Forall(_, span) => Err(Self::unsupported_pattern(
-                "forall",
-                span,
-                "forall is not supported in this nested pattern position",
-            )),
-            Pattern::And(_, span) => Err(Self::unsupported_pattern(
-                "and",
-                span,
-                "internal invariant violated: and groups are flattened during normalization",
-            )),
             Pattern::Logical(_, span) => Err(Self::unsupported_pattern(
                 "logical",
                 span,
                 "truth maintenance is not implemented",
             )),
-            Pattern::Or(_, span) => Err(Self::unsupported_pattern(
-                "or",
-                span,
-                "internal invariant violated: or CEs are expanded into rule variants during normalization",
-            )),
+            Pattern::Not(_, span)
+            | Pattern::Exists(_, span)
+            | Pattern::Forall(_, span)
+            | Pattern::Test(_, span)
+            | Pattern::And(_, span)
+            | Pattern::Or(_, span) => Err(Self::unnormalized_condition(span)),
         }
+    }
+
+    /// Normalization leaves no such conditional element in this position.
+    fn unnormalized_condition(span: &Span) -> LoadError {
+        Self::unsupported_pattern(
+            "conditional element",
+            span,
+            "internal invariant violated: normalization did not rewrite this condition",
+        )
     }
 
     /// Literal constraints must be valid even when negated or part of an OR.
@@ -5129,11 +4745,9 @@ impl Engine {
         negated_variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol, JoinTestType)>,
         seen_variable_slots: &mut HashMap<ferric_rules_core::Symbol, SlotIndex>,
         generated_tests: &mut Vec<crate::evaluator::RuntimeExpr>,
-        disjunction_tests: &mut usize,
         alpha_disjunctions: &mut Vec<AlphaDisjunction>,
         slot_runtime_vars: &mut HashMap<SlotIndex, String>,
-        internal_slot_var_seed: &mut usize,
-        in_negated_pattern: bool,
+        rule_variables: &mut RuleVariables,
     ) -> Result<(), LoadError> {
         match constraint {
             Constraint::Literal(lit) => {
@@ -5159,6 +4773,7 @@ impl Engine {
             Constraint::MultiVariable(name, _span) => {
                 // Ordered sequence plans project this logical field to a
                 // multifield value; template selectors already hold a full slot.
+                rule_variables.multifields.insert(name.clone());
                 self.translate_variable_constraint(
                     name,
                     slot,
@@ -5195,11 +4810,42 @@ impl Engine {
                     // ~? or ~$? — negated wildcard, effectively a no-op
                     // (matches nothing? or everything?) — treat as accept-all
                 }
-                _ => {
+                Constraint::Predicate(expr, _) => {
+                    let test =
+                        self.compile_match_expression(expr, "predicate constraint translation")?;
+                    generated_tests.push(crate::evaluator::RuntimeExpr::Call {
+                        name: "not".to_owned(),
+                        args: vec![test],
+                        span: None,
+                    });
+                }
+                // Only `=(` starts a return-value constraint in CLIPS, which reads
+                // `~=?x` as `~` before the symbol `=?x`.
+                Constraint::ReturnValue(expr, span) if expr.as_list().is_none() => {
                     return Err(Self::unsupported_constraint(
                         "not",
                         span,
-                        "only negated literals (~<literal>) and negated variables (~?var) are supported",
+                        "`~=` requires a function call in parentheses",
+                    ));
+                }
+                Constraint::ReturnValue(expr, _) => self.translate_return_value_constraint(
+                    constraint,
+                    expr,
+                    ComparisonOp::NotEqual,
+                    slot,
+                    constant_tests,
+                    variable_slots,
+                    negated_variable_slots,
+                    seen_variable_slots,
+                    generated_tests,
+                    slot_runtime_vars,
+                    rule_variables,
+                )?,
+                Constraint::Not(..) | Constraint::And(..) | Constraint::Or(..) => {
+                    return Err(Self::unsupported_constraint(
+                        "not",
+                        span,
+                        "`~` applies to one literal, variable, `:` or `=` constraint",
                     ));
                 }
             },
@@ -5214,11 +4860,9 @@ impl Engine {
                         negated_variable_slots,
                         seen_variable_slots,
                         generated_tests,
-                        disjunction_tests,
                         alpha_disjunctions,
                         slot_runtime_vars,
-                        internal_slot_var_seed,
-                        in_negated_pattern,
+                        rule_variables,
                     )?;
                 }
             }
@@ -5271,11 +4915,9 @@ impl Engine {
                         &mut joins,
                         &mut seen,
                         &mut predicates,
-                        &mut 0,
                         &mut Vec::new(),
                         &mut runtime_vars,
-                        internal_slot_var_seed,
-                        in_negated_pattern,
+                        rule_variables,
                     )?;
                     if vars != *variable_slots || !joins.is_empty() || !predicates.is_empty() {
                         alpha_only = false;
@@ -5311,37 +4953,19 @@ impl Engine {
                         variable_slots,
                         seen_variable_slots,
                         slot_runtime_vars,
-                        internal_slot_var_seed,
+                        rule_variables,
                     )?;
                     generated_tests.push(self.constraint_runtime_expr(constraint, &slot_var)?);
-                    *disjunction_tests += 1;
                 }
             }
-            Constraint::Predicate(expr, span) => {
-                if in_negated_pattern {
-                    if self.try_lower_simple_predicate_constraint(
-                        expr,
-                        slot,
-                        constant_tests,
-                        variable_slots,
-                        negated_variable_slots,
-                        seen_variable_slots,
-                    )? {
-                        return Ok(());
-                    }
-                    return Err(Self::unsupported_constraint(
-                        ":",
-                        span,
-                        "predicate constraints inside negated patterns currently require a simple binary comparison involving the current slot variable",
-                    ));
-                }
-                if self.try_lower_simple_predicate_constraint(
+            Constraint::Predicate(expr, _) => {
+                if self.lower_predicate_constraint(
                     expr,
                     slot,
                     constant_tests,
-                    variable_slots,
                     negated_variable_slots,
                     seen_variable_slots,
+                    rule_variables,
                 )? {
                     return Ok(());
                 }
@@ -5349,46 +4973,62 @@ impl Engine {
                     self.compile_match_expression(expr, "predicate constraint translation")?;
                 generated_tests.push(runtime_expr);
             }
-            Constraint::ReturnValue(expr, span) => {
-                if in_negated_pattern {
-                    if self.try_lower_negated_return_value_constraint(
-                        expr,
-                        slot,
-                        constant_tests,
-                        variable_slots,
-                        negated_variable_slots,
-                        seen_variable_slots,
-                    )? {
-                        return Ok(());
-                    }
-                    return Err(Self::unsupported_constraint(
-                        "=",
-                        span,
-                        "return-value constraints inside negated patterns currently require a simple literal/variable expression or a linear (+/- var integer) form",
-                    ));
-                }
-                let runtime_expr =
-                    self.compile_match_expression(expr, "return-value constraint translation")?;
-                let slot_var_name = self.ensure_slot_runtime_variable(
-                    slot,
-                    variable_slots,
-                    seen_variable_slots,
-                    slot_runtime_vars,
-                    internal_slot_var_seed,
-                )?;
-                generated_tests.push(crate::evaluator::RuntimeExpr::Call {
-                    name: "eq".to_string(),
-                    args: vec![
-                        crate::evaluator::RuntimeExpr::BoundVar {
-                            name: slot_var_name,
-                            span: None,
-                        },
-                        runtime_expr,
-                    ],
-                    span: None,
-                });
+            Constraint::ReturnValue(expr, _) => self.translate_return_value_constraint(
+                constraint,
+                expr,
+                ComparisonOp::Equal,
+                slot,
+                constant_tests,
+                variable_slots,
+                negated_variable_slots,
+                seen_variable_slots,
+                generated_tests,
+                slot_runtime_vars,
+                rule_variables,
+            )?,
+        }
+        Ok(())
+    }
+
+    /// Translate `=(expr)`, or `~=(expr)` when `op` is `NotEqual`. `constraint`
+    /// is the whole term.
+    #[allow(clippy::too_many_arguments)]
+    fn translate_return_value_constraint(
+        &mut self,
+        constraint: &Constraint,
+        expr: &SExpr,
+        op: ComparisonOp,
+        slot: SlotIndex,
+        constant_tests: &mut Vec<ConstantTest>,
+        variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol)>,
+        negated_variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol, JoinTestType)>,
+        seen_variable_slots: &mut HashMap<ferric_rules_core::Symbol, SlotIndex>,
+        generated_tests: &mut Vec<crate::evaluator::RuntimeExpr>,
+        slot_runtime_vars: &mut HashMap<SlotIndex, String>,
+        rule_variables: &mut RuleVariables,
+    ) -> Result<(), LoadError> {
+        if let Some(operand) = Self::comparison_operand(expr) {
+            if self.lower_field_comparison(
+                slot,
+                op,
+                0,
+                operand,
+                constant_tests,
+                negated_variable_slots,
+                seen_variable_slots,
+                rule_variables,
+            )? {
+                return Ok(());
             }
         }
+        let slot_var = self.ensure_slot_runtime_variable(
+            slot,
+            variable_slots,
+            seen_variable_slots,
+            slot_runtime_vars,
+            rule_variables,
+        )?;
+        generated_tests.push(self.constraint_runtime_expr(constraint, &slot_var)?);
         Ok(())
     }
 
@@ -5419,9 +5059,8 @@ impl Engine {
         variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol)>,
         seen_variable_slots: &mut HashMap<ferric_rules_core::Symbol, SlotIndex>,
         generated_tests: &mut Vec<crate::evaluator::RuntimeExpr>,
-        disjunction_tests: &mut usize,
         slot_runtime_vars: &mut HashMap<SlotIndex, String>,
-        internal_slot_var_seed: &mut usize,
+        rule_variables: &mut RuleVariables,
     ) -> Result<(), LoadError> {
         use ferric_rules_core::alpha::constant_test_count;
         use std::cmp::Reverse;
@@ -5457,11 +5096,10 @@ impl Engine {
                 variable_slots,
                 seen_variable_slots,
                 slot_runtime_vars,
-                internal_slot_var_seed,
+                rule_variables,
             )?;
             let test = self.constraint_runtime_expr(&disjunction.constraint, &slot_var)?;
             generated_tests.insert(disjunction.generated_at, test);
-            *disjunction_tests += 1;
         }
         Ok(())
     }
@@ -5535,498 +5173,185 @@ impl Engine {
         })
     }
 
-    fn try_lower_simple_predicate_constraint(
+    /// Compile `(op left right)` to one native test if it reads the constrained
+    /// field and native tests give the result of the call. Any other call is
+    /// left to the expression evaluator.
+    fn lower_predicate_constraint(
         &mut self,
         expr: &SExpr,
         slot: SlotIndex,
         constant_tests: &mut Vec<ConstantTest>,
-        variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol)>,
         negated_variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol, JoinTestType)>,
-        seen_variable_slots: &mut HashMap<ferric_rules_core::Symbol, SlotIndex>,
+        seen_variable_slots: &HashMap<ferric_rules_core::Symbol, SlotIndex>,
+        rule_variables: &RuleVariables,
     ) -> Result<bool, LoadError> {
-        let Some((mut op, left, right)) = Self::parse_simple_predicate_comparison(expr) else {
-            let Some((mut lex_op, lex_left, lex_right)) =
-                Self::parse_str_compare_predicate_comparison(expr)
-            else {
-                return Ok(false);
-            };
-
-            let left_is_slot = self
-                .operand_slot_offset(&lex_left, slot, seen_variable_slots)?
-                .is_some();
-            let right_is_slot = self
-                .operand_slot_offset(&lex_right, slot, seen_variable_slots)?
-                .is_some();
-
-            if left_is_slot == right_is_slot {
-                return Ok(false);
-            }
-
-            let other_operand = if left_is_slot {
-                lex_right
-            } else {
-                lex_op = lex_op.invert();
-                lex_left
-            };
-
-            return self.lower_simple_slot_lex_comparison(
-                slot,
-                lex_op,
-                &other_operand,
-                negated_variable_slots,
-                seen_variable_slots,
-            );
-        };
-
-        let left_slot_offset = self.operand_slot_offset(&left, slot, seen_variable_slots)?;
-        let right_slot_offset = self.operand_slot_offset(&right, slot, seen_variable_slots)?;
-
-        let (slot_offset, other_operand) = match (left_slot_offset, right_slot_offset) {
-            (Some(left_offset), Some(right_offset)) => {
-                let Some(relative_offset) = right_offset.checked_sub(left_offset) else {
-                    return Ok(false);
-                };
-                let always_true = Self::slot_self_comparison_truthiness(op, relative_offset);
-                if !always_true {
-                    constant_tests.push(ConstantTest {
-                        slot,
-                        test_type: ConstantTestType::NotEqualSlot(slot),
-                    });
-                }
-                return Ok(true);
-            }
-            (Some(slot_offset), None) => (slot_offset, right),
-            (None, Some(slot_offset)) => {
-                op = op.invert();
-                (slot_offset, left)
-            }
-            (None, None) => return Ok(false),
-        };
-
-        self.lower_simple_slot_comparison(
-            slot,
-            op,
-            slot_offset,
-            &other_operand,
-            constant_tests,
-            variable_slots,
-            negated_variable_slots,
-            seen_variable_slots,
-        )
-    }
-
-    fn lower_simple_slot_lex_comparison(
-        &mut self,
-        slot: SlotIndex,
-        op: SimpleComparisonOp,
-        other_operand: &PredicateOperand,
-        negated_variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol, JoinTestType)>,
-        seen_variable_slots: &mut HashMap<ferric_rules_core::Symbol, SlotIndex>,
-    ) -> Result<bool, LoadError> {
-        let PredicateOperand::Variable(name) = other_operand else {
+        let Some([function, left, right]) = expr.as_list() else {
             return Ok(false);
         };
-
-        let sym = self.compile_symbol(name)?;
-        if let Some(other_slot) = seen_variable_slots.get(&sym).copied() {
-            // Same-slot str-compare reduces to comparing a value with itself.
-            if other_slot == slot {
-                return Ok(matches!(
-                    op,
-                    SimpleComparisonOp::Eq | SimpleComparisonOp::Ge | SimpleComparisonOp::Le
-                ));
-            }
-            // Lexeme slot-vs-slot alpha tests are not represented yet.
+        let Some(op) = function.as_symbol().and_then(Self::comparison_op) else {
             return Ok(false);
+        };
+        let (Some(left), Some(right)) = (
+            Self::comparison_operand(left),
+            Self::comparison_operand(right),
+        ) else {
+            return Ok(false);
+        };
+        if let (ComparisonOperand::Literal(_), ComparisonOperand::Variable { name, .. })
+        | (ComparisonOperand::Variable { name, .. }, ComparisonOperand::Literal(_)) =
+            (&left, &right)
+        {
+            if rule_variables.multifields.contains(name) {
+                return Ok(false);
+            }
         }
-
-        negated_variable_slots.push((slot, sym, op.to_lex_join_test()));
-        Ok(true)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn lower_simple_slot_comparison(
-        &mut self,
-        slot: SlotIndex,
-        op: SimpleComparisonOp,
-        slot_offset: i64,
-        other_operand: &PredicateOperand,
-        constant_tests: &mut Vec<ConstantTest>,
-        _variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol)>,
-        negated_variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol, JoinTestType)>,
-        seen_variable_slots: &mut HashMap<ferric_rules_core::Symbol, SlotIndex>,
-    ) -> Result<bool, LoadError> {
-        let Some(normalized_operand) =
-            Self::normalize_operand_for_slot_offset(other_operand, slot_offset)
-        else {
-            return Ok(false);
-        };
-
-        match normalized_operand {
-            PredicateOperand::Literal(lit) => {
-                let Some(key) = self.literal_to_atom_key(&lit)? else {
-                    return Ok(false);
-                };
-                constant_tests.push(ConstantTest {
-                    slot,
-                    test_type: op.to_constant_test(key),
-                });
-                Ok(true)
-            }
-            PredicateOperand::Variable(name) => self.lower_simple_slot_variable_comparison(
+        if let Some(offset) = self.field_offset(&left, slot, seen_variable_slots)? {
+            return self.lower_field_comparison(
                 slot,
                 op,
-                &name,
-                0,
+                offset,
+                right,
                 constant_tests,
                 negated_variable_slots,
                 seen_variable_slots,
-            ),
-            PredicateOperand::VariableWithOffset { name, offset } => self
-                .lower_simple_slot_variable_comparison(
-                    slot,
-                    op,
-                    &name,
-                    offset,
-                    constant_tests,
-                    negated_variable_slots,
-                    seen_variable_slots,
-                ),
+                rule_variables,
+            );
         }
+        if let Some(offset) = self.field_offset(&right, slot, seen_variable_slots)? {
+            return self.lower_field_comparison(
+                slot,
+                op.swapped(),
+                offset,
+                left,
+                constant_tests,
+                negated_variable_slots,
+                seen_variable_slots,
+                rule_variables,
+            );
+        }
+        Ok(false)
     }
 
+    /// Compile the comparison of the field at `slot`, plus `field_offset`, with
+    /// `other`. Returns false if no native test gives its result.
     #[allow(clippy::too_many_arguments)]
-    fn lower_simple_slot_variable_comparison(
+    fn lower_field_comparison(
         &mut self,
         slot: SlotIndex,
-        op: SimpleComparisonOp,
-        variable_name: &str,
-        offset: i64,
+        op: ComparisonOp,
+        field_offset: i64,
+        other: ComparisonOperand,
         constant_tests: &mut Vec<ConstantTest>,
         negated_variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol, JoinTestType)>,
-        seen_variable_slots: &mut HashMap<ferric_rules_core::Symbol, SlotIndex>,
+        seen_variable_slots: &HashMap<ferric_rules_core::Symbol, SlotIndex>,
+        rule_variables: &RuleVariables,
     ) -> Result<bool, LoadError> {
-        let sym = self.compile_symbol(variable_name)?;
-        if let Some(other_slot) = seen_variable_slots.get(&sym).copied() {
-            if other_slot == slot {
-                let always_true = Self::slot_self_comparison_truthiness(op, offset);
-                if !always_true {
-                    // Unsatisfiable comparison: force pattern mismatch.
-                    constant_tests.push(ConstantTest {
-                        slot,
-                        test_type: ConstantTestType::NotEqualSlot(slot),
-                    });
-                }
+        let (name, other_offset) = match other {
+            ComparisonOperand::Literal(literal) => {
+                let Some(key) = self.literal_to_atom_key(&literal)? else {
+                    return Ok(false);
+                };
+                let test_type = match op {
+                    ComparisonOp::Equal if field_offset == 0 => ConstantTestType::Equal(key),
+                    ComparisonOp::NotEqual if field_offset == 0 => ConstantTestType::NotEqual(key),
+                    _ => ConstantTestType::Compare(Comparison::new(op, field_offset, 0), key),
+                };
+                constant_tests.push(ConstantTest { slot, test_type });
                 return Ok(true);
             }
-
-            constant_tests.push(ConstantTest {
-                slot,
-                test_type: op.to_slot_offset_test(other_slot, offset),
-            });
-            return Ok(true);
+            ComparisonOperand::Variable { name, offset } => (name, offset),
+        };
+        if rule_variables.fact_addresses.contains(&name) {
+            return Ok(false);
         }
-
-        if offset == 0 {
-            negated_variable_slots.push((slot, sym, op.to_join_test()));
+        let symbol = self.compile_symbol(&name)?;
+        let plain = field_offset == 0 && other_offset == 0;
+        let comparison = Comparison::new(op, field_offset, other_offset);
+        if let Some(other_slot) = seen_variable_slots.get(&symbol).copied() {
+            let test_type = match op {
+                ComparisonOp::Equal if plain => ConstantTestType::EqualSlot(other_slot),
+                ComparisonOp::NotEqual if plain => ConstantTestType::NotEqualSlot(other_slot),
+                _ => ConstantTestType::CompareSlot(comparison, other_slot),
+            };
+            constant_tests.push(ConstantTest { slot, test_type });
         } else {
-            negated_variable_slots.push((slot, sym, op.to_join_test_with_offset(offset)));
+            let test_type = match op {
+                ComparisonOp::Equal if plain => JoinTestType::Equal,
+                ComparisonOp::NotEqual if plain => JoinTestType::NotEqual,
+                _ => JoinTestType::Compare(comparison),
+            };
+            negated_variable_slots.push((slot, symbol, test_type));
         }
-
         Ok(true)
     }
 
-    #[allow(clippy::cast_precision_loss)]
-    fn normalize_operand_for_slot_offset(
-        operand: &PredicateOperand,
-        slot_offset: i64,
-    ) -> Option<PredicateOperand> {
-        if slot_offset == 0 {
-            return Some(operand.clone());
-        }
-
-        match operand {
-            PredicateOperand::Literal(LiteralKind::Integer(value)) => value
-                .checked_sub(slot_offset)
-                .map(|adjusted| PredicateOperand::Literal(LiteralKind::Integer(adjusted))),
-            PredicateOperand::Literal(LiteralKind::Float(value)) => Some(
-                PredicateOperand::Literal(LiteralKind::Float(*value - slot_offset as f64)),
-            ),
-            PredicateOperand::Literal(_) => None,
-            PredicateOperand::Variable(name) => {
-                let adjusted = 0_i64.checked_sub(slot_offset)?;
-                Some(Self::variable_with_offset_operand(name.clone(), adjusted))
-            }
-            PredicateOperand::VariableWithOffset { name, offset } => {
-                let adjusted = offset.checked_sub(slot_offset)?;
-                Some(Self::variable_with_offset_operand(name.clone(), adjusted))
-            }
-        }
-    }
-
-    fn try_lower_negated_return_value_constraint(
+    /// The offset of an operand that reads the constrained field itself.
+    fn field_offset(
         &mut self,
-        expr: &SExpr,
-        slot: SlotIndex,
-        constant_tests: &mut Vec<ConstantTest>,
-        _variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol)>,
-        negated_variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol, JoinTestType)>,
-        seen_variable_slots: &mut HashMap<ferric_rules_core::Symbol, SlotIndex>,
-    ) -> Result<bool, LoadError> {
-        let Some(operand) = Self::parse_predicate_operand(expr) else {
-            return Ok(false);
-        };
-
-        match operand {
-            PredicateOperand::Literal(lit) => {
-                let Some(key) = self.literal_to_atom_key(&lit)? else {
-                    return Ok(false);
-                };
-                constant_tests.push(ConstantTest {
-                    slot,
-                    test_type: ConstantTestType::Equal(key),
-                });
-                Ok(true)
-            }
-            PredicateOperand::Variable(name) => {
-                let sym = self.compile_symbol(&name)?;
-                if let Some(other_slot) = seen_variable_slots.get(&sym).copied() {
-                    if other_slot != slot {
-                        constant_tests.push(ConstantTest {
-                            slot,
-                            test_type: ConstantTestType::EqualSlot(other_slot),
-                        });
-                    }
-                } else {
-                    negated_variable_slots.push((slot, sym, JoinTestType::Equal));
-                }
-                Ok(true)
-            }
-            PredicateOperand::VariableWithOffset { name, offset } => {
-                let sym = self.compile_symbol(&name)?;
-                if let Some(other_slot) = seen_variable_slots.get(&sym).copied() {
-                    if other_slot == slot {
-                        if offset != 0 {
-                            // Unsatisfiable: ?x = ?x + k where k != 0.
-                            constant_tests.push(ConstantTest {
-                                slot,
-                                test_type: ConstantTestType::NotEqualSlot(slot),
-                            });
-                        }
-                    } else {
-                        constant_tests.push(ConstantTest {
-                            slot,
-                            test_type: ConstantTestType::EqualSlotOffset(other_slot, offset),
-                        });
-                    }
-                } else {
-                    negated_variable_slots.push((slot, sym, JoinTestType::EqualOffset(offset)));
-                }
-                Ok(true)
-            }
-        }
-    }
-
-    fn operand_slot_offset(
-        &mut self,
-        operand: &PredicateOperand,
+        operand: &ComparisonOperand,
         slot: SlotIndex,
         seen_variable_slots: &HashMap<ferric_rules_core::Symbol, SlotIndex>,
     ) -> Result<Option<i64>, LoadError> {
-        let (name, offset) = match operand {
-            PredicateOperand::Variable(name) => (name, 0),
-            PredicateOperand::VariableWithOffset { name, offset } => (name, *offset),
-            PredicateOperand::Literal(_) => return Ok(None),
+        let ComparisonOperand::Variable { name, offset } = operand else {
+            return Ok(None);
         };
-        let sym = self.compile_symbol(name)?;
-        Ok(match seen_variable_slots.get(&sym) {
-            Some(existing) if *existing == slot => Some(offset),
-            _ => None,
+        let symbol = self.compile_symbol(name)?;
+        Ok((seen_variable_slots.get(&symbol) == Some(&slot)).then_some(*offset))
+    }
+
+    /// The functions that a native test can replace. `=` is lexed as a
+    /// connective and always evaluated as a call.
+    fn comparison_op(name: &str) -> Option<ComparisonOp> {
+        Some(match name {
+            "eq" => ComparisonOp::Equal,
+            "neq" => ComparisonOp::NotEqual,
+            "<>" | "!=" => ComparisonOp::NumericNotEqual,
+            ">" => ComparisonOp::GreaterThan,
+            "<" => ComparisonOp::LessThan,
+            ">=" => ComparisonOp::GreaterOrEqual,
+            "<=" => ComparisonOp::LessOrEqual,
+            _ => return None,
         })
     }
 
-    fn slot_self_comparison_truthiness(op: SimpleComparisonOp, offset: i64) -> bool {
-        let ordering = match offset.cmp(&0) {
-            std::cmp::Ordering::Equal => std::cmp::Ordering::Equal,
-            std::cmp::Ordering::Greater => std::cmp::Ordering::Less,
-            std::cmp::Ordering::Less => std::cmp::Ordering::Greater,
+    /// Read an operand that needs no evaluator: a literal, a variable, or one
+    /// addition or subtraction of an INTEGER literal. Longer sums stay calls,
+    /// because folding their literals would change how FLOATs round.
+    fn comparison_operand(expr: &SExpr) -> Option<ComparisonOperand> {
+        if let Some(atom) = expr.as_atom() {
+            return Some(match atom {
+                Atom::Integer(value) => ComparisonOperand::Literal(LiteralKind::Integer(*value)),
+                Atom::Float(value) => ComparisonOperand::Literal(LiteralKind::Float(*value)),
+                Atom::String(value) => {
+                    ComparisonOperand::Literal(LiteralKind::String(value.clone()))
+                }
+                Atom::Symbol(value) => {
+                    ComparisonOperand::Literal(LiteralKind::Symbol(value.clone()))
+                }
+                Atom::InstanceName(value) => {
+                    ComparisonOperand::Literal(LiteralKind::InstanceName(value.clone()))
+                }
+                Atom::SingleVar(name) | Atom::MultiVar(name) => ComparisonOperand::Variable {
+                    name: name.clone(),
+                    offset: 0,
+                },
+                Atom::GlobalVar(_) | Atom::Connective(_) => return None,
+            });
+        }
+        let [function, first, second] = expr.as_list()? else {
+            return None;
         };
-
-        match op {
-            SimpleComparisonOp::Eq => ordering == std::cmp::Ordering::Equal,
-            SimpleComparisonOp::Ne => ordering != std::cmp::Ordering::Equal,
-            SimpleComparisonOp::Gt => ordering == std::cmp::Ordering::Greater,
-            SimpleComparisonOp::Lt => ordering == std::cmp::Ordering::Less,
-            SimpleComparisonOp::Ge => {
-                ordering == std::cmp::Ordering::Greater || ordering == std::cmp::Ordering::Equal
-            }
-            SimpleComparisonOp::Le => {
-                ordering == std::cmp::Ordering::Less || ordering == std::cmp::Ordering::Equal
-            }
-        }
-    }
-
-    fn parse_simple_predicate_comparison(
-        expr: &SExpr,
-    ) -> Option<(SimpleComparisonOp, PredicateOperand, PredicateOperand)> {
-        let items = expr.as_list()?;
-        if items.len() != 3 {
-            return None;
-        }
-        let op_sym = items[0].as_symbol()?;
-        let op = Self::parse_simple_comparison_op(op_sym)?;
-        let left = Self::parse_predicate_operand(&items[1])?;
-        let right = Self::parse_predicate_operand(&items[2])?;
-        Some((op, left, right))
-    }
-
-    fn parse_str_compare_predicate_comparison(
-        expr: &SExpr,
-    ) -> Option<(SimpleComparisonOp, PredicateOperand, PredicateOperand)> {
-        let items = expr.as_list()?;
-        if items.len() != 3 {
-            return None;
-        }
-
-        let op_sym = items[0].as_symbol()?;
-        let op = Self::parse_simple_comparison_op(op_sym)?;
-
-        if let Some((left, right)) = Self::parse_str_compare_call(&items[1]) {
-            if Self::sexpr_is_numeric_zero(&items[2]) {
-                return Some((op, left, right));
-            }
-        }
-
-        if let Some((left, right)) = Self::parse_str_compare_call(&items[2]) {
-            if Self::sexpr_is_numeric_zero(&items[1]) {
-                return Some((op.invert(), left, right));
-            }
-        }
-
-        None
-    }
-
-    fn parse_str_compare_call(expr: &SExpr) -> Option<(PredicateOperand, PredicateOperand)> {
-        let items = expr.as_list()?;
-        if items.len() != 3 {
-            return None;
-        }
-        if items[0].as_symbol()? != "str-compare" {
-            return None;
-        }
-
-        let left = Self::parse_predicate_operand(&items[1])?;
-        let right = Self::parse_predicate_operand(&items[2])?;
-
-        // Only plain variables/literals are supported for this lowering.
-        match (&left, &right) {
-            (PredicateOperand::VariableWithOffset { .. }, _)
-            | (_, PredicateOperand::VariableWithOffset { .. }) => None,
-            _ => Some((left, right)),
-        }
-    }
-
-    fn sexpr_is_numeric_zero(expr: &SExpr) -> bool {
-        match expr.as_atom() {
-            Some(Atom::Integer(n)) => *n == 0,
-            Some(Atom::Float(f)) => *f == 0.0,
-            _ => false,
-        }
-    }
-
-    fn parse_simple_comparison_op(symbol: &str) -> Option<SimpleComparisonOp> {
-        match symbol {
-            "=" | "eq" => Some(SimpleComparisonOp::Eq),
-            "!=" | "<>" | "neq" => Some(SimpleComparisonOp::Ne),
-            ">" => Some(SimpleComparisonOp::Gt),
-            "<" => Some(SimpleComparisonOp::Lt),
-            ">=" => Some(SimpleComparisonOp::Ge),
-            "<=" => Some(SimpleComparisonOp::Le),
-            _ => None,
-        }
-    }
-
-    fn parse_predicate_operand(expr: &SExpr) -> Option<PredicateOperand> {
-        if let Some(atom) = expr.as_atom() {
-            return match atom {
-                Atom::Integer(n) => Some(PredicateOperand::Literal(LiteralKind::Integer(*n))),
-                Atom::Float(f) => Some(PredicateOperand::Literal(LiteralKind::Float(*f))),
-                Atom::String(s) => Some(PredicateOperand::Literal(LiteralKind::String(s.clone()))),
-                Atom::Symbol(s) => Some(PredicateOperand::Literal(LiteralKind::Symbol(s.clone()))),
-                Atom::InstanceName(s) => Some(PredicateOperand::Literal(
-                    LiteralKind::InstanceName(s.clone()),
-                )),
-                Atom::SingleVar(name) | Atom::MultiVar(name) => {
-                    Some(PredicateOperand::Variable(name.clone()))
-                }
-                Atom::GlobalVar(_) | Atom::Connective(_) => None,
-            };
-        }
-
-        let linear = Self::parse_linear_integer_expression(expr)?;
-        match linear.coefficient {
-            0 => Some(PredicateOperand::Literal(LiteralKind::Integer(
-                linear.offset,
-            ))),
-            1 => Some(Self::variable_with_offset_operand(
-                linear.variable?,
-                linear.offset,
-            )),
-            _ => None,
-        }
-    }
-
-    fn parse_linear_integer_expression(expr: &SExpr) -> Option<LinearIntegerExpr> {
-        if let Some(atom) = expr.as_atom() {
-            return match atom {
-                Atom::Integer(value) => Some(LinearIntegerExpr::integer(*value)),
-                Atom::SingleVar(name) | Atom::MultiVar(name) => {
-                    Some(LinearIntegerExpr::variable(name.clone()))
-                }
-                _ => None,
-            };
-        }
-
-        let items = expr.as_list()?;
-        if items.len() < 2 {
-            return None;
-        }
-
-        match items[0].as_symbol()? {
-            "+" => {
-                let mut terms = items.iter().skip(1);
-                let first = terms.next()?;
-                let mut acc = Self::parse_linear_integer_expression(first)?;
-                for term in terms {
-                    let rhs = Self::parse_linear_integer_expression(term)?;
-                    acc = acc.add(&rhs)?;
-                }
-                Some(acc)
-            }
-            "-" => {
-                let mut terms = items.iter().skip(1);
-                let first = terms.next()?;
-                let mut acc = Self::parse_linear_integer_expression(first)?;
-                if items.len() == 2 {
-                    return acc.negate();
-                }
-
-                for term in terms {
-                    let rhs = Self::parse_linear_integer_expression(term)?;
-                    acc = acc.sub(&rhs)?;
-                }
-                Some(acc)
-            }
-            _ => None,
-        }
-    }
-
-    fn variable_with_offset_operand(name: String, offset: i64) -> PredicateOperand {
-        if offset == 0 {
-            PredicateOperand::Variable(name)
-        } else {
-            PredicateOperand::VariableWithOffset { name, offset }
-        }
+        let (name, offset) = match (function.as_symbol()?, first.as_atom()?, second.as_atom()?) {
+            ("+", Atom::SingleVar(name), Atom::Integer(value))
+            | ("+", Atom::Integer(value), Atom::SingleVar(name)) => (name, *value),
+            ("-", Atom::SingleVar(name), Atom::Integer(value)) => (name, value.checked_neg()?),
+            _ => return None,
+        };
+        // `(+ ?x 0)` still rejects a value that is no number.
+        (offset != 0).then(|| ComparisonOperand::Variable {
+            name: name.clone(),
+            offset,
+        })
     }
 
     fn translate_variable_constraint(
@@ -6058,7 +5383,7 @@ impl Engine {
         variable_slots: &mut Vec<(SlotIndex, ferric_rules_core::Symbol)>,
         seen_variable_slots: &mut HashMap<ferric_rules_core::Symbol, SlotIndex>,
         slot_runtime_vars: &mut HashMap<SlotIndex, String>,
-        internal_slot_var_seed: &mut usize,
+        rule_variables: &mut RuleVariables,
     ) -> Result<String, LoadError> {
         if let Some(existing) = slot_runtime_vars.get(&slot) {
             return Ok(existing.clone());
@@ -6067,13 +5392,13 @@ impl Engine {
         loop {
             let candidate = match slot {
                 SlotIndex::Ordered(index) => {
-                    format!("__ferric_slot_ord_{index}_{internal_slot_var_seed}")
+                    format!("__ferric_slot_ord_{index}_{}", rule_variables.next_internal)
                 }
                 SlotIndex::Template(index) => {
-                    format!("__ferric_slot_tpl_{index}_{internal_slot_var_seed}")
+                    format!("__ferric_slot_tpl_{index}_{}", rule_variables.next_internal)
                 }
             };
-            *internal_slot_var_seed += 1;
+            rule_variables.next_internal += 1;
 
             let sym = self.compile_symbol(&candidate)?;
             if seen_variable_slots.contains_key(&sym) {
@@ -6208,16 +5533,17 @@ impl Engine {
 
 /// Validate source conditional elements before normalization and Rete compilation.
 ///
-/// `not`, `exists`, and `forall` each consume one nesting level. Grouping CEs
-/// and fact-address assignments are transparent. Retained nesting/operand limits
-/// report the source construct that violates them, before lowering loses spans.
+/// `not`, `exists`, and `forall` each consume one nesting level, but two of
+/// three directly nested `not`s cancel, as in CLIPS. Grouping CEs and
+/// fact-address assignments are transparent. An error is located at the source
+/// construct that exceeds the limit, before lowering loses spans.
 fn validate_rule_patterns(
     patterns: &[Pattern],
     max_nesting_depth: usize,
 ) -> Vec<ferric_rules_core::PatternValidationError> {
     let mut errors = Vec::new();
     for pattern in patterns {
-        validate_pattern_recursive(pattern, 0, max_nesting_depth, false, false, &mut errors);
+        validate_pattern_recursive(pattern, 0, max_nesting_depth, &mut errors);
     }
     errors
 }
@@ -6226,10 +5552,9 @@ fn validate_pattern_recursive(
     pattern: &Pattern,
     depth: usize,
     max_depth: usize,
-    inside_forall: bool,
-    inside_not_or_exists: bool,
     errors: &mut Vec<ferric_rules_core::PatternValidationError>,
 ) {
+    let pattern = without_cancelled_negations(pattern);
     let quantified = matches!(
         pattern,
         Pattern::Not(..) | Pattern::Exists(..) | Pattern::Forall(..)
@@ -6245,133 +5570,34 @@ fn validate_pattern_recursive(
         );
     }
     match pattern {
-        Pattern::Not(inner, _) => {
-            validate_pattern_recursive(inner, child_depth, max_depth, inside_forall, true, errors);
+        Pattern::Not(inner, _) | Pattern::Assigned { pattern: inner, .. } => {
+            validate_pattern_recursive(inner, child_depth, max_depth, errors);
         }
-        Pattern::Exists(children, _) => {
+        Pattern::Exists(children, _)
+        | Pattern::Forall(children, _)
+        | Pattern::And(children, _)
+        | Pattern::Logical(children, _)
+        | Pattern::Or(children, _) => {
             for child in children {
-                validate_pattern_recursive(
-                    child,
-                    child_depth,
-                    max_depth,
-                    inside_forall,
-                    true,
-                    errors,
-                );
-            }
-        }
-        Pattern::Forall(children, span) => {
-            if inside_forall {
-                push_pattern_restriction(
-                    errors,
-                    span,
-                    ferric_rules_core::PatternViolation::NestedForall,
-                );
-            }
-            if inside_not_or_exists {
-                push_pattern_restriction(
-                    errors,
-                    span,
-                    ferric_rules_core::PatternViolation::UnsupportedNestingCombination {
-                        description: "forall inside not or exists is not supported; place forall in a positive rule condition".to_owned(),
-                    },
-                );
-            }
-            validate_forall_operands(children, span, errors);
-            for child in children {
-                validate_pattern_recursive(
-                    child,
-                    child_depth,
-                    max_depth,
-                    true,
-                    inside_not_or_exists,
-                    errors,
-                );
-            }
-        }
-        Pattern::Assigned { pattern: inner, .. } => {
-            validate_pattern_recursive(
-                inner,
-                depth,
-                max_depth,
-                inside_forall,
-                inside_not_or_exists,
-                errors,
-            );
-        }
-        Pattern::And(children, _) | Pattern::Logical(children, _) | Pattern::Or(children, _) => {
-            for child in children {
-                validate_pattern_recursive(
-                    child,
-                    depth,
-                    max_depth,
-                    inside_forall,
-                    inside_not_or_exists,
-                    errors,
-                );
+                validate_pattern_recursive(child, child_depth, max_depth, errors);
             }
         }
         Pattern::Ordered(..) | Pattern::Template(..) | Pattern::Test(..) => {}
     }
 }
 
-fn validate_forall_operands(
-    children: &[Pattern],
-    span: &ferric_rules_parser::Span,
-    errors: &mut Vec<ferric_rules_core::PatternValidationError>,
-) {
-    if children.len() != 2 {
-        push_pattern_restriction(
-            errors,
-            span,
-            ferric_rules_core::PatternViolation::UnsupportedNestingCombination {
-                description: format!("forall requires exactly one fact condition and one fact-or-test then-clause; received {} conditional elements", children.len()),
-            },
-        );
-        return;
+/// `(not (not (not X)))` is `(not X)`.
+fn without_cancelled_negations(mut pattern: &Pattern) -> &Pattern {
+    while let Pattern::Not(second, _) = pattern {
+        let Pattern::Not(third, _) = second.as_ref() else {
+            break;
+        };
+        if !matches!(third.as_ref(), Pattern::Not(..)) {
+            break;
+        }
+        pattern = third;
     }
-    if !matches!(
-        children[0],
-        Pattern::Ordered(..) | Pattern::Template(..) | Pattern::Forall(..)
-    ) {
-        push_pattern_restriction(
-            errors,
-            pattern_source_span(&children[0]),
-            ferric_rules_core::PatternViolation::ForallConditionNotSinglePattern,
-        );
-    }
-    if !matches!(
-        children[1],
-        Pattern::Ordered(..) | Pattern::Template(..) | Pattern::Forall(..)
-    ) && !is_pure_test_condition(&children[1])
-    {
-        push_pattern_restriction(
-            errors,
-            pattern_source_span(&children[1]),
-            ferric_rules_core::PatternViolation::UnsupportedNestingCombination {
-                description: "forall then-clause must be a single fact pattern or a test-only condition; fact conditions inside not, or, and, or exists are not supported here".to_owned(),
-            },
-        );
-    }
-}
-
-/// Test-only quantified trees lower to a predicate. Logical CEs never qualify:
-/// they remain unsupported and must not disappear during normalization.
-/// Derived from the lowering itself so validation and normalization agree.
-fn is_pure_test_condition(pattern: &Pattern) -> bool {
-    Engine::test_only_pattern_expression(pattern).is_some()
-}
-
-fn push_pattern_restriction(
-    errors: &mut Vec<ferric_rules_core::PatternValidationError>,
-    span: &ferric_rules_parser::Span,
-    kind: ferric_rules_core::PatternViolation,
-) {
-    errors.push(ferric_rules_core::PatternValidationError::new(
-        kind,
-        Some(span_to_source_location(span)),
-        ferric_rules_core::ValidationStage::ReteCompilation,
-    ));
+    pattern
 }
 
 fn pattern_source_span(pattern: &Pattern) -> &ferric_rules_parser::Span {
@@ -7357,25 +6583,27 @@ mod tests {
     }
 
     #[test]
-    fn negated_predicate_constraint_rejects_non_linear_expression() {
+    fn negated_predicate_constraint_filters_with_non_linear_expression() {
         let mut engine = new_utf8_engine();
-        let errors = engine
-            .load_str(
-                r"
+        load_ok(
+            &mut engine,
+            r"
+            (deffacts startup
+              (anchor 2)
+              (anchor 4)
+              (data 3))
             (defrule no-square-greater
               (anchor ?min)
               (not (data ?x&:(> (* ?x ?x) (* ?min ?min))))
               =>
               (assert (safe-square ?min)))
             ",
-            )
-            .expect_err("non-linear negated predicate must be rejected");
+        );
+        engine.reset().unwrap();
 
-        assert!(errors.iter().any(|error| matches!(
-            error,
-            LoadError::Compile(message)
-                if message.contains("complex constraints inside negated patterns")
-        )));
+        let run = run_to_completion(&mut engine);
+        assert_eq!(run.rules_fired, 1);
+        assert_eq!(find_facts_by_relation(&engine, "safe-square").len(), 1);
     }
 
     #[test]
@@ -7431,56 +6659,47 @@ mod tests {
     }
 
     #[test]
-    fn negated_return_value_constraint_rejects_non_linear_expression() {
+    fn negated_return_value_constraint_filters_with_non_linear_expression() {
         let mut engine = new_utf8_engine();
-        let errors = engine
-            .load_str(
-                r"
-            (defrule no-self-square
-              (not (pair ?x&=(* ?x ?x)))
+        load_ok(
+            &mut engine,
+            r"
+            (deffacts startup
+              (target 2)
+              (target 3)
+              (pair 4))
+            (defrule missing-square
+              (target ?x)
+              (not (pair =(* ?x ?x)))
               =>
-              (assert (safe-return)))
+              (assert (missing-square ?x)))
             ",
-            )
-            .expect_err("non-linear negated return value must be rejected");
+        );
+        engine.reset().unwrap();
 
-        assert!(errors.iter().any(|error| matches!(
-            error,
-            LoadError::Compile(message)
-                if message.contains("complex constraints inside negated patterns")
-        )));
+        let run = run_to_completion(&mut engine);
+        assert_eq!(run.rules_fired, 1);
+        assert_eq!(find_facts_by_relation(&engine, "missing-square").len(), 1);
     }
 
     #[test]
-    fn negated_predicate_constraint_still_reports_unsupported_when_slot_variable_not_involved() {
+    fn negated_predicate_constraint_need_not_read_its_own_field() {
         let mut engine = new_utf8_engine();
-        let errors = engine
-            .load_str("(defrule t (seed ?x ?y) (not (data b&:(> ?x ?y))) => (assert (ok)))")
-            .unwrap_err();
-
-        assert!(
-            errors.iter().any(|e| matches!(
-                e,
-                LoadError::Compile(msg) if msg.contains("predicate constraints inside negated patterns currently require")
-            )),
-            "expected explicit unsupported diagnostic, got: {errors:?}"
+        load_ok(
+            &mut engine,
+            r"
+            (deffacts startup
+              (seed 1 2)
+              (seed 2 1)
+              (data b))
+            (defrule t (seed ?x ?y) (not (data b&:(> ?x ?y))) => (assert (ok ?x)))
+            ",
         );
-    }
+        engine.reset().unwrap();
 
-    #[test]
-    fn negated_return_value_constraint_still_reports_unsupported_when_slot_variable_not_involved() {
-        let mut engine = new_utf8_engine();
-        let errors = engine
-            .load_str("(defrule t (seed ?x) (not (pair =(* ?x 2))) => (assert (ok)))")
-            .unwrap_err();
-
-        assert!(
-            errors.iter().any(|e| matches!(
-                e,
-                LoadError::Compile(msg) if msg.contains("return-value constraints inside negated patterns currently require")
-            )),
-            "expected explicit unsupported diagnostic, got: {errors:?}"
-        );
+        let run = run_to_completion(&mut engine);
+        assert_eq!(run.rules_fired, 1);
+        assert_eq!(find_facts_by_relation(&engine, "ok").len(), 1);
     }
 
     #[test]
@@ -7492,7 +6711,7 @@ mod tests {
         let mut seen_variable_slots = HashMap::new();
         let mut generated_tests = Vec::new();
         let mut slot_runtime_vars = HashMap::new();
-        let mut internal_slot_var_seed = 0usize;
+        let mut rule_variables = RuleVariables::default();
         let span = test_span(9, 4);
         let constraint = Constraint::Or(Vec::new(), span);
 
@@ -7505,11 +6724,9 @@ mod tests {
                 &mut negated_variable_slots,
                 &mut seen_variable_slots,
                 &mut generated_tests,
-                &mut 0,
                 &mut Vec::new(),
                 &mut slot_runtime_vars,
-                &mut internal_slot_var_seed,
-                false,
+                &mut rule_variables,
             )
             .unwrap_err();
 
@@ -7534,7 +6751,7 @@ mod tests {
         let mut seen_variable_slots = HashMap::new();
         let mut generated_tests = Vec::new();
         let mut slot_runtime_vars = HashMap::new();
-        let mut internal_slot_var_seed = 0usize;
+        let mut rule_variables = RuleVariables::default();
         let outer_span = test_span(7, 2);
         let inner_span = test_span(7, 3);
         let constraint = Constraint::Not(
@@ -7551,11 +6768,9 @@ mod tests {
                 &mut negated_variable_slots,
                 &mut seen_variable_slots,
                 &mut generated_tests,
-                &mut 0,
                 &mut Vec::new(),
                 &mut slot_runtime_vars,
-                &mut internal_slot_var_seed,
-                false,
+                &mut rule_variables,
             )
             .unwrap();
 
@@ -7573,7 +6788,7 @@ mod tests {
         let mut seen_variable_slots = HashMap::new();
         let mut generated_tests = Vec::new();
         let mut slot_runtime_vars = HashMap::new();
-        let mut internal_slot_var_seed = 0usize;
+        let mut rule_variables = RuleVariables::default();
         let span = test_span(3, 8);
         let literal = ferric_rules_parser::LiteralValue {
             value: LiteralKind::Integer(42),
@@ -7590,11 +6805,9 @@ mod tests {
                 &mut negated_variable_slots,
                 &mut seen_variable_slots,
                 &mut generated_tests,
-                &mut 0,
                 &mut Vec::new(),
                 &mut slot_runtime_vars,
-                &mut internal_slot_var_seed,
-                false,
+                &mut rule_variables,
             )
             .unwrap();
 
@@ -7614,7 +6827,7 @@ mod tests {
         let mut seen_variable_slots = HashMap::new();
         let mut generated_tests = Vec::new();
         let mut slot_runtime_vars = HashMap::new();
-        let mut internal_slot_var_seed = 0usize;
+        let mut rule_variables = RuleVariables::default();
         let span = test_span(12, 7);
 
         let first = Constraint::Variable("x".to_string(), span);
@@ -7629,11 +6842,9 @@ mod tests {
                 &mut negated_variable_slots,
                 &mut seen_variable_slots,
                 &mut generated_tests,
-                &mut 0,
                 &mut Vec::new(),
                 &mut slot_runtime_vars,
-                &mut internal_slot_var_seed,
-                false,
+                &mut rule_variables,
             )
             .unwrap();
         engine
@@ -7645,11 +6856,9 @@ mod tests {
                 &mut negated_variable_slots,
                 &mut seen_variable_slots,
                 &mut generated_tests,
-                &mut 0,
                 &mut Vec::new(),
                 &mut slot_runtime_vars,
-                &mut internal_slot_var_seed,
-                false,
+                &mut rule_variables,
             )
             .unwrap();
 
@@ -8533,9 +7742,10 @@ mod proptests {
 
 #[cfg(test)]
 mod pattern_restriction_tests {
-    use super::{is_pure_test_condition, validate_rule_patterns};
+    use super::{validate_rule_patterns, Engine};
     use ferric_rules_parser::{
-        interpret_constructs, parse_sexprs, Construct, FileId, InterpreterConfig, RuleConstruct,
+        interpret_constructs, parse_sexprs, Construct, FileId, InterpreterConfig, Pattern,
+        RuleConstruct,
     };
 
     fn rule(lhs: &str) -> RuleConstruct {
@@ -8548,52 +7758,6 @@ mod pattern_restriction_tests {
             panic!("expected rule");
         };
         rule
-    }
-
-    #[test]
-    fn retained_conditional_element_limits_are_located_through_grouping_wrappers() {
-        for (lhs, code, detail) in [
-            ("(forall (a) (forall (b) (c)))", "E0003", "cannot be nested"),
-            (
-                "(forall (a) (and (forall (b) (c))))",
-                "E0003",
-                "cannot be nested",
-            ),
-            (
-                "(not (and (a) (forall (b) (c))))",
-                "E0005",
-                "inside not or exists",
-            ),
-            (
-                "(exists (a) (and (forall (b) (c))))",
-                "E0005",
-                "inside not or exists",
-            ),
-            (
-                "(forall (a) (b) (c))",
-                "E0005",
-                "exactly one fact condition",
-            ),
-            ("(forall (exists (a)) (b))", "E0002", "single fact pattern"),
-            ("(forall (a) (not (b)))", "E0005", "then-clause must be"),
-            ("(forall (and (a)) (b))", "E0002", "single fact pattern"),
-        ] {
-            let parsed = rule(lhs);
-            let errors = validate_rule_patterns(&parsed.patterns, 4);
-            let error = errors
-                .iter()
-                .find(|error| error.code == code && error.to_string().contains(detail))
-                .unwrap_or_else(|| panic!("{lhs}: {errors:?}"));
-            let location = error
-                .location
-                .expect("source validation retains a location");
-            assert_eq!(location.line, 2, "{lhs}");
-            assert!(location.column >= 3, "{lhs}");
-            assert!(error
-                .suggestion
-                .as_ref()
-                .is_some_and(|suggestion| !suggestion.is_empty()));
-        }
     }
 
     #[test]
@@ -8622,11 +7786,27 @@ mod pattern_restriction_tests {
             errors.iter().any(|error| error.code == "E0001"),
             "forall counts in source depth"
         );
+        // Directly nested negations cancel in pairs, so any number of them has
+        // at most two levels.
+        for (negations, depth) in [(3, 1), (4, 2), (9, 1), (10, 2)] {
+            let lhs = format!("{}(a){}", "(not ".repeat(negations), ")".repeat(negations));
+            let parsed = rule(&lhs);
+            assert!(validate_rule_patterns(&parsed.patterns, depth).is_empty());
+            assert_eq!(validate_rule_patterns(&parsed.patterns, depth - 1).len(), 1);
+        }
     }
 
     #[test]
-    fn supported_test_wrappers_and_negated_exists_operands_pass_validation() {
+    fn every_operand_and_position_of_a_quantifier_passes_validation() {
         for lhs in [
+            "(forall (a) (forall (b) (c)))",
+            "(forall (a) (and (forall (b) (c))))",
+            "(not (and (a) (forall (b) (c))))",
+            "(exists (a) (and (forall (b) (c))))",
+            "(forall (a) (b) (c))",
+            "(forall (exists (a)) (b))",
+            "(forall (a) (not (b)))",
+            "(forall (and (a)) (b))",
             "(forall (a ?x) (test (> ?x 0)))",
             "(forall (a ?x) (not (test (< ?x 0))))",
             "(forall (a ?x) (exists (and (test (> ?x 0)) (test (< ?x 5)))))",
@@ -8646,8 +7826,19 @@ mod pattern_restriction_tests {
     }
 
     #[test]
+    fn a_forall_over_tests_is_a_test_in_any_position() {
+        let parsed =
+            rule("(exists (not (and (test (> 1 0)) (forall (test (> 1 0)) (test (> 2 0))))))");
+        let normalized = Engine::normalize_nested_or_ces(&parsed);
+        assert!(matches!(
+            normalized.patterns.as_slice(),
+            [Pattern::Test(..)]
+        ));
+    }
+
+    #[test]
     fn logical_wrappers_are_never_classified_as_pure_tests() {
         let parsed = rule("(exists (logical (test (eq 1 1))))");
-        assert!(!is_pure_test_condition(&parsed.patterns[0]));
+        assert!(Engine::test_only_pattern_expression(&parsed.patterns[0]).is_none());
     }
 }

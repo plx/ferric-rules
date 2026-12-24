@@ -347,26 +347,29 @@ mod tests {
     #[test]
     fn fr_rete_004_complex_negation_not_deferred_to_fire() {
         let mut engine = new_utf8_engine();
-        let errors = engine
-            .load_str(
-                r"
-                (defrule no-square-greater
-                    (anchor ?min)
-                    (not (data ?x&:(> (* ?x ?x) (* ?min ?min))))
-                    =>
-                    (assert (safe-square ?min)))
-            ",
-            )
-            .expect_err("unsupported complex negation must fail during load");
-
-        assert!(
-            errors.iter().any(|error| matches!(
-                error,
-                crate::loader::LoadError::Compile(message)
-                    if message.contains("complex constraints inside negated patterns")
-            )),
-            "expected an explicit match-time support error, got {errors:?}"
+        load_ok(
+            &mut engine,
+            r"
+            (defrule no-square-greater
+                (anchor ?min)
+                (not (data ?x&:(> (* ?x ?x) (* ?min ?min))))
+                =>
+                (assert (safe-square ?min)))
+        ",
         );
+
+        engine.assert_ordered("anchor", 2_i64).unwrap();
+        assert_eq!(engine.agenda_len(), 1);
+        engine.assert_ordered("data", 1_i64).unwrap();
+        assert_eq!(engine.agenda_len(), 1, "1 is not greater than 4");
+        let blocker = engine.assert_ordered("data", 3_i64).unwrap();
+        assert_eq!(
+            engine.agenda_len(),
+            0,
+            "a blocker must cancel the activation before it can fire"
+        );
+        engine.retract(blocker).unwrap();
+        assert_eq!(engine.agenda_len(), 1);
     }
 
     #[test]
@@ -556,27 +559,28 @@ mod tests {
     }
 
     #[test]
-    fn fr_rete_005_complex_existential_constraint_fails_during_load() {
-        let mut engine = new_utf8_engine();
-        let errors = engine
-            .load_str(
-                r"
-                (defrule invalid
-                    (not (not (foo ?x&:(> (* ?x ?x) 4))))
-                    =>
-                    (assert (unexpected)))
-            ",
-            )
-            .expect_err("an existential-local runtime predicate must not fail silently");
+    fn fr_rete_005_complex_existential_constraint_counts_only_matching_supports() {
+        for condition in [
+            "(exists (foo ?x&:(> (* ?x ?x) 4)))",
+            "(not (not (foo ?x&:(> (* ?x ?x) 4))))",
+        ] {
+            let mut engine = new_utf8_engine();
+            load_ok(
+                &mut engine,
+                &format!("(defrule large {condition} => (assert (found)))"),
+            );
 
-        assert!(
-            errors.iter().any(|error| matches!(
-                error,
-                crate::loader::LoadError::Compile(message)
-                    if message.contains("complex constraints inside existential patterns")
-            )),
-            "expected an explicit existential match-time diagnostic, got {errors:?}"
-        );
+            engine.assert_ordered("foo", 1_i64).unwrap();
+            assert_eq!(engine.agenda_len(), 0, "{condition}");
+            let first = engine.assert_ordered("foo", 3_i64).unwrap();
+            assert_eq!(engine.agenda_len(), 1, "{condition}");
+            let second = engine.assert_ordered("foo", 4_i64).unwrap();
+            assert_eq!(engine.agenda_len(), 1, "{condition}");
+            engine.retract(first).unwrap();
+            assert_eq!(engine.agenda_len(), 1, "{condition}");
+            engine.retract(second).unwrap();
+            assert_eq!(engine.agenda_len(), 0, "{condition}");
+        }
     }
 
     #[test]
@@ -2928,34 +2932,43 @@ mod tests {
     }
 
     #[test]
-    fn forall_unsupported_nested_forall_errors() {
+    fn forall_requirement_can_be_another_forall() {
         let mut engine = new_utf8_engine();
-        let result = engine.load_str(
+        load_ok(
+            &mut engine,
             r"
             (defrule nested-forall
-                (forall (item ?id) (forall (sub ?s) (done ?s)))
+                (forall (item ?id) (forall (sub ?id ?s) (done ?s)))
                 =>
-                (assert (done)))
+                (assert (complete)))
+            (deffacts startup (item 1) (item 2) (sub 1 a) (sub 1 b) (sub 2 b) (done a))
         ",
         );
-        assert!(result.is_err(), "nested forall should produce a load error");
+        engine.reset().unwrap();
+        assert_eq!(engine.agenda_len(), 0, "sub b is not done");
+        load_ok(&mut engine, "(assert (done b))");
+        assert_eq!(run_to_completion(&mut engine).rules_fired, 1);
+        assert_has_fact_with_relation(&engine, "complete");
     }
 
     #[test]
-    fn forall_unsupported_three_patterns_errors() {
+    fn forall_can_have_several_requirements() {
         let mut engine = new_utf8_engine();
-        let result = engine.load_str(
+        load_ok(
+            &mut engine,
             r"
             (defrule three-pattern-forall
                 (forall (item ?id) (checked ?id) (verified ?id))
                 =>
-                (assert (done)))
+                (assert (complete)))
+            (deffacts startup (item 1) (checked 1) (verified 2))
         ",
         );
-        assert!(
-            result.is_err(),
-            "forall with 3 sub-patterns should produce a load error in Phase 3"
-        );
+        engine.reset().unwrap();
+        assert_eq!(engine.agenda_len(), 0, "item 1 is checked but not verified");
+        engine.assert_ordered("verified", 1_i64).unwrap();
+        assert_eq!(run_to_completion(&mut engine).rules_fired, 1);
+        assert_has_fact_with_relation(&engine, "complete");
     }
 
     // =======================================================================

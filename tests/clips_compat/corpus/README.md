@@ -1,16 +1,16 @@
 # Granular CLIPS compatibility corpus
 
 This is a systematic discovery and characterization suite for Ferric's targeted
-CLIPS subset. Its 1420 small programs progress from individual features to
+CLIPS subset. Its 1459 small programs progress from individual features to
 boundary cases and controlled interactions. Each program has a nonempty,
-CLIPS-verified output oracle. There are 1397 clean conformance cases, 301 of which
-reproduce a CLIPS error, and 23 active characterizations of documented
+CLIPS-verified output oracle. There are 1435 clean conformance cases, 301 of which
+reproduce a CLIPS error, and 24 active characterizations of documented
 differences: CLIPS output that is not UTF-8, malformed `format` directives,
-equal-salience ties involving identical negative/NCC joins, multi-pattern
-`exists` or a redefined leading condition, a transient nested NCC refire, two
-late-installed auto-focus NCC rules, nine explicit
-conditional-element nesting/operand limits, and two directly negated nonlinear
-constraint load boundaries (#300).
+conditions that CLIPS decides wrongly, errors in the conditions of negated
+patterns, equal-salience ties involving identical negative/NCC joins,
+multi-pattern `exists` or a redefined leading condition, a transient nested NCC
+refire, two late-installed auto-focus NCC rules, and the limit of four nested
+quantifiers.
 
 This is broad coverage, not a proof of complete CLIPS equivalence. The explicit
 [coverage matrix](COVERAGE.md) records what is exercised, excluded, or still needs

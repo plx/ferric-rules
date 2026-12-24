@@ -728,13 +728,21 @@ mod tests {
             result.is_ok(),
             "triple-nested not should compile (strips to not(b)): {result:?}"
         );
+        // So does any longer chain, however deep.
+        load_ok(
+            &mut engine,
+            "(defrule longer (a) (not (not (not (not (not (b)))))) => )",
+        );
     }
 
     #[test]
     fn deeply_nested_not_fails_validation() {
         // Depth 5 exceeds the max depth of 4
         let mut engine = new_utf8_engine();
-        let result = engine.load_str("(defrule r (a) (not (not (not (not (not (b)))))) => )");
+        let result = engine.load_str(
+            "(defrule r (a)
+               (not (and (b) (not (and (c) (not (and (d) (not (and (e) (not (f)))))))))) => )",
+        );
 
         assert!(result.is_err(), "5-deep nested not should fail validation");
         let errs = result.unwrap_err();
@@ -1279,7 +1287,7 @@ mod tests {
         let mut temp = tempfile::NamedTempFile::new().unwrap();
         writeln!(
             temp,
-            "(defrule bad-rule (a) (not (not (not (not (not (b)))))) => )"
+            "(defrule bad-rule (a) (not (and (b) (not (and (c) (not (and (d) (not (and (e) (not (f)))))))))) => )"
         )
         .unwrap();
 

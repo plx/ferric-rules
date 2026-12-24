@@ -181,12 +181,12 @@ fn lhs_query_pattern_addresses_survive_reset_and_snapshot_continuation() {
     }
 }
 
-/// `neq`/`<>` against a variable plus an integer offset fail on an undefined
-/// comparison (an overflowing sum or a non-numeric operand) both when the two
-/// variables are bound in one pattern (lowered to an alpha slot test) and when
-/// they are bound in different patterns (lowered to a join test).
+/// `neq`/`<>` against a variable plus an integer offset wrap an overflowing sum
+/// and fail on a non-numeric operand, both when the two variables are bound in
+/// one pattern (lowered to an alpha slot test) and when they are bound in
+/// different patterns (lowered to a join test).
 #[test]
-fn offset_inequality_fails_undefined_comparisons_in_alpha_and_join_forms() {
+fn offset_inequality_wraps_and_rejects_symbols_in_alpha_and_join_forms() {
     let mut engine = Engine::new(EngineConfig::utf8());
     engine
         .load_str(
@@ -219,5 +219,5 @@ fn offset_inequality_fails_undefined_comparisons_in_alpha_and_join_forms() {
         .map(str::to_owned)
         .collect();
     fired.sort_unstable();
-    assert_eq!(fired, ["a3", "j3"]);
+    assert_eq!(fired, ["a1", "a3", "j1", "j3"]);
 }

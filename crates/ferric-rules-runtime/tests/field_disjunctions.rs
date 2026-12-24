@@ -154,18 +154,25 @@ fn alternatives_and_quantified_locals_do_not_introduce_outer_bindings() {
 }
 
 #[test]
-fn disjunctions_keep_the_explicit_complex_negative_constraint_boundary() {
-    let mut engine = Engine::new(EngineConfig::default());
-    let errors = engine
-        .load_str(
-            "(defrule unsupported (key ?k)
-               (not (item ?x&:(> (* ?x ?x) ?k)|99)) =>)",
-        )
-        .expect_err("nonlinear negative predicates remain explicitly unsupported (#300)");
-    assert!(errors.iter().any(|error| error
-        .to_string()
-        .contains("complex constraints inside negated patterns")));
-    assert!(engine.rules().is_empty());
+fn a_general_predicate_is_an_alternative_in_a_negated_pattern() {
+    let mut engine = Engine::with_rules(
+        "(defrule select (key ?k)
+           (not (item ?x&:(> (* ?x ?x) ?k)|99)) => (printout t ?k crlf))",
+    )
+    .unwrap();
+    engine.assert_ordered("key", [Value::Integer(10)]).unwrap();
+    engine
+        .assert_ordered("key", [Value::Integer(10_000)])
+        .unwrap();
+    let small = engine.assert_ordered("item", [Value::Integer(4)]).unwrap();
+    fire(&mut engine, 1);
+    assert_eq!(engine.get_output("t"), Some("10000\n"));
+    // 99 blocks every key, whatever its square is.
+    let literal = engine.assert_ordered("item", [Value::Integer(99)]).unwrap();
+    engine.retract(small).unwrap();
+    fire(&mut engine, 0);
+    engine.retract(literal).unwrap();
+    fire(&mut engine, 2);
 }
 
 #[test]
@@ -194,46 +201,79 @@ fn negated_exists_over_a_disjunction_compiles_to_one_rule() {
     assert_eq!(keys, ["1", "1", "2"]);
 }
 
-fn assert_load_error(source: &str, message: &str) {
-    let mut engine = Engine::new(EngineConfig::default());
-    let errors = engine.load_str(source).expect_err(source);
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.to_string().contains(message)),
-        "{source}: {errors:?}"
-    );
-    assert!(engine.rules().is_empty(), "{source}");
-}
-
 #[test]
-fn every_alternative_keeps_the_restrictions_of_its_position() {
-    // A correlated alternative must not hide a later one from the negated
-    // pattern restrictions (#300): the boundary is independent of order.
+fn a_general_alternative_works_in_either_order_in_a_negated_position() {
     for field in ["?x&?k|:(> (* ?x ?x) ?k)", "?x&:(> (* ?x ?x) ?k)|?k"] {
         for condition in [
             format!("(not (cell (v {field})))"),
-            format!("(forall (go) (cell (v {field})))"),
+            format!("(not (item {field}))"),
         ] {
-            assert_load_error(
-                &format!(
-                    "(deftemplate cell (slot v))
-                     (defrule unsupported (key ?k) {condition} =>)"
-                ),
-                "predicate constraints inside negated patterns",
-            );
+            let mut engine = Engine::with_rules(&format!(
+                "(deftemplate cell (slot v))
+                 (defrule select (key ?k) {condition} => (printout t ?k crlf))
+                 (deffacts seed (key 1) (key 5) (cell (v 1)) (item 1))"
+            ))
+            .unwrap();
+            engine.reset().unwrap();
+            fire(&mut engine, 1);
+            assert_eq!(engine.get_output("t"), Some("5\n"), "{field} {condition}");
         }
-        assert_load_error(
-            &format!("(defrule unsupported (key ?k) (not (item {field})) =>)"),
-            "complex constraints inside negated patterns",
+        let mut engine = Engine::with_rules(&format!(
+            "(deftemplate cell (slot v))
+             (defrule select (key ?k) (forall (go) (cell (v {field})))
+               => (printout t ?k crlf))
+             (deffacts seed (go) (key 1) (key 5) (cell (v 1)))"
+        ))
+        .unwrap();
+        engine.reset().unwrap();
+        fire(&mut engine, 1);
+        assert_eq!(engine.get_output("t"), Some("1\n"), "{field}");
+    }
+}
+
+#[test]
+fn a_negated_predicate_or_return_value_works_alone_and_in_an_alternative() {
+    for (condition, expected) in [
+        ("(item ?x&~:(> ?x 1))", "1\n0\n"),
+        ("(item ?x&~=(+ ?k 2))", "5\n1\n0\n"),
+        ("(item ?x&?k|~:(> ?x 0))", "5\n0\n"),
+        ("(item ?x&~:(> ?x 0)|?k)", "5\n0\n"),
+        ("(item ?x) (not (item ~:(< ?x 8)))", "7\n5\n1\n0\n"),
+        ("(item ?x) (not (item ~=(+ ?x 0)))", ""),
+        ("(item ?x) (exists (item ~=(+ ?x 0)&:(= ?x 7)))", "7\n"),
+    ] {
+        let mut engine = Engine::with_rules(&format!(
+            "(defrule select (key ?k) {condition} => (printout t ?x crlf))
+             (deffacts seed (key 5) (item 0) (item 1) (item 5) (item 7))"
+        ))
+        .unwrap();
+        engine.reset().unwrap();
+        fire(&mut engine, expected.lines().count());
+        assert_eq!(
+            engine.get_output("t").unwrap_or(""),
+            expected,
+            "{condition}"
         );
     }
-    // A negated predicate is rejected in an alternative as it is on its own.
-    for field in ["?x&?k|~:(> ?x 1)", "?x&~:(> ?x 1)|?k"] {
-        assert_load_error(
-            &format!("(defrule unsupported (key ?k) (item {field}) =>)"),
-            "only negated literals",
-        );
+}
+
+/// CLIPS starts a return-value constraint only at `=(`. It reads `~=?k` as any
+/// value but the symbol `=?k`, so comparing with `?k` would lose matches.
+#[test]
+fn a_negated_return_value_needs_a_function_call() {
+    for condition in [
+        "(item ~=?k)",
+        "(item 1|~=?k)",
+        "(item ?x&~=?k)",
+        "(not (item ~=?k))",
+        "(exists (item ~=?k))",
+    ] {
+        let rule = format!("(defrule select (key ?k) {condition} =>)");
+        let Err(error) = Engine::with_rules(&rule) else {
+            panic!("{condition} loaded");
+        };
+        let error = error.to_string();
+        assert!(error.contains("requires a function call"), "{error}");
     }
 }
 
@@ -296,33 +336,32 @@ fn a_later_field_cannot_push_an_alpha_disjunction_over_budget() {
 }
 
 #[test]
-fn single_pattern_existentials_accept_only_disjunction_predicates() {
-    // Other match-time predicates stay unsupported in a single-pattern
-    // existential, whether or not an unrelated field has alternatives.
-    for pattern in [
-        "(foo ?x&:(> (* ?x ?x) 4))",
-        "(foo ?x&:(> (* ?x ?x) 4) a|b)",
-        "(foo ?x&:(> (* ?x ?x) 4) ?k|99)",
+fn single_pattern_existentials_accept_general_predicates_and_disjunctions() {
+    for (pattern, supports) in [
+        ("(foo ?x&:(> (* ?x ?x) 4))", "(foo 1) (foo 3) (foo 4)"),
+        (
+            "(foo ?x&:(> (* ?x ?x) 4) a|b)",
+            "(foo 1 a) (foo 3 c) (foo 3 a) (foo 4 b)",
+        ),
+        (
+            "(foo ?x&:(> (* ?x ?x) 4) ?k|99)",
+            "(foo 1 99) (foo 3 98) (foo 3 99) (foo 4 7)",
+        ),
+        ("(item ?k|99)", "(item 98) (item 7) (item 99)"),
     ] {
         for condition in [
             format!("(exists {pattern})"),
             format!("(not (not {pattern}))"),
         ] {
-            assert_load_error(
-                &format!("(defrule unsupported (key ?k) {condition} =>)"),
-                "complex constraints inside existential patterns",
-            );
+            let mut engine = Engine::with_rules(&format!(
+                "(defrule select (key ?k) {condition} => (printout t ?k crlf))
+                 (deffacts seed (key 7) {supports})"
+            ))
+            .unwrap();
+            assert_eq!(engine.rules(), [("select", 0)]);
+            engine.reset().unwrap();
+            fire(&mut engine, 1);
+            assert_eq!(engine.get_output("t"), Some("7\n"), "{condition}");
         }
     }
-
-    let mut engine = Engine::with_rules(
-        "(defrule select (key ?k) (exists (item ?k|99)) => (printout t ?k crlf))",
-    )
-    .unwrap();
-    assert_eq!(engine.rules(), [("select", 0)]);
-    engine.assert_ordered("key", [Value::Integer(1)]).unwrap();
-    engine.assert_ordered("key", [Value::Integer(2)]).unwrap();
-    engine.assert_ordered("item", [Value::Integer(2)]).unwrap();
-    fire(&mut engine, 1);
-    assert_eq!(engine.get_output("t"), Some("2\n"));
 }

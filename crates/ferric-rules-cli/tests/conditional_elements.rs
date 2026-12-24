@@ -7,12 +7,12 @@ fn unsupported_conditional_elements_are_located_in_text_and_json() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("limits.clp");
     for (pattern, detail) in [
-        ("(not (not (not (not (not (item))))))", "nesting depth"),
-        ("(forall (a ?x) (forall (b ?x) (c ?x)))", "forall"),
-        ("(not (forall (a ?x) (b ?x)))", "forall"),
-        ("(exists (forall (a ?x) (b ?x)))", "forall"),
-        ("(forall (a ?x) (b ?x) (c ?x))", "forall"),
-        ("(forall (or (a ?x) (b ?x)) (c ?x))", "forall"),
+        (
+            "(not (and (b) (not (and (c) (not (and (d) (not (and (e) (not (f))))))))))",
+            "nesting depth",
+        ),
+        ("(logical (item))", "truth maintenance"),
+        ("(forall (a ?x))", "forall requires at least two"),
     ] {
         std::fs::write(
             &path,

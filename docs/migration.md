@@ -293,9 +293,21 @@ TypeScript `FerricFactAddress` (a new member of the `ClipsValue` union) and Swif
 of them reject an address as fact input. See
 [Host values and fact handles](host-api.md) for what the index means.
 
+## Pre-1.0 snapshot schema 15
+
+Snapshots are written with schema 15. Schema 14 snapshots are rejected with
+`UnsupportedVersion(14)` because the native tests that replace comparisons in
+field constraints now store the CLIPS function and one integer offset per
+operand, and because test CEs store whether they add an absent recency position
+under LEX and MEA. `ferric-rules-core` replaces the ordering, `Lex*` and offset variants of
+`JoinTestType` with `Compare(Comparison)`, and those of `ConstantTestType` with
+`Compare(Comparison, AtomKey)` and `CompareSlot(Comparison, SlotIndex)`, and
+adds `own_join` to `CompilableCondition::Predicate`, `BetaNode::Predicate` and
+`BetaNetwork::create_predicate_node`.
+
 ## Pre-1.0 snapshot schema 14
 
-Snapshots are written with schema 14. Schema 13 snapshots are rejected with
+Schema 13 snapshots are rejected with
 `UnsupportedVersion(13)` because a snapshot now records the module in which a run
 that a host splits into parts continues. Older schemas remain rejected, as
 described below.
@@ -449,6 +461,18 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
 - `eq` and `neq` take two or more arguments and compare every later argument
   with the first.
 - `mod` with a FLOAT operand returns `a - trunc(a / b) * b`, as CLIPS does.
+- A comparison in a field constraint gives the result of the CLIPS call. `<>`
+  compares numbers, so `(b ?y&:(<> ?y 1))` no longer matches `(b 1.0)` or
+  `(b word)`; `neq` keeps the old meaning. In a negated pattern, an error in a
+  comparison with a variable of an earlier pattern now blocks the rule, so
+  `(a ?x) (not (b ?y&:(> ?y ?x)))` no longer holds if there is a `(b word)`.
+  `eq`, `neq` and `=(...)` with an offset distinguish INTEGER from FLOAT,
+  `str-compare` accepts SYMBOLs, and sums wrap at the 64-bit limits.
+- `<`, `>`, `<=` and `>=` with a NaN operand are TRUE, as in CLIPS.
+- Under LEX and MEA, a test CE after a group such as `(exists (not (a)) (test ...))`
+  can add an absent recency position, and `(exists (exists (a)) (test ...))` can
+  have a lower specificity. Rules with such conditions may fire in a different
+  order.
 - A test CE, or a constraint evaluated like one, runs as soon as a partial
   match reaches it instead of after the whole `assert`, `retract`, `reset` or
   rule installation. Rules with a test CE can therefore fire in a different
@@ -671,25 +695,12 @@ Review your CLIPS codebase for features that Ferric does not support:
 
 **Partially supported:**
 - Pattern nesting: up to four combined `not`/`exists`/`forall` levels are
-  supported, subject to compiled-condition limits. Triple and four-deep
-  negation work, and `and`/`or` groups nest freely inside each other, `not`,
-  and `exists`. Nested `forall` and `forall` under `not` or `exists` remain
-  unsupported. `forall` takes exactly one fact
-  condition and one fact or test-only requirement; other operands are rejected
-  with a source location. Positive `and`/`or` groups accept fact-address
-  bindings, and `(not (or ...))`, `(exists (not ...))` and `(exists (or ...))`
-  are supported.
+  supported, subject to compiled-condition limits. Directly nested negations
+  cancel first, and `and`/`or` groups do not count.
   Snapshot validation allows eight compiled NCC dependency levels, enough for
   every rule within the four-level source limit (each `exists` compiles to a
   double negation). See
   [the compatibility limits](compatibility.md#source-and-compiled-network-limits).
-- Directly negated predicate and return-value constraints: general expressions
-  can be CLIPS-valid but explicitly rejected during load. Supported comparisons
-  and variable-plus-integer offsets are described in the
-  [constraint boundary](compatibility.md#predicate-and-return-value-constraints)
-  decided in [#300](https://github.com/plx/ferric-rules/issues/300). Where
-  appropriate, use the documented fact-plus-`test` NCC form to evaluate a
-  predicate at match time; moving it to the RHS is not equivalent.
 
 If your rules use only `defrule`, `deftemplate`, `deffacts`, `deffunction`,
 `defglobal`, `defmodule`, `defgeneric`, and `defmethod` with standard
@@ -715,15 +726,16 @@ Fix any reported parse or compilation errors before proceeding.
 
 ### Reduce excessive nesting
 
-For a boolean condition without new variable bindings, redundant negations
-can be simplified:
+A condition with more than four nested `not`, `exists` or `forall` levels does not
+load. Directly nested negations cancel and need no change. Move the inner levels
+of any other condition into a helper rule that maintains a fact:
 
 ```clp
 ;; Exceeds Ferric's four-level source limit
-(not (not (not (not (not (condition))))))
+(not (and (a) (not (and (b) (not (and (c) (not (and (d) (not (e))))))))))
 
-;; Same boolean condition within the limit
-(not (condition))
+;; Within the limit, with a helper fact for `(and (d) (not (e)))`
+(not (and (a) (not (and (b) (not (and (c) (not (d-without-e))))))))
 ```
 
 ### Use if/then/else in actions and callable bodies
@@ -899,7 +911,7 @@ was never populated.
 | `defgeneric` / `defmethod` | Supported (bodies may assert, retract, modify, duplicate, halt, focus, reset and clear, and run action queries) |
 | `assert` / `retract` / `modify` / `duplicate` | Supported |
 | `printout` / `format` / `read` / `readline` | Supported |
-| `not` / `exists` / `forall` / `test` | Supported within the four-level source nesting and quantified-operand limits above |
+| `not` / `exists` / `forall` / `test` | Supported within the four-level source nesting limit above |
 | Salience | Supported |
 | Focus stack | Supported |
 | Depth / Breadth | Supported |
@@ -959,12 +971,13 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 14); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 15); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
-  schema-7, schema-8, schema-9, schema-10, schema-11, schema-12 and schema-13
-  snapshots are rejected explicitly. Export durable application data through the producing version
-  before upgrading; see [snapshots.md](snapshots.md).
+  schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13 and
+  schema-14 snapshots are rejected explicitly. Export durable application data
+  through the producing version before upgrading; see
+  [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.
   Python `None`, Node `null`, and Swift `.void` cannot be stored in facts.

@@ -7,7 +7,11 @@ gaps and exact Ferric observations; `.out` always records CLIPS 6.30 behavior.
 A future fix must remove/update its manifest characterization.
 
 The fixes for #320 to #346 resolved the gaps listed below. The manifest still
-characterizes four [accepted permanent output/format divergences](../../../docs/compatibility.md#accepted-utf-8-and-format-divergences)
+characterizes four [accepted permanent output/format divergences](../../../docs/compatibility.md#accepted-utf-8-and-format-divergences),
+nine [CLIPS 6.30 condition defects](../../../docs/compatibility.md#clips-630-condition-defects)
+that Ferric does not copy ([#484](https://github.com/plx/ferric-rules/issues/484)),
+two cases of [errors in the conditions of a negated pattern](../../../docs/compatibility.md#predicate-and-return-value-constraints)
+([#445](https://github.com/plx/ferric-rules/issues/445)),
 and six equal-salience tie cases. Three involving identical negative/NCC joins record the explicit
 node-sharing boundary left out of [#400](https://github.com/plx/ferric-rules/issues/400);
 the supported shared-positive and blocker-history ordering cases conform. One
@@ -29,26 +33,12 @@ shared-join, shared-entry, and tested-subnetwork late installation, ordinary
 activation hooks, and a test CE after an NCC that then blocks have separate
 conforming coverage.
 
-Nine [#405](https://github.com/plx/ferric-rules/issues/405) cases preserve the
-remaining explicit conditional-element limits, with successful CLIPS goldens
-and exact, located Ferric load errors. They cover excessive source nesting,
-`forall` nested or beneath `not`/`exists`, and unsupported universal-quantifier
-operands. Each executes successfully in
-CLIPS and records an explicit Ferric support limit. The conforming #405 cases separately
-exercise positive nested fact bindings, negated disjunctions, nested `and`/`or`
-groups, `exists` over `or` and `not`, and quantified tests with local variables
-and vacuous truth.
-
-Two [#300](https://github.com/plx/ferric-rules/issues/300) cases preserve the
-decided boundary for general expressions in directly negated patterns, with
-successful CLIPS goldens and exact, located Ferric load errors: a
-[nonlinear predicate constraint](patterns/300_gap_negated_nonlinear_predicate.clp)
-and a
-[nonlinear return-value constraint](patterns/300_gap_negated_nonlinear_return_value.clp).
-The conforming
-[NCC + `test` alternative](patterns/300_ncc_test_alternative.clp) runs the
-documented replacement, including blocker removal, reassertion, and
-cancellation before firing.
+One [#483](https://github.com/plx/ferric-rules/issues/483) case preserves the
+explicit limit of four nested quantifiers, with its CLIPS golden and the exact,
+located Ferric load error:
+[five nested groups](patterns/483_gap_five_nested_groups.clp). The
+[#405](https://github.com/plx/ferric-rules/issues/405) cases and the other #483
+cases conform.
 
 27 distinct new issues were opened during this discovery pass; existing tracked
 gaps were linked without opening duplicates. No engine repairs are included.

@@ -14,21 +14,18 @@
 //!   own bits; integers never equal floats; strings by bytes across both
 //!   representations; fact addresses ignore the public index); `Void` and
 //!   multifields pass none of them; the empty `EqualAny` never matches.
-//! * Ordered key tests (`GreaterThan`, `LessThan`, `GreaterOrEqual`,
-//!   `LessOrEqual`): numeric comparison with integer-to-double promotion and
-//!   NaN unordered, for every integer key and every float key bit pattern;
-//!   a non-numeric field or a symbol key fails.
+//! * Comparisons with a key (`Compare`): the result of the CLIPS call
+//!   `(op (+ field offset) key)` for every integer key and every float key bit
+//!   pattern, without an offset on the key. The orderings and `<>` compare
+//!   numbers with integer-to-double promotion and are true for NaN; a
+//!   non-numeric field or key fails them.
 //! * Slot tests: `EqualSlot` is structural equality for non-string values,
 //!   and so is `NotEqualSlot` when the first field is an atom (the
 //!   `NotEqualSlot` harness with a `Void`/multifield first field ran out of
-//!   memory); each of
-//!   the six offset tests compares `field OP other + offset` with a checked
-//!   integer sum (overflow fails, as documented). An undefined comparison
-//!   (non-numeric operand, NaN, overflowing sum) fails every offset test,
-//!   `NotEqualSlotOffset` included, so `NotEqualSlotOffset` is not the
-//!   complement of `EqualSlotOffset` and agrees with the join form
-//!   `NotEqualOffset` (`slot_offset_tests_match_reference_not_equal`,
-//!   `not_equal_slot_offset_overflow_fails_test`).
+//!   memory). `CompareSlot` gives the result of
+//!   `(op (+ field a) (+ other b))` for every operator and pair of offsets:
+//!   integer sums wrap, `eq` and `neq` distinguish the types, and a sum with
+//!   a non-numeric operand fails every operator.
 //! * `OrderedFieldCount` is exact; entry-type discrimination is exact; `Any`
 //!   fails without its own field (its branch semantics are a known gap).
 //!
@@ -63,6 +60,7 @@
 //! notes), so drop glue is not checked.
 
 use super::*;
+use crate::comparison::ComparisonOp;
 use crate::fact::{OrderedFact, TemplateFact};
 use crate::string::FerricString;
 use crate::symbol::{InstanceName, SymbolId};
@@ -356,12 +354,46 @@ fn oracle_structural_eq(a: &Value, b: &Value) -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cmp {
+    /// `eq`
     Eq,
+    /// `neq`
     Ne,
+    /// `<>`
+    NumericNe,
     Gt,
     Lt,
     Ge,
     Le,
+}
+
+impl Cmp {
+    /// The production comparison `(op (+ field field_offset) (+ other other_offset))`.
+    fn comparison(self, field_offset: i64, other_offset: i64) -> Comparison {
+        let op = match self {
+            Self::Eq => ComparisonOp::Equal,
+            Self::Ne => ComparisonOp::NotEqual,
+            Self::NumericNe => ComparisonOp::NumericNotEqual,
+            Self::Gt => ComparisonOp::GreaterThan,
+            Self::Lt => ComparisonOp::LessThan,
+            Self::Ge => ComparisonOp::GreaterOrEqual,
+            Self::Le => ComparisonOp::LessOrEqual,
+        };
+        Comparison::new(op, field_offset, other_offset)
+    }
+
+    /// Run `check` on one operator, each in its own copy so the operator is a
+    /// constant inside `check`.
+    fn split(check: &impl Fn(Self)) {
+        match kani::any::<u8>() {
+            0 => check(Self::Eq),
+            1 => check(Self::Ne),
+            2 => check(Self::NumericNe),
+            3 => check(Self::Gt),
+            4 => check(Self::Lt),
+            5 => check(Self::Ge),
+            _ => check(Self::Le),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -388,15 +420,15 @@ fn oracle_key_num(key: &AtomKey) -> Option<Num> {
 
 /// Numeric comparison: integers exactly; mixed operands by converting the
 /// integer to the nearest double (C/CLIPS promotion); doubles with IEEE
-/// operators. NaN is unordered, so every comparison involving NaN fails,
-/// including `Ne`, which requires a defined, non-equal ordering.
+/// operators. CLIPS 6.30 (`prdctfun.c`) answers FALSE when the opposite
+/// relation holds, so every relation with NaN is TRUE.
 #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
-fn oracle_cmp(op: Cmp, lhs: Num, rhs: Num) -> bool {
+fn oracle_numeric_cmp(op: Cmp, lhs: Num, rhs: Num) -> bool {
     let (a, b) = match (lhs, rhs) {
         (Num::Int(a), Num::Int(b)) => {
             return match op {
                 Cmp::Eq => a == b,
-                Cmp::Ne => a != b,
+                Cmp::Ne | Cmp::NumericNe => a != b,
                 Cmp::Gt => a > b,
                 Cmp::Lt => a < b,
                 Cmp::Ge => a >= b,
@@ -409,42 +441,78 @@ fn oracle_cmp(op: Cmp, lhs: Num, rhs: Num) -> bool {
     };
     match op {
         Cmp::Eq => a == b,
-        Cmp::Ne => a < b || a > b,
-        Cmp::Gt => a > b,
-        Cmp::Lt => a < b,
-        Cmp::Ge => a >= b,
-        Cmp::Le => a <= b,
+        Cmp::Ne | Cmp::NumericNe => !(a == b),
+        Cmp::Gt => !(a <= b),
+        Cmp::Lt => !(a >= b),
+        Cmp::Ge => !(a < b),
+        Cmp::Le => !(a > b),
     }
 }
 
-/// `base + offset` per docs/compatibility.md ("a checked integer offset";
-/// "An offset that overflows 64-bit integers fails the test instead of
-/// wrapping", signalled here by `None`); a float base adds the offset
-/// converted to a double. Non-numeric bases have no sum.
-#[allow(clippy::cast_precision_loss)]
-fn oracle_add_offset(base: &Value, offset: i64) -> Option<Num> {
-    match base {
-        Value::Integer(i) => {
-            let sum = i128::from(*i) + i128::from(offset);
-            i64::try_from(sum).ok().map(Num::Int)
-        }
-        Value::Float(f) => Some(Num::Float(*f + offset as f64)),
-        _ => None,
-    }
-}
-
-/// `lhs OP base + offset`, failing when either side is not a number or the
-/// sum is not representable.
-fn oracle_offset_cmp(op: Cmp, lhs: &Value, base: &Value, offset: i64) -> bool {
-    match (oracle_num(lhs), oracle_add_offset(base, offset)) {
-        (Some(lhs), Some(rhs)) => oracle_cmp(op, lhs, rhs),
+/// CLIPS `eq` of two numbers: the same type and the same bits.
+fn oracle_same_number(lhs: Num, rhs: Num) -> bool {
+    match (lhs, rhs) {
+        (Num::Int(a), Num::Int(b)) => a == b,
+        (Num::Float(a), Num::Float(b)) => a.to_bits() == b.to_bits(),
         _ => false,
+    }
+}
+
+/// `(+ base offset)`: an integer sum wraps around `i64`; a float adds the
+/// offset converted to a double.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn oracle_sum(base: Num, offset: i64) -> Num {
+    match base {
+        Num::Int(base) => Num::Int((i128::from(base) + i128::from(offset)) as i64),
+        Num::Float(base) => Num::Float(base + offset as f64),
+    }
+}
+
+/// Whether CLIPS evaluates `(op lhs rhs)` to TRUE, with an operand that has a
+/// non-zero offset written `(+ operand offset)`. A sum with a non-numeric
+/// operand is an error, as is a numeric function of one. `Void` is no operand,
+/// and two non-numeric operands are outside this test's contract.
+fn oracle_call(op: Cmp, lhs: (Option<Num>, bool, i64), rhs: (Option<Num>, bool, i64)) -> bool {
+    let (lhs, lhs_void, lhs_offset) = lhs;
+    let (rhs, rhs_void, rhs_offset) = rhs;
+    if lhs_void || rhs_void {
+        return false;
+    }
+    let sum = |base: Num, offset: i64| match offset {
+        0 => base,
+        offset => oracle_sum(base, offset),
+    };
+    match (lhs, rhs) {
+        (Some(lhs), Some(rhs)) => {
+            let (lhs, rhs) = (sum(lhs, lhs_offset), sum(rhs, rhs_offset));
+            match op {
+                Cmp::Eq => oracle_same_number(lhs, rhs),
+                Cmp::Ne => !oracle_same_number(lhs, rhs),
+                op => oracle_numeric_cmp(op, lhs, rhs),
+            }
+        }
+        (Some(_), None) => op == Cmp::Ne && rhs_offset == 0,
+        (None, Some(_)) => op == Cmp::Ne && lhs_offset == 0,
+        (None, None) => false,
     }
 }
 
 // ---------------------------------------------------------------------------
 // Constant tests: field selection
 // ---------------------------------------------------------------------------
+
+fn any_comparison() -> Comparison {
+    let op = match kani::any::<u8>() {
+        0 => Cmp::Eq,
+        1 => Cmp::Ne,
+        2 => Cmp::NumericNe,
+        3 => Cmp::Gt,
+        4 => Cmp::Lt,
+        5 => Cmp::Ge,
+        _ => Cmp::Le,
+    };
+    op.comparison(kani::any(), kani::any())
+}
 
 fn any_field_test_type() -> ConstantTestType {
     let key = AtomKey::Integer(kani::any());
@@ -453,23 +521,15 @@ fn any_field_test_type() -> ConstantTestType {
     } else {
         SlotIndex::Template(kani::any())
     };
-    let offset: i64 = kani::any();
+    let comparison = any_comparison();
     match kani::any::<u8>() {
         0 => ConstantTestType::Equal(key),
         1 => ConstantTestType::NotEqual(key),
         2 => ConstantTestType::EqualAny(vec![key]),
-        3 => ConstantTestType::GreaterThan(key),
-        4 => ConstantTestType::LessThan(key),
-        5 => ConstantTestType::GreaterOrEqual(key),
-        6 => ConstantTestType::LessOrEqual(key),
-        7 => ConstantTestType::EqualSlot(other),
-        8 => ConstantTestType::NotEqualSlot(other),
-        9 => ConstantTestType::EqualSlotOffset(other, offset),
-        10 => ConstantTestType::NotEqualSlotOffset(other, offset),
-        11 => ConstantTestType::GreaterThanSlotOffset(other, offset),
-        12 => ConstantTestType::LessThanSlotOffset(other, offset),
-        13 => ConstantTestType::GreaterOrEqualSlotOffset(other, offset),
-        14 => ConstantTestType::LessOrEqualSlotOffset(other, offset),
+        3 => ConstantTestType::Compare(comparison, key),
+        4 => ConstantTestType::EqualSlot(other),
+        5 => ConstantTestType::NotEqualSlot(other),
+        6 => ConstantTestType::CompareSlot(comparison, other),
         _ => ConstantTestType::Any(vec![Vec::new()]),
     }
 }
@@ -487,8 +547,8 @@ fn field_tests_fail_without_their_field() {
     assert!(!evaluate_field_test(&test, |_| None));
     kani::cover!(any, "Any without its own field");
     kani::cover!(
-        matches!(test.test_type, ConstantTestType::NotEqualSlotOffset(..)),
-        "NotEqualSlotOffset without its own field"
+        matches!(test.test_type, ConstantTestType::CompareSlot(..)),
+        "CompareSlot without its own field"
     );
     std::mem::forget(test);
 }
@@ -506,19 +566,13 @@ fn slot_pair_tests_fail_without_the_other_field() {
         assert!(!evaluate_field_test(&test, reader));
         std::mem::forget(test);
     };
-    let offset: i64 = kani::any();
-    let variant: u8 = kani::any_where(|variant: &u8| *variant < 8);
+    let variant: u8 = kani::any_where(|variant: &u8| *variant < 3);
     match variant {
         0 => check(ConstantTestType::EqualSlot(SECOND)),
         1 => check(ConstantTestType::NotEqualSlot(SECOND)),
-        2 => check(ConstantTestType::EqualSlotOffset(SECOND, offset)),
-        3 => check(ConstantTestType::NotEqualSlotOffset(SECOND, offset)),
-        4 => check(ConstantTestType::GreaterThanSlotOffset(SECOND, offset)),
-        5 => check(ConstantTestType::LessThanSlotOffset(SECOND, offset)),
-        6 => check(ConstantTestType::GreaterOrEqualSlotOffset(SECOND, offset)),
-        _ => check(ConstantTestType::LessOrEqualSlotOffset(SECOND, offset)),
+        _ => check(ConstantTestType::CompareSlot(any_comparison(), SECOND)),
     }
-    kani::cover!(variant == 3, "NotEqualSlotOffset still fails");
+    kani::cover!(variant == 2, "CompareSlot still fails");
 }
 
 // ---------------------------------------------------------------------------
@@ -615,74 +669,66 @@ fn fact_address_literal_tests_match_reference() {
     kani::cover!(!expected && !actual && !negated, "different addresses");
 }
 
-/// One ordered comparison against a key, checked against the reference:
-/// integers compare exactly, mixed operands by promoting the integer to a
-/// double, NaN is unordered, and any non-numeric field or key fails.
-fn check_numeric_key_test(key: &AtomKey, op: Cmp, test_type: ConstantTestType) {
+fn is_void(value: &Value) -> bool {
+    matches!(value, Value::Void)
+}
+
+/// One comparison with a key, checked against the reference for any numeric or
+/// non-numeric field and any offset added to it.
+fn check_key_comparison(key: &AtomKey, op: Cmp) {
     let value = any_number_or_other();
-    let expected = match (oracle_num(&value), oracle_key_num(key)) {
-        (Some(lhs), Some(rhs)) => oracle_cmp(op, lhs, rhs),
-        _ => false,
-    };
+    let offset: i64 = kani::any();
+    let expected = oracle_call(
+        op,
+        (oracle_num(&value), is_void(&value), offset),
+        (oracle_key_num(key), false, 0),
+    );
     let mixed = matches!(
         (&value, key),
         (Value::Float(_), AtomKey::Integer(_)) | (Value::Integer(_), AtomKey::FloatBits(_))
     );
     let nan = matches!(value, Value::Float(f) if f.is_nan());
-    let negative_zero = matches!(value, Value::Float(f) if f == 0.0 && f.is_sign_negative());
-    let actual = on_field(value, test_type);
+    let actual = on_field(
+        value,
+        ConstantTestType::Compare(op.comparison(offset, 0), key.clone()),
+    );
     assert_eq!(actual, expected);
-    kani::cover!(actual, "passes");
-    kani::cover!(actual && mixed, "mixed integer/float comparison passes");
-    kani::cover!(nan && !actual, "NaN field fails");
-    kani::cover!(negative_zero && actual && op == Cmp::Ge, "-0.0 >= key");
+    kani::cover!(actual && offset != 0, "passes with a non-zero offset");
+    kani::cover!(!actual, "fails");
+    kani::cover!(mixed && actual == (op != Cmp::Eq), "integer/float operands");
+    kani::cover!(nan && actual == (op != Cmp::Eq), "NaN field");
 }
 
-/// Run `check_numeric_key_test` for each operator, one copy per operator so
-/// the test variant (and the key turned into a value) is constant.
-fn check_numeric_key_tests(key: AtomKey) {
-    match kani::any::<u8>() {
-        0 => check_numeric_key_test(&key, Cmp::Gt, ConstantTestType::GreaterThan(key.clone())),
-        1 => check_numeric_key_test(&key, Cmp::Lt, ConstantTestType::LessThan(key.clone())),
-        2 => check_numeric_key_test(&key, Cmp::Ge, ConstantTestType::GreaterOrEqual(key.clone())),
-        _ => check_numeric_key_test(&key, Cmp::Le, ConstantTestType::LessOrEqual(key.clone())),
-    }
-    std::mem::forget(key);
-}
-
-/// `GreaterThan`/`LessThan`/`GreaterOrEqual`/`LessOrEqual` with an integer
-/// key compare numerically against integer and float fields (see
-/// `check_numeric_key_test`) and fail on non-numeric fields.
+/// `Compare` with an integer key (see `check_key_comparison`).
 #[kani::proof]
 #[kani::unwind(1)]
-fn numeric_key_tests_match_reference_integer_key() {
-    check_numeric_key_tests(AtomKey::Integer(kani::any()));
+fn key_comparisons_match_reference_integer_key() {
+    let key = AtomKey::Integer(kani::any());
+    Cmp::split(&|op| check_key_comparison(&key, op));
+    std::mem::forget(key);
 }
 
 /// As above with a float key (any bit pattern, including NaN and -0.0).
 #[kani::proof]
 #[kani::unwind(1)]
-fn numeric_key_tests_match_reference_float_key() {
-    check_numeric_key_tests(AtomKey::FloatBits(kani::any()));
+fn key_comparisons_match_reference_float_key() {
+    let key = AtomKey::FloatBits(kani::any());
+    Cmp::split(&|op| check_key_comparison(&key, op));
+    std::mem::forget(key);
 }
 
-/// With a non-numeric key every ordered comparison fails, whatever the field.
+/// With a symbol key only `neq` of a numeric field passes.
 #[kani::proof]
 #[kani::unwind(1)]
-fn numeric_key_tests_fail_for_symbol_keys() {
+fn key_comparisons_match_reference_symbol_key() {
     let key = AtomKey::Symbol(any_symbol());
-    let check = |test_type: ConstantTestType| {
+    Cmp::split(&|op| {
         let value = any_number_or_other();
         let numeric = oracle_num(&value).is_some();
-        assert!(!on_field(value, test_type));
+        let test_type = ConstantTestType::Compare(op.comparison(kani::any(), 0), key.clone());
+        assert_eq!(on_field(value, test_type), numeric && op == Cmp::Ne);
         kani::cover!(numeric, "a numeric field is compared");
-    };
-    match kani::any::<u8>() {
-        0 => check(ConstantTestType::GreaterThan(key.clone())),
-        1 => check(ConstantTestType::LessThan(key.clone())),
-        2 => check(ConstantTestType::GreaterOrEqual(key.clone())),
-        _ => check(ConstantTestType::LessOrEqual(key.clone())),
-    }
+    });
     std::mem::forget(key);
 }
 
@@ -749,106 +795,81 @@ fn not_equal_slot_matches_reference_for_atoms() {
     check_slot_equality(true, true);
 }
 
-/// `field OP other + offset` for one offset-test variant, checked against the
+/// `(op (+ field a) (+ other b))` for one operator, checked against the
 /// reference for an integer, float, symbol or `Void` other field (one copy
 /// per kind, see cost notes) and any numeric or non-numeric own field.
-fn check_slot_offset_test(op: Cmp, test_type: impl Fn(i64) -> ConstantTestType) {
+fn check_slot_comparison(op: Cmp) {
     split_number_or_other(&|other: Value| {
         let value = any_number_or_other();
-        let offset: i64 = kani::any();
-        let expected = oracle_offset_cmp(op, &value, &other, offset);
-        let overflow = matches!(other, Value::Integer(base) if base.checked_add(offset).is_none());
+        let (field_offset, other_offset): (i64, i64) = (kani::any(), kani::any());
+        let expected = oracle_call(
+            op,
+            (oracle_num(&value), is_void(&value), field_offset),
+            (oracle_num(&other), is_void(&other), other_offset),
+        );
+        let wraps =
+            matches!(other, Value::Integer(base) if base.checked_add(other_offset).is_none());
         let float_base = matches!(other, Value::Float(_));
-        let actual = on_fields(value, other, test_type(offset));
+        let actual = on_fields(
+            value,
+            other,
+            ConstantTestType::CompareSlot(op.comparison(field_offset, other_offset), SECOND),
+        );
         assert_eq!(actual, expected);
-        kani::cover!(actual && offset != 0, "passes with a non-zero offset");
-        kani::cover!(overflow && !actual, "overflowing sum fails");
+        kani::cover!(actual && field_offset != 0, "passes with a field offset");
+        kani::cover!(actual && wraps, "passes with a wrapping sum");
         kani::cover!(actual && float_base, "float base passes");
+        kani::cover!(!actual, "fails");
     });
 }
 
-/// `EqualSlotOffset` compares `field == other + offset` numerically; an
-/// integer sum outside `i64` fails the test, as documented in
-/// docs/compatibility.md. (Likewise for the four harnesses below.)
+/// `CompareSlot` with `eq`.
 #[kani::proof]
 #[kani::unwind(1)]
-fn slot_offset_tests_match_reference_equal() {
-    check_slot_offset_test(Cmp::Eq, |offset| {
-        ConstantTestType::EqualSlotOffset(SECOND, offset)
-    });
+fn slot_comparisons_match_reference_equal() {
+    check_slot_comparison(Cmp::Eq);
 }
 
-/// `GreaterThanSlotOffset`: `field > other + offset`.
+/// `CompareSlot` with `neq`.
 #[kani::proof]
 #[kani::unwind(1)]
-fn slot_offset_tests_match_reference_greater_than() {
-    check_slot_offset_test(Cmp::Gt, |offset| {
-        ConstantTestType::GreaterThanSlotOffset(SECOND, offset)
-    });
+fn slot_comparisons_match_reference_not_equal() {
+    check_slot_comparison(Cmp::Ne);
 }
 
-/// `LessThanSlotOffset`: `field < other + offset`.
+/// `CompareSlot` with `<>`.
 #[kani::proof]
 #[kani::unwind(1)]
-fn slot_offset_tests_match_reference_less_than() {
-    check_slot_offset_test(Cmp::Lt, |offset| {
-        ConstantTestType::LessThanSlotOffset(SECOND, offset)
-    });
+fn slot_comparisons_match_reference_numeric_not_equal() {
+    check_slot_comparison(Cmp::NumericNe);
 }
 
-/// `GreaterOrEqualSlotOffset`: `field >= other + offset`.
+/// `CompareSlot` with `>`.
 #[kani::proof]
 #[kani::unwind(1)]
-fn slot_offset_tests_match_reference_greater_or_equal() {
-    check_slot_offset_test(Cmp::Ge, |offset| {
-        ConstantTestType::GreaterOrEqualSlotOffset(SECOND, offset)
-    });
+fn slot_comparisons_match_reference_greater_than() {
+    check_slot_comparison(Cmp::Gt);
 }
 
-/// `LessOrEqualSlotOffset`: `field <= other + offset`.
+/// `CompareSlot` with `<`.
 #[kani::proof]
 #[kani::unwind(1)]
-fn slot_offset_tests_match_reference_less_or_equal() {
-    check_slot_offset_test(Cmp::Le, |offset| {
-        ConstantTestType::LessOrEqualSlotOffset(SECOND, offset)
-    });
+fn slot_comparisons_match_reference_less_than() {
+    check_slot_comparison(Cmp::Lt);
 }
 
-/// Documented contract (docs/compatibility.md, "Predicate and return-value
-/// constraints"): `neq`/`<>` with an integer offset compare numerically and
-/// "An offset that overflows 64-bit integers fails the test instead of
-/// wrapping". For integer fields `x` and `y` that means
-/// `NotEqualSlotOffset(y, offset)` passes iff `y + offset` is representable
-/// and differs from `x`.
-///
-/// (Production once evaluated `!EqualSlotOffset` here, so an overflowing sum
-/// passed; this harness found that defect.)
+/// `CompareSlot` with `>=`.
 #[kani::proof]
 #[kani::unwind(1)]
-fn not_equal_slot_offset_overflow_fails_test() {
-    let x: i64 = kani::any();
-    let y: i64 = kani::any();
-    let offset: i64 = kani::any();
-    let expected = oracle_offset_cmp(Cmp::Ne, &Value::Integer(x), &Value::Integer(y), offset);
-    kani::cover!(y.checked_add(offset).is_none(), "overflow reachable");
-    kani::cover!(expected, "representable inequality reachable");
-    let actual = on_fields(
-        Value::Integer(x),
-        Value::Integer(y),
-        ConstantTestType::NotEqualSlotOffset(SECOND, offset),
-    );
-    assert_eq!(actual, expected);
+fn slot_comparisons_match_reference_greater_or_equal() {
+    check_slot_comparison(Cmp::Ge);
 }
 
-/// `NotEqualSlotOffset`: `field != other + offset`, numerically; like the
-/// other five offset tests it fails for a non-numeric operand, NaN or an
-/// overflowing sum, so it is not the complement of `EqualSlotOffset`.
+/// `CompareSlot` with `<=`.
 #[kani::proof]
 #[kani::unwind(1)]
-fn slot_offset_tests_match_reference_not_equal() {
-    check_slot_offset_test(Cmp::Ne, |offset| {
-        ConstantTestType::NotEqualSlotOffset(SECOND, offset)
-    });
+fn slot_comparisons_match_reference_less_or_equal() {
+    check_slot_comparison(Cmp::Le);
 }
 
 /// Field-count tests read the whole fact: they pass exactly for ordered facts

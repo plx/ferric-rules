@@ -188,6 +188,101 @@ fn quantified_test_only_wrappers_collapse_but_positive_or_keeps_disjuncts() {
     assert_eq!(lines, ["nested", "plain", "plain", "quantified"]);
 }
 
+/// CLIPS reads `(forall P Q ...)` as `(not (and P (not (and Q ...))))`, wherever
+/// it stands and whatever its operands are.
+#[test]
+fn a_forall_behaves_like_the_negation_it_abbreviates() {
+    let facts = [
+        "(p 1)", "(q 1)", "(p 2)", "(r 1)", "(r 2)", "(q 2)", "(k 1)", "(k 2)",
+    ];
+    for (forall, negation) in [
+        (
+            "(not (forall (p ?x) (q ?x)))",
+            "(not (not (and (p ?x) (not (q ?x)))))",
+        ),
+        (
+            "(exists (forall (p ?x) (q ?x)))",
+            "(not (and (p ?x) (not (q ?x))))",
+        ),
+        ("(forall (p ?x) (not (q ?x)))", "(not (and (p ?x) (q ?x)))"),
+        (
+            "(forall (p ?x) (exists (q ?x)))",
+            "(not (and (p ?x) (not (q ?x))))",
+        ),
+        (
+            "(forall (and (p ?x) (r ?x)) (q ?x))",
+            "(not (and (p ?x) (r ?x) (not (q ?x))))",
+        ),
+        (
+            "(forall (p ?x) (q ?x) (r ?x))",
+            "(not (and (p ?x) (not (and (q ?x) (r ?x)))))",
+        ),
+        (
+            "(forall (p ?x) (or (q ?x) (r ?x)))",
+            "(not (and (p ?x) (not (q ?x)) (not (r ?x))))",
+        ),
+        (
+            "(forall (p ?x) (forall (q ?x) (r ?x)))",
+            "(not (and (p ?x) (q ?x) (not (r ?x))))",
+        ),
+        (
+            "(forall (p ?x) (q ?x&:(> (* ?x 2) 3)) (test (< ?x 5)))",
+            "(not (and (p ?x) (not (and (q ?x&:(> (* ?x 2) 3)) (test (< ?x 5))))))",
+        ),
+        (
+            "(k ?y) (exists (p ?y) (forall (q ?x) (test (>= ?x ?y)) (r ?x)))",
+            "(k ?y) (exists (p ?y) (not (and (q ?x) (not (and (test (>= ?x ?y)) (r ?x))))))",
+        ),
+        (
+            "(k ?y) (or (forall (p ?x) (q ?x)) (r ?y))",
+            "(k ?y) (or (not (and (p ?x) (not (q ?x)))) (r ?y))",
+        ),
+    ] {
+        for late in [false, true] {
+            let mut engine = Engine::new(EngineConfig::utf8());
+            let rules = format!("(defrule forall {forall} =>) (defrule negation {negation} =>)");
+            if !late {
+                engine.load_str(&rules).unwrap();
+            }
+            let mut handles = Vec::new();
+            for fact in &facts[..4] {
+                let loaded = engine.load_str(&format!("(assert {fact})")).unwrap();
+                handles.extend(loaded.asserted_facts);
+            }
+            if late {
+                engine.load_str(&rules).unwrap();
+            }
+            let mut activations = 0;
+            let mut check = |engine: &Engine| {
+                let pending = |name: &str| {
+                    let agenda = engine.agenda_entries();
+                    agenda
+                        .iter()
+                        .filter(|entry| entry.rule_name == name)
+                        .count()
+                };
+                assert_eq!(pending("forall"), pending("negation"), "{forall}");
+                activations += pending("forall");
+                engine.rete().validate_consistency().unwrap();
+            };
+            check(&engine);
+            for fact in &facts[4..] {
+                let loaded = engine.load_str(&format!("(assert {fact})")).unwrap();
+                handles.extend(loaded.asserted_facts);
+                check(&engine);
+            }
+            // Remove every other fact first, then the rest.
+            for offset in [1, 0] {
+                for &handle in handles.iter().skip(offset).step_by(2) {
+                    engine.retract(handle).unwrap();
+                    check(&engine);
+                }
+            }
+            assert!(activations > 0, "{forall} never held");
+        }
+    }
+}
+
 #[test]
 fn invalid_forall_test_replacement_preserves_the_old_rule_and_later_loads() {
     let mut engine = Engine::with_rules("(defrule keep => (printout t old crlf))").unwrap();

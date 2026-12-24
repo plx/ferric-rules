@@ -5,13 +5,13 @@
 
 #[cfg(test)]
 mod activation_order_tests;
+mod negated_pattern;
 #[cfg(test)]
 mod sequence_prefix_tests;
 #[cfg(test)]
 mod test_host;
 
 use smallvec::SmallVec;
-use std::cmp::Ordering;
 use std::ops::{ControlFlow, Deref, DerefMut};
 use std::sync::Arc;
 
@@ -28,6 +28,11 @@ use crate::sequence::{SequenceField, SequencePattern, SplitEvent, SplitView};
 use crate::strategy::ConflictResolutionStrategy;
 use crate::token::{NodeId, Token, TokenId, TokenStore};
 use crate::value::{AtomKey, Value};
+
+use negated_pattern::evaluate_negated_pattern;
+pub(crate) use negated_pattern::{
+    can_be_error, evaluate_negated_join, negated_split_can_match, negated_split_matches,
+};
 
 /// A partial match that has reached a test CE.
 #[derive(Clone, Copy, Debug)]
@@ -717,10 +722,8 @@ impl ReteNetwork {
                 BetaNode::Negative { .. } | BetaNode::Ncc { .. } | BetaNode::Exists { .. } => {
                     recency.push(RecencyTag::ABSENT);
                 }
-                BetaNode::Predicate { parent, .. } => {
-                    // A leading test uses CLIPS' dummy initial basis. Later tests
-                    // filter an existing basis without adding another position.
-                    if *parent == self.beta.root_id() {
+                BetaNode::Predicate { own_join, .. } => {
+                    if *own_join {
                         recency.push(RecencyTag::ABSENT);
                     }
                 }
@@ -1547,7 +1550,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 return;
             };
 
-            if evaluate_pattern(fact, parent_token, &tests, sequence.as_deref()) {
+            if evaluate_negated_pattern(fact, parent_token, &tests, sequence.as_deref()) {
                 blocking_facts.push(fact_id);
             }
         }
@@ -1636,7 +1639,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             let Some(parent_token) = rete.token_store.get(parent_token_id) else {
                 continue;
             };
-            if evaluate_pattern(fact, parent_token, &tests, sequence.as_deref()) {
+            if evaluate_negated_pattern(fact, parent_token, &tests, sequence.as_deref()) {
                 if let Some(neg_mem) = rete.beta.get_neg_memory_mut(neg_memory_id) {
                     neg_mem.add_blocker(parent_token_id, fact_id, 0);
                 }
@@ -1651,7 +1654,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 continue;
             };
 
-            if evaluate_pattern(fact, pt_token, &tests, sequence.as_deref()) {
+            if evaluate_negated_pattern(fact, pt_token, &tests, sequence.as_deref()) {
                 to_block.push((parent_token_id, passthrough_id));
             }
         }
@@ -2750,71 +2753,7 @@ pub(crate) fn evaluate_join_fields<'v>(
         let matches = match test.test_type {
             JoinTestType::Equal => values_join_eq(fact_value, token_value).unwrap_or(false),
             JoinTestType::NotEqual => values_join_eq(fact_value, token_value).is_some_and(|eq| !eq),
-            JoinTestType::GreaterThan => numeric_compare_matches(fact_value, token_value, |ord| {
-                matches!(ord, Ordering::Greater)
-            }),
-            JoinTestType::LessThan => numeric_compare_matches(fact_value, token_value, |ord| {
-                matches!(ord, Ordering::Less)
-            }),
-            JoinTestType::GreaterOrEqual => {
-                numeric_compare_matches(fact_value, token_value, |ord| {
-                    matches!(ord, Ordering::Greater | Ordering::Equal)
-                })
-            }
-            JoinTestType::LessOrEqual => numeric_compare_matches(fact_value, token_value, |ord| {
-                matches!(ord, Ordering::Less | Ordering::Equal)
-            }),
-            JoinTestType::LexEqual => lexeme_compare_matches(fact_value, token_value, |ord| {
-                matches!(ord, Ordering::Equal)
-            }),
-            JoinTestType::LexNotEqual => compare_lexeme_values(fact_value, token_value)
-                .is_some_and(|ord| !matches!(ord, Ordering::Equal)),
-            JoinTestType::LexGreaterThan => {
-                lexeme_compare_matches(fact_value, token_value, |ord| {
-                    matches!(ord, Ordering::Greater)
-                })
-            }
-            JoinTestType::LexLessThan => {
-                lexeme_compare_matches(fact_value, token_value, |ord| matches!(ord, Ordering::Less))
-            }
-            JoinTestType::LexGreaterOrEqual => {
-                lexeme_compare_matches(fact_value, token_value, |ord| {
-                    matches!(ord, Ordering::Greater | Ordering::Equal)
-                })
-            }
-            JoinTestType::LexLessOrEqual => {
-                lexeme_compare_matches(fact_value, token_value, |ord| {
-                    matches!(ord, Ordering::Less | Ordering::Equal)
-                })
-            }
-            JoinTestType::EqualOffset(offset) => {
-                offset_compare_matches(fact_value, token_value, offset, |ord| {
-                    matches!(ord, Ordering::Equal)
-                })
-            }
-            JoinTestType::NotEqualOffset(offset) => add_integer_offset(token_value, offset)
-                .and_then(|adjusted| compare_numeric_values(fact_value, &adjusted))
-                .is_some_and(|ord| !matches!(ord, Ordering::Equal)),
-            JoinTestType::GreaterThanOffset(offset) => {
-                offset_compare_matches(fact_value, token_value, offset, |ord| {
-                    matches!(ord, Ordering::Greater)
-                })
-            }
-            JoinTestType::LessThanOffset(offset) => {
-                offset_compare_matches(fact_value, token_value, offset, |ord| {
-                    matches!(ord, Ordering::Less)
-                })
-            }
-            JoinTestType::GreaterOrEqualOffset(offset) => {
-                offset_compare_matches(fact_value, token_value, offset, |ord| {
-                    matches!(ord, Ordering::Greater | Ordering::Equal)
-                })
-            }
-            JoinTestType::LessOrEqualOffset(offset) => {
-                offset_compare_matches(fact_value, token_value, offset, |ord| {
-                    matches!(ord, Ordering::Less | Ordering::Equal)
-                })
-            }
+            JoinTestType::Compare(comparison) => comparison.holds(fact_value, token_value),
         };
 
         if !matches {
@@ -2849,6 +2788,7 @@ pub(crate) fn indexable_tests<'a>(
 /// Whether `fact` matches `token` through the join tests, or through some
 /// split when the pattern has a sequence plan. Inlined so that the scans of
 /// negative and exists nodes over scalar patterns stay a direct join test.
+/// [`negated_pattern`] adds the errors that match a negated pattern.
 #[inline]
 pub(crate) fn evaluate_pattern(
     fact: &Fact,
@@ -3003,8 +2943,8 @@ fn values_join_eq(a: &Value, b: &Value) -> Option<bool> {
 
 /// A join test against the borrowed values of a capture, with the result
 /// `evaluate_join_fields` gives for the copied multifield: equality is
-/// [`values_join_eq`] on multifields, and numeric, lexeme and offset
-/// comparisons never admit a multifield.
+/// [`values_join_eq`] on multifields, and a [`Comparison`](crate::Comparison)
+/// takes a multifield for a value that is no number.
 fn capture_join_matches(values: &[Value], token: &Value, test_type: JoinTestType) -> bool {
     let same = || match token {
         Value::Multifield(bound) => {
@@ -3019,78 +2959,7 @@ fn capture_join_matches(values: &[Value], token: &Value, test_type: JoinTestType
     match test_type {
         JoinTestType::Equal => same(),
         JoinTestType::NotEqual => !matches!(token, Value::Void) && !same(),
-        JoinTestType::GreaterThan
-        | JoinTestType::LessThan
-        | JoinTestType::GreaterOrEqual
-        | JoinTestType::LessOrEqual
-        | JoinTestType::LexEqual
-        | JoinTestType::LexNotEqual
-        | JoinTestType::LexGreaterThan
-        | JoinTestType::LexLessThan
-        | JoinTestType::LexGreaterOrEqual
-        | JoinTestType::LexLessOrEqual
-        | JoinTestType::EqualOffset(_)
-        | JoinTestType::NotEqualOffset(_)
-        | JoinTestType::GreaterThanOffset(_)
-        | JoinTestType::LessThanOffset(_)
-        | JoinTestType::GreaterOrEqualOffset(_)
-        | JoinTestType::LessOrEqualOffset(_) => false,
-    }
-}
-
-fn numeric_compare_matches<F>(lhs: &Value, rhs: &Value, predicate: F) -> bool
-where
-    F: FnOnce(Ordering) -> bool,
-{
-    compare_numeric_values(lhs, rhs).is_some_and(predicate)
-}
-
-fn lexeme_compare_matches<F>(lhs: &Value, rhs: &Value, predicate: F) -> bool
-where
-    F: FnOnce(Ordering) -> bool,
-{
-    compare_lexeme_values(lhs, rhs).is_some_and(predicate)
-}
-
-fn offset_compare_matches<F>(
-    fact_value: &Value,
-    token_value: &Value,
-    offset: i64,
-    predicate: F,
-) -> bool
-where
-    F: FnOnce(Ordering) -> bool,
-{
-    let Some(adjusted_token) = add_integer_offset(token_value, offset) else {
-        return false;
-    };
-    numeric_compare_matches(fact_value, &adjusted_token, predicate)
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn add_integer_offset(value: &Value, offset: i64) -> Option<Value> {
-    match value {
-        Value::Integer(i) => i.checked_add(offset).map(Value::Integer),
-        Value::Float(f) => Some(Value::Float(*f + offset as f64)),
-        _ => None,
-    }
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn compare_numeric_values(lhs: &Value, rhs: &Value) -> Option<Ordering> {
-    match (lhs, rhs) {
-        (Value::Integer(a), Value::Integer(b)) => Some(a.cmp(b)),
-        (Value::Integer(a), Value::Float(b)) => (*a as f64).partial_cmp(b),
-        (Value::Float(a), Value::Integer(b)) => a.partial_cmp(&(*b as f64)),
-        (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
-        _ => None,
-    }
-}
-
-fn compare_lexeme_values(lhs: &Value, rhs: &Value) -> Option<Ordering> {
-    match (lhs, rhs) {
-        (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
-        _ => None,
+        JoinTestType::Compare(comparison) => comparison.holds_for_multifield(token),
     }
 }
 
@@ -3099,6 +2968,7 @@ mod tests {
     use super::*;
     use crate::alpha::{AlphaEntryType, ConstantTest, ConstantTestType, SlotIndex};
     use crate::beta::{RuleId, Salience};
+    use crate::comparison::{Comparison, ComparisonOp};
     use crate::string::FerricString;
     use crate::symbol::{Symbol, SymbolTable};
     use crate::value::Value;
@@ -3205,7 +3075,7 @@ mod tests {
             .beta
             .create_join_node(root, alpha_memory, vec![], vec![]);
         let rule = RuleId(1);
-        let (predicate, predicate_memory) = rete.beta.create_predicate_node(join, rule, 0);
+        let (predicate, predicate_memory) = rete.beta.create_predicate_node(join, rule, 0, false);
         rete.beta
             .create_terminal_node(predicate, rule, Salience::DEFAULT);
         let matches = |host: &test_host::TestHost| {
@@ -3242,7 +3112,7 @@ mod tests {
     fn predicate_never_passes_without_a_host() {
         let mut rete = ReteNetwork::new();
         let root = rete.beta.root_id();
-        let (predicate, _) = rete.beta.create_predicate_node(root, RuleId(1), 0);
+        let (predicate, _) = rete.beta.create_predicate_node(root, RuleId(1), 0, true);
         rete.beta
             .create_terminal_node(predicate, RuleId(1), Salience::DEFAULT);
         rete.clear_working_memory();
@@ -3737,7 +3607,7 @@ mod tests {
             vec![JoinTest {
                 alpha_slot: SlotIndex::Ordered(0),
                 beta_var: var_x,
-                test_type: JoinTestType::GreaterThan,
+                test_type: JoinTestType::Compare(Comparison::new(ComparisonOp::GreaterThan, 0, 0)),
             }],
             vec![],
         );
@@ -3794,7 +3664,7 @@ mod tests {
             vec![JoinTest {
                 alpha_slot: SlotIndex::Ordered(0),
                 beta_var: var_x,
-                test_type: JoinTestType::EqualOffset(1),
+                test_type: JoinTestType::Compare(Comparison::new(ComparisonOp::Equal, 0, 1)),
             }],
             vec![],
         );
@@ -3815,68 +3685,6 @@ mod tests {
         let match_fact = fact_base.get(match_id).unwrap().fact.clone();
         let match_acts = rete.assert_fact(match_id, &match_fact, &fact_base);
         assert_eq!(match_acts.len(), 1, "6 should match base+1");
-    }
-
-    #[test]
-    fn join_test_lex_less_than_compares_strings() {
-        use crate::binding::VarId;
-        use crate::encoding::StringEncoding;
-
-        let mut rete = ReteNetwork::new();
-        let mut fact_base = FactBase::new();
-        let mut symbol_table = SymbolTable::new();
-
-        let anchor_rel = make_symbol(&mut symbol_table, "anchor");
-        let candidate_rel = make_symbol(&mut symbol_table, "candidate");
-
-        let anchor_entry = rete
-            .alpha
-            .create_entry_node(AlphaEntryType::OrderedRelation(anchor_rel));
-        let anchor_alpha = rete.alpha.create_memory(anchor_entry);
-        let candidate_entry = rete
-            .alpha
-            .create_entry_node(AlphaEntryType::OrderedRelation(candidate_rel));
-        let candidate_alpha = rete.alpha.create_memory(candidate_entry);
-
-        let root = rete.beta.root_id();
-        let var_a = VarId(0);
-        let (join1, _) = rete.beta.create_join_node(
-            root,
-            anchor_alpha,
-            vec![],
-            vec![(SlotIndex::Ordered(0), var_a)],
-        );
-        let (join2, _) = rete.beta.create_join_node(
-            join1,
-            candidate_alpha,
-            vec![JoinTest {
-                alpha_slot: SlotIndex::Ordered(0),
-                beta_var: var_a,
-                test_type: JoinTestType::LexLessThan,
-            }],
-            vec![],
-        );
-        let _terminal = rete
-            .beta
-            .create_terminal_node(join2, RuleId(302), Salience::DEFAULT);
-
-        let banana = FerricString::new("banana", StringEncoding::Ascii).unwrap();
-        let apple = FerricString::new("apple", StringEncoding::Ascii).unwrap();
-        let carrot = FerricString::new("carrot", StringEncoding::Ascii).unwrap();
-
-        let anchor_id = fact_base.assert_ordered(anchor_rel, smallvec![Value::String(banana)]);
-        let anchor_fact = fact_base.get(anchor_id).unwrap().fact.clone();
-        rete.assert_fact(anchor_id, &anchor_fact, &fact_base);
-
-        let lower_id = fact_base.assert_ordered(candidate_rel, smallvec![Value::String(apple)]);
-        let lower_fact = fact_base.get(lower_id).unwrap().fact.clone();
-        let lower_acts = rete.assert_fact(lower_id, &lower_fact, &fact_base);
-        assert_eq!(lower_acts.len(), 1, "apple < banana should pass lex join");
-
-        let higher_id = fact_base.assert_ordered(candidate_rel, smallvec![Value::String(carrot)]);
-        let higher_fact = fact_base.get(higher_id).unwrap().fact.clone();
-        let higher_acts = rete.assert_fact(higher_id, &higher_fact, &fact_base);
-        assert_eq!(higher_acts.len(), 0, "carrot < banana should fail lex join");
     }
 
     #[test]
@@ -5987,84 +5795,16 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Integration tests: LexNotEqual join
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn lex_not_equal_join_equal_strings_no_activation() {
-        use crate::encoding::StringEncoding;
-        let mut st = SymbolTable::new();
-        let (mut rete, mut fb, base_rel, target_rel) =
-            build_two_pattern_rule_with_join_test(&mut st, JoinTestType::LexNotEqual);
-
-        let s = FerricString::new("hello", StringEncoding::Ascii).unwrap();
-        let base_id = fb.assert_ordered(base_rel, smallvec![Value::String(s.clone())]);
-        let base_fact = fb.get(base_id).unwrap().fact.clone();
-        rete.assert_fact(base_id, &base_fact, &fb);
-
-        let target_id = fb.assert_ordered(target_rel, smallvec![Value::String(s)]);
-        let target_fact = fb.get(target_id).unwrap().fact.clone();
-        let acts = rete.assert_fact(target_id, &target_fact, &fb);
-        assert_eq!(
-            acts.len(),
-            0,
-            "LexNotEqual with equal strings should not activate"
-        );
-    }
-
-    #[test]
-    fn lex_not_equal_join_different_strings_activates() {
-        use crate::encoding::StringEncoding;
-        let mut st = SymbolTable::new();
-        let (mut rete, mut fb, base_rel, target_rel) =
-            build_two_pattern_rule_with_join_test(&mut st, JoinTestType::LexNotEqual);
-
-        let s1 = FerricString::new("hello", StringEncoding::Ascii).unwrap();
-        let s2 = FerricString::new("world", StringEncoding::Ascii).unwrap();
-        let base_id = fb.assert_ordered(base_rel, smallvec![Value::String(s1)]);
-        let base_fact = fb.get(base_id).unwrap().fact.clone();
-        rete.assert_fact(base_id, &base_fact, &fb);
-
-        let target_id = fb.assert_ordered(target_rel, smallvec![Value::String(s2)]);
-        let target_fact = fb.get(target_id).unwrap().fact.clone();
-        let acts = rete.assert_fact(target_id, &target_fact, &fb);
-        assert_eq!(
-            acts.len(),
-            1,
-            "LexNotEqual with different strings should activate"
-        );
-    }
-
-    #[test]
-    fn lex_not_equal_join_non_string_no_activation() {
-        let mut st = SymbolTable::new();
-        let (mut rete, mut fb, base_rel, target_rel) =
-            build_two_pattern_rule_with_join_test(&mut st, JoinTestType::LexNotEqual);
-
-        // Integers are not strings — lexeme comparison is non-comparable
-        let base_id = fb.assert_ordered(base_rel, smallvec![Value::Integer(1)]);
-        let base_fact = fb.get(base_id).unwrap().fact.clone();
-        rete.assert_fact(base_id, &base_fact, &fb);
-
-        let target_id = fb.assert_ordered(target_rel, smallvec![Value::Integer(2)]);
-        let target_fact = fb.get(target_id).unwrap().fact.clone();
-        let acts = rete.assert_fact(target_id, &target_fact, &fb);
-        assert_eq!(
-            acts.len(),
-            0,
-            "LexNotEqual with non-string values should not activate (non-comparable)"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // Integration tests: NotEqualOffset join
+    // Integration tests: `neq` with an integer offset
     // -----------------------------------------------------------------------
 
     #[test]
     fn not_equal_offset_matching_offset_no_activation() {
         let mut st = SymbolTable::new();
-        let (mut rete, mut fb, base_rel, target_rel) =
-            build_two_pattern_rule_with_join_test(&mut st, JoinTestType::NotEqualOffset(1));
+        let (mut rete, mut fb, base_rel, target_rel) = build_two_pattern_rule_with_join_test(
+            &mut st,
+            JoinTestType::Compare(Comparison::new(ComparisonOp::NotEqual, 0, 1)),
+        );
 
         // Base: (base 5), offset +1 → adjusted = 6
         let base_id = fb.assert_ordered(base_rel, smallvec![Value::Integer(5)]);
@@ -6075,18 +5815,16 @@ mod tests {
         let target_id = fb.assert_ordered(target_rel, smallvec![Value::Integer(6)]);
         let target_fact = fb.get(target_id).unwrap().fact.clone();
         let acts = rete.assert_fact(target_id, &target_fact, &fb);
-        assert_eq!(
-            acts.len(),
-            0,
-            "NotEqualOffset with matching offset should not activate"
-        );
+        assert_eq!(acts.len(), 0, "an equal sum should not activate");
     }
 
     #[test]
     fn not_equal_offset_nonmatching_offset_activates() {
         let mut st = SymbolTable::new();
-        let (mut rete, mut fb, base_rel, target_rel) =
-            build_two_pattern_rule_with_join_test(&mut st, JoinTestType::NotEqualOffset(1));
+        let (mut rete, mut fb, base_rel, target_rel) = build_two_pattern_rule_with_join_test(
+            &mut st,
+            JoinTestType::Compare(Comparison::new(ComparisonOp::NotEqual, 0, 1)),
+        );
 
         let base_id = fb.assert_ordered(base_rel, smallvec![Value::Integer(5)]);
         let base_fact = fb.get(base_id).unwrap().fact.clone();
@@ -6096,18 +5834,16 @@ mod tests {
         let target_id = fb.assert_ordered(target_rel, smallvec![Value::Integer(7)]);
         let target_fact = fb.get(target_id).unwrap().fact.clone();
         let acts = rete.assert_fact(target_id, &target_fact, &fb);
-        assert_eq!(
-            acts.len(),
-            1,
-            "NotEqualOffset with non-matching offset should activate"
-        );
+        assert_eq!(acts.len(), 1, "an unequal sum should activate");
     }
 
     #[test]
     fn not_equal_offset_non_numeric_no_activation() {
         let mut st = SymbolTable::new();
-        let (mut rete, mut fb, base_rel, target_rel) =
-            build_two_pattern_rule_with_join_test(&mut st, JoinTestType::NotEqualOffset(1));
+        let (mut rete, mut fb, base_rel, target_rel) = build_two_pattern_rule_with_join_test(
+            &mut st,
+            JoinTestType::Compare(Comparison::new(ComparisonOp::NotEqual, 0, 1)),
+        );
 
         // Base has a symbol — can't compute integer offset
         let sym = make_symbol(&mut st, "abc");
@@ -6121,7 +5857,7 @@ mod tests {
         assert_eq!(
             acts.len(),
             0,
-            "NotEqualOffset with non-numeric base should not activate (non-comparable)"
+            "`(+ abc 1)` is an error, so nothing should activate"
         );
     }
 
@@ -6839,7 +6575,10 @@ mod predicate_and_auto_focus_tests {
             rete.set_rule_auto_focus(rule, auto_focus);
             let mut parent = self.join;
             for condition in 0..predicates {
-                parent = rete.beta.create_predicate_node(parent, rule, condition).0;
+                parent = rete
+                    .beta
+                    .create_predicate_node(parent, rule, condition, false)
+                    .0;
             }
             rete.beta
                 .create_terminal_node(parent, rule, Salience::DEFAULT);
@@ -6869,7 +6608,7 @@ mod predicate_and_auto_focus_tests {
             for condition in 0..predicates {
                 parent = rete
                     .beta
-                    .create_predicate_node(parent, RuleId(1), condition)
+                    .create_predicate_node(parent, RuleId(1), condition, false)
                     .0;
             }
             let partner = rete.beta.create_ncc_partner(parent, ncc, memory);
@@ -7014,7 +6753,10 @@ mod predicate_and_auto_focus_tests {
                 let block = assert_relation(&mut host, blocker);
                 assert_relation(&mut host, other);
                 if trailing_test {
-                    conditions.push(CompilableCondition::Predicate { condition_index: 0 });
+                    conditions.push(CompilableCondition::Predicate {
+                        condition_index: 0,
+                        own_join: false,
+                    });
                 }
                 host.rete.set_rule_auto_focus(RuleId(2), true);
                 install(&mut host, &mut compiler, 2, &conditions);
@@ -7169,16 +6911,30 @@ mod activation_basis_tests {
         let positive = pattern(item, false, false);
         let negative = pattern(missing, true, false);
         let exists = pattern(item, false, true);
-        let predicate = CompilableCondition::Predicate { condition_index: 0 };
+        let test = |own_join| CompilableCondition::Predicate {
+            condition_index: 0,
+            own_join,
+        };
+        let (own_join, predicate) = (test(true), test(false));
         let absent = RecencyTag::ABSENT;
         let first_fact = RecencyTag::from_timestamp(Timestamp::ZERO).unwrap();
         let cases = [
             (vec![], vec![absent]),
             (vec![positive.clone()], vec![first_fact]),
-            (vec![predicate.clone()], vec![absent]),
+            (vec![own_join.clone()], vec![absent]),
             (
-                vec![predicate.clone(), predicate.clone(), positive.clone()],
+                vec![own_join.clone(), predicate.clone(), positive.clone()],
                 vec![absent, first_fact],
+            ),
+            // CLIPS keeps some tests after a negated group as joins.
+            (
+                vec![
+                    negative.clone(),
+                    own_join,
+                    predicate.clone(),
+                    positive.clone(),
+                ],
+                vec![absent, absent, first_fact],
             ),
             (vec![positive.clone(), predicate.clone()], vec![first_fact]),
             (vec![negative.clone()], vec![absent]),
@@ -7200,6 +6956,7 @@ mod activation_basis_tests {
                     positive.clone(),
                     CompilableCondition::Predicate {
                         condition_index: 99,
+                        own_join: false,
                     },
                 ])],
                 vec![absent],

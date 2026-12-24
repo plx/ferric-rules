@@ -24,16 +24,16 @@
 //!   same plans, and on ordered plans the selected field is a single field
 //!   at that physical position in every split of a fact of up to eight
 //!   values.
-//! * `physical_test_is_exact`: for `Equal`, `EqualSlot`, `LessThanSlotOffset`,
+//! * `physical_test_is_exact`: for `Equal`, `EqualSlot`, `CompareSlot`,
 //!   `OrderedFieldCount` and `Sequence` tests over those plans,
 //!   `physical_test` maps a test exactly when every selector it reads has a
 //!   fixed physical position, rewriting exactly those selectors, and never
 //!   maps a whole-fact constraint.
 //! * `physical_test_maps_every_slot_pair` and
 //!   `physical_test_maps_every_key_test`: the same exactness for every
-//!   other non-`Any` variant (`NotEqualSlot` and the other five offset
-//!   comparisons; `NotEqual`, `EqualAny` with one key and the four ordered
-//!   key comparisons, with integer keys): the variant, offset and key are
+//!   other non-`Any` variant (`NotEqualSlot`; `NotEqual`, `EqualAny` with
+//!   one key and `Compare`, with integer keys) and every operator and offset
+//!   of a comparison: the variant, comparison and key are
 //!   kept, both selectors of a slot pair are rewritten, and the test is
 //!   mapped exactly when every selector it reads has a fixed position.
 //! * `segment_values_is_exact`: `segment_values` returns exactly (same
@@ -85,11 +85,12 @@
 //!   the insertion is unreachable, was still in symbolic execution at
 //!   6.5 GB after 15 minutes: symbolic execution does not prune the
 //!   infeasible `FxHashSet` branch and unwinds hashbrown's probe loop.
-//! * Evaluation of slot-offset and key-comparison tests (`compare_offset`,
+//! * Evaluation of slot-offset and key-comparison tests (`Comparison::holds`,
 //!   `compare_test_key`) and of `Any` (`test_extent`, `physical_test` on
 //!   `Any` ran over 10 minutes).
 
 use super::*;
+use crate::comparison::{Comparison, ComparisonOp};
 use crate::fact::{OrderedFact, TemplateFact, TemplateId};
 use crate::symbol::{Symbol, SymbolId};
 use crate::value::{AtomKey, Multifield};
@@ -232,6 +233,20 @@ fn ref_extent(slot: SlotIndex, other: Option<SlotIndex>) -> usize {
         .max(other.map_or(0, |other| slot_number(other).saturating_add(1)))
 }
 
+/// A comparison with any operator and offsets.
+fn any_comparison() -> Comparison {
+    let op = match kani::any::<u8>() {
+        0 => ComparisonOp::Equal,
+        1 => ComparisonOp::NotEqual,
+        2 => ComparisonOp::NumericNotEqual,
+        3 => ComparisonOp::GreaterThan,
+        4 => ComparisonOp::LessThan,
+        5 => ComparisonOp::GreaterOrEqual,
+        _ => ComparisonOp::LessOrEqual,
+    };
+    Comparison::new(op, kani::any(), kani::any())
+}
+
 /// `test_extent` of every variant except `Any` is the reference extent.
 /// (`Any` recursion over heap-allocated branches is not tractable here.)
 #[kani::proof]
@@ -240,7 +255,7 @@ fn test_extent_is_exact() {
     let slot = any_selector();
     let other = any_selector();
     let key = AtomKey::Integer(kani::any());
-    let offset: i64 = kani::any();
+    let comparison = any_comparison();
     let check = |test_type: ConstantTestType, other: Option<SlotIndex>| {
         let test = ConstantTest { slot, test_type };
         assert_eq!(test_extent(&test), ref_extent(slot, other));
@@ -249,37 +264,14 @@ fn test_extent_is_exact() {
         0 => check(ConstantTestType::Equal(key), None),
         1 => check(ConstantTestType::NotEqual(key), None),
         2 => check(ConstantTestType::EqualAny(vec![key]), None),
-        3 => check(ConstantTestType::GreaterThan(key), None),
-        4 => check(ConstantTestType::LessThan(key), None),
-        5 => check(ConstantTestType::GreaterOrEqual(key), None),
-        6 => check(ConstantTestType::LessOrEqual(key), None),
-        7 => check(ConstantTestType::EqualSlot(other), Some(other)),
-        8 => check(ConstantTestType::NotEqualSlot(other), Some(other)),
-        9 => check(
-            ConstantTestType::EqualSlotOffset(other, offset),
+        3 => check(ConstantTestType::Compare(comparison, key), None),
+        4 => check(ConstantTestType::EqualSlot(other), Some(other)),
+        5 => check(ConstantTestType::NotEqualSlot(other), Some(other)),
+        6 => check(
+            ConstantTestType::CompareSlot(comparison, other),
             Some(other),
         ),
-        10 => check(
-            ConstantTestType::NotEqualSlotOffset(other, offset),
-            Some(other),
-        ),
-        11 => check(
-            ConstantTestType::GreaterThanSlotOffset(other, offset),
-            Some(other),
-        ),
-        12 => check(
-            ConstantTestType::LessThanSlotOffset(other, offset),
-            Some(other),
-        ),
-        13 => check(
-            ConstantTestType::GreaterOrEqualSlotOffset(other, offset),
-            Some(other),
-        ),
-        14 => check(
-            ConstantTestType::LessOrEqualSlotOffset(other, offset),
-            Some(other),
-        ),
-        15 => check(
+        7 => check(
             ConstantTestType::OrderedFieldCount {
                 min: kani::any(),
                 max: kani::any(),
@@ -556,7 +548,7 @@ fn physical_test_is_exact() {
     let slot = any_small_selector(MAX_SEGMENTS * MAX_SEGMENT_FIELDS);
     let other = any_small_selector(MAX_SEGMENTS * MAX_SEGMENT_FIELDS);
     let key = AtomKey::Integer(kani::any());
-    let offset: i64 = kani::any();
+    let comparison = any_comparison();
     let mapped_slot = shape.physical(slot);
     let mapped_other = shape.physical(other);
     let test = |test_type| ConstantTest { slot, test_type };
@@ -609,24 +601,24 @@ fn physical_test_is_exact() {
         }
         2 => {
             let got =
-                pattern.physical_test(&test(ConstantTestType::LessThanSlotOffset(other, offset)));
+                pattern.physical_test(&test(ConstantTestType::CompareSlot(comparison, other)));
             match (&got, mapped_slot, mapped_other) {
                 (
                     Some(ConstantTest {
                         slot: s,
-                        test_type: ConstantTestType::LessThanSlotOffset(o, k),
+                        test_type: ConstantTestType::CompareSlot(c, o),
                     }),
                     Some(ms),
                     Some(mo),
                 ) => {
                     assert_eq!(*s, ms);
                     assert_eq!(*o, mo);
-                    assert_eq!(*k, offset);
+                    assert_eq!(*c, comparison);
                 }
                 (None, None, _) | (None, _, None) => {}
                 _ => panic!("physical_test differs from the reference"),
             }
-            kani::cover!(got.is_some(), "mapped offset pair");
+            kani::cover!(got.is_some(), "mapped comparison pair");
             std::mem::forget(got);
         }
         3 => {
@@ -727,28 +719,23 @@ fn segment_values_is_exact() {
 // `physical_test` on every remaining non-`Any` variant (review addition).
 // ---------------------------------------------------------------------------
 
-/// The variant of a slot-pair test, its other selector and its offset (0
-/// for the plain slot comparisons); `None` for every other variant. Written
+/// The variant of a slot-pair test, its other selector and its comparison
+/// (`None` for the plain slot tests); `None` for every other variant. Written
 /// from the variant list of `alpha::ConstantTestType`.
-fn pair_parts(test_type: &ConstantTestType) -> Option<(u8, SlotIndex, i64)> {
+fn pair_parts(test_type: &ConstantTestType) -> Option<(u8, SlotIndex, Option<Comparison>)> {
     match test_type {
-        ConstantTestType::EqualSlot(other) => Some((0, *other, 0)),
-        ConstantTestType::NotEqualSlot(other) => Some((1, *other, 0)),
-        ConstantTestType::EqualSlotOffset(other, k) => Some((2, *other, *k)),
-        ConstantTestType::NotEqualSlotOffset(other, k) => Some((3, *other, *k)),
-        ConstantTestType::GreaterThanSlotOffset(other, k) => Some((4, *other, *k)),
-        ConstantTestType::LessThanSlotOffset(other, k) => Some((5, *other, *k)),
-        ConstantTestType::GreaterOrEqualSlotOffset(other, k) => Some((6, *other, *k)),
-        ConstantTestType::LessOrEqualSlotOffset(other, k) => Some((7, *other, *k)),
+        ConstantTestType::EqualSlot(other) => Some((0, *other, None)),
+        ConstantTestType::NotEqualSlot(other) => Some((1, *other, None)),
+        ConstantTestType::CompareSlot(comparison, other) => Some((2, *other, Some(*comparison))),
         _ => None,
     }
 }
 
 /// `physical_test` of a slot-pair test is defined exactly when both of its
 /// selectors have a fixed physical position, and then rewrites both and
-/// keeps the variant and offset.
+/// keeps the variant and comparison.
 fn check_physical_pair(shape: &Shape, slot: SlotIndex, test_type: ConstantTestType) {
-    let (tag, other, offset) = pair_parts(&test_type).unwrap();
+    let (tag, other, comparison) = pair_parts(&test_type).unwrap();
     let pattern = shape.pattern(vec![]);
     let got = pattern.physical_test(&ConstantTest { slot, test_type });
     match (&got, shape.physical(slot), shape.physical(other)) {
@@ -756,7 +743,7 @@ fn check_physical_pair(shape: &Shape, slot: SlotIndex, test_type: ConstantTestTy
             assert_eq!(mapped.slot, mapped_slot);
             assert_eq!(
                 pair_parts(&mapped.test_type),
-                Some((tag, mapped_other, offset))
+                Some((tag, mapped_other, comparison))
             );
         }
         (None, None, _) | (None, _, None) => {}
@@ -770,68 +757,40 @@ fn check_physical_pair(shape: &Shape, slot: SlotIndex, test_type: ConstantTestTy
     std::mem::forget((got, pattern));
 }
 
-/// Every slot-pair variant (`EqualSlot`, `NotEqualSlot` and the six offset
-/// comparisons) is rewritten exactly as the reference says: both selectors
-/// must have a fixed position, both are rewritten, nothing else changes.
+/// Every slot-pair variant (`EqualSlot`, `NotEqualSlot` and `CompareSlot`) is
+/// rewritten exactly as the reference says: both selectors must have a fixed
+/// position, both are rewritten, nothing else changes.
 #[kani::proof]
 #[kani::unwind(4)]
 fn physical_test_maps_every_slot_pair() {
     let shape = any_shape(2);
     let slot = any_small_selector(MAX_SEGMENTS * MAX_SEGMENT_FIELDS);
     let other = any_small_selector(MAX_SEGMENTS * MAX_SEGMENT_FIELDS);
-    let offset: i64 = kani::any();
     match kani::any::<u8>() {
         0 => check_physical_pair(&shape, slot, ConstantTestType::EqualSlot(other)),
         1 => check_physical_pair(&shape, slot, ConstantTestType::NotEqualSlot(other)),
-        2 => check_physical_pair(
-            &shape,
-            slot,
-            ConstantTestType::EqualSlotOffset(other, offset),
-        ),
-        3 => check_physical_pair(
-            &shape,
-            slot,
-            ConstantTestType::NotEqualSlotOffset(other, offset),
-        ),
-        4 => check_physical_pair(
-            &shape,
-            slot,
-            ConstantTestType::GreaterThanSlotOffset(other, offset),
-        ),
-        5 => check_physical_pair(
-            &shape,
-            slot,
-            ConstantTestType::LessThanSlotOffset(other, offset),
-        ),
-        6 => check_physical_pair(
-            &shape,
-            slot,
-            ConstantTestType::GreaterOrEqualSlotOffset(other, offset),
-        ),
         _ => check_physical_pair(
             &shape,
             slot,
-            ConstantTestType::LessOrEqualSlotOffset(other, offset),
+            ConstantTestType::CompareSlot(any_comparison(), other),
         ),
     }
 }
 
-/// The variant and integer key of a test against constant keys; `None`
-/// for every other variant or key kind. (Only integer keys are compared:
-/// `AtomKey` equality over every key kind exhausts the solver's memory.)
-fn key_parts(test_type: &ConstantTestType) -> Option<(u8, i64)> {
-    let (tag, key) = match test_type {
-        ConstantTestType::Equal(key) => (0, key),
-        ConstantTestType::NotEqual(key) => (1, key),
-        ConstantTestType::EqualAny(keys) if keys.len() == 1 => (2, &keys[0]),
-        ConstantTestType::GreaterThan(key) => (3, key),
-        ConstantTestType::LessThan(key) => (4, key),
-        ConstantTestType::GreaterOrEqual(key) => (5, key),
-        ConstantTestType::LessOrEqual(key) => (6, key),
+/// The variant, comparison and integer key of a test against constant keys;
+/// `None` for every other variant or key kind. (Only integer keys are
+/// compared: `AtomKey` equality over every key kind exhausts the solver's
+/// memory.)
+fn key_parts(test_type: &ConstantTestType) -> Option<(u8, Option<Comparison>, i64)> {
+    let (tag, comparison, key) = match test_type {
+        ConstantTestType::Equal(key) => (0, None, key),
+        ConstantTestType::NotEqual(key) => (1, None, key),
+        ConstantTestType::EqualAny(keys) if keys.len() == 1 => (2, None, &keys[0]),
+        ConstantTestType::Compare(comparison, key) => (3, Some(*comparison), key),
         _ => return None,
     };
     match key {
-        AtomKey::Integer(value) => Some((tag, *value)),
+        AtomKey::Integer(value) => Some((tag, comparison, *value)),
         _ => None,
     }
 }
@@ -859,9 +818,9 @@ fn check_physical_key(shape: &Shape, slot: SlotIndex, test_type: ConstantTestTyp
     std::mem::forget((got, pattern));
 }
 
-/// Every test against constant keys (`NotEqual`, `EqualAny` and the four
-/// ordered comparisons; `Equal` is in `physical_test_is_exact`) is rewritten
-/// exactly when its selector has a fixed position, keeping its keys.
+/// Every test against constant keys (`NotEqual`, `EqualAny` and `Compare`;
+/// `Equal` is in `physical_test_is_exact`) is rewritten exactly when its
+/// selector has a fixed position, keeping its keys.
 #[kani::proof]
 #[kani::unwind(4)]
 fn physical_test_maps_every_key_test() {
@@ -871,9 +830,10 @@ fn physical_test_maps_every_key_test() {
     match kani::any::<u8>() {
         0 => check_physical_key(&shape, slot, ConstantTestType::NotEqual(key)),
         1 => check_physical_key(&shape, slot, ConstantTestType::EqualAny(vec![key])),
-        2 => check_physical_key(&shape, slot, ConstantTestType::GreaterThan(key)),
-        3 => check_physical_key(&shape, slot, ConstantTestType::LessThan(key)),
-        4 => check_physical_key(&shape, slot, ConstantTestType::GreaterOrEqual(key)),
-        _ => check_physical_key(&shape, slot, ConstantTestType::LessOrEqual(key)),
+        _ => check_physical_key(
+            &shape,
+            slot,
+            ConstantTestType::Compare(any_comparison(), key),
+        ),
     }
 }

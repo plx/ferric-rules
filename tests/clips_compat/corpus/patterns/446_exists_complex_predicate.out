@@ -1,0 +1,9 @@
+assert 1
+assert 3 4
+exists on
+notnot on
+retract 3
+retract 4
+assert 5
+exists on
+notnot on
