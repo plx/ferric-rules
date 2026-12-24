@@ -6,12 +6,19 @@
 //! reset or top-level form that removed the fact and as long as it runs. They are
 //! never part of a snapshot.
 
-use ferric_rules_core::{Fact, FactAddress, FactBase, TemplateFact, Timestamp};
+use std::mem::size_of;
+
+use ferric_rules_core::{Fact, FactAddress, FactBase, TemplateFact, Timestamp, Value};
 use rustc_hash::FxHashMap;
 
 /// A long loop can retract any number of facts. At least this many of the last
-/// ones stay available, and at most twice as many are held.
+/// ones stay available, unless they take more than `RETAINED_BYTES`, and at most
+/// twice as many are held.
 const RETAINED_FACTS: usize = 32 * 1024;
+
+/// The approximate size of the last facts that stay available. At most twice as
+/// much is held, and one fact more.
+const RETAINED_BYTES: usize = 16 * 1024 * 1024;
 
 /// What `modify` and `duplicate` need of a retracted fact.
 #[derive(Clone, Debug)]
@@ -19,6 +26,25 @@ pub(crate) enum RetiredFact {
     /// Neither command changes an ordered fact, so its fields do not matter.
     Ordered,
     Template(TemplateFact),
+}
+
+impl RetiredFact {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Ordered => 0,
+            Self::Template(fact) => fact.slots.iter().map(value_bytes).sum(),
+        }
+    }
+}
+
+/// The approximate memory that a value takes.
+fn value_bytes(value: &Value) -> usize {
+    size_of::<Value>()
+        + match value {
+            Value::String(text) => text.as_bytes().len(),
+            Value::Multifield(fields) => fields.iter().map(value_bytes).sum(),
+            _ => 0,
+        }
 }
 
 impl From<Fact> for RetiredFact {
@@ -36,6 +62,8 @@ type Generation = FxHashMap<(u64, Timestamp), RetiredFact>;
 #[derive(Default)]
 pub(crate) struct RetiredFacts {
     recent: Generation,
+    /// The approximate size of the facts in `recent`.
+    recent_bytes: usize,
     /// The generation before `recent`.
     older: Generation,
     /// Working memory as the last reset found it, and its epoch.
@@ -48,10 +76,13 @@ pub(crate) struct RetiredFacts {
 impl RetiredFacts {
     /// Keep a fact that has just been retracted.
     pub(crate) fn retire(&mut self, epoch: u64, timestamp: Timestamp, fact: Fact) {
-        if self.recent.len() >= RETAINED_FACTS {
+        if self.recent.len() >= RETAINED_FACTS || self.recent_bytes >= RETAINED_BYTES {
             self.older = std::mem::take(&mut self.recent);
+            self.recent_bytes = 0;
         }
-        self.recent.insert((epoch, timestamp), fact.into());
+        let fact = RetiredFact::from(fact);
+        self.recent_bytes += fact.bytes();
+        self.recent.insert((epoch, timestamp), fact);
     }
 
     /// Keep the facts that a reset discards.
@@ -81,6 +112,7 @@ impl RetiredFacts {
         if self.held {
             return;
         }
+        self.recent_bytes = 0;
         // Clearing a large table costs its capacity, so keep only small ones.
         if self.recent.capacity() > 64 {
             self.recent = Generation::default();
@@ -143,5 +175,28 @@ mod tests {
         retired.end_evaluation();
         assert_eq!(value(&retired, 1, count - 1), None);
         assert_eq!(retired.older.capacity(), 0);
+    }
+
+    #[test]
+    fn a_long_evaluation_holds_large_facts_only_up_to_a_size() {
+        let text = "x".repeat(1024 * 1024);
+        let text =
+            ferric_rules_core::FerricString::new(&text, ferric_rules_core::StringEncoding::Utf8)
+                .unwrap();
+        let mut retired = RetiredFacts::default();
+        for timestamp in 0..100 {
+            let fact = Fact::Template(TemplateFact {
+                template_id: TemplateId::null(),
+                slots: Box::new([Value::String(text.clone())]),
+            });
+            retired.retire(1, Timestamp::new(timestamp), fact);
+            assert!(retired.recent.len() + retired.older.len() <= 32);
+        }
+        let kept = |timestamp| {
+            let key = (1, Timestamp::new(timestamp));
+            retired.recent.contains_key(&key) || retired.older.contains_key(&key)
+        };
+        assert!((84..100).all(kept));
+        assert!(!(0..68).any(kept));
     }
 }

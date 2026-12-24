@@ -2095,11 +2095,11 @@ As in CLIPS, `modify` and `duplicate` accept the address of a retracted fact and
 assert a new fact from its old slot values, so two `modify` actions on one
 address give two facts. Known difference: Ferric keeps the old values only for
 the rule, the top-level command or construct, or the host's `reset()` that
-retracted the fact, until it ends, and of a very large number of facts only the
-last 32,768, besides those that its last `reset` removed. Elsewhere, such as in
-another rule or a later defglobal that reads the address from a global, a stale
-address is an error. CLIPS 6.30 still copies the fact, but can already have freed
-some of its values.
+retracted the fact, until it ends. Of a very large number of facts it keeps only
+the last 32,768, or the last 16 MiB if that is less, besides those that its last
+`reset` removed. Elsewhere, such as in another rule or a later defglobal that
+reads the address from a global, a stale address is an error. CLIPS 6.30 still
+copies the fact, but can already have freed some of its values.
 
 As in CLIPS, each recoverable case prints a notice on `werror`. A missing
 index prints `[PRNTUTIL1] Unable to find fact f-N.` from `retract`, `modify`,
