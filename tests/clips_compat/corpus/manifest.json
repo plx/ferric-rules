@@ -16917,6 +16917,58 @@
         "not",
         "test"
       ]
+    },
+    {
+      "path": "patterns/445_errors_in_nested_exists.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "forall",
+        "predicate-constraint",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(printout t \"more\" crlf)",
+        "(assert (reading n/a))",
+        "(assert (reading 12))",
+        "(run)",
+        "(printout t \"retract\" crlf)",
+        "(retract 4)",
+        "(run)",
+        "(facts)",
+        "(printout t \"retract the error\" crlf)",
+        "(retract 5)",
+        "(run)",
+        "(printout t \"retract the last\" crlf)",
+        "(retract 6)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/488_calls_in_nested_exists.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "forall",
+        "predicate-constraint",
+        "deffunction"
+      ],
+      "commands": [
+        "(assert (reading 5))",
+        "(run)",
+        "(assert (reading 11))",
+        "(run)",
+        "(assert (reading 12))",
+        "(run)",
+        "(printout t \"retract\" crlf)",
+        "(retract 4)",
+        "(run)",
+        "(retract 5)",
+        "(run)"
+      ]
     }
   ]
 }

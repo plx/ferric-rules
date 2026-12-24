@@ -3648,6 +3648,8 @@ impl Engine {
     ///   (De Morgan, including `not(or(B, C))` → `not(B)`, `not(C)`).
     /// - `not(exists(A, B ...))` → `not(and(A, B ...))`, and
     ///   `not(not(and(A, B ...)))` → `exists(A, B ...)`.
+    /// - `exists(not(A))` → `not(A)`, and `exists(exists(A ...))` →
+    ///   `exists(A ...)`.
     /// - `exists(A, or(B, C))` → `not(and(not(and(A, B)), not(and(A, C))))`:
     ///   `exists` is one boolean condition, so it is rewritten as its double
     ///   negation instead of being split into separately firing rule variants.
@@ -3825,6 +3827,11 @@ impl Engine {
                     // `or` into rule variants would fire once per true branch.
                     let negated = Self::negate_conjunction(body, *span, *span);
                     return Self::negate_conjunction(negated, *span, *span);
+                }
+                // An `exists` around a single negation or another `exists` holds
+                // three nested negations, two of which cancel.
+                if matches!(body.as_slice(), [Pattern::Not(..) | Pattern::Exists(..)]) {
+                    return body;
                 }
                 vec![Pattern::Exists(body, *span)]
             }
@@ -4215,26 +4222,7 @@ impl Engine {
                 operand => std::slice::from_ref(operand),
             };
             for member in members {
-                for condition in self.translate_condition(member, rule_variables)? {
-                    conditions.push(match condition {
-                        // NCC subnetworks have no support-counted exists node.
-                        // Express an existential member as the complement of its
-                        // negation instead.
-                        CompilableCondition::Pattern(mut compiled) if compiled.exists => {
-                            compiled.exists = false;
-                            let tests = std::mem::take(&mut compiled.conditions);
-                            let mut tuple = vec![CompilableCondition::Pattern(compiled)];
-                            tuple.extend(tests.into_iter().map(|condition_index| {
-                                CompilableCondition::Predicate {
-                                    condition_index,
-                                    own_join: false,
-                                }
-                            }));
-                            CompilableCondition::Ncc(vec![CompilableCondition::Ncc(tuple)])
-                        }
-                        condition => condition,
-                    });
-                }
+                conditions.extend(self.translate_condition(member, rule_variables)?);
             }
         }
         Ok(conditions)
@@ -7820,6 +7808,33 @@ mod pattern_restriction_tests {
             let parsed = rule(lhs);
             let errors = validate_rule_patterns(&parsed.patterns, 4);
             assert!(errors.is_empty(), "{lhs}: {errors:?}");
+        }
+    }
+
+    /// Each `exists` and `not` of one pattern is one join, as in CLIPS, wherever
+    /// it stands. The numbers count negative, NCC and exists nodes.
+    #[test]
+    fn a_quantified_pattern_is_one_join_in_any_position() {
+        for (lhs, expected) in [
+            ("(exists (a))", (0, 0, 1)),
+            ("(exists (exists (a)))", (0, 0, 1)),
+            ("(exists (not (a)))", (1, 0, 0)),
+            ("(not (exists (a)))", (1, 0, 0)),
+            ("(not (and (a) (exists (b))))", (0, 1, 1)),
+            ("(not (and (exists (b) (test (> 1 0))) (a)))", (0, 1, 1)),
+            ("(forall (a) (not (b)))", (0, 1, 1)),
+            ("(exists (a) (exists (b)))", (0, 2, 1)),
+            ("(exists (exists (a) (exists (b))))", (0, 2, 1)),
+        ] {
+            let mut engine = Engine::new(crate::EngineConfig::utf8());
+            engine.load_str(&format!("(defrule r {lhs} =>)")).unwrap();
+            let nodes = engine.rete.cardinality();
+            let quantified = (
+                nodes.negative_memories,
+                nodes.ncc_memories,
+                nodes.exists_memories,
+            );
+            assert_eq!(quantified, expected, "{lhs}");
         }
     }
 

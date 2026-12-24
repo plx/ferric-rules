@@ -20,10 +20,9 @@
 //!     always give the pattern-test error;
 //!   - it returns `Ok` exactly when the rule has at most 64 nodes, every
 //!     pattern passes its test checks, and the declarative structure
-//!     predicate holds: every top-level NCC is non-empty; inside any NCC,
-//!     patterns may be negated but not `exists`, nested NCCs are non-empty
-//!     and satisfy the same rule recursively; no pattern binds one variable
-//!     at two different slots (`top_member_ok`, `ncc_ok`, `pattern_ok`);
+//!     predicate holds: every NCC is non-empty, at any depth, and no pattern
+//!     binds one variable at two different slots (`top_member_ok`, `ncc_ok`,
+//!     `pattern_ok`);
 //!   - the error list is exactly the in-order list of per-node diagnostics
 //!     (`top_errors`), all of kind E0005, and acceptance implies every NCC at
 //!     every depth is non-empty (the `debug_assert!` that
@@ -177,12 +176,9 @@ pub enum CondM {
 }
 
 /// The E0005 diagnostics built by `push_unsupported_structure_error`
-/// (compiler.rs:812), one tag per message: "cannot be negated" (compiler.rs:790),
-/// "cannot be exists" (749), variable reuse (759), empty NCC (565), empty
-/// nested NCC (697).
+/// (compiler.rs:812), one tag per message: variable reuse (759), empty NCC
+/// (565), empty nested NCC (697).
 pub enum ViolationM {
-    CannotBeNegated,
-    CannotBeExists,
     VariableReuse,
     EmptyNcc,
     EmptyNestedNcc,
@@ -396,25 +392,15 @@ proof fn lemma_reuse_errors_exact(v: Seq<(u64, u64)>)
 // Structural diagnostics
 // ---------------------------------------------------------------------------
 
-pub open spec fn pattern_errors(p: PatternM, allow_negated: bool, allow_exists: bool) -> Seq<
-    ViolationM,
-> {
-    (if p.negated && !allow_negated {
-        seq![ViolationM::CannotBeNegated]
-    } else {
-        seq![]
-    }) + (if p.exists && !allow_exists {
-        seq![ViolationM::CannotBeExists]
-    } else {
-        seq![]
-    }) + reuse_errors(p.variable_slots@)
+pub open spec fn pattern_errors(p: PatternM) -> Seq<ViolationM> {
+    reuse_errors(p.variable_slots@)
 }
 
 pub open spec fn ncc_member_errors(c: CondM) -> Seq<ViolationM>
     decreases c, 1nat,
 {
     match c {
-        CondM::Pattern(p) => pattern_errors(p, true, false),
+        CondM::Pattern(p) => pattern_errors(p),
         CondM::Predicate { .. } => seq![],
         CondM::Ncc(inner) => if inner.len() == 0 {
             seq![ViolationM::EmptyNestedNcc]
@@ -436,7 +422,7 @@ pub open spec fn ncc_errors(s: Seq<CondM>) -> Seq<ViolationM>
 
 pub open spec fn top_member_errors(c: CondM) -> Seq<ViolationM> {
     match c {
-        CondM::Pattern(p) => pattern_errors(p, true, true),
+        CondM::Pattern(p) => pattern_errors(p),
         CondM::Predicate { .. } => seq![],
         CondM::Ncc(sub) => if sub.len() == 0 {
             seq![ViolationM::EmptyNcc]
@@ -470,23 +456,11 @@ proof fn lemma_size_member(s: Seq<CondM>, i: int)
 }
 
 /// Models `ReteCompiler::validate_pattern_structure` (compiler.rs:782).
-fn validate_pattern_structure(
-    pattern: &PatternM,
-    allow_negated: bool,
-    allow_exists: bool,
-    errors: &mut Vec<ViolationM>,
-)
+fn validate_pattern_structure(pattern: &PatternM, errors: &mut Vec<ViolationM>)
     ensures
-        final(errors)@ == old(errors)@ + pattern_errors(*pattern, allow_negated, allow_exists),
+        final(errors)@ == old(errors)@ + pattern_errors(*pattern),
 {
     let ghost base = errors@;
-    if pattern.negated && !allow_negated {
-        errors.push(ViolationM::CannotBeNegated);
-    }
-    if pattern.exists && !allow_exists {
-        errors.push(ViolationM::CannotBeExists);
-    }
-    let ghost flags = errors@;
     let mut variable_bindings: HashMapWithView<u64, u64> = HashMapWithView::new();
     let mut i: usize = 0;
     let ghost v = pattern.variable_slots@;
@@ -495,7 +469,7 @@ fn validate_pattern_structure(
             v == pattern.variable_slots@,
             i <= v.len(),
             variable_bindings@ == bindings(v.take(i as int)),
-            errors@ == flags + reuse_errors(v.take(i as int)),
+            errors@ == base + reuse_errors(v.take(i as int)),
         decreases v.len() - i,
     {
         let (var_sym, slot) = pattern.variable_slots[i];
@@ -518,12 +492,12 @@ fn validate_pattern_structure(
         }
         i += 1;
         proof {
-            assert(errors@ =~= flags + reuse_errors(v.take(i as int)));
+            assert(errors@ =~= base + reuse_errors(v.take(i as int)));
         }
     }
     proof {
         assert(v.take(v.len() as int) =~= v);
-        assert(errors@ =~= base + pattern_errors(*pattern, allow_negated, allow_exists));
+        assert(errors@ =~= base + pattern_errors(*pattern));
     }
 }
 
@@ -550,7 +524,7 @@ fn validate_ncc_conditions(subconditions: &Vec<CondM>, errors: &mut Vec<Violatio
         let ghost before = errors@;
         match &subconditions[idx] {
             CondM::Pattern(pattern) => {
-                validate_pattern_structure(pattern, true, false, errors);
+                validate_pattern_structure(pattern, errors);
             },
             CondM::Predicate { .. } => {},
             CondM::Ncc(inner) => {
@@ -763,7 +737,7 @@ fn validate_conditions(conditions: &Vec<CondM>) -> (r: Result<(), CompileErrorM>
         }
         match &conditions[condition_idx] {
             CondM::Pattern(pattern) => {
-                validate_pattern_structure(pattern, true, true, &mut errors);
+                validate_pattern_structure(pattern, &mut errors);
             },
             CondM::Predicate { .. } => {},
             CondM::Ncc(subconditions) => {
@@ -790,21 +764,17 @@ fn validate_conditions(conditions: &Vec<CondM>) -> (r: Result<(), CompileErrorM>
 // Declarative characterization of the structural diagnostics
 // ---------------------------------------------------------------------------
 
-/// A pattern needs no diagnostic: negation/exists only where allowed, and no
-/// variable bound at two different slots.
-pub open spec fn pattern_ok(p: PatternM, allow_negated: bool, allow_exists: bool) -> bool {
-    (!p.negated || allow_negated) && (!p.exists || allow_exists) && !reuses_variable(
-        p.variable_slots@,
-    )
+/// A pattern needs no diagnostic: no variable bound at two different slots.
+pub open spec fn pattern_ok(p: PatternM) -> bool {
+    !reuses_variable(p.variable_slots@)
 }
 
-/// Inside an NCC: patterns may be negated (forall desugaring) but not
-/// exists, and nested NCCs must be non-empty and well formed themselves.
+/// Inside an NCC: nested NCCs must be non-empty and well formed themselves.
 pub open spec fn ncc_member_ok(c: CondM) -> bool
     decreases c, 1nat,
 {
     match c {
-        CondM::Pattern(p) => pattern_ok(p, true, false),
+        CondM::Pattern(p) => pattern_ok(p),
         CondM::Predicate { .. } => true,
         CondM::Ncc(inner) => inner.len() > 0 && ncc_ok(inner@),
     }
@@ -816,11 +786,10 @@ pub open spec fn ncc_ok(s: Seq<CondM>) -> bool
     s.len() == 0 || (ncc_ok(s.drop_last()) && ncc_member_ok(s.last()))
 }
 
-/// At the top level: patterns may be negated or exists; NCCs must be
-/// non-empty and well formed.
+/// At the top level: NCCs must be non-empty and well formed.
 pub open spec fn top_member_ok(c: CondM) -> bool {
     match c {
-        CondM::Pattern(p) => pattern_ok(p, true, true),
+        CondM::Pattern(p) => pattern_ok(p),
         CondM::Predicate { .. } => true,
         CondM::Ncc(sub) => sub.len() > 0 && ncc_ok(sub@),
     }
@@ -843,13 +812,9 @@ pub open spec fn all_nccs_nonempty(s: Seq<CondM>) -> bool
     s.len() == 0 || (all_nccs_nonempty(s.drop_last()) && nccs_nonempty(s.last()))
 }
 
-proof fn lemma_pattern_errors_exact(p: PatternM, allow_negated: bool, allow_exists: bool)
+proof fn lemma_pattern_errors_exact(p: PatternM)
     ensures
-        (pattern_errors(p, allow_negated, allow_exists).len() == 0) == pattern_ok(
-            p,
-            allow_negated,
-            allow_exists,
-        ),
+        (pattern_errors(p).len() == 0) == pattern_ok(p),
 {
     lemma_reuse_errors_exact(p.variable_slots@);
 }
@@ -873,7 +838,7 @@ proof fn lemma_ncc_member_errors_exact(c: CondM)
     decreases c, 1nat,
 {
     match c {
-        CondM::Pattern(p) => lemma_pattern_errors_exact(p, true, false),
+        CondM::Pattern(p) => lemma_pattern_errors_exact(p),
         CondM::Predicate { .. } => {},
         CondM::Ncc(inner) => {
             if inner.len() > 0 {
@@ -894,7 +859,7 @@ proof fn lemma_top_errors_exact(s: Seq<CondM>)
         lemma_top_errors_exact(w);
         let c = s.last();
         match c {
-            CondM::Pattern(p) => lemma_pattern_errors_exact(p, true, true),
+            CondM::Pattern(p) => lemma_pattern_errors_exact(p),
             CondM::Predicate { .. } => {},
             CondM::Ncc(sub) => {
                 if sub.len() > 0 {
@@ -962,9 +927,9 @@ proof fn lemma_ncc_ok_forall(s: Seq<CondM>)
 /// modeled validator returns `Ok` exactly when the rule has at most 64
 /// condition nodes (counting nested NCC nodes and their contents), every
 /// pattern passes its test checks, every top-level NCC is non-empty, and
-/// every member of every NCC is a non-exists pattern, a predicate, or a
-/// non-empty NCC of the same kind, and no pattern binds one variable at two
-/// slots. Acceptance implies every NCC at every depth is non-empty.
+/// every member of every NCC is a pattern, a predicate, or a non-empty NCC of
+/// the same kind, and no pattern binds one variable at two slots. Acceptance
+/// implies every NCC at every depth is non-empty.
 proof fn theorem_validate_conditions_exact(conditions: Seq<CondM>, accepted: bool)
     requires
         accepted == (sizes(conditions) <= 64 && all_tests_ok(conditions) && top_errors(

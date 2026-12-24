@@ -1,0 +1,69 @@
+inner
+twice
+deep
+more
+retract
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #4 in rule inner
+      Of pattern #4 in rule middle
+      Of pattern #4 in rule tested
+      Of pattern #4 in rule last
+
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #4 in rule inner
+      Of pattern #4 in rule middle
+      Of pattern #4 in rule tested
+      Of pattern #4 in rule last
+
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #2 in rule none-for-all
+      Of pattern #2 in rule twice
+      Of pattern #3 in rule first
+
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #7 in rule deep
+
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #7 in rule deep
+
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #7 in rule deep
+
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #7 in rule deep
+
+f-0     (initial-fact)
+f-1     (limit 10)
+f-2     (on 1)
+f-3     (on 2)
+f-5     (reading n/a)
+f-6     (reading 12)
+For a total of 6 facts.
+retract the error
+retract the last
+last
+middle
+first
+none for all
+tested

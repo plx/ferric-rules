@@ -426,6 +426,9 @@ or a division by zero, has the effects that it has in CLIPS (`patterns/445_*`,
 - The fact does not match. If the test reads an earlier pattern, or is a test CE
   in the group, the error blocks a `not` as a match would, unless the `not` is the
   first condition of its rule. It does not support an `exists`.
+- A `not` or `exists` of one pattern, also inside another group, stops at the
+  match that decides, so a later fact cannot be an error there. Only the first
+  condition of a rule tests every fact.
 - When the match that blocks a `not` or supports an `exists` is retracted, a
   later fact can take its place, and there an error counts as a match for both.
 - The error ends what led to it. The rest of the actions does not run, with the

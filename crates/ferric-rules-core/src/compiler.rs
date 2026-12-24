@@ -593,13 +593,9 @@ impl ReteCompiler {
 
     fn validate_rule_patterns(patterns: &[CompilablePattern]) -> Result<(), CompileError> {
         let mut errors = Vec::new();
-        Self::validate_pattern_slice(
-            patterns,
-            |idx| format!("pattern {idx}"),
-            true,
-            true,
-            &mut errors,
-        );
+        for (idx, pattern) in patterns.iter().enumerate() {
+            Self::validate_pattern_structure(pattern, &format!("pattern {idx}"), &mut errors);
+        }
         Self::finish_validation(errors)
     }
 
@@ -632,7 +628,7 @@ impl ReteCompiler {
             match condition {
                 CompilableCondition::Pattern(pattern) => {
                     let context = format!("condition {condition_idx}");
-                    Self::validate_pattern_structure(pattern, &context, true, true, &mut errors);
+                    Self::validate_pattern_structure(pattern, &context, &mut errors);
                 }
                 CompilableCondition::Predicate { .. } => {}
                 CompilableCondition::Ncc(subconditions) => {
@@ -861,11 +857,7 @@ impl ReteCompiler {
             match subcondition {
                 CompilableCondition::Pattern(pattern) => {
                     let context = format!("{prefix} NCC subpattern {idx}");
-                    Self::validate_pattern_structure(
-                        pattern, &context,
-                        true, // Negated subpatterns in NCC are valid for forall(P, not(Q)) desugaring.
-                        false, errors,
-                    );
+                    Self::validate_pattern_structure(pattern, &context, errors);
                 }
                 CompilableCondition::Predicate { .. } => {}
                 CompilableCondition::Ncc(inner) => {
@@ -883,27 +875,6 @@ impl ReteCompiler {
         }
     }
 
-    fn validate_pattern_slice<F>(
-        patterns: &[CompilablePattern],
-        mut context_for: F,
-        allow_negated: bool,
-        allow_exists: bool,
-        errors: &mut Vec<PatternValidationError>,
-    ) where
-        F: FnMut(usize) -> String,
-    {
-        for (idx, pattern) in patterns.iter().enumerate() {
-            let context = context_for(idx);
-            Self::validate_pattern_structure(
-                pattern,
-                &context,
-                allow_negated,
-                allow_exists,
-                errors,
-            );
-        }
-    }
-
     fn finish_validation(errors: Vec<PatternValidationError>) -> Result<(), CompileError> {
         if errors.is_empty() {
             Ok(())
@@ -912,21 +883,11 @@ impl ReteCompiler {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn validate_pattern_structure(
         pattern: &CompilablePattern,
         context: &str,
-        allow_negated: bool,
-        allow_exists: bool,
         errors: &mut Vec<PatternValidationError>,
     ) {
-        if pattern.negated && !allow_negated {
-            Self::push_unsupported_structure_error(errors, format!("{context} cannot be negated"));
-        }
-        if pattern.exists && !allow_exists {
-            Self::push_unsupported_structure_error(errors, format!("{context} cannot be exists"));
-        }
-
         let mut variable_bindings: HashMap<Symbol, SlotIndex> = HashMap::default();
         for &(slot, var_sym) in &pattern.variable_slots {
             if let Some(previous_slot) = variable_bindings.insert(var_sym, slot) {
