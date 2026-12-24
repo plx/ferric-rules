@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1790
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1805
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -961,14 +961,6 @@ An action that exceeds the [limit on partial matches](#limit-on-partial-matches)
 the host has set one, is the exception: it empties the agenda, and the engine must be
 reset or cleared.
 
-Ferric leaves out the failing action, while CLIPS 6.30 completes it with a substitute
-value for what failed before it stops the rule. In CLIPS,
-`(modify ?f (tags (delete$ ?tags 1 5)))` with only two tags empties the slot, an
-`assert` still adds its fact, an ordered one without any fields, and a `bind` still sets
-its global. In Ferric the facts and the global stay as they were. Only a `bind` of a
-global to several values, of which one fails, sets it to `()` as in CLIPS. See
-[`(reset)`](#semantics) for facts of a `deffacts`.
-
 An action error does not set the engine's persistent halt flag. `step()` still
 returns the processed activation and exposes the diagnostic without consuming
 the next activation.
@@ -984,6 +976,7 @@ one with the error. With `(deffunction half (?x) (/ ?x 2))`:
 |--------|------------|--------|
 | `(assert (total 1 (half x)))` | asserts `(total)` | asserts nothing |
 | `(modify ?f (a (half x)))` | replaces the fact with one that has `(a FALSE)` | keeps the fact |
+| `(modify ?f (tags (delete$ ?tags 1 5)))`, two tags | empties the slot | keeps the fact |
 | `(bind ?*g* (half x))` | sets the global to `FALSE` | keeps its value |
 
 In CLIPS, an ordered fact or multislot loses all of its fields if one of them is an
