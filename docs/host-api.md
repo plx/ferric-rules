@@ -77,6 +77,9 @@ bindings have the same option and report the error in their own way:
 | Node | `maxPartialMatches` | `FerricResourceLimitError` |
 | Python | `max_partial_matches` | `FerricResourceLimitError` |
 
+`ferric_engine_new_with_source_config` returns no error code. C hosts that need one
+load the source into an engine from `ferric_engine_new_with_config` and reset it.
+
 This is a deliberate API break: `Engine::assert` accepts an owned `HostFact`,
 not an arbitrary core `Fact`; use `assert_ordered` or `assert_template_slots`
 for new facts. Use `()` for empty ordered fields. Template slot/value pairs

@@ -342,8 +342,9 @@ typedef struct FerricConfig {
     // Raw `FerricConflictStrategy` discriminant.
     uint32_t strategy;
     uintptr_t max_call_depth;
-    // Maximum number of partial matches (tokens and activations) held at a
-    // time, or 0 for no limit. See `FERRIC_ERROR_RESOURCE_LIMIT`.
+    // Maximum number of partial matches (tokens, activations, and facts listed
+    // at a `not` or `exists`) held at a time, or 0 for no limit. See
+    // `FERRIC_ERROR_RESOURCE_LIMIT`.
     uintptr_t max_partial_matches;
 } FerricConfig;
 
@@ -1040,6 +1041,9 @@ struct FerricEngine *ferric_engine_new_with_source(const char * FERRIC_NULL_TERM
 //
 // If `config` is null, defaults are used.
 // Returns null on parse/compile error (sets global error message).
+// There is no error code: to tell an exceeded `max_partial_matches` from other
+// errors, load the source into an engine from `ferric_engine_new_with_config`
+// and reset it.
 //
 // # Safety
 //

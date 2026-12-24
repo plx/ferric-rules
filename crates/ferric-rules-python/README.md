@@ -90,11 +90,13 @@ builds need at least the ordinary Rust 2 MiB stack for the tested runtime paths.
 Arbitrarily tiny host thread stacks are unsupported.
 
 `Engine(max_partial_matches=...)` and `Engine.from_source(source,
-max_partial_matches=...)` limit the partial matches (tokens and activations) the
-engine holds at a time, from 1 through 4,294,967,295; `None`, the default, sets no
-limit. An operation that exceeds the limit raises `FerricResourceLimitError`, and
-so does every later one that matches or runs until `reset()` succeeds or
-`clear()` is called. Set a limit when others write the rules or the facts.
+max_partial_matches=...)` limit the partial matches (tokens, activations, and
+facts listed at a `not` or `exists`) the engine holds at a time, from 1 through
+4,294,967,295; `None`, the default, sets no limit. An operation that exceeds the
+limit raises `FerricResourceLimitError`, and so does every later one that matches
+or runs until `reset()` succeeds or `clear()` is called. Set a limit when others
+write the rules or the facts. It does not count the facts themselves, or bound the
+time that matching takes.
 
 Snapshots use the versioned CBOR envelope by default. `Format.JSON` is also
 available (for debugging and inspection) inside the same envelope. Inputs are

@@ -214,10 +214,11 @@ export interface EngineOptions {
   /** Requested function call depth, integer 0..=4294967295. Default: 64; effective maximum is 32. Zero disallows user-function calls. */
   maxCallDepth?: number;
   /**
-   * Maximum number of partial matches (tokens and activations) held at a time,
-   * integer 1..=4294967295. Default: no limit. An operation that exceeds it
-   * throws {@link FerricResourceLimitError}, as do later ones until a
-   * successful reset or a clear.
+   * Maximum number of partial matches (tokens, activations, and facts listed at
+   * a `not` or `exists`) held at a time, integer 1..=4294967295. Default: no
+   * limit. An operation that exceeds it throws
+   * {@link FerricResourceLimitError}, as do later ones until a successful reset
+   * or a clear.
    */
   maxPartialMatches?: number;
 }

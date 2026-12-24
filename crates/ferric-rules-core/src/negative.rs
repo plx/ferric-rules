@@ -215,6 +215,18 @@ impl NegativeMemory {
         self.blocked.is_empty() && self.fact_to_blocked.is_empty() && self.unblocked.is_empty()
     }
 
+    /// Get the number of facts that block a parent token.
+    pub(crate) fn blocker_count(&self, parent_token_id: TokenId) -> usize {
+        self.blocked
+            .get(&parent_token_id)
+            .map_or(0, OrderedSet::len)
+    }
+
+    /// Get the number of blockers of all parent tokens.
+    pub(crate) fn listed_facts(&self) -> usize {
+        self.blocked.values().map(OrderedSet::len).sum()
+    }
+
     /// Get the number of blocked parent tokens.
     #[must_use]
     pub fn blocked_count(&self) -> usize {

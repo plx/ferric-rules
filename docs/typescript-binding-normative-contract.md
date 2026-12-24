@@ -528,7 +528,8 @@ The following classes `MUST` exist and be constructible in JS:
 
 `FerricResourceLimitError` `MUST` use code `FERRIC_RESOURCE_LIMIT`. It reports that
 an operation exceeded `maxPartialMatches`, or that an earlier one did and neither a
-successful `reset()` nor a `clear()` has followed.
+successful `reset()` nor a `clear()` has followed. It `MUST` take precedence over
+the other errors of the same load.
 
 `EnginePoolQueueFullError` `MUST` extend `FerricError`, set `name` to
 `EnginePoolQueueFullError`, set `code` to `FERRIC_POOL_QUEUE_FULL`, and use the

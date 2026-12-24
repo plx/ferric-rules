@@ -2406,6 +2406,40 @@ mod tests {
         unlimited.load_str(&row).unwrap();
     }
 
+    #[test]
+    fn a_restored_engine_counts_the_facts_that_block_or_support_a_match() {
+        let mut config = EngineConfig::utf8();
+        config.max_partial_matches = NonZeroUsize::new(32);
+        let mut original = Engine::with_rules_config(
+            "(defrule blocked (a ?) (not (b ?)) =>)
+             (defrule supported (exists (b ?)) (never) =>)
+             (deffacts d (b 1) (b 2) (b 3) (a 1) (a 2) (a 3))",
+            config,
+        )
+        .unwrap();
+        // Three tokens, one behind the exists, and 9 + 3 listed facts.
+        assert_eq!(original.rete.partial_matches(), 16);
+        for &format in SerializationFormat::ALL {
+            let bytes = original.serialize(format).unwrap();
+            let mut restored = Engine::deserialize(&bytes, format).unwrap();
+            assert_eq!(restored.rete.partial_matches(), 16);
+            restored
+                .load_str("(assert (b 4) (b 5) (b 6) (b 7))")
+                .unwrap();
+            assert_eq!(restored.rete.partial_matches(), 32);
+            restored.debug_assert_consistency();
+            restored.load_str("(assert (b 8))").unwrap_err();
+            restored.reset().unwrap();
+            assert_eq!(restored.rete.partial_matches(), 16);
+        }
+        original.eval_str("(retract 1)").unwrap();
+        assert_eq!(original.rete.partial_matches(), 12);
+        let too_many = alter_state(&original, |state| {
+            state["config"]["max_partial_matches"] = serde_json::json!(11);
+        });
+        assert!(matches!(too_many, Err(SerializationError::InvalidState(_))));
+    }
+
     fn verify_split_resume_after_reset(mut engine: Engine) {
         assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 9);
         assert!(matches!(engine.get_global("seen"), Some(Value::Integer(9))));

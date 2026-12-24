@@ -289,6 +289,32 @@ test("requested recursion limits retain the effective 32-call native ceiling", (
   }
 });
 
+test("maxPartialMatches precedes the other errors of a load", () => {
+  const definitions = `
+    (defrule pair (a ?) (b ?) =>)
+    (deffunction boom () (assert (a 1) (a 2) (b 1)) 1)`;
+  for (const source of [
+    "(defrule bad => (nofn)) (assert (a 1) (a 2) (b 1))",
+    "(assert (c (boom)))",
+    "(defglobal ?*g* = (boom))",
+  ]) {
+    const engine = Engine.fromSource(definitions, { maxPartialMatches: 4 });
+    try {
+      assert.throws(
+        () => engine.load(source),
+        (error: unknown) => {
+          assert.ok(error instanceof FerricResourceLimitError);
+          assert.equal(error.message.includes("nofn"), source.includes("nofn"));
+          return true;
+        },
+      );
+      assert.throws(() => engine.run(), FerricResourceLimitError);
+    } finally {
+      engine.close();
+    }
+  }
+});
+
 test("maxPartialMatches stops an engine until a reset", () => {
   for (const maxPartialMatches of [0, -1, 1.5, 2 ** 32, NaN]) {
     assert.throws(() => new Engine({ maxPartialMatches }), /maxPartialMatches.*integer/);

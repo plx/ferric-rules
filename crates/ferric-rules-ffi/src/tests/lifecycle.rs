@@ -69,6 +69,18 @@ fn a_limit_on_partial_matches_stops_the_engine_until_a_reset() {
         assert_eq!(load("(assert (a 1) (b 1))"), FerricError::Ok);
         assert_eq!(ferric_engine_run(engine, -1, &mut fired), FerricError::Ok);
         assert_eq!(fired, 1);
+        // Neither an error before it nor the construct around it hides the limit.
+        let function = "(deffunction boom () (assert (a 1) (a 2) (b 1)) 1)";
+        assert_eq!(load(function), FerricError::Ok);
+        for source in [
+            "(defrule bad => (nofn)) (assert (a 1) (a 2) (b 1))",
+            "(assert (c (boom)))",
+            "(defglobal ?*g* = (boom))",
+            "(defrule late (declare (salience (boom))) (a ?) =>)",
+        ] {
+            assert_eq!(ferric_engine_reset(engine), FerricError::Ok);
+            assert_eq!(load(source), FerricError::ResourceLimit, "{source}");
+        }
         ferric_engine_free(engine);
     }
 }

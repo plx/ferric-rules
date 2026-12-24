@@ -770,7 +770,7 @@ let _engine = Engine::new(EngineConfig::ascii().with_strategy(ConflictResolution
 let mut cfg = EngineConfig::utf8();
 cfg.max_call_depth = 256;
 cfg.max_action_loop_iterations = 10_000;
-// Stop matching before it can take all memory. There is no limit by default.
+// Limit the memory that matching can take. There is no limit by default.
 cfg.max_partial_matches = NonZeroUsize::new(1_000_000);
 let _engine = Engine::new(cfg);
 ```
@@ -783,15 +783,17 @@ or an empty/descending count range costs nothing. Exhaustion stops the
 activation with `EvalError::ActionIterationLimit`; the default is 1,000,000.
 
 `max_partial_matches` limits what the match network holds at a time: one for
-each condition that a partial match has passed and one for each activation. A few
-conditions that share no variable, or a pattern with several multifields, can
-match in more ways than fit in memory. As in CLIPS, nothing limits that by
-default, so **set a limit if others write the rules or the facts**. An operation
-that exceeds it returns `EngineError::PartialMatchLimit` (or a `LoadError`, or an
-action diagnostic if a rule did it). The engine then has an empty agenda and
-refuses to match or run until `reset()` succeeds or you call `clear()`; you can
-still read its facts. Each partial match takes a few hundred bytes, and more if it
-binds multifields. See
+each condition that a partial match has passed, one for each activation, and one
+for each fact that a `not` or `exists` lists for a partial match. A few conditions
+that share no variable, or a pattern with several multifields, can match in more
+ways than fit in memory. As in CLIPS, nothing limits that by default, so **set a
+limit if others write the rules or the facts**. It does not count the facts
+themselves, or bound the time that matching takes. An operation that exceeds it
+returns `EngineError::PartialMatchLimit` (or a `LoadError`, or an action
+diagnostic if a rule did it). The engine then has an empty agenda and refuses to
+match or run until `reset()` succeeds or you call `clear()`; you can still read its
+facts. A partial match takes a few hundred bytes, and more if it binds
+multifields. See
 [Limit on partial matches](compatibility.md#limit-on-partial-matches).
 
 Available strategies are `Depth` (default), `Breadth`, `Lex`, and `Mea`.

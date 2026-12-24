@@ -1150,16 +1150,23 @@ three patterns that share no variable match in a billion. CLIPS 6.30 sets no lim
 and runs out of memory. Ferric does the same by default.
 
 `EngineConfig::max_partial_matches` sets one, for hosts that let others write the
-rules or the facts. It counts what the match network holds at a time: one for each
-condition that a partial match has passed, and one for each activation on the
-agenda. An activation of a rule with two patterns therefore takes three. An
-operation that needs more than the limit stops there, whether it asserts or
+rules or the facts. It counts what the match network holds at a time:
+
+- one for each condition that a partial match has passed, and one for each
+  activation on the agenda, so that an activation of a rule with two patterns takes
+  three;
+- one for each fact that a `not` or `exists` lists for a partial match. CLIPS keeps
+  only the first fact that matches there, but Ferric lists all of them: 1,000 `(a)`
+  and 1,000 `(b)` facts take 1,001,000 at `(a ?) (not (b ?))`.
+
+An operation that needs more than the limit stops there, whether it asserts or
 retracts a fact, defines a rule, resets the engine or fires a rule:
 
 - `Engine` methods return `EngineError::PartialMatchLimit`. Loading returns
   `LoadError::PartialMatchLimit` for a rule that exceeds the limit with the present
-  facts, and wraps the engine error for an assertion. It does not go on to the
-  forms after that.
+  facts, and wraps the engine error in anything else, such as an assertion or a
+  function that an initializer calls. This error comes first, even if the load
+  collected others before. The load does not go on to the forms after that.
 - In an RHS, the action fails with `EvalError::PartialMatchLimit`, and the run ends
   with `HaltReason::ActionError`.
 - The engine discards all its partial matches, so the agenda is empty. Facts and
@@ -1171,8 +1178,9 @@ retracts a fact, defines a rule, resets the engine or fires a rule:
   be read, and constructs removed. `reset` and `clear` make the engine usable again,
   unless the reset exceeds the limit too.
 
-The limit does not count the facts, nor the list of matching facts that each partial
-match keeps at a `not` or `exists`. It does not bound the time that matching takes.
+The limit does not count the facts themselves. It does not bound the time that
+matching takes either: a pattern can try and reject any number of ways to split a
+fact without a partial match.
 
 The snapshot validator allows compiled NCC dependency depth up to eight. Each
 `exists` compiles to a double negation, so this covers every rule within the

@@ -235,6 +235,147 @@ fn a_rule_that_exceeds_the_limit_is_not_defined() {
 }
 
 #[test]
+fn a_load_that_exceeds_the_limit_names_it_first() {
+    // An expression that exceeds the limit also makes its construct fail, which
+    // is the second error.
+    let expected = "the limit of 12 partial matches was exceeded";
+    for (form, reported) in [
+        ("(assert (b 1) (b 2) (b 3) (b 4))", 1),
+        ("(assert (z (boom)))", 2),
+        ("(defglobal ?*g* = (boom))", 2),
+        ("(defrule s (declare (salience (boom))) (zz) =>)", 2),
+        ("(deftemplate q (slot v (default (boom))))", 2),
+        ("(defrule c2 (a ?) (a ?) (a ?) =>)", 1),
+    ] {
+        for (before, errors_before) in [("", 0), ("(defrule bad => (nofn)) ", 1)] {
+            let mut engine = limited(12);
+            engine
+                .load_str(
+                    "(defrule cross (a ?x) (b ?y) =>)
+                     (deffunction boom () (assert (b 1) (b 2) (b 3) (b 4)) 5)
+                     (assert (a 1) (a 2) (a 3))",
+                )
+                .unwrap();
+            let source = format!("{before}{form} (defrule never =>)");
+            let errors = engine.load_str(&source).unwrap_err();
+            assert_eq!(errors.len(), errors_before + reported, "{form}: {errors:?}");
+            match &errors[0] {
+                LoadError::PartialMatchLimit {
+                    rule, limit: 12, ..
+                } => assert_eq!(rule, "c2"),
+                LoadError::Engine(error) => assert!(is_limit(error, 12), "{form}: {errors:?}"),
+                _ => panic!("{form}: {errors:?}"),
+            }
+            // The others still say what failed.
+            if errors_before == 1 {
+                assert!(errors[1].to_string().contains("nofn"), "{errors:?}");
+            }
+            if reported == 2 {
+                let last = errors.last().unwrap();
+                assert!(!matches!(last, LoadError::Engine(_)), "{errors:?}");
+                assert!(last.to_string().contains(expected), "{errors:?}");
+            }
+            assert_eq!(engine.rules().len(), 1, "{form}");
+            assert_stopped(&mut engine, 12);
+            engine.reset().unwrap();
+        }
+    }
+}
+
+/// A `not` or `exists` lists every fact that matches a partial match, which
+/// takes as much memory as a join of the two.
+#[test]
+fn facts_that_block_or_support_a_match_count() {
+    let engine = |conditions: &str, order: [&str; 2], limit| {
+        let mut engine = limited(limit);
+        let source = format!("(defrule r {conditions} => (printout t fired crlf))");
+        engine.load_str(&source).unwrap();
+        engine.reset().unwrap();
+        let mut result = Ok(());
+        for relation in order {
+            for number in 0..10_i64 {
+                result = result.and_then(|()| {
+                    let asserted = engine.assert_ordered(relation, number);
+                    assert_consistent(&engine);
+                    asserted.map(drop)
+                });
+            }
+        }
+        (engine, result)
+    };
+    for (conditions, needed) in [
+        // Ten tokens with ten facts each.
+        ("(a ?) (not (b ?))", 110),
+        // Each token also has a pass-through token and an activation.
+        ("(a ?) (exists (b ?))", 130),
+        // All ten facts match the empty prefix, which is no token to count.
+        ("(not (b ?)) (a ?)", 10),
+        ("(exists (b ?)) (a ?)", 31),
+    ] {
+        for order in [["a", "b"], ["b", "a"]] {
+            // A fact is listed before the pass-through that it retracts goes.
+            let enough = needed + 22;
+            let (mut limited, result) = engine(conditions, order, enough);
+            result.unwrap_or_else(|error| panic!("{conditions}: {error}"));
+            assert_eq!(limited.rete().partial_matches(), needed, "{conditions}");
+
+            let (mut stopped, result) = engine(conditions, order, needed - 1);
+            assert!(is_limit(&result.unwrap_err(), needed - 1), "{conditions}");
+            assert_stopped(&mut stopped, needed - 1);
+
+            // Room comes back with a reset, with retractions and with the rule.
+            limited.reset().unwrap();
+            assert_consistent(&limited);
+            limited
+                .load_str("(assert (b 1) (b 2) (a 1) (a 2))")
+                .unwrap();
+            let facts: Vec<_> = limited.facts().unwrap().map(|(fact, _)| fact).collect();
+            for fact in facts {
+                limited.retract(fact).unwrap();
+                assert_consistent(&limited);
+            }
+            let left = usize::from(conditions.starts_with("(not"));
+            assert_eq!(limited.rete().partial_matches(), left, "{conditions}");
+            limited.load_str("(assert (a 1) (b 1) (b 2))").unwrap();
+            limited.eval_str("(undefrule r)").unwrap();
+            assert_eq!(limited.rete().partial_matches(), 0, "{conditions}");
+            assert_consistent(&limited);
+        }
+    }
+}
+
+/// A `not` or `exists` that starts a rule is matched last in a reset, but a
+/// fact that an initializer asserts before then reaches it at once.
+#[test]
+fn facts_listed_before_a_reset_matches_every_rule_count_once() {
+    let mut engine = limited(20);
+    engine
+        .load_str(
+            "(deffunction early () (assert (a 1) (a 2) (a 3)) 1)
+             (defglobal ?*g* = 0)
+             (defrule blocked (not (a ?)) =>)
+             (defrule supported (exists (a ?)) =>)
+             (defglobal ?*g* = (early))",
+        )
+        .unwrap();
+    for _ in 0..2 {
+        engine.reset().unwrap();
+        assert_eq!(engine.fact_count(), 3);
+        // Three blockers, three supports, and the match of `supported`.
+        assert_eq!(engine.rete().partial_matches(), 8);
+        assert_consistent(&engine);
+    }
+    let facts = engine.find_facts("a").unwrap();
+    let facts: Vec<_> = facts.into_iter().map(|(fact, _)| fact).collect();
+    for fact in facts {
+        engine.retract(fact).unwrap();
+    }
+    // The match of `blocked`.
+    assert_eq!(engine.rete().partial_matches(), 2);
+    assert_consistent(&engine);
+}
+
+#[test]
 fn a_retraction_stops_at_the_limit() {
     for conditions in [
         "(not (stop)) (a ?) (b ?)",

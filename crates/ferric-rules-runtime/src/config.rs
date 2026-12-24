@@ -38,12 +38,14 @@ pub struct EngineConfig {
     )]
     pub max_action_loop_iterations: usize,
     /// Maximum number of partial matches held at a time, counted as the tokens
-    /// of the match network and the activations on the agenda. `None`, the
-    /// default, sets no limit, like CLIPS.
+    /// of the match network, the activations on the agenda, and the facts that a
+    /// `not` or `exists` lists for a token. `None`, the default, sets no limit,
+    /// like CLIPS.
     ///
     /// A few conditions can match in more ways than fit in memory: three
     /// patterns that share no variable match a thousand facts each in a billion
-    /// ways. Set a limit if others write the rules or the facts.
+    /// ways. Set a limit if others write the rules or the facts. It does not
+    /// count the facts themselves, or bound the time that matching takes.
     ///
     /// An operation that needs more partial matches reports
     /// [`EngineError::PartialMatchLimit`](crate::EngineError::PartialMatchLimit)

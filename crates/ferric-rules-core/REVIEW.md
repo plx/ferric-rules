@@ -114,7 +114,10 @@ regressions, and they rarely show up in a small test.
   enter the network, such as `Arriving::splits`, stays in proportion to the
   tokens.
 - **The limit on partial matches.** Tokens and activations are only created after
-  `admits_partial_match`, in `store_token` and at terminals. When it refuses, the
+  `admits_partial_match`, in `store_token` and at terminals. The facts that a
+  negative or exists memory lists take as much memory, so they are only added
+  after `admits_listed_facts`, and `release_listed_facts` follows every way in
+  which they go; `validate_consistency` compares the count. When either refuses, the
   network drops all its matches, so whatever is still propagating must find its
   token gone and end: nothing may create or index state for a token it no longer
   finds. Without a limit the check is one branch.

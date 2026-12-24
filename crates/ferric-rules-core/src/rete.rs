@@ -423,6 +423,10 @@ pub struct ReteNetwork {
     /// See [`Self::partial_match_limit_exceeded`].
     #[cfg_attr(feature = "serde", serde(skip, default))]
     partial_match_limit_exceeded: bool,
+    /// How many facts the negative and exists memories list for their partial
+    /// matches. Only kept while there is a limit.
+    #[cfg_attr(feature = "serde", serde(skip, default))]
+    listed_facts: usize,
 }
 
 impl ReteNetwork {
@@ -457,6 +461,7 @@ impl ReteNetwork {
             unprimed: OrderedSet::default(),
             partial_match_limit: None,
             partial_match_limit_exceeded: false,
+            listed_facts: 0,
         };
         rete.seed_root_token();
         rete
@@ -464,6 +469,8 @@ impl ReteNetwork {
 
     /// Bound the partial matches that the network holds at a time: its tokens,
     /// without the one that stands for the empty LHS prefix, and activations.
+    /// A negative or exists node lists all facts that match a token, which can
+    /// take as much memory as a join would, so each of those counts as well.
     /// `None` lifts the bound.
     ///
     /// An operation that would exceed the limit does not say so. Ask
@@ -473,6 +480,10 @@ impl ReteNetwork {
     /// core network.
     pub fn set_partial_match_limit(&mut self, limit: Option<NonZeroUsize>) {
         self.partial_match_limit = limit;
+        self.listed_facts = match limit {
+            Some(_) => self.beta.listed_facts(),
+            None => 0,
+        };
     }
 
     /// Whether an operation needed more partial matches than the limit allows.
@@ -484,26 +495,57 @@ impl ReteNetwork {
         self.partial_match_limit_exceeded
     }
 
-    /// The tokens and activations that count towards the limit.
+    /// What counts towards the limit: tokens, activations and, while there is a
+    /// limit, the facts that negative and exists nodes list for a token.
     #[must_use]
     pub fn partial_matches(&self) -> usize {
         // The token of the empty LHS prefix is always there.
-        (self.token_store.len() + self.agenda.len()).saturating_sub(1)
+        (self.token_store.len() + self.agenda.len() + self.listed_facts).saturating_sub(1)
     }
 
     /// Whether there is room for one more token or activation.
     #[inline]
     fn admits_partial_match(&mut self) -> bool {
-        match self.partial_match_limit {
-            None => true,
-            Some(limit) => {
-                let admitted =
-                    !self.partial_match_limit_exceeded && self.partial_matches() < limit.get();
-                if !admitted {
-                    self.drop_partial_matches();
-                }
-                admitted
-            }
+        self.partial_match_limit.is_none() || self.admits_under_limit(1)
+    }
+
+    /// Whether a negative or exists node may list `count` facts for a token, of
+    /// which it lists `known` already: those that reached a node before it was
+    /// primed. If so, the new ones count from now on.
+    #[inline]
+    fn admits_listed_facts(
+        &mut self,
+        count: usize,
+        known: impl FnOnce(&BetaNetwork) -> Option<usize>,
+    ) -> bool {
+        if self.partial_match_limit.is_none() {
+            return true;
+        }
+        let added = count.saturating_sub(known(&self.beta).unwrap_or(0));
+        let admitted = self.admits_under_limit(added);
+        if admitted {
+            self.listed_facts += added;
+        }
+        admitted
+    }
+
+    fn admits_under_limit(&mut self, count: usize) -> bool {
+        let room = self
+            .partial_match_limit
+            .map_or(usize::MAX, NonZeroUsize::get)
+            .saturating_sub(self.partial_matches());
+        let admitted = !self.partial_match_limit_exceeded && count <= room;
+        if !admitted {
+            self.drop_partial_matches();
+        }
+        admitted
+    }
+
+    /// Stop counting facts that a negative or exists node no longer lists.
+    #[inline]
+    fn release_listed_facts(&mut self, count: usize) {
+        if self.partial_match_limit.is_some() {
+            self.listed_facts = self.listed_facts.saturating_sub(count);
         }
     }
 
@@ -518,6 +560,7 @@ impl ReteNetwork {
         self.token_store = TokenStore::new();
         self.beta.clear_all_runtime();
         self.agenda.renew();
+        self.listed_facts = 0;
         self.next_block_order = 0;
     }
 
@@ -804,6 +847,10 @@ impl ReteNetwork {
             .collect();
         for node in &stale {
             self.unprimed.remove(node);
+        }
+        if self.partial_match_limit.is_some() {
+            let dropped = self.beta.listed_facts_outside(&retained);
+            self.release_listed_facts(dropped);
         }
         let alpha_memories = self.beta.retain_nodes(&retained);
         let mapping = self.alpha.retain_memories(&alpha_memories, &removed);
@@ -1118,6 +1165,10 @@ impl ReteNetwork {
             }
         }
 
+        crate::snapshot::require!(
+            self.partial_match_limit.is_none() || self.listed_facts == self.beta.listed_facts(),
+            "miscounted the facts at negative and exists nodes"
+        );
         if self.partial_match_limit_exceeded {
             crate::snapshot::require!(
                 self.token_store.is_empty() && self.agenda.is_empty(),
@@ -1666,6 +1717,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         self.alpha.clear_all_memories();
         self.token_store.clear();
         self.beta.clear_all_runtime();
+        self.listed_facts = 0;
         self.next_block_order = 0;
         // Only a host that panicked during a drive leaves a batch behind.
         self.pending_ncc_results = None;
@@ -2384,7 +2436,12 @@ impl<H: MatchHost> NetworkDrive<H> {
 
             // Propagate to children
             self.propagate_token(pt_id, &children);
-        } else {
+        } else if self.admits_listed_facts(blocking_facts.len(), |beta| {
+            Some(
+                beta.get_neg_memory(neg_memory_id)?
+                    .blocker_count(parent_token_id),
+            )
+        }) {
             // Candidate facts are oldest first. Only the chosen first support
             // owns a block-list position; later supports remain for migration.
             let order = self.allocate_block_order();
@@ -2463,7 +2520,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         let (beta_memory_id, neg_memory_id) = (*memory, *neg_memory);
         // Unblocking elsewhere while an earlier parent is blocked can remove
         // a later one.
-        if self.token_store.get(parent_token_id).is_none() {
+        if self.token_store.get(parent_token_id).is_none() || !self.admits_listed_facts(1, |_| None)
+        {
             return;
         }
         let passthrough_id = self
@@ -2533,6 +2591,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                             } else {
                                 // Nonprimary removal leaves its current block-list position intact.
                                 memory.remove_blocker(parent, fact_id, 0);
+                                self.release_listed_facts(1);
                             }
                         }
                     }
@@ -2645,6 +2704,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             .get_neg_memory_mut(neg_memory)
             .expect("existing negative memory")
             .remove_blocker(parent, fact_id, order);
+        self.release_listed_facts(1);
         if !unblocked {
             return;
         }
@@ -2706,6 +2766,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         {
             return;
         }
+        let limited = self.partial_match_limit.is_some();
         let Some(children) = self
             .beta
             .get_node(owner)
@@ -2719,7 +2780,13 @@ impl<H: MatchHost> NetworkDrive<H> {
                 Some(BetaNode::Negative { neg_memory, .. }) => {
                     let memory = *neg_memory;
                     if let Some(memory) = self.beta.get_neg_memory_mut(memory) {
+                        let blockers = if limited {
+                            memory.blocker_count(token_id)
+                        } else {
+                            0
+                        };
                         memory.remove_parent_token(token_id);
+                        self.release_listed_facts(blockers);
                     }
                 }
                 Some(BetaNode::Ncc { ncc_memory, .. }) => {
@@ -2731,7 +2798,13 @@ impl<H: MatchHost> NetworkDrive<H> {
                 Some(BetaNode::Exists { exists_memory, .. }) => {
                     let memory = *exists_memory;
                     if let Some(memory) = self.beta.get_exists_memory_mut(memory) {
+                        let supports = if limited {
+                            memory.support_count(token_id)
+                        } else {
+                            0
+                        };
                         memory.remove_parent_token(token_id);
+                        self.release_listed_facts(supports);
                     }
                 }
                 _ => {}
@@ -3206,6 +3279,14 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
 
         // Record support in exists memory
+        if !self.admits_listed_facts(supporting_facts.len(), |beta| {
+            Some(
+                beta.get_exists_memory(exists_memory_id)?
+                    .support_count(parent_token_id),
+            )
+        }) {
+            return;
+        }
         if let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) {
             for &fact_id in &supporting_facts {
                 exists_mem.add_support(parent_token_id, fact_id);
@@ -3261,7 +3342,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let exists_memory_id = *exists_memory;
         // An earlier parent's propagation can remove a later one.
-        if self.token_store.get(parent_token_id).is_none() {
+        if self.token_store.get(parent_token_id).is_none() || !self.admits_listed_facts(1, |_| None)
+        {
             return;
         }
         let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) else {
@@ -3327,11 +3409,16 @@ impl<H: MatchHost> NetworkDrive<H> {
             return;
         };
         let (new_count, was_removed) = exists_mem.remove_support(parent_token_id, fact_id);
-        if was_removed && new_count == 0 {
-            // Support count went N→0: retract pass-through
-            if let Some(passthrough_id) = exists_mem.remove_satisfied(parent_token_id) {
-                self.retract_token_cascade(passthrough_id, beta_memory_id);
-            }
+        if !was_removed {
+            return;
+        }
+        // Support count went N→0: retract pass-through
+        let passthrough = (new_count == 0)
+            .then(|| exists_mem.remove_satisfied(parent_token_id))
+            .flatten();
+        self.release_listed_facts(1);
+        if let Some(passthrough_id) = passthrough {
+            self.retract_token_cascade(passthrough_id, beta_memory_id);
         }
     }
 

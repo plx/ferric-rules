@@ -97,6 +97,29 @@ def test_partial_match_limit_stops_the_engine_until_a_reset():
 
 
 @pytest.mark.parametrize(
+    "source",
+    [
+        "(defrule bad => (nofn)) (assert (a 1) (a 2) (b 1))",
+        "(defrule bad => (nofn)) (defrule every (a ?) (a ?) (a ?) (a ?) =>)",
+        "(assert (c (boom)))",
+        "(defglobal ?*g* = (boom))",
+    ],
+)
+def test_partial_match_limit_precedes_the_other_errors_of_a_load(source):
+    definitions = """
+        (defrule pair (a ?) (b ?) =>)
+        (deffunction boom () (assert (a 1) (a 2) (b 1)) 1)
+        (deffacts d (a 1))"""
+    with ferric.Engine.from_source(definitions, max_partial_matches=4) as engine:
+        with pytest.raises(ferric.FerricResourceLimitError) as raised:
+            engine.load(source)
+        # The other errors are still in the message.
+        assert ("nofn" in str(raised.value)) == ("nofn" in source)
+        with pytest.raises(ferric.FerricResourceLimitError):
+            engine.run()
+
+
+@pytest.mark.parametrize(
     "source,exception,message",
     [
         ("(defrule incomplete", ferric.FerricParseError, "unclosed parenthesis"),

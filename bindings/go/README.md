@@ -38,11 +38,13 @@ for parallel work, create one `Engine` per goroutine. See the package examples
 - `RunWithLimit` accepts zero for unlimited work and positive limits. Negative
   limits return a typed `InvalidArgumentError` before running.
 - `Step` fires at most one activation and reports whether a rule fired.
-- `WithMaxPartialMatches` limits the partial matches (tokens and activations)
-  held at a time; there is no limit without it. An operation that exceeds the
-  limit fails with `ErrResourceLimit`, and so does every later one that matches
-  or runs until `Reset` succeeds or `Clear` is called. Set a limit when others
-  write the rules or the facts.
+- `WithMaxPartialMatches` limits the partial matches (tokens, activations, and
+  facts listed at a `not` or `exists`) held at a time; there is no limit without
+  it. An operation that exceeds the limit fails with `ErrResourceLimit`, also
+  `NewEngine` with `WithSource`, and so does every later one that matches or runs
+  until `Reset` succeeds or `Clear` is called. Set a limit when others write the
+  rules or the facts. It does not count the facts themselves, or bound the time
+  that matching takes.
 - `Serialize` / `WithSnapshot` round-trip an engine. `WithSnapshot` rejects
   nil/empty bytes, combination with `WithSource` (even an empty source), and
   explicit configuration overrides; a restored engine uses its saved

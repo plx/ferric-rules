@@ -2303,6 +2303,9 @@ pub unsafe extern "C" fn ferric_engine_new_with_source(source: *const c_char) ->
 ///
 /// If `config` is null, defaults are used.
 /// Returns null on parse/compile error (sets global error message).
+/// There is no error code: to tell an exceeded `max_partial_matches` from other
+/// errors, load the source into an engine from `ferric_engine_new_with_config`
+/// and reset it.
 ///
 /// # Safety
 ///

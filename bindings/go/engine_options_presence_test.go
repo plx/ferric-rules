@@ -137,7 +137,6 @@ func TestEngineOptionConstructorSelection(t *testing.T) {
 		{"depth-255", WithMaxCallDepth(255)},
 		{"depth-former-sentinel-256", WithMaxCallDepth(256)},
 		{"depth-257", WithMaxCallDepth(257)},
-		{"partial-matches", WithMaxPartialMatches(1)},
 	}
 
 	for _, tc := range tests {
@@ -149,6 +148,18 @@ func TestEngineOptionConstructorSelection(t *testing.T) {
 		t.Run(tc.name+"-source", func(t *testing.T) {
 			if got := observeEngineConstructor(t, WithSource("(deffacts startup (ready))"), tc.opt); got != "source-configured" {
 				t.Fatalf("source constructor = %q, want source-configured", got)
+			}
+		})
+	}
+
+	// The source is loaded separately, for the code of an exceeded limit.
+	for name, opts := range map[string][]EngineOption{
+		"partial-matches-fresh":  {WithMaxPartialMatches(1)},
+		"partial-matches-source": {WithSource("(deffacts startup (ready))"), WithMaxPartialMatches(1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := observeEngineConstructor(t, opts...); got != "configured" {
+				t.Fatalf("constructor = %q, want configured", got)
 			}
 		})
 	}
@@ -243,17 +254,17 @@ func TestInvalidEngineOptionsFailBeforeNativeConstruction(t *testing.T) {
 			})
 		}
 	}
+}
 
-	t.Run("snapshot-format", func(t *testing.T) {
-		calls := recordEngineConstructors(t)
-		_, err := NewEngine(WithSnapshot([]byte("snapshot"), Format(99)))
-		if !errors.Is(err, ErrInvalidArgument) {
-			t.Fatalf("error = %v, want ErrInvalidArgument", err)
-		}
-		if len(*calls) != 0 {
-			t.Fatalf("native constructors called before format validation: %v", *calls)
-		}
-	})
+func TestInvalidSnapshotFormatFailsBeforeNativeConstruction(t *testing.T) {
+	calls := recordEngineConstructors(t)
+	_, err := NewEngine(WithSnapshot([]byte("snapshot"), Format(99)))
+	if !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("error = %v, want ErrInvalidArgument", err)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("native constructors called before format validation: %v", *calls)
+	}
 }
 
 func TestEmptySnapshotValidationFailsBeforeNativeConstruction(t *testing.T) {

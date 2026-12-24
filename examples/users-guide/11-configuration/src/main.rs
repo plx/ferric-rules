@@ -24,7 +24,7 @@ fn main() -> anyhow::Result<()> {
     let mut cfg = EngineConfig::utf8();
     cfg.max_call_depth = 256;
     cfg.max_action_loop_iterations = 10_000;
-    // Stop matching before it can take all memory. There is no limit by default.
+    // Limit the memory that matching can take. There is no limit by default.
     cfg.max_partial_matches = NonZeroUsize::new(1_000_000);
     let _engine = Engine::new(cfg);
 

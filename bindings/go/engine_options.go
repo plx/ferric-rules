@@ -85,10 +85,11 @@ func WithMaxCallDepth(n int) EngineOption {
 	}
 }
 
-// WithMaxPartialMatches limits the partial matches (tokens and activations)
-// that the engine holds at a time to n, which must be positive. Without this
-// option there is no limit. An operation that exceeds the limit fails with
-// ErrResourceLimit, as do later ones until a successful Reset or a Clear.
+// WithMaxPartialMatches limits the partial matches (tokens, activations, and
+// facts listed at a `not` or `exists`) that the engine holds at a time to n,
+// which must be positive. Without this option there is no limit. An operation
+// that exceeds the limit fails with ErrResourceLimit, also NewEngine with
+// WithSource, as do later ones until a successful Reset or a Clear.
 func WithMaxPartialMatches(n int) EngineOption {
 	return func(c *engineConfig) {
 		c.maxPartialMatches = n

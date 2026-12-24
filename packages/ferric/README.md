@@ -42,11 +42,13 @@ Configuration and format selectors reject fractional/out-of-range numbers.
 `maxCallDepth` accepts integers from zero through 4294967295; zero disallows
 user-function calls. The requested default is 64, while evaluation applies an
 effective ceiling of 32 user calls even when a higher limit is requested.
-`maxPartialMatches` limits the partial matches (tokens and activations) an engine
-holds at a time, from 1 through 4294967295; without it there is no limit. An
-operation that exceeds the limit throws `FerricResourceLimitError`, and so does
-every later one that matches or runs until `reset()` succeeds or `clear()` is
-called. Set a limit when others write the rules or the facts.
+`maxPartialMatches` limits the partial matches (tokens, activations, and facts
+listed at a `not` or `exists`) an engine holds at a time, from 1 through
+4294967295; without it there is no limit. An operation that exceeds the limit
+throws `FerricResourceLimitError`, and so does every later one that matches or
+runs until `reset()` succeeds or `clear()` is called. Set a limit when others
+write the rules or the facts. It does not count the facts themselves, or bound the
+time that matching takes.
 
 Static factories always return `Engine`, including calls through subclasses.
 

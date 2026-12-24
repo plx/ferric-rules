@@ -491,6 +491,21 @@ pub enum LoadError {
     Io(#[from] std::io::Error),
 }
 
+/// Lead the errors of a load with the limit on partial matches that ended it:
+/// it stops the engine, whatever else went wrong. A construct with an expression
+/// that ran into the limit has only reported a failed expression.
+fn put_partial_match_limit_first(errors: &mut Vec<LoadError>, limit: EngineError) {
+    let reported = errors.iter().position(|error| {
+        matches!(
+            error,
+            LoadError::PartialMatchLimit { .. }
+                | LoadError::Engine(EngineError::PartialMatchLimit { .. })
+        )
+    });
+    let first = reported.map_or_else(|| limit.into(), |index| errors.remove(index));
+    errors.insert(0, first);
+}
+
 /// A minimal rule definition stored at S-expression level.
 ///
 /// Captures the raw S-expression structure without Stage 2 interpretation.
@@ -824,8 +839,11 @@ impl Engine {
     /// - Top-level forms are invalid or unsupported
     /// - Engine operations fail (e.g., encoding errors)
     ///
-    /// A form that exceeds the limit on partial matches ends the load. A rule
-    /// that does so is not defined, and neither is one that it replaces.
+    /// A form that exceeds the limit on partial matches ends the load. The first
+    /// error is then [`LoadError::PartialMatchLimit`] for a rule that has too many
+    /// of them, or [`EngineError::PartialMatchLimit`] in [`LoadError::Engine`],
+    /// even if the load collected other errors before. Such a rule is not
+    /// defined, and neither is one that it replaces.
     ///
     /// # Examples
     ///
@@ -920,7 +938,12 @@ impl Engine {
         }
 
         self.host.prune(&self.fact_base);
-        let SourceLoad { result, errors, .. } = load;
+        let SourceLoad {
+            result, mut errors, ..
+        } = load;
+        if let Err(limit) = self.check_partial_match_limit() {
+            put_partial_match_limit_first(&mut errors, limit);
+        }
         if errors.is_empty() {
             ferric_event!(
                 info,
