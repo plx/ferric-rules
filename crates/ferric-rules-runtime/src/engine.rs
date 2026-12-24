@@ -404,6 +404,7 @@ impl Engine {
     }
 
     /// Derive the rule name index of a restored engine.
+    #[cfg(any(feature = "serde", debug_assertions))]
     pub(crate) fn build_rule_name_index(
         rule_info: &RuleIndex<Arc<CompiledRuleInfo>>,
         rule_modules: &RuleIndex<ModuleId>,
