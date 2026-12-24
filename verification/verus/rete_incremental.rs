@@ -99,7 +99,7 @@
 //!   pattern nodes and to unblocking transitions is not modelled: it orders
 //!   activations but does not change memory contents.
 //! * Index narrowing (`collect_candidate_facts` /
-//!   `collect_candidate_parent_tokens`, rete.rs:2621/3033) is modelled by the
+//!   `collect_candidate_parent_tokens`, rete.rs:2622/3034) is modelled by the
 //!   full-scan fallback. The indexed path gives the same result only if an
 //!   index lookup returns every entry that passes the indexed equality test;
 //!   that index property is not proved here.
@@ -165,7 +165,7 @@ pub struct Net<V> {
     /// the proofs use the id for a fact that a node does not see yet.
     pub alpha: spec_fn(nat, FactId, V) -> bool,
     /// `evaluate_join(fact, Some(parent), tests)` of join `k`
-    /// (crates/ferric-rules-core/src/rete.rs:2646), over the parent token's
+    /// (crates/ferric-rules-core/src/rete.rs:2647), over the parent token's
     /// data (abstracting its bindings) and the fact's data.
     pub test: spec_fn(nat, Seq<V>, V) -> bool,
     /// Whether a negative node (`BetaNode::Negative`, beta.rs:564) follows
@@ -173,7 +173,7 @@ pub struct Net<V> {
     pub neg: bool,
     /// The negative node's `pattern`.
     pub neg_alpha: nat,
-    /// The negative node's join tests (`evaluate_pattern`, rete.rs:2729,
+    /// The negative node's join tests (`evaluate_pattern`, rete.rs:2730,
     /// non-sequence branch) over the parent's data and the fact's data.
     pub neg_test: spec_fn(Seq<V>, V) -> bool,
 }
@@ -260,8 +260,8 @@ pub open spec fn join_fact<V>(
 /// build the child token (parent bindings extended by the fact), insert it in
 /// the token store (`TokenStore::insert`, token.rs:88) and in the join's beta
 /// memory (`BetaMemory::insert_indexed`, beta.rs:316), then
-/// `propagate_token` (rete.rs:2458) to the only child: the next join is
-/// left-activated (`propagate_to_child`, rete.rs:2493); after the last join
+/// `propagate_token` (rete.rs:2459) to the only child: the next join is
+/// left-activated (`propagate_to_child`, rete.rs:2494); after the last join
 /// the child is the negative node (`negative_left_activate`) when there is
 /// one, else the terminal node (activations are not modelled).
 pub open spec fn emit<V>(net: Net<V>, sc: Sched, s: St<V>, k: nat, p: TokenId, g: FactId) -> St<V>
@@ -365,7 +365,7 @@ pub open spec fn neg_right<V>(net: Net<V>, s: St<V>, f: FactId) -> St<V> {
 
 /// Models `NetworkDrive::left_activate` (crates/ferric-rules-core/src/rete.rs:1770):
 /// a missing parent token returns early; otherwise the candidate facts of the
-/// join's alpha memory (`collect_candidate_facts`, rete.rs:2593, full-scan
+/// join's alpha memory (`collect_candidate_facts`, rete.rs:2594, full-scan
 /// path, without a fact that `hide_unmatched` hides from the join's pattern
 /// node) are enumerated in scheduler order and each is offered to
 /// `propagate_join_fact`.
@@ -570,7 +570,7 @@ pub open spec fn removed_by<V>(toks: Map<TokenId, Tok<V>>, f: FactId) -> Set<Tok
 /// that does not hold it is a no-op).
 ///
 /// With a negative node: the cascades also remove the pass-throughs of
-/// removed parents; `cleanup_negative_memories_for_token` (rete.rs:2221)
+/// removed parents; `cleanup_negative_memories_for_token` (rete.rs:2222)
 /// drops the negative-memory entries of removed parents; if the fact was in
 /// the negative node's alpha memory, `collect_match_retractions`
 /// (rete.rs:1981) and `apply_negative_retraction` (rete.rs:2110) remove it

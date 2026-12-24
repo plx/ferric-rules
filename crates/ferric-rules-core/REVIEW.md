@@ -137,7 +137,8 @@ regressions, and they rarely show up in a small test.
   rule, start matching only from a left activation by that token:
   `prime_rule` at installation and `prime_cleared` on reset. A path that skips
   either leaves those rules silently never firing. Between `clear_matches` and
-  `prime_cleared`, `unprimed` lists the root's children that wait for it.
+  `prime_cleared`, `unprimed` lists the root's children that wait for it. Whatever
+  happens to their blockers until then, a negation among them passes nothing on.
 
 ## Always check
 

@@ -20225,6 +20225,17 @@
         "test-ce",
         "retract"
       ]
+    },
+    {
+      "path": "lifecycle/451_initializer_takes_tested_blocker_back.clp",
+      "level": "interaction",
+      "covers": [
+        "defglobal",
+        "reset",
+        "not",
+        "test-ce",
+        "retract"
+      ]
     }
   ]
 }

@@ -184,13 +184,13 @@ pub open spec fn empty_net() -> Net {
 }
 
 /// Candidate `b` facts of the alpha memory passing the join test `?x = v`
-/// (rete.rs:2593 `collect_candidate_facts` + rete.rs:2729 `evaluate_pattern`).
+/// (rete.rs:2594 `collect_candidate_facts` + rete.rs:2730 `evaluate_pattern`).
 pub open spec fn matching(net: Net, wm: Wm, v: int) -> Set<nat> {
     net.alpha_b.filter(|b: nat| wm[b].val == v)
 }
 
 /// First-join tokens passing the join test against value `v`
-/// (rete.rs:2621 `collect_candidate_parent_tokens` + rete.rs:2646 `evaluate_join`).
+/// (rete.rs:2622 `collect_candidate_parent_tokens` + rete.rs:2647 `evaluate_join`).
 pub open spec fn parents_matching(net: Net, wm: Wm, v: int) -> Set<nat> {
     net.join1.filter(|p: nat| wm[p].val == v)
 }
@@ -220,7 +220,7 @@ pub open spec fn negative_left_activate(net: Net, wm: Wm, p: nat) -> Net {
     }
 }
 
-/// Models rete.rs:2285 `exists_left_activate`: `add_support` for each
+/// Models rete.rs:2286 `exists_left_activate`: `add_support` for each
 /// supporting fact; with support, a pass-through, `set_satisfied`, activation.
 pub open spec fn exists_left_activate(net: Net, wm: Wm, p: nat) -> Net {
     let supporting = matching(net, wm, wm[p].val);
@@ -236,7 +236,7 @@ pub open spec fn exists_left_activate(net: Net, wm: Wm, p: nat) -> Net {
     }
 }
 
-/// Models rete.rs:2458 `propagate_token` / rete.rs:2493 `propagate_to_child`
+/// Models rete.rs:2459 `propagate_token` / rete.rs:2494 `propagate_to_child`
 /// of a new first-join token `p` to the first join's only child.
 pub open spec fn propagate_from_join1(shape: Shape, net: Net, wm: Wm, p: nat) -> Net {
     match shape {
@@ -284,7 +284,7 @@ pub open spec fn negative_right_activate(net: Net, wm: Wm, g: nat) -> Net {
     }
 }
 
-/// Models rete.rs:2372 `exists_right_activate` for new `b` fact `g`: every
+/// Models rete.rs:2373 `exists_right_activate` for new `b` fact `g`: every
 /// matching parent gains support; a parent whose count goes 0 -> 1 gets a
 /// pass-through, `set_satisfied` and an activation.
 pub open spec fn exists_right_activate(net: Net, wm: Wm, g: nat) -> Net {
@@ -357,7 +357,7 @@ pub open spec fn negative_retraction(net: Net, f: nat) -> Net {
     }
 }
 
-/// Models rete.rs:2416 `apply_exists_retraction` for every parent that
+/// Models rete.rs:2417 `apply_exists_retraction` for every parent that
 /// `collect_match_retractions` found: `f` leaves every support set (`remove_support`); a parent left with none loses its pass-through
 /// (`remove_satisfied` + `retract_token_cascade`) and its activation.
 pub open spec fn exists_retraction(net: Net, f: nat) -> Net {
@@ -384,7 +384,7 @@ pub open spec fn exists_retraction(net: Net, f: nat) -> Net {
 /// after removing `f` from the `FactBase`. Tokens containing `f` and
 /// their descendants are removed with their activations; removing an `a`
 /// fact's first-join token also drops its negative/exists bookkeeping
-/// (rete.rs:2221 `cleanup_negative_memories_for_token` ->
+/// (rete.rs:2222 `cleanup_negative_memories_for_token` ->
 /// `remove_parent_token`). Then the alpha memory drops `f` and the
 /// negative/exists retraction runs.
 pub open spec fn retract_fact(shape: Shape, net: Net, wm: Wm, f: nat) -> Net {

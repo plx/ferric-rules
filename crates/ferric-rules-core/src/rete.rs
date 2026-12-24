@@ -2131,7 +2131,8 @@ impl<H: MatchHost> NetworkDrive<H> {
             .expect("existing negative memory")
             .remove_blocker(parent, fact_id, order);
         self.release_listed_facts(1);
-        if unblocked && self.may_pass(node, parent) {
+        // A leading negation that a reset has yet to prime lets nothing pass.
+        if unblocked && !self.unprimed.contains(&node) && self.may_pass(node, parent) {
             self.pass_on(node, parent);
         }
     }
