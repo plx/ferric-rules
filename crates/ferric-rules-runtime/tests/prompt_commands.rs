@@ -88,7 +88,7 @@ fn run_limits_convert_floats_ignore_negatives_and_report_like_clips() {
     }
     let mut engine = engine(TWO_RULES);
     assert!(matches!(
-        engine.eval_str("(run (str-cat x))"),
+        engine.eval_str("(run (funcall str-cat x))"),
         Err(EvalStrError::Evaluation(EvalError::TypeError { .. }))
     ));
 }
@@ -364,9 +364,15 @@ fn load_refuses_executing_constructs_in_the_module_each_form_selects() {
             "[CSTRCPSR4] Cannot redefine defrule caller while it is in use.",
         ];
         if refused {
-            assert!(lines[1].contains("nofunc in rule `MAIN::broken`"), "{output}");
+            assert!(
+                lines[1].contains("nofunc in rule `MAIN::broken`"),
+                "{output}"
+            );
             assert_eq!(&lines[2..5], refusals, "{select}: {output}");
-            assert!(lines[5].contains("nofunc in rule `MAIN::later`"), "{output}");
+            assert!(
+                lines[5].contains("nofunc in rule `MAIN::later`"),
+                "{output}"
+            );
         } else {
             assert!(refusals.iter().all(|text| at(text).is_none()), "{output}");
         }
