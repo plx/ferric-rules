@@ -72,13 +72,151 @@ fn assert_string_errors_that_quote_a_notice_are_not_taken_for_it() {
     let source = r#"(defrule r => (assert-string "(a (x[MODULDEF1] 1))"))"#;
     let mut engine = Engine::with_rules(source).unwrap();
     let result = engine.run(RunLimit::Count(30)).unwrap();
-    assert_eq!(result.halt_reason, HaltReason::ActionError);
-    assert_eq!(engine.get_output("werror"), None);
-    let error = engine.action_diagnostics()[0].to_string();
-    assert!(
-        error.contains("Missing function declaration for x[MODULDEF1]"),
-        "{error}"
+    assert_eq!(result.halt_reason, HaltReason::AgendaEmpty);
+    assert_eq!(
+        engine.get_output("werror"),
+        Some("\n[EXPRNPSR3] Missing function declaration for x[MODULDEF1].\n")
     );
+}
+
+/// Run a rule that prints the value of an `assert-string` of `fact`, and then `after`.
+fn assert_string(fact: &str) -> (Engine, HaltReason) {
+    let mut engine = Engine::with_rules(&format!(
+        r#"(deftemplate t (slot a) (multislot m) (slot n (type INTEGER)))
+           (deftemplate required (slot a (default ?NONE)))
+           (deffunction one (?x) ?x)
+           (defrule r => (printout t (assert-string "{fact}") after))"#
+    ))
+    .unwrap();
+    let result = engine.run(RunLimit::Count(30)).unwrap();
+    assert_eq!(engine.facts().unwrap().count(), 0, "{fact}");
+    (engine, result.halt_reason)
+}
+
+/// CLIPS 6.30 says what it does not accept in the text and returns FALSE.
+#[test]
+fn assert_string_goes_on_after_what_it_refuses() {
+    let single = "[TMPLTDEF2] The single field slot a can only contain a single field value.";
+    for (fact, notice) in [
+        (
+            "(b (nosuch))",
+            "[EXPRNPSR3] Missing function declaration for nosuch.",
+        ),
+        (
+            "(t (a (nosuch)))",
+            "[EXPRNPSR3] Missing function declaration for nosuch.",
+        ),
+        (
+            "(b (assert (c (nosuch))))",
+            "[EXPRNPSR3] Missing function declaration for nosuch.",
+        ),
+        (
+            "(t (z 1))",
+            "[TMPLTDEF1] Invalid slot z not defined in corresponding deftemplate t.",
+        ),
+        (
+            "(t (a 1) (a 2))",
+            "[PRNTUTIL5] The slot a has already been parsed.",
+        ),
+        ("(t (a 1 2))", single),
+        ("(t (a))", single),
+        ("(t (a (create$ 1)))", single),
+        ("(t (a $?x))", single),
+        (
+            "(required)",
+            "[TMPLTRHS1] Slot a requires a value because of its (default ?NONE) attribute.",
+        ),
+        ("(b (3 4))", "[EXPRNPSR1] A function name must be a symbol"),
+        ("(b ())", "[EXPRNPSR1] A function name must be a symbol"),
+        (
+            "(b (+ 1 ?))",
+            "[EXPRNPSR2] Expected a constant, variable, or expression.",
+        ),
+        (
+            "(b (if))",
+            "[EXPRNPSR2] Expected a constant, variable, or expression.",
+        ),
+        (
+            "(b (switch 1 (case 1 then 1) (case 1 then 2)))",
+            "[PRCDRPSR3] Duplicate case found in switch function.",
+        ),
+        (
+            "(b (return 1))",
+            "[PRCDRPSR2] The return function is not valid in this context.",
+        ),
+        (
+            "(b (break))",
+            "[PRCDRPSR2] The break function not valid in this context.",
+        ),
+        // The first error decides, and variables come last.
+        (
+            "(b ?x (nosuch) (bind 1 2))",
+            "[EXPRNPSR3] Missing function declaration for nosuch.",
+        ),
+    ] {
+        let (engine, halt_reason) = assert_string(fact);
+        assert_eq!(halt_reason, HaltReason::AgendaEmpty, "{fact}");
+        assert_eq!(engine.get_output("t"), Some("FALSEafter"), "{fact}");
+        let notice = format!("\n{notice}\n");
+        assert_eq!(engine.get_output("werror"), Some(&notice[..]), "{fact}");
+    }
+}
+
+#[test]
+fn assert_string_words_some_errors_as_a_load_does() {
+    for (fact, code) in [
+        ("(t (n x))", "[CSTRNCHK1]"),
+        ("(b (one))", "[ARGACCES4]"),
+        ("(b (length$))", "[ARGACCES4]"),
+        ("(b (+ 1 a))", "[ARGACCES5]"),
+        ("(b (modify 1 (a 2)))", "[TMPLTFUN1]"),
+        ("(b (bind ?*nosuch* 1))", "[GLOBLPSR1]"),
+        ("(b (progn$ (?f (create$ 1)) (bind ?f 1)))", "[MULTIFUN2]"),
+        ("(b (any-factp ((?f t)) (bind ?q 1)))", "[FACTQPSR2]"),
+        ("(b (do-for-fact ((?f t)) TRUE (bind ?f 1)))", "[FACTQPSR3]"),
+        (
+            "(b (any-factp ((?f t) (?f t)) TRUE))",
+            "duplicate query member",
+        ),
+    ] {
+        let (engine, halt_reason) = assert_string(fact);
+        assert_eq!(halt_reason, HaltReason::AgendaEmpty, "{fact}");
+        assert_eq!(engine.get_output("t"), Some("FALSEafter"), "{fact}");
+        let notice = engine.get_output("werror").unwrap_or_default();
+        assert!(notice.contains(code), "{fact}: {notice}");
+    }
+}
+
+/// A syntax error, a local variable and an error of the evaluation end the actions.
+#[test]
+fn assert_string_stops_for_syntax_errors_and_variables() {
+    for fact in [
+        "(b ?x)",
+        "(t (a ?x))",
+        "(b ?)",
+        "(b = 3)",
+        "(t (m = 3))",
+        "(t 3)",
+        "(t (3 4))",
+        "(t ())",
+        "(3 4)",
+        "()",
+        "",
+        "(b",
+        "(b (if TRUE))",
+        "(b (bind 3 1))",
+        "(b (assert))",
+        "(b (progn$ (?f 1) 1))",
+        "(b (any-factp () TRUE))",
+        "(initial-fact 1)",
+        "(b (bind 1 2) (nosuch))",
+        "(b (/ 1 0))",
+    ] {
+        let (engine, halt_reason) = assert_string(fact);
+        assert_eq!(halt_reason, HaltReason::ActionError, "{fact}");
+        assert_eq!(engine.get_output("t"), None, "{fact}");
+        assert_eq!(engine.get_output("werror"), None, "{fact}");
+    }
 }
 
 #[test]

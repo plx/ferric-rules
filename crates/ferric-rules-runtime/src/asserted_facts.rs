@@ -1,13 +1,17 @@
 //! What CLIPS checks of the facts that the expressions of a construct assert.
 //!
-//! **Module qualifiers.** CLIPS refuses every `(assert (M::r ...))`. Ferric accepts
-//! one that names a deftemplate. An ordered relation has no module, so that no
-//! rule could match a fact named `M::r`.
+//! **Relations.** CLIPS refuses every module qualifier there. Ferric accepts one
+//! that names a deftemplate. An ordered relation has no module, so that no rule
+//! could match a fact named `M::r`.
+//!
+//! The relation `initial-fact` of MAIN is a deftemplate without slots in CLIPS.
+//! Ferric keeps it as an ordered relation, but accepts no field either.
 //!
 //! **The `=` before a value.** It introduces a call. The parser has dropped it if
 //! a call follows. One that is left in the fact of a template stands where only a
 //! slot can, or before something else than a call.
 
+use ferric_rules_core::TemplateId;
 use ferric_rules_parser::{ActionExpr, FunctionCall, LiteralKind, Span};
 
 use crate::effects::evaluated_arguments;
@@ -25,8 +29,8 @@ impl Engine {
         self.check_facts_of_body(std::iter::once(expression), module)
     }
 
-    /// [`Self::check_asserted_facts`] for the body of a callable.
-    pub(crate) fn check_facts_of_body<'a>(
+    /// [`Self::check_asserted_facts`] for several expressions.
+    fn check_facts_of_body<'a>(
         &self,
         expressions: impl Iterator<Item = &'a ActionExpr>,
         module: ModuleId,
@@ -56,8 +60,11 @@ impl Engine {
 
     fn check_facts_of_call(&self, call: &FunctionCall, module: ModuleId) -> Result<(), LoadError> {
         match (call.name.as_str(), &call.args[..]) {
-            ("assert", _) => asserted_facts(call).try_for_each(|fact| {
-                self.check_relation_qualifier(&fact.name, module, &fact.span)?;
+            ("assert", facts) => facts.iter().try_for_each(|fact| {
+                let ActionExpr::FunctionCall(fact) = fact else {
+                    return Ok(());
+                };
+                self.check_relation(&fact.name, !fact.args.is_empty(), module, &fact.span)?;
                 match self.resolve_template_id(&fact.name, module) {
                     Ok(_) => check_slots(&fact.args),
                     Err(_) => Ok(()),
@@ -68,39 +75,33 @@ impl Engine {
         }
     }
 
-    /// Whether `name` has a module qualifier and names no visible template.
-    pub(crate) fn refuses_qualifier(&self, name: &str, module: ModuleId) -> bool {
-        name.contains("::") && self.resolve_template_id(name, module).is_err()
+    /// Whether `name` is the built-in `initial-fact` in `module`. A module that
+    /// does not import it can have an ordered relation of that name.
+    pub(crate) fn is_initial_fact(&self, name: &str, module: ModuleId) -> bool {
+        name == "initial-fact"
+            && self.module_registry.is_construct_visible(
+                module,
+                self.module_registry.main_module_id(),
+                "deftemplate",
+                name,
+            )
     }
 
-    /// Whether `expression` asserts a fact of a relation that
-    /// [`Self::refuses_qualifier`] refuses.
-    pub(crate) fn asserts_refused_qualifier(
-        &self,
-        expression: &ActionExpr,
-        module: ModuleId,
-    ) -> bool {
-        let mut pending = vec![expression];
-        while let Some(next) = pending.pop() {
-            if let ActionExpr::FunctionCall(call) = next {
-                if asserted_facts(call).any(|fact| self.refuses_qualifier(&fact.name, module)) {
-                    return true;
-                }
-                pending.extend(evaluated_arguments(self, module, call));
-            } else {
-                next.push_children(&mut pending);
-            }
-        }
-        false
-    }
-
-    /// Refuse a module qualifier on a relation that names no visible template.
-    pub(crate) fn check_relation_qualifier(
+    /// Refuse the relation of a fact or pattern if it has a module qualifier and
+    /// names no visible template, or has fields and is `initial-fact`.
+    pub(crate) fn check_relation(
         &self,
         name: &str,
+        has_fields: bool,
         module: ModuleId,
         span: &Span,
     ) -> Result<(), LoadError> {
+        if has_fields && self.is_initial_fact(name, module) {
+            return Err(Self::compile_error_at(
+                span,
+                "[PRNTUTIL2] Syntax Error: Check appropriate syntax for deftemplate pattern: initial-fact has no slots",
+            ));
+        }
         if !name.contains("::") {
             return Ok(());
         }
@@ -116,16 +117,22 @@ impl Engine {
                 .map_err(|error| Self::compile_error_at(span, &error)),
         }
     }
-}
 
-/// The facts that `call` asserts.
-fn asserted_facts(call: &FunctionCall) -> impl Iterator<Item = &FunctionCall> {
-    let is_assert = call.name == "assert";
-    let facts = if is_assert { &call.args[..] } else { &[] };
-    facts.iter().filter_map(|fact| match fact {
-        ActionExpr::FunctionCall(fact) => Some(fact),
-        _ => None,
-    })
+    /// The deftemplate of a fact that is asserted in `module`, or `None` for an
+    /// ordered fact. As in CLIPS, a deftemplate that the module does not see
+    /// leaves the name free for a relation.
+    pub(crate) fn asserted_template(
+        &self,
+        name: &str,
+        module: ModuleId,
+    ) -> Result<Option<TemplateId>, TemplateLookupError> {
+        match self.resolve_template_id(name, module) {
+            Ok(id) => Ok(Some(id)),
+            Err(TemplateLookupError::Unknown) => Ok(None),
+            Err(TemplateLookupError::NotVisible) if !name.contains("::") => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// Refuse a `=` among the slots of a fact or left in the values of one.

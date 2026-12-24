@@ -1,0 +1,7 @@
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for bind function.
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (bind 3

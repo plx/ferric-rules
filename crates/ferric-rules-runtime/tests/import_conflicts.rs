@@ -275,11 +275,94 @@ fn a_rejected_construct_declares_the_relations_before_the_error() {
             "(deffunction atan2 (?y) (atan2 1) (assert (a 1)) (nofun) (assert (b 1)))",
             "a",
         ),
+        (
+            "(deffunction f () (loop-for-count (?i 2) (bind ?i 1) (assert (a 1))) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (progn$ (?i (create$ 1)) (if TRUE then (bind ?i 1)) (assert (a 1))) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (do-for-fact ((?f p)) TRUE (bind ?f 1) (assert (a 1))) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(defrule r (test (do-for-fact ((?f p)) TRUE (bind ?f 1) (assert (a 1)))) (b 1) =>)",
+            "a",
+        ),
+        (
+            "(deffunction f () (any-factp ((?f p)) (progn (bind ?x 1) (assert (a 1)))) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(defmethod m ((?x INTEGER (progn (bind ?y 1) (assert (a 1)))) (?z (assert (b 1)))))",
+            "a",
+        ),
+        (
+            "(deffunction f () (assert (a 1)) (assert) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(defrule r (a 1) => (bind 3 (assert (b 1))) (assert (c 1)))",
+            "a",
+        ),
+        (
+            "(defrule r (a 1) => (bind) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f (?x) (switch ?x (case 1 then (assert (a 1))) (case 1 then (assert (b 1)))))",
+            "a",
+        ),
+        (
+            "(deffunction f (?x) (switch ?x (case (assert (a 1)) then (assert (b 1))) (case (assert (a 1)) then (assert (c 1)))))",
+            "a b",
+        ),
+        (
+            "(deffunction f () (assert (a 1)) (HID::hf) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (assert (a 1) (initial-fact (assert (b 1))) (c 1)))",
+            "a",
+        ),
+        (
+            "(defrule r (a 1) (initial-fact 1) (b 1) =>)",
+            "a",
+        ),
+        (
+            "(deffacts d (a 1) (initial-fact 1) (b 1))",
+            "a",
+        ),
+        (
+            "(deffunction f () (assert (p (s (assert (a 1)) (assert (b 1))))) (assert (c 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (assert (p (i (create$ (assert (a 1)))))) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (assert (p (m (assert (a 1)) = 3))) (assert (b 1)))",
+            "a",
+        ),
+        (
+            "(deffunction f () (modify 1 (s = 2)) (assert (a 1)))",
+            "",
+        ),
+        (
+            "(defrule r ?f <- (p) => (modify ?f (m (assert (a 1)) = 3)) (assert (b 1)))",
+            "a",
+        ),
     ] {
         let mut engine = engine(
             "(deftemplate p (slot s) (slot i (type INTEGER)) (multislot m) (multislot if))
              (deffunction one (?x) ?x)
-             (defmethod g 1 ((?x INTEGER)) 1)",
+             (defmethod g 1 ((?x INTEGER)) 1)
+             (defmodule HID)
+             (deffunction HID::hf () 1)
+             (deffunction MAIN::two () 2)",
         );
         let errors = errors(&mut engine, source);
         assert_eq!(errors.len(), 1, "{source}: {errors:?}");

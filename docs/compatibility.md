@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1714
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1748
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -174,18 +174,26 @@ the same fact. A `=` before anything else is an error, and so is one in a
 `load-facts` file. A list in an ordered fact is a call, so that in
 `(data (str-cat =(+ 1 2)))` the `=` is an argument, and the field is `"=3"`.
 
+The slots of a deftemplate may have any name: `(assert (task (if 1) (while 2)))`
+sets the slots `if` and `while` where the deftemplate `task` is visible. Where it
+is not, because it is in a module whose constructs are not imported, a fact of
+that name is an ordered one.
+
 As in CLIPS, neither a relation nor a deftemplate can be named `and`, `or`, `not`,
 `test`, `exists`, `forall`, `logical` or `object` (`[PATTERN1]`), and an ordered
 relation has no module: `(assert (MAIN::item 9))` is refused in facts and patterns
 (`[MODULDEF1]`). Both errors reject the construct and stop `load-facts`, while
-`assert-string` prints the notice and returns `FALSE`. The same goes for the
-qualified name of a deftemplate that the module cannot see, except that the error
-for a construct or a fact file says so instead of `[MODULDEF1]`.
+[`assert-string`](#dynamic-source-randomness-and-time) prints the notice and
+returns `FALSE`. The same goes for the qualified name of a deftemplate that the
+module cannot see, except that the error for a construct or a fact file says so
+instead of `[MODULDEF1]`.
 
 As in CLIPS, every fact of an `assert` command is parsed before any is
 asserted. A statically invalid field (an unknown function, an unknown slot, or
-a static multifield in a single slot) rejects the whole command. An evaluation
-error, such as `(/ 1 0)`, an unbound local variable or an undefined global,
+a static multifield in a single slot) rejects the whole command, and so does an
+`assert` without a fact (`[PRNTUTIL2]`) or a `bind` of an undefined global
+(`[GLOBLPSR1]`). An evaluation error, such as `(/ 1 0)` or a read of an unbound
+local variable or an undefined global,
 stops the command and keeps the facts it completed earlier. CLIPS 6.30 still
 inserts the failing fact: an ordered fact loses all of its fields (`(bad)`),
 and a template fact keeps its other slots while the failing slot holds an
@@ -306,9 +314,10 @@ do not return it, and it cannot be retracted, modified, or duplicated, except
 that `(retract *)` removes it with every other fact until the next reset, as in
 CLIPS. Its fact index is 0, or higher after facts that defglobal initializers
 assert, and, as for CLIPS's slotless `initial-fact` deftemplate, `fact-slot-names` and
-`deftemplate-slot-names` of it are `()`. An `initial-fact` the host asserts
-through the engine API is an ordinary user fact with an ordinary index; CLIPS
-gives it index 0.
+`deftemplate-slot-names` of it are `()`. A pattern or fact that gives it a field,
+such as `(initial-fact 1)`, is therefore rejected. An `initial-fact` the host
+asserts through the engine API is an ordinary user fact with an ordinary index;
+CLIPS gives it index 0.
 
 ### Behavioral Notes
 
@@ -796,8 +805,8 @@ activation order and the blocker history used for future activations.
 | `if`/`then`/`else` | Conditional execution; an unmatched condition without `else` returns `FALSE`. As in every condition, only the symbol `FALSE` is false: a void result is true |
 | `while` | Conditional loop with `do`, which is optional if a function call follows; returns `FALSE` and shares the configured per-activation action-loop budget |
 | `loop-for-count` | Inclusive count loop with a bare literal, variable, or expression bound, or `(?i end)` / `(?i start end)`, and a `do` as for `while`; returns `FALSE` and shares the configured per-activation action-loop budget |
-| `progn$` / `foreach` | Multifield iteration with element and index binding, or without either as `(progn$ <expression> <action>*)`; returns the last body value, `FALSE` for an empty collection, or no value after `break`; a value that is not a multifield is an error |
-| `switch`/`case`/`default` | Multi-branch dispatch; an unmatched value without `default` returns `FALSE` |
+| `progn$` / `foreach` | Multifield iteration with element and index binding, or without either as `(progn$ <expression> <action>*)`; there is no `do` keyword, so that a `do` before the actions is a SYMBOL without effect; returns the last body value, `FALSE` for an empty collection, or no value after `break`; a value that is not a multifield is an error |
+| `switch`/`case`/`default` | Multi-branch dispatch; an unmatched value without `default` returns `FALSE`. Two cases with the same expression, such as `1` and `01` but not `1` and `1.0`, are rejected at load (`[PRCDRPSR3]`) |
 | `break` | Exit the nearest enclosing loop or action fact query and continue after it |
 | `do-for-fact` | Iterate first matching fact |
 | `do-for-all-facts` | Iterate all matching facts |
@@ -846,7 +855,8 @@ multifield collection expressions, and query predicates cannot contain
 placement is rejected at load, including a `break` outside a loop in a rule's
 `test` CE or `:`/`=` pattern constraint (`[PRCDRPSR2]`). So is a `bind` of the
 variable of a surrounding `loop-for-count` (`[PRCDRPSR1]`), `progn$` or `foreach`
-(`[MULTIFUN2]`). `while` and `loop-for-count` return `FALSE`
+(`[MULTIFUN2]`), or of a member in the body of its fact query
+(`[FACTQPSR3]`), in conditions too. `while` and `loop-for-count` return `FALSE`
 after `break` as well as after normal completion.
 
 ### Prompt commands
@@ -1355,7 +1365,8 @@ A rule, deffunction or defmethod that names a defglobal its module cannot see,
 because it is undefined, defined later or not imported, is rejected at load
 (`[GLOBLPSR1]`). Deffacts fields and dynamic slot defaults may read a defglobal
 that is defined later, since they are evaluated later, but a `bind` in one needs
-its defglobal to exist already.
+its defglobal to exist already. So does a `bind` in a top-level command, which is
+refused before any of it runs.
 
 ```clp
 (defglobal ?*count* = 0)
@@ -2240,10 +2251,16 @@ not a SYMBOL stops the rule.
 |----------|----------|
 | `eval` | Evaluate the first expression in a STRING or SYMBOL and return its value |
 | `build` | Load the first construct in a STRING or SYMBOL; return TRUE or FALSE |
-| `assert-string`, `str-assert` | Assert the first fact in a STRING; return its address, or FALSE for a suppressed duplicate or, with a notice, a [conflicting](#exportimport) relation |
+| `assert-string`, `str-assert` | Assert the first fact in a STRING; return its address, FALSE for a suppressed duplicate, or FALSE after a notice for a fact that is refused |
 | `seed` | Set the random stream from one INTEGER seed; returns VOID |
 | `random` | Return an INTEGER, optionally within inclusive INTEGER bounds |
 | `time` | Return wall-clock seconds since the Unix epoch as a FLOAT |
+
+As in CLIPS, `assert-string` prints a notice on `werror` and returns FALSE if its
+text calls an unknown function, names an unknown slot, gives one slot twice or a
+single-valued slot not one value, or has another error that CLIPS finds when it
+reads the fact. A syntax error (`[PRNTUTIL2]`), a local variable (`[PRNTUTIL6]`) and
+an error while the fields are evaluated stop the rule instead.
 
 Dynamic source uses the active module and does not capture surrounding local
 variables or method-chain state. Normal expression, source-size, and execution

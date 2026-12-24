@@ -115,7 +115,11 @@ impl Engine {
 
     /// The module of the deffunction or defgeneric that `name` is resolved to in
     /// `module`. A name that several imports match has none.
-    fn callable_owner(&self, module: ModuleId, name: &crate::QualifiedName) -> Option<ModuleId> {
+    pub(crate) fn callable_owner(
+        &self,
+        module: ModuleId,
+        name: &crate::QualifiedName,
+    ) -> Option<ModuleId> {
         let local = name.local_name();
         if let Some(owner) = name.module_name() {
             return self.module_registry.get_by_name(owner);

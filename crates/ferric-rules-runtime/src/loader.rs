@@ -1409,7 +1409,6 @@ impl Engine {
         let callable = CallableDefinition::Function(Box::new(function));
         let declared = self.template_declarations.len();
         self.reading(Source::Callable(&callable), module, |engine| {
-            engine.check_facts_of_body(written.body.iter(), module)?;
             engine.prepare_callable_expressions(
                 &written.body.iter().collect::<Vec<_>>(),
                 &written.span,
@@ -1472,7 +1471,6 @@ impl Engine {
         let declared = self.template_declarations.len();
         self.reading(Source::Callable(&callable), module, |engine| {
             let expressions: Vec<_> = method_queries(&written).chain(&written.body).collect();
-            engine.check_facts_of_body(expressions.iter().copied(), module)?;
             engine.prepare_callable_expressions(&expressions, &written.span, module)?;
             engine.validate_callable_locals(
                 &format!("method of `{}`", written.name),
@@ -1501,6 +1499,9 @@ impl Engine {
         for expression in expressions {
             crate::evaluator::validate_action_depth(expression)
                 .map_err(|error| Self::compile_error_at(span, &error.to_string()))?;
+        }
+        for expression in expressions {
+            self.check_asserted_facts(expression, module)?;
         }
         for expression in expressions {
             self.validate_expression_query_structure(expression, module)?;
@@ -1968,6 +1969,22 @@ impl Engine {
         Ok((value, None))
     }
 
+    fn check_new_slot(
+        template: &RegisteredTemplate,
+        slot: &ferric_rules_parser::SlotDefinition,
+    ) -> Result<(), LoadError> {
+        if template.slot_index(&slot.name).is_none() {
+            return Ok(());
+        }
+        Err(Self::compile_error_at(
+            &slot.span,
+            &format!(
+                "[PRNTUTIL5] The slot {} has already been parsed.",
+                slot.name
+            ),
+        ))
+    }
+
     /// Install a validated new template or replace an unused definition in place.
     fn register_template(
         &mut self,
@@ -1993,8 +2010,7 @@ impl Engine {
             return Err(Self::ordered_template_conflict(template));
         }
         let slot_count = template.slots.len();
-        let mut slot_index = HashMap::default();
-        slot_index.reserve(slot_count);
+        let slot_index = HashMap::with_capacity_and_hasher(slot_count, rustc_hash::FxBuildHasher);
         let mut registered = RegisteredTemplate {
             name: template.name.clone(),
             slot_names: Vec::with_capacity(slot_count),
@@ -2006,6 +2022,7 @@ impl Engine {
             dynamic_defaults: Vec::with_capacity(slot_count),
         };
         for (index, slot) in template.slots.iter().enumerate() {
+            Self::check_new_slot(&registered, slot)?;
             let constraints = crate::slot_constraints::compile_constraints(
                 &slot.constraints,
                 &mut self.symbol_table,
@@ -2462,20 +2479,8 @@ impl Engine {
             self.check_asserted_facts(expression, module)?;
             self.validate_sequence_expansion(expression, module, true, false)?;
             self.validate_expression_query_declarations(expression, module, None)?;
-            let mut pending = vec![expression];
-            while let Some(expression) = pending.pop() {
-                if let ActionExpr::FunctionCall(call) = expression {
-                    self.validate_called_function(call, module, context)?;
-                    Self::validate_fact_mutation(call, false)?;
-                    if call.name == "assert" {
-                        self.validate_asserted_facts(call, module)?;
-                    }
-                    self.validate_builtin_call(call, module)?;
-                    pending.extend(crate::effects::evaluated_arguments(self, module, call));
-                } else {
-                    expression.push_children(&mut pending);
-                }
-            }
+            self.validate_fact_mutations(vec![expression], module, false)?;
+            self.validate_action_expr_as_expression(expression, module, context, &HashSet::new())?;
             self.validate_global_references(vec![expression], module, true)?;
         }
         Ok(())
@@ -3314,6 +3319,7 @@ impl Engine {
                 ));
             } else {
                 crate::builtin_validation::validate_iteration(expr)
+                    .and_then(|()| self.duplicate_case(expr, current_module))
                     .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
                 expr.push_children(&mut pending);
             }

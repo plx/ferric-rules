@@ -2,8 +2,7 @@
 
 use ferric_rules_core::Value;
 use ferric_rules_parser::{
-    parse_first_sexpr, ActionExpr, Atom, FileId, InterpretError, InterpretErrorKind, ParseResult,
-    SExpr,
+    parse_first_sexpr, ActionExpr, Atom, FileId, InterpretErrorKind, ParseResult, SExpr,
 };
 
 use crate::effects::dynamic_module;
@@ -11,6 +10,7 @@ use crate::engine::Engine;
 use crate::evaluator::{self, boolean, EvalContext, EvalError, RuntimeExpr, SourceSpan};
 use crate::loader::LoadError;
 use crate::modules::ModuleId;
+use crate::unread_source::ReadError;
 
 pub(crate) fn is_builtin(name: &str) -> bool {
     matches!(
@@ -263,33 +263,23 @@ fn dynamic_source(
         return build(ctx, source, &first, span);
     }
     let module = dynamic_module(ctx);
-    let expression = if name == "eval" {
+    let read = if name == "eval" {
         ctx.engine
             .interpret_expression(&first, module)
-            .map_err(|error| failure(name, &LoadError::Interpret(error), span))?
+            .map_err(|error| (LoadError::Interpret(error), None))
     } else {
-        // As in CLIPS, a fact whose relation is refused gives a notice and FALSE,
-        // and is not an evaluation error.
-        match read_fact(ctx.engine, first, module) {
-            Ok(fact) => fact,
-            Err(RejectedFact::Relation(notice)) => {
-                evaluator::notice(ctx, notice);
-                return Ok(boolean(ctx, false));
-            }
-            Err(RejectedFact::Syntax(error)) => {
-                return Err(failure(name, &LoadError::Interpret(error), span))
-            }
-        }
+        read_fact(ctx.engine, first, module)
     };
-    let expression = match ctx.engine.prepare_eval_expression(&expression, module) {
+    let prepared =
+        read.and_then(|expression| ctx.engine.prepare_eval_expression(&expression, module));
+    let expression = match prepared {
         Ok(expression) => std::sync::Arc::new(expression),
-        // Of its other parse errors, CLIPS's assert-string goes on after this one.
-        Err(LoadError::Compile(reason)) if name != "eval" && reason.starts_with("[CSTRCPSR3] ") => {
-            let conflict = Engine::definition_notice(&reason).unwrap_or(&reason);
-            evaluator::notice(ctx, format!("\n{conflict}\n"));
+        // CLIPS prints these errors of `assert-string`, and the evaluation goes on.
+        Err((error, Some(ReadError::Refused(text)))) if name != "eval" => {
+            evaluator::notice(ctx, text.unwrap_or_else(|| format!("\n{error}\n")));
             return Ok(boolean(ctx, false));
         }
-        Err(error) => return Err(failure(name, &error, span)),
+        Err((error, _)) => return Err(failure(name, &error, span)),
     };
     if ctx.engine.expression_inserts_address(&expression, module) {
         let reason = if name == "eval" {
@@ -303,43 +293,45 @@ fn dynamic_source(
     eval_detached(ctx, module, &expression)
 }
 
-/// Why `assert-string` does not evaluate a fact.
-enum RejectedFact {
-    /// CLIPS does not allow the relation, and prints this.
-    Relation(String),
-    Syntax(InterpretError),
-}
-
 /// Read the text of a fact as an `assert` of it. Its relation comes before any
 /// error in its fields.
-fn read_fact(engine: &Engine, fact: SExpr, module: ModuleId) -> Result<ActionExpr, RejectedFact> {
-    let qualified = || {
-        RejectedFact::Relation("\n[MODULDEF1] Illegal use of the module specifier.\n".to_owned())
-    };
+fn read_fact(
+    engine: &Engine,
+    fact: SExpr,
+    module: ModuleId,
+) -> Result<ActionExpr, (LoadError, Option<ReadError>)> {
     let span = fact.span();
     let relation = fact
         .as_list()
         .and_then(|fields| fields.first()?.as_symbol());
-    if relation.is_some_and(|name| engine.refuses_qualifier(name, module)) {
-        return Err(qualified());
+    if let Some(name) = relation {
+        engine
+            .check_relation(name, false, module, &span)
+            .map_err(|error| {
+                let text = "[MODULDEF1] Illegal use of the module specifier.";
+                (error, Some(ReadError::refused(text)))
+            })?;
     }
     let assert = SExpr::Atom(Atom::Symbol("assert".to_owned()), span);
-    let expression = engine
+    engine
         .interpret_expression(&SExpr::List(vec![assert, fact], span), module)
         .map_err(|error| {
-            if error.kind == InterpretErrorKind::ReservedName {
+            let refused = match error.kind {
                 // CLIPS breaks this line.
-                let text = error.message.replace(" meaning and ", " meaning\nand ");
-                RejectedFact::Relation(format!("\n{text}\n"))
-            } else {
-                RejectedFact::Syntax(error)
-            }
-        })?;
-    // The fields may assert facts of their own.
-    if engine.asserts_refused_qualifier(&expression, module) {
-        return Err(qualified());
-    }
-    Ok(expression)
+                InterpretErrorKind::ReservedName => {
+                    ReadError::refused(&error.message.replace(" meaning and ", " meaning\nand "))
+                }
+                InterpretErrorKind::FunctionName => {
+                    ReadError::refused("[EXPRNPSR1] A function name must be a symbol")
+                }
+                InterpretErrorKind::ExpectedExpression => {
+                    ReadError::refused("[EXPRNPSR2] Expected a constant, variable, or expression.")
+                }
+                InterpretErrorKind::DuplicateQueryMember => ReadError::Refused(None),
+                _ => ReadError::Syntax,
+            };
+            (LoadError::Interpret(error), Some(refused))
+        })
 }
 
 /// Evaluate prepared `eval`/`assert-string` source in a fresh local scope.

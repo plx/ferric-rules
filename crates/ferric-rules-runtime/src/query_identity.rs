@@ -379,7 +379,7 @@ impl<'a> Comparison<'a> {
 /// The actions of a `then` or an `else`, and whether CLIPS groups them in a
 /// `progn`: it does unless there is just one, so a single `(progn ...)` is the
 /// same as writing out its actions.
-fn branch_actions(actions: &[ActionExpr]) -> (bool, &[ActionExpr]) {
+pub(crate) fn branch_actions(actions: &[ActionExpr]) -> (bool, &[ActionExpr]) {
     match actions {
         [ActionExpr::FunctionCall(call)] if call.name == "progn" => (true, &call.args),
         [_] => (false, actions),

@@ -351,6 +351,18 @@ pub(crate) fn validate_call(call: &FunctionCall) -> Result<(), String> {
             }
         }
     }
+    // CLIPS checks these when it reads the call, and not by a restriction.
+    let malformed = match (call.name.as_str(), call.args.first()) {
+        ("assert", None) => Some("assert command"),
+        ("bind", Some(ActionExpr::Variable(..) | ActionExpr::GlobalVariable(..))) => None,
+        ("bind", _) => Some("bind function"),
+        _ => None,
+    };
+    if let Some(form) = malformed {
+        return Err(format!(
+            "[PRNTUTIL2] Syntax Error: Check appropriate syntax for {form}."
+        ));
+    }
     let Some(restrictions) = restrictions(&call.name) else {
         return Ok(());
     };

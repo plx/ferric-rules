@@ -261,6 +261,13 @@ These used to load, and such rules could fire. CLIPS rejects them too:
   import nothing. Define the constructs of the exporting module before the importing
   `defmodule`. The errors for an unknown module and for a missing export have the
   wording of CLIPS now.
+- A deftemplate with two slots of one name (`[PRNTUTIL5]`). Its facts used to have
+  both.
+- A `switch` with two cases of one expression (`[PRCDRPSR3]`), an `assert` without a
+  fact, a `bind` without a variable (`[PRNTUTIL2]`), and a condition that binds the
+  member of a surrounding fact query (`[FACTQPSR3]`).
+- A pattern or fact `initial-fact` with a field. It used to declare an ordered
+  relation.
 - A module qualifier on the relation of an ordered fact or pattern (`[MODULDEF1]`).
   `(assert (MAIN::item 9))` used to assert a fact that was named `MAIN::item` and that
   a pattern `(item ?)` did not match. Drop the qualifier; ordered facts are global.
@@ -785,8 +792,14 @@ it: for `parse_sexprs` and `lex` it is a symbol character.
 `foreach`: whether the loop was written with that name, which its errors now use.
 Snapshots do not contain it.
 
-`InterpretErrorKind` has a new variant, `ReservedName`, for a relation or deftemplate
-with the name of a conditional element. Exhaustive matches must handle it.
+`InterpretErrorKind` has new variants: `ReservedName` for a relation or deftemplate
+with the name of a conditional element, `FunctionName` for a call that does not start
+with a symbol, `ExpectedExpression` for an operand that is none, and
+`DuplicateQueryMember`. Exhaustive matches must handle them.
+
+`interpret_constructs_with` and `interpret_action_expr_with` take a function that
+tells which names are deftemplates. The lists in an asserted fact of such a name are
+read as slots, so that a slot may be called `if` or `while`.
 
 In the parser, `Token` and `Connective` lost `Colon`, `Equals` and `LeftArrow` /
 `Assign`; these tokens are now `Symbol`s. A name such as `?x:n` is one
@@ -824,12 +837,24 @@ silent before and still return the same values:
   `TRUE`, printing `[SCANNER1]` for an unterminated string. It previously stopped
   the rule.
 
+- `assert-string` of a fact that CLIPS refuses when it reads it, such as one with an
+  unknown function, an unknown slot or a slot given twice, prints the error and
+  returns `FALSE`. Only a syntax error or a local variable still stops the rule.
 
 ## Pre-1.0 results that changed
 
 - `(close NAME)` returns `FALSE`, since no file is open; it returned `TRUE`.
   `(close t)` is an error.
 - `str-compare` takes a third argument, the number of bytes to compare.
+- `foreach` has no `do` keyword. In `(foreach ?x ?list do ...)` the `do` is now an
+  action, a symbol without effect. Only a loop without other actions returns a
+  different value: `do` instead of `FALSE`.
+- A top-level command that binds an undefined global, such as
+  `(progn (assert (a)) (bind ?*none* 1))`, does nothing. It used to run up to the
+  `bind`. In Rust, `eval_str` then returns a load error instead of an evaluation
+  error.
+- An ordered fact may have the name of a deftemplate that its module does not see.
+  It used to be rejected.
 
 ## Pre-1.0 retract targets
 

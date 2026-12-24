@@ -1,0 +1,10 @@
+
+[GLOBLPSR1] 
+Global variable ?*unknown* was referenced, but is not defined.
+read
+[GLOBLDEF1] Global variable ?*unknown* is unbound.
+
+[GLOBLPSR1] 
+Global variable ?*unknown* was referenced, but is not defined.
+known
+2

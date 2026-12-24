@@ -23,13 +23,14 @@ pub(crate) fn validate_patterns(
     while let Some(pattern) = pending.pop() {
         match pattern {
             Pattern::Ordered(pattern) => {
-                engine.check_relation_qualifier(&pattern.relation, module, &pattern.span)?;
+                let has_fields = !pattern.constraints.is_empty();
+                engine.check_relation(&pattern.relation, has_fields, module, &pattern.span)?;
                 for field in &pattern.constraints {
                     validate_field(engine, module, field, None)?;
                 }
             }
             Pattern::Template(pattern) => {
-                engine.check_relation_qualifier(&pattern.template, module, &pattern.span)?;
+                engine.check_relation(&pattern.template, true, module, &pattern.span)?;
                 let template = engine.resolve_template_id(&pattern.template, module).ok();
                 let template = template.map(|id| engine.template_defs[id].as_ref());
                 for slot in &pattern.slot_constraints {

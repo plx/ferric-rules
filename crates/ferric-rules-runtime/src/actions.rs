@@ -1119,7 +1119,7 @@ fn execute_single_action(
         }
 
         "progn$" | "foreach" => {
-            // `(progn$ (?var <expr>) <action>*)` / `(foreach ?var <expr> do <action>*)` loop.
+            // `(progn$ (?var <expr>) <action>*)` / `(foreach ?var <expr> <action>*)` loop.
             let progn_runtime: Option<&crate::evaluator::RuntimeExpr> = match runtime_call {
                 Some(crate::evaluator::RuntimeExpr::Call { args, .. }) => {
                     args.first().map(|a| a as &crate::evaluator::RuntimeExpr)

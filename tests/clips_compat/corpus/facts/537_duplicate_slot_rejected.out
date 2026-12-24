@@ -1,0 +1,8 @@
+
+[PRNTUTIL5] The slot a has already been parsed.
+
+ERROR:
+(deftemplate MAIN::d
+   (slot a)
+   (multislot b)
+   (slot a

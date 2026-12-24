@@ -10,6 +10,9 @@
 //! An error that CLIPS finds once it has read everything, such as an unbound
 //! variable, leaves every relation declared. So does an error that is not known
 //! here.
+//!
+//! The kind of the first error also decides what `assert-string` does with it
+//! ([`ReadError`]).
 
 use std::collections::HashSet;
 
@@ -19,6 +22,7 @@ use ferric_rules_parser::{
 };
 
 use crate::asserted_facts::misplaced_equals;
+use crate::builtin_validation::{supplied_fields, SuppliedFields};
 use crate::effects::{evaluated_arguments, is_effect};
 use crate::fact_initializer::{expression_span, fact_expression};
 use crate::loader::{
@@ -30,6 +34,24 @@ use crate::query_source_order::Source;
 use crate::variable_validation::{check_closed_expression, variable_name};
 use crate::Engine;
 
+/// An error that CLIPS finds while it reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReadError {
+    /// A syntax error (PRNTUTIL2). In the text of `assert-string`, it stops the
+    /// evaluation, as an error does that is found later.
+    Syntax,
+    /// Any other error, such as an unknown function or slot. `assert-string`
+    /// prints what CLIPS says, if that is known here, and returns FALSE.
+    Refused(Option<String>),
+}
+
+impl ReadError {
+    /// An error that CLIPS reports in these words, on a line of their own.
+    pub(crate) fn refused(text: &str) -> Self {
+        Self::Refused(Some(format!("\n{text}\n")))
+    }
+}
+
 impl Engine {
     /// Declare the relations that `source` names and then check it. If that
     /// fails, only the relations that CLIPS reads before the error stay declared.
@@ -39,19 +61,33 @@ impl Engine {
         module: ModuleId,
         check: impl FnOnce(&mut Self) -> Result<T, LoadError>,
     ) -> Result<T, LoadError> {
+        self.reading_first_error(source, module, check)
+            .map_err(|(error, _)| error)
+    }
+
+    /// Like [`Self::reading`], and also tell which error CLIPS finds first, if
+    /// it finds one while it reads.
+    pub(crate) fn reading_first_error<T>(
+        &mut self,
+        source: Source<'_>,
+        module: ModuleId,
+        check: impl FnOnce(&mut Self) -> Result<T, LoadError>,
+    ) -> Result<T, (LoadError, Option<ReadError>)> {
         let declared = self.template_declarations.len();
-        let outcome = self
-            .declare_relations(source, module)
-            .and_then(|()| check(self));
-        if outcome.is_err() {
-            self.forget_unread(source, module, declared);
-        }
-        outcome
+        self.declare_relations(source, module)
+            .and_then(|()| check(self))
+            .map_err(|error| (error, self.forget_unread(source, module, declared)))
     }
 
     /// Of the relations that the rejected `source` declared, all after the first
-    /// `declared` declarations, keep those that CLIPS reads before the error.
-    pub(crate) fn forget_unread(&mut self, source: Source<'_>, module: ModuleId, declared: usize) {
+    /// `declared` declarations, keep those that CLIPS reads before the error, and
+    /// return the error if it is known here.
+    pub(crate) fn forget_unread(
+        &mut self,
+        source: Source<'_>,
+        module: ModuleId,
+        declared: usize,
+    ) -> Option<ReadError> {
         let mut reader = Reader {
             engine: self,
             module,
@@ -59,12 +95,14 @@ impl Engine {
             top_level: matches!(source, Source::Command(_)),
             fixed: Vec::new(),
             end: usize::MAX,
+            error: None,
         };
         reader.source(source);
-        let end = reader.end;
+        let Reader { end, error, .. } = reader;
         self.withdraw_declarations(declared);
         // A query of a missing deftemplate is another error that ends the reading.
-        let _ = self.declare_relations_until(source, module, end);
+        self.declare_relations_until(source, module, end)
+            .map_or_else(|(_, refused)| refused, |()| error)
     }
 }
 
@@ -73,8 +111,9 @@ impl Engine {
 struct Place {
     returns: bool,
     breaks: bool,
-    /// Whether `bind` may set a local variable.
-    binds: bool,
+    /// The end of the enclosing query, which CLIPS refuses there if it sets a
+    /// local variable.
+    query: Option<usize>,
 }
 
 /// An action of a rule or callable.
@@ -87,14 +126,26 @@ const ACTION: Place = Place {
 const OPERAND: Place = Place {
     returns: false,
     breaks: false,
-    binds: true,
+    query: None,
 };
 
-/// A query of a method parameter.
-const METHOD_QUERY: Place = Place {
-    binds: false,
-    ..OPERAND
-};
+impl Place {
+    /// The place of an argument here.
+    fn operand(self) -> Self {
+        Self {
+            query: self.query,
+            ..OPERAND
+        }
+    }
+}
+
+/// A query of facts or of a method parameter.
+fn query(expression: &ActionExpr) -> Place {
+    Place {
+        query: Some(expression_span(expression).end.offset),
+        ..OPERAND
+    }
+}
 
 /// CLIPS refuses a module qualifier on a relation (MODULDEF1). Ferric accepts one
 /// that leads to a deftemplate.
@@ -102,10 +153,10 @@ fn is_qualified(relation: &str) -> bool {
     relation.contains("::")
 }
 
-/// Whether a field mixes one value and a multifield (PATTERN2). CLIPS finds other
-/// conflicts between constraints only when it has read the whole rule.
-fn is_mixed(engine: &Engine, module: ModuleId, field: &Constraint) -> bool {
-    mixes_single_and_multifield(engine, module, field).unwrap_or(false)
+/// Whether CLIPS knows that the value of an expression is a multifield.
+fn is_multifield(expression: &ActionExpr) -> bool {
+    matches!(expression, ActionExpr::Variable(name, _) if name.starts_with("$?"))
+        || supplied_fields(expression) == SuppliedFields::Multifield
 }
 
 /// Finds the first error that CLIPS reports while it reads.
@@ -117,15 +168,40 @@ struct Reader<'a> {
     /// Whether this is a top-level command, which can name facts by index.
     top_level: bool,
     /// The iteration variables and query members in scope, which `bind` cannot
-    /// set.
-    fixed: Vec<String>,
-    /// The offset of the first error so far.
+    /// set, each with the end of its form, where CLIPS finds the error.
+    fixed: Vec<(String, usize)>,
+    /// The offset of the first error so far, where the reading ends.
     end: usize,
+    error: Option<ReadError>,
 }
 
 impl<'a> Reader<'a> {
-    fn stop_at(&mut self, offset: usize) {
-        self.end = self.end.min(offset);
+    fn stop_at(&mut self, offset: usize, error: ReadError) {
+        if offset < self.end {
+            self.end = offset;
+            self.error = Some(error);
+        }
+    }
+
+    /// An error other than a syntax error, in the words of CLIPS.
+    fn refuse_at(&mut self, offset: usize, text: &str) {
+        self.stop_at(offset, ReadError::refused(text));
+    }
+
+    /// Like [`Self::refuse_at`], for an error that `assert-string` words as
+    /// Ferric does, or that its text cannot have.
+    fn refuse_unworded_at(&mut self, offset: usize) {
+        self.stop_at(offset, ReadError::Refused(None));
+    }
+
+    fn syntax_error_at(&mut self, offset: usize) {
+        self.stop_at(offset, ReadError::Syntax);
+    }
+
+    /// Whether a field mixes one value and a multifield (PATTERN2). CLIPS finds
+    /// other conflicts between constraints only when it has read the whole rule.
+    fn is_mixed(&self, field: &Constraint) -> bool {
+        mixes_single_and_multifield(self.engine, self.module, field).unwrap_or(false)
     }
 
     fn source(&mut self, source: Source<'a>) {
@@ -169,14 +245,16 @@ impl<'a> Reader<'a> {
                     .engine
                     .resolve_template_id(&pattern.relation, self.module)
                     .is_ok();
-                if explicit && !pattern.constraints.is_empty()
+                let without_fields =
+                    explicit || self.engine.is_initial_fact(&pattern.relation, self.module);
+                if without_fields && !pattern.constraints.is_empty()
                     || !explicit && is_qualified(&pattern.relation)
                 {
-                    self.stop_at(pattern.span.start.offset);
+                    self.refuse_unworded_at(pattern.span.start.offset);
                 }
                 for field in &pattern.constraints {
-                    if is_mixed(self.engine, self.module, field) {
-                        self.stop_at(field.span().start.offset);
+                    if self.is_mixed(field) {
+                        self.refuse_unworded_at(field.span().start.offset);
                     }
                 }
             }
@@ -203,17 +281,14 @@ impl<'a> Reader<'a> {
             .resolve_template_id(&pattern.template, self.module)
         else {
             // The name itself has been read.
-            return self.stop_at(pattern.span.start.offset + 1);
+            return self.refuse_unworded_at(pattern.span.start.offset + 1);
         };
         let template = &self.engine.template_defs[template];
         let mut seen = HashSet::new();
         let mut is_valid = |slot: &SlotConstraint| {
             template.slot_index(&slot.slot_name).is_some_and(|index| {
                 seen.insert(index)
-                    && !slot
-                        .constraints
-                        .iter()
-                        .any(|field| is_mixed(self.engine, self.module, field))
+                    && !slot.constraints.iter().any(|field| self.is_mixed(field))
                     && (template.slot_types[index] == SlotType::Multi
                         || Engine::validate_single_field(&slot.constraints).is_ok())
             })
@@ -224,7 +299,7 @@ impl<'a> Reader<'a> {
             .find(|slot| !is_valid(slot))
             .map(|slot| slot.span.start.offset);
         if let Some(offset) = invalid {
-            self.stop_at(offset);
+            self.refuse_unworded_at(offset);
         }
     }
 
@@ -234,18 +309,18 @@ impl<'a> Reader<'a> {
             .check_callable_name(callable, self.module)
             .is_err()
         {
-            return self.stop_at(0);
+            return self.refuse_unworded_at(0);
         }
         self.callable = Some(callable);
         let body = match callable {
             CallableDefinition::Function(function) => &function.body,
             CallableDefinition::Method(method) => {
-                for query in method_queries(method) {
-                    self.expression(query, METHOD_QUERY);
+                for restriction in method_queries(method) {
+                    self.expression(restriction, query(restriction));
                 }
                 if let Some(action) = method.body.first() {
                     if self.is_refused_before_body(method) {
-                        self.stop_at(expression_span(action).start.offset);
+                        self.refuse_unworded_at(expression_span(action).start.offset);
                     }
                 }
                 &method.body
@@ -325,37 +400,33 @@ impl<'a> Reader<'a> {
     }
 
     fn expression(&mut self, expression: &ActionExpr, place: Place) {
-        let operand = Place {
-            binds: place.binds,
-            ..OPERAND
-        };
+        let operand = place.operand();
         let (operands, body) = operands_and_body(expression);
         let (fixed, repeats) = match expression {
             ActionExpr::FunctionCall(call) => return self.call(call, place),
             ActionExpr::QueryAction {
                 name,
                 bindings,
-                query,
+                query: predicate,
                 body,
                 span,
             } => {
                 if Engine::validate_query_members(name, bindings, body, span).is_err() {
-                    self.stop_at(span.start.offset);
+                    self.syntax_error_at(span.start.offset);
                 }
                 for restriction in bindings.iter().flat_map(|binding| &binding.restrictions) {
                     self.expression(restriction, operand);
                 }
-                let predicate = Place {
-                    binds: false,
-                    ..operand
-                };
-                self.expression(query, predicate);
+                self.expression(predicate, query(predicate));
                 let members = bindings.iter().map(|binding| &binding.variable);
                 (members.cloned().collect(), true)
             }
             _ => {
                 if crate::builtin_validation::validate_iteration(expression).is_err() {
-                    self.stop_at(expression_span(expression).start.offset);
+                    self.syntax_error_at(expression_span(expression).start.offset);
+                }
+                if let Err((case, text)) = self.engine.duplicate_case(expression, self.module) {
+                    self.refuse_at(case.end.offset, &text);
                 }
                 for expression in operands {
                     self.expression(expression, operand);
@@ -371,7 +442,8 @@ impl<'a> Reader<'a> {
             }
         };
         let outer = self.fixed.len();
-        self.fixed.extend(fixed);
+        let end = expression_span(expression).end.offset;
+        self.fixed.extend(fixed.into_iter().map(|name| (name, end)));
         for action in body {
             let place = Place {
                 breaks: place.breaks || repeats,
@@ -386,18 +458,24 @@ impl<'a> Reader<'a> {
         let Span { start, end, .. } = call.span;
         let name = call.name.as_str();
         match (name, call.args.first()) {
-            ("return", _) if !place.returns => self.stop_at(start.offset),
-            ("break", _) if !place.breaks => self.stop_at(start.offset),
+            ("return", _) if !place.returns => self.refuse_at(
+                start.offset,
+                "[PRCDRPSR2] The return function is not valid in this context.",
+            ),
+            ("break", _) if !place.breaks => self.refuse_at(
+                start.offset,
+                "[PRCDRPSR2] The break function not valid in this context.",
+            ),
             ("bind", Some(ActionExpr::GlobalVariable(global, span)))
                 if !self.engine.sees_global(global, self.module) =>
             {
-                self.stop_at(span.start.offset);
+                self.refuse_unworded_at(span.start.offset);
             }
-            ("bind", Some(ActionExpr::Variable(variable, _)))
-                if !place.binds || self.is_fixed(variable) =>
-            {
-                self.stop_at(end.offset);
+            ("bind", Some(ActionExpr::Variable(variable, _))) => self.bind(variable, place),
+            ("bind", target) if !matches!(target, Some(ActionExpr::GlobalVariable(..))) => {
+                self.syntax_error_at(start.offset);
             }
+            ("assert", None) => self.syntax_error_at(end.offset),
             ("assert", _) => {
                 for fact in &call.args {
                     if let ActionExpr::FunctionCall(fact) = fact {
@@ -406,10 +484,17 @@ impl<'a> Reader<'a> {
                 }
             }
             ("modify" | "duplicate", _) => {
+                for slot in call.args.iter().skip(1) {
+                    if let ActionExpr::FunctionCall(slot) = slot {
+                        if let Some(equals) = misplaced_equals(&slot.args) {
+                            self.syntax_error_at(equals.start.offset);
+                        }
+                    }
+                }
                 if Engine::validate_mutation_target(call, self.top_level).is_err() {
-                    self.stop_at(start.offset);
+                    self.refuse_unworded_at(start.offset);
                 } else if Engine::validate_mutation_slots(call).is_err() {
-                    self.stop_at(end.offset);
+                    self.refuse_unworded_at(end.offset);
                 }
             }
             _ => {}
@@ -426,7 +511,10 @@ impl<'a> Reader<'a> {
                 .engine
                 .is_declared_expression_callable(name, self.module);
         if !is_known {
-            return self.stop_at(start.offset);
+            return self.refuse_at(
+                start.offset,
+                &format!("[EXPRNPSR3] Missing function declaration for {name}."),
+            );
         }
         // CLIPS checks the arguments once it has read them all.
         let wrong_count = !crate::builtin_validation::expands_sequence(call)
@@ -449,62 +537,117 @@ impl<'a> Reader<'a> {
                 .is_err()
         };
         if wrong_count || calls_itself.is_none() && refused() {
-            self.stop_at(end.offset);
+            self.refuse_unworded_at(end.offset);
         }
         let arguments = if name == "progn" {
             place
         } else {
-            Place {
-                binds: place.binds,
-                ..OPERAND
-            }
+            place.operand()
         };
         for argument in evaluated_arguments(self.engine, self.module, call) {
             self.expression(argument, arguments);
         }
     }
 
-    fn is_fixed(&self, variable: &str) -> bool {
+    /// The value of a local variable. CLIPS refuses it, if at all, once it has
+    /// read the form that does not allow it.
+    fn bind(&mut self, variable: &str, place: Place) {
         let variable = variable_name(variable);
-        self.fixed
-            .iter()
-            .any(|fixed| variable_name(fixed) == variable)
+        let forms = self.fixed.iter();
+        let forms = forms.filter(|(fixed, _)| variable_name(fixed) == variable);
+        if let Some(end) = forms.map(|(_, end)| *end).chain(place.query).min() {
+            self.refuse_unworded_at(end);
+        }
     }
 
     /// The relation of a fact, and its slots if a deftemplate is defined for it.
     fn fact(&mut self, fact: &FunctionCall) {
-        let Ok(template) = self.engine.resolve_template_id(&fact.name, self.module) else {
-            if is_qualified(&fact.name) {
-                self.stop_at(fact.span.start.offset);
+        let engine = self.engine;
+        let name = fact.name.as_str();
+        let Ok(template) = engine.resolve_template_id(name, self.module) else {
+            if is_qualified(name) {
+                self.refuse_at(
+                    fact.span.start.offset,
+                    "[MODULDEF1] Illegal use of the module specifier.",
+                );
+            } else if engine.is_initial_fact(name, self.module) {
+                if let Some(field) = fact.args.first() {
+                    self.slot(name, field, |_| None);
+                }
             }
             return;
         };
-        let template = &self.engine.template_defs[template];
+        let template = &engine.template_defs[template];
         let mut supplied = HashSet::new();
-        let mut is_valid = |slot: &ActionExpr| {
-            template
-                .slot_overrides(std::slice::from_ref(slot))
-                .is_ok_and(|slots| {
-                    slots.iter().all(|(index, slot)| {
-                        supplied.insert(*index)
-                            && misplaced_equals(&slot.args).is_none()
-                            && template
-                                .validate_asserted_slot(
-                                    *index,
-                                    &slot.args,
-                                    &self.engine.symbol_table,
-                                )
-                                .is_ok()
-                    })
-                })
+        for field in &fact.args {
+            let slot = self.slot(name, field, |slot| template.slot_index(slot));
+            let Some((index, slot)) = slot else {
+                return;
+            };
+            let label = &template.slot_names[index];
+            if !supplied.insert(index) {
+                return self.refuse_at(
+                    slot.span.start.offset,
+                    &format!("[PRNTUTIL5] The slot {label} has already been parsed."),
+                );
+            }
+            let single = template.slot_types[index] == SlotType::Single;
+            let values = &slot.args;
+            if let Some(equals) = misplaced_equals(values) {
+                return self.syntax_error_at(equals.start.offset);
+            }
+            // CLIPS looks for the end of a single-field slot after one value.
+            let end = match values.first() {
+                Some(value) if single => expression_span(value).end.offset,
+                _ => slot.span.end.offset,
+            };
+            if single && !matches!(&values[..], [value] if !is_multifield(value)) {
+                self.refuse_at(
+                    end,
+                    &format!("[TMPLTDEF2] The single field slot {label} can only contain a single field value."),
+                );
+            } else if template
+                .validate_asserted_slot(index, values, &engine.symbol_table)
+                .is_err()
+            {
+                self.refuse_unworded_at(end);
+            }
+        }
+        let missing = (0..template.slot_names.len())
+            .find(|index| template.requires_value(*index) && !supplied.contains(index));
+        if let Some(index) = missing {
+            self.refuse_at(
+                fact.span.end.offset,
+                &format!(
+                    "[TMPLTRHS1] Slot {} requires a value because of its (default ?NONE) attribute.",
+                    template.slot_names[index]
+                ),
+            );
+        }
+    }
+
+    /// The slot of a fact of `template` that `field` supplies.
+    fn slot<'f>(
+        &mut self,
+        template: &str,
+        field: &'f ActionExpr,
+        index: impl FnOnce(&str) -> Option<usize>,
+    ) -> Option<(usize, &'f FunctionCall)> {
+        let start = expression_span(field).start.offset;
+        let ActionExpr::FunctionCall(slot) = field else {
+            self.syntax_error_at(start);
+            return None;
         };
-        if let Some(slot) = fact.args.iter().find(|slot| !is_valid(slot)) {
-            return self.stop_at(expression_span(slot).start.offset);
+        let index = index(&slot.name);
+        if index.is_none() {
+            self.refuse_at(
+                start,
+                &format!(
+                    "[TMPLTDEF1] Invalid slot {} not defined in corresponding deftemplate {template}.",
+                    slot.name
+                ),
+            );
         }
-        if (0..template.slot_names.len())
-            .any(|index| template.requires_value(index) && !supplied.contains(&index))
-        {
-            self.stop_at(fact.span.end.offset);
-        }
+        Some((index?, slot))
     }
 }

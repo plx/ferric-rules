@@ -8,7 +8,6 @@ use ferric_rules_parser::{ActionExpr, FunctionCall, SlotType};
 use crate::engine::{Engine, EngineError, FactAssertionResult, FactIdentity};
 use crate::evaluator::{self, EvalContext, EvalError, RuntimeExpr, SourceSpan};
 use crate::fact_address::{live_fact_id, make_fact_address};
-use crate::loader::TemplateLookupError;
 use crate::modules::ModuleId;
 use crate::retired_facts::RetiredFact;
 use crate::template_defaults;
@@ -648,9 +647,9 @@ fn eval_assert(
         let fields = head_arguments(operand);
         result = match ctx
             .engine
-            .resolve_template_id(&pattern.name, ctx.current_module)
+            .asserted_template(&pattern.name, ctx.current_module)
         {
-            Ok(id) => with_active_fact(ctx, FactIdentity::Template(id), |ctx| {
+            Ok(Some(id)) => with_active_fact(ctx, FactIdentity::Template(id), |ctx| {
                 let definition = ctx.engine.template_defs[id].clone();
                 let validated = definition
                     .slot_overrides(&pattern.args)
@@ -673,7 +672,7 @@ fn eval_assert(
                 });
                 assert_result(ctx, name, fact, span)
             })?,
-            Err(TemplateLookupError::Unknown) => {
+            Ok(None) => {
                 let relation = ctx
                     .engine
                     .symbol_table

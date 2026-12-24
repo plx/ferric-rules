@@ -138,6 +138,7 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
     const PARSER_PREFIXES: &[&[u8]] = &[
         b"[EXPRNPSR3] ",
         b"[CSTRCPSR3] ",
+        b"[GLOBLPSR1] ",
         b"[PRCDRPSR2] ",
         b"[PRNTUTIL2] ",
         b"[FACTMCH1] ",
@@ -158,9 +159,14 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
     let (mut output, mut diagnostics) = (Vec::new(), Vec::new());
     // The location of an error in a condition ends with an empty line.
     let mut in_location = false;
+    // The message of this error is on the line after its code.
+    let mut in_message = false;
     for line in bytes.split_inclusive(|&byte| byte == b'\n') {
         if in_location {
             in_location = line != b"\n";
+            continue;
+        }
+        if std::mem::take(&mut in_message) {
             continue;
         }
         let (printed, diagnostic) = line.split_at(diagnostic_offset(line).unwrap_or(line.len()));
@@ -168,6 +174,7 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
         if !diagnostic.is_empty() {
             in_location =
                 diagnostic.starts_with(b"[FACTMCH1] ") || diagnostic.starts_with(b"[DRIVE1] ");
+            in_message = diagnostic.starts_with(b"[GLOBLPSR1] ");
             diagnostics.push(diagnostic.to_vec());
         }
     }
@@ -317,6 +324,7 @@ fn diagnostic_offset(line: &[u8]) -> Option<usize> {
         b"[GENRCEXE2] ",
         b"[GENRCEXE4] ",
         b"[GLOBLDEF1] ",
+        b"[GLOBLPSR1] ",
         b"[INSFUN3] ",
         b"[IOFUN1] ",
         b"[FACTMCH1] ",
@@ -1140,6 +1148,16 @@ fn run_error_split_covers_query_target_errors() {
     let (output, diagnostics) = split_diagnostics(output);
     assert_eq!(output, b"before");
     assert_eq!(diagnostics.len(), 3);
+}
+
+#[test]
+fn run_error_split_covers_a_message_on_its_own_line() {
+    let output =
+        b"before\n\n[GLOBLPSR1] \nGlobal variable ?*x* was referenced, but is not defined.\n\
+        after\n";
+    let (output, diagnostics) = split_diagnostics(output);
+    assert_eq!(output, b"before\nafter\n");
+    assert_eq!(diagnostics, [b"[GLOBLPSR1] \n".to_vec()]);
 }
 
 #[test]

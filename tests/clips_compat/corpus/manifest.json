@@ -18651,6 +18651,236 @@
         "compile-time-validation"
       ],
       "error": "load"
+    },
+    {
+      "path": "modules/537_import_list_checks_last_name.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate"
+      ]
+    },
+    {
+      "path": "modules/537_ordered_fact_beside_hidden_template.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "deftemplate",
+        "ordered-fact",
+        "assert-string",
+        "deffacts",
+        "fact-query"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "modules/537_initial_fact_of_another_module.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "ordered-fact",
+        "initial-fact"
+      ]
+    },
+    {
+      "path": "facts/537_duplicate_slot_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "slot",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "queries/537_rebound_member_in_test_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-query",
+        "test",
+        "bind",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "queries/537_rebound_member_in_constraint_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-query",
+        "predicate-constraint",
+        "bind",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/537_bind_undefined_global_command.clp",
+      "level": "boundary",
+      "covers": [
+        "bind",
+        "defglobal",
+        "eval",
+        "runtime-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(progn (printout t bound crlf) (bind ?*unknown* 1))",
+        "(progn (printout t read crlf) (printout t ?*unknown* crlf))",
+        "(assert (a (progn (printout t field crlf) (bind ?*unknown* 1))))",
+        "(progn (printout t known crlf) (bind ?*known* 2))",
+        "(printout t ?*known* crlf)"
+      ]
+    },
+    {
+      "path": "procedural/537_bind_without_variable_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "bind",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/537_assert_without_fact_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "assert",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/537_duplicate_case_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "switch",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/537_duplicate_case_of_a_call_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "switch",
+        "deffunction",
+        "progn$",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/537_cases_that_differ.clp",
+      "level": "boundary",
+      "covers": [
+        "switch",
+        "deffunction",
+        "progn$",
+        "foreach"
+      ]
+    },
+    {
+      "path": "procedural/537_foreach_has_no_do.clp",
+      "level": "boundary",
+      "covers": [
+        "foreach",
+        "progn$"
+      ]
+    },
+    {
+      "path": "facts/537_slots_named_like_special_forms.clp",
+      "level": "interaction",
+      "covers": [
+        "deftemplate",
+        "slot",
+        "assert",
+        "modify",
+        "deffunction",
+        "assert-string",
+        "deffacts",
+        "fact-query"
+      ]
+    },
+    {
+      "path": "facts/537_assert_string_refusals.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "deftemplate",
+        "slot",
+        "recoverable-notice"
+      ],
+      "recoverable_relation_notices": true
+    },
+    {
+      "path": "facts/537_assert_string_syntax_error.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "facts/537_assert_string_local_variable.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "facts/537_assert_string_syntax_error_in_slot.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "facts/537_assert_string_initial_fact_field.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "facts/537_initial_fact_with_field_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "initial-fact",
+        "assert",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/537_initial_fact_in_deffacts_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "initial-fact",
+        "deffacts",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "patterns/537_initial_fact_with_field_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "initial-fact",
+        "pattern",
+        "compile-time-validation"
+      ],
+      "error": "load"
     }
   ]
 }
