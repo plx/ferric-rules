@@ -185,6 +185,27 @@ pub enum EvalError {
     /// a diagnostic of its own.
     #[error("execution stopped because a condition could not be evaluated")]
     HaltedByCondition,
+
+    /// A condition tried to change the engine, which it can only read.
+    #[error("unsupported operation `{operation}`: engine mutation is unavailable while evaluating a match condition{}", at_span(.span.as_ref()))]
+    EffectInCondition {
+        operation: String,
+        span: Option<SourceSpan>,
+    },
+}
+
+impl EvalError {
+    /// Whether only Ferric gives up here: it refuses an effect in a condition or
+    /// has reached one of its limits. CLIPS goes on evaluating.
+    pub(crate) fn is_own_limit(&self) -> bool {
+        matches!(
+            self,
+            Self::EffectInCondition { .. }
+                | Self::RecursionLimit { .. }
+                | Self::ExpressionNestingLimit { .. }
+                | Self::ActionIterationLimit { .. }
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -8202,7 +8223,7 @@ mod tests {
             ctx.allow_engine_effects = false;
             assert!(matches!(
                 eval_source(ctx, "(effect)"),
-                Err(EvalError::UnsupportedOperation { .. })
+                Err(EvalError::EffectInCondition { ref operation, .. }) if operation == "assert"
             ));
             assert!(matches!(
                 eval_source(ctx, "?*touched*").unwrap(),

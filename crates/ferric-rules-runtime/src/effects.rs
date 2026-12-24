@@ -46,11 +46,10 @@ pub(crate) fn require_effects(
     if ctx.allow_engine_effects {
         Ok(())
     } else {
-        Err(failure(
-            name,
-            "engine mutation is unavailable while evaluating a match condition",
-            span,
-        ))
+        Err(EvalError::EffectInCondition {
+            operation: name.into(),
+            span: span.cloned(),
+        })
     }
 }
 
@@ -669,6 +668,10 @@ fn eval_assert(
                 ))
             }
         };
+        // CLIPS reads several facts as one `assert` each.
+        if call.args.len() > 1 {
+            evaluator::check_halt(ctx)?;
+        }
     }
     Ok(result)
 }

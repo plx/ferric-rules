@@ -1,0 +1,29 @@
+after
+audit 1
+positive 1
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item b)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of defrule go.
+f-0     (initial-fact)
+f-2     (item 1)
+f-3     (audit 1)
+f-5     (item b)
+For a total of 4 facts.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item c)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+f-0     (initial-fact)
+f-2     (item 1)
+f-3     (audit 1)
+f-5     (item b)
+f-6     (item c)
+For a total of 5 facts.

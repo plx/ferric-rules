@@ -361,7 +361,9 @@ these changes:
   constraint or test CE. It used to be reported as the error itself, without the
   rule, and errors of simple comparisons were not reported at all.
   `EvalError::HaltedByCondition` is a new variant for the actions that stop
-  because of one. Exhaustive matches need both.
+  because of one, and `EvalError::EffectInCondition` for a change of the engine in
+  a condition, which used to be an `UnsupportedOperation`. Exhaustive matches need
+  all three.
 - Text of an `EvalError` without a source location no longer ends in
   `at unknown location`.
 - `run` and `step` drop only the action diagnostics of the previous run or step.

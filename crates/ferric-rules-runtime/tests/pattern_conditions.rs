@@ -140,6 +140,23 @@ fn an_error_names_its_rules_and_does_not_fail_a_host_call() {
 }
 
 #[test]
+fn an_error_ends_an_assertion_of_several_facts() {
+    let assertion = "(assert (item 1) (item a) (item 2)) ";
+    let mut engine = load("(defrule positive (item ?x&:(> ?x 0)) =>)");
+    let loaded = engine
+        .load_str(&format!("{assertion} (assert (item 3))"))
+        .unwrap();
+    assert_eq!(loaded.asserted_facts.len(), 3, "the next form goes on");
+    assert_eq!(engine.find_facts("item").unwrap().len(), 3);
+    assert_eq!(failed_rules(&engine), [["positive"]]);
+
+    engine.reset().unwrap();
+    assert!(engine.eval_str(assertion).is_err());
+    assert_eq!(engine.find_facts("item").unwrap().len(), 2);
+    assert_eq!(failed_rules(&engine), [["positive"]]);
+}
+
+#[test]
 fn an_error_ends_a_reset_without_failing_it() {
     let mut engine = load(
         "(deffacts first (item 1) (item a) (item 2))
@@ -227,6 +244,41 @@ fn a_run_reports_the_errors_that_came_before_it() {
     engine.clear_action_diagnostics();
     run(&mut engine);
     assert!(engine.action_diagnostics().is_empty());
+}
+
+/// CLIPS has no error in these conditions, so nothing but the match is missing.
+#[test]
+fn a_limit_of_ferric_ends_nothing_but_the_condition() {
+    let effects = [
+        "(assert (seen ?x))",
+        "(retract 1)",
+        "(set-strategy lex)",
+        "(build \"(defrule late =>)\")",
+        "(deep 100)",
+        "(while TRUE do (create$))",
+    ];
+    for effect in effects {
+        let mut config = EngineConfig::utf8();
+        config.max_call_depth = 20;
+        config.max_action_loop_iterations = 50;
+        let mut engine = Engine::new(config);
+        let source = format!(
+            "(deffunction deep (?n) (if (> ?n 0) then (deep (- ?n 1)) else 0))
+             (deffunction refused (?x) {effect} TRUE)
+             (deffacts facts (item 1) (k 1) (item 2) (other))
+             (defrule matched (item ?x&:(refused ?x)) => (printout t matched crlf))
+             (defrule joined (k ?k) (item ?x) (test (refused (+ ?x ?k))) => (printout t joined crlf))
+             (defrule go (other) => (assert (item 3)) (printout t went crlf))"
+        );
+        engine.load_str(&source).unwrap();
+        engine.reset().unwrap();
+        engine.debug_assert_consistency();
+        assert_eq!(engine.facts().unwrap().count(), 4, "{effect}");
+        assert_eq!(engine.action_diagnostics().len(), 4, "{effect}");
+        assert_eq!(run(&mut engine), HaltReason::AgendaEmpty, "{effect}");
+        assert_eq!(output(&mut engine), "went\n", "{effect}");
+        assert_eq!(engine.action_diagnostics().len(), 6, "{effect}");
+    }
 }
 
 #[test]

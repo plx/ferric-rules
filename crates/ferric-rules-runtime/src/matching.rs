@@ -56,10 +56,7 @@ impl MatchHost for EngineHost<'_> {
     fn test(&mut self, candidate: PredicateMatch<'_>) -> TestOutcome {
         match self.0.evaluate_match_condition(&candidate) {
             Ok(passed) => passed.into(),
-            Err(error) => {
-                self.0.report_condition_error(&[candidate.rule], error);
-                TestOutcome::Error
-            }
+            Err(error) => self.0.report_condition_error(&[candidate.rule], error),
         }
     }
 
@@ -204,8 +201,9 @@ impl Engine {
 
     /// Record an error in a condition of `rules`. As in CLIPS, it also ends the
     /// execution that has led to the match; see [`Engine::halted_by_condition`].
+    /// Where CLIPS would have no error, the condition just fails.
     #[cold]
-    fn report_condition_error(&mut self, rules: &[RuleId], error: ActionError) {
+    fn report_condition_error(&mut self, rules: &[RuleId], error: ActionError) -> TestOutcome {
         let mut names: Vec<_> = rules
             .iter()
             .filter_map(|&rule| Some(rule_index_get(&self.rule_info, rule)?.name.clone()))
@@ -218,11 +216,16 @@ impl Engine {
             error = %error,
             "match_condition_eval_error"
         );
+        let own_limit = matches!(&error, ActionError::Evaluator(error) if error.is_own_limit());
         self.action_diagnostics.push(ActionError::Condition {
             rules: names,
             error: Box::new(error),
         });
+        if own_limit {
+            return TestOutcome::Fail;
+        }
         self.halted_by_condition = true;
+        TestOutcome::Error
     }
 
     /// Whether a partial match passes a test CE or another match-time

@@ -16969,6 +16969,27 @@
         "(retract 5)",
         "(run)"
       ]
+    },
+    {
+      "path": "patterns/445_error_ends_asserts.clp",
+      "level": "boundary",
+      "covers": [
+        "assert",
+        "predicate-constraint",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(assert (go 1))",
+        "(run)",
+        "(assert (go b))",
+        "(run)",
+        "(facts)",
+        "(run)",
+        "(assert (item c) (item 6) (item 7))",
+        "(facts)",
+        "(run)"
+      ]
     }
   ]
 }

@@ -433,7 +433,8 @@ or a division by zero, has the effects that it has in CLIPS (`patterns/445_*`,
   later fact can take its place, and there an error counts as a match for both.
 - The error ends what led to it. The rest of the actions does not run, with the
   loops and callables that they are in, and `run()` returns
-  `HaltReason::ActionError`. An asserted fact stays, a retracted one is gone, and
+  `HaltReason::ActionError`. An `assert` of several facts stops after the first
+  with an error. An asserted fact stays, a retracted one is gone, and
   the next `run()` goes on with the agenda. A reset stops after the fact that it
   asserted; `reset()` succeeds, and the facts that would have followed are
   missing. Building a rule with `build` is the exception: the actions go on.
@@ -448,6 +449,11 @@ CLIPS prints its message with the location in the pattern or join network
 instead. A host's `assert`, `retract`, `load_str` or `reset` does not fail for it:
 the diagnostics are the only sign. The next `run()` or `step()` keeps them, so
 they can also be read after it.
+
+A condition that Ferric gives up on where CLIPS has no error, because it calls for
+a change of the engine such as `(assert ...)` or reaches the limit of recursion,
+nesting or loop iterations, just fails: its diagnostic is recorded, and the
+actions, the run or the reset go on.
 
 Two differences concern when a condition is evaluated. For a rule that is built
 over existing facts, CLIPS runs the pattern and join tests fact by fact, while

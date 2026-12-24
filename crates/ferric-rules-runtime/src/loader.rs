@@ -2000,6 +2000,10 @@ impl Engine {
                         .map_err(LoadError::InvalidAssert)?;
                     let fact_id = engine.assert_fact_internal(fact)?.fact_id();
                     result.asserted_facts.push(engine.host.export(fact_id));
+                    // CLIPS reads several facts as one `assert` each.
+                    if engine.halted_by_condition {
+                        break;
+                    }
                 }
                 Ok(())
             })
