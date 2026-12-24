@@ -3496,7 +3496,7 @@ fn interpret_slot_types(
     if values.is_empty() {
         return Err(InterpretError::missing("type name", span));
     }
-    let mut types = Vec::new();
+    let mut types: Vec<SlotValueType> = Vec::new();
     for value in values {
         use SlotValueType::{
             ExternalAddress, FactAddress, Float, InstanceName, Integer, String, Symbol,
@@ -3513,10 +3513,16 @@ fn interpret_slot_types(
             Some("FACT-ADDRESS") => &[FactAddress],
             _ => return Err(InterpretError::invalid("unsupported slot type; expected SYMBOL, STRING, INTEGER, FLOAT, NUMBER, LEXEME, INSTANCE-NAME, FACT-ADDRESS, or EXTERNAL-ADDRESS", value.span())),
         };
+        // NUMBER and LEXEME stand for two types each.
+        if kinds.iter().any(|kind| types.contains(kind)) {
+            return Err(InterpretError::invalid(
+                "slot type: it overlaps an earlier type of the slot",
+                value.span(),
+            ));
+        }
         types.extend_from_slice(kinds);
     }
     types.sort_unstable();
-    types.dedup();
     Ok(Some(types))
 }
 

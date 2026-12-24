@@ -187,15 +187,16 @@ fn interpret_allowed(
             ));
         }
     }
-    if values.len() == 1 && variable_placeholder(&values[0]) {
+    if values.is_empty() {
+        return Err(InterpretError::missing("allowed value or ?VARIABLE", span));
+    }
+    // CLIPS accepts a repeated ?VARIABLE, but none beside a constant.
+    if values.iter().all(variable_placeholder) {
         return Ok(AllowedAttribute {
             facet,
             values: None,
             span,
         });
-    }
-    if values.is_empty() {
-        return Err(InterpretError::missing("allowed value or ?VARIABLE", span));
     }
     let values = values
         .iter()
@@ -372,14 +373,14 @@ fn interpret_default(
 ) -> Result<DefaultValue, InterpretError> {
     for value in values {
         if let Some(Atom::SingleVar(name)) = value.as_atom() {
-            if name.eq_ignore_ascii_case("NONE") || name.eq_ignore_ascii_case("DERIVE") {
+            if name == "NONE" || name == "DERIVE" {
                 if values.len() != 1 || dynamic {
                     return Err(InterpretError::invalid(
                         "?NONE and ?DERIVE must be the entire static default",
                         value.span(),
                     ));
                 }
-                return Ok(if name.eq_ignore_ascii_case("NONE") {
+                return Ok(if name == "NONE" {
                     DefaultValue::None
                 } else {
                     DefaultValue::Derive

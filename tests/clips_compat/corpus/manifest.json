@@ -19515,6 +19515,40 @@
         "(assert (seven))",
         "(facts)"
       ]
+    },
+    {
+      "path": "facts/544_repeated_slot_types_and_values.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "default",
+        "deftemplate-slot-types",
+        "deftemplate-slot-allowed-values",
+        "deftemplate-slot-range",
+        "deftemplate-slot-cardinality",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(printout t (deftemplate-slot-types all v) (deftemplate-slot-types pairs v) crlf)",
+        "(printout t (deftemplate-slot-allowed-values values v) (deftemplate-slot-types free v) crlf)",
+        "(printout t (deftemplate-slot-range exact v) (deftemplate-slot-cardinality exact v) (deftemplate-slot-default-value exact v) crlf)",
+        "(deftemplate a1 (slot v (type INTEGER INTEGER)))",
+        "(deftemplate a2 (slot v (type NUMBER FLOAT)))",
+        "(deftemplate a3 (multislot v (type SYMBOL INTEGER LEXEME)))",
+        "(deftemplate a4 (slot v (type ?VARIABLE ?VARIABLE)))",
+        "(deftemplate a5 (slot v (type INTEGER ?VARIABLE)))",
+        "(deftemplate a6 (slot v (type INTEGER) (type INTEGER)))",
+        "(deftemplate a7 (slot v (allowed-symbols a) (allowed-symbols a)))",
+        "(deftemplate a8 (slot v (allowed-symbols ?VARIABLE a)))",
+        "(deftemplate a9 (multislot v (cardinality 1 2) (cardinality 1 2)))",
+        "(deftemplate a10 (slot v (range 1 2) (range 1 2)))",
+        "(deftemplate a11 (slot v (default 1) (default-dynamic 1)))",
+        "(deftemplate a12 (slot v (default ?none)))",
+        "(deftemplate a13 (slot v (default 1) (type SYMBOL SYMBOL)))",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
     }
   ]
 }

@@ -1011,7 +1011,9 @@ floats and positive from negative floating zero. `allowed-values` also covers
 instance-name literals; fact addresses are outside its literal whitelist.
 Overlapping attributes, incompatible types, reversed bounds, and invalid
 literal values are rejected. `?VARIABLE` removes the corresponding value or
-bound restriction, while duplicate and overlapping attributes remain invalid.
+bound restriction, while duplicate and overlapping attributes remain invalid. A
+`type` cannot name a kind of value twice, also not through `NUMBER` or `LEXEME`; a
+value may be repeated in an allowed list.
 
 As in CLIPS, loading checks what an `assert` in any construct, a `deffacts` or a
 `default-dynamic` attribute shows of a slot's value (`[CSTRNCHK1]`): its

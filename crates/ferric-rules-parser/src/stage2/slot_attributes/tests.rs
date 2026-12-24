@@ -393,6 +393,56 @@ fn conflicting_defaults_are_rejected() {
 }
 
 #[test]
+fn a_type_cannot_name_a_value_kind_twice() {
+    for types in [
+        "INTEGER INTEGER",
+        "INTEGER NUMBER",
+        "NUMBER FLOAT",
+        "LEXEME LEXEME",
+        "STRING SYMBOL LEXEME",
+        "FACT-ADDRESS FACT-ADDRESS",
+        "INTEGER SYMBOL FLOAT INTEGER",
+    ] {
+        rejected(&format!("(type {types})"), "overlaps");
+    }
+    for types in [
+        "?VARIABLE ?VARIABLE",
+        "?VARIABLE INTEGER",
+        "INTEGER ?VARIABLE",
+    ] {
+        rejected(&format!("(type {types})"), "slot type");
+    }
+    assert_eq!(
+        slot("(type STRING NUMBER SYMBOL INSTANCE-NAME)")
+            .allowed_types
+            .map(|types| types.len()),
+        Some(5)
+    );
+}
+
+#[test]
+fn placeholders_can_be_repeated_but_not_spelled_in_lower_case() {
+    let free = slot("(allowed-integers ?VARIABLE ?VARIABLE)");
+    assert!(free.constraints.allowed_values.is_empty());
+    for attribute in [
+        "(allowed-integers ?VARIABLE 1)",
+        "(allowed-integers 1 ?VARIABLE)",
+        "(allowed-integers ?variable)",
+        "(type ?variable)",
+        "(range ?variable 1)",
+    ] {
+        rejected(attribute, "");
+    }
+    for attribute in ["(default ?none)", "(default ?derive)"] {
+        // The loader refuses the local variable.
+        assert!(
+            matches!(slot(attribute).default, Some(DefaultValue::Expressions(_))),
+            "{attribute}"
+        );
+    }
+}
+
+#[test]
 fn a_single_field_default_keeps_what_only_the_loader_can_count() {
     for (attributes, count) in [
         ("(default)", 0),

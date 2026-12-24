@@ -263,6 +263,9 @@ These used to load, and such rules could fire. CLIPS rejects them too:
   wording of CLIPS now.
 - A deftemplate with two slots of one name (`[PRNTUTIL5]`). Its facts used to have
   both.
+- A slot whose `type` names a kind of value twice, such as `(type INTEGER INTEGER)` or
+  `(type NUMBER INTEGER)`, and `?none` or `?derive` for `(default ?NONE)` or
+  `(default ?DERIVE)` (`[PRNTUTIL2]`).
 - A `switch` with two cases of one expression (`[PRCDRPSR3]`), an `assert` without a
   fact, a `bind` without a variable (`[PRNTUTIL2]`), and a condition that binds the
   member of a surrounding fact query (`[FACTQPSR3]`).
