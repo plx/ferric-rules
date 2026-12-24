@@ -364,9 +364,15 @@ fn load_refuses_executing_constructs_in_the_module_each_form_selects() {
             "[CSTRCPSR4] Cannot redefine defrule caller while it is in use.",
         ];
         if refused {
-            assert!(lines[1].contains("nofunc in rule `MAIN::broken`"), "{output}");
+            assert!(
+                lines[1].contains("nofunc in rule `MAIN::broken`"),
+                "{output}"
+            );
             assert_eq!(&lines[2..5], refusals, "{select}: {output}");
-            assert!(lines[5].contains("nofunc in rule `MAIN::later`"), "{output}");
+            assert!(
+                lines[5].contains("nofunc in rule `MAIN::later`"),
+                "{output}"
+            );
         } else {
             assert!(refusals.iter().all(|text| at(text).is_none()), "{output}");
         }
