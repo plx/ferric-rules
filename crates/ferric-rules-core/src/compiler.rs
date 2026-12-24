@@ -59,7 +59,8 @@ pub struct CompilablePattern {
     pub exists: bool,
     /// The pattern's place in CLIPS's pattern network, which orders its matches
     /// among those of other patterns. Without one, all patterns with the same
-    /// alpha path share a place that is as old as the first of them.
+    /// alpha path share a place, as old as the first of them whose path chooses
+    /// no capture lengths.
     pub path: Option<PatternPath>,
 }
 

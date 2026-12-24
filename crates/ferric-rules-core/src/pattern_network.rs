@@ -428,9 +428,11 @@ impl PatternNetwork {
         });
     }
 
-    /// The node for patterns that only an alpha memory describes.
+    /// The node for patterns that only an alpha memory describes. A fact enters
+    /// them once, so they cannot share a node where it enters match by match.
     pub(crate) fn default_node(&mut self, memory: AlphaMemoryId) -> PatternNodeId {
-        if let Some(&id) = self.nodes_for_memory(memory).first() {
+        let mut nodes = self.nodes_for_memory(memory).iter();
+        if let Some(&id) = nodes.find(|&&id| !self.node(id).has_choices()) {
             return id;
         }
         let number = self.allocate_number();
@@ -708,6 +710,29 @@ mod tests {
         assert!(place([2, 0]) < place([1, 1]));
         assert!(place([1, 1]) < place([0, 2]));
         assert!(Place::new() < place([2, 0]));
+    }
+
+    #[test]
+    fn a_pattern_without_a_path_avoids_nodes_with_choices() {
+        let mut network = PatternNetwork::default();
+        let memory = AlphaMemoryId(0);
+        let subscribe = |network: &mut PatternNetwork, key, subscriber| {
+            let node = network.place_pattern(&RELATION, &path(vec![key]), &[]);
+            network.subscribe(PatternEntry::new(memory, node), NodeId(subscriber))
+        };
+        let split = PatternNodeKey {
+            multifield: Some(1),
+            ..key(1, vec![])
+        };
+        let split = subscribe(&mut network, split, 1);
+        let default = network.subscribe(memory.into(), NodeId(2));
+        assert_ne!(default, split);
+        assert_eq!(network.default_node(memory), default);
+
+        let single = subscribe(&mut network, key(1, vec![constant(1)]), 3);
+        assert_ne!(single, default);
+        network.retain([(NodeId(1), split, memory), (NodeId(3), single, memory)]);
+        assert_eq!(network.default_node(memory), single);
     }
 
     #[test]

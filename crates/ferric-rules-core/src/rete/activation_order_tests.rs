@@ -314,6 +314,22 @@ fn a_later_rule_joins_the_turn_of_its_older_pattern() {
 }
 
 #[test]
+fn a_pattern_without_a_path_joins_a_fact_once_beside_split_matches() {
+    let mut network = Network::new(ConflictResolutionStrategy::Breadth);
+    // `(item $? ? $?)` orders its matches; `(item) (item)` reads the same
+    // alpha memory without a path.
+    let split = network.any_item(None);
+    let plain = network.pattern("item", false);
+    network.install(1, vec![split]);
+    network.install(2, vec![plain.clone(), plain]);
+    network.assert("item", &[1]);
+    network.assert("item", &[2]);
+    let mut rules = network.rules();
+    rules.sort_unstable();
+    assert_eq!(rules, [1, 1, 2, 2, 2, 2]);
+}
+
+#[test]
 fn a_pattern_does_not_see_the_fact_before_its_turn() {
     for strategy in STRATEGIES {
         let mut network = Network::new(strategy);

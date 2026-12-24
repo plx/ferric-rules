@@ -307,7 +307,12 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
 
 - `CompilablePattern` has a new public field, `path`, with the pattern's place in
   that network. `path: None` gives all patterns with the same alpha path one
-  place, as old as the first of them.
+  place, as old as the first of them whose path chooses no capture lengths.
+- The `Join`, `Negative` and `Exists` variants of `BetaNode` have a new field,
+  `pattern`, which names the pattern node that they are entered from.
+- `BetaNetwork::create_join_node`, `create_negative_node` and
+  `create_exists_node` take an `impl Into<PatternEntry>` instead of an
+  `AlphaMemoryId`. An `AlphaMemoryId` still works as an argument.
 - `BetaNetwork::subscribers_for_alpha` replaces `join_nodes_for_alpha`,
   `negative_nodes_for_alpha` and `exists_nodes_for_alpha`.
 - `MatchHost::test_identity` returns an `ExpressionKey` instead of a hash.
