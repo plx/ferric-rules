@@ -16990,6 +16990,24 @@
         "(facts)",
         "(run)"
       ]
+    },
+    {
+      "path": "patterns/502_many_splits_in_turns.clp",
+      "level": "boundary",
+      "covers": [
+        "ordered",
+        "multifield-split",
+        "activation-order",
+        "join"
+      ]
+    },
+    {
+      "path": "patterns/502_many_captures.clp",
+      "level": "boundary",
+      "covers": [
+        "ordered",
+        "multifield-split"
+      ]
     }
   ]
 }

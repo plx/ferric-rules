@@ -1344,7 +1344,7 @@ impl ReteNetwork {
                 };
                 require!(
                     pattern.orders_captures_of(sequence),
-                    "pattern node orders captures that its match does not have"
+                    "pattern node does not order the captures of its match"
                 );
             }
         }

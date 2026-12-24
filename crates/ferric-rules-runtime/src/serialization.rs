@@ -2777,7 +2777,7 @@ mod tests {
         });
         assert!(
             matches!(&result, Err(SerializationError::InvalidState(message))
-                if message.contains("orders captures")),
+                if message.contains("does not order the captures")),
             "{:?}",
             result.err()
         );

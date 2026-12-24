@@ -63,6 +63,9 @@
 //! The search itself (`search`/`place`/`ready_tests_pass`) is beyond the
 //! Kani budget there (measurements in that file), so it is linked to
 //! production only by the line-by-line fidelity of this transcription.
+//! `place` is the recursive function that production had: it now keeps the
+//! captures in a list, and only a unit test compares the two (see
+//! core_sequence_split_search.rs). In what follows, `place` is that function.
 //!
 //! Abstractions and simplifications:
 //! * Values are integers (`Val::Atom`, for `Value::Integer`) and multifields

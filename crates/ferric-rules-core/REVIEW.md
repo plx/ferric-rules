@@ -109,6 +109,10 @@ regressions, and they rarely show up in a small test.
   validated limits: `MAX_RULE_CONDITIONS` and `MAX_ALPHA_TESTS` in
   `compiler.rs`, plus the NCC depth and beta-path limits in `docs/snapshots.md`.
   Anything unbounded overflows the stack on user rules or crafted snapshots.
+  The split search in `sequence.rs` goes by captures, of which a pattern can have
+  thousands, so it keeps its place in a list. A list of matches that waits to
+  enter the network, such as `Arriving::splits`, stays in proportion to the
+  tokens.
 - **The beta root token.** The beta root memory holds exactly one permanent
   empty-prefix token (`seed_root_token`), and `validate_consistency` requires
   it. Nothing may retract or cascade-remove it. A leading `not`, `exists`,

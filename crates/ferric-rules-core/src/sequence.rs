@@ -11,6 +11,7 @@ use crate::alpha::{
 use crate::fact::Fact;
 #[cfg(test)]
 use crate::fact::{OrderedFact, TemplateFact};
+use crate::pattern_network::Choice;
 use crate::value::Value;
 
 /// Number of physical fields consumed by one logical pattern field.
@@ -90,25 +91,20 @@ impl SequencePattern {
         )
     }
 
-    /// Which capture the `field`-th constraint (from 1) of a multifield slot
-    /// is, counted over all segments. An ordered fact is slot 0.
-    pub(crate) fn capture_index(&self, slot: usize, field: usize) -> Option<usize> {
-        let mut before = 0;
-        for segment in &self.segments {
-            let captures = |fields: &[SequenceField]| {
-                fields
-                    .iter()
-                    .filter(|field| **field == SequenceField::Multi)
-                    .count()
-            };
-            if segment.source.slot() == slot {
-                let index = field.checked_sub(1)?;
-                return (segment.fields.get(index) == Some(&SequenceField::Multi))
-                    .then(|| before + captures(&segment.fields[..index]));
-            }
-            before += captures(&segment.fields);
-        }
-        None
+    /// The captures in the order of their lengths, each with whether it is the
+    /// last one of its segment and so has no choice. An ordered fact is slot 0.
+    pub(crate) fn captures(&self) -> impl Iterator<Item = (Choice, bool)> + '_ {
+        self.segments.iter().flat_map(|segment| {
+            let slot = segment.source.slot();
+            let captures = segment.fields.iter().enumerate();
+            captures
+                .filter(|(_, field)| **field == SequenceField::Multi)
+                .map(move |(index, _)| {
+                    let field = index + 1;
+                    let last = is_last_capture(&segment.fields, index);
+                    (Choice { slot, field }, last)
+                })
+        })
     }
 
     /// Cache the projection width once when checking a collection of selectors.
@@ -289,6 +285,20 @@ impl SequencePattern {
         prefix: &mut impl FnMut(&SplitView<'a>, usize, bool) -> bool,
         visit: &mut impl FnMut(SplitEvent<'_, 'a>) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
+        self.search_after(fact, None, prefix, visit)
+    }
+
+    /// Search only the splits behind `after`, the capture lengths of one that
+    /// an earlier search with the same `prefix` accepted. Finding the place
+    /// again takes `O(width)`, so a caller can stop a search, change what it
+    /// must not borrow meanwhile, and go on.
+    pub(crate) fn search_after<'a, B>(
+        &'a self,
+        fact: &'a Fact,
+        after: Option<&[usize]>,
+        prefix: &mut impl FnMut(&SplitView<'a>, usize, bool) -> bool,
+        visit: &mut impl FnMut(SplitEvent<'_, 'a>) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         let mut sources = SmallVec::<[(&'a [Value], usize); 2]>::new();
         for segment in &self.segments {
             let Some(values) = segment_values(segment.source, fact) else {
@@ -313,8 +323,29 @@ impl SequencePattern {
                 fields: SmallVec::with_capacity(width),
                 lengths: SmallVec::new(),
             },
+            choices: SmallVec::new(),
         };
-        search.place(0, 0, 0, extra, 0, visit)
+        let mut next = None;
+        if let Some(lengths) = after {
+            search.choose(lengths);
+        } else {
+            next = Some(Position {
+                segment: 0,
+                field: 0,
+                offset: 0,
+                extra,
+                checked: 0,
+            });
+        }
+        loop {
+            if let Some(position) = next {
+                search.place_up_to_choice(position, visit)?;
+            }
+            next = search.next_choice(visit)?;
+            if next.is_none() {
+                return ControlFlow::Continue(());
+            }
+        }
     }
 
     /// Rebuild the view of one recorded split in `O(width)`.
@@ -484,6 +515,48 @@ fn segment_extra(fields: &[SequenceField], values: &[Value]) -> Option<usize> {
     (extra == 0 || singles < fields.len()).then_some(extra)
 }
 
+/// Whether no capture follows the one at `field`, which then takes whatever
+/// the others of its segment leave.
+fn is_last_capture(fields: &[SequenceField], field: usize) -> bool {
+    fields[field + 1..]
+        .iter()
+        .all(|field| *field == SequenceField::Single)
+}
+
+/// Where the search places the next field.
+#[derive(Clone, Copy)]
+struct Position {
+    segment: usize,
+    /// The field's position in its segment.
+    field: usize,
+    /// Where in the segment's values it starts.
+    offset: usize,
+    /// The values left for the segment's captures from there on.
+    extra: usize,
+    /// Tests that read only this many leading logical fields have passed.
+    checked: usize,
+}
+
+/// A capture that has a choice of lengths, and what is left of it.
+#[derive(Clone, Copy)]
+struct CaptureChoice {
+    segment: usize,
+    /// The capture's position among the fields of its segment.
+    field: usize,
+    /// Where in the segment's values it starts.
+    offset: usize,
+    /// The values left for it and for the later captures of its segment.
+    extra: usize,
+    /// The shorter lengths it has yet to try: all below this one.
+    untried: usize,
+    /// The logical fields before it, whose tests have passed.
+    placed: usize,
+    /// The captures before it.
+    captures: usize,
+}
+
+/// A depth-first search over capture lengths. A pattern can have thousands of
+/// captures, so their choices are kept in a list and not on the native stack.
 struct SplitSearch<'p, 'a, F> {
     plan: &'p SequencePattern,
     prefix: F,
@@ -492,6 +565,8 @@ struct SplitSearch<'p, 'a, F> {
     /// Per test, how many leading logical fields must be placed to run it.
     needs: SmallVec<[usize; 8]>,
     split: SplitView<'a>,
+    /// The choices made so far, the innermost last.
+    choices: SmallVec<[CaptureChoice; 4]>,
 }
 
 impl<'a, F> SplitSearch<'_, 'a, F>
@@ -516,23 +591,52 @@ where
         constants_pass && (self.prefix)(&self.split, checked, complete)
     }
 
-    /// Place the fields from `field` of `segment` on, at physical `offset`,
-    /// with `extra` values left for that segment's remaining captures.
-    /// Tests reading only the first `checked` fields have already passed.
-    fn place<B>(
+    /// Give the innermost choice its next length and return the position behind
+    /// that capture, or `None` if no choice has a length left.
+    fn next_choice<B>(
         &mut self,
-        mut segment: usize,
-        mut field: usize,
-        mut offset: usize,
-        mut extra: usize,
-        checked: usize,
+        visit: &mut impl FnMut(SplitEvent<'_, 'a>) -> ControlFlow<B>,
+    ) -> ControlFlow<B, Option<Position>> {
+        while let Some(choice) = self.choices.last_mut() {
+            let Some(length) = choice.untried.checked_sub(1) else {
+                self.choices.pop();
+                continue;
+            };
+            choice.untried = length;
+            let choice = *choice;
+            self.split.fields.truncate(choice.placed);
+            self.split.lengths.truncate(choice.captures);
+            visit(SplitEvent::Step)?;
+            self.place_capture(choice.segment, choice.offset, length);
+            return ControlFlow::Continue(Some(Position {
+                segment: choice.segment,
+                field: choice.field + 1,
+                offset: choice.offset + length,
+                extra: choice.extra - length,
+                checked: choice.placed,
+            }));
+        }
+        ControlFlow::Continue(None)
+    }
+
+    /// Place the fields from a position on. This ends at a capture with a choice
+    /// of lengths, which it adds to `choices`, at a test that fails, or with a
+    /// complete split.
+    fn place_up_to_choice<B>(
+        &mut self,
+        position: Position,
         visit: &mut impl FnMut(SplitEvent<'_, 'a>) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
-        let mark = self.split.fields.len();
+        let Position {
+            mut segment,
+            mut field,
+            mut offset,
+            mut extra,
+            mut checked,
+        } = position;
         let plan = self.plan;
         loop {
             let fields = &plan.segments[segment].fields;
-            let values = self.sources[segment].0;
             if field == fields.len() {
                 segment += 1;
                 if segment < plan.segments.len() {
@@ -542,48 +646,77 @@ where
                 if self.ready_tests_pass(checked, true) {
                     visit(SplitEvent::Match(&self.split))?;
                 }
-                break;
+                return ControlFlow::Continue(());
             }
             if fields[field] == SequenceField::Single {
-                self.split
-                    .fields
-                    .push((FieldRef::Single(&values[offset]), OnceCell::new()));
+                self.place_single(segment, offset);
                 (field, offset) = (field + 1, offset + 1);
                 continue;
             }
             if !self.ready_tests_pass(checked, false) {
-                break;
+                return ControlFlow::Continue(());
             }
-            let checked = self.split.fields.len();
-            // The segment's last capture takes whatever the others leave.
-            let last = fields[field + 1..]
-                .iter()
-                .all(|field| *field == SequenceField::Single);
-            let shortest = if last { extra } else { 0 };
-            for length in (shortest..=extra).rev() {
-                if !last {
-                    visit(SplitEvent::Step)?;
-                }
-                self.split.fields.push((
-                    FieldRef::Multi(&values[offset..offset + length]),
-                    OnceCell::new(),
-                ));
-                self.split.lengths.push(length);
-                self.place(
+            checked = self.split.fields.len();
+            if !is_last_capture(fields, field) {
+                self.choices.push(CaptureChoice {
                     segment,
-                    field + 1,
-                    offset + length,
-                    extra - length,
-                    checked,
-                    visit,
-                )?;
-                self.split.fields.pop();
-                self.split.lengths.pop();
+                    field,
+                    offset,
+                    extra,
+                    untried: extra + 1,
+                    placed: checked,
+                    captures: self.split.lengths.len(),
+                });
+                return ControlFlow::Continue(());
             }
-            break;
+            // The segment's last capture takes whatever the others leave.
+            self.place_capture(segment, offset, extra);
+            (field, offset, extra) = (field + 1, offset + extra, 0);
         }
-        self.split.fields.truncate(mark);
-        ControlFlow::Continue(())
+    }
+
+    fn place_single(&mut self, segment: usize, offset: usize) {
+        let value = &self.sources[segment].0[offset];
+        let field = (FieldRef::Single(value), OnceCell::new());
+        self.split.fields.push(field);
+    }
+
+    fn place_capture(&mut self, segment: usize, offset: usize, length: usize) {
+        let values = &self.sources[segment].0[offset..offset + length];
+        let field = (FieldRef::Multi(values), OnceCell::new());
+        self.split.fields.push(field);
+        self.split.lengths.push(length);
+    }
+
+    /// Make the choices that lead to a split which the search accepts, so that
+    /// those behind it remain. `lengths` holds the split's capture lengths.
+    fn choose(&mut self, lengths: &[usize]) {
+        let mut lengths = lengths.iter();
+        for (segment, plan) in self.plan.segments.iter().enumerate() {
+            let mut offset = 0;
+            let mut extra = self.sources[segment].1;
+            for (field, kind) in plan.fields.iter().enumerate() {
+                if *kind == SequenceField::Single {
+                    self.place_single(segment, offset);
+                    offset += 1;
+                    continue;
+                }
+                let length = *lengths.next().expect("a split has every capture length");
+                if !is_last_capture(&plan.fields, field) {
+                    self.choices.push(CaptureChoice {
+                        segment,
+                        field,
+                        offset,
+                        extra,
+                        untried: length,
+                        placed: self.split.fields.len(),
+                        captures: self.split.lengths.len(),
+                    });
+                }
+                self.place_capture(segment, offset, length);
+                (offset, extra) = (offset + length, extra - length);
+            }
+        }
     }
 }
 
@@ -760,6 +893,163 @@ mod tests {
                     .all(|pair| pair[0].lengths > pair[1].lengths));
             }
         }
+    }
+
+    /// What a search does: ask the prefix filter, try a length, report a split.
+    #[derive(Clone, Debug, PartialEq)]
+    enum Event {
+        Prefix(Vec<usize>, usize, bool),
+        Step,
+        Match(Vec<usize>),
+    }
+
+    /// The search as a recursion over the captures of `shape`, which holds the
+    /// captures of each segment and its number of values. Verus models of the
+    /// search have this form (`verification/verus/core_sequence_split_search.rs`).
+    fn recursive_search(
+        shape: &[(Vec<SequenceField>, usize)],
+        (segment, field, extra): (usize, usize, usize),
+        (mut placed, checked): (usize, usize),
+        lengths: &mut Vec<usize>,
+        accepts: &dyn Fn(&[usize]) -> bool,
+        events: &mut Vec<Event>,
+    ) {
+        let Some((fields, _)) = shape.get(segment) else {
+            events.push(Event::Prefix(lengths.clone(), checked, true));
+            if accepts(lengths) {
+                events.push(Event::Match(lengths.clone()));
+            }
+            return;
+        };
+        let rest = &fields[field..];
+        let singles = rest.iter().position(|field| *field == SequenceField::Multi);
+        placed += singles.unwrap_or(rest.len());
+        let Some(singles) = singles else {
+            let extra = shape.get(segment + 1).map_or(0, |(fields, width)| {
+                width
+                    - fields
+                        .iter()
+                        .filter(|it| **it == SequenceField::Single)
+                        .count()
+            });
+            let next = (segment + 1, 0, extra);
+            return recursive_search(shape, next, (placed, checked), lengths, accepts, events);
+        };
+        events.push(Event::Prefix(lengths.clone(), checked, false));
+        if !accepts(lengths) {
+            return;
+        }
+        let last = !rest[singles + 1..].contains(&SequenceField::Multi);
+        for length in (if last { extra } else { 0 }..=extra).rev() {
+            if !last {
+                events.push(Event::Step);
+            }
+            lengths.push(length);
+            let next = (segment, field + singles + 1, extra - length);
+            recursive_search(shape, next, (placed + 1, placed), lengths, accepts, events);
+            lengths.pop();
+        }
+    }
+
+    #[test]
+    fn the_search_follows_its_recursive_definition() {
+        let fields = |bits: usize, count: usize| -> Vec<SequenceField> {
+            let kinds = [SequenceField::Single, SequenceField::Multi];
+            (0..count).map(|index| kinds[bits >> index & 1]).collect()
+        };
+        let mut compared = 0;
+        for (count, second) in [
+            (0, 0),
+            (1, 0),
+            (2, 0),
+            (3, 0),
+            (4, 0),
+            (2, 2),
+            (3, 2),
+            (2, 3),
+        ] {
+            for bits in 0..1 << (count + second) {
+                for widths in [[0, 0], [1, 2], [2, 1], [4, 3]] {
+                    let shape = [
+                        (fields(bits, count), widths[0]),
+                        (fields(bits >> count, second), widths[1]),
+                    ];
+                    let plan = SequencePattern {
+                        segments: (0..shape.len())
+                            .map(|slot| SequenceSegment {
+                                source: SequenceSource::TemplateSlot(slot),
+                                fields: shape[slot].0.clone(),
+                            })
+                            .collect(),
+                        tests: vec![],
+                    };
+                    let values = |width: &usize| capture(&vec![Value::Integer(0); *width]);
+                    let fact = Fact::Template(TemplateFact {
+                        template_id: crate::fact::TemplateId::default(),
+                        slots: widths.iter().map(values).collect(),
+                    });
+                    // Without a filter, and with one that rejects some prefixes.
+                    for modulus in [1, 3] {
+                        let accepts = |lengths: &[usize]| {
+                            let sum: usize = lengths.iter().enumerate().map(|(i, n)| i + n).sum();
+                            sum % modulus != 2
+                        };
+                        let mut expected = Vec::new();
+                        let fits = |(fields, width): &(Vec<SequenceField>, usize)| {
+                            segment_extra(fields, &vec![Value::Integer(0); *width])
+                        };
+                        let extras: Option<Vec<_>> = shape.iter().map(fits).collect();
+                        if let Some(extras) = extras {
+                            let start = (0, 0, extras[0]);
+                            let lengths = &mut Vec::new();
+                            recursive_search(
+                                &shape,
+                                start,
+                                (0, 0),
+                                lengths,
+                                &accepts,
+                                &mut expected,
+                            );
+                        }
+
+                        let search = |after: Option<&[usize]>| {
+                            let events = std::cell::RefCell::new(Vec::new());
+                            let _ = plan.search_after(
+                                &fact,
+                                after,
+                                &mut |split, checked, complete| {
+                                    let lengths = split.lengths.to_vec();
+                                    let accepted = accepts(&lengths);
+                                    let event = Event::Prefix(lengths, checked, complete);
+                                    events.borrow_mut().push(event);
+                                    accepted
+                                },
+                                &mut |event| {
+                                    events.borrow_mut().push(match event {
+                                        SplitEvent::Step => Event::Step,
+                                        SplitEvent::Match(split) => {
+                                            Event::Match(split.lengths.to_vec())
+                                        }
+                                    });
+                                    ControlFlow::<()>::Continue(())
+                                },
+                            );
+                            events.into_inner()
+                        };
+                        assert_eq!(search(None), expected, "{shape:?}");
+                        // Behind any match, the search does what is left.
+                        for (index, event) in expected.iter().enumerate() {
+                            if let Event::Match(lengths) = event {
+                                let rest = &expected[index + 1..];
+                                assert_eq!(search(Some(lengths)), rest, "{shape:?} {lengths:?}");
+                                compared += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(compared > 500, "only {compared} splits to go on from");
     }
 
     #[test]

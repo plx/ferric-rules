@@ -1133,6 +1133,11 @@ language limits or a guarantee that arbitrary large fact populations fit a
 host's memory. The recommended snapshot envelope applies its own input and
 restored-graph validation limits.
 
+A pattern can have any number of multifields that these limits admit. The search
+for the ways in which a fact splits among them keeps its place in a list rather
+than on the native stack, and lets each match enter the network before it looks
+for many more.
+
 The snapshot validator allows compiled NCC dependency depth up to eight. Each
 `exists` compiles to a double negation, so this covers every rule within the
 four-level source nesting limit: for example `(exists (exists (exists (a))))`,

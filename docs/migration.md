@@ -324,6 +324,8 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
 - `CompilablePattern` has a new public field, `path`, with the pattern's place in
   that network. `path: None` gives all patterns with the same alpha path one
   place, as old as the first of them whose path chooses no capture lengths.
+  A path that orders capture lengths must order all of the pattern's captures that
+  have a choice, in the order of its sequence plan.
 - The `Join`, `Negative` and `Exists` variants of `BetaNode` have a new field,
   `pattern`, which names the pattern node that they are entered from.
 - `BetaNetwork::create_join_node`, `create_negative_node` and

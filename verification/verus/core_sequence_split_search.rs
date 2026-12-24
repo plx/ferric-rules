@@ -1,6 +1,16 @@
 //! Verus model of the sequence split search in
 //! crates/ferric-rules-core/src/sequence.rs (`SequencePattern::search_with_prefix`,
-//! `SplitSearch::place`, `SplitSearch::ready_tests_pass`, `segment_extra`).
+//! `SplitSearch::ready_tests_pass`, `segment_extra`) as a recursion over the
+//! captures, `SplitSearch::place`.
+//!
+//! Production does not recurse: it keeps the captures that have a choice of
+//! lengths in a list (`place_up_to_choice`, `next_choice`), so that a pattern
+//! with thousands of them does not overflow the native stack. That it reports
+//! the events of this recursion is not proved. The unit test
+//! `the_search_follows_its_recursive_definition` in sequence.rs checks it for
+//! small patterns, as it does that a search that goes on behind a split
+//! (`search_after`) reports the rest of them. "Production" below means the
+//! recursive function that this file transcribes, which the list replaced.
 //!
 //! What is proved (unbounded: any number of segments, fields, captures,
 //! source lengths, tests):

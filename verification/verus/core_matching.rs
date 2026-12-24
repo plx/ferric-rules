@@ -2174,8 +2174,8 @@ pub open spec fn source_slot(source: SeqSource) -> Option<int> {
 
 /// The logical fields one segment places, from field `field` on at physical
 /// `offset`, given the capture lengths of its remaining captures. Models the
-/// per-segment part of crates/ferric-rules-core/src/sequence.rs:477 fn
-/// `SplitSearch::place` (and of sequence.rs:329 fn `project`): a single
+/// per-segment part of crates/ferric-rules-core/src/sequence.rs fn
+/// `SplitSearch::place_up_to_choice` (and of fn `project` there): a single
 /// field takes the value at `offset` and advances it by one; a capture takes
 /// the next `length` values.
 pub open spec fn place_segment(
@@ -2226,7 +2226,7 @@ pub open spec fn multis(fields: Seq<SeqField>) -> int
 
 /// All logical fields of a split: each segment's fields in written order,
 /// every segment starting at offset 0 of its own source, consuming its
-/// share of the capture lengths (sequence.rs:492-494).
+/// share of the capture lengths.
 pub open spec fn place_all(segments: Seq<Segment>, lengths: Seq<int>) -> Seq<Placed>
     decreases segments.len(),
 {

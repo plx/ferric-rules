@@ -249,6 +249,11 @@ pub(crate) struct NccResultBatch {
 /// Capture lengths, which identify one of several matches of a fact.
 type SplitLengths = SmallVec<[usize; 2]>;
 
+/// How many matches of a fact with one partial match the network holds at a time
+/// before it lets them enter the join network. A pattern with several captures
+/// can have more matches than would fit in memory.
+const SPLIT_BATCH: usize = 64;
+
 /// The fact being asserted. It is in all its alpha memories from the start, but
 /// a pattern that has not matched it yet must not see it: CLIPS adds a match to
 /// a pattern's memory just before it enters the pattern's joins.
@@ -259,6 +264,8 @@ struct Arriving {
     /// Patterns whose turn is still to come, the next one last.
     turns: SmallVec<[Turn; 4]>,
     /// Matches still to come for patterns that match the fact in several ways.
+    /// Those with one partial match come in the order in which the split search
+    /// finds them, so it is enough to have the next few here.
     splits: BinaryHeap<SplitMatch>,
     /// Orders partial matches by age for `splits`.
     arrivals: i64,
@@ -283,6 +290,9 @@ struct SplitMatch {
     /// What a join adds to the partial match. A negative or exists node only
     /// needs to know that there is a match, so it gets its first one alone.
     extension: Option<(BindingSet, SplitLengths)>,
+    /// How many further matches with the same partial match to queue when this
+    /// one enters. Zero if there are no more or they are queued already.
+    next_batch: usize,
 }
 
 impl SplitMatch {
@@ -1278,15 +1288,10 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
     }
 
-    fn queue_split(
-        &mut self,
-        place: Place,
-        node: NodeId,
-        parent: TokenId,
-        extension: Option<(BindingSet, SplitLengths)>,
-    ) {
+    /// Rank a partial match for `Arriving::splits`.
+    fn next_arrival(&mut self) -> i64 {
         let Some(arriving) = &mut self.arriving else {
-            return;
+            return 0;
         };
         // Partial matches that were there before the fact come newest first;
         // later ones arrive in their own order.
@@ -1295,13 +1300,13 @@ impl<H: MatchHost> NetworkDrive<H> {
         } else {
             arriving.arrivals.max(0) + 1
         };
-        arriving.splits.push(SplitMatch {
-            place,
-            node,
-            arrival: arriving.arrivals,
-            parent,
-            extension,
-        });
+        arriving.arrivals
+    }
+
+    fn queue_split(&mut self, split: SplitMatch) {
+        if let Some(arriving) = &mut self.arriving {
+            arriving.splits.push(split);
+        }
     }
 
     /// Take the next queued match if it is a wanted one.
@@ -1340,6 +1345,10 @@ impl<H: MatchHost> NetworkDrive<H> {
             return;
         }
         if let Some((bindings, lengths)) = split.extension {
+            if split.next_batch > 0 {
+                let batch = self.next_splits(node, parent, fact_id, &lengths, split.next_batch);
+                self.propagate_splits(node, parent, fact_id, Some(split.arrival), batch);
+            }
             self.emit_join_match(node, parent, fact_id, bindings, Some(lengths));
         } else if matches!(self.beta.get_node(node), Some(BetaNode::Negative { .. })) {
             self.block_parent(node, parent, fact_id);
@@ -1394,7 +1403,15 @@ impl<H: MatchHost> NetworkDrive<H> {
             .map(|lengths| self.match_place(*pattern, Some(sequence), &lengths));
         match place {
             Some(place) if place > arriving.place => {
-                self.queue_split(place, node, parent, None);
+                let arrival = self.next_arrival();
+                self.queue_split(SplitMatch {
+                    place,
+                    node,
+                    arrival,
+                    parent,
+                    extension: None,
+                    next_batch: 0,
+                });
                 true
             }
             _ => false,
@@ -1994,43 +2011,126 @@ impl<H: MatchHost> NetworkDrive<H> {
             }
             return;
         }
-        // Matching reads only the fact and parent bindings, so collect every
-        // split before emission mutates the network.
-        let mut matches = sequence_matches(fact, &parent_token.bindings, tests, bindings, sequence);
-        if matches.is_empty() {
-            return;
-        }
-        let choices = self
-            .arriving
-            .as_ref()
-            .is_some_and(|arriving| arriving.fact == fact_id)
+        // Whether the matches enter in turn with those of other patterns.
+        let in_turn = self.arriving.as_ref().is_some_and(|it| it.fact == fact_id)
             && self.beta.patterns.node(*pattern).has_choices();
-        let (pattern, sequence) = (*pattern, sequence.clone());
-        if let Some((variable, address)) = self.bound_address(fact_binding, fact_id) {
-            for (bindings, _) in &mut matches {
-                bindings.set(variable, address.clone());
-            }
+        let size = if in_turn { 1 } else { SPLIT_BATCH };
+        let parent_bindings = &parent_token.bindings;
+        let first = sequence_matches(fact, parent_bindings, tests, bindings, sequence, None, size);
+        if !first.matches.is_empty() {
+            // A parent takes its turn when it arrives, before those that its
+            // own matches bring in.
+            let arrival = in_turn.then(|| self.next_arrival());
+            self.propagate_splits(node, parent, fact_id, arrival, first);
         }
-        if choices {
-            matches.retain(|(bindings, lengths)| {
-                let place = self.match_place(pattern, Some(&sequence), lengths);
-                let entered = self
-                    .arriving
-                    .as_ref()
-                    .map_or(true, |arriving| place <= arriving.place);
-                if !entered {
-                    let extension = (std::mem::take(bindings), std::mem::take(lengths));
-                    self.queue_split(place, node, parent, Some(extension));
+    }
+
+    /// Emit the matches of `batch` and those that the search finds behind them.
+    /// With an `arrival`, queue the ones that are still to come instead.
+    ///
+    /// The search reads the fact and the parent, which emission must be free to
+    /// change, so it stops after some matches and goes on behind the last one.
+    fn propagate_splits(
+        &mut self,
+        node: NodeId,
+        parent: TokenId,
+        fact_id: FactId,
+        arrival: Option<i64>,
+        mut batch: SplitMatches,
+    ) {
+        let address = match self.beta.get_node(node) {
+            Some(BetaNode::Join { fact_binding, .. }) => self.bound_address(*fact_binding, fact_id),
+            _ => None,
+        };
+        loop {
+            let SplitMatches {
+                mut matches,
+                mut next,
+            } = batch;
+            if let Some((variable, address)) = &address {
+                for (bindings, _) in &mut matches {
+                    bindings.set(*variable, address.clone());
                 }
-                entered
-            });
-        }
-        for (bindings, lengths) in matches {
-            if self.token_store.get(parent).is_none() {
-                break;
             }
-            self.emit_join_match(node, parent, fact_id, bindings, Some(lengths));
+            let Some(last) = matches.len().checked_sub(1) else {
+                return;
+            };
+            let after = (next > 0).then(|| matches[last].1.clone());
+            for (index, (bindings, lengths)) in matches.into_iter().enumerate() {
+                let coming =
+                    arrival.and_then(|arrival| Some((arrival, self.coming_place(node, &lengths)?)));
+                if let Some((arrival, place)) = coming {
+                    // The search goes on from the last match when it enters: all
+                    // further ones are still to come too.
+                    let next_batch = if index == last {
+                        std::mem::take(&mut next)
+                    } else {
+                        0
+                    };
+                    self.queue_split(SplitMatch {
+                        place,
+                        node,
+                        arrival,
+                        parent,
+                        extension: Some((bindings, lengths)),
+                        next_batch,
+                    });
+                } else if self.token_store.get(parent).is_some() {
+                    self.emit_join_match(node, parent, fact_id, bindings, Some(lengths));
+                } else {
+                    return;
+                }
+            }
+            let Some(after) = after.filter(|_| next > 0) else {
+                return;
+            };
+            batch = self.next_splits(node, parent, fact_id, &after, next);
         }
+    }
+
+    /// The place of a match of the arriving fact at a join with a sequence plan
+    /// if it is still to come.
+    fn coming_place(&self, node: NodeId, lengths: &[usize]) -> Option<Place> {
+        let arriving = self.arriving.as_ref()?;
+        let BetaNode::Join {
+            pattern, sequence, ..
+        } = self.beta.get_node(node)?
+        else {
+            return None;
+        };
+        let place = self.match_place(*pattern, sequence.as_deref(), lengths);
+        (place > arriving.place).then_some(place)
+    }
+
+    /// Up to `size` matches of a fact with `parent` at a join with a sequence
+    /// plan, behind the one with the capture lengths `after`.
+    fn next_splits(
+        &self,
+        node: NodeId,
+        parent: TokenId,
+        fact_id: FactId,
+        after: &[usize],
+        size: usize,
+    ) -> SplitMatches {
+        let (
+            Some(BetaNode::Join {
+                tests,
+                bindings,
+                sequence: Some(sequence),
+                ..
+            }),
+            Some(parent),
+            Some(entry),
+        ) = (
+            self.beta.get_node(node),
+            self.token_store.get(parent),
+            self.host.facts().get(fact_id),
+        )
+        else {
+            return SplitMatches::default();
+        };
+        let (fact, parent, after) = (&entry.fact, &parent.bindings, Some(after));
+        sequence_matches(fact, parent, tests, bindings, sequence, after, size)
     }
 
     /// What a join with this `fact_binding` binds for a matched fact.
@@ -3624,17 +3724,30 @@ pub(crate) fn split_matches(
         && evaluate_join_fields(|slot| split.get(slot), Some(parent_bindings), tests)
 }
 
-/// Bindings and capture lengths for every split of `fact` that matches.
+/// Some of the splits of a fact that match.
+#[derive(Default)]
+struct SplitMatches {
+    /// Bindings and capture lengths, in the order of the search.
+    matches: SmallVec<[(BindingSet, SplitLengths); 2]>,
+    /// How many to ask for next, or zero if the search found all.
+    next: usize,
+}
+
+/// Up to `size` of the splits of `fact` that match, behind the match with the
+/// capture lengths `after`.
 fn sequence_matches(
     fact: &Fact,
     parent_bindings: &BindingSet,
     tests: &[JoinTest],
     bindings: &[(SlotIndex, VarId)],
     sequence: &SequencePattern,
-) -> SmallVec<[(BindingSet, SplitLengths); 2]> {
+    after: Option<&[usize]>,
+    size: usize,
+) -> SplitMatches {
     let mut matches = SmallVec::new();
-    let _ = sequence.search_with_prefix(
+    let search = sequence.search_after(
         fact,
+        after,
         &mut |split, checked, complete| {
             sequence_join_prefix_matches(split, checked, complete, parent_bindings, tests)
         },
@@ -3647,11 +3760,20 @@ fn sequence_matches(
                     }
                 }
                 matches.push((extracted, split.lengths.clone()));
+                if matches.len() >= size {
+                    return ControlFlow::Break(());
+                }
             }
-            ControlFlow::<()>::Continue(())
+            ControlFlow::Continue(())
         },
     );
-    matches
+    // Queued matches stay in proportion to those that entered already.
+    let next = if search.is_break() {
+        (size * 2).min(SPLIT_BATCH)
+    } else {
+        0
+    };
+    SplitMatches { matches, next }
 }
 
 /// Equality for join values, including complete multifield slot values.

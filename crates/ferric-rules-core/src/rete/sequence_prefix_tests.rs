@@ -90,7 +90,30 @@ fn assert_equivalent(
             )
         })
         .collect();
-    let actual = sequence_matches(fact, parent, tests, &extracted, plan);
+    let search = |after: Option<&[usize]>, size| {
+        sequence_matches(fact, parent, tests, &extracted, plan, after, size)
+    };
+    let SplitMatches {
+        matches: actual,
+        next,
+    } = search(None, usize::MAX);
+    assert_eq!(next, 0);
+    // A search that stops and goes on finds the same splits.
+    for size in [1, 2, 3] {
+        let mut resumed = Vec::new();
+        loop {
+            let after: Option<&SplitLengths> = resumed.last();
+            let batch = search(after.map(SmallVec::as_slice), size);
+            assert!(batch.matches.len() <= size);
+            assert_eq!(batch.next > 0, batch.matches.len() == size);
+            resumed.extend(batch.matches.into_iter().map(|(_, lengths)| lengths));
+            if batch.next == 0 {
+                break;
+            }
+        }
+        let all: Vec<_> = actual.iter().map(|(_, lengths)| lengths.clone()).collect();
+        assert_eq!(resumed, all, "{fact:?}, {tests:?}");
+    }
     assert_eq!(actual.len(), expected.len(), "{fact:?}, {tests:?}");
     for ((bindings, lengths), (expected_lengths, values)) in actual.iter().zip(&expected) {
         assert_eq!(lengths, expected_lengths, "split order changed");

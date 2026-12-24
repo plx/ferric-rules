@@ -700,7 +700,7 @@ impl ReteCompiler {
         if let Some(path) = &pattern.path {
             if !path.orders_captures_of(pattern.sequence.as_ref()) {
                 return Err(Self::unsupported_pattern(
-                    "pattern path orders a capture that the pattern lacks",
+                    "pattern path does not order the captures of the pattern",
                 ));
             }
         }

@@ -16,7 +16,7 @@
 //! proof builds on (`segment_extra`, `test_extent`, and production
 //! `evaluate_field_test` for `Equal` over the values `SplitView::get` is
 //! documented to return, supplied by an oracle closure); they do NOT link
-//! `search`/`place` or production `SplitView::get` themselves (see "Not
+//! the search or production `SplitView::get` themselves (see "Not
 //! covered").
 //!
 //! # What is proved (all inputs within the stated bounds)
@@ -50,9 +50,9 @@
 //!
 //! # Not covered, and why (Kani 0.68, `ulimit -v 7000000`, shared 4-CPU host)
 //!
-//! * The split search itself (`search`, `search_with_prefix`, `place`,
+//! * The split search itself (`search`, `search_with_prefix`,
 //!   `ready_tests_pass`, `admits`): no instance compares production with the
-//!   model. Measured, with harnesses that compare event traces under a
+//!   model. Measured on the former recursive search, with harnesses that compare event traces under a
 //!   symbolic visitor: `(row ?x $?)` against one value, no tests: unwinding
 //!   assertion at unwind 2 (two-element loops), solver out of memory after
 //!   1m23s at unwind 3 (852k program steps, even with a CBMC recursion bound
@@ -70,8 +70,10 @@
 //!   `SmallVec` union whose variants symbolic execution cannot resolve on
 //!   read, so every `SplitView::get`, `pop` and `truncate` explores capture
 //!   copying (`Value::clone`) and `Value` drop glue. The search model
-//!   (`model::search`, `place`, `ready_tests_pass`, `Visitor`) is therefore
-//!   linked to production only by textual fidelity of the transcription.
+//!   (`model::search`, `place`, `ready_tests_pass`, `Visitor`) is a recursion
+//!   over the captures, while production keeps them in a list. The unit test
+//!   `the_search_follows_its_recursive_definition` in `sequence.rs` compares
+//!   production with such a recursion for small patterns; nothing proves it.
 //! * `EqualSlot` evaluation against production: out of memory in
 //!   propositional reduction after about 3 minutes (1.3-1.4M program steps)
 //!   even with fixed selectors, dominated by production `Multifield`
