@@ -1,14 +1,15 @@
 //! Verus model: incremental Rete maintenance equals declarative matching.
 //!
 //! Models the join chain of `ReteNetwork` (crates/ferric-rules-core/src/rete.rs:
-//! `assert_fact`, `right_activate`, `propagate_join_fact`, `emit_join_match`,
-//! `left_activate`, `retract_fact`), optionally followed by one negative node
-//! (`negative_left_activate`, `negative_right_activate`,
-//! `collect_negative_retractions` / `apply_negative_retraction`,
-//! `cleanup_negative_memories_for_token`), together with the `TokenStore`
-//! tree of tokens (token.rs), beta memories (beta.rs), the negative memory
-//! (negative.rs) and alpha memories (alpha.rs). Each model function cites the
-//! production function it follows.
+//! `assert_fact`, `enter_pattern`, `right_activate`, `propagate_join_fact`,
+//! `emit_join_match`, `left_activate`, `awaits_arrival`, `retract_fact`),
+//! optionally followed by one negative node (`negative_left_activate`,
+//! `negative_right_activate`, `collect_match_retractions` /
+//! `apply_negative_retraction`, `cleanup_negative_memories_for_token`),
+//! together with the `TokenStore` tree of tokens (token.rs), beta memories
+//! (beta.rs), the negative memory (negative.rs) and the facts that each pattern
+//! node has matched (pattern_network.rs over alpha.rs). Each model function
+//! cites the production function it follows.
 //!
 //! What is proved (unbounded: any chain length `n`, any number of facts and
 //! tokens, any alpha predicates and join tests, any iteration orders, any
@@ -22,7 +23,7 @@
 //!   - for every level `k <= n`, the fact tuples (`collect_all_facts`) of the
 //!     tokens in beta memory `k` are exactly the declarative matches of the
 //!     first `k` patterns over that working memory: tuples `x` of
-//!     present facts where each `x[j]` passes the alpha predicate of join
+//!     present facts where each `x[j]` passes the pattern predicate of join
 //!     `j+1` and its join test against the data of `x[..j]`
 //!     (`beta_tuples == matches_k`); no two tokens in one memory have the same
 //!     tuple; every token in memory `k >= 1` has its parent in memory `k-1`;
@@ -41,19 +42,24 @@
 //!   `retraction_roots`, then `remove_cascade` per root) removes exactly the
 //!   join tokens whose tuple mentions the retracted fact and leaves all other
 //!   join tokens unchanged.
-//! * The invariant `inv` (alpha memories exact; join tokens form a
+//! * The invariant `inv` (pattern nodes' facts exact; join tokens form a
 //!   level-indexed tree; each token locally sound; siblings have distinct
 //!   facts; every (token, matching fact) pair has a child; negative memory
-//!   exact) holds after every operation (`lemma_step`). Inside an assertion,
-//!   the state after every `join_fact`, every left/right-loop iteration and
-//!   every negative left activation satisfies `inv_core` (`grows`); the
-//!   transient state between inserting a level-`n` token and its
-//!   `negative_left_activate`, and the retraction state before unblocking,
-//!   satisfy it with those parents untracked (`inv_neg_except`). Covered
-//!   subtleties: a token created during an assertion joining the asserted
-//!   fact itself through a shared alpha memory; the pre-propagation capture
-//!   of right-activation parents that prevents joining the same pair twice;
-//!   a fact that both extends the chain and blocks at the negative node.
+//!   exact) holds after every operation (`lemma_step`). Inside an assertion it
+//!   holds between the turns of the pattern nodes for the network in which
+//!   the nodes that are still to come do not match the fact (`waiting`,
+//!   `lemma_enter_pattern`), whatever the order of the nodes. The state after
+//!   every `join_fact`, every left/right-loop iteration and every negative
+//!   left activation satisfies `inv_core` (`grows`); the transient state
+//!   between inserting a level-`n` token and its `negative_left_activate`, and
+//!   the retraction state before unblocking, satisfy it with those parents
+//!   untracked (`inv_neg_except`). Covered subtleties: a token created during
+//!   an assertion reaches a join whose pattern node has matched the asserted
+//!   fact already (it joins the fact on arrival) or has not yet (it does not,
+//!   and the fact's turn at that node adds the pair); joins that share a
+//!   pattern node, where the right activations go from the deepest join up, so
+//!   that no pair is joined twice; a fact that both extends the chain and
+//!   blocks at the negative node.
 //! * Non-vacuity: `lemma_sched_satisfiable` exhibits oracles meeting the
 //!   scheduler hypothesis; from the main theorem, `example_shared_alpha_self_join`
 //!   derives that `(a ?x) (a ?y)` holds `[7, 7]` exactly once, with bindings
@@ -66,23 +72,34 @@
 //! Abstractions and simplifications (fidelity gaps):
 //!
 //! * Facts are `nat` ids with data of an arbitrary type `V`; the `FactBase`
-//!   is a map. Alpha networks are abstracted by a predicate per alpha memory
-//!   (the constant-test discrimination network is not modelled). Join and
-//!   negative-node tests are arbitrary predicates over (parent data, fact
-//!   data); token bindings are abstracted as the sequence of the data of the
-//!   facts on the token's chain (`Tok.data`), which determines the bindings.
-//!   Sequence (multifield) patterns are not modelled.
-//! * Every iteration order (alpha memory facts, beta memory tokens, the
-//!   order of join right activations, the order of unblocking transitions)
+//!   is a map. Join and negative-node tests are arbitrary predicates over
+//!   (parent data, fact data); token bindings are abstracted as the sequence of
+//!   the data of the facts on the token's chain (`Tok.data`), which determines
+//!   the bindings. Sequence (multifield) patterns are not modelled, so
+//!   neither is the queue of their matches (`queue_splits`, `enter_splits`,
+//!   `defer_first_split`).
+//! * The alpha network and the pattern network are abstracted together by a
+//!   predicate per pattern node (`Net.alpha`); every join that a pattern node
+//!   enters reads the same alpha memory (in production a node can enter joins
+//!   of several memories, `PatternNode.memories`). `St.amem` holds the facts
+//!   that a node has matched so far. Production puts an asserted fact into its
+//!   alpha memories at once and hides it from the nodes that are still to come
+//!   (`awaits_arrival`, which looks only at the newest candidate); that this
+//!   gives a left activation the same candidates is not proved.
+//! * Every iteration order (matched facts, beta memory tokens, the order in
+//!   which a fact enters the pattern nodes, the order of unblocking transitions)
 //!   is chosen by an oracle `ord(clock, set)` that returns any duplicate-free
 //!   enumeration; the clock advances on each use, so any production order is
 //!   one instance. Token keys come from an oracle `fresh(clock, live keys)`
-//!   returning a non-live key (`SlotMap::insert`). The negative node's right
-//!   activation runs before the joins' (production sorts by node id, newest
-//!   first, rete.rs:942, and the negative node is newer than every join it
-//!   descends from).
+//!   returning a non-live key (`SlotMap::insert`). Within the turn of one
+//!   pattern node the right activations go from the negative node to the
+//!   deepest join and up: production goes through the node's `subscribers`,
+//!   which are in creation order, from the last one, and a node is newer than
+//!   every node that it descends from. The CLIPS order that `Place` gives to
+//!   pattern nodes and to unblocking transitions is not modelled: it orders
+//!   activations but does not change memory contents.
 //! * Index narrowing (`collect_candidate_facts` /
-//!   `collect_candidate_parent_tokens`, rete.rs:2674/2702) is modelled by the
+//!   `collect_candidate_parent_tokens`, rete.rs:2991/3019) is modelled by the
 //!   full-scan fallback. The indexed path gives the same result only if an
 //!   index lookup returns every entry that passes the indexed equality test;
 //!   that index property is not proved here.
@@ -132,28 +149,30 @@ pub type TokenId = nat;
 
 /// Compiled network shape: the root (level 0) followed by joins `1..=n`,
 /// each the only child of the previous one (`BetaNode::Root` / `BetaNode::Join`,
-/// crates/ferric-rules-core/src/beta.rs:396-418). Join `k` reads alpha memory
-/// `alpha_of(k)` (`BetaNode::Join.alpha_memory`); several joins may read the
-/// same alpha memory (`BetaNetwork::alpha_to_joins` fan-out).
+/// crates/ferric-rules-core/src/beta.rs:407). Join `k` is entered from
+/// pattern node `alpha_of(k)` (`BetaNode::Join.pattern`); several joins may be
+/// entered from the same one (`PatternNode.subscribers`).
 #[verifier::reject_recursive_types(V)]
 pub struct Net<V> {
     pub n: nat,
-    /// `AlphaNetwork.memories` ids.
+    /// `PatternNetwork.nodes` ids.
     pub alphas: Set<nat>,
     pub alpha_of: spec_fn(nat) -> nat,
-    /// Whether the constant-test path into alpha memory `a` accepts fact data
-    /// (`AlphaNetwork::assert_fact`, crates/ferric-rules-core/src/alpha.rs:609).
-    pub alpha: spec_fn(nat, V) -> bool,
+    /// Whether the constant-test path into the alpha memory of pattern node `a`
+    /// accepts a fact with this id and data (`AlphaNetwork::assert_fact`,
+    /// crates/ferric-rules-core/src/alpha.rs:609). Production tests the data only;
+    /// the proofs use the id for a fact that a node does not see yet.
+    pub alpha: spec_fn(nat, FactId, V) -> bool,
     /// `evaluate_join(fact, Some(parent), tests)` of join `k`
-    /// (crates/ferric-rules-core/src/rete.rs:2727), over the parent token's
+    /// (crates/ferric-rules-core/src/rete.rs:3044), over the parent token's
     /// data (abstracting its bindings) and the fact's data.
     pub test: spec_fn(nat, Seq<V>, V) -> bool,
-    /// Whether a negative node (`BetaNode::Negative`, beta.rs:437) follows
+    /// Whether a negative node (`BetaNode::Negative`, beta.rs:438) follows
     /// join `n` as level `n + 1`, as in `(a ?x) ... (not (c ?x))`.
     pub neg: bool,
-    /// The negative node's `alpha_memory`.
+    /// The negative node's `pattern`.
     pub neg_alpha: nat,
-    /// The negative node's join tests (`evaluate_pattern`, rete.rs:2853,
+    /// The negative node's join tests (`evaluate_pattern`, rete.rs:3170,
     /// non-sequence branch) over the parent's data and the fact's data.
     pub neg_test: spec_fn(Seq<V>, V) -> bool,
 }
@@ -188,14 +207,14 @@ pub struct Tok<V> {
     pub owner: nat,
 }
 
-/// Runtime state: `FactBase` contents (`wm`), `AlphaMemory.facts` per alpha
-/// memory (`amem`), `BetaMemory.tokens` per level (`mem`; level `n + 1` is
+/// Runtime state: `FactBase` contents (`wm`), the facts that each pattern node
+/// has matched (`amem`, `AlphaMemory.facts` less a fact that awaits its turn), `BetaMemory.tokens` per level (`mem`; level `n + 1` is
 /// the negative node's memory). `TokenStore.tokens` is split by owner into
 /// join/root tokens (`tokens`) and the negative node's pass-through tokens
 /// (`pts`); keys are fresh across both, as in the single production store.
 /// `blocked` / `unblocked` are `NegativeMemory.blocked` / `.unblocked`
 /// (crates/ferric-rules-core/src/negative.rs:41). Ghost: `root` (the token
-/// made by `seed_root_token`, crates/ferric-rules-core/src/rete.rs:521) and
+/// made by `seed_root_token`, crates/ferric-rules-core/src/rete.rs:566) and
 /// `clock` (scheduler time).
 pub struct St<V> {
     pub wm: Map<FactId, V>,
@@ -212,7 +231,7 @@ pub struct St<V> {
 // ---------------------------------------------------------------------------
 // Production algorithm (positive join chain)
 // ---------------------------------------------------------------------------
-/// Models `NetworkDrive::propagate_join_fact` (crates/ferric-rules-core/src/rete.rs:1387),
+/// Models `NetworkDrive::propagate_join_fact` (crates/ferric-rules-core/src/rete.rs:1664),
 /// non-sequence branch: skip a parent that is gone, reject when the join
 /// tests fail, otherwise emit one token.
 pub open spec fn join_fact<V>(
@@ -236,12 +255,12 @@ pub open spec fn join_fact<V>(
     }
 }
 
-/// Models `NetworkDrive::emit_join_match` (crates/ferric-rules-core/src/rete.rs:1430):
+/// Models `NetworkDrive::emit_join_match` (crates/ferric-rules-core/src/rete.rs:1728):
 /// build the child token (parent bindings extended by the fact), insert it in
 /// the token store (`TokenStore::insert`, token.rs:80) and in the join's beta
-/// memory (`BetaMemory::insert_indexed`, beta.rs:293), then
-/// `propagate_token` (rete.rs:2462) to the only child: the next join is
-/// left-activated (`propagate_to_child`, rete.rs:2574); after the last join
+/// memory (`BetaMemory::insert_indexed`, beta.rs:292), then
+/// `propagate_token` (rete.rs:2779) to the only child: the next join is
+/// left-activated (`propagate_to_child`, rete.rs:2891); after the last join
 /// the child is the negative node (`negative_left_activate`) when there is
 /// one, else the terminal node (activations are not modelled).
 pub open spec fn emit<V>(net: Net<V>, sc: Sched, s: St<V>, k: nat, p: TokenId, g: FactId) -> St<V>
@@ -274,12 +293,12 @@ pub open spec fn emit<V>(net: Net<V>, sc: Sched, s: St<V>, k: nat, p: TokenId, g
 }
 
 /// A pass-through token of the negative node: no fact, the parent's
-/// bindings (`negative_left_activate`, crates/ferric-rules-core/src/rete.rs:1557-1562).
+/// bindings (`negative_left_activate`, crates/ferric-rules-core/src/rete.rs:1867-1872).
 pub open spec fn pt_tok<V>(net: Net<V>, d: Seq<V>, p: TokenId) -> Tok<V> {
     Tok { fact: None, data: d, parent: Some(p), owner: net.n + 1 }
 }
 
-/// Models `NetworkDrive::negative_left_activate` (crates/ferric-rules-core/src/rete.rs:1494):
+/// Models `NetworkDrive::negative_left_activate` (crates/ferric-rules-core/src/rete.rs:1796):
 /// collect the facts of the negative node's alpha memory that pass its tests
 /// (full-scan path of `collect_candidate_facts`); with none, insert a
 /// pass-through token into the token store and the node's beta memory and
@@ -305,14 +324,14 @@ pub open spec fn neg_left<V>(net: Net<V>, sc: Sched, s: St<V>, t: TokenId) -> St
     }
 }
 
-/// Models `NetworkDrive::negative_right_activate` (crates/ferric-rules-core/src/rete.rs:1590)
-/// for fact `f`: every blocked parent whose test passes records `f` as a
-/// further blocker; every unblocked parent of the current parent memory
-/// whose pass-through passes the test becomes blocked by `f`
-/// (`remove_unblocked` + `add_blocker`) and its pass-through is removed from
-/// the token store and the node's beta memory (`retract_token_cascade`; the
-/// pass-through has no descendants besides activations). The per-parent
-/// loops act on distinct parents independently and are modelled by their
+/// Models `NetworkDrive::negative_right_activate` (crates/ferric-rules-core/src/rete.rs:1895)
+/// for fact `f`, with `block_parent` for every parent whose test passes
+/// (`matching_parents`): a blocked one records `f` as a further blocker; an
+/// unblocked one, which has the same data as its pass-through, becomes blocked
+/// by `f` (`remove_unblocked` + `add_blocker`) and its pass-through is removed
+/// from the token store and the node's beta memory (`retract_token_cascade`;
+/// the pass-through has no descendants besides activations). The per-parent
+/// steps act on distinct parents independently and are modelled by their
 /// aggregate effect.
 pub open spec fn neg_right<V>(net: Net<V>, s: St<V>, f: FactId) -> St<V> {
     let v = s.wm[f];
@@ -343,10 +362,11 @@ pub open spec fn neg_right<V>(net: Net<V>, s: St<V>, f: FactId) -> St<V> {
     }
 }
 
-/// Models `NetworkDrive::left_activate` (crates/ferric-rules-core/src/rete.rs:1461):
+/// Models `NetworkDrive::left_activate` (crates/ferric-rules-core/src/rete.rs:1759):
 /// a missing parent token returns early; otherwise the candidate facts of the
-/// join's alpha memory (`collect_candidate_facts`, rete.rs:2674, full-scan
-/// path) are enumerated in scheduler order and each is offered to
+/// join's alpha memory (`collect_candidate_facts`, rete.rs:2991, full-scan
+/// path, without a fact that `awaits_arrival` hides from the join's pattern
+/// node) are enumerated in scheduler order and each is offered to
 /// `propagate_join_fact`.
 pub open spec fn left_activate<V>(net: Net<V>, sc: Sched, s: St<V>, k: nat, t: TokenId) -> St<V>
     decreases net.n - k, 5nat, 0nat,
@@ -362,7 +382,7 @@ pub open spec fn left_activate<V>(net: Net<V>, sc: Sched, s: St<V>, k: nat, t: T
 }
 
 /// The `for fact_id in fact_ids` loop of `left_activate`
-/// (crates/ferric-rules-core/src/rete.rs:1481-1484), including the
+/// (crates/ferric-rules-core/src/rete.rs:1780-1786), including the
 /// `fact_base.get(fact_id) else continue` guard.
 pub open spec fn left_loop<V>(
     net: Net<V>,
@@ -386,8 +406,9 @@ pub open spec fn left_loop<V>(
     }
 }
 
-/// Models `NetworkDrive::right_activate` (crates/ferric-rules-core/src/rete.rs:1364):
-/// the loop over the parent tokens captured before propagation.
+/// Models the loop of `NetworkDrive::right_activate` over the parent tokens
+/// that `right_parent_candidates` returned
+/// (crates/ferric-rules-core/src/rete.rs:1625), join arm.
 pub open spec fn right_loop<V>(
     net: Net<V>,
     sc: Sched,
@@ -405,78 +426,87 @@ pub open spec fn right_loop<V>(
     }
 }
 
-/// The `for activation in right_activations` loop of `NetworkDrive::assert_fact`
-/// (crates/ferric-rules-core/src/rete.rs:943-950), `RightActivation::Join` arm.
-pub open spec fn ra_loop<V>(
+/// Models the join arm of `NetworkDrive::enter_pattern`
+/// (crates/ferric-rules-core/src/rete.rs:1047) from join `k` on: the
+/// joins entered from pattern node `a`, newest first, each with the parent
+/// tokens that its parent memory holds by then. A join is newer than the joins
+/// it descends from, so the levels go down.
+pub open spec fn enter_joins<V>(
     net: Net<V>,
     sc: Sched,
     s: St<V>,
-    ras: Seq<(nat, Seq<TokenId>)>,
+    k: nat,
+    a: nat,
     f: FactId,
 ) -> St<V>
-    decreases ras.len(),
+    decreases k,
 {
-    if ras.len() == 0 {
+    if k == 0 {
         s
     } else {
-        ra_loop(net, sc, right_loop(net, sc, s, ras[0].0, ras[0].1, f), ras.drop_first(), f)
+        let s1 = if (net.alpha_of)(k) == a {
+            let ps = (sc.ord)(s.clock, s.mem[(k - 1) as nat]);
+            right_loop(net, sc, St { clock: s.clock + 1, ..s }, k, ps, f)
+        } else {
+            s
+        };
+        enter_joins(net, sc, s1, (k - 1) as nat, a, f)
     }
 }
 
-/// Models `AlphaNetwork::assert_fact` (crates/ferric-rules-core/src/alpha.rs:609)
-/// with `AlphaMemory::insert` (alpha.rs:196): the fact enters every memory
-/// whose path accepts it.
-pub open spec fn alpha_assert<V>(net: Net<V>, s: St<V>, f: FactId) -> St<V> {
-    St {
-        amem: Map::new(
-            s.amem.dom(),
-            |a: nat|
-                if (net.alpha)(a, s.wm[f]) {
-                    s.amem[a].insert(f)
-                } else {
-                    s.amem[a]
-                },
-        ),
-        ..s
-    }
+/// Pattern node `a` starts to see fact `f`: `Arriving::place` reaches its place
+/// (crates/ferric-rules-core/src/rete.rs:1047), so that
+/// `awaits_arrival` no longer hides the fact in its alpha memory.
+pub open spec fn admit<V>(s: St<V>, a: nat, f: FactId) -> St<V> {
+    St { amem: s.amem.insert(a, s.amem[a].insert(f)), ..s }
 }
 
-/// The join nodes subscribed (`BetaNetwork::join_nodes_for_alpha`,
-/// crates/ferric-rules-core/src/beta.rs:1368) to an alpha memory that
-/// accepted the fact (rete.rs:915-920).
-pub open spec fn affected_joins<V>(net: Net<V>, v: V) -> Set<nat> {
-    Set::<nat>::range(1, net.n + 1).filter(|k: nat| (net.alpha)((net.alpha_of)(k), v))
-}
-
-/// `RightActivation::Join(node, self.right_parent_candidates(node, fact))`
-/// (crates/ferric-rules-core/src/rete.rs:917-920, 674): every join's parent
-/// tokens are captured from its parent beta memory before any propagation.
-pub open spec fn captured<V>(sc: Sched, s: St<V>, joins: Seq<nat>, c: nat) -> Seq<
-    (nat, Seq<TokenId>),
-> {
-    Seq::new(
-        joins.len(),
-        |i: int| (joins[i], (sc.ord)((c + i) as nat, s.mem[(joins[i] - 1) as nat])),
-    )
-}
-
-/// Models `NetworkDrive::assert_fact` (crates/ferric-rules-core/src/rete.rs:901)
-/// for a chain of joins. `s.wm` already holds `f` (the engine inserts the fact
-/// into the `FactBase` first: crates/ferric-rules-runtime/src/engine.rs:518).
-/// Right activations run in node id order, newest first (rete.rs:942); the
-/// negative node is created after every join of its chain (its ancestors),
-/// so it is right-activated first. The order among the joins is a scheduler
-/// choice (any order is covered, including production's).
-pub open spec fn assert_fact<V>(net: Net<V>, sc: Sched, s: St<V>, f: FactId) -> St<V> {
-    let s1 = alpha_assert(net, s, f);
-    let s1n = if net.neg && (net.alpha)(net.neg_alpha, s1.wm[f]) {
+/// Models `NetworkDrive::enter_pattern`
+/// (crates/ferric-rules-core/src/rete.rs:1047) for pattern node `a`.
+/// The negative node is created after every join of its chain (its ancestors),
+/// so it is right-activated first.
+pub open spec fn enter_pattern<V>(net: Net<V>, sc: Sched, s: St<V>, a: nat, f: FactId) -> St<V> {
+    let s1 = admit(s, a, f);
+    let s2 = if net.neg && net.neg_alpha == a {
         neg_right(net, s1, f)
     } else {
         s1
     };
-    let joins = (sc.ord)(s1.clock, affected_joins(net, s1.wm[f]));
-    let c = s1.clock + 1;
-    ra_loop(net, sc, St { clock: c + joins.len(), ..s1n }, captured(sc, s1, joins, c), f)
+    enter_joins(net, sc, s2, net.n, a, f)
+}
+
+/// The `for pattern in patterns` loop of `NetworkDrive::assert_fact`.
+pub open spec fn enter_patterns<V>(
+    net: Net<V>,
+    sc: Sched,
+    s: St<V>,
+    ps: Seq<nat>,
+    f: FactId,
+) -> St<V>
+    decreases ps.len(),
+{
+    if ps.len() == 0 {
+        s
+    } else {
+        enter_patterns(net, sc, enter_pattern(net, sc, s, ps[0], f), ps.drop_first(), f)
+    }
+}
+
+/// The pattern nodes whose alpha memory accepts fact `f` with data `v`
+/// (`AlphaNetwork::assert_fact`, crates/ferric-rules-core/src/alpha.rs:609, then
+/// `ReteNetwork::pattern_nodes`, crates/ferric-rules-core/src/rete.rs:756).
+pub open spec fn accepting<V>(net: Net<V>, f: FactId, v: V) -> Set<nat> {
+    net.alphas.filter(|a: nat| (net.alpha)(a, f, v))
+}
+
+/// Models `NetworkDrive::assert_fact` (crates/ferric-rules-core/src/rete.rs:1000)
+/// for a chain of joins without sequence patterns. `s.wm` already holds `f` (the
+/// engine inserts the fact into the `FactBase` first:
+/// crates/ferric-rules-runtime/src/engine.rs:518). The order among the pattern
+/// nodes is a scheduler choice (any order is covered, including production's).
+pub open spec fn assert_fact<V>(net: Net<V>, sc: Sched, s: St<V>, f: FactId) -> St<V> {
+    let ps = (sc.ord)(s.clock, accepting(net, f, s.wm[f]));
+    enter_patterns(net, sc, St { clock: s.clock + 1, ..s }, ps, f)
 }
 
 /// The ancestor `d` parent links above `t` (the walk of
@@ -517,7 +547,7 @@ pub open spec fn retraction_roots<V>(toks: Map<TokenId, Tok<V>>, affected: Set<T
 }
 
 /// The tokens removed by `TokenStore::remove_cascade(root)` for every root
-/// (crates/ferric-rules-core/src/token.rs:168; loop at rete.rs:976-979),
+/// (crates/ferric-rules-core/src/token.rs:168; loop at rete.rs:1256-1259),
 /// specified by its effect: each root and all of its descendants.
 pub open spec fn cascade<V>(toks: Map<TokenId, Tok<V>>, roots: Set<TokenId>) -> Set<TokenId> {
     toks.dom().filter(
@@ -529,20 +559,20 @@ pub open spec fn removed_by<V>(toks: Map<TokenId, Tok<V>>, f: FactId) -> Set<Tok
     cascade(toks, retraction_roots(toks, tokens_containing(toks, f)))
 }
 
-/// Models `NetworkDrive::retract_fact` (crates/ferric-rules-core/src/rete.rs:959)
+/// Models `NetworkDrive::retract_fact` (crates/ferric-rules-core/src/rete.rs:1230)
 /// for a chain of joins, together with the engine's `FactBase::retract`
-/// (crates/ferric-rules-runtime/src/matching.rs:57, which runs first; the
+/// (crates/ferric-rules-runtime/src/matching.rs:146, which runs first; the
 /// drive receives the removed fact): steps 1-3 (tokens
 /// containing the fact, retraction roots, cascades), removal of each removed
-/// token from its owner's beta memory (`remove_indexed`, rete.rs:1027), and
+/// token from its owner's beta memory (`remove_indexed`, rete.rs:1297), and
 /// `AlphaNetwork::retract_fact` (alpha.rs:634; removing `f` from a memory
 /// that does not hold it is a no-op).
 ///
 /// With a negative node: the cascades also remove the pass-throughs of
-/// removed parents; `cleanup_negative_memories_for_token` (rete.rs:1796)
+/// removed parents; `cleanup_negative_memories_for_token` (rete.rs:2155)
 /// drops the negative-memory entries of removed parents; if the fact was in
-/// the negative node's alpha memory, `collect_negative_retractions`
-/// (rete.rs:1677) and `apply_negative_retraction` (rete.rs:1718) remove it
+/// the negative node's alpha memory, `collect_match_retractions`
+/// (rete.rs:1984) and `apply_negative_retraction` (rete.rs:2077) remove it
 /// from every surviving parent's blocker set, and every parent left with no
 /// blocker gets a new pass-through (`unblock_loop`, in scheduler order).
 /// Primary-blocker chronology is not modelled; it only orders transitions.
@@ -583,8 +613,8 @@ pub open spec fn retract_fact<V>(net: Net<V>, sc: Sched, s: St<V>, f: FactId) ->
     unblock_loop(net, sc, s_mid, (sc.ord)(s.clock, freed))
 }
 
-/// The negative transitions of `retract_fact` (rete.rs:1032-1035), each
-/// handled by `apply_negative_retraction` (rete.rs:1718): a parent that is
+/// The negative transitions of `retract_fact` (rete.rs:1302-1305), each
+/// handled by `apply_negative_retraction` (rete.rs:2077): a parent that is
 /// still live and has no blocker left gets a pass-through token, recorded
 /// with `set_unblocked`.
 pub open spec fn unblock_loop<V>(net: Net<V>, sc: Sched, s: St<V>, ps: Seq<TokenId>) -> St<V>
@@ -631,7 +661,7 @@ pub open spec fn tuple<V>(toks: Map<TokenId, Tok<V>>, t: TokenId) -> Seq<FactId>
 // ---------------------------------------------------------------------------
 pub open spec fn jmatch<V>(net: Net<V>, wm: Map<FactId, V>, k: nat, d: Seq<V>, g: FactId) -> bool {
     &&& wm.contains_key(g)
-    &&& (net.alpha)((net.alpha_of)(k), wm[g])
+    &&& (net.alpha)((net.alpha_of)(k), g, wm[g])
     &&& (net.test)(k, d, wm[g])
 }
 
@@ -699,10 +729,13 @@ pub open spec fn inv_unique<V>(s: St<V>) -> bool {
 }
 
 pub open spec fn inv_alpha<V>(net: Net<V>, s: St<V>) -> bool {
-    &&& forall|a: nat| #[trigger] net.alphas.contains(a) ==> s.amem.contains_key(a)
+    &&& forall|a: nat|
+        #![trigger net.alphas.contains(a)]
+        #![trigger s.amem.contains_key(a)]
+        net.alphas.contains(a) <==> s.amem.contains_key(a)
     &&& forall|a: nat, g: FactId|
         s.amem.contains_key(a) ==> (#[trigger] s.amem[a].contains(g) <==> (s.wm.contains_key(g)
-            && (net.alpha)(a, s.wm[g])))
+            && (net.alpha)(a, g, s.wm[g])))
 }
 
 pub open spec fn inv_pos<V>(net: Net<V>, s: St<V>) -> bool {
@@ -715,7 +748,7 @@ pub open spec fn inv_pos<V>(net: Net<V>, s: St<V>) -> bool {
 /// Fact `g` would block a parent with data `d` at the negative node.
 pub open spec fn nmatch<V>(net: Net<V>, wm: Map<FactId, V>, d: Seq<V>, g: FactId) -> bool {
     &&& wm.contains_key(g)
-    &&& (net.alpha)(net.neg_alpha, wm[g])
+    &&& (net.alpha)(net.neg_alpha, g, wm[g])
     &&& (net.neg_test)(d, wm[g])
 }
 
@@ -1442,114 +1475,312 @@ pub proof fn lemma_right_loop<V>(
     }
 }
 
-pub open spec fn ra_ok<V>(net: Net<V>, s: St<V>, ras: Seq<(nat, Seq<TokenId>)>, f: FactId) -> bool {
-    &&& forall|i: int|
-        0 <= i < ras.len() ==> 1 <= #[trigger] ras[i].0 <= net.n && ras[i].1.no_duplicates()
-            && s.amem[(net.alpha_of)(ras[i].0)].contains(f)
-    &&& forall|i: int, p: TokenId|
-        0 <= i < ras.len() && #[trigger] ras[i].1.contains(p) ==> s.tokens.contains_key(p)
-            && s.tokens[p].owner + 1 == ras[i].0 && !has_child(s.tokens, p, f)
-    &&& forall|i: int, j: int| 0 <= i < j < ras.len() ==> #[trigger] ras[i].0 != #[trigger] ras[j].0
+/// `net` as it matches while the pattern nodes in `w` have not seen fact `f`:
+/// what `awaits_arrival` hides from them is not in their alpha memories.
+pub open spec fn waiting<V>(net: Net<V>, f: FactId, w: Set<nat>) -> Net<V> {
+    Net {
+        alpha: |a: nat, g: FactId, v: V| (net.alpha)(a, g, v) && !(g == f && w.contains(a)),
+        ..net
+    }
 }
 
-pub proof fn lemma_ra_loop<V>(
+/// The nets differ at most in their alpha tests.
+pub open spec fn same_chain<V>(net: Net<V>, net2: Net<V>) -> bool {
+    net2 == (Net { alpha: net2.alpha, ..net })
+}
+
+// Propagation reads the alpha memories, never the tests in front of them.
+pub proof fn lemma_same_join_fact<V>(
     net: Net<V>,
+    net2: Net<V>,
     sc: Sched,
     s: St<V>,
-    ras: Seq<(nat, Seq<TokenId>)>,
+    k: nat,
+    p: TokenId,
+    g: FactId,
+)
+    requires
+        same_chain(net, net2),
+    ensures
+        join_fact(net2, sc, s, k, p, g) == join_fact(net, sc, s, k, p, g),
+    decreases net.n - k, 3nat, 0nat,
+{
+    if 1 <= k <= net.n && s.tokens.contains_key(p) && (net.test)(k, s.tokens[p].data, s.wm[g]) {
+        lemma_same_emit(net, net2, sc, s, k, p, g);
+    }
+}
+
+pub proof fn lemma_same_emit<V>(
+    net: Net<V>,
+    net2: Net<V>,
+    sc: Sched,
+    s: St<V>,
+    k: nat,
+    p: TokenId,
+    g: FactId,
+)
+    requires
+        same_chain(net, net2),
+    ensures
+        emit(net2, sc, s, k, p, g) == emit(net, sc, s, k, p, g),
+    decreases net.n - k, 2nat, 0nat,
+{
+    if 1 <= k < net.n {
+        let t = (sc.fresh)(s.clock, s.tokens.dom() + s.pts.dom());
+        let tok = Tok {
+            fact: Some(g),
+            data: s.tokens[p].data.push(s.wm[g]),
+            parent: Some(p),
+            owner: k,
+        };
+        let s1 = St {
+            tokens: s.tokens.insert(t, tok),
+            mem: s.mem.insert(k, s.mem[k].insert(t)),
+            clock: s.clock + 1,
+            ..s
+        };
+        lemma_same_left_activate(net, net2, sc, s1, k + 1, t);
+    }
+}
+
+pub proof fn lemma_same_left_activate<V>(
+    net: Net<V>,
+    net2: Net<V>,
+    sc: Sched,
+    s: St<V>,
+    k: nat,
+    t: TokenId,
+)
+    requires
+        same_chain(net, net2),
+    ensures
+        left_activate(net2, sc, s, k, t) == left_activate(net, sc, s, k, t),
+    decreases net.n - k, 5nat, 0nat,
+{
+    if 1 <= k <= net.n && s.tokens.contains_key(t) {
+        let fs = (sc.ord)(s.clock, s.amem[(net.alpha_of)(k)]);
+        lemma_same_left_loop(net, net2, sc, St { clock: s.clock + 1, ..s }, k, t, fs);
+    }
+}
+
+pub proof fn lemma_same_left_loop<V>(
+    net: Net<V>,
+    net2: Net<V>,
+    sc: Sched,
+    s: St<V>,
+    k: nat,
+    t: TokenId,
+    fs: Seq<FactId>,
+)
+    requires
+        same_chain(net, net2),
+    ensures
+        left_loop(net2, sc, s, k, t, fs) == left_loop(net, sc, s, k, t, fs),
+    decreases net.n - k, 4nat, fs.len(),
+{
+    if 1 <= k <= net.n && fs.len() > 0 {
+        lemma_same_join_fact(net, net2, sc, s, k, t, fs[0]);
+        let s1 = if s.wm.contains_key(fs[0]) {
+            join_fact(net, sc, s, k, t, fs[0])
+        } else {
+            s
+        };
+        lemma_same_left_loop(net, net2, sc, s1, k, t, fs.drop_first());
+    }
+}
+
+pub proof fn lemma_same_right_loop<V>(
+    net: Net<V>,
+    net2: Net<V>,
+    sc: Sched,
+    s: St<V>,
+    k: nat,
+    ps: Seq<TokenId>,
     f: FactId,
 )
+    requires
+        same_chain(net, net2),
+    ensures
+        right_loop(net2, sc, s, k, ps, f) == right_loop(net, sc, s, k, ps, f),
+    decreases ps.len(),
+{
+    if ps.len() > 0 {
+        lemma_same_join_fact(net, net2, sc, s, k, ps[0], f);
+        let s1 = join_fact(net, sc, s, k, ps[0], f);
+        lemma_same_right_loop(net, net2, sc, s1, k, ps.drop_first(), f);
+    }
+}
+
+pub proof fn lemma_same_enter_joins<V>(
+    net: Net<V>,
+    net2: Net<V>,
+    sc: Sched,
+    s: St<V>,
+    k: nat,
+    a: nat,
+    f: FactId,
+)
+    requires
+        same_chain(net, net2),
+    ensures
+        enter_joins(net2, sc, s, k, a, f) == enter_joins(net, sc, s, k, a, f),
+    decreases k,
+{
+    if k > 0 {
+        let s1 = if (net.alpha_of)(k) == a {
+            let ps = (sc.ord)(s.clock, s.mem[(k - 1) as nat]);
+            let s0 = St { clock: s.clock + 1, ..s };
+            lemma_same_right_loop(net, net2, sc, s0, k, ps, f);
+            right_loop(net, sc, s0, k, ps, f)
+        } else {
+            s
+        };
+        lemma_same_enter_joins(net, net2, sc, s1, (k - 1) as nat, a, f);
+    }
+}
+
+/// The right activations of join `k` create tokens at levels `k` and up only:
+/// the first new token on a chain is a child of one of the offered parents.
+pub proof fn lemma_new_levels<V>(
+    net: Net<V>,
+    s: St<V>,
+    s2: St<V>,
+    k: nat,
+    ps: Seq<TokenId>,
+    f: FactId,
+    u: TokenId,
+)
+    requires
+        inv_core(net, s),
+        grows(net, s, s2),
+        forall|p: TokenId| #[trigger] ps.contains(p) ==> s.tokens[p].owner + 1 == k,
+        forall|q: TokenId, h: FactId|
+            s.tokens.contains_key(q) && #[trigger] has_child(s2.tokens, q, h) ==> has_child(
+                s.tokens,
+                q,
+                h,
+            ) || (h == f && ps.contains(q)),
+        s2.tokens.contains_key(u),
+        !s.tokens.contains_key(u),
+    ensures
+        s2.tokens[u].owner >= k,
+    decreases s2.tokens[u].owner,
+{
+    assert(s2.tokens[u].owner > 0);
+    let p = s2.tokens[u].parent->0;
+    let h = s2.tokens[u].fact->0;
+    assert(s2.tokens.contains_key(p) && s2.tokens[p].owner + 1 == s2.tokens[u].owner);
+    assert(is_child(s2.tokens, u, p, h));
+    if s.tokens.contains_key(p) {
+        assert(has_child(s2.tokens, p, h));
+        if has_child(s.tokens, p, h) {
+            let c = choose|c: TokenId| #[trigger] is_child(s.tokens, c, p, h);
+            assert(s2.tokens.contains_key(c) && s2.tokens[c] == s.tokens[c]);
+            assert(is_child(s2.tokens, c, p, h));
+            assert(c == u);
+        }
+    } else {
+        lemma_new_levels(net, s, s2, k, ps, f, p);
+    }
+}
+
+/// The joins of pattern node `a` from level `k` down combine `f` with every
+/// token above them, once: no such pair exists yet, and a deeper join never
+/// adds a token above a join that is still to come.
+pub proof fn lemma_enter_joins<V>(net: Net<V>, sc: Sched, s: St<V>, k: nat, a: nat, f: FactId)
     requires
         net_wf(net),
         sched_ok(sc),
         inv_core(net, s),
-        ra_ok(net, s, ras, f),
+        k <= net.n,
+        s.amem[a].contains(f),
+        forall|p: TokenId| #[trigger]
+            s.tokens.contains_key(p) && s.tokens[p].owner < k && (net.alpha_of)(
+                s.tokens[p].owner + 1,
+            ) == a ==> !has_child(s.tokens, p, f),
     ensures
-        grows(net, s, ra_loop(net, sc, s, ras, f)),
-        forall|i: int, p: TokenId|
-            0 <= i < ras.len() && #[trigger] ras[i].1.contains(p) && jmatch(
-                net,
-                s.wm,
-                ras[i].0,
-                s.tokens[p].data,
-                f,
-            ) ==> has_child(ra_loop(net, sc, s, ras, f).tokens, p, f),
-    decreases ras.len(),
-{
-    if ras.len() == 0 {
-        lemma_grows_refl(net, s);
-    } else {
-        let k0 = ras[0].0;
-        let ps0 = ras[0].1;
-        let rest = ras.drop_first();
-        assert(1 <= ras[0].0 <= net.n);
-        assert forall|p: TokenId| #[trigger] ps0.contains(p) implies s.tokens.contains_key(p)
-            && s.tokens[p].owner + 1 == k0 && !has_child(s.tokens, p, f) by {
-            assert(ras[0].1.contains(p));
-        }
-        lemma_right_loop(net, sc, s, k0, ps0, f);
-        let s1 = right_loop(net, sc, s, k0, ps0, f);
-        assert(ra_ok(net, s1, rest, f)) by {
-            assert forall|i: int| 0 <= i < rest.len() implies 1 <= #[trigger] rest[i].0 <= net.n
-                && rest[i].1.no_duplicates() && s1.amem[(net.alpha_of)(rest[i].0)].contains(f) by {
-                assert(rest[i] == ras[i + 1]);
-            }
-            assert forall|i: int, p: TokenId|
-                0 <= i < rest.len() && #[trigger] rest[i].1.contains(p) implies s1.tokens.contains_key(
+        grows(net, s, enter_joins(net, sc, s, k, a, f)),
+        forall|p: TokenId| #[trigger]
+            s.tokens.contains_key(p) && s.tokens[p].owner < k && (net.alpha_of)(
+                s.tokens[p].owner + 1,
+            ) == a && jmatch(net, s.wm, s.tokens[p].owner + 1, s.tokens[p].data, f) ==> has_child(
+                enter_joins(net, sc, s, k, a, f).tokens,
                 p,
-            ) && s1.tokens[p].owner + 1 == rest[i].0 && !has_child(s1.tokens, p, f) by {
-                assert(rest[i] == ras[i + 1]);
-                assert(ras[i + 1].1.contains(p));
-                assert(ras[0].0 != ras[i + 1].0);
-                if ps0.contains(p) {
-                    assert(ras[0].1.contains(p));
+                f,
+            ),
+    decreases k,
+{
+    let s2 = enter_joins(net, sc, s, k, a, f);
+    if k == 0 {
+        lemma_grows_refl(net, s);
+    } else if (net.alpha_of)(k) == a {
+        let j = (k - 1) as nat;
+        let ps = (sc.ord)(s.clock, s.mem[j]);
+        let s0 = St { clock: s.clock + 1, ..s };
+        assert(s0.tokens == s.tokens && s0.mem == s.mem && s0.wm == s.wm && s0.amem == s.amem);
+        assert(inv_core(net, s0));
+        assert forall|p: TokenId| #[trigger] ps.contains(p) implies s0.tokens.contains_key(p)
+            && s0.tokens[p].owner + 1 == k && !has_child(s0.tokens, p, f) by {
+            assert(s.mem[j].contains(p));
+            assert(s.tokens.contains_key(p));
+        }
+        lemma_right_loop(net, sc, s0, k, ps, f);
+        let s1 = right_loop(net, sc, s0, k, ps, f);
+        assert forall|p: TokenId| #[trigger]
+            s1.tokens.contains_key(p) && s1.tokens[p].owner < j && (net.alpha_of)(
+                s1.tokens[p].owner + 1,
+            ) == a implies !has_child(s1.tokens, p, f) by {
+            if !s0.tokens.contains_key(p) {
+                lemma_new_levels(net, s0, s1, k, ps, f, p);
+            } else {
+                assert(s1.tokens[p] == s.tokens[p]);
+                assert(!has_child(s0.tokens, p, f));
+                if ps.contains(p) {
+                    assert(s0.tokens[p].owner + 1 == k);
                 }
             }
-            assert forall|i: int, j: int| 0 <= i < j < rest.len() implies #[trigger] rest[i].0
-                != #[trigger] rest[j].0 by {
-                assert(rest[i] == ras[i + 1]);
-                assert(rest[j] == ras[j + 1]);
-            }
         }
-        lemma_ra_loop(net, sc, s1, rest, f);
-        let s2 = ra_loop(net, sc, s1, rest, f);
-        assert(s2 == ra_loop(net, sc, s, ras, f));
+        lemma_enter_joins(net, sc, s1, j, a, f);
+        assert(s2 == enter_joins(net, sc, s1, j, a, f));
+        assert(grows(net, s, s1));
         lemma_grows_trans(net, s, s1, s2);
         lemma_has_child_mono(s1, s2);
-        assert forall|i: int, p: TokenId|
-            0 <= i < ras.len() && #[trigger] ras[i].1.contains(p) && jmatch(
+        assert forall|p: TokenId| #[trigger]
+            s.tokens.contains_key(p) && s.tokens[p].owner < k && (net.alpha_of)(
+                s.tokens[p].owner + 1,
+            ) == a && jmatch(
                 net,
                 s.wm,
-                ras[i].0,
+                s.tokens[p].owner + 1,
                 s.tokens[p].data,
                 f,
             ) implies has_child(s2.tokens, p, f) by {
-            if i == 0 {
-                assert(ps0.contains(p));
-            } else {
-                assert(rest[i - 1] == ras[i]);
-                assert(rest[i - 1].1.contains(p));
+            assert(s1.tokens.contains_key(p) && s1.tokens[p] == s.tokens[p]);
+            if s.tokens[p].owner == j {
+                assert(s.mem[j].contains(p));
+                assert(ps.contains(p));
+                assert(has_child(s1.tokens, p, f));
             }
         }
+    } else {
+        lemma_enter_joins(net, sc, s, (k - 1) as nat, a, f);
     }
 }
 
-/// The negative node is not subscribed to an alpha memory that accepted
+/// The negative node is not entered from a pattern node that starts to see
 /// `f`: its memory stays exact.
-pub proof fn lemma_neg_skip<V>(net: Net<V>, s: St<V>, s1: St<V>, f: FactId, v: V)
+pub proof fn lemma_neg_skip<V>(n0: Net<V>, net: Net<V>, s: St<V>, s1: St<V>)
     requires
-        net_wf(net),
-        inv_core(net, s),
-        !s.wm.contains_key(f),
-        s1 == alpha_assert(net, St { wm: s.wm.insert(f, v), ..s }, f),
+        same_chain(n0, net),
+        inv_core(n0, s),
+        s1 == (St { wm: s1.wm, amem: s1.amem, clock: s1.clock, ..s }),
         inv_pos(net, s1),
-        !(net.neg && (net.alpha)(net.neg_alpha, v)),
+        net.neg ==> forall|d: Seq<V>, g: FactId| #[trigger]
+            nmatch(net, s1.wm, d, g) <==> nmatch(n0, s.wm, d, g),
     ensures
         inv_core(net, s1),
 {
     if net.neg {
-        assert forall|d: Seq<V>, g: FactId|
-            #[trigger] nmatch(net, s1.wm, d, g) <==> nmatch(net, s.wm, d, g) by {}
         assert forall|q: TokenId| #[trigger] s1.unblocked.contains_key(q) implies {
             &&& s1.tokens.contains_key(q)
             &&& s1.tokens[q].owner == net.n
@@ -1559,9 +1790,9 @@ pub proof fn lemma_neg_skip<V>(net: Net<V>, s: St<V>, s1: St<V>, f: FactId, v: V
             &&& !Set::<TokenId>::empty().contains(q)
             &&& no_blocker(net, s1.wm, s1.tokens[q].data)
         } by {
-            assert(no_blocker(net, s.wm, s.tokens[q].data));
+            assert(no_blocker(n0, s.wm, s.tokens[q].data));
             assert forall|g: FactId| !#[trigger] nmatch(net, s1.wm, s1.tokens[q].data, g) by {
-                assert(!nmatch(net, s.wm, s.tokens[q].data, g));
+                assert(!nmatch(n0, s.wm, s.tokens[q].data, g));
             }
         }
         assert forall|q: TokenId| #[trigger] s1.blocked.contains_key(q) implies {
@@ -1572,12 +1803,12 @@ pub proof fn lemma_neg_skip<V>(net: Net<V>, s: St<V>, s1: St<V>, f: FactId, v: V
         } by {
             let d = s.tokens[q].data;
             let b = s.blocked[q];
-            assert(exact_blockers(net, s.wm, d, b));
+            assert(exact_blockers(n0, s.wm, d, b));
             assert forall|g: FactId|
                 #![trigger b.contains(g)]
                 #![trigger nmatch(net, s1.wm, d, g)]
                 b.contains(g) <==> nmatch(net, s1.wm, d, g) by {
-                assert(b.contains(g) <==> nmatch(net, s.wm, d, g));
+                assert(b.contains(g) <==> nmatch(n0, s.wm, d, g));
             }
         }
     }
@@ -1585,14 +1816,21 @@ pub proof fn lemma_neg_skip<V>(net: Net<V>, s: St<V>, s1: St<V>, f: FactId, v: V
 
 /// The negative node's right activation for `f` (run first, before the
 /// joins) makes its memory exact for the working memory that includes `f`.
-pub proof fn lemma_neg_right<V>(net: Net<V>, s: St<V>, s1: St<V>, f: FactId, v: V)
+pub proof fn lemma_neg_right<V>(n0: Net<V>, net: Net<V>, s: St<V>, s1: St<V>, f: FactId)
     requires
-        net_wf(net),
+        same_chain(n0, net),
         net.neg,
-        (net.alpha)(net.neg_alpha, v),
-        inv_core(net, s),
-        !s.wm.contains_key(f),
-        s1 == alpha_assert(net, St { wm: s.wm.insert(f, v), ..s }, f),
+        inv_core(n0, s),
+        s.wm.contains_key(f),
+        !(n0.alpha)(net.neg_alpha, f, s.wm[f]),
+        (net.alpha)(net.neg_alpha, f, s.wm[f]),
+        forall|g: FactId, v: V|
+            g != f ==> (#[trigger] (net.alpha)(net.neg_alpha, g, v) <==> (n0.alpha)(
+                net.neg_alpha,
+                g,
+                v,
+            )),
+        s1 == admit(s, net.neg_alpha, f),
         inv_pos(net, s1),
     ensures
         ({
@@ -1606,15 +1844,15 @@ pub proof fn lemma_neg_right<V>(net: Net<V>, s: St<V>, s1: St<V>, f: FactId, v: 
 {
     let s2 = neg_right(net, s1, f);
     let n = net.n;
+    let v = s.wm[f];
     let newly = s1.unblocked.dom().filter(
         |p: TokenId| s1.mem[n].contains(p) && (net.neg_test)(s1.pts[s1.unblocked[p]].data, v),
     );
     let gone = s1.pts.dom().filter(
         |pt: TokenId| exists|p: TokenId| #[trigger] newly.contains(p) && s1.unblocked[p] == pt,
     );
-    assert(s1.wm[f] == v);
     assert forall|d: Seq<V>, g: FactId| g != f implies (#[trigger] nmatch(net, s1.wm, d, g)
-        <==> nmatch(net, s.wm, d, g)) by {}
+        <==> nmatch(n0, s.wm, d, g)) by {}
     // An unblocked parent is newly blocked exactly when `f` blocks it.
     assert forall|p: TokenId| #[trigger] s1.unblocked.contains_key(p) implies (newly.contains(p)
         <==> nmatch(net, s1.wm, s1.tokens[p].data, f)) by {
@@ -1666,10 +1904,10 @@ pub proof fn lemma_neg_right<V>(net: Net<V>, s: St<V>, s1: St<V>, f: FactId, v: 
             assert(s1.pts.contains_key(pt));
             assert(s1.pts[pt].parent->0 == q);
             assert(!gone.contains(pt));
-            assert(no_blocker(net, s.wm, s.tokens[q].data));
+            assert(no_blocker(n0, s.wm, s.tokens[q].data));
             assert forall|g: FactId| !#[trigger] nmatch(net, s2.wm, s2.tokens[q].data, g) by {
                 if g != f {
-                    assert(!nmatch(net, s.wm, s.tokens[q].data, g));
+                    assert(!nmatch(n0, s.wm, s.tokens[q].data, g));
                 }
             }
         }
@@ -1683,14 +1921,14 @@ pub proof fn lemma_neg_right<V>(net: Net<V>, s: St<V>, s1: St<V>, f: FactId, v: 
             let b2 = s2.blocked[q];
             if s1.blocked.contains_key(q) {
                 let b = s.blocked[q];
-                assert(exact_blockers(net, s.wm, d, b));
-                assert(!nmatch(net, s.wm, d, f));
+                assert(exact_blockers(n0, s.wm, d, b));
+                assert(!nmatch(n0, s.wm, d, f));
                 assert forall|g: FactId|
                     #![trigger b2.contains(g)]
                     #![trigger nmatch(net, s2.wm, d, g)]
                     b2.contains(g) <==> nmatch(net, s2.wm, d, g) by {
                     if g != f {
-                        assert(b.contains(g) <==> nmatch(net, s.wm, d, g));
+                        assert(b.contains(g) <==> nmatch(n0, s.wm, d, g));
                     }
                 }
                 let g0 = choose|g: FactId| #[trigger] b.contains(g);
@@ -1698,13 +1936,13 @@ pub proof fn lemma_neg_right<V>(net: Net<V>, s: St<V>, s1: St<V>, f: FactId, v: 
             } else {
                 assert(newly.contains(q));
                 assert(s1.unblocked.contains_key(q));
-                assert(no_blocker(net, s.wm, s.tokens[q].data));
+                assert(no_blocker(n0, s.wm, s.tokens[q].data));
                 assert forall|g: FactId|
                     #![trigger b2.contains(g)]
                     #![trigger nmatch(net, s2.wm, d, g)]
                     b2.contains(g) <==> nmatch(net, s2.wm, d, g) by {
                     if g != f {
-                        assert(!nmatch(net, s.wm, d, g));
+                        assert(!nmatch(n0, s.wm, d, g));
                     }
                 }
                 assert(b2.contains(f));
@@ -1719,6 +1957,197 @@ pub proof fn lemma_neg_right<V>(net: Net<V>, s: St<V>, s1: St<V>, f: FactId, v: 
     }
     assert(inv_pos(net, s2)) by {
         assert(inv_struct(net, s2));
+    }
+}
+
+/// The turn of pattern node `a`: afterwards the network matches `f` there as if
+/// it had never waited, while the other waiting nodes still do not see it.
+pub proof fn lemma_enter_pattern<V>(
+    net: Net<V>,
+    sc: Sched,
+    s: St<V>,
+    a: nat,
+    f: FactId,
+    w: Set<nat>,
+)
+    requires
+        net_wf(net),
+        sched_ok(sc),
+        s.wm.contains_key(f),
+        w.contains(a),
+        net.alphas.contains(a),
+        (net.alpha)(a, f, s.wm[f]),
+        inv(waiting(net, f, w), s),
+    ensures
+        inv(waiting(net, f, w.remove(a)), enter_pattern(net, sc, s, a, f)),
+        extends(admit(s, a, f), enter_pattern(net, sc, s, a, f)),
+{
+    let n0 = waiting(net, f, w);
+    let n1 = waiting(net, f, w.remove(a));
+    let s1 = admit(s, a, f);
+    assert(n0.alphas.contains(a));
+    assert forall|b: nat|
+        #![trigger n1.alphas.contains(b)]
+        #![trigger s1.amem.contains_key(b)]
+        n1.alphas.contains(b) <==> s1.amem.contains_key(b) by {
+        assert(n0.alphas.contains(b) <==> s.amem.contains_key(b));
+    }
+    assert forall|k: nat, d: Seq<V>, g: FactId| #[trigger] jmatch(n0, s.wm, k, d, g) implies jmatch(
+        n1,
+        s1.wm,
+        k,
+        d,
+        g,
+    ) by {}
+    assert(inv_pos(n1, s1)) by {
+        assert(inv_struct(n1, s1));
+        assert(inv_sound(n1, s1)) by {
+            assert forall|t: TokenId|
+                #![trigger s1.tokens[t].parent]
+                s1.tokens.contains_key(t) && s1.tokens[t].owner > 0 implies {
+                &&& jmatch(
+                    n1,
+                    s1.wm,
+                    s1.tokens[t].owner,
+                    s1.tokens[s1.tokens[t].parent->0].data,
+                    s1.tokens[t].fact->0,
+                )
+                &&& s1.tokens[t].data == s1.tokens[s1.tokens[t].parent->0].data.push(
+                    s1.wm[s1.tokens[t].fact->0],
+                )
+            } by {
+                assert(jmatch(
+                    n0,
+                    s.wm,
+                    s.tokens[t].owner,
+                    s.tokens[s.tokens[t].parent->0].data,
+                    s.tokens[t].fact->0,
+                ));
+            }
+        }
+        assert(inv_unique(s1));
+        assert forall|b: nat, g: FactId| s1.amem.contains_key(b) implies (
+        #[trigger] s1.amem[b].contains(g) <==> (s1.wm.contains_key(g) && (n1.alpha)(
+            b,
+            g,
+            s1.wm[g],
+        ))) by {
+            assert(s.amem.contains_key(b));
+            assert(s.amem[b].contains(g) <==> (s.wm.contains_key(g) && (n0.alpha)(b, g, s.wm[g])));
+        }
+        assert(inv_alpha(n1, s1));
+    }
+    let s2 = if net.neg && net.neg_alpha == a {
+        neg_right(net, s1, f)
+    } else {
+        s1
+    };
+    if net.neg && net.neg_alpha == a {
+        lemma_neg_right(n0, n1, s, s1, f);
+        assert(neg_right(n1, s1, f) == s2);
+    } else {
+        lemma_neg_skip(n0, n1, s, s1);
+    }
+    assert(inv_core(n1, s2) && s2.tokens == s.tokens && s2.wm == s.wm && s2.amem == s1.amem
+        && s2.root == s.root);
+    // The joins of `a` have not combined anything with `f` while it waited.
+    assert forall|p: TokenId| #[trigger]
+        s2.tokens.contains_key(p) && s2.tokens[p].owner < net.n && (net.alpha_of)(
+            s2.tokens[p].owner + 1,
+        ) == a implies !has_child(s2.tokens, p, f) by {
+        if has_child(s2.tokens, p, f) {
+            let c = choose|c: TokenId| #[trigger] is_child(s2.tokens, c, p, f);
+            assert(s.tokens[c].parent == Some(p));
+            assert(s.tokens.contains_key(c) && s.tokens[c].owner > 0);
+            assert(jmatch(n0, s.wm, s.tokens[c].owner, s.tokens[p].data, f));
+        }
+    }
+    lemma_enter_joins(n1, sc, s2, net.n, a, f);
+    lemma_same_enter_joins(net, n1, sc, s2, net.n, a, f);
+    let s3 = enter_joins(net, sc, s2, net.n, a, f);
+    assert(s3 == enter_pattern(net, sc, s, a, f));
+    lemma_has_child_mono(s, s3);
+    assert forall|u: TokenId| #[trigger] s3.tokens.contains_key(u) implies complete_node(
+        n1,
+        s3.wm,
+        s3.tokens,
+        u,
+    ) by {
+        if s.tokens.contains_key(u) && s3.tokens[u].owner < net.n {
+            let j = s.tokens[u].owner;
+            assert(complete_node(n0, s.wm, s.tokens, u));
+            assert forall|g: FactId|
+                #![trigger has_child(s3.tokens, u, g)]
+                jmatch(n1, s3.wm, j + 1, s3.tokens[u].data, g) implies has_child(
+                s3.tokens,
+                u,
+                g,
+            ) by {
+                if g != f || (net.alpha_of)(j + 1) != a {
+                    assert(jmatch(n0, s.wm, j + 1, s.tokens[u].data, g));
+                    assert(has_child(s.tokens, u, g));
+                } else {
+                    assert(s2.tokens.contains_key(u));
+                }
+            }
+        }
+    }
+}
+
+pub proof fn lemma_enter_patterns<V>(net: Net<V>, sc: Sched, s: St<V>, ps: Seq<nat>, f: FactId)
+    requires
+        net_wf(net),
+        sched_ok(sc),
+        s.wm.contains_key(f),
+        ps.no_duplicates(),
+        forall|a: nat| #[trigger]
+            ps.contains(a) ==> net.alphas.contains(a) && (net.alpha)(a, f, s.wm[f]),
+        inv(waiting(net, f, ps.to_set()), s),
+    ensures
+        ({
+            let s2 = enter_patterns(net, sc, s, ps, f);
+            &&& inv(waiting(net, f, Set::<nat>::empty()), s2)
+            &&& s2.wm == s.wm
+            &&& s2.root == s.root
+            &&& tok_ext(s.tokens, s2.tokens)
+        }),
+    decreases ps.len(),
+{
+    if ps.len() == 0 {
+        assert(ps.to_set() =~= Set::<nat>::empty());
+    } else {
+        let a = ps[0];
+        let rest = ps.drop_first();
+        assert(ps.contains(a));
+        assert(ps.to_set().contains(a));
+        lemma_enter_pattern(net, sc, s, a, f, ps.to_set());
+        let s1 = enter_pattern(net, sc, s, a, f);
+        assert(ps.to_set().remove(a) =~= rest.to_set()) by {
+            assert forall|b: nat| #[trigger] ps.to_set().remove(a).contains(b) <==> rest.to_set().contains(b) by {
+                if ps.contains(b) && b != a {
+                    let i = choose|i: int| 0 <= i < ps.len() && ps[i] == b;
+                    assert(rest[i - 1] == b);
+                }
+                if rest.contains(b) {
+                    let i = choose|i: int| 0 <= i < rest.len() && rest[i] == b;
+                    assert(ps[i + 1] == b);
+                    assert(ps[0] != ps[i + 1]);
+                }
+            }
+        }
+        assert forall|b: nat| #[trigger] rest.contains(b) implies net.alphas.contains(b) && (
+        net.alpha)(b, f, s1.wm[f]) by {
+            let i = choose|i: int| 0 <= i < rest.len() && rest[i] == b;
+            assert(ps[i + 1] == b);
+            assert(ps.contains(b));
+        }
+        assert(rest.no_duplicates()) by {
+            assert forall|i: int, j: int|
+                0 <= i < rest.len() && 0 <= j < rest.len() && i != j implies rest[i] != rest[j] by {
+                assert(ps[i + 1] != ps[j + 1]);
+            }
+        }
+        lemma_enter_patterns(net, sc, s1, rest, f);
     }
 }
 
@@ -1740,21 +2169,24 @@ pub proof fn lemma_assert_fact<V>(net: Net<V>, sc: Sched, s: St<V>, f: FactId, v
         }),
 {
     let sa = St { wm: s.wm.insert(f, v), ..s };
-    let s1 = alpha_assert(net, sa, f);
+    let s1 = St { clock: s.clock + 1, ..sa };
+    let ps = (sc.ord)(s.clock, accepting(net, f, v));
+    assert(ps.to_set() =~= accepting(net, f, v));
+    // Every pattern that accepts `f` waits, so nothing sees it yet.
+    let nw = waiting(net, f, ps.to_set());
     assert(s1.wm[f] == v);
-    // Old tokens never carry the new fact.
     assert forall|t: TokenId| #[trigger]
         s.tokens.contains_key(t) && s.tokens[t].owner > 0 implies s.tokens[t].fact->0 != f by {
         assert(s.tokens.contains_key(s.tokens[t].parent->0));
         assert(s.wm.contains_key(s.tokens[t].fact->0));
     }
-    assert(inv_pos(net, s1)) by {
-        assert(inv_struct(net, s1));
+    assert(inv_pos(nw, s1)) by {
+        assert(inv_struct(nw, s1));
         assert forall|t: TokenId|
             #![trigger s1.tokens[t].parent]
             s1.tokens.contains_key(t) && s1.tokens[t].owner > 0 implies {
             &&& jmatch(
-                net,
+                nw,
                 s1.wm,
                 s1.tokens[t].owner,
                 s1.tokens[s1.tokens[t].parent->0].data,
@@ -1765,102 +2197,55 @@ pub proof fn lemma_assert_fact<V>(net: Net<V>, sc: Sched, s: St<V>, f: FactId, v
             )
         } by {
             assert(s.tokens[t].fact->0 != f);
+            assert(jmatch(
+                net,
+                s.wm,
+                s.tokens[t].owner,
+                s.tokens[s.tokens[t].parent->0].data,
+                s.tokens[t].fact->0,
+            ));
         }
-        assert(inv_sound(net, s1));
+        assert(inv_sound(nw, s1));
         assert(inv_unique(s1));
         assert forall|a: nat, g: FactId| s1.amem.contains_key(a) implies (
-        #[trigger] s1.amem[a].contains(g) <==> (s1.wm.contains_key(g) && (net.alpha)(
+        #[trigger] s1.amem[a].contains(g) <==> (s1.wm.contains_key(g) && (nw.alpha)(
             a,
+            g,
             s1.wm[g],
         ))) by {
-            if g != f {
-                assert(s.amem.contains_key(a));
-                assert(s.amem[a].contains(g) <==> s1.amem[a].contains(g));
-            }
+            assert(s.amem.contains_key(a));
+            assert(s.amem[a].contains(g) <==> (s.wm.contains_key(g) && (net.alpha)(a, g, s.wm[g])));
         }
-        assert(inv_alpha(net, s1));
+        assert(inv_alpha(nw, s1));
     }
-    let s1n = if net.neg && (net.alpha)(net.neg_alpha, s1.wm[f]) {
-        neg_right(net, s1, f)
-    } else {
-        s1
-    };
-    if net.neg && (net.alpha)(net.neg_alpha, v) {
-        assert(s.amem.contains_key(net.neg_alpha));
-        lemma_neg_right(net, s, s1, f, v);
-    } else {
-        lemma_neg_skip(net, s, s1, f, v);
-    }
-    assert(inv_core(net, s1n));
-    let joins = (sc.ord)(s1.clock, affected_joins(net, v));
-    let c = s1.clock + 1;
-    let ras = captured(sc, s1, joins, c);
-    let s1c = St { clock: c + joins.len(), ..s1n };
-    assert(inv_core(net, s1c));
-    assert(s1c.tokens == s1.tokens && s1c.wm == s1.wm && s1c.amem == s1.amem);
-    assert(ra_ok(net, s1c, ras, f)) by {
-        assert forall|i: int| 0 <= i < ras.len() implies 1 <= #[trigger] ras[i].0 <= net.n
-            && ras[i].1.no_duplicates() && s1c.amem[(net.alpha_of)(ras[i].0)].contains(f) by {
-            let k = joins[i];
-            assert(joins.contains(k));
-            assert(affected_joins(net, v).contains(k));
-            assert(net.alphas.contains((net.alpha_of)(k)));
-        }
-        assert forall|i: int, p: TokenId|
-            0 <= i < ras.len() && #[trigger] ras[i].1.contains(p) implies s1c.tokens.contains_key(p)
-            && s1c.tokens[p].owner + 1 == ras[i].0 && !has_child(s1c.tokens, p, f) by {
-            let k = joins[i];
-            assert(joins.contains(k));
-            assert(affected_joins(net, v).contains(k));
-            assert(s1.mem[(k - 1) as nat].contains(p));
-            if has_child(s1c.tokens, p, f) {
-                let ch = choose|ch: TokenId| #[trigger] is_child(s1c.tokens, ch, p, f);
-                assert(s.tokens[ch].parent == Some(p));
-                assert(s.tokens[ch].owner > 0);
-            }
-        }
-        assert forall|i: int, j: int| 0 <= i < j < ras.len() implies #[trigger] ras[i].0
-            != #[trigger] ras[j].0 by {
-            assert(joins.no_duplicates());
-            assert(ras[i].0 == joins[i]);
-            assert(ras[j].0 == joins[j]);
-            assert(joins[i] != joins[j]);
-        }
-    }
-    lemma_ra_loop(net, sc, s1c, ras, f);
-    let s2 = ra_loop(net, sc, s1c, ras, f);
-    assert(s2 == assert_fact(net, sc, sa, f));
-    lemma_has_child_mono(s, s2);
-    assert forall|u: TokenId| #[trigger] s2.tokens.contains_key(u) implies complete_node(
-        net,
-        s2.wm,
-        s2.tokens,
+    lemma_neg_skip(net, nw, s, s1);
+    assert forall|u: TokenId| #[trigger] s1.tokens.contains_key(u) implies complete_node(
+        nw,
+        s1.wm,
+        s1.tokens,
         u,
     ) by {
-        if s.tokens.contains_key(u) && s2.tokens[u].owner < net.n {
+        assert(complete_node(net, s.wm, s.tokens, u));
+        if s1.tokens[u].owner < net.n {
             let j = s.tokens[u].owner;
+            assert(net.alphas.contains((net.alpha_of)(j + 1)));
             assert forall|g: FactId|
-                #![trigger has_child(s2.tokens, u, g)]
-                jmatch(net, s2.wm, j + 1, s2.tokens[u].data, g) implies has_child(
-                s2.tokens,
+                #![trigger has_child(s1.tokens, u, g)]
+                jmatch(nw, s1.wm, j + 1, s1.tokens[u].data, g) implies has_child(
+                s1.tokens,
                 u,
                 g,
             ) by {
-                if g != f {
-                    assert(complete_node(net, s.wm, s.tokens, u));
-                    assert(jmatch(net, s.wm, j + 1, s.tokens[u].data, g));
-                    assert(has_child(s.tokens, u, g));
-                } else {
-                    assert(affected_joins(net, v).contains(j + 1));
-                    assert(joins.contains(j + 1));
-                    let i = choose|i: int| 0 <= i < joins.len() && joins[i] == j + 1;
-                    assert(ras[i].0 == j + 1);
-                    assert(s1.mem[j].contains(u));
-                    assert(ras[i].1.contains(u));
-                }
+                assert(g != f);
+                assert(jmatch(net, s.wm, j + 1, s.tokens[u].data, g));
             }
         }
     }
+    lemma_enter_patterns(net, sc, s1, ps, f);
+    let s2 = enter_patterns(net, sc, s1, ps, f);
+    assert(s2 == assert_fact(net, sc, sa, f));
+    assert(waiting(net, f, Set::<nat>::empty()).alpha =~= net.alpha);
+    assert(waiting(net, f, Set::<nat>::empty()) == net);
 }
 
 // ---------------------------------------------------------------------------
@@ -2125,6 +2510,7 @@ pub proof fn lemma_retract_fact<V>(net: Net<V>, sc: Sched, s: St<V>, f: FactId)
         assert forall|a: nat, g: FactId| sm.amem.contains_key(a) implies (
         #[trigger] sm.amem[a].contains(g) <==> (sm.wm.contains_key(g) && (net.alpha)(
             a,
+            g,
             sm.wm[g],
         ))) by {
             assert(s.amem.contains_key(a));
@@ -2424,7 +2810,7 @@ pub open spec fn is_match<V>(net: Net<V>, wm: Map<FactId, V>, x: Seq<FactId>) ->
     forall|j: int|
         0 <= j < x.len() ==> {
             &&& wm.contains_key(#[trigger] x[j])
-            &&& (net.alpha)((net.alpha_of)((j + 1) as nat), wm[x[j]])
+            &&& (net.alpha)((net.alpha_of)((j + 1) as nat), x[j], wm[x[j]])
             &&& (net.test)((j + 1) as nat, data_of(wm, x.take(j)), wm[x[j]])
         }
 }
@@ -2473,7 +2859,7 @@ pub proof fn lemma_is_match_push<V>(net: Net<V>, wm: Map<FactId, V>, x: Seq<Fact
         assert(y[x.len() as int] == g);
         assert forall|j: int| 0 <= j < x.len() implies {
             &&& wm.contains_key(#[trigger] x[j])
-            &&& (net.alpha)((net.alpha_of)((j + 1) as nat), wm[x[j]])
+            &&& (net.alpha)((net.alpha_of)((j + 1) as nat), x[j], wm[x[j]])
             &&& (net.test)((j + 1) as nat, data_of(wm, x.take(j)), wm[x[j]])
         } by {
             assert(y[j] == x[j]);
@@ -2482,7 +2868,7 @@ pub proof fn lemma_is_match_push<V>(net: Net<V>, wm: Map<FactId, V>, x: Seq<Fact
     if is_match(net, wm, x) && jmatch(net, wm, x.len() + 1, data_of(wm, x), g) {
         assert forall|j: int| 0 <= j < y.len() implies {
             &&& wm.contains_key(#[trigger] y[j])
-            &&& (net.alpha)((net.alpha_of)((j + 1) as nat), wm[y[j]])
+            &&& (net.alpha)((net.alpha_of)((j + 1) as nat), y[j], wm[y[j]])
             &&& (net.test)((j + 1) as nat, data_of(wm, y.take(j)), wm[y[j]])
         } by {
             if j < x.len() {
@@ -2631,7 +3017,7 @@ pub proof fn lemma_declarative<V>(net: Net<V>, s: St<V>)
 // Initial state, operation sequences, main theorem
 // ---------------------------------------------------------------------------
 /// Empty working memory after `ReteNetwork::seed_root_token`
-/// (crates/ferric-rules-core/src/rete.rs:521): the root memory holds the one
+/// (crates/ferric-rules-core/src/rete.rs:566): the root memory holds the one
 /// empty-prefix token, every other memory is empty.
 pub open spec fn init<V>(net: Net<V>, root: TokenId) -> St<V> {
     St {
@@ -2959,7 +3345,7 @@ pub proof fn lemma_is_match_frame<V>(
     let wm2 = wm.insert(f, v);
     assert forall|j: int| 0 <= j < x.len() implies {
         &&& wm.contains_key(#[trigger] x[j])
-        &&& (net.alpha)((net.alpha_of)((j + 1) as nat), wm[x[j]])
+        &&& (net.alpha)((net.alpha_of)((j + 1) as nat), x[j], wm[x[j]])
         &&& (net.test)((j + 1) as nat, data_of(wm, x.take(j)), wm[x[j]])
     } by {
         assert(x[j] != f);
@@ -3094,7 +3480,7 @@ pub proof fn example_shared_alpha_self_join<V>(root: TokenId, v: V) {
         n: 2,
         alphas: Set::<nat>::empty().insert(0),
         alpha_of: |k: nat| 0nat,
-        alpha: |a: nat, d: V| true,
+        alpha: |a: nat, g: FactId, d: V| true,
         test: |k: nat, d: Seq<V>, e: V| true,
         neg: false,
         neg_alpha: 0,
@@ -3133,7 +3519,7 @@ pub proof fn example_negation(root: TokenId) {
         n: 1,
         alphas: Set::<nat>::empty().insert(0),
         alpha_of: |k: nat| 0nat,
-        alpha: |a: nat, d: int| true,
+        alpha: |a: nat, g: FactId, d: int| true,
         test: |k: nat, d: Seq<int>, e: int| true,
         neg: true,
         neg_alpha: 0,
@@ -3194,7 +3580,7 @@ pub proof fn example_negation_retract(root: TokenId) {
         n: 1,
         alphas: Set::<nat>::empty().insert(0),
         alpha_of: |k: nat| 0nat,
-        alpha: |a: nat, d: int| true,
+        alpha: |a: nat, g: FactId, d: int| true,
         test: |k: nat, d: Seq<int>, e: int| true,
         neg: true,
         neg_alpha: 0,

@@ -1,0 +1,8 @@
+(defrule r1 (a $?p ?x $?q) => (printout t "r1 " ?p ?x ?q crlf))
+(defrule r2 (go ?n) (a $?p 2 $?q) => (printout t "r2 " ?n ?p ?q crlf))
+(defrule r3 (a $?p ?x ?y $?q) => (printout t "r3 " ?p ?x ?y ?q crlf))
+(defrule r4 (go ?n) (not (a $? 2 3 $?)) => (printout t "r4 " ?n crlf))
+(defrule r5 (go ?n) (exists (a $? ? 3 $?)) => (printout t "r5 " ?n crlf))
+(defrule r6 (a $?p ?x $?) (a $? ?x $?q) => (printout t "r6 " ?p ?x ?q crlf))
+(defrule r7 (a 1 $?q) => (printout t "r7 " ?q crlf))
+(deffacts d (go 1) (go 2) (a 1 2 3) (a 1 2))

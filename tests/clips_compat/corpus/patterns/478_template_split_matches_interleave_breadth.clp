@@ -1,0 +1,7 @@
+(deftemplate t (slot a) (multislot m) (multislot n))
+(defrule r1 (t (m $?m ?x $?) (n $?n ?y $?)) => (printout t "r1 " ?m ?x ?n ?y crlf))
+(defrule r2 (t (m $?m ?x $?) (a 1)) => (printout t "r2 " ?m ?x crlf))
+(defrule r3 (t (n $? ?y $?) (m $?m 2 $?)) => (printout t "r3 " ?y ?m crlf))
+(defrule r4 (go) (t (m $? ?x&:(> ?x 1) $?) (n ?y $?)) => (printout t "r4 " ?x ?y crlf))
+(defrule r5 (go) (t (n $?whole) (m ? $?m)) => (printout t "r5 " ?whole ?m crlf))
+(deffacts d (go) (t (a 1) (m 1 2) (n 3 4)))

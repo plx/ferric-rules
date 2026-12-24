@@ -806,9 +806,6 @@ impl ReteNetwork {
         let mut owned_negative = rustc_hash::FxHashSet::default();
         let mut owned_exists = rustc_hash::FxHashSet::default();
         let mut owned_ncc = rustc_hash::FxHashSet::default();
-        let mut joins = rustc_hash::FxHashMap::<_, Vec<_>>::default();
-        let mut negatives = rustc_hash::FxHashMap::<_, Vec<_>>::default();
-        let mut existentials = rustc_hash::FxHashMap::<_, Vec<_>>::default();
         for (&id, node) in &self.beta.nodes {
             work.step()?;
             require!(
@@ -973,18 +970,6 @@ impl ReteNetwork {
                 }
                 _ => {}
             }
-            match node {
-                BetaNode::Join { alpha_memory, .. } => {
-                    joins.entry(*alpha_memory).or_default().push(id);
-                }
-                BetaNode::Negative { alpha_memory, .. } => {
-                    negatives.entry(*alpha_memory).or_default().push(id);
-                }
-                BetaNode::Exists { alpha_memory, .. } => {
-                    existentials.entry(*alpha_memory).or_default().push(id);
-                }
-                _ => {}
-            }
         }
         self.validate_ncc_paths(&mut work)?;
         // The compiler allocates parents before descendants and never reuses
@@ -1028,24 +1013,7 @@ impl ReteNetwork {
             self.beta.next_exists_memory_id as usize,
             self.beta.exists_memories.len()
         );
-        for (actual, expected) in [
-            (&self.beta.alpha_to_joins, joins),
-            (&self.beta.alpha_to_negatives, negatives),
-            (&self.beta.alpha_to_exists, existentials),
-        ] {
-            require_eq!(actual.len(), expected.len());
-            for (alpha, nodes) in actual {
-                require!(
-                    self.alpha.get_memory(*alpha).is_some(),
-                    "dangling beta alpha memory"
-                );
-                let expected = expected.get(alpha).ok_or("unexpected alpha subscription")?;
-                require!(
-                    same_members(nodes, expected),
-                    "invalid alpha subscription index"
-                );
-            }
-        }
+        self.validate_pattern_nodes(&alpha_entries, symbols, &mut work)?;
         for (id, lengths) in &self.token_store.sequence_matches {
             work.spend(lengths.len() + 1)?;
             let token = self
@@ -1191,6 +1159,58 @@ impl ReteNetwork {
         }
         self.validate_join_memberships(facts, &mut work)?;
         self.validate_conditional_memories(facts, &mut work)?;
+        Ok(())
+    }
+
+    /// Consistency checks have matched pattern nodes with their tree and their
+    /// subscribers. Check them against the facts and the captures they order.
+    fn validate_pattern_nodes(
+        &self,
+        alpha_entries: &rustc_hash::FxHashMap<AlphaMemoryId, AlphaEntryType>,
+        symbols: &SymbolTable,
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
+        use crate::pattern_network::{ExpressionKey, TreeParent};
+
+        let patterns = &self.beta.patterns;
+        let mut relations = rustc_hash::FxHashMap::default();
+        for (edge, number) in &patterns.tree {
+            work.spend(edge.key.tests.iter().map(|test| test.0.len()).sum())?;
+            for constant in edge.key.tests.iter().flat_map(ExpressionKey::constants) {
+                symbols.validate_snapshot_value_checked(&constant.to_value())?;
+            }
+            if let TreeParent::Relation(relation) = &edge.parent {
+                relations.insert(*number, relation);
+            }
+        }
+        for pattern in patterns.nodes.values() {
+            work.spend(pattern.path.len() + pattern.memories.len())?;
+            let relation = relations.get(&pattern.path[0].number);
+            for memory in &pattern.memories {
+                let entry = alpha_entries
+                    .get(memory)
+                    .ok_or("dangling beta alpha memory")?;
+                require!(
+                    relation.map_or(true, |relation| *relation == entry),
+                    "pattern node and alpha source have different relations"
+                );
+            }
+            for subscriber in &pattern.subscribers {
+                work.spend(pattern.path.len())?;
+                let sequence = match self.beta.nodes.get(subscriber) {
+                    Some(
+                        BetaNode::Join { sequence, .. }
+                        | BetaNode::Negative { sequence, .. }
+                        | BetaNode::Exists { sequence, .. },
+                    ) => sequence.as_deref(),
+                    _ => None,
+                };
+                require!(
+                    pattern.orders_captures_of(sequence),
+                    "pattern node orders captures that its match does not have"
+                );
+            }
+        }
         Ok(())
     }
 
@@ -2170,7 +2190,7 @@ impl crate::compiler::ReteCompiler {
         for (key, id) in &self.join_node_cache {
             require!(cached_joins.insert(*id), "duplicate cached join node");
             require!(
-                matches!(rete.beta.nodes.get(id), Some(BetaNode::Join { parent, alpha_memory, tests, bindings, sequence, .. }) if *parent == key.parent && *alpha_memory == key.alpha_memory && tests.as_ref() == key.tests.as_slice() && bindings.as_ref() == key.bindings.as_slice() && sequence.as_deref() == key.sequence.as_ref()),
+                matches!(rete.beta.nodes.get(id), Some(BetaNode::Join { parent, alpha_memory, pattern, tests, bindings, sequence, .. }) if *parent == key.parent && *alpha_memory == key.alpha_memory && *pattern == key.pattern && tests.as_ref() == key.tests.as_slice() && bindings.as_ref() == key.bindings.as_slice() && sequence.as_deref() == key.sequence.as_ref()),
                 "cached join node mismatch"
             );
         }
@@ -2286,6 +2306,7 @@ mod tests {
                 negated_variable_slots: vec![],
                 negated: false,
                 exists: false,
+                path: None,
             });
             for _ in 0..depth {
                 condition = CompilableCondition::Ncc(vec![condition]);

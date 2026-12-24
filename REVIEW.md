@@ -178,7 +178,8 @@ feature CI does not enable, or a workflow trigger that skips the job.
     contract.
 - **Rete design.**
   - Only positive joins are shared; negative and NCC joins compile separately.
-  - Subscribers across patterns fire newest node first.
+  - A fact visits its patterns in the order of CLIPS's pattern network, not of
+    alpha memories, and each pattern's subscribers newest node first.
   - Multi-pattern `exists` lowers through nested NCCs, and `forall` compiles as
     an NCC.
   - The Simplicity, Complexity and Random strategies are rejected explicitly.

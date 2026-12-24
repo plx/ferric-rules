@@ -235,9 +235,7 @@ fn empty_network(next_node_id: u32) -> BetaNetwork {
         next_neg_memory_id: 0,
         next_ncc_memory_id: 0,
         next_exists_memory_id: 0,
-        alpha_to_joins: HashMap::default(),
-        alpha_to_negatives: HashMap::default(),
-        alpha_to_exists: HashMap::default(),
+        patterns: PatternNetwork::default(),
         ncc_entry_waits: None,
     }
 }

@@ -217,6 +217,7 @@ mod tests {
                 negated_variable_slots: Vec::new(),
                 negated: false,
                 exists: false,
+                path: None,
             }],
         };
 

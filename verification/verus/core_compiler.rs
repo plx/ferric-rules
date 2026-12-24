@@ -7,7 +7,7 @@
 //! # What is proved (unbounded: condition trees of any shape and depth,
 //! any number of patterns, tests and compiled rules)
 //!
-//! * `validate_conditions` (compiler.rs:554) — iterative limit scan and
+//! * `validate_conditions` (compiler.rs:560) — iterative limit scan and
 //!   structural diagnostics, `theorem_validate_conditions_exact` and the
 //!   postconditions of `validate_conditions` / `validate_conditions_accepts_exactly`:
 //!   - the first worklist pass counts every condition node exactly once,
@@ -27,22 +27,22 @@
 //!   - the error list is exactly the in-order list of per-node diagnostics
 //!     (`top_errors`), all of kind E0005, and acceptance implies every NCC at
 //!     every depth is non-empty (the `debug_assert!` that
-//!     `compile_ncc_condition` relies on, compiler.rs:976-979).
-//! * `validate_pattern_structure` (compiler.rs:756): the variable-reuse loop
+//!     `compile_ncc_condition` relies on, compiler.rs:1018-1021).
+//! * `validate_pattern_structure` (compiler.rs:782): the variable-reuse loop
 //!   over a hash map reports a diagnostic exactly when the most recent earlier
 //!   binding of the same variable used a different slot, and reports none at
 //!   all exactly when no variable is bound at two different slots
 //!   (`lemma_reuse_errors_exact`).
-//! * `maximum_new_beta_nodes` (compiler.rs:122) equals
+//! * `maximum_new_beta_nodes` (compiler.rs:127) equals
 //!   `1 + nodes + nccs` (terminal, one node per condition, one partner per
 //!   NCC) and is at most 129 for validated rules; the modeled installation
 //!   (`build_conditions` / `compile_pattern` /
 //!   `compile_ncc_condition` node allocations) allocates at most that many
 //!   node IDs whatever the join-cache hits, so after `validate_conditions`
 //!   and `ensure_node_capacity(maximum_new_beta_nodes(..))` succeed the
-//!   `allocate_node_id` `expect` (beta.rs:1429-1435) can never fire:
+//!   `allocate_node_id` `expect` (beta.rs:1446-1452) can never fire:
 //!   installation cannot partially fail (`compile_conditions`).
-//! * Alpha-path sharing (`ensure_alpha_path`, compiler.rs:799, over
+//! * Alpha-path sharing (`ensure_alpha_path`, compiler.rs:825, over
 //!   `create_entry_node` / `create_constant_test_node` / `create_memory`,
 //!   alpha.rs:483/508/533): from `ReteCompiler::new()` /
 //!   `AlphaNetwork::new()` every call preserves `state_wf`, which states that
@@ -57,37 +57,37 @@
 //!     the same memory and leaves the alpha network and the cache unchanged.
 //! * Snapshot acceptance (`theorem_snapshot_accepts_compiled_alpha_paths`):
 //!   the model of the alpha-cache part of
-//!   `ReteCompiler::validate_snapshot_checked` (snapshot.rs:2022-2076:
+//!   `ReteCompiler::validate_snapshot_checked` (snapshot.rs:2042-2096:
 //!   cache size, `parents`/`owners` reconstruction, duplicate cached memory,
 //!   owner lookup, test-by-test walk, entry match) returns `Ok` on every state
 //!   produced by any sequence of `ensure_alpha_path` calls.
-//! * Join-node sharing (`ensure_join_node`, compiler.rs:844, over
-//!   `create_join_node` / `set_sequence` / `allocate_node_id`, beta.rs:770/
-//!   811/1429, interleaved with any other node creation): `join_wf` states
+//! * Join-node sharing (`ensure_join_node`, compiler.rs:870, over
+//!   `create_join_node` / `set_sequence` / `allocate_node_id`, beta.rs:782/
+//!   817/1446, interleaved with any other node creation): `join_wf` states
 //!   that node ids are distinct and allocated, cached keys and cached nodes
 //!   are distinct, each cached node is a join whose parent, alpha memory,
-//!   tests, bindings and sequence spell its key, and there are as many join
-//!   nodes as cache entries; it holds for `BetaNetwork::new()` /
+//!   pattern node, tests, bindings and sequence spell its key, and there are
+//!   as many join nodes as cache entries; it holds for `BetaNetwork::new()` /
 //!   `ReteCompiler::new()` and is preserved by every step.
 //!   - `theorem_join_sharing_exact`: two positive patterns get the same join
 //!     node if and only if their join keys are equal;
 //!   - `theorem_join_recompile_reuses`: ensuring the same key again returns
 //!     the same node and leaves the network and the cache unchanged;
 //!   - `theorem_snapshot_accepts_compiled_joins`: the model of the join-cache
-//!     part of `ReteCompiler::validate_snapshot_checked` (snapshot.rs:2077-2094:
+//!     part of `ReteCompiler::validate_snapshot_checked` (snapshot.rs:2097-2114:
 //!     cache size against the join count, duplicate cached join, field-by-field
 //!     node match) returns `Ok` after any sequence of such steps.
 //!
 //! # Abstractions and simplifications (each also noted at its site)
 //!
-//! * A pattern (`CompilablePattern`, compiler.rs:41) keeps `negated`,
+//! * A pattern (`CompilablePattern`, compiler.rs:42) keeps `negated`,
 //!   `exists` and its variable bindings (symbol and slot as `u64` codes);
-//!   `validate_pattern_tests` (compiler.rs:600) is abstracted to its outcome
+//!   `validate_pattern_tests` (compiler.rs:614) is abstracted to its outcome
 //!   `tests_ok`, and its error to `CompileErrorM::PatternTests` (Kani checks
 //!   that function on production code). Predicates keep their index.
 //! * Diagnostic strings are abstracted to `ViolationM` tags; every one of
 //!   them is built by `push_unsupported_structure_error` as an E0005
-//!   `UnsupportedNestingCombination` (compiler.rs:786). `ResourceLimit`
+//!   `UnsupportedNestingCombination` (compiler.rs:812). `ResourceLimit`
 //!   keeps `required`/`limit` (its resource name is "rule conditions").
 //! * `HashMap::insert`'s returned previous value is read with `get` just
 //!   before the insert (this vstd's `insert` returns `()`), which the
@@ -97,7 +97,7 @@
 //!   derive `PartialEq`/`Hash`); `alpha_path_cache` is an association list
 //!   with map semantics (lookup by key equality, insert only when absent);
 //!   `tests` passed to `ensure_alpha_path` already includes the appended
-//!   sequence test (compiler.rs:805-817). The fact base is empty, so
+//!   sequence test (compiler.rs:831-843). The fact base is empty, so
 //!   `backfill_memory` (which only fills memories) is omitted.
 //! * Node-allocation modeling keeps only the node-ID counter; join-cache
 //!   hits are a free input (`hits`), so the bound holds for every cache
@@ -154,12 +154,12 @@ use vstd::hash_set::HashSetWithView;
 
 verus! {
 
-/// `MAX_RULE_CONDITIONS` (compiler.rs:26).
+/// `MAX_RULE_CONDITIONS` (compiler.rs:27).
 pub const MAX_RULE_CONDITIONS: usize = 64;
 
-/// Models `CompilablePattern` (compiler.rs:41): the flags and variable
+/// Models `CompilablePattern` (compiler.rs:42): the flags and variable
 /// bindings `(symbol, slot)` as `u64` codes; `tests_ok` is the outcome of
-/// `validate_pattern_tests` (compiler.rs:600) for this pattern.
+/// `validate_pattern_tests` (compiler.rs:614) for this pattern.
 pub struct PatternM {
     pub negated: bool,
     pub exists: bool,
@@ -167,7 +167,7 @@ pub struct PatternM {
     pub variable_slots: Vec<(u64, u64)>,
 }
 
-/// Models `CompilableCondition` (compiler.rs:63).
+/// Models `CompilableCondition` (compiler.rs:68).
 pub enum CondM {
     Pattern(PatternM),
     Predicate { condition_index: u32 },
@@ -175,7 +175,7 @@ pub enum CondM {
 }
 
 /// The E0005 diagnostics built by `push_unsupported_structure_error`
-/// (compiler.rs:786), one tag per message: "cannot be negated" (compiler.rs:764),
+/// (compiler.rs:812), one tag per message: "cannot be negated" (compiler.rs:790),
 /// "cannot be exists" (749), variable reuse (759), empty NCC (565), empty
 /// nested NCC (697).
 pub enum ViolationM {
@@ -186,7 +186,7 @@ pub enum ViolationM {
     EmptyNestedNcc,
 }
 
-/// Models `CompileError` (compiler.rs:136) as far as validation produces it.
+/// Models `CompileError` (compiler.rs:141) as far as validation produces it.
 pub enum CompileErrorM {
     ResourceLimit { required: usize, limit: usize },
     PatternTests,
@@ -467,7 +467,7 @@ proof fn lemma_size_member(s: Seq<CondM>, i: int)
     }
 }
 
-/// Models `ReteCompiler::validate_pattern_structure` (compiler.rs:756).
+/// Models `ReteCompiler::validate_pattern_structure` (compiler.rs:782).
 fn validate_pattern_structure(
     pattern: &PatternM,
     allow_negated: bool,
@@ -525,7 +525,7 @@ fn validate_pattern_structure(
     }
 }
 
-/// Models `ReteCompiler::validate_ncc_conditions` (compiler.rs:695).
+/// Models `ReteCompiler::validate_ncc_conditions` (compiler.rs:721).
 fn validate_ncc_conditions(subconditions: &Vec<CondM>, errors: &mut Vec<ViolationM>)
     ensures
         final(errors)@ == old(errors)@ + ncc_errors(subconditions@),
@@ -578,7 +578,7 @@ fn validate_ncc_conditions(subconditions: &Vec<CondM>, errors: &mut Vec<Violatio
     }
 }
 
-/// Models `ReteCompiler::finish_validation` (compiler.rs:747).
+/// Models `ReteCompiler::finish_validation` (compiler.rs:773).
 fn finish_validation(errors: Vec<ViolationM>) -> (r: Result<(), CompileErrorM>)
     ensures
         r matches Ok(()) <==> errors@.len() == 0,
@@ -593,7 +593,7 @@ fn finish_validation(errors: Vec<ViolationM>) -> (r: Result<(), CompileErrorM>)
     }
 }
 
-/// Models `ReteCompiler::validate_conditions` (compiler.rs:554).
+/// Models `ReteCompiler::validate_conditions` (compiler.rs:560).
 ///
 /// The precondition only says the node count fits in `usize`: every node is
 /// a distinct heap object, so it always holds for in-memory rules.
@@ -825,7 +825,7 @@ pub open spec fn top_member_ok(c: CondM) -> bool {
 }
 
 /// Every NCC at every depth has at least one subcondition (the
-/// `debug_assert!` at compiler.rs:976 that `compile_ncc_condition` relies on).
+/// `debug_assert!` at compiler.rs:1018 that `compile_ncc_condition` relies on).
 pub open spec fn nccs_nonempty(c: CondM) -> bool
     decreases c, 1nat,
 {
@@ -1067,9 +1067,9 @@ proof fn lemma_take_step(s: Seq<CondM>, i: int)
     assert(s.take(i + 1) + s.skip(i + 1) =~= s);
 }
 
-/// Models `maximum_new_beta_nodes` (compiler.rs:122). Every call site runs
-/// after validation (compiler.rs:298-306, 328-330, and plans built by
-/// `plan_conditions` at compiler.rs:342), which bounds the rule at 64
+/// Models `maximum_new_beta_nodes` (compiler.rs:127). Every call site runs
+/// after validation (compiler.rs:304-312, 334-336, and plans built by
+/// `plan_conditions` at compiler.rs:348), which bounds the rule at 64
 /// condition nodes; the `requires` records that.
 fn maximum_new_beta_nodes(conditions: &Vec<CondM>) -> (r: usize)
     requires
@@ -1114,12 +1114,12 @@ fn maximum_new_beta_nodes(conditions: &Vec<CondM>) -> (r: usize)
     1 + sum
 }
 
-/// Models the node-ID counter of `BetaNetwork` (beta.rs:506).
+/// Models the node-ID counter of `BetaNetwork` (beta.rs:511).
 pub struct BetaM {
     pub next_node_id: u32,
 }
 
-/// Models `BetaNetwork::allocate_node_id` (beta.rs:1429). Production's
+/// Models `BetaNetwork::allocate_node_id` (beta.rs:1446). Production's
 /// `checked_add(1).expect(..)` panics exactly when the counter is
 /// `u32::MAX`; the `requires` makes every modeled caller prove it is not.
 fn allocate_node_id(beta: &mut BetaM) -> (id: u32)
@@ -1134,7 +1134,7 @@ fn allocate_node_id(beta: &mut BetaM) -> (id: u32)
     id
 }
 
-/// Models `BetaNetwork::ensure_node_capacity` (beta.rs:1407).
+/// Models `BetaNetwork::ensure_node_capacity` (beta.rs:1424).
 fn ensure_node_capacity(beta: &BetaM, required: usize) -> (ok: bool)
     ensures
         ok == (required <= u32::MAX - beta.next_node_id),
@@ -1143,10 +1143,10 @@ fn ensure_node_capacity(beta: &BetaM, required: usize) -> (ok: bool)
     !(required > available)
 }
 
-/// Models the node allocations of `compile_pattern` (compiler.rs:872):
+/// Models the node allocations of `compile_pattern` (compiler.rs:899):
 /// `create_negative_node` / `create_exists_node` allocate one node; a
 /// positive pattern allocates one only when `ensure_join_node`
-/// (compiler.rs:844) misses its cache, which `join_cache_hit` stands for.
+/// (compiler.rs:870) misses its cache, which `join_cache_hit` stands for.
 fn compile_pattern_nodes(beta: &mut BetaM, pattern: &PatternM, join_cache_hit: bool)
     requires
         old(beta).next_node_id < u32::MAX,
@@ -1162,7 +1162,7 @@ fn compile_pattern_nodes(beta: &mut BetaM, pattern: &PatternM, join_cache_hit: b
     }
 }
 
-/// Models the node allocations of `compile_ncc_condition` (compiler.rs:964):
+/// Models the node allocations of `compile_ncc_condition` (compiler.rs:1006):
 /// the NCC node, each subcondition in order, then the partner.
 fn compile_ncc_condition_nodes(beta: &mut BetaM, subconditions: &Vec<CondM>, hits: &Vec<bool>)
     requires
@@ -1216,7 +1216,7 @@ fn compile_ncc_condition_nodes(beta: &mut BetaM, subconditions: &Vec<CondM>, hit
 }
 
 /// Models the node allocations of `build_conditions`
-/// (compiler.rs:452): each condition in order, then the terminal.
+/// (compiler.rs:458): each condition in order, then the terminal.
 fn compile_conditions_nodes(beta: &mut BetaM, conditions: &Vec<CondM>, hits: &Vec<bool>)
     requires
         old(beta).next_node_id as int + 1 + sizes(conditions@) + nccs_s(conditions@) <= u32::MAX,
@@ -1266,7 +1266,7 @@ fn compile_conditions_nodes(beta: &mut BetaM, conditions: &Vec<CondM>, hits: &Ve
 
 /// Theorem (installation cannot partially fail): after `validate_conditions`
 /// accepts a rule and `ensure_node_capacity(maximum_new_beta_nodes(..))`
-/// succeeds — the sequence in `compile_conditions` (compiler.rs:322-338) —
+/// succeeds — the sequence in `compile_conditions` (compiler.rs:328-344) —
 /// the modeled installation never reaches the node-ID `expect` panic,
 /// whatever the join cache hits are, and allocates at most the demand.
 fn compile_conditions(beta: &mut BetaM, conditions: &Vec<CondM>, hits: &Vec<bool>) -> (installed: bool)
@@ -1317,7 +1317,7 @@ pub struct AlphaM {
     pub next_node_id: u32,
 }
 
-/// Models `AlphaPathKey` (compiler.rs:154).
+/// Models `AlphaPathKey` (compiler.rs:159).
 pub struct AlphaKeyM {
     pub entry: u64,
     pub tests: Vec<u64>,
@@ -1327,7 +1327,7 @@ pub open spec fn kv(k: AlphaKeyM) -> (u64, Seq<u64>) {
     (k.entry, k.tests@)
 }
 
-/// `alpha_path_cache: HashMap<AlphaPathKey, AlphaMemoryId>` (compiler.rs:232),
+/// `alpha_path_cache: HashMap<AlphaPathKey, AlphaMemoryId>` (compiler.rs:238),
 /// modeled as an association list with map semantics (lookup by key
 /// equality; new keys are added only when absent).
 pub struct CompilerM {
@@ -1341,7 +1341,7 @@ pub open spec fn kind_of(nodes: Seq<AlphaNodeM>, i: int) -> AlphaKindM {
 /// Walking from node `o` through the (ghost) parent links spells `tests`
 /// backwards and ends at an entry node for `entry`: exactly what
 /// `ReteCompiler::validate_snapshot_checked` checks for each cached key
-/// (snapshot.rs:2061-2076: "cached alpha test mismatch", "cached alpha path
+/// (snapshot.rs:2081-2096: "cached alpha test mismatch", "cached alpha path
 /// lacks ancestor", "cached alpha entry mismatch").
 pub open spec fn spells(
     nodes: Seq<AlphaNodeM>,
@@ -1386,7 +1386,7 @@ pub open spec fn alpha_wf_parts(
 
 /// Structural invariant of the alpha network built by the compiler. `par`
 /// is a ghost record of the node whose `children` list received each node;
-/// it is what the snapshot check reconstructs as `parents` (snapshot.rs:2023, 2041).
+/// it is what the snapshot check reconstructs as `parents` (snapshot.rs:2043, 2061).
 pub open spec fn alpha_wf(a: AlphaM, par: Seq<Option<u32>>) -> bool {
     alpha_wf_parts(a.nodes@, a.entry_nodes@, a.memory_count, a.next_node_id as int, par)
 }
@@ -1403,7 +1403,7 @@ pub open spec fn cache_wf(c: Seq<(AlphaKeyM, u32)>, a: AlphaM, par: Seq<Option<u
 }
 
 /// Cached memory `j` has an owner node whose walk spells its key
-/// ("cached alpha memory lacks owner", snapshot.rs:2055-2059).
+/// ("cached alpha memory lacks owner", snapshot.rs:2075-2079).
 pub open spec fn has_owner(c: Seq<(AlphaKeyM, u32)>, a: AlphaM, par: Seq<Option<u32>>, j: int) -> bool {
     exists|o: int|
         0 <= o < a.nodes@.len() && (#[trigger] a.nodes@[o]).memory == Some(c[j].1)
@@ -1751,7 +1751,7 @@ fn create_memory(a: &mut AlphaM, node_id: u32, Ghost(par): Ghost<Seq<Option<u32>
     memory_id
 }
 
-/// `AlphaPathKey` equality (derived `PartialEq`, compiler.rs:152).
+/// `AlphaPathKey` equality (derived `PartialEq`, compiler.rs:157).
 fn key_eq(a: &AlphaKeyM, b: &AlphaKeyM) -> (r: bool)
     ensures
         r == (kv(*a) == kv(*b)),
@@ -1776,7 +1776,7 @@ fn key_eq(a: &AlphaKeyM, b: &AlphaKeyM) -> (r: bool)
     true
 }
 
-/// `alpha_path_cache.get(&key)` (compiler.rs:823) under map semantics.
+/// `alpha_path_cache.get(&key)` (compiler.rs:849) under map semantics.
 fn cache_get(cache: &Vec<(AlphaKeyM, u32)>, key: &AlphaKeyM) -> (r: Option<u32>)
     ensures
         r matches Some(m) ==> exists|j: int| 0 <= j < cache@.len() && kv((#[trigger] cache@[j]).0) == kv(*key) && cache@[j].1 == m,
@@ -1797,7 +1797,7 @@ fn cache_get(cache: &Vec<(AlphaKeyM, u32)>, key: &AlphaKeyM) -> (r: Option<u32>)
     None
 }
 
-/// `pattern.constant_tests.clone()` (compiler.rs:805).
+/// `pattern.constant_tests.clone()` (compiler.rs:831).
 fn clone_tests(tests: &Vec<u64>) -> (r: Vec<u64>)
     ensures
         r@ == tests@,
@@ -1824,10 +1824,10 @@ pub open spec fn state_wf(c: CompilerM, a: AlphaM, par: Seq<Option<u32>>) -> boo
     alpha_wf(a, par) && cache_wf(c.alpha_path_cache@, a, par)
 }
 
-/// Models `ReteCompiler::ensure_alpha_path` (compiler.rs:799) on an empty
+/// Models `ReteCompiler::ensure_alpha_path` (compiler.rs:825) on an empty
 /// fact base (backfill does not change the network's structure). `tests`
 /// is the pattern's constant tests with the sequence test already appended
-/// (compiler.rs:809-817).
+/// (compiler.rs:835-843).
 fn ensure_alpha_path(
     compiler: &mut CompilerM,
     alpha: &mut AlphaM,
@@ -2046,7 +2046,7 @@ proof fn lemma_cache_after_insert(
 }
 
 /// The empty network and cache satisfy the invariants
-/// (`AlphaNetwork::new`, alpha.rs:383; `ReteCompiler::new`, compiler.rs:241).
+/// (`AlphaNetwork::new`, alpha.rs:383; `ReteCompiler::new`, compiler.rs:247).
 fn new_alpha_state() -> (r: (CompilerM, AlphaM, Ghost<Seq<Option<u32>>>))
     ensures
         state_wf(r.0, r.1, r.2@),
@@ -2236,7 +2236,7 @@ pub open spec fn owners_upto(nodes: Seq<AlphaNodeM>, owners: Seq<Option<u32>>, i
 }
 
 /// Models the alpha-cache part of `ReteCompiler::validate_snapshot_checked`
-/// (snapshot.rs:2022-2076): the cache size check, the `parents`/`owners`
+/// (snapshot.rs:2042-2096): the cache size check, the `parents`/`owners`
 /// reconstruction from children lists and memory fields, and, for every
 /// cached key, the duplicate-memory check and the walk that matches the
 /// key's tests backwards and ends at the key's entry node. The work budget
@@ -2559,40 +2559,41 @@ fn theorem_snapshot_accepts_compiled_alpha_paths(entries: &Vec<u64>, tests: &Vec
 // Join-node sharing (`ensure_join_node`) and the snapshot join-cache check
 // ---------------------------------------------------------------------------
 
-/// Models `JoinNodeKey` (compiler.rs:163). Join tests, bindings and the
+/// Models `JoinNodeKey` (compiler.rs:167). Join tests, bindings and the
 /// sequence plan are `u64` codes compared by equality (the production key
-/// derives `PartialEq`/`Hash`).
+/// derives `PartialEq`/`Hash`), and so is `pattern`, a `PatternNodeId`.
 pub struct JoinKeyM {
     pub parent: u32,
     pub alpha_memory: u32,
+    pub pattern: u64,
     pub tests: Vec<u64>,
     pub bindings: Vec<u64>,
     pub sequence: Option<u64>,
 }
 
-pub open spec fn jk(k: JoinKeyM) -> (u32, u32, Seq<u64>, Seq<u64>, Option<u64>) {
-    (k.parent, k.alpha_memory, k.tests@, k.bindings@, k.sequence)
+pub open spec fn jk(k: JoinKeyM) -> (u32, u32, u64, Seq<u64>, Seq<u64>, Option<u64>) {
+    (k.parent, k.alpha_memory, k.pattern, k.tests@, k.bindings@, k.sequence)
 }
 
 /// Models `BetaNode` (beta.rs) as far as the join cache reads it: a join's
-/// `parent`, `alpha_memory`, `tests`, `bindings` and `sequence`; every other
+/// `parent`, `alpha_memory`, `pattern`, `tests`, `bindings` and `sequence`; every other
 /// node kind (root, negative, exists, NCC, partner, predicate, terminal) is
 /// `Other`.
 pub enum BetaNodeM {
-    Join { parent: u32, alpha_memory: u32, tests: Vec<u64>, bindings: Vec<u64>, sequence: Option<u64> },
+    Join { parent: u32, alpha_memory: u32, pattern: u64, tests: Vec<u64>, bindings: Vec<u64>, sequence: Option<u64> },
     Other,
 }
 
-pub open spec fn node_key(n: BetaNodeM) -> Option<(u32, u32, Seq<u64>, Seq<u64>, Option<u64>)> {
+pub open spec fn node_key(n: BetaNodeM) -> Option<(u32, u32, u64, Seq<u64>, Seq<u64>, Option<u64>)> {
     match n {
-        BetaNodeM::Join { parent, alpha_memory, tests, bindings, sequence } => Some(
-            (parent, alpha_memory, tests@, bindings@, sequence),
+        BetaNodeM::Join { parent, alpha_memory, pattern, tests, bindings, sequence } => Some(
+            (parent, alpha_memory, pattern, tests@, bindings@, sequence),
         ),
         BetaNodeM::Other => None,
     }
 }
 
-/// Models `BetaNetwork` (beta.rs:506): `nodes: HashMap<NodeId, BetaNode>`
+/// Models `BetaNetwork` (beta.rs:511): `nodes: HashMap<NodeId, BetaNode>`
 /// as an association list with distinct keys (map semantics), and
 /// `next_node_id`.
 pub struct BetaNetM {
@@ -2600,7 +2601,7 @@ pub struct BetaNetM {
     pub next_node_id: u32,
 }
 
-/// `join_node_cache: HashMap<JoinNodeKey, NodeId>` (compiler.rs:234) as an
+/// `join_node_cache: HashMap<JoinNodeKey, NodeId>` (compiler.rs:240) as an
 /// association list with map semantics.
 pub struct JoinCacheM {
     pub join_node_cache: Vec<(JoinKeyM, u32)>,
@@ -2678,18 +2679,18 @@ fn vec_eq(a: &Vec<u64>, b: &Vec<u64>) -> (r: bool)
     true
 }
 
-/// `JoinNodeKey` equality (derived `PartialEq`, compiler.rs:161).
+/// `JoinNodeKey` equality (derived `PartialEq`, compiler.rs:166).
 fn join_key_eq(a: &JoinKeyM, b: &JoinKeyM) -> (r: bool)
     ensures
         r == (jk(*a) == jk(*b)),
 {
-    a.parent == b.parent && a.alpha_memory == b.alpha_memory && vec_eq(&a.tests, &b.tests) && vec_eq(
+    a.parent == b.parent && a.alpha_memory == b.alpha_memory && a.pattern == b.pattern && vec_eq(&a.tests, &b.tests) && vec_eq(
         &a.bindings,
         &b.bindings,
     ) && a.sequence == b.sequence
 }
 
-/// `join_node_cache.get(&key)` (compiler.rs:862) under map semantics.
+/// `join_node_cache.get(&key)` (compiler.rs:888) under map semantics.
 fn join_cache_get(cache: &Vec<(JoinKeyM, u32)>, key: &JoinKeyM) -> (r: Option<u32>)
     ensures
         r matches Some(id) ==> exists|j: int| 0 <= j < cache@.len() && jk((#[trigger] cache@[j]).0) == jk(*key) && cache@[j].1 == id,
@@ -2752,7 +2753,7 @@ fn create_other_node(b: &mut BetaNetM, Ghost(c): Ghost<Seq<(JoinKeyM, u32)>>) ->
     id
 }
 
-/// Models `BetaNetwork::allocate_node_id` (beta.rs:1429) on this network.
+/// Models `BetaNetwork::allocate_node_id` (beta.rs:1446) on this network.
 fn allocate_beta_node_id(b: &mut BetaNetM) -> (id: u32)
     requires
         old(b).next_node_id < u32::MAX,
@@ -2766,10 +2767,10 @@ fn allocate_beta_node_id(b: &mut BetaNetM) -> (id: u32)
     id
 }
 
-/// Models `BetaNetwork::create_join_node` (beta.rs:770): allocate an id and
+/// Models `BetaNetwork::create_join_node` (beta.rs:782): allocate an id and
 /// insert a join with no sequence plan (memories, children and the
 /// alpha-to-joins index are not modeled).
-fn create_join_node(b: &mut BetaNetM, parent: u32, alpha_memory: u32, tests: Vec<u64>, bindings: Vec<u64>) -> (id: u32)
+fn create_join_node(b: &mut BetaNetM, parent: u32, alpha_memory: u32, pattern: u64, tests: Vec<u64>, bindings: Vec<u64>) -> (id: u32)
     requires
         old(b).next_node_id < u32::MAX,
         forall|i: int| 0 <= i < old(b).nodes@.len() ==> (#[trigger] old(b).nodes@[i]).0 < old(b).next_node_id,
@@ -2777,20 +2778,20 @@ fn create_join_node(b: &mut BetaNetM, parent: u32, alpha_memory: u32, tests: Vec
         id == old(b).next_node_id,
         final(b).next_node_id == old(b).next_node_id + 1,
         final(b).nodes@ == old(b).nodes@.push(
-            (id, BetaNodeM::Join { parent, alpha_memory, tests, bindings, sequence: None }),
+            (id, BetaNodeM::Join { parent, alpha_memory, pattern, tests, bindings, sequence: None }),
         ),
 {
     let id = allocate_beta_node_id(b);
     // `self.nodes.insert(node_id, node)`: the id is fresh (every key is
     // below the counter), so the map gains one entry.
-    b.nodes.push((id, BetaNodeM::Join { parent, alpha_memory, tests, bindings, sequence: None }));
+    b.nodes.push((id, BetaNodeM::Join { parent, alpha_memory, pattern, tests, bindings, sequence: None }));
     id
 }
 
-/// Models `BetaNetwork::set_sequence` (beta.rs:811) on a join node. The
+/// Models `BetaNetwork::set_sequence` (beta.rs:817) on a join node. The
 /// production panics on any other node kind; the `requires` makes callers
 /// prove the node is a join.
-fn set_sequence(b: &mut BetaNetM, node: u32, pattern: Option<u64>) -> (at: Ghost<int>)
+fn set_sequence(b: &mut BetaNetM, node: u32, plan: Option<u64>) -> (at: Ghost<int>)
     requires
         exists|i: int| 0 <= i < old(b).nodes@.len() && (#[trigger] old(b).nodes@[i]).0 == node && old(b).nodes@[i].1 is Join,
         forall|i: int, j: int| 0 <= i < j < old(b).nodes@.len() ==> (#[trigger] old(b).nodes@[i]).0 != (#[trigger] old(b).nodes@[j]).0,
@@ -2799,12 +2800,13 @@ fn set_sequence(b: &mut BetaNetM, node: u32, pattern: Option<u64>) -> (at: Ghost
         old(b).nodes@[at@].0 == node,
         final(b).next_node_id == old(b).next_node_id,
         final(b).nodes@ == old(b).nodes@.update(at@, (node, match old(b).nodes@[at@].1 {
-            BetaNodeM::Join { parent, alpha_memory, tests, bindings, sequence: _ } => BetaNodeM::Join {
+            BetaNodeM::Join { parent, alpha_memory, pattern, tests, bindings, sequence: _ } => BetaNodeM::Join {
                 parent,
                 alpha_memory,
+                pattern,
                 tests,
                 bindings,
-                sequence: pattern,
+                sequence: plan,
             },
             BetaNodeM::Other => BetaNodeM::Other,
         })),
@@ -2831,14 +2833,15 @@ fn set_sequence(b: &mut BetaNetM, node: u32, pattern: Option<u64>) -> (at: Ghost
     }
     let ghost n0 = b.nodes@;
     let (id, current) = b.nodes.remove(k);
-    // `Some(BetaNode::Join { sequence, .. }) => *sequence = pattern`
+    // `Some(BetaNode::Join { sequence, .. }) => *sequence = pattern` (`plan` here)
     let updated = match current {
-        BetaNodeM::Join { parent, alpha_memory, tests, bindings, sequence: _ } => BetaNodeM::Join {
+        BetaNodeM::Join { parent, alpha_memory, pattern, tests, bindings, sequence: _ } => BetaNodeM::Join {
             parent,
             alpha_memory,
+            pattern,
             tests,
             bindings,
-            sequence: pattern,
+            sequence: plan,
         },
         BetaNodeM::Other => BetaNodeM::Other,
     };
@@ -2849,12 +2852,13 @@ fn set_sequence(b: &mut BetaNetM, node: u32, pattern: Option<u64>) -> (at: Ghost
     Ghost(k as int)
 }
 
-/// Models `ReteCompiler::ensure_join_node` (compiler.rs:844).
+/// Models `ReteCompiler::ensure_join_node` (compiler.rs:870).
 fn ensure_join_node(
     compiler: &mut JoinCacheM,
     beta: &mut BetaNetM,
     parent: u32,
     alpha_memory: u32,
+    pattern: u64,
     tests: Vec<u64>,
     bindings: Vec<u64>,
     sequence: Option<u64>,
@@ -2865,20 +2869,21 @@ fn ensure_join_node(
     ensures
         join_wf(final(compiler).join_node_cache@, *final(beta)),
         // The returned node is the one cached under exactly this key.
-        exists|j: int| 0 <= j < final(compiler).join_node_cache@.len() && jk((#[trigger] final(compiler).join_node_cache@[j]).0) == (parent, alpha_memory, tests@, bindings@, sequence)
+        exists|j: int| 0 <= j < final(compiler).join_node_cache@.len() && jk((#[trigger] final(compiler).join_node_cache@[j]).0) == (parent, alpha_memory, pattern, tests@, bindings@, sequence)
             && final(compiler).join_node_cache@[j].1 == id,
         final(beta).next_node_id <= old(beta).next_node_id + 1,
         // The cache only grows.
         old(compiler).join_node_cache@.len() <= final(compiler).join_node_cache@.len(),
         forall|j: int| 0 <= j < old(compiler).join_node_cache@.len() ==> #[trigger] final(compiler).join_node_cache@[j] == old(compiler).join_node_cache@[j],
         // A cached key reuses its node: nothing changes.
-        (exists|j: int| 0 <= j < old(compiler).join_node_cache@.len() && jk((#[trigger] old(compiler).join_node_cache@[j]).0) == (parent, alpha_memory, tests@, bindings@, sequence))
+        (exists|j: int| 0 <= j < old(compiler).join_node_cache@.len() && jk((#[trigger] old(compiler).join_node_cache@[j]).0) == (parent, alpha_memory, pattern, tests@, bindings@, sequence))
             ==> final(beta).nodes@ == old(beta).nodes@ && final(beta).next_node_id == old(beta).next_node_id
                 && final(compiler).join_node_cache@ == old(compiler).join_node_cache@,
 {
     let key = JoinKeyM {
         parent,
         alpha_memory,
+        pattern,
         tests: clone_tests(&tests),
         bindings: clone_tests(&bindings),
         sequence,
@@ -2888,7 +2893,7 @@ fn ensure_join_node(
     }
     let ghost c0 = compiler.join_node_cache@;
     let ghost n0 = beta.nodes@;
-    let join_id = create_join_node(beta, parent, alpha_memory, tests, bindings);
+    let join_id = create_join_node(beta, parent, alpha_memory, pattern, tests, bindings);
     let ghost n1 = beta.nodes@;
     proof {
         let last = n0.len() as int;
@@ -2913,7 +2918,7 @@ fn ensure_join_node(
             assert(n0[at].0 < old(beta).next_node_id);
         }
         assert(at == last);
-        assert(n =~= n0.push((join_id, BetaNodeM::Join { parent, alpha_memory, tests: n1[last].1->Join_tests, bindings: n1[last].1->Join_bindings, sequence })));
+        assert(n =~= n0.push((join_id, BetaNodeM::Join { parent, alpha_memory, pattern, tests: n1[last].1->Join_tests, bindings: n1[last].1->Join_bindings, sequence })));
         lemma_joins_push(n0, n[last]);
         assert(node_key(n[last].1) == Some(jk(key)));
         assert forall|i: int, j: int| 0 <= i < j < n.len() implies (#[trigger] n[i]).0 != (#[trigger] n[j]).0 by {
@@ -2961,7 +2966,7 @@ fn ensure_join_node(
     join_id
 }
 
-/// `BetaNetwork::new(root_node_id)` (beta.rs:557) holds only the root node
+/// `BetaNetwork::new(root_node_id)` (beta.rs:560) holds only the root node
 /// and starts its counter after it; `ReteCompiler::new` has an empty join
 /// cache.
 fn new_join_state(root: u32) -> (r: (JoinCacheM, BetaNetM))
@@ -2984,18 +2989,21 @@ fn new_join_state(root: u32) -> (r: (JoinCacheM, BetaNetM))
 
 /// Theorem (join sharing is exact): two positive patterns compiled one after
 /// the other, from any reachable state, get the same join node if and only
-/// if their join keys (parent, alpha memory, tests, bindings, sequence plan)
+/// if their join keys (parent, alpha memory, pattern node,
+/// tests, bindings, sequence plan)
 /// are equal.
 fn theorem_join_sharing_exact(
     compiler: &mut JoinCacheM,
     beta: &mut BetaNetM,
     parent1: u32,
     alpha1: u32,
+    pattern1: u64,
     tests1: Vec<u64>,
     bindings1: Vec<u64>,
     sequence1: Option<u64>,
     parent2: u32,
     alpha2: u32,
+    pattern2: u64,
     tests2: Vec<u64>,
     bindings2: Vec<u64>,
     sequence2: Option<u64>,
@@ -3005,19 +3013,20 @@ fn theorem_join_sharing_exact(
         old(beta).next_node_id as int + 2 <= u32::MAX,
     ensures
         join_wf(final(compiler).join_node_cache@, *final(beta)),
-        (r.0 == r.1) == ((parent1, alpha1, tests1@, bindings1@, sequence1) == (
+        (r.0 == r.1) == ((parent1, alpha1, pattern1, tests1@, bindings1@, sequence1) == (
             parent2,
             alpha2,
+            pattern2,
             tests2@,
             bindings2@,
             sequence2,
         )),
 {
-    let ghost s1 = (parent1, alpha1, tests1@, bindings1@, sequence1);
-    let ghost s2 = (parent2, alpha2, tests2@, bindings2@, sequence2);
-    let id1 = ensure_join_node(compiler, beta, parent1, alpha1, tests1, bindings1, sequence1);
+    let ghost s1 = (parent1, alpha1, pattern1, tests1@, bindings1@, sequence1);
+    let ghost s2 = (parent2, alpha2, pattern2, tests2@, bindings2@, sequence2);
+    let id1 = ensure_join_node(compiler, beta, parent1, alpha1, pattern1, tests1, bindings1, sequence1);
     let ghost c1 = compiler.join_node_cache@;
-    let id2 = ensure_join_node(compiler, beta, parent2, alpha2, tests2, bindings2, sequence2);
+    let id2 = ensure_join_node(compiler, beta, parent2, alpha2, pattern2, tests2, bindings2, sequence2);
     proof {
         let c2 = compiler.join_node_cache@;
         let j1 = choose|j: int| 0 <= j < c1.len() && jk((#[trigger] c1[j]).0) == s1 && c1[j].1 == id1;
@@ -3043,6 +3052,7 @@ fn theorem_join_recompile_reuses(
     beta: &mut BetaNetM,
     parent: u32,
     alpha_memory: u32,
+    pattern: u64,
     tests: &Vec<u64>,
     bindings: &Vec<u64>,
     sequence: Option<u64>,
@@ -3054,12 +3064,12 @@ fn theorem_join_recompile_reuses(
         join_wf(final(compiler).join_node_cache@, *final(beta)),
         r.0 == r.1,
 {
-    let id1 = ensure_join_node(compiler, beta, parent, alpha_memory, clone_tests(tests), clone_tests(bindings), sequence);
+    let id1 = ensure_join_node(compiler, beta, parent, alpha_memory, pattern, clone_tests(tests), clone_tests(bindings), sequence);
     let ghost nodes1 = beta.nodes@;
     let ghost c1 = compiler.join_node_cache@;
-    let id2 = ensure_join_node(compiler, beta, parent, alpha_memory, clone_tests(tests), clone_tests(bindings), sequence);
+    let id2 = ensure_join_node(compiler, beta, parent, alpha_memory, pattern, clone_tests(tests), clone_tests(bindings), sequence);
     proof {
-        let s = (parent, alpha_memory, tests@, bindings@, sequence);
+        let s = (parent, alpha_memory, pattern, tests@, bindings@, sequence);
         assert(beta.nodes@ == nodes1);
         assert(compiler.join_node_cache@ == c1);
         let j1 = choose|j: int| 0 <= j < c1.len() && jk((#[trigger] c1[j]).0) == s && c1[j].1 == id1;
@@ -3074,10 +3084,10 @@ fn theorem_join_recompile_reuses(
 }
 
 /// Models the join-cache part of `ReteCompiler::validate_snapshot_checked`
-/// (snapshot.rs:2077-2094): the cache size against the number of join nodes,
+/// (snapshot.rs:2097-2114): the cache size against the number of join nodes,
 /// "duplicate cached join node", and "cached join node mismatch" (the node
-/// under the cached id is a join whose parent, alpha memory, tests, bindings
-/// and sequence equal the key's). Returns `true` for `Ok`.
+/// under the cached id is a join whose parent, alpha memory, pattern node,
+/// tests, bindings and sequence equal the key's). Returns `true` for `Ok`.
 fn validate_join_cache_snapshot(compiler: &JoinCacheM, beta: &BetaNetM) -> (ok: bool)
     requires
         join_wf(compiler.join_node_cache@, *beta),
@@ -3172,12 +3182,12 @@ fn validate_join_cache_snapshot(compiler: &JoinCacheM, beta: &BetaNetM) -> (ok: 
             }
         }
         let key = &compiler.join_node_cache[j].0;
-        // require!(matches!(nodes.get(id), Some(BetaNode::Join { parent, alpha_memory, tests, bindings, sequence, .. })
-        //     if *parent == key.parent && *alpha_memory == key.alpha_memory && tests == key.tests
+        // require!(matches!(nodes.get(id), Some(BetaNode::Join { parent, alpha_memory, pattern, tests, bindings, sequence, .. })
+        //     if *parent == key.parent && *alpha_memory == key.alpha_memory && *pattern == key.pattern && tests == key.tests
         //         && bindings == key.bindings && sequence == key.sequence), "cached join node mismatch");
         match &beta.nodes[k].1 {
-            BetaNodeM::Join { parent, alpha_memory, tests, bindings, sequence } => {
-                if !(*parent == key.parent && *alpha_memory == key.alpha_memory && vec_eq(tests, &key.tests)
+            BetaNodeM::Join { parent, alpha_memory, pattern, tests, bindings, sequence } => {
+                if !(*parent == key.parent && *alpha_memory == key.alpha_memory && *pattern == key.pattern && vec_eq(tests, &key.tests)
                     && vec_eq(bindings, &key.bindings) && *sequence == key.sequence) {
                     return false;
                 }
@@ -3192,9 +3202,9 @@ fn validate_join_cache_snapshot(compiler: &JoinCacheM, beta: &BetaNetM) -> (ok: 
 }
 
 /// One compilation step: either a positive pattern's `ensure_join_node`
-/// (`compile_pattern`, compiler.rs:943-952) or any other node creation.
+/// (`compile_pattern`, compiler.rs:971-994) or any other node creation.
 pub enum BetaStepM {
-    Join { parent: u32, alpha_memory: u32, tests: Vec<u64>, bindings: Vec<u64>, sequence: Option<u64> },
+    Join { parent: u32, alpha_memory: u32, pattern: u64, tests: Vec<u64>, bindings: Vec<u64>, sequence: Option<u64> },
     Other,
 }
 
@@ -3219,8 +3229,8 @@ fn theorem_snapshot_accepts_compiled_joins(root: u32, steps: Vec<BetaStepM>) -> 
     {
         let step = steps.pop().unwrap();
         match step {
-            BetaStepM::Join { parent, alpha_memory, tests, bindings, sequence } => {
-                ensure_join_node(&mut compiler, &mut beta, parent, alpha_memory, tests, bindings, sequence);
+            BetaStepM::Join { parent, alpha_memory, pattern, tests, bindings, sequence } => {
+                ensure_join_node(&mut compiler, &mut beta, parent, alpha_memory, pattern, tests, bindings, sequence);
             },
             BetaStepM::Other => {
                 create_other_node(&mut beta, Ghost(compiler.join_node_cache@));

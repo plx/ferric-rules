@@ -1,0 +1,719 @@
+//! CLIPS's pattern network, kept for the order in which it finds matches.
+//!
+//! CLIPS 6.30 sorts the facts of one relation through a tree of pattern nodes,
+//! one level per field constraint. A new node goes in front of its siblings and
+//! a fact walks the tree depth first, so what a fact matches first depends on
+//! the shape of the tree and on the age of its branches. Each node that ends a
+//! pattern enters its joins, newest first, before the walk goes on, and the
+//! fact is not yet a match of any pattern that the walk reaches later.
+//!
+//! Matching itself stays with the [alpha network](crate::alpha): a pattern node
+//! here only has a position. Its [path](PatternNode) lists the nodes that lead
+//! to it by number. Numbers are never reused, so at the first difference the
+//! larger one is the sibling in front, and a node comes before the nodes below
+//! it. The position never changes when rules are added.
+
+use std::cmp::{Ordering, Reverse};
+
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use smallvec::SmallVec;
+
+use crate::alpha::{AlphaEntryType, AlphaMemoryId};
+use crate::sequence::SequencePattern;
+use crate::symbol::Symbol;
+use crate::token::NodeId;
+use crate::value::AtomKey;
+
+/// Where CLIPS reads a value from the fact that is being matched.
+///
+/// Slots count from 0 in declaration order; an ordered fact is one multifield
+/// slot. CLIPS compares these positions, not the values they yield.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum FieldAccess {
+    /// The value of a single-field slot.
+    Slot(usize),
+    /// Fields at a fixed distance from the ends of a multifield slot: one field
+    /// if a single end is given, all fields between both ends otherwise.
+    Offset {
+        slot: usize,
+        begin: Option<usize>,
+        end: Option<usize>,
+    },
+    /// What the `field`-th constraint of a multifield slot matched, from 1.
+    Constraint { slot: usize, field: usize },
+}
+
+/// One token of an [`ExpressionKey`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ExpressionToken {
+    Constant(AtomKey),
+    /// A field of the fact that is being matched.
+    Field(FieldAccess),
+    /// A global variable, named with its module.
+    Global(String),
+    /// A variable that a query or loop inside the expression binds.
+    Local(String),
+    /// A call and the number of argument expressions after it. A function
+    /// that is not built in is named with its module.
+    Call {
+        function: String,
+        arguments: usize,
+    },
+    /// A list that is not a call, such as the bindings of a query.
+    List(usize),
+    /// The constraint `1` or `~1` on a field with a fixed position.
+    FieldConstant {
+        field: FieldAccess,
+        constant: AtomKey,
+        negated: bool,
+    },
+    /// The constraint `?x` or `~?x` between two single-field slots.
+    SlotComparison {
+        slot: usize,
+        other: usize,
+        negated: bool,
+    },
+    /// The number of fields a multifield slot must have.
+    FieldCount {
+        slot: usize,
+        minimum: usize,
+        exact: bool,
+    },
+}
+
+/// What CLIPS compares to decide whether two network expressions are the same.
+///
+/// Variables stand as the positions they refer to, calls and globals as the
+/// constructs they name, and constants with their type. Nothing is evaluated,
+/// so `=(+ 1 0)` differs from `1`. The tokens are in prefix order, which keeps
+/// a key flat however deep its expression nests.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ExpressionKey(pub(crate) Vec<ExpressionToken>);
+
+const CONJUNCTION: &str = "and";
+
+impl ExpressionKey {
+    #[must_use]
+    pub fn new(token: ExpressionToken) -> Self {
+        Self(vec![token])
+    }
+
+    #[must_use]
+    pub fn call(function: &str, arguments: Vec<Self>) -> Self {
+        let mut tokens = vec![ExpressionToken::Call {
+            function: function.to_owned(),
+            arguments: arguments.len(),
+        }];
+        tokens.extend(arguments.into_iter().flat_map(|argument| argument.0));
+        Self(tokens)
+    }
+
+    /// The bindings of a query and other lists that are not calls.
+    #[must_use]
+    pub fn list(items: Vec<Self>) -> Self {
+        let mut tokens = vec![ExpressionToken::List(items.len())];
+        tokens.extend(items.into_iter().flat_map(|item| item.0));
+        Self(tokens)
+    }
+
+    /// Join two expressions as CLIPS does (`CombineExpressions`): one `and`
+    /// call takes over the arguments of both sides that are `and` calls.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        let mut conjuncts = 0;
+        let mut tokens = Vec::with_capacity(self.0.len() + other.0.len() + 1);
+        for mut side in [self.0, other.0] {
+            match side.first() {
+                Some(ExpressionToken::Call {
+                    function,
+                    arguments,
+                }) if function == CONJUNCTION => {
+                    conjuncts += arguments;
+                    tokens.extend(side.drain(1..));
+                }
+                _ => {
+                    conjuncts += 1;
+                    tokens.append(&mut side);
+                }
+            }
+        }
+        tokens.insert(
+            0,
+            ExpressionToken::Call {
+                function: CONJUNCTION.to_owned(),
+                arguments: conjuncts,
+            },
+        );
+        Self(tokens)
+    }
+
+    /// The constants in the expression.
+    pub(crate) fn constants(&self) -> impl Iterator<Item = &AtomKey> {
+        self.0.iter().filter_map(|token| match token {
+            ExpressionToken::Constant(constant)
+            | ExpressionToken::FieldConstant { constant, .. } => Some(constant),
+            _ => None,
+        })
+    }
+}
+
+/// What makes two pattern nodes under one parent the same in CLIPS.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PatternNodeKey {
+    pub slot: usize,
+    /// The constraint's position in a multifield slot, from 1. A single-field
+    /// slot has 0.
+    pub field: usize,
+    /// For a node that matches any number of fields, how many single fields
+    /// must follow them.
+    pub multifield: Option<usize>,
+    /// Whether the node is the last one of a multifield slot.
+    pub ends_slot: bool,
+    /// The tests on the field: none, one expression, or the field to look up
+    /// among the constants below the node and the length test that goes first.
+    pub tests: Vec<ExpressionKey>,
+    /// On the last node of a pattern, the fields that CLIPS hashes its matches
+    /// by, which are those compared with variables of earlier patterns.
+    pub joined: Vec<FieldAccess>,
+}
+
+impl PatternNodeKey {
+    /// A node that accepts every fact of its relation.
+    #[must_use]
+    pub fn relation() -> Self {
+        Self {
+            slot: 0,
+            field: 0,
+            multifield: None,
+            ends_slot: false,
+            tests: Vec::new(),
+            joined: Vec::new(),
+        }
+    }
+
+    /// The constraint whose length the walk chooses here, longest first. The
+    /// last multifield of a slot takes what the others leave.
+    fn choice(&self) -> Option<Choice> {
+        (self.multifield.is_some() && !self.ends_slot).then_some(Choice {
+            slot: self.slot,
+            field: self.field,
+        })
+    }
+}
+
+/// The pattern nodes that a source pattern asks for, root first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatternPath {
+    /// The nodes without their hashed fields. A pattern that accepts every fact
+    /// of its relation has none and ends at [`PatternNodeKey::relation`].
+    pub nodes: Vec<PatternNodeKey>,
+    /// The fields that start with a variable the pattern has not bound before.
+    /// CLIPS hashes by those whose variable an earlier pattern binds.
+    pub variables: Vec<(Symbol, FieldAccess)>,
+    /// Whether other patterns can reuse the nodes. CLIPS never finds the node
+    /// of an ordered pattern that any fact of its relation matches again.
+    pub shared: bool,
+}
+
+impl PatternPath {
+    /// Whether every multifield whose length the path orders is a capture of
+    /// the pattern's sequence plan.
+    pub(crate) fn orders_captures_of(&self, sequence: Option<&SequencePattern>) -> bool {
+        self.nodes
+            .iter()
+            .filter_map(PatternNodeKey::choice)
+            .all(|choice| choice.capture(sequence).is_some())
+    }
+}
+
+/// Identifies a pattern node by the number of the last node on its path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PatternNodeId(pub(crate) u64);
+
+/// How a beta node is entered from a fact: the alpha memory that holds the
+/// facts and the pattern node that decides when they arrive.
+#[derive(Clone, Copy, Debug)]
+pub struct PatternEntry {
+    pub(crate) memory: AlphaMemoryId,
+    pub(crate) node: Option<PatternNodeId>,
+}
+
+impl PatternEntry {
+    pub(crate) const fn new(memory: AlphaMemoryId, node: PatternNodeId) -> Self {
+        Self {
+            memory,
+            node: Some(node),
+        }
+    }
+}
+
+/// An alpha memory without a source pattern has one pattern node to itself.
+impl From<AlphaMemoryId> for PatternEntry {
+    fn from(memory: AlphaMemoryId) -> Self {
+        Self { memory, node: None }
+    }
+}
+
+/// A multifield constraint for which the walk tries every length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct Choice {
+    slot: usize,
+    field: usize,
+}
+
+impl Choice {
+    fn capture(self, sequence: Option<&SequencePattern>) -> Option<usize> {
+        sequence?.capture_index(self.slot, self.field)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct PathStep {
+    pub(crate) number: u64,
+    pub(crate) choice: Option<Choice>,
+}
+
+/// A node that ends one or more patterns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct PatternNode {
+    /// The nodes from the root of the relation's tree to this one.
+    pub(crate) path: Box<[PathStep]>,
+    /// The beta nodes entered from here, oldest first.
+    pub(crate) subscribers: Vec<NodeId>,
+    /// The alpha memories those nodes read. There are several only if Ferric
+    /// tells patterns apart that CLIPS does not, such as `1` and `1&~2`.
+    pub(crate) memories: SmallVec<[AlphaMemoryId; 1]>,
+}
+
+/// Where one match comes on the walk of its fact: the numbers on the path, and
+/// after each node that chooses a length the number of fields it took. Smaller
+/// places come first. The empty place comes before every match.
+pub(crate) type Place = SmallVec<[Reverse<u64>; 8]>;
+
+impl PatternNode {
+    /// Whether one fact can match here in several ways.
+    pub(crate) fn has_choices(&self) -> bool {
+        self.path.iter().any(|step| step.choice.is_some())
+    }
+
+    /// Whether a match through `sequence` has a length for every choice.
+    pub(crate) fn orders_captures_of(&self, sequence: Option<&SequencePattern>) -> bool {
+        self.path
+            .iter()
+            .filter_map(|step| step.choice)
+            .all(|choice| choice.capture(sequence).is_some())
+    }
+
+    /// The parts of the [`Place`] of a match with the given capture lengths.
+    pub(crate) fn place<'a>(
+        &'a self,
+        sequence: Option<&'a SequencePattern>,
+        lengths: &'a [usize],
+    ) -> impl Iterator<Item = Reverse<u64>> + 'a {
+        self.path.iter().flat_map(move |step| {
+            let length = step.choice.map(|choice| {
+                let taken = choice
+                    .capture(sequence)
+                    .and_then(|index| lengths.get(index));
+                Reverse(taken.map_or(0, |&length| length as u64))
+            });
+            std::iter::once(Reverse(step.number)).chain(length)
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) enum TreeParent {
+    Relation(AlphaEntryType),
+    Node(u64),
+}
+
+/// Where a tree node hangs and what it matches there.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct TreeEdge {
+    pub(crate) parent: TreeParent,
+    pub(crate) key: PatternNodeKey,
+}
+
+/// All pattern nodes of a network and the trees they belong to.
+#[derive(Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct PatternNetwork {
+    /// The number of each shareable tree node.
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
+    pub(crate) tree: HashMap<TreeEdge, u64>,
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
+    pub(crate) nodes: HashMap<PatternNodeId, PatternNode>,
+    /// The pattern nodes whose subscribers read each alpha memory.
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
+    pub(crate) by_memory: HashMap<AlphaMemoryId, SmallVec<[PatternNodeId; 2]>>,
+    pub(crate) next_number: u64,
+}
+
+impl PatternNetwork {
+    /// Restored numbers stay below this, so that none can run out.
+    pub(crate) const MAX_RESTORED_NUMBER: u64 = u64::MAX / 2;
+
+    fn allocate_number(&mut self) -> u64 {
+        let number = self.next_number;
+        self.next_number = number
+            .checked_add(1)
+            .expect("pattern node numbers cannot run out");
+        number
+    }
+
+    /// Find or add the nodes of `path`, whose matches are hashed by `joined`,
+    /// and return the one that ends it.
+    pub(crate) fn place_pattern(
+        &mut self,
+        relation: &AlphaEntryType,
+        path: &PatternPath,
+        joined: &[FieldAccess],
+    ) -> PatternNodeId {
+        let any_fact = [PatternNodeKey::relation()];
+        let nodes = match path.nodes.as_slice() {
+            [] => &any_fact,
+            nodes => nodes,
+        };
+        let last = &nodes[nodes.len() - 1];
+        let mut parent = TreeParent::Relation(relation.clone());
+        let mut steps = Vec::with_capacity(nodes.len());
+        for key in nodes {
+            let mut key = key.clone();
+            // The lookup node and the value node of a constant are one field.
+            if (key.slot, key.field) == (last.slot, last.field) {
+                key.joined = joined.to_vec();
+            }
+            let choice = key.choice();
+            let edge = TreeEdge { parent, key };
+            let known = self.tree.get(&edge).copied().filter(|_| path.shared);
+            let number = known.unwrap_or_else(|| {
+                let number = self.allocate_number();
+                if path.shared {
+                    self.tree.insert(edge, number);
+                }
+                number
+            });
+            parent = TreeParent::Node(number);
+            steps.push(PathStep { number, choice });
+        }
+        let id = PatternNodeId(steps[steps.len() - 1].number);
+        self.insert(id, steps);
+        id
+    }
+
+    fn insert(&mut self, id: PatternNodeId, path: Vec<PathStep>) {
+        self.nodes.entry(id).or_insert_with(|| PatternNode {
+            path: path.into(),
+            subscribers: Vec::new(),
+            memories: SmallVec::new(),
+        });
+    }
+
+    /// The node for patterns that only an alpha memory describes.
+    pub(crate) fn default_node(&mut self, memory: AlphaMemoryId) -> PatternNodeId {
+        if let Some(&id) = self.nodes_for_memory(memory).first() {
+            return id;
+        }
+        let number = self.allocate_number();
+        let id = PatternNodeId(number);
+        let choice = None;
+        self.insert(id, vec![PathStep { number, choice }]);
+        id
+    }
+
+    /// Enter `subscriber`, the newest beta node, from a pattern node.
+    pub(crate) fn subscribe(&mut self, entry: PatternEntry, subscriber: NodeId) -> PatternNodeId {
+        let PatternEntry { memory, node } = entry;
+        let id = node.unwrap_or_else(|| self.default_node(memory));
+        self.link(id, memory, subscriber);
+        id
+    }
+
+    fn link(&mut self, id: PatternNodeId, memory: AlphaMemoryId, subscriber: NodeId) {
+        let node = self
+            .nodes
+            .get_mut(&id)
+            .expect("a subscribed pattern node must exist");
+        node.subscribers.push(subscriber);
+        if !node.memories.contains(&memory) {
+            node.memories.push(memory);
+            self.by_memory.entry(memory).or_default().push(id);
+        }
+    }
+
+    /// Forget all subscriptions but `live`, which are in creation order, and
+    /// drop the nodes that no pattern uses any more.
+    pub(crate) fn retain(
+        &mut self,
+        live: impl IntoIterator<Item = (NodeId, PatternNodeId, AlphaMemoryId)>,
+    ) {
+        self.by_memory.clear();
+        for node in self.nodes.values_mut() {
+            node.subscribers.clear();
+            node.memories.clear();
+        }
+        for (subscriber, id, memory) in live {
+            self.link(id, memory, subscriber);
+        }
+        self.nodes.retain(|_, node| !node.subscribers.is_empty());
+        let used: HashSet<u64> = self
+            .nodes
+            .values()
+            .flat_map(|node| node.path.iter().map(|step| step.number))
+            .collect();
+        self.tree.retain(|_, number| used.contains(number));
+    }
+
+    /// Check every position and subscription. `live` lists the beta nodes that
+    /// facts enter, in creation order, with the alpha memories they read.
+    pub(crate) fn validate(
+        &self,
+        live: &[(NodeId, PatternNodeId, AlphaMemoryId)],
+    ) -> Result<(), String> {
+        crate::snapshot::require!(
+            self.next_number <= Self::MAX_RESTORED_NUMBER,
+            "pattern node numbers are nearly exhausted"
+        );
+        let mut rebuilt = Self {
+            nodes: self.nodes.clone(),
+            ..Self::default()
+        };
+        for (subscriber, id, _) in live {
+            crate::snapshot::require!(
+                rebuilt.nodes.contains_key(id),
+                "node {subscriber:?} is entered from a missing pattern node"
+            );
+        }
+        rebuilt.retain(live.iter().copied());
+        crate::snapshot::require!(
+            rebuilt.nodes == self.nodes && rebuilt.by_memory == self.by_memory,
+            "pattern node subscriptions do not match the network"
+        );
+
+        let mut edges = HashMap::default();
+        for (edge, number) in &self.tree {
+            crate::snapshot::require!(
+                edges.insert(*number, edge).is_none(),
+                "two pattern nodes have one number"
+            );
+        }
+        let mut used = HashSet::default();
+        for (id, node) in &self.nodes {
+            crate::snapshot::require!(
+                node.path.last().is_some_and(|last| last.number == id.0),
+                "pattern path ends at another node"
+            );
+            let mut above: Option<u64> = None;
+            for step in node.path.iter() {
+                crate::snapshot::require!(
+                    step.number < self.next_number && above.map_or(true, |n| n < step.number),
+                    "invalid pattern node allocation order"
+                );
+                let known = match edges.get(&step.number) {
+                    Some(edge) => {
+                        step.choice == edge.key.choice()
+                            && match (&edge.parent, above) {
+                                (TreeParent::Relation(_), None) => true,
+                                (TreeParent::Node(parent), Some(above)) => *parent == above,
+                                _ => false,
+                            }
+                    }
+                    // Only a pattern that accepts its whole relation, or an
+                    // alpha memory without a pattern, is kept off the tree.
+                    None => node.path.len() == 1 && step.choice.is_none(),
+                };
+                crate::snapshot::require!(known, "pattern path does not follow the tree");
+                used.insert(step.number);
+                above = Some(step.number);
+            }
+        }
+        crate::snapshot::require!(
+            edges.keys().all(|number| used.contains(number)),
+            "unused pattern tree node"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn node(&self, id: PatternNodeId) -> &PatternNode {
+        self.nodes
+            .get(&id)
+            .expect("a subscriber's pattern node must exist")
+    }
+
+    /// The pattern nodes with subscribers that read `memory`.
+    pub(crate) fn nodes_for_memory(&self, memory: AlphaMemoryId) -> &[PatternNodeId] {
+        self.by_memory
+            .get(&memory)
+            .map_or(&[], |nodes| nodes.as_slice())
+    }
+
+    /// The order in which a fact reaches two pattern nodes without choices.
+    pub(crate) fn compare(&self, a: PatternNodeId, b: PatternNodeId) -> Ordering {
+        self.node(a)
+            .place(None, &[])
+            .cmp(self.node(b).place(None, &[]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fact::TemplateId;
+    use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
+
+    const RELATION: AlphaEntryType =
+        AlphaEntryType::OrderedRelation(Symbol(crate::symbol::SymbolId::Ascii(0)));
+
+    fn constant(value: i64) -> ExpressionKey {
+        ExpressionKey::new(ExpressionToken::Constant(AtomKey::Integer(value)))
+    }
+
+    fn key(field: usize, tests: Vec<ExpressionKey>) -> PatternNodeKey {
+        PatternNodeKey {
+            field,
+            tests,
+            ..PatternNodeKey::relation()
+        }
+    }
+
+    fn path(nodes: Vec<PatternNodeKey>) -> PatternPath {
+        PatternPath {
+            nodes,
+            variables: Vec::new(),
+            shared: true,
+        }
+    }
+
+    fn in_order(network: &PatternNetwork, mut nodes: Vec<PatternNodeId>) -> Vec<PatternNodeId> {
+        nodes.sort_by(|a, b| network.compare(*a, *b));
+        nodes
+    }
+
+    #[test]
+    fn newer_siblings_come_first_and_parents_before_children() {
+        let mut network = PatternNetwork::default();
+        let mut place = |nodes| network.place_pattern(&RELATION, &path(nodes), &[]);
+        let one = || key(1, vec![constant(1)]);
+        let two = || key(2, vec![constant(2)]);
+        let both = place(vec![one(), two()]);
+        let any = place(vec![key(1, vec![])]);
+        let first = place(vec![one()]);
+        let other = place(vec![one(), key(2, vec![constant(3)])]);
+        assert_eq!(place(vec![one(), two()]), both, "equal paths are shared");
+        assert_eq!(
+            in_order(&network, vec![both, any, first, other]),
+            [any, first, other, both]
+        );
+    }
+
+    #[test]
+    fn joined_fields_and_unshared_patterns_make_separate_nodes() {
+        let mut network = PatternNetwork::default();
+        let any = path(vec![key(1, vec![])]);
+        let joined = [FieldAccess::Slot(0)];
+        let plain = network.place_pattern(&RELATION, &any, &[]);
+        let hashed = network.place_pattern(&RELATION, &any, &joined);
+        assert_ne!(plain, hashed);
+        assert_eq!(network.place_pattern(&RELATION, &any, &joined), hashed);
+
+        let lone = PatternPath {
+            shared: false,
+            ..path(vec![])
+        };
+        let first = network.place_pattern(&RELATION, &lone, &[]);
+        assert_ne!(network.place_pattern(&RELATION, &lone, &[]), first);
+
+        let template = AlphaEntryType::Template(TemplateId::default());
+        assert_ne!(network.place_pattern(&template, &any, &[]), plain);
+    }
+
+    #[test]
+    fn unused_nodes_are_dropped_and_come_back_as_new_ones() {
+        let mut network = PatternNetwork::default();
+        let one = || key(1, vec![constant(1)]);
+        let long = path(vec![one(), key(2, vec![constant(2)])]);
+        let short = path(vec![one()]);
+        let memories = [AlphaMemoryId(0), AlphaMemoryId(1)];
+        let subscribe = |network: &mut PatternNetwork, path, memory, subscriber| {
+            let node = network.place_pattern(&RELATION, path, &[]);
+            network.subscribe(PatternEntry::new(memory, node), NodeId(subscriber))
+        };
+        let removed = subscribe(&mut network, &long, memories[0], 1);
+        let kept = subscribe(&mut network, &short, memories[1], 2);
+        network.retain([(NodeId(2), kept, memories[0])]);
+        assert_eq!(network.nodes_for_memory(memories[0]), [kept]);
+        assert_eq!(network.nodes.len(), 1);
+        assert_eq!(network.tree.len(), 1);
+
+        assert_eq!(network.place_pattern(&RELATION, &short, &[]), kept);
+        assert_ne!(network.place_pattern(&RELATION, &long, &[]), removed);
+    }
+
+    #[test]
+    fn an_alpha_memory_without_a_pattern_has_one_node() {
+        let mut network = PatternNetwork::default();
+        let first = network.subscribe(AlphaMemoryId(0).into(), NodeId(1));
+        let second = network.subscribe(AlphaMemoryId(1).into(), NodeId(2));
+        assert_eq!(network.subscribe(AlphaMemoryId(0).into(), NodeId(3)), first);
+        assert_eq!(network.node(first).subscribers, [NodeId(1), NodeId(3)]);
+        assert_eq!(in_order(&network, vec![first, second]), [second, first]);
+    }
+
+    #[test]
+    fn matches_with_longer_captures_come_first() {
+        // ($?a ?x $?b), of which only the first capture has a choice.
+        let sequence = SequencePattern {
+            segments: vec![SequenceSegment {
+                source: SequenceSource::Ordered,
+                fields: vec![
+                    SequenceField::Multi,
+                    SequenceField::Single,
+                    SequenceField::Multi,
+                ],
+            }],
+            tests: vec![],
+        };
+        let mut network = PatternNetwork::default();
+        let capture = |field, ends_slot| PatternNodeKey {
+            multifield: Some(1),
+            ends_slot,
+            ..key(field, vec![])
+        };
+        let id = network.place_pattern(
+            &RELATION,
+            &path(vec![capture(1, false), capture(3, true)]),
+            &[],
+        );
+        let node = network.node(id);
+        assert!(node.has_choices());
+        let place = |lengths: [usize; 2]| node.place(Some(&sequence), &lengths).collect::<Place>();
+        assert!(place([2, 0]) < place([1, 1]));
+        assert!(place([1, 1]) < place([0, 2]));
+        assert!(Place::new() < place([2, 0]));
+    }
+
+    #[test]
+    fn conjunctions_take_over_the_arguments_of_and_calls() {
+        let [a, b, c, d] = [1, 2, 3, 4].map(constant);
+        let and = |arguments| ExpressionKey::call("and", arguments);
+        assert_eq!(a.clone().and(b.clone()), and(vec![a.clone(), b.clone()]));
+        let all = and(vec![a.clone(), b.clone(), c.clone()]);
+        assert_eq!(and(vec![a.clone(), b.clone()]).and(c.clone()), all);
+        assert_eq!(a.clone().and(and(vec![b.clone(), c.clone()])), all);
+        assert_eq!(
+            and(vec![a.clone(), b.clone()]).and(and(vec![c.clone(), d.clone()])),
+            and(vec![a, b, c, d])
+        );
+    }
+}

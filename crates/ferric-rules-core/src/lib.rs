@@ -43,6 +43,7 @@ pub mod exists;
 pub mod fact;
 pub mod ncc;
 pub mod negative;
+pub mod pattern_network;
 pub mod rete;
 pub mod sequence;
 pub mod strategy;
@@ -77,6 +78,10 @@ pub use fact::{
 };
 pub use ncc::{NccMemory, NccMemoryId};
 pub use negative::{NegativeMemory, NegativeMemoryId};
+pub use pattern_network::{
+    ExpressionKey, ExpressionToken, FieldAccess, PatternEntry, PatternNodeId, PatternNodeKey,
+    PatternPath,
+};
 pub use rete::{
     MatchHost, NetworkDrive, PredicateMatch, ReteCardinality, ReteNetwork, RulePriming,
 };

@@ -15,6 +15,7 @@ use crate::alpha::{
 use crate::beta::{BetaNetwork, BetaNode, JoinTest, JoinTestType, RuleId, Salience};
 use crate::binding::{VarId, VarMap};
 use crate::fact::FactBase;
+use crate::pattern_network::{PatternEntry, PatternNodeId, PatternPath};
 use crate::rete::{indexable_tests, ReteNetwork, RulePriming};
 use crate::sequence::SequencePattern;
 use crate::symbol::{Symbol, SymbolId};
@@ -56,6 +57,10 @@ pub struct CompilablePattern {
     /// If true, this pattern is an exists conditional element.
     /// Exists patterns create exists nodes that produce at most one activation.
     pub exists: bool,
+    /// The pattern's place in CLIPS's pattern network, which orders its matches
+    /// among those of other patterns. Without one, all patterns with the same
+    /// alpha path share a place that is as old as the first of them.
+    pub path: Option<PatternPath>,
 }
 
 /// A compilable conditional element in rule order.
@@ -166,6 +171,7 @@ pub(crate) struct AlphaPathKey {
 pub(crate) struct JoinNodeKey {
     pub(crate) parent: NodeId,
     pub(crate) alpha_memory: AlphaMemoryId,
+    pub(crate) pattern: PatternNodeId,
     pub(crate) tests: Vec<JoinTest>,
     pub(crate) bindings: Vec<(SlotIndex, VarId)>,
     pub(crate) sequence: Option<SequencePattern>,
@@ -617,6 +623,18 @@ impl ReteCompiler {
 
     fn validate_pattern_tests(pattern: &CompilablePattern) -> Result<(), CompileError> {
         Self::validate_alpha_test_count(&pattern.constant_tests)?;
+        if let Some(path) = &pattern.path {
+            if !path.orders_captures_of(pattern.sequence.as_ref()) {
+                return Err(CompileError::Validation(vec![PatternValidationError::new(
+                    PatternViolation::UnsupportedNestingCombination {
+                        description: "pattern path orders a capture that the pattern lacks"
+                            .to_string(),
+                    },
+                    None,
+                    ValidationStage::ReteCompilation,
+                )]));
+            }
+        }
         if let Some(sequence) = &pattern.sequence {
             let sequence_test_count = constant_test_count(&sequence.tests);
             Self::check_limit("sequence tests", sequence_test_count, MAX_ALPHA_TESTS)?;
@@ -863,7 +881,7 @@ impl ReteCompiler {
         &mut self,
         beta: &mut BetaNetwork,
         parent: NodeId,
-        alpha_memory: AlphaMemoryId,
+        (alpha_memory, pattern): (AlphaMemoryId, PatternNodeId),
         tests: Vec<JoinTest>,
         bindings: Vec<(SlotIndex, VarId)>,
         sequence: Option<SequencePattern>,
@@ -871,6 +889,7 @@ impl ReteCompiler {
         let key = JoinNodeKey {
             parent,
             alpha_memory,
+            pattern,
             tests: tests.clone(),
             bindings: bindings.clone(),
             sequence: sequence.clone(),
@@ -880,7 +899,8 @@ impl ReteCompiler {
             return join_id;
         }
 
-        let (join_id, _beta_mem) = beta.create_join_node(parent, alpha_memory, tests, bindings);
+        let entry = PatternEntry::new(alpha_memory, pattern);
+        let (join_id, _beta_mem) = beta.create_join_node(parent, entry, tests, bindings);
         beta.set_sequence(join_id, sequence);
         self.join_node_cache.insert(key, join_id);
         join_id
@@ -953,16 +973,30 @@ impl ReteCompiler {
             }
         }
 
+        let patterns = &mut rete.beta.patterns;
+        let node = if let Some(path) = &pattern.path {
+            let joined: SmallVec<[_; 4]> = path
+                .variables
+                .iter()
+                .filter(|(variable, _)| bound_vars.contains(*variable))
+                .map(|&(_, field)| field)
+                .collect();
+            patterns.place_pattern(&pattern.entry_type, path, &joined)
+        } else {
+            patterns.default_node(alpha_mem)
+        };
+        let entry = PatternEntry::new(alpha_mem, node);
+
         if pattern.negated {
             let (neg_id, _beta_mem, _neg_mem) =
                 rete.beta
-                    .create_negative_node(current_parent, alpha_mem, join_tests.into_vec());
+                    .create_negative_node(current_parent, entry, join_tests.into_vec());
             rete.beta.set_sequence(neg_id, pattern.sequence.clone());
             neg_id
         } else if pattern.exists {
             let (exists_id, _beta_mem, _exists_mem) =
                 rete.beta
-                    .create_exists_node(current_parent, alpha_mem, join_tests.into_vec());
+                    .create_exists_node(current_parent, entry, join_tests.into_vec());
             rete.beta.set_sequence(exists_id, pattern.sequence.clone());
             exists_id
         } else {
@@ -970,7 +1004,7 @@ impl ReteCompiler {
             self.ensure_join_node(
                 &mut rete.beta,
                 current_parent,
-                alpha_mem,
+                (alpha_mem, node),
                 join_tests.into_vec(),
                 binding_extractions.into_vec(),
                 pattern.sequence.clone(),
@@ -1126,6 +1160,7 @@ mod tests {
                 negated_variable_slots: vec![],
                 negated: true,
                 exists: false,
+                path: None,
             }],
         };
 
@@ -1190,6 +1225,7 @@ mod tests {
                 negated_variable_slots: vec![],
                 negated: false,
                 exists: false,
+                path: None,
             }],
         };
         let result = compiler
@@ -1249,6 +1285,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let rule = CompilableRule {
@@ -1298,6 +1335,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let rule = CompilableRule {
@@ -1335,6 +1373,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let rule = CompilableRule {
@@ -1380,6 +1419,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -1390,6 +1430,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let rule = CompilableRule {
@@ -1431,6 +1472,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -1441,6 +1483,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let rule = CompilableRule {
@@ -1472,6 +1515,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         // Compile first rule
@@ -1518,6 +1562,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -1528,6 +1573,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         // Compile first rule
@@ -1575,6 +1621,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
         let pattern2 = CompilablePattern {
             sequence: None,
@@ -1584,6 +1631,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let rule_id1 = compiler.allocate_rule_id();
@@ -1659,6 +1707,7 @@ mod tests {
                 negated_variable_slots: Vec::new(),
                 negated: false,
                 exists: false,
+                path: None,
             }],
         };
 
@@ -1673,6 +1722,7 @@ mod tests {
                 negated_variable_slots: Vec::new(),
                 negated: false,
                 exists: false,
+                path: None,
             }],
         };
 
@@ -1709,6 +1759,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let rule_id = compiler.allocate_rule_id();
@@ -1840,6 +1891,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let rule = CompilableRule {
@@ -1879,6 +1931,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let rule = CompilableRule {
@@ -1916,6 +1969,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -1926,6 +1980,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let pattern3 = CompilablePattern {
@@ -1936,6 +1991,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let rule = CompilableRule {
@@ -1976,6 +2032,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         // Compile first rule
@@ -2027,6 +2084,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -2040,6 +2098,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let rule = CompilableRule {
@@ -2092,6 +2151,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let negated_pattern = CompilablePattern {
@@ -2102,6 +2162,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: true,
             exists: false,
+            path: None,
         };
 
         let rule = CompilableRule {
@@ -2149,6 +2210,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -2159,6 +2221,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: true,
             exists: false,
+            path: None,
         };
 
         let rule = CompilableRule {
@@ -2207,6 +2270,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let pattern2 = CompilablePattern {
@@ -2217,6 +2281,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: true,
+            path: None,
         };
 
         let rule = CompilableRule {
@@ -2261,6 +2326,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: true,
             exists: false,
+            path: None,
         };
         let pattern2 = CompilablePattern {
             sequence: None,
@@ -2270,6 +2336,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
         let rule = CompilableRule {
             rule_id,
@@ -2309,6 +2376,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: true,
+            path: None,
         };
         let pattern2 = CompilablePattern {
             sequence: None,
@@ -2318,6 +2386,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
         let rule = CompilableRule {
             rule_id,
@@ -2357,6 +2426,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
         let ncc_sub_1 = CompilablePattern {
             sequence: None,
@@ -2366,6 +2436,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
         let ncc_sub_2 = CompilablePattern {
             sequence: None,
@@ -2375,6 +2446,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let conditions = vec![
@@ -2429,6 +2501,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let result = compiler
@@ -2484,6 +2557,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let plan = compiler
@@ -2578,6 +2652,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let ncc_negated = CompilablePattern {
@@ -2588,6 +2663,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: true,
             exists: false,
+            path: None,
         };
 
         // Should succeed: NCC([item, neg(checked)]) is the forall(item, checked) desugaring.
@@ -2624,6 +2700,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let mut rule_compiler = ReteCompiler::new();
@@ -2684,6 +2761,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
         let pattern_2 = CompilablePattern {
             sequence: None,
@@ -2693,6 +2771,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         };
 
         let mut rule_compiler = ReteCompiler::new();
@@ -2795,6 +2874,7 @@ mod tests {
             negated_variable_slots: Vec::new(),
             negated: false,
             exists: false,
+            path: None,
         }
     }
 
@@ -3015,6 +3095,7 @@ mod tests {
                         negated_variable_slots: Vec::new(),
                         negated: false,
                         exists: false,
+                        path: None,
                     }
                 })
                 .collect();
@@ -3071,6 +3152,7 @@ mod tests {
                 negated_variable_slots: Vec::new(),
                 negated: false,
                 exists: false,
+                path: None,
             }],
         };
         let result_a = compiler
@@ -3101,6 +3183,7 @@ mod tests {
                     negated_variable_slots: Vec::new(),
                     negated: false,
                     exists: false,
+                    path: None,
                 },
                 CompilablePattern {
                     sequence: None,
@@ -3110,6 +3193,7 @@ mod tests {
                     negated_variable_slots: Vec::new(),
                     negated: false,
                     exists: false,
+                    path: None,
                 },
             ],
         };

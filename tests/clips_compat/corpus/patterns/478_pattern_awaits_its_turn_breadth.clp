@@ -1,0 +1,5 @@
+(defrule older (a 1) => (printout t "older" crlf))
+(defrule pair (a ?x) (a 1) => (printout t "pair " ?x crlf))
+(defrule absent (a ?x) (not (a 1)) => (printout t "absent " ?x crlf))
+(defrule present (a ?x) (exists (a 1)) => (printout t "present " ?x crlf))
+(deffacts d (a 2) (a 1) (a 3))

@@ -14,11 +14,10 @@ use crate::comparison::Comparison;
 use crate::exists::{ExistsMemory, ExistsMemoryId};
 use crate::ncc::{NccMemory, NccMemoryId};
 use crate::negative::{NegativeMemory, NegativeMemoryId};
+use crate::pattern_network::{PatternEntry, PatternNetwork, PatternNodeId};
 use crate::sequence::SequencePattern;
 use crate::token::{NodeId, TokenId, TokenStore};
 use crate::value::AtomKey;
-
-type FanoutNodes = SmallVec<[NodeId; 4]>;
 
 fn compact_memories<T>(
     memories: &mut Vec<T>,
@@ -384,6 +383,8 @@ pub enum BetaNode {
     Join {
         parent: NodeId,
         alpha_memory: AlphaMemoryId,
+        /// Decides when a fact in the alpha memory arrives here.
+        pattern: PatternNodeId,
         tests: Arc<[JoinTest]>,
         sequence: Option<Arc<SequencePattern>>,
         bindings: Arc<[(SlotIndex, VarId)]>,
@@ -415,6 +416,8 @@ pub enum BetaNode {
     Negative {
         parent: NodeId,
         alpha_memory: AlphaMemoryId,
+        /// Decides when a fact in the alpha memory arrives here.
+        pattern: PatternNodeId,
         tests: Arc<[JoinTest]>,
         sequence: Option<Arc<SequencePattern>>,
         memory: BetaMemoryId,
@@ -441,6 +444,8 @@ pub enum BetaNode {
     Exists {
         parent: NodeId,
         alpha_memory: AlphaMemoryId,
+        /// Decides when a fact in the alpha memory arrives here.
+        pattern: PatternNodeId,
         tests: Arc<[JoinTest]>,
         sequence: Option<Arc<SequencePattern>>,
         memory: BetaMemoryId,
@@ -494,15 +499,8 @@ pub struct BetaNetwork {
     pub(crate) next_neg_memory_id: u32,
     pub(crate) next_ncc_memory_id: u32,
     pub(crate) next_exists_memory_id: u32,
-    /// Reverse index: alpha memory -> list of join nodes that subscribe to it.
-    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
-    pub(crate) alpha_to_joins: HashMap<AlphaMemoryId, FanoutNodes>,
-    /// Reverse index: alpha memory -> list of negative nodes that subscribe to it.
-    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
-    pub(crate) alpha_to_negatives: HashMap<AlphaMemoryId, FanoutNodes>,
-    /// Reverse index: alpha memory -> list of exists nodes that subscribe to it.
-    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
-    pub(crate) alpha_to_exists: HashMap<AlphaMemoryId, FanoutNodes>,
+    /// The nodes that each alpha memory feeds, by the pattern that enters them.
+    pub(crate) patterns: PatternNetwork,
     /// NCCs that may wait for their subnetwork entry during propagation.
     ///
     /// This holds every NCC nested inside an enclosing NCC's subnetwork, and
@@ -566,9 +564,7 @@ impl BetaNetwork {
             next_neg_memory_id: 0,
             next_ncc_memory_id: 0,
             next_exists_memory_id: 0,
-            alpha_to_joins: HashMap::default(),
-            alpha_to_negatives: HashMap::default(),
-            alpha_to_exists: HashMap::default(),
+            patterns: PatternNetwork::default(),
             ncc_entry_waits: Some(HashMap::default()),
         }
     }
@@ -728,25 +724,33 @@ impl BetaNetwork {
         alpha_ids
     }
 
-    /// Update the compacted alpha memory references and their subscriber lists.
+    /// Update the compacted alpha memory references and the pattern nodes that
+    /// enter the surviving nodes.
     pub(crate) fn remap_alpha_memories(&mut self, mapping: &[Option<AlphaMemoryId>]) {
-        self.alpha_to_joins.clear();
-        self.alpha_to_negatives.clear();
-        self.alpha_to_exists.clear();
-        let mut nodes: Vec<_> = self.nodes.iter_mut().collect();
-        nodes.sort_unstable_by_key(|(id, _)| id.0);
-        for (&id, node) in nodes {
-            let (alpha_memory, subscribers) = match node {
-                BetaNode::Join { alpha_memory, .. } => (alpha_memory, &mut self.alpha_to_joins),
-                BetaNode::Negative { alpha_memory, .. } => {
-                    (alpha_memory, &mut self.alpha_to_negatives)
-                }
-                BetaNode::Exists { alpha_memory, .. } => (alpha_memory, &mut self.alpha_to_exists),
-                _ => continue,
-            };
-            *alpha_memory = mapping[alpha_memory.0 as usize].unwrap();
-            subscribers.entry(*alpha_memory).or_default().push(id);
+        let mut subscribers = Vec::new();
+        for (&id, node) in &mut self.nodes {
+            if let BetaNode::Join {
+                alpha_memory,
+                pattern,
+                ..
+            }
+            | BetaNode::Negative {
+                alpha_memory,
+                pattern,
+                ..
+            }
+            | BetaNode::Exists {
+                alpha_memory,
+                pattern,
+                ..
+            } = node
+            {
+                *alpha_memory = mapping[alpha_memory.0 as usize].unwrap();
+                subscribers.push((id, *pattern, *alpha_memory));
+            }
         }
+        subscribers.sort_unstable_by_key(|(id, _, _)| id.0);
+        self.patterns.retain(subscribers);
     }
 
     /// Create a join node as a child of the given parent.
@@ -756,18 +760,21 @@ impl BetaNetwork {
     pub fn create_join_node(
         &mut self,
         parent: NodeId,
-        alpha_memory: AlphaMemoryId,
+        entry: impl Into<PatternEntry>,
         tests: Vec<JoinTest>,
         bindings: Vec<(SlotIndex, VarId)>,
     ) -> (NodeId, BetaMemoryId) {
+        let entry = entry.into();
         let node_id = self.allocate_node_id();
+        let pattern = self.patterns.subscribe(entry, node_id);
 
         let memory_id = BetaMemoryId(self.next_memory_id);
         self.next_memory_id += 1;
 
         let node = BetaNode::Join {
             parent,
-            alpha_memory,
+            alpha_memory: entry.memory,
+            pattern,
             tests: tests.into(),
             sequence: None,
             bindings: bindings.into(),
@@ -780,12 +787,6 @@ impl BetaNetwork {
         self.memories.push(BetaMemory::new(memory_id));
 
         self.attach_child_to_parent(parent, node_id);
-
-        // Register in alpha_to_joins index
-        self.alpha_to_joins
-            .entry(alpha_memory)
-            .or_default()
-            .push(node_id);
 
         (node_id, memory_id)
     }
@@ -880,10 +881,12 @@ impl BetaNetwork {
     pub fn create_negative_node(
         &mut self,
         parent: NodeId,
-        alpha_memory: AlphaMemoryId,
+        entry: impl Into<PatternEntry>,
         tests: Vec<JoinTest>,
     ) -> (NodeId, BetaMemoryId, NegativeMemoryId) {
+        let entry = entry.into();
         let node_id = self.allocate_node_id();
+        let pattern = self.patterns.subscribe(entry, node_id);
 
         let memory_id = BetaMemoryId(self.next_memory_id);
         self.next_memory_id += 1;
@@ -893,7 +896,8 @@ impl BetaNetwork {
 
         let node = BetaNode::Negative {
             parent,
-            alpha_memory,
+            alpha_memory: entry.memory,
+            pattern,
             tests: tests.into(),
             sequence: None,
             memory: memory_id,
@@ -908,12 +912,6 @@ impl BetaNetwork {
         self.neg_memories.push(NegativeMemory::new(neg_memory_id));
 
         self.attach_child_to_parent(parent, node_id);
-
-        // Register in alpha_to_negatives index
-        self.alpha_to_negatives
-            .entry(alpha_memory)
-            .or_default()
-            .push(node_id);
 
         (node_id, memory_id, neg_memory_id)
     }
@@ -1202,10 +1200,12 @@ impl BetaNetwork {
     pub fn create_exists_node(
         &mut self,
         parent: NodeId,
-        alpha_memory: AlphaMemoryId,
+        entry: impl Into<PatternEntry>,
         tests: Vec<JoinTest>,
     ) -> (NodeId, BetaMemoryId, ExistsMemoryId) {
+        let entry = entry.into();
         let node_id = self.allocate_node_id();
+        let pattern = self.patterns.subscribe(entry, node_id);
 
         let memory_id = BetaMemoryId(self.next_memory_id);
         self.next_memory_id += 1;
@@ -1215,7 +1215,8 @@ impl BetaNetwork {
 
         let node = BetaNode::Exists {
             parent,
-            alpha_memory,
+            alpha_memory: entry.memory,
+            pattern,
             tests: tests.into(),
             sequence: None,
             memory: memory_id,
@@ -1231,12 +1232,6 @@ impl BetaNetwork {
             .push(ExistsMemory::new(exists_memory_id));
 
         self.attach_child_to_parent(parent, node_id);
-
-        // Register in alpha_to_exists index
-        self.alpha_to_exists
-            .entry(alpha_memory)
-            .or_default()
-            .push(node_id);
 
         (node_id, memory_id, exists_memory_id)
     }
@@ -1351,28 +1346,42 @@ impl BetaNetwork {
         self.exists_memory_mut(id)
     }
 
-    /// Get the list of join nodes that subscribe to a given alpha memory.
-    #[must_use]
-    pub fn join_nodes_for_alpha(&self, alpha_mem: AlphaMemoryId) -> &[NodeId] {
-        self.alpha_to_joins
-            .get(&alpha_mem)
-            .map_or(&[], |v| v.as_slice())
+    /// The nodes that facts in an alpha memory enter, grouped by pattern node
+    /// and oldest first within each group.
+    pub fn subscribers_for_alpha(
+        &self,
+        alpha_mem: AlphaMemoryId,
+    ) -> impl Iterator<Item = NodeId> + '_ {
+        self.patterns
+            .nodes_for_memory(alpha_mem)
+            .iter()
+            .flat_map(|&pattern| self.patterns.node(pattern).subscribers.iter().copied())
+            .filter(move |&node| {
+                self.pattern_entry(node)
+                    .is_some_and(|(_, memory)| memory == alpha_mem)
+            })
     }
 
-    /// Get the list of negative nodes that subscribe to a given alpha memory.
-    #[must_use]
-    pub fn negative_nodes_for_alpha(&self, alpha_mem: AlphaMemoryId) -> &[NodeId] {
-        self.alpha_to_negatives
-            .get(&alpha_mem)
-            .map_or(&[], |v| v.as_slice())
-    }
-
-    /// Get the list of exists nodes that subscribe to a given alpha memory.
-    #[must_use]
-    pub fn exists_nodes_for_alpha(&self, alpha_mem: AlphaMemoryId) -> &[NodeId] {
-        self.alpha_to_exists
-            .get(&alpha_mem)
-            .map_or(&[], |v| v.as_slice())
+    /// The pattern node that enters a node and the alpha memory it reads.
+    pub(crate) fn pattern_entry(&self, node: NodeId) -> Option<(PatternNodeId, AlphaMemoryId)> {
+        match self.get_node(node)? {
+            BetaNode::Join {
+                pattern,
+                alpha_memory,
+                ..
+            }
+            | BetaNode::Negative {
+                pattern,
+                alpha_memory,
+                ..
+            }
+            | BetaNode::Exists {
+                pattern,
+                alpha_memory,
+                ..
+            } => Some((*pattern, *alpha_memory)),
+            _ => None,
+        }
     }
 
     /// Clear all runtime state from beta and negative memories, preserving network structure.
@@ -1617,56 +1626,17 @@ impl BetaNetwork {
             }
         }
 
-        // Check 4: All join nodes referenced in alpha_to_joins exist in nodes map
-        for (alpha_mem_id, join_nodes) in &self.alpha_to_joins {
-            for join_node_id in join_nodes {
-                crate::snapshot::require!(
-                    self.nodes.contains_key(join_node_id),
-                    "Alpha memory {alpha_mem_id:?} references non-existent join node {join_node_id:?}"
-                );
-
-                crate::snapshot::require!(
-                    matches!(self.nodes.get(join_node_id), Some(BetaNode::Join { .. })),
-                    "Alpha memory {alpha_mem_id:?} references node {join_node_id:?} which is not a join node"
-                );
-            }
-        }
-
-        // Check 4b: All negative nodes referenced in alpha_to_negatives exist
-        for (alpha_mem_id, neg_nodes) in &self.alpha_to_negatives {
-            for neg_node_id in neg_nodes {
-                crate::snapshot::require!(
-                    self.nodes.contains_key(neg_node_id),
-                    "Alpha memory {alpha_mem_id:?} references non-existent negative node {neg_node_id:?}"
-                );
-
-                crate::snapshot::require!(
-                    matches!(
-                        self.nodes.get(neg_node_id),
-                        Some(BetaNode::Negative { .. })
-                    ),
-                    "Alpha memory {alpha_mem_id:?} references node {neg_node_id:?} which is not a negative node"
-                );
-            }
-        }
-
-        // Check 4c: All exists nodes referenced in alpha_to_exists exist
-        for (alpha_mem_id, exists_nodes) in &self.alpha_to_exists {
-            for exists_node_id in exists_nodes {
-                crate::snapshot::require!(
-                    self.nodes.contains_key(exists_node_id),
-                    "Alpha memory {alpha_mem_id:?} references non-existent exists node {exists_node_id:?}"
-                );
-
-                crate::snapshot::require!(
-                    matches!(
-                        self.nodes.get(exists_node_id),
-                        Some(BetaNode::Exists { .. })
-                    ),
-                    "Alpha memory {alpha_mem_id:?} references node {exists_node_id:?} which is not an exists node"
-                );
-            }
-        }
+        // Check 4: Pattern nodes list exactly the nodes that facts enter
+        let mut entered: Vec<_> = self
+            .nodes
+            .keys()
+            .filter_map(|&id| {
+                self.pattern_entry(id)
+                    .map(|(node, memory)| (id, node, memory))
+            })
+            .collect();
+        entered.sort_unstable_by_key(|(id, _, _)| id.0);
+        self.patterns.validate(&entered)?;
 
         // Check 5: Root node exists and is actually a Root variant
         crate::snapshot::require!(
@@ -1977,10 +1947,8 @@ mod tests {
             panic!("Expected Root node");
         }
 
-        // Verify alpha_to_joins index
-        let joins = net.join_nodes_for_alpha(alpha_mem);
-        assert_eq!(joins.len(), 1);
-        assert_eq!(joins[0], join_id);
+        // Verify the alpha memory feeds the join
+        assert!(net.subscribers_for_alpha(alpha_mem).eq([join_id]));
 
         // Create a terminal node
         let rule = RuleId(42);
@@ -2528,10 +2496,10 @@ mod proptests {
                         // Verify the new node immediately exists in the network
                         prop_assert!(net.get_node(node_id).is_some(),
                             "newly created join node must exist");
-                        // Verify the alpha reverse index was updated
+                        // Verify the alpha memory feeds it
                         prop_assert!(
-                            net.join_nodes_for_alpha(alpha).contains(&node_id),
-                            "join node must appear in alpha_to_joins"
+                            net.subscribers_for_alpha(alpha).any(|node| node == node_id),
+                            "alpha memory must feed the join node"
                         );
                         created_nodes.push(node_id);
                     }
@@ -2552,10 +2520,10 @@ mod proptests {
                             net.create_negative_node(parent, alpha, vec![]);
                         prop_assert!(net.get_node(node_id).is_some(),
                             "newly created negative node must exist");
-                        // Verify the alpha reverse index was updated
+                        // Verify the alpha memory feeds it
                         prop_assert!(
-                            net.negative_nodes_for_alpha(alpha).contains(&node_id),
-                            "negative node must appear in alpha_to_negatives"
+                            net.subscribers_for_alpha(alpha).any(|node| node == node_id),
+                            "alpha memory must feed the negative node"
                         );
                         created_nodes.push(node_id);
                     }
@@ -2566,10 +2534,10 @@ mod proptests {
                             net.create_exists_node(parent, alpha, vec![]);
                         prop_assert!(net.get_node(node_id).is_some(),
                             "newly created exists node must exist");
-                        // Verify the alpha reverse index was updated
+                        // Verify the alpha memory feeds it
                         prop_assert!(
-                            net.exists_nodes_for_alpha(alpha).contains(&node_id),
-                            "exists node must appear in alpha_to_exists"
+                            net.subscribers_for_alpha(alpha).any(|node| node == node_id),
+                            "alpha memory must feed the exists node"
                         );
                         created_nodes.push(node_id);
                     }
@@ -2586,113 +2554,30 @@ mod proptests {
             }
         }
 
-        /// Every join node created for a given alpha memory appears exactly once
-        /// in `join_nodes_for_alpha`.
+        /// Every join, negative and exists node created for an alpha memory is
+        /// among its subscribers exactly once, oldest first.
         #[test]
-        fn join_nodes_for_alpha_tracks_all_joins(
-            alpha_idxs in proptest::collection::vec(0..4_usize, 1..10)
+        fn subscribers_for_alpha_tracks_every_pattern_node(
+            nodes in proptest::collection::vec((0..4_u32, 0..3_u8), 1..20)
         ) {
-            let alpha_mems = [
-                AlphaMemoryId(0),
-                AlphaMemoryId(1),
-                AlphaMemoryId(2),
-                AlphaMemoryId(3),
-            ];
-
             let root = NodeId(0);
             let mut net = BetaNetwork::new(root);
+            let mut expected: [Vec<NodeId>; 4] = Default::default();
 
-            // Track how many join nodes we create per alpha memory.
-            let mut expected_counts = [0_usize; 4];
-
-            for &a_idx in &alpha_idxs {
-                let alpha = alpha_mems[a_idx];
-                net.create_join_node(root, alpha, vec![], vec![]);
-                expected_counts[a_idx] += 1;
+            for &(memory, kind) in &nodes {
+                let alpha = AlphaMemoryId(memory);
+                let node = match kind {
+                    0 => net.create_join_node(root, alpha, vec![], vec![]).0,
+                    1 => net.create_negative_node(root, alpha, vec![]).0,
+                    _ => net.create_exists_node(root, alpha, vec![]).0,
+                };
+                expected[memory as usize].push(node);
             }
 
-            // Verify counts match.
-            for (a_idx, &expected) in expected_counts.iter().enumerate() {
-                let actual = net.join_nodes_for_alpha(alpha_mems[a_idx]).len();
-                prop_assert_eq!(
-                    actual, expected,
-                    "join_nodes_for_alpha count mismatch for alpha_idx {}",
-                    a_idx
-                );
+            for (memory, expected) in (0..).zip(&expected) {
+                let actual: Vec<_> = net.subscribers_for_alpha(AlphaMemoryId(memory)).collect();
+                prop_assert_eq!(&actual, expected);
             }
-
-            net.debug_assert_consistency();
-        }
-
-        /// Every negative node created for a given alpha memory appears in
-        /// `negative_nodes_for_alpha`.
-        #[test]
-        fn negative_nodes_for_alpha_tracks_all_negatives(
-            alpha_idxs in proptest::collection::vec(0..4_usize, 1..10)
-        ) {
-            let alpha_mems = [
-                AlphaMemoryId(0),
-                AlphaMemoryId(1),
-                AlphaMemoryId(2),
-                AlphaMemoryId(3),
-            ];
-
-            let root = NodeId(0);
-            let mut net = BetaNetwork::new(root);
-
-            let mut expected_counts = [0_usize; 4];
-
-            for &a_idx in &alpha_idxs {
-                let alpha = alpha_mems[a_idx];
-                net.create_negative_node(root, alpha, vec![]);
-                expected_counts[a_idx] += 1;
-            }
-
-            for (a_idx, &expected) in expected_counts.iter().enumerate() {
-                let actual = net.negative_nodes_for_alpha(alpha_mems[a_idx]).len();
-                prop_assert_eq!(
-                    actual, expected,
-                    "negative_nodes_for_alpha count mismatch for alpha_idx {}",
-                    a_idx
-                );
-            }
-
-            net.debug_assert_consistency();
-        }
-
-        /// Every exists node created for a given alpha memory appears in
-        /// `exists_nodes_for_alpha`.
-        #[test]
-        fn exists_nodes_for_alpha_tracks_all_exists(
-            alpha_idxs in proptest::collection::vec(0..4_usize, 1..10)
-        ) {
-            let alpha_mems = [
-                AlphaMemoryId(0),
-                AlphaMemoryId(1),
-                AlphaMemoryId(2),
-                AlphaMemoryId(3),
-            ];
-
-            let root = NodeId(0);
-            let mut net = BetaNetwork::new(root);
-
-            let mut expected_counts = [0_usize; 4];
-
-            for &a_idx in &alpha_idxs {
-                let alpha = alpha_mems[a_idx];
-                net.create_exists_node(root, alpha, vec![]);
-                expected_counts[a_idx] += 1;
-            }
-
-            for (a_idx, &expected) in expected_counts.iter().enumerate() {
-                let actual = net.exists_nodes_for_alpha(alpha_mems[a_idx]).len();
-                prop_assert_eq!(
-                    actual, expected,
-                    "exists_nodes_for_alpha count mismatch for alpha_idx {}",
-                    a_idx
-                );
-            }
-
             net.debug_assert_consistency();
         }
 

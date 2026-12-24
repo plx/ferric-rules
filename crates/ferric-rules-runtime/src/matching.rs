@@ -7,11 +7,9 @@
 //! can read the engine but not change facts, rules or focus
 //! (`allow_engine_effects` is off).
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-
 use ferric_rules_core::{
-    AtomKey, FactBase, FactId, MatchHost, NetworkDrive, PredicateMatch, ReteNetwork,
+    AtomKey, ExpressionKey, ExpressionToken, FactBase, FactId, MatchHost, NetworkDrive,
+    PredicateMatch, ReteNetwork,
 };
 use ferric_rules_core::{RuleId, Token};
 
@@ -41,25 +39,15 @@ impl MatchHost for EngineHost<'_> {
         self.0.evaluate_match_condition(&candidate)
     }
 
-    fn test_identity(&self, rule: RuleId, condition_indices: &[u32]) -> Option<u64> {
+    fn test_identity(&self, rule: RuleId, condition_indices: &[u32]) -> Option<ExpressionKey> {
         let info = rule_index_get(&self.0.rule_info, rule)?;
         let module = *rule_index_get(&self.0.rule_modules, rule)?;
-        let mut state = DefaultHasher::new();
-        // CLIPS joins consecutive tests with one `and`, which takes over the
-        // arguments of the tests that are `and` calls themselves.
-        let mut conjuncts = Vec::with_capacity(condition_indices.len());
-        for &index in condition_indices {
+        let mut tests = condition_indices.iter().map(|&index| {
             let CompiledTestCondition::Expr(test) = info.test_conditions.get(index as usize)?;
-            match test {
-                RuntimeExpr::Call { name, args, .. } if name == "and" => conjuncts.extend(args),
-                _ => conjuncts.push(test),
-            }
-        }
-        conjuncts.len().hash(&mut state);
-        conjuncts
-            .into_iter()
-            .all(|test| hash_test(self.0, test, module, &mut state))
-            .then(|| state.finish())
+            test_key(self.0, test, module)
+        });
+        let first = tests.next()??;
+        tests.try_fold(first, |tests, test| Some(tests.and(test?)))
     }
 
     fn auto_focus(&mut self, rule: RuleId) {
@@ -73,56 +61,50 @@ impl MatchHost for EngineHost<'_> {
     }
 }
 
-/// Hash the parts of a test expression that CLIPS compares to share a join:
-/// calls, globals and constants, wherever they stand in the source. Names other
-/// than builtins are looked up from the rule's module. Returns false for a form
-/// that is not compared here, such as a query or a procedural body.
-fn hash_test(
-    engine: &Engine,
-    expression: &RuntimeExpr,
-    module: ModuleId,
-    state: &mut DefaultHasher,
-) -> bool {
-    std::mem::discriminant(expression).hash(state);
-    match expression {
+/// Identify a test expression that reads no partial match. Returns `None` for a
+/// form that is not compared here, such as a query or a procedural body.
+fn test_key(engine: &Engine, expression: &RuntimeExpr, module: ModuleId) -> Option<ExpressionKey> {
+    Some(match expression {
         RuntimeExpr::Literal(value) => {
-            let key = AtomKey::from_value(value);
-            key.hash(state);
-            key.is_some()
+            ExpressionKey::new(ExpressionToken::Constant(AtomKey::from_value(value)?))
         }
         RuntimeExpr::GlobalVar { name, .. } => {
-            let global = definition(engine, module, "defglobal", name);
-            global.hash(state);
-            global.is_some()
+            ExpressionKey::new(ExpressionToken::Global(global_name(engine, module, name)?))
         }
         RuntimeExpr::Call { name, args, .. } => {
-            args.len().hash(state);
-            if is_builtin_callable(name) {
-                name.hash(state);
-            } else {
-                let callable = ["deffunction", "defgeneric"]
-                    .into_iter()
-                    .find_map(|kind| definition(engine, module, kind, name));
-                if callable.is_none() {
-                    return false;
-                }
-                callable.hash(state);
-            }
-            args.iter()
-                .all(|argument| hash_test(engine, argument, module, state))
+            let arguments = args
+                .iter()
+                .map(|argument| test_key(engine, argument, module))
+                .collect::<Option<_>>()?;
+            ExpressionKey::call(&function_name(engine, module, name)?, arguments)
         }
-        _ => false,
-    }
+        _ => return None,
+    })
 }
 
-/// The module that defines what `module` calls `name`, and the name there.
-/// Returns `None` if that is not exactly one construct.
+/// How an [`ExpressionKey`] names the function that `module` calls `name`.
+pub(crate) fn function_name(engine: &Engine, module: ModuleId, name: &str) -> Option<String> {
+    if is_builtin_callable(name) {
+        return Some(name.to_owned());
+    }
+    ["deffunction", "defgeneric"]
+        .into_iter()
+        .find_map(|kind| definition(engine, module, kind, name))
+}
+
+/// How an [`ExpressionKey`] names the global that `module` calls `name`.
+pub(crate) fn global_name(engine: &Engine, module: ModuleId, name: &str) -> Option<String> {
+    definition(engine, module, "defglobal", name)
+}
+
+/// The qualified name of what `module` calls `name`. Returns `None` if that is
+/// not exactly one construct.
 fn definition(
     engine: &Engine,
     module: ModuleId,
     construct_type: &str,
     name: &str,
-) -> Option<(ModuleId, String)> {
+) -> Option<String> {
     let name = parse_qualified_name(name).ok()?;
     let local_name = name.local_name();
     let mut owners = match construct_type {
@@ -143,7 +125,10 @@ fn definition(
         }
     });
     match owners[..] {
-        [owner] => Some((owner, local_name.to_owned())),
+        [owner] => Some(format!(
+            "{}::{local_name}",
+            engine.module_registry.module_name(owner)?
+        )),
         _ => None,
     }
 }

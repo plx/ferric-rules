@@ -42,7 +42,7 @@
 //! memory itself):
 //!
 //! * `add_blocker` is never called for a parent that is tracked as unblocked
-//!   (rete.rs `negative_right_activate` calls `remove_unblocked` first;
+//!   (rete.rs `block_parent` calls `remove_unblocked` first;
 //!   `negative_left_activate` only blocks new parents).
 //! * The `order` given to `add_blocker` for a parent that is not yet blocked,
 //!   and the `replacement_order` given to `remove_blocker` when the primary
@@ -202,34 +202,34 @@ pub open spec fn wf(m: NegMem) -> bool {
     forall|p: Tok| #[trigger] m.blocked.dom().contains(p) ==> m.blocked[p].no_duplicates()
 }
 
-/// Models `NegativeMemory::validate_consistency` (negative.rs:249); one
+/// Models `NegativeMemory::validate_consistency` (negative.rs:244); one
 /// conjunct per `require!`.
 pub open spec fn validate_consistency(m: NegMem) -> bool {
-    // negative.rs:250-258: chronology covers exactly the blocked parents.
+    // negative.rs:245-253: chronology covers exactly the blocked parents.
     &&& m.block_order.len() == m.blocked.len()
     &&& forall|p: Tok| #[trigger] m.blocked.dom().contains(p) ==> m.block_order.dom().contains(p)
-    // negative.rs:259-264: block orders are unique.
+    // negative.rs:254-259: block orders are unique.
     &&& forall|p: Tok, q: Tok|
         #![trigger m.block_order[p], m.block_order[q]]
         m.block_order.dom().contains(p) && m.block_order.dom().contains(q) && p != q
             ==> m.block_order[p] != m.block_order[q]
-    // negative.rs:266-271: no empty blocker set.
+    // negative.rs:261-266: no empty blocker set.
     &&& forall|p: Tok| #[trigger] m.blocked.dom().contains(p) ==> m.blocked[p].len() > 0
-    // negative.rs:272-279: forward entries have reverse entries.
+    // negative.rs:267-274: forward entries have reverse entries.
     &&& forall|p: Tok, f: Fct|
         #![trigger m.blocked[p].contains(f)]
         m.blocked.dom().contains(p) && m.blocked[p].contains(f) ==> m.fact_to_blocked.dom().contains(
             f,
         ) && m.fact_to_blocked[f].contains(p)
-    // negative.rs:282-287: no empty reverse set.
+    // negative.rs:277-282: no empty reverse set.
     &&& forall|f: Fct| #[trigger]
         m.fact_to_blocked.dom().contains(f) ==> m.fact_to_blocked[f].len() > 0
-    // negative.rs:288-295: reverse entries have forward entries.
+    // negative.rs:283-290: reverse entries have forward entries.
     &&& forall|f: Fct, p: Tok|
         #![trigger m.fact_to_blocked[f].contains(p)]
         m.fact_to_blocked.dom().contains(f) && m.fact_to_blocked[f].contains(p)
             ==> m.blocked.dom().contains(p) && m.blocked[p].contains(f)
-    // negative.rs:299-305: no parent is both blocked and unblocked.
+    // negative.rs:294-300: no parent is both blocked and unblocked.
     &&& forall|p: Tok| #[trigger] m.unblocked.dom().contains(p) ==> !m.blocked.dom().contains(p)
 }
 

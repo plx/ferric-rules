@@ -1,0 +1,5 @@
+(defrule r1 (k ?v) (r ?v) => (printout t "r1" crlf))
+(defrule r2 (r 1) => (printout t "r2" crlf))
+(defrule r3 (go) (r ?x) => (printout t "r3" crlf))
+(defrule r4 (go) (r 1) => (printout t "r4" crlf))
+(deffacts d (go) (k 1) (r 1))

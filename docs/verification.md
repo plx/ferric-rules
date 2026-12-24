@@ -208,8 +208,9 @@ Results rest on:
   operation sequences of up to five steps.
 - **Not modelled:** the `Any` disjunction test's branch semantics, whole-fact
   `Sequence` tests inside the alpha network, NCC parent-rank insertion on
-  production code, and "compiled networks pass `validate_consistency`". Each
-  proof file lists its own gaps in detail.
+  production code, the order that the pattern network gives to matches, the
+  queue for patterns that match a fact in several ways, and "compiled networks
+  pass `validate_consistency`". Each proof file lists its own gaps in detail.
 
 ## Adding or changing a proof
 

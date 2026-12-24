@@ -451,13 +451,13 @@ other symbol writes an `[ARGACCES5]` notice, keeps the current strategy, and
 returns it, and evaluation continues. Bindings reject unknown enum/name values.
 
 For equal salience, activation creation order breaks ties: depth selects the
-newest activation and breadth the oldest. Shared beta successors and mixed
-positive/negative/exists subscriptions are visited newest first. Retraction
-handles the fact's pattern matches one alpha memory at a time, oldest memory
-first. Within a memory, the positive cascade unblocks NCC matches first, then
-that memory's blocked simple negative matches are released in reverse
-primary-blocker attachment order; moving to another blocker updates that
-attachment order. See the
+newest activation and breadth the oldest. A fact enters the patterns it matches
+in the order of CLIPS's pattern network. At each pattern, and behind each
+partial match, the newest join, `not` or `exists` is visited first. Retraction
+handles the fact's matches in the reverse order. For each match, the positive
+cascade unblocks NCC matches first, then the simple negative matches that it
+blocks are released in reverse primary-blocker attachment order; moving to
+another blocker updates that attachment order. See the
 [activation ordering contract](#activation-ordering-contract) for the remaining
 node-sharing boundary.
 
@@ -519,7 +519,10 @@ activation from the historical fact assertion order, so such a rule can miss a
 historical focus push; and a rule guarded by `(exists (and ...))` whose
 conjunction contains a `not` and does not hold at installation can admit its
 token before the conjunction is primed, making a transient focus push that
-CLIPS does not make.
+CLIPS does not make. The same issue tracks equal-salience ties that involve a
+rule defined after a fact: CLIPS replays the fact through the rule's new patterns
+at that point and, when the fact is retracted, releases what those patterns
+block first, while Ferric treats all rules as if they had been there.
 
 Assertion, reset, and blocker-retraction focus behavior has conforming
 coverage.
@@ -608,9 +611,30 @@ in the corpus. Creation order follows network traversal, rather than rule name
 or source order alone. Traversal is depth first, and a test CE is evaluated
 where a partial match reaches it: a match that passes continues to its
 activation before the match's other successors are visited. Each blocked match
-initially attaches to its oldest support. Retracting a fact processes its
-pattern matches as CLIPS does: alpha memories in creation order, and within each
-memory the positive cascade (NCC unblocks) before that memory's block list,
+initially attaches to its oldest support.
+
+A fact reaches the patterns it matches in the order of CLIPS's pattern network.
+The network tells the facts of a relation apart field by field, with template
+slots in the order in which the pattern names them. Two patterns take the same
+branch as long as their constraints on each field are written alike, apart from
+the names of the patterns' own variables: `1` and `=(+ 1 0)` differ, and so do
+`~1` and `?x&:(neq ?x 1)`. Fields that accept anything make no branch of their
+own. A pattern that compares a field with a variable of an earlier pattern is
+different from one that does not, and an ordered pattern whose only field is
+`$?` or `$?x` is different from every other. A newer branch comes before an
+older one, and a pattern comes before those that go on from where it ends. The
+fact enters all joins, `not` and `exists` conditions of one pattern, newest
+first, before it moves on, so a later rule that reuses an older pattern takes
+the turn of that pattern. Until then, partial matches that reach the pattern do
+not see the fact.
+
+A pattern with several `$?` or `$?x` in one slot can match a fact in several
+ways. These matches go one at a time, with the longest first multifield first,
+and all patterns that begin with the same multifield take turns for each of its
+lengths.
+
+Retracting a fact processes its pattern matches in the reverse order, and for
+each match the positive cascade (NCC unblocks) before the match's block list,
 newest attachment first. Matches with another support attach to the oldest
 survivor. This history survives snapshots and is cleared on reset.
 
@@ -623,17 +647,16 @@ negation (including the test CEs that follow it) count as one condition, as old
 as the oldest of those rules, and are visited newest first among themselves. Two
 test CEs are the same when they make the same calls on the same globals and
 constants, and consecutive test CEs are the same as one `and` of them. Two
-negations are the same when their patterns differ only in variable names. As in
-CLIPS, that is never so for an ordered pattern whose only field is `$?` or `$?x`.
-A leading `exists` over negations or test CEs matches with its first condition.
+negations are the same when their patterns take the same branches of the pattern
+network, as `(a ? $?)` and `(a $? ?)` do. A leading `exists` over negations or
+test CEs matches with its first condition.
 
 Some of these conditions count as different here although CLIPS shares them:
 queries and procedural forms such as `if` in a test CE, a negated conjunction
-that holds a test CE, a negated pattern with a field constraint that Ferric
-evaluates like one, and patterns that restrict a fact alike but are written
-differently, such as `(a ? $?)` and `(a $? ?)`. Removing or redefining the
-oldest rule of a condition makes the condition as old as the oldest rule that is
-left, while CLIPS keeps its age until no rule uses it
+that holds a test CE, and a negated pattern with a field constraint that Ferric
+evaluates like one. Removing or redefining the oldest rule of a condition makes
+the condition as old as the oldest rule that is left, while CLIPS keeps its age
+until no rule uses it
 ([#479](https://github.com/plx/ferric-rules/issues/479)).
 
 CLIPS also shares identical negative and NCC joins between rules; Ferric
@@ -645,20 +668,19 @@ occurs for selected multi-pattern `exists` ties: Ferric lowers the conjunction
 through nested NCC nodes, while CLIPS uses a distinct existential join topology.
 Its independent-support example remains characterized. CLIPS also makes a test
 CE, or a field constraint that Ferric evaluates like one, part of its join, so a
-rule with a test does not share that join with rules that lack it; Ferric shares
-the join and puts the test behind it, which can change ties among three or more
-rules over one pattern ([#479](https://github.com/plx/ferric-rules/issues/479)).
-Ties among subscribers of different patterns, for example a later rule reusing
-an earlier rule's pattern behind a different first pattern, are ordered by node
-age rather than pattern by pattern as in CLIPS, and may differ. A nested NCC
-whose subnetwork entry is shared with an older rule settles after that entry, so
-Ferric never transiently retracts and refires the enclosing rule, as CLIPS can
-when another successor was linked to the same parent in between. Nested NCC
-chains, such as `(exists (exists ...))`, settle depth first as in CLIPS: when
-several rules' chains share one subnetwork, each chain finishes before the next
-one starts, so deeper and shallower nestings tie as the reference does.
-Equal-salience ties in network topologies the corpus does not cover are not a
-promise of replay-identical order across engines or versions.
+rule with a test does not share that join with rules that lack it; Ferric shares the join and puts the test behind it,
+which can change ties among three or more rules over one pattern. For the same
+reason, rules whose equal patterns bind different fields to variables share a
+join in CLIPS but not in Ferric
+([#479](https://github.com/plx/ferric-rules/issues/479)). A nested NCC whose subnetwork
+entry is shared with an older rule settles after that entry, so Ferric never
+transiently retracts and refires the enclosing rule, as CLIPS can when another
+successor was linked to the same parent in between. Nested NCC chains, such as
+`(exists (exists ...))`, settle depth first as in CLIPS: when several rules'
+chains share one subnetwork, each chain finishes before the next one starts,
+so deeper and shallower nestings tie as the reference does. Equal-salience ties
+in network topologies the corpus does not cover are not a promise of
+replay-identical order across engines or versions.
 
 LEX and MEA first compare sorted fact recency and rule specificity, as described
 under [Conflict Resolution Strategies](#conflict-resolution-strategies).

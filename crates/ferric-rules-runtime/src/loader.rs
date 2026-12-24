@@ -31,6 +31,7 @@ use crate::engine::{Engine, EngineError};
 use crate::field_scanner::ScanNotice;
 use crate::forward_references::ForwardReferences;
 use crate::functions::{insert_module_entry, remove_module_entry, UserFunction};
+use crate::pattern_path::PatternSlot;
 use crate::templates::RegisteredTemplate;
 use crate::tracing_support::{ferric_event, ferric_span};
 use crate::variable_validation::{variable_name, CheckedReads, InvalidBody};
@@ -4438,6 +4439,14 @@ impl Engine {
                     }
                 }
 
+                let ordered_fields = matches!(entry_type, AlphaEntryType::OrderedRelation(_))
+                    .then_some(PatternSlot {
+                        index: 0,
+                        multifield: true,
+                        constraints: &ordered.constraints,
+                    });
+                let path =
+                    self.pattern_path(ordered_fields.as_slice(), ordered_fields.is_some())?;
                 Ok(CompilablePattern {
                     entry_type,
                     constant_tests,
@@ -4446,6 +4455,7 @@ impl Engine {
                     negated_variable_slots,
                     negated: false,
                     exists: false,
+                    path: Some(path),
                 })
             }
             Pattern::Assigned { pattern, .. } => {
@@ -4543,6 +4553,17 @@ impl Engine {
                     slot_indices.push(slot_idx);
                 }
 
+                let slots: Vec<_> = template
+                    .slot_constraints
+                    .iter()
+                    .zip(&slot_indices)
+                    .map(|(slot_constraint, &index)| PatternSlot {
+                        index,
+                        multifield: registered.slot_types[index] == SlotType::Multi,
+                        constraints: &slot_constraint.constraints,
+                    })
+                    .collect();
+
                 // A multislot constrained by one multifield term captures the
                 // whole stored multifield, so the physical slot already is the
                 // logical field. Keep such patterns physical (and indexable);
@@ -4624,6 +4645,7 @@ impl Engine {
                     Self::sequence_pattern(segments, tests, &mut constant_tests)
                 });
 
+                let path = self.pattern_path(&slots, false)?;
                 Ok(CompilablePattern {
                     entry_type: AlphaEntryType::Template(template_id),
                     constant_tests,
@@ -4632,6 +4654,7 @@ impl Engine {
                     negated_variable_slots,
                     negated: false,
                     exists: false,
+                    path: Some(path),
                 })
             }
 
@@ -4719,7 +4742,7 @@ impl Engine {
         sequence
     }
 
-    fn constraint_is_multifield(constraint: &Constraint) -> bool {
+    pub(crate) fn constraint_is_multifield(constraint: &Constraint) -> bool {
         match constraint {
             Constraint::MultiVariable(_, _) | Constraint::MultiWildcard(_) => true,
             Constraint::And(parts, _) | Constraint::Or(parts, _) => {
@@ -5413,7 +5436,10 @@ impl Engine {
     }
 
     /// Convert a `LiteralKind` to an `AtomKey` for constant test matching.
-    fn literal_to_atom_key(&mut self, literal: &LiteralKind) -> Result<Option<AtomKey>, LoadError> {
+    pub(crate) fn literal_to_atom_key(
+        &mut self,
+        literal: &LiteralKind,
+    ) -> Result<Option<AtomKey>, LoadError> {
         match literal {
             LiteralKind::Integer(n) => Ok(Some(AtomKey::Integer(*n))),
             LiteralKind::Float(f) => Ok(Some(AtomKey::FloatBits(f.to_bits()))),
@@ -5436,7 +5462,10 @@ impl Engine {
         LoadError::Compile(format!("encoding error: {error}"))
     }
 
-    fn compile_symbol(&mut self, symbol: &str) -> Result<ferric_rules_core::Symbol, LoadError> {
+    pub(crate) fn compile_symbol(
+        &mut self,
+        symbol: &str,
+    ) -> Result<ferric_rules_core::Symbol, LoadError> {
         self.symbol_table
             .intern_symbol(symbol, self.config.string_encoding)
             .map_err(Self::compile_encoding_error)

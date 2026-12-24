@@ -80,6 +80,33 @@ impl SequencePattern {
         )
     }
 
+    /// Which capture the `field`-th constraint (from 1) of a multifield slot
+    /// is, counted over all segments. An ordered fact is slot 0.
+    pub(crate) fn capture_index(&self, slot: usize, field: usize) -> Option<usize> {
+        let mut before = 0;
+        for segment in &self.segments {
+            let position = match segment.source {
+                SequenceSource::Ordered => 0,
+                SequenceSource::TemplateSlot(index) | SequenceSource::TemplateScalar(index) => {
+                    index
+                }
+            };
+            let captures = |fields: &[SequenceField]| {
+                fields
+                    .iter()
+                    .filter(|field| **field == SequenceField::Multi)
+                    .count()
+            };
+            if position == slot {
+                let index = field.checked_sub(1)?;
+                return (segment.fields.get(index) == Some(&SequenceField::Multi))
+                    .then(|| before + captures(&segment.fields[..index]));
+            }
+            before += captures(&segment.fields);
+        }
+        None
+    }
+
     /// Cache the projection width once when checking a collection of selectors.
     pub fn logical_slot_validator(&self) -> impl Fn(SlotIndex) -> bool {
         let ordered = self.is_ordered();
