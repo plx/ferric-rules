@@ -1310,12 +1310,20 @@ rules or the facts. It counts what the match network holds at a time:
   each combination of facts that matches all these conditions. The conditions also
   take what they would take elsewhere. Rules whose test CEs after the `not` or
   `exists` differ share those conditions, but not the rest;
-- one for each way in which a fact matches a pattern with multifields, if the pattern
-  has a constraint that orders numbers or that calls a function with its own fields
-  only, if a test CE after it orders one of its fields and a variable of an earlier
-  pattern, as in `(p ?x) (seq $? ?y $?) (test (> ?y ?x))`, or if it stands in a `not`
-  or `exists` and has a test CE or any constraint that calls a function. Ferric keeps
-  these like CLIPS, also while no other condition of the rule holds.
+- one for each way in which a fact matches a pattern with multifields, if one of these
+  tests the ways one by one. Ferric keeps them like CLIPS, also while no other
+  condition of the rule holds:
+  - a constraint that calls a function with the pattern's own fields only, such as
+    `?y&:(evenp ?y)` or `?y&:(= ?y 1)`;
+  - a comparison that is an error for some values: `<`, `<=`, `>`, `>=`, `<>` or `!=`,
+    or `eq`, `neq` or `=(...)` with a sum such as `(+ ?x 1)`. It counts in a constraint
+    and, if it compares a field with a variable of an earlier pattern, in a test CE
+    after the pattern, as in `(p ?x) (seq $? ?y $?) (test (> ?y ?x))`. `=` with an
+    earlier variable does not count, nor do `eq` and `neq` on their own, nor a
+    comparison with an earlier variable behind a test CE or constraint that calls a
+    function with one;
+  - a test CE or any constraint that calls a function, if the pattern stands in a `not`
+    or `exists`.
 
 An operation that needs more than the limit stops there, whether it asserts or
 retracts a fact, defines a rule, resets the engine or fires a rule:

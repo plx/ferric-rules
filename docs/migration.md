@@ -507,11 +507,13 @@ that prints or counts can therefore do so more often than before, like in CLIPS
 The [limit on partial matches](compatibility.md#limit-on-partial-matches),
 `max_partial_matches`, counts more than before, so hosts may have to raise a tight
 one. It now includes what a `not` or `exists` over several conditions lists, and
-every way in which a fact matches a pattern with multifields if a test CE orders one
-of its fields and a variable of an earlier pattern, as in
-`(p ?x) (seq $? ?y $?) (test (> ?y ?x))`. Such a pattern now keeps these matches in
-memory as soon as the fact is there, as in CLIPS, but not for a test CE that is not
-just a comparison, such as `(test (> (abs ?y) ?x))`.
+every way in which a fact matches a pattern with multifields if a test CE compares one
+of its fields with a variable of an earlier pattern, as in
+`(p ?x) (seq $? ?y $?) (test (> ?y ?x))`, and the comparison is an error for some
+values: `<`, `<=`, `>`, `>=`, `<>` or `!=`, or `eq` or `neq` with a sum such as
+`(+ ?x 1)`. Such a pattern now keeps these matches in memory as soon as the fact is
+there, as in CLIPS, but not for `=`, `eq` or `neq` on their own, nor for a test CE that
+is not just a comparison, such as `(test (> (abs ?y) ?x))`.
 
 Hosts that build `ferric_rules_core` rules themselves need these changes:
 

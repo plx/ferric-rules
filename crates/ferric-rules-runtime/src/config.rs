@@ -45,10 +45,12 @@ pub struct EngineConfig {
     /// - the tokens and the results that a `not` or `exists` over several conditions
     ///   lists;
     /// - the matches that a pattern with multifields keeps if it has a constraint
-    ///   that orders numbers or that calls a function with its own fields only, if a
-    ///   test CE after it orders one of its fields and a variable of an earlier
-    ///   pattern, or if it stands in a `not` or `exists` and has a test CE or any
-    ///   constraint that calls a function.
+    ///   that calls a function with its own fields only, if it stands in a `not` or
+    ///   `exists` and has a test CE or any constraint that calls a function, or if a
+    ///   comparison of its fields is an error for some values. That is one with `<`,
+    ///   `<=`, `>`, `>=`, `<>` or `!=`, or one with `eq`, `neq` or `=(...)` and a sum
+    ///   such as `(+ ?x 1)`, in a constraint or, with a variable of an earlier
+    ///   pattern, in a test CE after the pattern.
     ///
     /// A few conditions can match in more ways than fit in memory: three
     /// patterns that share no variable match a thousand facts each in a billion

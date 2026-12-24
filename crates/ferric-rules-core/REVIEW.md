@@ -17,8 +17,9 @@ regressions, and they rarely show up in a small test.
   FxHash is stable run to run, so this does not show up as flakiness. It shows
   up after a snapshot restore, which rebuilds maps, and after slot reuse. Both
   break the `docs/snapshots.md` promise that a restore preserves later rule
-  behaviour. The established pattern: `remove_cascade` may return its results in
-  any order, and `rete/retract.rs` then sorts them by explicit keys.
+  behaviour. The established pattern: `collect_subtree` may list tokens in any
+  order, and `rete/retract.rs` then sorts what they release by explicit keys
+  (`TransitionKey`).
 
 - **Indexed and scan paths agree.** `collect_candidate_facts` and
   `collect_candidate_parent_tokens` (`rete.rs`) switch to a hash index at
