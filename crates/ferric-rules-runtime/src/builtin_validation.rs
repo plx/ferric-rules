@@ -356,6 +356,7 @@ pub(crate) fn validate_call(call: &FunctionCall) -> Result<(), String> {
         ("assert", None) => Some("assert command"),
         ("bind", Some(ActionExpr::Variable(..) | ActionExpr::GlobalVariable(..))) => None,
         ("bind", _) => Some("bind function"),
+        ("return", _) if call.args.len() > 1 => Some("return function"),
         _ => None,
     };
     if let Some(form) = malformed {
@@ -386,34 +387,30 @@ pub(crate) fn validate_call(call: &FunctionCall) -> Result<(), String> {
     Ok(())
 }
 
-/// Check the operands of an iteration form: the bounds of a `loop-for-count`
-/// and the list of a `progn$` or `foreach`.
+/// The first operand of an iteration form that cannot have the type it needs: a
+/// bound of a `loop-for-count`, or the list of a `progn$` or `foreach`.
+pub(crate) fn rejected_iteration_operand(expression: &ActionExpr) -> Option<&ActionExpr> {
+    match expression {
+        ActionExpr::LoopForCount { start, end, .. } => [start, end]
+            .into_iter()
+            .find(|bound| !can_satisfy(bound, b'i'))
+            .map(|bound| &**bound),
+        ActionExpr::Progn { list_expr, .. } if !can_satisfy(list_expr, b'm') => Some(list_expr),
+        _ => None,
+    }
+}
+
+/// Check the operands of an iteration form.
 pub(crate) fn validate_iteration(expression: &ActionExpr) -> Result<(), (Span, String)> {
-    let (span, form, operands, restriction) = match expression {
-        ActionExpr::LoopForCount {
-            start, end, span, ..
-        } => (span, "loop-for-count", vec![start, end], b'i'),
-        ActionExpr::Progn {
-            list_expr,
-            span,
-            foreach,
-            ..
-        } => (
-            span,
-            ferric_rules_parser::field_loop_name(*foreach),
-            vec![list_expr],
-            b'm',
-        ),
-        _ => return Ok(()),
-    };
-    if operands
-        .into_iter()
-        .all(|operand| can_satisfy(operand, restriction))
-    {
+    if rejected_iteration_operand(expression).is_none() {
         return Ok(());
     }
+    let (form, restriction) = match expression {
+        ActionExpr::Progn { foreach, .. } => (ferric_rules_parser::field_loop_name(*foreach), b'm'),
+        _ => ("loop-for-count", b'i'),
+    };
     Err((
-        *span,
+        crate::fact_initializer::expression_span(expression),
         format!(
             "[PRNTUTIL2] Syntax Error: Check appropriate syntax for {form}, which expects {}",
             type_description(restriction)

@@ -198,6 +198,10 @@ impl ModuleRegistry {
         self.modules.get(&id)
     }
 
+    pub(crate) fn get_mut(&mut self, id: ModuleId) -> Option<&mut RuntimeModule> {
+        self.modules.get_mut(&id)
+    }
+
     /// Get a module's ID by name.
     #[must_use]
     pub fn get_by_name(&self, name: &str) -> Option<ModuleId> {

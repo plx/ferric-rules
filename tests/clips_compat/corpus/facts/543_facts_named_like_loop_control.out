@@ -1,0 +1,3 @@
+slots 6 ()
+slots 5 (1 2)
+return 1

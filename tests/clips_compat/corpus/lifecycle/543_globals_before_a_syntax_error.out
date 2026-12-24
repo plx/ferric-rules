@@ -1,0 +1,29 @@
+say 1
+say 2
+
+[EXPRNPSR2] Expected a constant, variable, or expression.
+
+ERROR:
+(defglobal MAIN ?*c* = (+ (say 3) (if )
+12(a b)
+say 5
+
+[EXPRNPSR1] A function name must be a symbol
+
+ERROR:
+(defrule MAIN::bad
+   (declare (salience (say 5)))
+   (x 1)
+   =>
+   (say 6)
+   ()
+say 7
+say 8
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for range attribute.
+
+ERROR:
+(deftemplate MAIN::bad
+   (slot a (default (say 7)))
+   (slot b (default (say 8)) (range )
+(initial-fact x)

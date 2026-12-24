@@ -20,10 +20,11 @@ use ferric_rules_core::{
     SlotIndex, Symbol, Value,
 };
 use ferric_rules_parser::{
-    interpret_constructs, interpret_constructs_with, parse_sexprs, parse_sexprs_at, ActionExpr,
-    Atom, Constraint, Construct, FileId, FunctionCall, FunctionConstruct, GenericConstruct,
-    GlobalConstruct, InterpretError, InterpreterConfig, LiteralKind, MethodConstruct,
-    ModuleConstruct, ParseError, ParseErrorKind, Pattern, RuleConstruct, SExpr, SlotType, Span,
+    interpret_construct_before, interpret_constructs, interpret_constructs_with, parse_sexprs,
+    parse_sexprs_at, ActionExpr, Atom, Constraint, Construct, DefaultValue, FactBody,
+    FactsConstruct, FileId, FunctionCall, FunctionConstruct, GenericConstruct, GlobalConstruct,
+    InterpretError, InterpreterConfig, LiteralKind, MethodConstruct, ModuleConstruct, ParseError,
+    ParseErrorKind, Pattern, RuleConstruct, SExpr, SlotDefinition, SlotType, Span,
     TemplateConstruct,
 };
 
@@ -38,6 +39,7 @@ use crate::functions::{
 use crate::pattern_path::{FieldPlacement, PatternSlot};
 use crate::query_identity::QueryNames;
 use crate::query_source_order::Source;
+use crate::slot_constraints::RuntimeSlotConstraints;
 use crate::templates::RegisteredTemplate;
 use crate::tracing_support::{ferric_event, ferric_span};
 use crate::variable_validation::{variable_name, CheckedReads, InvalidBody};
@@ -363,6 +365,14 @@ fn construct_keyword(form: &SExpr) -> Option<&str> {
             | "defmethod"
     )
     .then_some(keyword)
+}
+
+/// The expressions of a default that the engine evaluates.
+fn default_expressions(slot: &SlotDefinition) -> &[ActionExpr] {
+    match &slot.default {
+        Some(DefaultValue::Expressions(default) | DefaultValue::Dynamic(default)) => default,
+        _ => &[],
+    }
 }
 
 /// A deffunction form's name and parameters, if both are valid. The body is
@@ -1288,7 +1298,10 @@ impl Engine {
         // error in a later fact asserts nothing.
         let prepared = match self.interpret_expression(form, module) {
             Ok(command) => self.reading(Source::Command(&command), module, prepare),
-            Err(_) => prepare(self),
+            Err(error) => {
+                self.declare_rejected_expression(form, &error, module, true);
+                prepare(self)
+            }
         }?;
         self.assert_prepared(&prepared, module, result)
     }
@@ -1305,13 +1318,20 @@ impl Engine {
             )
         };
         if let Some(error) = interpreted.errors.into_iter().next() {
+            self.load_part(form, &error, load)?;
             return Err(LoadError::Interpret(error));
         }
         for construct in interpreted.constructs {
             match construct {
                 Construct::Rule(rule) => self.load_rule(rule, load)?,
                 Construct::Template(template) => self.load_template(template, load)?,
-                Construct::Facts(facts) => self.load_deffacts(&facts)?,
+                Construct::Facts(facts) => {
+                    if let Some(error) = self.rejected_ordered_field(form, &facts) {
+                        self.load_part(form, &error, load)?;
+                        return Err(LoadError::Interpret(error));
+                    }
+                    self.load_deffacts(&facts)?;
+                }
                 Construct::Function(function) => self.load_function(function, load)?,
                 Construct::Global(global) => {
                     self.process_global_construct(&global)?;
@@ -1324,6 +1344,130 @@ impl Engine {
                 Construct::Generic(generic) => self.load_generic(generic, load)?,
                 Construct::Method(method) => self.load_method(method, load)?,
             }
+        }
+        Ok(())
+    }
+
+    /// The error in a field of an ordered fact that the parser took for a slot. The
+    /// name of a slot can be that of a special form, whose rules a slot need not
+    /// follow.
+    fn rejected_ordered_field(
+        &self,
+        form: &SExpr,
+        facts: &FactsConstruct,
+    ) -> Option<InterpretError> {
+        let module = self.module_registry.current_module();
+        let is_template = |name: &str| self.resolve_template_id(name, module).is_ok();
+        let taken_for_slot = facts.facts.iter().any(|fact| match fact {
+            FactBody::Template(fact) => {
+                let mut fields = fact.slot_values.iter();
+                fields.any(|field| field.ordered_expression.is_none())
+                    && !is_template(&fact.template)
+            }
+            FactBody::Ordered(_) => false,
+        });
+        if !taken_for_slot {
+            return None;
+        }
+        let facts = form.as_list()?.iter().filter_map(SExpr::as_list);
+        facts
+            .filter(|fact| {
+                let name = fact.first().and_then(SExpr::as_symbol);
+                name.is_some_and(|name| !is_template(name))
+            })
+            .flat_map(|fact| &fact[1..])
+            .filter(|field| field.as_list().is_some())
+            .find_map(|field| self.interpret_expression(field, module).err())
+    }
+
+    /// Take in the part of a construct that comes before `error`, which the parser
+    /// reports for it. As in CLIPS, the relations in it are declared, its globals
+    /// are defined, and its salience and static defaults are evaluated. An error
+    /// there is the first.
+    fn load_part(
+        &mut self,
+        form: &SExpr,
+        error: &InterpretError,
+        load: &mut SourceLoad<'_>,
+    ) -> Result<(), LoadError> {
+        let module = self.module_registry.current_module();
+        let part = interpret_construct_before(form, error, &|name| {
+            self.resolve_template_id(name, module).is_ok()
+        });
+        let Some((construct, end)) = part else {
+            return Ok(());
+        };
+        let is_cut_off = |expression: &ActionExpr| {
+            crate::fact_initializer::expression_span(expression)
+                .end
+                .offset
+                > end
+        };
+        match construct {
+            Construct::Rule(mut rule) => match &rule.salience_expression {
+                Some(salience) if is_cut_off(salience) => {
+                    let salience = std::slice::from_ref(salience);
+                    self.declare_part(Source::Expressions(salience), module, end);
+                }
+                _ => {
+                    self.evaluate_rule_salience(&mut rule, module)?;
+                    self.declare_part(Source::Rule(&rule), module, end);
+                }
+            },
+            Construct::Facts(facts) => {
+                self.declare_part(Source::Facts(&facts.facts), module, end);
+            }
+            Construct::Function(mut function) => {
+                function.name = Self::construct_local_name(&function.name);
+                crate::callable_names::validate_deffunction_name(&function.name, &function.span)?;
+                let function = CallableDefinition::Function(Box::new(function));
+                self.declare_part(Source::Callable(&function), module, end);
+            }
+            Construct::Method(mut method) => {
+                method.name = Self::construct_local_name(&method.name);
+                let head = Self::validate_method_head(&method);
+                let method = CallableDefinition::Method(Box::new(method));
+                self.declare_part(Source::Callable(&method), module, end);
+                head?;
+            }
+            Construct::Global(mut global) => {
+                let read = global
+                    .globals
+                    .partition_point(|global| !is_cut_off(&global.value));
+                let cut_off = global.globals.split_off(read);
+                self.process_global_construct(&global)?;
+                if let [global] = &cut_off[..] {
+                    let value = std::slice::from_ref(&global.value);
+                    let module = self.module_registry.current_module();
+                    self.declare_part(Source::Expressions(value), module, end);
+                }
+            }
+            Construct::Template(mut template) => {
+                // CLIPS compares the attributes of a slot at its end, but evaluates a
+                // static default at the end of the attribute. One that has not been
+                // read to its end is a dynamic default here.
+                let read = template
+                    .slots
+                    .partition_point(|slot| slot.span.end.offset <= end);
+                let cut_off = template.slots.split_off(read);
+                let (registered, existing) = self.prepare_template(&template, &mut load.result)?;
+                if let [slot] = &cut_off[..] {
+                    Self::check_new_slot(&registered, slot)?;
+                    let default = default_expressions(slot);
+                    if default.iter().any(is_cut_off) {
+                        self.declare_part(Source::Expressions(default), module, end);
+                    } else if !default.is_empty() {
+                        self.template_slot_default(
+                            slot,
+                            &RuntimeSlotConstraints::default(),
+                            module,
+                            existing,
+                            &mut load.result,
+                        )?;
+                    }
+                }
+            }
+            Construct::Module(_) | Construct::Generic(_) => {}
         }
         Ok(())
     }
@@ -1397,10 +1541,7 @@ impl Engine {
         Ok(())
     }
 
-    fn load_deffacts(
-        &mut self,
-        facts: &ferric_rules_parser::FactsConstruct,
-    ) -> Result<(), LoadError> {
+    fn load_deffacts(&mut self, facts: &FactsConstruct) -> Result<(), LoadError> {
         // Loading only registers the definition; reset asserts its facts.
         self.process_deffacts_construct(facts)
     }
@@ -1457,14 +1598,10 @@ impl Engine {
         Ok(())
     }
 
-    fn load_method(
-        &mut self,
-        mut method: MethodConstruct,
-        load: &mut SourceLoad<'_>,
-    ) -> Result<(), LoadError> {
-        let module = self.module_registry.current_module();
-        let name = Self::construct_local_name(&method.name);
-        crate::callable_names::validate_defmethod_name(&name, &method.span)?;
+    /// Check the name of a method, without a module, and the classes that restrict
+    /// its parameters.
+    fn validate_method_head(method: &MethodConstruct) -> Result<(), LoadError> {
+        crate::callable_names::validate_defmethod_name(&method.name, &method.span)?;
         let restrictions = method
             .parameters
             .iter()
@@ -1474,9 +1611,24 @@ impl Engine {
             crate::evaluator::validate_restriction_classes(classes)
                 .map_err(|message| Self::compile_error_at(span, &message))?;
         }
+        Ok(())
+    }
+
+    fn load_method(
+        &mut self,
+        mut method: MethodConstruct,
+        load: &mut SourceLoad<'_>,
+    ) -> Result<(), LoadError> {
+        let module = self.module_registry.current_module();
         let written = method.clone();
-        method.name = name;
+        method.name = Self::construct_local_name(&method.name);
+        let head = Self::validate_method_head(&method);
         let callable = CallableDefinition::Method(Box::new(method));
+        if let Err(error) = head {
+            // The queries before a class that CLIPS refuses have been read.
+            self.declare_part(Source::Callable(&callable), module, usize::MAX);
+            return Err(error);
+        }
         let declared = self.template_declarations.len();
         self.reading(Source::Callable(&callable), module, |engine| {
             let expressions: Vec<_> = method_queries(&written).chain(&written.body).collect();
@@ -1578,10 +1730,7 @@ impl Engine {
 
     /// Prepare all seed facts before replacing the named definition. Loading
     /// changes metadata only; reset is the sole consumer of these seed facts.
-    fn process_deffacts_construct(
-        &mut self,
-        definition: &ferric_rules_parser::FactsConstruct,
-    ) -> Result<(), LoadError> {
+    fn process_deffacts_construct(&mut self, definition: &FactsConstruct) -> Result<(), LoadError> {
         let name = parse_qualified_name(&definition.name).map_err(LoadError::Compile)?;
         let module = self.module_registry.current_module();
         let name = name.local_name().to_string();
@@ -1903,13 +2052,12 @@ impl Engine {
     /// and redefinable.
     fn template_slot_default(
         &mut self,
-        slot: &ferric_rules_parser::SlotDefinition,
-        constraints: &crate::slot_constraints::RuntimeSlotConstraints,
+        slot: &SlotDefinition,
+        constraints: &RuntimeSlotConstraints,
         module: crate::modules::ModuleId,
         redefining: Option<ferric_rules_core::TemplateId>,
         result: &mut LoadResult,
     ) -> Result<(Value, Option<crate::templates::DynamicSlotDefault>), LoadError> {
-        use ferric_rules_parser::DefaultValue;
         let reject_self_reference = |engine: &Self, compiled: &[crate::evaluator::RuntimeExpr]| {
             if redefining
                 .is_some_and(|id| engine.runtime_expressions_use_template(compiled, module, id))
@@ -1980,7 +2128,7 @@ impl Engine {
 
     fn check_new_slot(
         template: &RegisteredTemplate,
-        slot: &ferric_rules_parser::SlotDefinition,
+        slot: &SlotDefinition,
     ) -> Result<(), LoadError> {
         if template.slot_index(&slot.name).is_none() {
             return Ok(());
@@ -1994,12 +2142,14 @@ impl Engine {
         ))
     }
 
-    /// Install a validated new template or replace an unused definition in place.
-    fn register_template(
+    /// Check a template and prepare its slots without installing it. Its static
+    /// defaults are evaluated on the way. Also return the unused definition of
+    /// that name, which it can replace.
+    fn prepare_template(
         &mut self,
         template: &TemplateConstruct,
         result: &mut LoadResult,
-    ) -> Result<(), LoadError> {
+    ) -> Result<(RegisteredTemplate, Option<ferric_rules_core::TemplateId>), LoadError> {
         let owning_module = self.module_registry.current_module();
         let local_name = Self::construct_local_name(&template.name);
         let existing = self.template_defined_in(owning_module, &local_name);
@@ -2091,6 +2241,18 @@ impl Engine {
         if existing.is_none() && self.ordered_identity_is_live(&local_name) {
             return Err(Self::ordered_template_conflict(template));
         }
+        Ok((registered, existing))
+    }
+
+    /// Install a validated new template or replace an unused definition in place.
+    fn register_template(
+        &mut self,
+        template: &TemplateConstruct,
+        result: &mut LoadResult,
+    ) -> Result<(), LoadError> {
+        let owning_module = self.module_registry.current_module();
+        let local_name = Self::construct_local_name(&template.name);
+        let (mut registered, existing) = self.prepare_template(template, result)?;
         let template_id = if let Some(id) = existing {
             // The old ID and public spelling remain stable. No fact or compiled
             // construct can observe the new slot layout, and repeated unused

@@ -1,0 +1,8 @@
+
+[EXPRNPSR3] Missing function declaration for nofun.
+FALSE after
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for if function.
+
+[EXPRNPSR2] Expected a constant, variable, or expression.
+(initial-fact a1 a2 b1 b2 c1)

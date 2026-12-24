@@ -208,10 +208,18 @@ impl Engine {
     fn collect_raw_query_events(&self, raw: &SExpr, module: ModuleId, events: &mut Vec<Event>) {
         match self.interpret_expression(raw, module) {
             Ok(expression) => self.collect_expression_query_events(&expression, module, events),
-            Err(error) => events.push(Event {
-                span: error.span,
-                kind: EventKind::InvalidExpression(error),
-            }),
+            Err(error) => {
+                let mut span = error.span;
+                if let Some((part, end)) = self.expression_before(raw, &error, module) {
+                    self.collect_expression_query_events(&part, module, events);
+                    events.retain(|event| event.span.start.offset < end);
+                    span.start.offset = end;
+                }
+                events.push(Event {
+                    span,
+                    kind: EventKind::InvalidExpression(error),
+                });
+            }
         }
     }
 

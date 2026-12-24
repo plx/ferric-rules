@@ -19033,6 +19033,325 @@
         "multislot",
         "default"
       ]
+    },
+    {
+      "path": "procedural/543_switch_cases_without_actions.clp",
+      "level": "boundary",
+      "covers": [
+        "switch",
+        "deffunction",
+        "defrule",
+        "test-ce",
+        "eval"
+      ]
+    },
+    {
+      "path": "procedural/543_case_after_default_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "switch",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/543_second_default_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "switch",
+        "defrule",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/543_nested_case_after_default_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "switch",
+        "defrule",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "stdlib/543_integer_arguments_cut_floats.clp",
+      "level": "boundary",
+      "covers": [
+        "evenp",
+        "oddp",
+        "str-compare",
+        "sub-string",
+        "subseq$",
+        "nth$",
+        "insert$",
+        "delete$",
+        "replace$",
+        "loop-for-count",
+        "format",
+        "deffunction",
+        "float"
+      ]
+    },
+    {
+      "path": "stdlib/543_integer_arguments_cut_floats_state.clp",
+      "level": "boundary",
+      "covers": [
+        "setgen",
+        "gensym",
+        "seed",
+        "random",
+        "call-specific-method",
+        "facts",
+        "run",
+        "deffunction",
+        "float"
+      ]
+    },
+    {
+      "path": "facts/543_return_in_deffacts_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "return",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/543_nested_return_in_deffacts_slot_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "deftemplate",
+        "return",
+        "if",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "facts/543_facts_named_like_loop_control.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "deftemplate",
+        "return",
+        "break",
+        "ordered-fact",
+        "assert"
+      ]
+    },
+    {
+      "path": "procedural/543_return_with_two_values_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "return",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/543_main_imports_from_itself.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "defglobal",
+        "deffunction",
+        "fact-query"
+      ],
+      "resets": 2
+    },
+    {
+      "path": "modules/543_main_imports_what_another_module_has.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "deffunction"
+      ]
+    },
+    {
+      "path": "modules/543_main_imports_before_its_export_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/543_main_imports_undefined_from_itself_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/543_module_imports_from_itself_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/543_relations_before_a_syntax_error.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "defrule",
+        "deffunction",
+        "defmethod",
+        "deffacts",
+        "fact-query",
+        "ordered-fact",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(defrule bad (zork 1) => (assert (blik 2)) (if))",
+        "(defrule ok => (do-for-all-facts ((?f zork)) TRUE (printout t never)) (printout t fine crlf))",
+        "(reset)",
+        "(run)",
+        "(defrule bad (not (and (r1 1) (r2 ?x&:(progn (assert (r3 1)) (while)))) (r4 1)) =>)",
+        "(defrule bad (s1 1) (test (or (assert (s2 1)) (if (assert (s3 1)) (assert (s4 1))))) =>)",
+        "(deffunction bad () (while (assert (t1 1)) do (break) (assert (t2 1)) () (assert (t3 1))))",
+        "(deffunction bad () (switch 1 (default (assert (u1 1))) (case 1 then (assert (u2 1)))))",
+        "(deffunction bad () (loop-for-count (?i (progn (assert (v1 1)) 2) 3 (assert (v2 1)))))",
+        "(defmethod bad ((?x INTEGER (any-factp ((?f item)) (assert (w1 1)) (assert (w2 1))))) (assert (w3 1)))",
+        "(deffacts bad (x1 1) (x2 (assert (x3 1)) (progn$ (?i))) (x4 1))",
+        "(assert (y1 (assert (item (m (assert (y2 1)) ())))) (y3 1))",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
+    },
+    {
+      "path": "modules/543_relations_before_an_earlier_error.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "defrule",
+        "deffunction",
+        "ordered-fact",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(defrule bad (a1 1) => (assert (a2 1)) (nofun (assert (a3 1))) (if))",
+        "(deffunction bad () (assert (b1 1)) (one) (assert (b2 1)) (while))",
+        "(deffunction bad () (assert (c1 1)) (break) (assert (c2 1)) ())",
+        "(deffunction one (?x ?x) (assert (d1 1)))",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
+    },
+    {
+      "path": "lifecycle/543_globals_before_a_syntax_error.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "deftemplate",
+        "default",
+        "salience",
+        "printout",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(defglobal ?*a* = (say 1) ?*b* = (say 2) ?*c* = (+ (say 3) (if)) ?*d* = (say 4))",
+        "(printout t ?*a* ?*b* (get-defglobal-list) crlf)",
+        "(defrule bad (declare (salience (say 5))) (x 1) => (say 6) ())",
+        "(deftemplate bad (slot a (default (say 7))) (slot b (default (say 8)) (range)) (slot c (default (say 9))))",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
+    },
+    {
+      "path": "facts/543_assert_string_errors_before_a_syntax_error.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "eval",
+        "ordered-fact",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(printout t (assert-string \"(a1 (assert (a2 1)) (nofun) (if x))\") \" after\" crlf)",
+        "(printout t (assert-string \"(b1 (assert (b2 1)) (if x) (nofun))\") \" after\" crlf)",
+        "(printout t (eval \"(create$ (assert (c1 1)) (if) (assert (c2 1)))\") \" after\" crlf)",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
+    },
+    {
+      "path": "lifecycle/543_defaults_before_a_syntax_error.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "default",
+        "defrule",
+        "ordered-fact",
+        "printout",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "commands": [
+        "(deftemplate order (multislot tags (default (assert (audit created)) (if))))",
+        "(run)",
+        "(deftemplate order (slot id (default (assert (audit numbered)))) (multislot tags (default (assert (audit tagged)) (if))))",
+        "(run)",
+        "(deftemplate bad (multislot b (default (say 1) (say 2) (if))) (slot c (default (say 3))))",
+        "(deftemplate bad (slot a (default (say 4))) (multislot b (default (say 5) ?NONE)))",
+        "(deftemplate bad (multislot b (default (say 6) (say (while)))))",
+        "(deftemplate bad (multislot b (default (say 7) ())))",
+        "(deftemplate bad (slot b (default (say 8)) (type SYMBOL) (range)))",
+        "(deftemplate bad (multislot b (default-dynamic (say 9)) (default (say 10))))",
+        "(facts)"
+      ]
+    },
+    {
+      "path": "generics/543_queries_before_a_refused_class.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "deftemplate",
+        "fact-query",
+        "ordered-fact",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(defmethod area ((?s SYMBOL (> (length$ (create$ (assert (shape 1)))) 0)) (?k CIRCLE)) (if))",
+        "(defrule use => (do-for-all-facts ((?f shape)) TRUE (printout t never)) (printout t fine crlf))",
+        "(reset)",
+        "(run)",
+        "(defmethod bad ((?x INTEGER (assert (r1 1))) (?y NOCLASS (assert (r2 1)))) (assert (r3 1)))",
+        "(defmethod bad ((?x INTEGER (assert (s1 1))) (?y INTEGER INTEGER (assert (s2 1)))) (assert (s3 1)))",
+        "(defmethod bad ((?x INTEGER (assert (t1 1))) (?y NUMBER INTEGER (assert (t2 1)))) (assert (t3 1)))",
+        "(defmethod bad (?x (?y (assert (u1 1))) ($?z NOCLASS (assert (u2 1)))) (assert (u3 1)))",
+        "(defmethod bad ((?x NOCLASS (assert (v1 1))) (?y INTEGER (assert (v2 1)))) (if))",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
     }
   ]
 }

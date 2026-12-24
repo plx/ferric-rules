@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1761
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1782
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -282,7 +282,7 @@ round-trips.
 As in CLIPS, each top-level form takes effect before the next one is read,
 whether one `load_str` call supplies them all or each has its own. An assertion
 runs before the next form, a rule is installed before the next form, and a
-rejected form affects no other. Static slot defaults, defglobal initializers and
+rejected form does not stop the ones after it. Static slot defaults, defglobal initializers and
 salience expressions therefore see exactly what precedes them, including the
 effects of earlier assertions, and an assertion, deffacts definition,
 initializer, default or salience expression that calls a function defined later
@@ -291,6 +291,16 @@ except to read it in a deffacts field or a dynamic default, which happens only
 when a fact is made. Each form belongs to the module that is current at its
 position, which a `defmodule` or a
 [module-qualified construct name](#module-qualified-names) selects.
+
+Of a rejected form, what comes before the first error counts, as in CLIPS, also if
+it is a syntax error. The ordered relations named there stay declared, so that a
+later fact query can name them, the globals stay defined, and the salience of a
+rule and the static defaults of a deftemplate have been evaluated, except a default
+with the error among its values. Known difference: CLIPS reads all patterns of a
+`not` that has more than one, and all values of a default for a single-field slot,
+before it rejects them; Ferric takes in only the first pattern and none of the
+values. An unbalanced parenthesis or an invalid character rejects the whole source
+instead.
 
 Known difference: CLIPS 6.30 also rejects a deffunction, defmethod or defrule
 that calls a function defined later. Ferric accepts it if a later form of the
@@ -827,7 +837,7 @@ activation order and the blocker history used for future activations.
 | `while` | Conditional loop with `do`, which is optional if a function call follows; returns `FALSE` and shares the configured per-activation action-loop budget |
 | `loop-for-count` | Inclusive count loop with a bare literal, variable, or expression bound, or `(?i end)` / `(?i start end)`, and a `do` as for `while`; returns `FALSE` and shares the configured per-activation action-loop budget |
 | `progn$` / `foreach` | Multifield iteration with element and index binding, or without either as `(progn$ <expression> <action>*)`; there is no `do` keyword, so that a `do` before the actions is a SYMBOL without effect; returns the last body value, `FALSE` for an empty collection, or no value after `break`; a value that is not a multifield is an error |
-| `switch`/`case`/`default` | Multi-branch dispatch; an unmatched value without `default` returns `FALSE`. Two cases with the same expression, such as `1` and `01` but not `1` and `1.0`, are rejected at load (`[PRCDRPSR3]`). To CLIPS, an asserted fact that omits a slot is the same as one that spells out its default; Ferric does not see this if the default is dynamic or empty |
+| `switch`/`case`/`default` | Multi-branch dispatch; an unmatched value without `default` returns `FALSE`, and so does a `case` or `default` without actions. The `default` has to come last. Two cases with the same expression, such as `1` and `01` but not `1` and `1.0`, are rejected at load (`[PRCDRPSR3]`). To CLIPS, an asserted fact that omits a slot is the same as one that spells out its default; Ferric does not see this if the default is dynamic or empty |
 | `break` | Exit the nearest enclosing loop or action fact query and continue after it |
 | `do-for-fact` | Iterate first matching fact |
 | `do-for-all-facts` | Iterate all matching facts |
@@ -1116,8 +1126,8 @@ introspection functions remain unsupported.
   defglobal initializers, in the definition's module. Loading a definition does not
   execute its expressions. A global may be defined after the deffacts, and
   replacing a called function affects the next reset. Template slot
-  expressions run in slot declaration order, as for `assert`. Local variables
-  and unknown calls are rejected during loading.
+  expressions run in slot declaration order, as for `assert`. Local variables,
+  unknown calls and `return` (`[PRCDRPSR2]`) are rejected during loading.
 - As in CLIPS, a definition cannot be replaced while a reset is running. When an
   expression that the reset evaluates tries to, with `build` or `load`, the
   definition stays and `[CSTRCPSR4]` is printed.
@@ -1502,7 +1512,7 @@ the return value; an empty body returns `FALSE`. `(return)` and
 `(return <expression>)` immediately unwind the current deffunction or
 generic-method call; an inner callable's return does not
 unwind its caller. A top-level return is an evaluation error. On a rule RHS,
-`return`, with or without a value, skips the remaining actions and, as in CLIPS,
+`return`, with or without one value, skips the remaining actions and, as in CLIPS,
 removes the topmost entry of the rule's module from the
 [focus stack](#focus-stack).
 
@@ -1818,7 +1828,9 @@ and exports `shown`. The module still does not see `hidden`.
 As in CLIPS, a module can be defined only once: a second `defmodule` for it is
 rejected (`[CSTRCPSR4]`) and changes neither the module nor the current one. Only
 `MAIN` can be defined again, until it has an import or export list, and once more
-after `clear`.
+after `clear`. It can then import from itself what it exports or imports before
+that, as in `(defmodule MAIN (export ?ALL) (import MAIN ?ALL))`, which changes
+nothing.
 
 No module may see two definitions of one name and kind, whether it defines one of
 them, imports them from two modules, or exports one to a module that has the
@@ -2024,6 +2036,11 @@ FLOAT-to-INTEGER conversions (`integer`, the operands of `div`, and `round`,
 whose result is undefined. `round`, `ceiling` and `floor` return an INTEGER
 operand unchanged, so `(ceiling 9007199254740993)` is `9007199254740993`.
 
+An argument that has to be an INTEGER can be a computed FLOAT, as in CLIPS. The
+functions above, `evenp`, `oddp`, `random`, `sub-string`, `nth$` and the like cut
+it in the same way: with `?x` = `2.9`, `(oddp ?x)` is `FALSE` and
+`(sub-string ?x 4 abcdef)` is `"bcd"`. A literal FLOAT there is rejected at load.
+
 Domain errors in `sqrt`, `asin`, `acos`, `acosh`, `atanh`, `log`, `log10`,
 and `**` stop the current run with an `EMATHFUN1` diagnostic. Zero logarithm
 arguments report `EMATHFUN2`; a `tan` asymptote reports `EMATHFUN3`. Following
@@ -2186,8 +2203,7 @@ load error.
 | `sort` | Stable predicate sort of scalar and multifield arguments | `(sort > (create$ 3 1 2))` => `(1 2 3)` |
 
 `nth$` returns `nil` for a position that is zero, negative or past the end.
-Literal FLOAT positions are rejected at load; computed FLOAT positions are
-truncated at runtime, following CLIPS. `member$` returns an INTEGER for a single-field match and a `(start end)`
+`member$` returns an INTEGER for a single-field match and a `(start end)`
 pair for a longer contiguous one: `(member$ (create$ b c) (create$ a b c d))`
 is `(2 3)`.
 

@@ -266,6 +266,10 @@ These used to load, and such rules could fire. CLIPS rejects them too:
 - A `switch` with two cases of one expression (`[PRCDRPSR3]`), an `assert` without a
   fact, a `bind` without a variable (`[PRNTUTIL2]`), and a condition that binds the
   member of a surrounding fact query (`[FACTQPSR3]`).
+- A `switch` with a `case` after its `default` (`[PRNTUTIL2]`). Put the default last. A
+  `case` may now have no actions, as in `(case 1 then)`; it returns `FALSE`.
+- A `return` in a deffacts (`[PRCDRPSR2]`), which made every reset fail, and a
+  `return` with more than one value (`[PRNTUTIL2]`).
 - A pattern or fact `initial-fact` with a field. It used to declare an ordered
   relation.
 - A pattern in which a single-valued slot has to equal a `$?` variable of a
@@ -273,6 +277,11 @@ These used to load, and such rules could fire. CLIPS rejects them too:
 - A module qualifier on the relation of an ordered fact or pattern (`[MODULDEF1]`).
   `(assert (MAIN::item 9))` used to assert a fact that was named `MAIN::item` and that
   a pattern `(item ?)` did not match. Drop the qualifier; ordered facts are global.
+
+A construct or command with a syntax error used to have no effect. As in CLIPS, the
+relations that it names before the error now stay declared, the globals before it
+stay defined, and a salience or static default before it is evaluated. A later
+deftemplate of such a name in another module can then conflict (`[CSTRCPSR3]`).
 
 A rule may now read a local above its `bind`, which was rejected before. In a
 `progn$` or `foreach` over `?x`, a rule's `(bind ?x-index ...)` no longer changes
@@ -283,7 +292,10 @@ used to run the built-in. Where a module sees both a deffunction and a
 defgeneric of one name, a call now runs the defgeneric. Loading no longer looks
 into `(create$ ...)` in a slot: a fragment that violates the slot's constraints
 is reported when the fact is built, so an unused `default-dynamic` or a rule that
-never fires may hold one.
+never fires may hold one. `evenp`, `oddp`, `setgen`, `seed`, `random`,
+`sub-string`, `subseq$`, `insert$`, `delete$`, `replace$` and the index of
+`call-specific-method` take a computed FLOAT and cut it to an INTEGER; it used to
+be a type error.
 
 ## Expression effects and source lifecycle
 
@@ -797,7 +809,8 @@ Snapshots do not contain it.
 `InterpretErrorKind` has new variants: `ReservedName` for a relation or deftemplate
 with the name of a conditional element, `FunctionName` for a call that does not start
 with a symbol, `ExpectedExpression` for an operand that is none, and
-`DuplicateQueryMember`. Exhaustive matches must handle them.
+`DuplicateQueryMember`. Exhaustive matches must handle them. `ModuleConstruct` has a
+new field, `export_spans`, with the place of each export.
 
 `interpret_constructs_with` and `interpret_action_expr_with` take a function that
 tells which names are deftemplates. The lists in an asserted fact of such a name are

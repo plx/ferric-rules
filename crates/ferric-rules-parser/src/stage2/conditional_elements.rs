@@ -41,12 +41,15 @@ pub(super) fn interpret_sequence(
             });
             expressions = &remaining[2..];
         } else {
-            if first.as_symbol() == Some("<-")
-                || remaining.first().and_then(SExpr::as_symbol) == Some("<-")
-            {
+            let arrow = remaining
+                .first()
+                .filter(|next| next.as_symbol() == Some("<-"));
+            if first.as_symbol() == Some("<-") || arrow.is_some() {
+                // A pattern is valid by itself, and any other item is not.
+                let misplaced = arrow.filter(|_| first.as_list().is_some());
                 return Err(InterpretError::expected(
                     "single-field variable before '<-'",
-                    first.span(),
+                    misplaced.unwrap_or(first).span(),
                 ));
             }
             patterns.push(interpret_pattern(first, bindings_allowed)?);

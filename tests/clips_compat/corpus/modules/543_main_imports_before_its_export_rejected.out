@@ -1,0 +1,6 @@
+
+[MODULPSR1] Module MAIN does not export any constructs.
+
+ERROR:
+(defmodule MAIN
+   (import MAIN

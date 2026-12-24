@@ -378,7 +378,7 @@ fn interpret_default(
                 if values.len() != 1 || dynamic {
                     return Err(InterpretError::invalid(
                         "?NONE and ?DERIVE must be the entire static default",
-                        span,
+                        value.span(),
                     ));
                 }
                 return Ok(if name.eq_ignore_ascii_case("NONE") {

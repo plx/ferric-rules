@@ -12,8 +12,11 @@ use std::collections::HashSet;
 use std::fmt;
 
 mod conditional_elements;
+mod read_part;
 mod rule_declarations;
 mod slot_attributes;
+
+pub use read_part::{interpret_action_expr_before, interpret_construct_before};
 
 // ============================================================================
 // Pattern types for rule LHS
@@ -646,6 +649,8 @@ pub struct ModuleConstruct {
     pub comment: Option<String>,
     /// Export specifications.
     pub exports: Vec<ModuleSpec>,
+    /// Where each of the `exports` is.
+    pub export_spans: Vec<Span>,
     /// Import specifications.
     pub imports: Vec<ImportSpec>,
 }
@@ -1455,6 +1460,7 @@ fn interpret_module(elements: &[SExpr], span: Span) -> Result<ModuleConstruct, I
     let comment = parse_optional_comment(elements, &mut idx);
 
     let mut exports = Vec::new();
+    let mut export_spans = Vec::new();
     let mut imports = Vec::new();
 
     // Process remaining elements — each should be a list starting with "export" or "import"
@@ -1481,6 +1487,7 @@ fn interpret_module(elements: &[SExpr], span: Span) -> Result<ModuleConstruct, I
             "export" => {
                 let spec = interpret_module_spec(&spec_list[1..], "export", elements[idx].span())?;
                 exports.push(spec);
+                export_spans.push(elements[idx].span());
             }
             "import" => {
                 let import = interpret_import_spec(&spec_list[1..], elements[idx].span())?;
@@ -1504,6 +1511,7 @@ fn interpret_module(elements: &[SExpr], span: Span) -> Result<ModuleConstruct, I
         span,
         comment,
         exports,
+        export_spans,
         imports,
     })
 }
@@ -1823,12 +1831,17 @@ fn interpret_method_parameter(
     }
     let mut type_restrictions = Vec::new();
     let mut query = None;
-    for (index, restriction) in restriction_list[1..].iter().enumerate() {
+    for restriction in &restriction_list[1..] {
+        if query.is_some() {
+            return Err(InterpretError::invalid(
+                "[GENRCPSR10] Query must be last in parameter restriction.",
+                restriction.span(),
+            ));
+        }
         if let Some(name) = restriction.as_symbol() {
             type_restrictions.push(name.to_owned());
-        } else if (restriction.as_list().is_some()
-            || matches!(restriction.as_atom(), Some(Atom::GlobalVar(_))))
-            && index + 2 == restriction_list.len()
+        } else if restriction.as_list().is_some()
+            || matches!(restriction.as_atom(), Some(Atom::GlobalVar(_)))
         {
             // CLIPS also accepts a global variable as the query, re-read at
             // each dispatch.
@@ -2783,22 +2796,18 @@ fn interpret_if_expr(
         .ok_or_else(|| InterpretError::missing_operand("condition in (if ...)", span))?;
     let condition = interpret_action_expr_inner(condition, templates)?;
 
-    // Find `then` keyword.
-    let then_pos = rest
-        .iter()
-        .position(|e| e.as_symbol() == Some("then"))
-        .ok_or_else(|| InterpretError::missing("then keyword in (if ... then ...)", span))?;
-
     // There must be exactly one complete expression before `then`.
-    if then_pos != 0 {
-        return Err(InterpretError::invalid(
-            "expected 'then' immediately after the if-condition",
-            span,
+    let (then, branches) = rest
+        .split_first()
+        .ok_or_else(|| InterpretError::missing("then keyword in (if ... then ...)", span))?;
+    if then.as_symbol() != Some("then") {
+        return Err(InterpretError::expected(
+            "'then' immediately after the if-condition",
+            then.span(),
         ));
     }
 
     // Elements after `then` until `else` (or end) are the then-branch actions.
-    let branches = &rest[1..];
     let else_pos = branches
         .iter()
         .position(|e| e.as_symbol() == Some("else"))
@@ -2836,10 +2845,16 @@ fn interpret_loop_body(
     let body = match rest {
         [first, body @ ..] if first.as_symbol() == Some("do") => body,
         [SExpr::List(..), ..] => rest,
-        _ => {
+        [] => {
+            return Err(InterpretError::missing(
+                &format!("`do` or an action in parentheses in ({name} ...)"),
+                span,
+            ));
+        }
+        [other, ..] => {
             return Err(InterpretError::expected(
                 &format!("`do` or an action in parentheses in ({name} ...)"),
-                rest.first().map_or(span, SExpr::span),
+                other.span(),
             ));
         }
     };
@@ -2868,7 +2883,8 @@ fn interpret_while_expr(
     })
 }
 
-/// Interpret a CLIPS `(switch <expr> (case <value> then <action>*) ... [(default <action>*)])` form.
+/// Interpret a CLIPS `(switch <expr> (case <value> then <action>*)* [(default <action>*)])` form.
+/// No clause can follow the `default`.
 ///
 /// `rest` is the elements after the `switch` keyword.
 fn interpret_switch_expr(
@@ -2897,39 +2913,37 @@ fn interpret_switch_expr(
         }
 
         match clause_list[0].as_symbol() {
+            Some("case" | "default") if default.is_some() => {
+                return Err(InterpretError::invalid(
+                    "clause after the default clause in switch",
+                    clause.span(),
+                ));
+            }
             Some("case") => {
                 // (case <value> then <action>*)
-                if clause_list.len() == 1 {
+                let [value, rest @ ..] = &clause_list[1..] else {
                     return Err(InterpretError::missing_operand(
                         "value in case clause",
                         clause.span(),
                     ));
-                }
-                if clause_list.len() < 4 {
+                };
+                let case_value = interpret_action_expr_inner(value, templates)?;
+                let [then, actions @ ..] = rest else {
                     return Err(InterpretError::missing(
-                        "value and 'then' keyword in case clause",
+                        "'then' keyword in case clause",
                         clause.span(),
                     ));
-                }
-                let case_value = interpret_action_expr_inner(&clause_list[1], templates)?;
-
-                // Find 'then' keyword
-                if clause_list[2].as_symbol() != Some("then") {
+                };
+                if then.as_symbol() != Some("then") {
                     return Err(InterpretError::expected(
                         "'then' keyword after case value",
-                        clause_list[2].span(),
+                        then.span(),
                     ));
                 }
-                let actions = interpret_action_expr_sequence(&clause_list[3..], templates)?;
+                let actions = interpret_action_expr_sequence(actions, templates)?;
                 cases.push((case_value, actions));
             }
             Some("default") => {
-                if default.is_some() {
-                    return Err(InterpretError::invalid(
-                        "duplicate default clause in switch",
-                        clause.span(),
-                    ));
-                }
                 let actions = interpret_action_expr_sequence(&clause_list[1..], templates)?;
                 default = Some(actions);
             }
@@ -2999,10 +3013,10 @@ fn interpret_loop_for_count_expr(
                 interpret_action_expr_inner(end, templates)?,
             )
         }
-        Some(_) => {
+        Some((_, [_, _, extra, ..])) => {
             return Err(InterpretError::invalid(
                 "loop-for-count spec must be (?var end) or (?var start end)",
-                rest[0].span(),
+                extra.span(),
             ));
         }
         None => (
@@ -3479,8 +3493,15 @@ fn interpret_fact_body(expr: &SExpr, templates: Templates<'_>) -> Result<FactBod
         // themselves, such as the variable specification in loop-for-count.
         // If slot parsing fails, retain a valid ordered expression instead.
         // A registered template still rejects positional fields in the loader.
+        let is_template = templates(&name);
         interpret_template_fact(name.clone(), &list[1..], expr.span(), templates).or_else(|error| {
-            interpret_ordered_fact(name, &list[1..], expr.span(), templates).map_err(|_| error)
+            interpret_ordered_fact(name, &list[1..], expr.span(), templates).map_err(|ordered| {
+                if is_template {
+                    error
+                } else {
+                    ordered
+                }
+            })
         })
     } else {
         interpret_ordered_fact(name, &list[1..], expr.span(), templates)
@@ -5029,7 +5050,7 @@ mod tests {
             "(if ?f:value extra then yes)",
             "(switch ?f:value extra (default yes))",
             "(switch ?f:value (case ?g:value extra then yes))",
-            "(switch ?f:value (case ?g:value then))",
+            "(switch ?f:value (case ?g:value))",
             "(loop-for-count (?i ?f:start ?f:end extra) do yes)",
             "(loop-for-count ($?i ?f:end) do yes)",
             "(progn$ (?item ?f:items extra) yes)",
@@ -6586,6 +6607,31 @@ mod tests {
         ] {
             let parsed = parse_sexprs(source, file());
             assert!(interpret_action_expr(&parsed.exprs[0]).is_ok(), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_switch_takes_empty_cases_before_one_default() {
+        for (clauses, valid) in [
+            ("", true),
+            ("(case 1 then)", true),
+            ("(case 1 then) (case then then) (default)", true),
+            ("(case 1 then (switch 2 (default) (default)))", false),
+            ("(case)", false),
+            ("(case 1)", false),
+            ("(case 1 2)", false),
+            ("(case 1 2 then)", false),
+            ("(default) (default 1)", false),
+            ("(default 1) (case 1 then 1)", false),
+            ("(default) 1", false),
+        ] {
+            let source = format!("(switch ?x {clauses})");
+            let parsed = parse_sexprs(&source, file());
+            assert_eq!(
+                interpret_action_expr(&parsed.exprs[0]).is_ok(),
+                valid,
+                "{source}"
+            );
         }
     }
 

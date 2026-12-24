@@ -1,0 +1,9 @@
+
+[PRCDRPSR2] The return function is not valid in this context.
+
+ERROR:
+(deffacts MAIN::d
+   (a 1)
+   (t (m 1 (if TRUE
+      then
+      (return
