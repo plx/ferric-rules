@@ -445,7 +445,8 @@ impl Engine {
     ) -> Result<Self, SerializationError> {
         let payload = open_envelope(data, format)?;
         let snapshot: EngineSnapshotOwned = decode(payload, format)?;
-        let engine = snapshot.into_engine();
+        let mut engine = snapshot.into_engine();
+        engine.complete_restored_state()?;
         engine.validate_restored_state()?;
         Ok(engine)
     }
@@ -3407,12 +3408,12 @@ mod tests {
             let found = nodes.iter_mut().find(|it| !it[1][kind].is_null());
             &mut found.unwrap()[1][kind]
         }
+        /// The results of a group that has some, and its open matches.
         fn group(state: &mut serde_json::Value) -> &mut serde_json::Value {
             let groups = &mut state["rete"]["beta"]["ncc_memories"][0]["groups"];
-            let has_results =
-                |it: &&mut serde_json::Value| !it[1]["results"].as_array().unwrap().is_empty();
+            let has_results = |it: &&mut serde_json::Value| !it[0].as_array().unwrap().is_empty();
             let groups = groups.as_array_mut().unwrap();
-            &mut groups.iter_mut().find(has_results).unwrap()[1]
+            groups.iter_mut().find(has_results).unwrap()
         }
         /// The result that holds matches, and those matches.
         fn held(state: &mut serde_json::Value) -> &mut serde_json::Value {
@@ -3457,36 +3458,49 @@ mod tests {
 
         let changes: &[(&str, Change)] = &[
             ("a group whose result is gone", |state| {
-                group(state)["results"].as_array_mut().unwrap().remove(0);
+                group(state)[0].as_array_mut().unwrap().remove(0);
             }),
             ("results in another order", |state| {
-                group(state)["results"].as_array_mut().unwrap().reverse();
+                group(state)[0].as_array_mut().unwrap().reverse();
+            }),
+            ("a result in a group of its own", |state| {
+                let result = group(state)[0].as_array_mut().unwrap().pop();
+                let groups = &mut state["rete"]["beta"]["ncc_memories"][0]["groups"];
+                let groups = groups.as_array_mut().unwrap();
+                groups.push(serde_json::json!([[result], []]));
+            }),
+            ("a result in two groups", |state| {
+                let results = group(state)[0].clone();
+                let groups = &mut state["rete"]["beta"]["ncc_memories"][0]["groups"];
+                let mut groups = groups.as_array_mut().unwrap().iter_mut();
+                let other = groups.find(|it| it[0].as_array().unwrap().is_empty());
+                other.unwrap()[0] = results;
+            }),
+            ("an empty group", |state| {
+                let groups = &mut state["rete"]["beta"]["ncc_memories"][0]["groups"];
+                let groups = groups.as_array_mut().unwrap();
+                groups.push(serde_json::json!([[], []]));
             }),
             ("a match that no result holds", |state| {
                 let held = held(state)[1].as_array_mut().unwrap().remove(0);
-                group(state)["open"] = serde_json::json!([held]);
+                group(state)[1] = serde_json::json!([held]);
             }),
             ("a match that is held and open", |state| {
                 let held = held(state)[1][0].clone();
-                group(state)["open"] = serde_json::json!([held]);
+                group(state)[1] = serde_json::json!([held]);
             }),
             ("a match without its group", |state| {
                 held(state)[1].as_array_mut().unwrap().remove(0);
             }),
             ("a younger result that holds matches", |state| {
-                held(state)[0] = group(state)["results"][1].clone();
+                held(state)[0] = group(state)[0][1].clone();
             }),
             ("a match that holds others", |state| {
                 held(state)[0] = held(state)[1][0].clone();
             }),
-            ("a match kept back without a test CE", |state| {
-                let held = held(state)[1].as_array_mut().unwrap().remove(0);
-                state["rete"]["beta"]["ncc_memories"][0]["barred"] = serde_json::json!([held]);
-            }),
             ("a rank that repeats", |state| {
                 let parents = &mut state["rete"]["beta"]["ncc_memories"][0]["parents"];
-                let rank = parents[0][1]["rank"].clone();
-                parents[1][1]["rank"] = rank;
+                parents[1][1] = parents[0][1].clone();
             }),
             ("ranks without room", |state| {
                 state["rete"]["beta"]["ncc_memories"][0]["next_rank"] = serde_json::json!(u64::MAX);
@@ -3496,30 +3510,18 @@ mod tests {
                 let parents = &mut state["rete"]["beta"]["ncc_memories"][0]["parents"];
                 let parents = parents.as_array_mut().unwrap();
                 let held_parent = parents.iter_mut().find(|it| it[0] == held);
-                held_parent.unwrap()[1]["passed"] = held;
+                held_parent.unwrap()[2] = held;
             }),
             ("an existential group", |state| {
                 node(state, "Ncc")["exists"] = serde_json::json!(true);
             }),
-            ("a group that reads other variables", |state| {
-                node(state, "Ncc")["correlated"] = serde_json::json!([]);
-            }),
-            ("a group that reads an unbound variable", |state| {
-                node(state, "Ncc")["correlated"][0][1] = serde_json::json!(40);
-            }),
-            ("a group that reads a match behind it", |state| {
-                let nodes = state["rete"]["beta"]["nodes"].as_array().unwrap();
-                let joins = nodes.iter().filter(|it| !it[1]["Join"].is_null());
-                let last = joins.max_by_key(|it| it[0].as_u64()).unwrap()[0].clone();
-                node(state, "Ncc")["correlated"][0][0] = last;
+            ("a group that ends before it starts", |state| {
+                let parent = node(state, "Ncc")["parent"].clone();
+                node(state, "NccPartner")["parent"] = parent;
             }),
             ("a join that binds a field twice", |state| {
                 let bindings = node(state, "Join")["bindings"].as_array_mut().unwrap();
                 bindings.push(bindings[0].clone());
-            }),
-            ("a group that reads a variable twice", |state| {
-                let correlated = node(state, "Ncc")["correlated"].as_array_mut().unwrap();
-                correlated.push(correlated[0].clone());
             }),
             ("a rule that reads an unbound variable", |state| {
                 variables(state)[0][1][1] = serde_json::json!(40);
@@ -3609,6 +3611,88 @@ mod tests {
                 "{change}: {:?}",
                 result.err()
             );
+        }
+    }
+
+    /// A snapshot does not store what a group reads of the facts before it. A restored
+    /// engine finds it in the conditions of the group, also before there is any match.
+    #[test]
+    fn restored_groups_know_which_matches_they_concern() {
+        let conditions = [
+            "(a ?x) (not (and (b ?x) (c ?x)))",
+            "(a ?x) (exists (b ?y) (c ?z) (test (eq (+ ?y ?z) (* 2 ?x))))",
+            "(a ?x) (not (and (b ?) (not (and (b ?x) (c ?x)))))",
+            "(a ?x) (not (and (b ?y) (not (and (b ?y) (c ?z&:(evenp (- ?z ?x)))))))",
+            "?f <- (a ?x) (not (and (b ?) (r ?g&:(eq (fact-index ?g) (fact-index ?f)))))",
+            "?f <- (a ?x) (not (and (b ?) (r ?f)))",
+            "(a ?x) (not (and (b ?) (not (c ?x)) (test (> (abs ?x) 1))))",
+            "(a $?m) (not (and (b ?y) (c ?y) (test (member$ ?y ?m))))",
+            "(a $? ?x $?) (b ?x) (not (and (c ?y) (d ?z&:(eq (+ ?y ?z) (+ ?x 0)))))",
+        ];
+        let facts = [
+            "(a 1)", "(a 2)", "(b 1)", "(c 1)", "(b 3)", "(c 3)", "(c 2)", "(d 0)", "(b 2)",
+            "(a 3)",
+        ];
+        for conditions in conditions {
+            let rules = |engine: &mut Engine, names: &[&str]| {
+                for name in names {
+                    // The second one has the same conditions under other names.
+                    let conditions = if *name == "other" {
+                        conditions.replace("?x", "?u").replace("?y", "?v")
+                    } else {
+                        conditions.to_owned()
+                    };
+                    let rule = format!(
+                        "(defrule {name} ?first <- {conditions} =>
+                           (printout t {name} (fact-index ?first) crlf))"
+                    );
+                    let rule = rule.replace("?first <- ?f <- ", "?f <- ");
+                    let rule = if conditions.starts_with("?f") {
+                        rule.replace("?first", "?f")
+                    } else {
+                        rule
+                    };
+                    engine.load_str(&rule).unwrap();
+                }
+            };
+            let act = |mut engine: Engine, save: bool| {
+                for fact in facts {
+                    if save {
+                        engine = alter_state(&engine, |_| ()).unwrap();
+                    }
+                    engine.load_str(&format!("(assert {fact})")).unwrap();
+                }
+                engine
+                    .eval_str(
+                        "(do-for-all-facts ((?a a)) (neq ?a:implied (create$ 2)) (assert (r ?a)))",
+                    )
+                    .unwrap();
+                engine.debug_assert_consistency();
+                engine.run(RunLimit::Unlimited).unwrap();
+                engine
+                    .eval_str("(do-for-fact ((?c c)) TRUE (retract ?c))")
+                    .unwrap();
+                engine.run(RunLimit::Unlimited).unwrap();
+                engine.get_output("t").unwrap_or_default().to_owned()
+            };
+            let engine = |removed: bool| {
+                let mut engine = Engine::new(EngineConfig::utf8());
+                // This one has a test of a group outside of any, so it comes first there.
+                let path = "?f <- (a ?x) (b ?) (r ?g&:(eq (fact-index ?g) (fact-index ?f)))";
+                engine
+                    .load_str(&format!("(defrule path {path} =>)"))
+                    .unwrap();
+                rules(&mut engine, &["one", "other"]);
+                if removed {
+                    engine.eval_str("(undefrule one)").unwrap();
+                }
+                engine
+            };
+            for removed in [false, true] {
+                let expected = act(engine(removed), false);
+                assert!(expected.contains("other"), "{conditions}: {expected}");
+                assert_eq!(act(engine(removed), true), expected, "{conditions}");
+            }
         }
     }
 

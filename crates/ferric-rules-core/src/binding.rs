@@ -5,7 +5,7 @@
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::alpha::SlotIndex;
 use crate::symbol::Symbol;
@@ -262,16 +262,72 @@ pub enum ValueRef {
     /// Symbol, Integer, Float, `ExternalAddress`, Void — no heap alloc needed.
     Inline(Value),
     /// String, Multifield — heap-allocated data, share via Arc.
-    Shared(Arc<Value>),
+    Shared(Arc<SharedValue>),
+}
+
+/// A value that any number of partial matches hold, with its hash once something has
+/// asked for it.
+#[derive(Debug)]
+pub struct SharedValue {
+    value: Value,
+    hash: OnceLock<u64>,
+}
+
+impl SharedValue {
+    #[must_use]
+    pub fn new(value: Value) -> Self {
+        Self {
+            value,
+            hash: OnceLock::new(),
+        }
+    }
+}
+
+impl std::ops::Deref for SharedValue {
+    type Target = Value;
+
+    fn deref(&self) -> &Value {
+        &self.value
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for SharedValue {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.value.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for SharedValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Value::deserialize(deserializer).map(Self::new)
+    }
 }
 
 impl ValueRef {
     /// Wrap a `Value`, choosing inline or shared storage automatically.
     pub fn new(value: Value) -> Self {
         match &value {
-            Value::String(_) | Value::Multifield(_) => Self::Shared(Arc::new(value)),
+            Value::String(_) | Value::Multifield(_) => {
+                Self::Shared(Arc::new(SharedValue::new(value)))
+            }
             _ => Self::Inline(value),
         }
+    }
+
+    /// A hash that agrees with [`Value::structural_eq`]. A shared value goes through its
+    /// contents only for the first one.
+    pub(crate) fn structural_hash(&self) -> u64 {
+        match self {
+            Self::Inline(value) => value.structural_hash(),
+            Self::Shared(shared) => *shared.hash.get_or_init(|| shared.value.structural_hash()),
+        }
+    }
+
+    /// Whether two references are to one shared value, which then need not be compared.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        matches!((self, other), (Self::Shared(a), Self::Shared(b)) if Arc::ptr_eq(a, b))
     }
 }
 

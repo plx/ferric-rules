@@ -2256,16 +2256,11 @@ impl<H: MatchHost> NetworkDrive<H> {
                         self.release_listed_facts(blockers);
                     }
                 }
-                Some(BetaNode::Ncc {
-                    ncc_memory,
-                    correlated,
-                    ..
-                }) => {
+                Some(BetaNode::Ncc { ncc_memory, .. }) => {
                     let memory = *ncc_memory;
-                    let key = ncc::group_key(&self.token_store, token_id, correlated);
                     if let Some(memory) = self.beta.get_ncc_memory_mut(memory) {
                         let listed = limited && memory.has_entered(token_id);
-                        memory.remove_parent(&key, token_id);
+                        memory.remove_parent(token_id);
                         self.release_listed_facts(usize::from(listed));
                     }
                 }
@@ -4842,8 +4837,8 @@ mod tests {
             rete.validate_snapshot(&facts, &symbols).unwrap();
             let ncc = &mut rete.beta.ncc_memories[0];
             assert_eq!(ncc.groups.len(), 2);
-            let keys: Vec<_> = ncc.groups.keys().cloned().collect();
-            let group = ncc.groups.get_mut(&keys[0]).unwrap();
+            let ids: Vec<_> = ncc.groups.keys().collect();
+            let group = ncc.groups.get_mut(ids[0]).unwrap();
             let mut results = group.results.iter().copied();
             let [result, younger] = [0, 1].map(|_| results.next().unwrap());
             drop(results);
@@ -4852,9 +4847,13 @@ mod tests {
             match corruption {
                 // Members of one group in another.
                 0 => {
-                    let [a, b] = [0, 1].map(|index| ncc.groups.remove(&keys[index]).unwrap());
-                    ncc.groups.insert(keys[0].clone(), b);
-                    ncc.groups.insert(keys[1].clone(), a);
+                    let keys = [0, 1].map(|index| ncc.groups[ids[index]].key.clone());
+                    let first: Vec<_> = ncc.groups[ids[0]].results.iter().copied().collect();
+                    ncc.restore_keys::<&'static str>(
+                        |member| Ok(keys[usize::from(first.contains(&member))].clone()),
+                        |key, other| Ok(key == other),
+                    )
+                    .unwrap();
                 }
                 // A match that no result holds.
                 1 => {
@@ -4885,7 +4884,7 @@ mod tests {
                 // A match kept back although there are no test CEs.
                 8 => {
                     held.remove(parents[0]);
-                    ncc.barred.insert(parents[0]);
+                    ncc.parents.get_mut(&parents[0]).unwrap().group = None;
                 }
                 // A match held by a younger result of its group.
                 9 => {
@@ -4895,7 +4894,7 @@ mod tests {
                 // A match held by a result of another group.
                 10 => {
                     held.remove(parents[0]);
-                    let other = ncc.groups[&keys[1]].results.iter().next().unwrap();
+                    let other = ncc.groups[ids[1]].results.iter().next().unwrap();
                     ncc.held.get_mut(other).unwrap().push(parents[0]);
                 }
                 _ => unreachable!(),

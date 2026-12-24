@@ -615,16 +615,24 @@ impl RuleBuild<'_> {
         TestKey::Own(self.rule, conditions.iter().map(|it| it.index).collect())
     }
 
-    /// Where the rule finds those of the variables that hold a field.
+    /// Where the rule finds those of the variables that hold a field, or the address of a
+    /// fact before the current group. The host finds an address itself, but the network
+    /// has to know what the conditions of a group read.
     fn rule_variables(
-        &self,
+        &mut self,
         scope: &Scope,
         variables: impl IntoIterator<Item = Symbol>,
     ) -> RuleVariables {
         let mut fields: Vec<(VarId, BoundField)> = variables
             .into_iter()
             .filter_map(|name| {
-                let field = *scope.variables.get(&name)?;
+                let field = match scope.facts.get(&name) {
+                    Some(&join) if self.groups.iter().any(|it| join.0 <= it.parent.0) => {
+                        self.rete.beta.bind(join, None)
+                    }
+                    Some(_) => return None,
+                    None => *scope.variables.get(&name)?,
+                };
                 Some((self.own_variable(name), field))
             })
             .collect();
@@ -636,7 +644,7 @@ impl RuleBuild<'_> {
     }
 
     /// The rule's own form of what the host evaluates at one place of a node.
-    fn host_tests(&self, conditions: &[&MatchCondition], scope: &Scope) -> Option<HostTests> {
+    fn host_tests(&mut self, conditions: &[&MatchCondition], scope: &Scope) -> Option<HostTests> {
         let read = conditions.iter().flat_map(|it| &it.variables).copied();
         (!conditions.is_empty()).then(|| HostTests {
             owners: vec![TestOwner {

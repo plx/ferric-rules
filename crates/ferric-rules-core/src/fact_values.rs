@@ -11,7 +11,7 @@ use std::sync::{Arc, Weak};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::alpha::{get_slot_value, SlotIndex};
-use crate::binding::ValueRef;
+use crate::binding::{SharedValue, ValueRef};
 use crate::fact::{Fact, FactId};
 use crate::value::Value;
 
@@ -96,7 +96,7 @@ pub(crate) struct FactValues {
 
 #[derive(Default)]
 struct KnownValues {
-    places: HashMap<ValuePlace, Weak<Value>>,
+    places: HashMap<ValuePlace, Weak<SharedValue>>,
     /// How many entries there can be before the useless ones go.
     limit: usize,
 }
@@ -116,7 +116,7 @@ impl FactValues {
             known.places.retain(|_, value| value.strong_count() > 0);
             known.limit = 4.max(2 * known.places.len());
         }
-        let value = Arc::new(found.copy());
+        let value = Arc::new(SharedValue::new(found.copy()));
         known.places.insert(place, Arc::downgrade(&value));
         Some(ValueRef::Shared(value))
     }

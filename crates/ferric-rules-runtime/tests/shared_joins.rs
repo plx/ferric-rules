@@ -2,6 +2,11 @@
 //! that for the same rules under `(watch compilations)`: `=j` for a join that is
 //! shared and `+j` for a new one.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use ferric_rules_core::binding::{SharedValue, ValueRef};
+use ferric_rules_core::{AlphaMemory, AlphaMemoryId};
 use ferric_rules_runtime::{Engine, EngineConfig};
 
 const TEMPLATES: &str = "
@@ -325,26 +330,29 @@ fn a_rule_finds_its_variables_without_the_rules_that_it_shares_with() {
     }
 }
 
-/// How many times partial matches hold a large value, and how many copies there are.
-fn large_values(engine: &Engine) -> (usize, usize) {
-    use ferric_rules_core::{alpha::AlphaMemoryId, binding::ValueRef};
-    use std::collections::HashSet;
-
+/// The strings and multifields that partial matches hold.
+fn shared_values(engine: &Engine) -> Vec<&Arc<SharedValue>> {
     let rete = engine.rete();
     let memories = (0..).map_while(|id| rete.alpha.get_memory(AlphaMemoryId(id)));
-    let facts: HashSet<_> = memories.flat_map(|memory| memory.iter()).collect();
+    let facts: HashSet<_> = memories.flat_map(AlphaMemory::iter).collect();
     let tokens = facts
         .iter()
         .flat_map(|&it| rete.token_store.tokens_containing(it));
     let tokens = tokens.filter_map(|token| rete.token_store.get(token));
-    let held: Vec<_> = tokens
+    tokens
         .flat_map(|token| token.values.iter().flatten())
         .filter_map(|value| match value {
-            ValueRef::Shared(value) => Some(std::sync::Arc::as_ptr(value)),
+            ValueRef::Shared(value) => Some(value),
             ValueRef::Inline(_) => None,
         })
-        .collect();
-    let copies: HashSet<_> = held.iter().collect();
+        .collect()
+}
+
+/// How many times partial matches hold a string or multifield, and how many copies there
+/// are.
+fn large_values(engine: &Engine) -> (usize, usize) {
+    let held = shared_values(engine);
+    let copies: HashSet<_> = held.iter().map(|&value| Arc::as_ptr(value)).collect();
     (held.len(), copies.len())
 }
 
@@ -352,7 +360,8 @@ fn large_values(engine: &Engine) -> (usize, usize) {
 /// large field for each rule, nor for each match of an earlier pattern.
 #[test]
 fn joins_share_one_copy_of_a_large_field() {
-    let numbers = (0..50).map(|it| format!(" {it}")).collect::<String>();
+    let numbers: Vec<_> = (0..50).map(|it| format!(" {it}")).collect();
+    let numbers = numbers.concat();
     let patterns = [
         ("(a ?k $?x)", format!("(a 1{numbers})"), "length$"),
         ("(a $?x ?k)", format!("(a {numbers} 1)"), "length$"),
@@ -414,4 +423,40 @@ fn joins_share_one_copy_of_a_large_field() {
         assert_eq!(large_values(&engine), (8, 1), "{pattern}");
         engine.debug_assert_consistency();
     }
+}
+
+/// A negated or existential group tells matches apart by the values that it reads. It
+/// refers to those of the matches instead of copying them for each rule and match.
+#[test]
+fn groups_refer_to_the_values_that_they_read() {
+    let numbers: Vec<_> = (0..50).map(|it| format!(" {it}")).collect();
+    let numbers = numbers.concat();
+    let mut engine = Engine::new(EngineConfig::utf8());
+    for rule in 0..5 {
+        let group = format!("(and (b ?k ?y) (c{rule} ?y) (test (member$ ?y ?x)))");
+        engine
+            .load_str(&format!("(defrule none{rule} (a ?k $?x) (not {group}) =>)"))
+            .unwrap();
+        engine
+            .load_str(&format!(
+                "(defrule some{rule} (a ?k $?x) (exists {group}) =>)"
+            ))
+            .unwrap();
+    }
+    engine
+        .load_str(&format!("(assert (a 1{numbers}))"))
+        .unwrap();
+    let holders = |engine: &Engine| {
+        let values = shared_values(engine);
+        assert_eq!(values.len(), 1);
+        Arc::strong_count(values[0])
+    };
+    assert_eq!(holders(&engine), 1 + 10, "the match and each group");
+    engine.load_str("(assert (b 1 7) (c0 7) (c1 7))").unwrap();
+    engine.debug_assert_consistency();
+    assert_eq!(
+        holders(&engine),
+        1 + 10,
+        "results join the group of the match"
+    );
 }

@@ -10,7 +10,8 @@ use std::sync::Arc;
 use super::{
     BetaNode, BoundField, MatchHost, NetworkDrive, NodeId, TestOutcome, TokenId, TokenStore,
 };
-use crate::ncc::{NccGroupKey, NccGroupValue, NccMemoryId};
+use crate::ncc::{NccGroupKey, NccMemoryId};
+use crate::token::TokenValues;
 
 /// What a partial match or a result has to agree on to concern one another.
 pub(crate) fn group_key(
@@ -18,24 +19,22 @@ pub(crate) fn group_key(
     token: TokenId,
     correlated: &[BoundField],
 ) -> NccGroupKey {
-    correlated
+    let mut held = tokens.values_of(token).map(TokenValues::cursor);
+    let values = correlated
         .iter()
-        .map(|&field| match tokens.value(token, field) {
-            Some(value) => NccGroupValue::from(&**value),
-            None => NccGroupValue::Nothing,
-        })
-        .collect()
+        .map(|&field| held.as_mut()?.read(field).cloned());
+    values.collect()
 }
 
 /// A result that is gone and has left the partial matches it held.
+#[derive(Clone, Copy)]
 pub(super) struct NccRelease {
     node: NodeId,
-    key: NccGroupKey,
     result: TokenId,
 }
 
 impl<H: MatchHost> NetworkDrive<H> {
-    /// The parts of an NCC node that decide about a token, which can be a partial
+    /// The parts of an NCC node that decide about a token which enters it, a partial
     /// match on its left or a result.
     fn ncc_entry(&self, node: NodeId, token: TokenId) -> Option<(NccMemoryId, bool, NccGroupKey)> {
         let BetaNode::Ncc {
@@ -71,41 +70,41 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) else {
             return;
         };
-        let mut offered = memory.enter(key.clone(), parent);
+        let mut offered = memory.enter(key, parent);
         if !exists {
             // As for a [search](super::search), the test CEs come first at the start of
             // a rule.
             let leading = self.is_leading(node);
             let bars = leading && self.priming;
-            let passes = !leading || self.group_passes(node, &key, parent);
+            let passes = !leading || self.group_passes(node, parent);
             let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) else {
                 return;
             };
             if !passes {
                 if bars {
-                    memory.bar(&key, parent);
+                    memory.bar(parent);
                 }
             } else if let Some(result) = offered {
-                memory.hold(&key, parent, result);
-            } else if leading || self.group_passes(node, &key, parent) {
+                memory.hold(parent, result);
+            } else if leading || self.group_passes(node, parent) {
                 self.pass_on(node, parent);
             }
             return;
         }
         // CLIPS repeats the test CEs after an existential group for each result.
         while let Some(result) = offered {
-            let passes = self.group_passes(node, &key, parent);
+            let passes = self.group_passes(node, parent);
             let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) else {
                 return;
             };
             if passes {
-                memory.hold(&key, parent, result);
+                memory.hold(parent, result);
                 self.pass_on(node, parent);
                 return;
             }
             offered = memory
-                .next_result(&key, result)
-                .filter(|_| memory.is_open(&key, parent));
+                .next_result(result)
+                .filter(|_| memory.is_open(parent));
         }
     }
 
@@ -114,7 +113,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// CLIPS evaluates them again for every result that it offers to a partial
     /// match. That can be seen only if they have an effect, are an error or can
     /// change. If they do nothing but fail, no result is offered any more.
-    fn group_passes(&mut self, node: NodeId, key: &NccGroupKey, parent: TokenId) -> bool {
+    fn group_passes(&mut self, node: NodeId, parent: TokenId) -> bool {
         let Some(BetaNode::Ncc {
             passing: Some(tests),
             ncc_memory,
@@ -127,7 +126,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let outcome = self.test_passing(&tests, node, parent);
         if outcome == TestOutcome::Fail && self.are_fixed(&tests) {
             if let Some(memory) = self.beta.get_ncc_memory_mut(memory) {
-                memory.bar(key, parent);
+                memory.bar(parent);
             }
         }
         outcome.passed()
@@ -164,7 +163,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) else {
             return;
         };
-        let parents = memory.add_result(key.clone(), result);
+        let parents = memory.add_result(key, result);
         if parents.is_empty() && self.is_leading(node) {
             self.test_leading(node);
         }
@@ -172,15 +171,15 @@ impl<H: MatchHost> NetworkDrive<H> {
             // Settling an earlier partial match can remove a later one.
             let open = |drive: &Self| {
                 let memory = drive.beta.get_ncc_memory(memory_id);
-                memory.is_some_and(|memory| memory.is_open(&key, parent))
+                memory.is_some_and(|memory| memory.is_open(parent))
             };
-            if !open(self) || !self.group_passes(node, &key, parent) {
+            if !open(self) || !self.group_passes(node, parent) {
                 continue;
             }
             let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) else {
                 return;
             };
-            memory.hold(&key, parent, result);
+            memory.hold(parent, result);
             if exists {
                 self.pass_on(node, parent);
             } else if let Some(passed) = memory.take_passed(parent) {
@@ -192,20 +191,22 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// Take a result that is about to be removed from the memory of an NCC node.
     /// Returns what it releases if it held partial matches.
     pub(super) fn withdraw_result(&mut self, node: NodeId, result: TokenId) -> Option<NccRelease> {
-        let (memory, _, key) = self.ncc_entry(node, result)?;
-        let limited = self.partial_match_limit.is_some();
+        let BetaNode::Ncc { ncc_memory, .. } = self.beta.get_node(node)? else {
+            return None;
+        };
+        let memory = *ncc_memory;
         let memory = self.beta.get_ncc_memory_mut(memory)?;
         // A late node may not have seen it yet.
-        let listed = limited && memory.has_result(&key, result);
-        let held = memory.remove_result(&key, result);
+        let listed = memory.has_result(result);
+        let held = memory.remove_result(result);
         self.release_listed_facts(usize::from(listed));
-        held.then_some(NccRelease { node, key, result })
+        held.then_some(NccRelease { node, result })
     }
 
     /// Let the next younger result of the group hold the partial matches that a
     /// removed one held, or settle them for good if there is none.
     pub(super) fn settle_release(&mut self, release: NccRelease) {
-        let NccRelease { node, key, result } = release;
+        let NccRelease { node, result } = release;
         let Some(BetaNode::Ncc {
             exists, ncc_memory, ..
         }) = self.beta.get_node(node)
@@ -214,14 +215,14 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let (exists, memory_id) = (*exists, *ncc_memory);
         while let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) {
-            let Some(parent) = memory.release_next(&key, result) else {
+            let Some(parent) = memory.release_next(result) else {
                 return;
             };
             if exists {
                 if let Some(passed) = memory.take_passed(parent) {
                     self.retract_token_cascade(passed);
                 }
-            } else if self.group_passes(node, &key, parent) {
+            } else if self.group_passes(node, parent) {
                 self.pass_on(node, parent);
             }
         }

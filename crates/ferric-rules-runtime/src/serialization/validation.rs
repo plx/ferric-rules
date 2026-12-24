@@ -26,6 +26,13 @@ fn check_expression_depth(depth: usize) -> Result<(), SnapshotValidationError> {
     }
 }
 
+fn invalid_state(error: SnapshotValidationError) -> SerializationError {
+    match error {
+        SnapshotValidationError::InvalidState(message) => SerializationError::InvalidState(message),
+        SnapshotValidationError::LimitExceeded(limit) => SerializationError::LimitExceeded(limit),
+    }
+}
+
 impl Engine {
     fn validate_declaration_names(
         &self,
@@ -52,15 +59,12 @@ impl Engine {
     }
 
     pub(super) fn validate_restored_state(&self) -> Result<(), SerializationError> {
-        self.validate_snapshot_metadata()
-            .map_err(|error| match error {
-                SnapshotValidationError::InvalidState(message) => {
-                    SerializationError::InvalidState(message)
-                }
-                SnapshotValidationError::LimitExceeded(limit) => {
-                    SerializationError::LimitExceeded(limit)
-                }
-            })
+        self.validate_snapshot_metadata().map_err(invalid_state)
+    }
+
+    /// Find what a decoded engine lacks before it can be validated.
+    pub(super) fn complete_restored_state(&mut self) -> Result<(), SerializationError> {
+        self.rete.restore_groups().map_err(invalid_state)
     }
 
     fn validate_snapshot_value(&self, value: &Value) -> Result<(), SnapshotValidationError> {

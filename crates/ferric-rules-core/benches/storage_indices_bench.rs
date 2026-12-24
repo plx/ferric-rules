@@ -12,10 +12,9 @@ use ferric_rules_core::{
     Activation, ActivationId, ActivationSeq, Agenda, AlphaEntryType, AlphaMemory, AlphaMemoryId,
     AlphaNetwork, AtomKey, BetaMemory, BetaMemoryId, BetaNetwork, BoundValues, CompilableCondition,
     CompilablePattern, ConstantTest, ConstantTestType, ExistsMemory, ExistsMemoryId, Fact,
-    FactBase, FactId, NccGroupKey, NccGroupValue, NccMemory, NccMemoryId, NegativeMemory,
-    NegativeMemoryId, NodeId, ReteCompiler, ReteNetwork, RuleId, Salience, SlotIndex,
-    StringEncoding, Symbol, SymbolTable, TemplateId, Timestamp, Token, TokenId, TokenStore, Value,
-    VarMap,
+    FactBase, FactId, NccGroupKey, NccMemory, NccMemoryId, NegativeMemory, NegativeMemoryId,
+    NodeId, ReteCompiler, ReteNetwork, RuleId, Salience, SlotIndex, StringEncoding, Symbol,
+    SymbolTable, TemplateId, Timestamp, Token, TokenId, TokenStore, Value, VarMap,
 };
 use slotmap::SlotMap;
 use smallvec::SmallVec;
@@ -845,7 +844,7 @@ fn bench_beta_negative_memory_store_cycle(c: &mut Criterion) {
 /// The key of the group for a value that the conjunction reads.
 fn ncc_group(value: usize) -> NccGroupKey {
     let value = Value::Integer(i64::try_from(value).unwrap());
-    NccGroupKey::from_iter([NccGroupValue::from(&value)])
+    NccGroupKey::from_iter([Some(ferric_rules_core::binding::ValueRef::new(value))])
 }
 
 fn bench_beta_ncc_memory_store_cycle(c: &mut Criterion) {
@@ -880,12 +879,12 @@ fn bench_beta_ncc_memory_store_cycle(c: &mut Criterion) {
                             memory.set_passed(parent_token_id, passthrough_token_id);
                             black_box(memory.add_result(key(), result_token_id));
                             black_box(memory.take_passed(parent_token_id));
-                            memory.hold(&key(), parent_token_id, result_token_id);
-                            black_box(memory.remove_result(&key(), result_token_id));
-                            while memory.release_next(&key(), result_token_id).is_some() {
+                            memory.hold(parent_token_id, result_token_id);
+                            black_box(memory.remove_result(result_token_id));
+                            while memory.release_next(result_token_id).is_some() {
                                 touched += 1;
                             }
-                            memory.remove_parent(&key(), parent_token_id);
+                            memory.remove_parent(parent_token_id);
                         }
 
                         touched += beta
@@ -1059,26 +1058,24 @@ fn bench_ncc_memory_outer_index_cycle(c: &mut Criterion) {
 
                 let mut total = 0usize;
                 for idx in 0..256 {
-                    let key = ncc_group(idx);
                     let result = token_pool[idx + 256];
-                    for parent in memory.add_result(key.clone(), result) {
-                        memory.hold(&key, parent, result);
+                    for parent in memory.add_result(ncc_group(idx), result) {
+                        memory.hold(parent, result);
                         total += usize::from(memory.take_passed(parent).is_some());
                     }
                 }
                 black_box(total);
 
                 for idx in 0..256 {
-                    let key = ncc_group(idx);
                     let result = token_pool[idx + 256];
-                    black_box(memory.remove_result(&key, result));
-                    while let Some(parent) = memory.release_next(&key, result) {
+                    black_box(memory.remove_result(result));
+                    while let Some(parent) = memory.release_next(result) {
                         black_box(parent);
                     }
                 }
 
-                for (idx, &token_id) in token_pool.iter().take(256).enumerate() {
-                    memory.remove_parent(&ncc_group(idx), token_id);
+                for &token_id in token_pool.iter().take(256) {
+                    memory.remove_parent(token_id);
                 }
 
                 black_box(memory.is_empty());

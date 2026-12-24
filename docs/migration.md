@@ -575,6 +575,10 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
   also records the variables of its rule. A rule has one terminal only.
 - `NccMemory` tracks which result holds which partial match, by the variables that
   they agree on, and has other methods.
+- `ValueRef::Shared` holds a `SharedValue`, which dereferences to the value and keeps its
+  hash. Partial matches share large values of a fact, so the same one can be in several.
+- After decoding a `ReteNetwork`, call `ReteNetwork::restore_groups` before anything else.
+  A snapshot leaves out what groups of conditions read of the facts before them.
 - `MatchHost::is_fixed` is a new method that tells whether the outcome of a
   condition can change. The default, `false`, is always right.
 - The hidden snapshot checks take more: `ReteNetwork::validate_snapshot_rules` and

@@ -50,6 +50,8 @@ pub(crate) use require_eq;
 /// check never overflows.
 pub(crate) const MAX_TOKEN_COUNTER: u64 = u64::MAX / 2;
 
+use std::collections::hash_map::Entry;
+
 use crate::comparison::TestOutcome;
 use crate::fact::{Fact, FactBase};
 use crate::symbol::SymbolTable;
@@ -449,6 +451,31 @@ fn split_cost(sequence: &SequencePattern, tests: &[JoinTest]) -> usize {
         sequence.logical_width() + sequence.segments.len() + tests.len() + 1,
         |cost, test| cost.saturating_add(constant_test_cost(test)),
     )
+}
+
+/// Whether two keys of NCC groups agree, charging for the contents that this reads.
+fn compare_keys(
+    key: &crate::ncc::NccGroupKey,
+    other: &crate::ncc::NccGroupKey,
+    work: &mut Work,
+) -> Result<bool, SnapshotValidationError> {
+    let mut cost = 0;
+    let mut same = |value: &crate::binding::ValueRef, other: &crate::binding::ValueRef| {
+        value.is(other)
+            || compare_values(
+                std::slice::from_ref(value),
+                std::slice::from_ref(other),
+                &mut cost,
+            )
+    };
+    let mut pairs = key.values().iter().zip(other.values());
+    let agree = pairs.all(|pair| match pair {
+        (Some(value), Some(other)) => same(value, other),
+        (None, None) => true,
+        _ => false,
+    });
+    work.spend(cost)?;
+    Ok(agree && key.values().len() == other.values().len())
 }
 
 /// Compare two value lists as [`Value::structural_eq`] does, adding the work to
@@ -2105,9 +2132,11 @@ impl ReteNetwork {
         let mut positions = rustc_hash::FxHashMap::default();
         for (position, result) in arrivals(results, *partner, true).into_iter().enumerate() {
             work.spend(correlated.len() + 1)?;
-            let group = memory.groups.get(&key(result));
+            let group = memory.group_of(result);
+            let group = group.filter(|group| group.results.contains(&result));
+            let group = group.ok_or("NCC result without its group")?;
             require!(
-                group.is_some_and(|group| group.results.contains(&result)),
+                compare_keys(&group.key, &key(result), work)?,
                 "NCC result is not in its group"
             );
             positions.insert(result, position);
@@ -2155,15 +2184,18 @@ impl ReteNetwork {
                 "NCC matches are not in the order of their arrival"
             );
             previous = state.rank;
-            if memory.barred.contains(&owner) {
+            if memory.is_barred(owner) {
                 // Only failed test CEs can keep a match back for good.
                 require!(passing.is_some(), "NCC node has a barred match");
                 continue;
             }
             let group = memory
-                .groups
-                .get(&key(owner))
+                .group_of(owner)
                 .ok_or("match without its NCC group")?;
+            require!(
+                compare_keys(&group.key, &key(owner), work)?,
+                "match is in another NCC group"
+            );
             let holder = holders.get(&owner);
             let held = holder.is_some();
             require!(
@@ -2202,6 +2234,126 @@ impl ReteNetwork {
             .ok_or("missing NCC output memory")?;
         require_eq!(output.len(), passed);
         Ok(())
+    }
+
+    /// Find again what a decoded network lacks: what each negated or existential group
+    /// reads of the facts before it, and the keys of its partial matches and results. The
+    /// other checks need them.
+    #[doc(hidden)]
+    pub fn restore_groups(&mut self) -> Result<(), SnapshotValidationError> {
+        if self.beta.ncc_memories.is_empty() {
+            return Ok(());
+        }
+        let mut work = Work(MAX_VALIDATION_WORK);
+        // The way back through a token has to end.
+        for token in self.token_store.tokens.values() {
+            work.step()?;
+            let Some(parent) = token.parent else { continue };
+            let parent = self.token_store.get(parent);
+            let parent = parent.ok_or("dangling token parent")?;
+            require!(
+                parent.owner_node.0 < token.owner_node.0,
+                "invalid token ancestry"
+            );
+        }
+        let mut known = rustc_hash::FxHashMap::default();
+        let mut reads_at = rustc_hash::FxHashMap::default();
+        let mut groups = Vec::new();
+        for (&id, node) in &self.beta.nodes {
+            let BetaNode::Ncc {
+                parent,
+                partner,
+                ncc_memory,
+                ..
+            } = node
+            else {
+                continue;
+            };
+            let bottom = self.beta.nodes.get(partner).and_then(self::parent);
+            let bottom = bottom.ok_or("inconsistent NCC partner")?;
+            // Rules that have other test CEs after a group share its conditions.
+            let reads = match known.entry((*parent, bottom)) {
+                Entry::Occupied(entry) => std::sync::Arc::clone(entry.get()),
+                Entry::Vacant(entry) => {
+                    let reads = self.group_reads(*parent, bottom, &mut reads_at, &mut work)?;
+                    std::sync::Arc::clone(entry.insert(reads))
+                }
+            };
+            groups.push((id, *ncc_memory, reads));
+        }
+        let tokens = &self.token_store;
+        for (id, memory, reads) in groups {
+            if let Some(memory) = self.beta.ncc_memories.get_mut(memory.0 as usize) {
+                let work = std::cell::RefCell::new(&mut work);
+                memory.restore_keys(
+                    |token| {
+                        work.borrow_mut().spend(MAX_BETA_PATH_NODES + reads.len())?;
+                        Ok::<_, SnapshotValidationError>(crate::rete::group_key(
+                            tokens, token, &reads,
+                        ))
+                    },
+                    |key, other| compare_keys(key, other, &mut work.borrow_mut()),
+                )?;
+            }
+            if let Some(BetaNode::Ncc { correlated, .. }) = self.beta.nodes.get_mut(&id) {
+                *correlated = reads;
+            }
+        }
+        Ok(())
+    }
+
+    /// What the conditions of a group read of the joins up to `parent`. The group ends at
+    /// `bottom`. `reads_at` keeps what the rules read at each node, since groups can have
+    /// nodes in common.
+    fn group_reads(
+        &self,
+        parent: NodeId,
+        bottom: NodeId,
+        reads_at: &mut rustc_hash::FxHashMap<NodeId, Vec<BoundField>>,
+        work: &mut Work,
+    ) -> Result<std::sync::Arc<[BoundField]>, SnapshotValidationError> {
+        let mut reads = Vec::new();
+        let mut visited = rustc_hash::FxHashSet::default();
+        let mut pending = vec![bottom];
+        while let Some(id) = pending.pop() {
+            // Every node has a greater number than those before it.
+            if id.0 <= parent.0 || !visited.insert(id) {
+                continue;
+            }
+            work.step()?;
+            let node = self.beta.nodes.get(&id).ok_or("dangling beta parent")?;
+            let fields = match reads_at.entry(id) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(Self::node_reads(node, work)?),
+            };
+            work.spend(fields.len())?;
+            reads.extend(fields.iter().filter(|field| field.node.0 <= parent.0));
+            pending.extend(self::parent(node));
+            if let BetaNode::Ncc { partner, .. } = node {
+                pending.push(*partner);
+            }
+        }
+        reads.sort_unstable_by_key(|&field| crate::beta::field_order(field));
+        reads.dedup();
+        Ok(reads.into())
+    }
+
+    /// What the rules read at a node of the joins before it. Rules that share a test can
+    /// find an equal value at different joins, and only those that have it in a group say
+    /// that they read the address of a fact.
+    fn node_reads(
+        node: &BetaNode,
+        work: &mut Work,
+    ) -> Result<Vec<BoundField>, SnapshotValidationError> {
+        let mut reads: Vec<_> = node.join_tests().iter().map(|test| test.beta_var).collect();
+        for owner in node.host_tests().flat_map(|tests| &tests.owners) {
+            work.spend(1 + owner.variables.fields.len())?;
+            reads.extend(owner.variables.fields.iter().map(|&(_, field)| field));
+        }
+        work.spend(reads.len())?;
+        reads.sort_unstable_by_key(|&field| crate::beta::field_order(field));
+        reads.dedup();
+        Ok(reads)
     }
 
     /// A node that searches keeps one match for each partial match it blocks or
@@ -2557,10 +2709,8 @@ impl ReteNetwork {
             // Tests and bindings that read a capture copied and compared it.
             if split.copied_capture() {
                 let value_cost = match value_costs.entry(fact_id) {
-                    std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        *entry.insert(fact_value_cost(fact, work)?)
-                    }
+                    Entry::Occupied(entry) => *entry.get(),
+                    Entry::Vacant(entry) => *entry.insert(fact_value_cost(fact, work)?),
                 };
                 work.spend(binding_cost.saturating_mul(value_cost))?;
             }

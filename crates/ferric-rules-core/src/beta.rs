@@ -493,6 +493,11 @@ pub struct RuleVariables {
     pub(crate) fields: Box<[(VarId, BoundField)]>,
 }
 
+/// Fields in the order in which a way back through a partial match finds them.
+pub(crate) fn field_order(field: BoundField) -> (Reverse<u32>, u32) {
+    (Reverse(field.node.0), field.index)
+}
+
 /// The order of [`RuleVariables::fields`].
 pub(crate) fn variable_order(&(variable, field): &(VarId, BoundField)) -> (Reverse<u32>, u16) {
     (Reverse(field.node.0), variable.0)
@@ -646,8 +651,11 @@ pub enum BetaNode {
         /// The NCC partner node ID (at bottom of subnetwork).
         partner: NodeId,
         exists: bool,
-        /// What the conditions of the conjunction read of the facts matched before it.
-        /// A result concerns every parent token that agrees with it on these.
+        /// What the conditions of the conjunction read of the facts matched before it, that
+        /// of the latest join first. A result concerns every parent token that agrees with
+        /// it on these. Snapshots leave it out, as the subnetwork tells it
+        /// ([`ReteNetwork::restore_groups`](crate::ReteNetwork::restore_groups)).
+        #[cfg_attr(feature = "serde", serde(skip, default = "read_nothing"))]
         correlated: Arc<[BoundField]>,
         /// The test CEs that follow the condition, see [`MatchSearch::passing`].
         passing: Option<Arc<HostTests>>,
@@ -675,6 +683,11 @@ pub enum BetaNode {
         exists_memory: ExistsMemoryId,
         children: Arc<[NodeId]>,
     },
+}
+
+#[cfg(feature = "serde")]
+fn read_nothing() -> Arc<[BoundField]> {
+    Arc::from([])
 }
 
 impl BetaNode {
@@ -1379,9 +1392,10 @@ impl BetaNetwork {
         parent: NodeId,
         bottom: NodeId,
         exists: bool,
-        correlated: Vec<BoundField>,
+        mut correlated: Vec<BoundField>,
         passing: Option<HostTests>,
     ) -> (NodeId, BetaMemoryId, NccMemoryId) {
+        correlated.sort_unstable_by_key(|&field| field_order(field));
         let ncc_memory = NccMemoryId(self.ncc_memories.len() as u32);
         self.ncc_memories.push(NccMemory::new(ncc_memory));
         self.next_ncc_memory_id += 1;

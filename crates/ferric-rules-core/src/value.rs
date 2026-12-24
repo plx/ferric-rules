@@ -323,6 +323,30 @@ impl Value {
         }
     }
 
+    /// A hash that is the same for values that are [equal](Self::structural_eq).
+    pub(crate) fn structural_hash(&self) -> u64 {
+        fn add(value: &Value, state: &mut rustc_hash::FxHasher) {
+            std::mem::discriminant(value).hash(state);
+            match value {
+                Value::Symbol(symbol) => symbol.hash(state),
+                Value::InstanceName(name) => name.hash(state),
+                Value::FactAddress(address) => address.hash(state),
+                Value::String(string) => string.hash(state),
+                Value::Integer(number) => number.hash(state),
+                Value::Float(number) => number.to_bits().hash(state),
+                Value::Multifield(fields) => {
+                    fields.len().hash(state);
+                    fields.iter().for_each(|field| add(field, state));
+                }
+                Value::ExternalAddress(address) => address.hash(state),
+                Value::Void => {}
+            }
+        }
+        let mut state = rustc_hash::FxHasher::default();
+        add(self, &mut state);
+        state.finish()
+    }
+
     /// Returns `true` if this value is `Void`.
     #[must_use]
     pub fn is_void(&self) -> bool {

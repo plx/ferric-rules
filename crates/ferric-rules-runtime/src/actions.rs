@@ -2047,7 +2047,8 @@ mod tests {
         let mut multifield = ferric_rules_core::Multifield::new();
         multifield.push(Value::Integer(7));
         multifield.push(Value::Integer(8));
-        let shared = Arc::new(Value::Multifield(Box::new(multifield)));
+        let shared = Value::Multifield(Box::new(multifield));
+        let shared = Arc::new(ferric_rules_core::binding::SharedValue::new(shared));
         let mut matched = BindingSet::new();
         for (name, value) in [
             ("ordinary", ValueRef::Shared(Arc::clone(&shared))),

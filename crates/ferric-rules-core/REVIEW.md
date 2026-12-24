@@ -113,6 +113,10 @@ regressions, and they rarely show up in a small test.
     `serde(default)`, loses data on restore.
   - A new persisted field without validation lets crafted bytes panic or corrupt
     the engine.
+  - What the groups of an NCC node read, and their keys, are not persisted.
+    `restore_groups` finds them in the subnetwork and the tokens before anything else
+    is checked. It has to find every read of a condition, so a node that starts to read
+    something in a new way has to be known there.
   - Persisted derived indexes must equal a from-scratch rebuild exactly
     (membership, order, no empty buckets). Otherwise `Engine::serialize`, which
     runs the same restore validation on the live engine before encoding, fails,
@@ -212,7 +216,7 @@ regressions, and they rarely show up in a small test.
   `ncc_memory.rs`, and in the abstractions of `beta_memory.rs`. For example:
   `remove_unblocked` before `add_blocker`, a fresh `allocate_block_order` value
   for each new block order, `set_satisfied` only after `add_support`, a token's
-  own group key passed to every operation of `NccMemory`, `release_next` for every
+  own group key when it enters an `NccMemory`, `release_next` for every
   result that held matches, until it returns none, and what the token store holds for
   a token passed to `insert_indexed` / `remove_indexed`, so a token leaves the store
   after its memories. Only `bind_late_values` may add a value to stored tokens, before

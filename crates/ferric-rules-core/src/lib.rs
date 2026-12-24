@@ -79,7 +79,7 @@ pub use fact::{
     Fact, FactBase, FactEntry, FactId, FactInsertionResult, FactTimestampExhausted, OrderedFact,
     TemplateFact, TemplateId, Timestamp,
 };
-pub use ncc::{NccGroupKey, NccGroupValue, NccMemory, NccMemoryId};
+pub use ncc::{NccGroupKey, NccMemory, NccMemoryId};
 pub use negative::{NegativeMemory, NegativeMemoryId};
 pub use pattern_network::{
     ExpressionKey, ExpressionToken, FieldAccess, JoinedField, PathVariable, PatternEntry,

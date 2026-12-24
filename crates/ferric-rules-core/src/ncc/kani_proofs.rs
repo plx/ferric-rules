@@ -8,8 +8,7 @@
 //!   token has entered, is open or has a pass-through, and
 //!   `validate_consistency` holds.
 //!
-//! Bounds: concrete token identities, one group without variables, no hash-table
-//! insertion.
+//! Bounds: concrete token identities, no group, no hash-table insertion.
 //!
 //! Known gaps: nothing that enters a populated memory is covered. Even
 //! `validate_consistency` on a memory with one group, inserted directly, did not
@@ -29,17 +28,16 @@ fn tok(n: u32) -> TokenId {
 #[kani::unwind(5)]
 fn ncc_empty_memory_removals_are_noops() {
     let mut mem = NccMemory::new(NccMemoryId(0));
-    let key = NccGroupKey::new();
-    assert!(!mem.remove_result(&key, tok(1)));
-    assert_eq!(mem.release_next(&key, tok(1)), None);
-    mem.hold(&key, tok(2), tok(1));
-    mem.bar(&key, tok(2));
+    assert!(!mem.remove_result(tok(1)));
+    assert_eq!(mem.release_next(tok(1)), None);
+    mem.hold(tok(2), tok(1));
+    mem.bar(tok(2));
     mem.set_passed(tok(2), tok(3));
-    mem.remove_parent(&key, tok(2));
+    mem.remove_parent(tok(2));
     assert_eq!(mem.take_passed(tok(2)), None);
     assert_eq!(mem.passed(tok(2)), None);
     assert!(!mem.has_entered(tok(2)));
-    assert!(!mem.is_open(&key, tok(2)));
+    assert!(!mem.is_open(tok(2)) && !mem.has_result(tok(1)));
     assert!(mem.is_empty());
     assert!(mem.validate_consistency().is_ok());
 }
