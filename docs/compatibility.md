@@ -419,10 +419,12 @@ value, but may compare it with a `$?` variable of an earlier pattern, as in
   holds.
 
 In a single-valued slot, every field is one value and equals no multifield. There
-`~$?y` always holds, and a field that starts with `$?y` is rejected. One that would
-have to equal a multifield, as in `:(> ?n 1)&$?y`, is rejected too (`[RULECSTR1]`)
-where a multislot has bound the variable: not if the multislot is only in another
-branch of an `or`, or inside an earlier `not`, `exists` or `forall`.
+`~$?y` always holds, and `$?y` is rejected, also with `&` after it. As the first of
+several alternatives it is accepted and never holds: `$?y|:(> ?n 1)` matches where
+the test does. A field that would have to equal a multifield, as in
+`:(> ?n 1)&$?y`, is rejected too (`[RULECSTR1]`) where a multislot has bound the
+variable: not if the multislot is only in another branch of an `or`, or inside an
+earlier `not`, `exists` or `forall`.
 
 ### Predicate and return-value constraints
 

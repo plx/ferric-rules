@@ -14,6 +14,7 @@ same-pattern 2
 negated 1
 after-test 1
 alternative 1
+never-first 1
 in-exists 1
 two 1
 two 1

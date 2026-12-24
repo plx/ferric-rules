@@ -4887,7 +4887,8 @@ impl Engine {
         )
     }
 
-    /// Check that a pattern constrains a single-field slot by one field.
+    /// Check that a pattern constrains a single-field slot by one field. As in
+    /// CLIPS, `$?x` and `$?x&...` are not one, but `$?x|...` is.
     pub(crate) fn validate_single_field(constraints: &[Constraint]) -> Result<(), &'static str> {
         match constraints {
             [Constraint::And(parts, _)] => Self::validate_single_field(&parts[..1]),
