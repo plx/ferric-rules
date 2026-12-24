@@ -1,7 +1,8 @@
 //! Owned fact-query selection shared by RHS actions and expression evaluation.
 
+use std::collections::BTreeMap;
+
 use ferric_rules_core::{Fact, FactAddress, FactBase, FactEntry};
-use rustc_hash::FxHashMap;
 
 use crate::evaluator::EvalError;
 use crate::query_targets::{QueryTarget, ResolvedQueryMember};
@@ -22,51 +23,71 @@ pub(crate) type QueryCandidate = smallvec::SmallVec<[FactAddress; 2]>;
 /// Facts that were retracted while fact queries run.
 ///
 /// As in CLIPS, a query's predicate and body can read the slots of a selected
-/// fact (`?f:slot`) after it is retracted, until the query ends. Retraction
-/// moves such a fact here, so selecting a fact does not copy it.
+/// fact (`?f:slot`) after it is retracted. Retraction moves such a fact here, so
+/// selecting a fact does not copy it.
 #[derive(Default)]
 pub(crate) struct RetractedFacts {
-    /// Fact queries that are running, nested ones included.
-    queries: usize,
-    /// The latest epoch and assertion that a running query has visited. No
-    /// query has selected a later fact, which needs no retention.
-    visited: Option<(u64, u64)>,
-    facts: FxHashMap<(u64, u64), Fact>,
+    /// For each running fact query, the outermost first, the epoch and
+    /// assertion of the latest fact that it or a query around it has selected.
+    /// They cannot read a later fact, which needs no retention.
+    selected: Vec<Option<(u64, u64)>>,
+    /// The facts by epoch and assertion. Those that only the innermost query can
+    /// read are the last ones.
+    facts: BTreeMap<(u64, u64), Fact>,
 }
 
 impl RetractedFacts {
     pub(crate) fn begin_query(&mut self) {
-        self.queries += 1;
+        self.selected.push(self.latest_selected());
     }
 
+    /// End the innermost query, and drop the facts that only it could read.
     pub(crate) fn end_query(&mut self) {
-        self.queries -= 1;
-        if self.queries == 0 {
-            *self = Self::default();
+        self.selected.pop();
+        let selected = self.latest_selected();
+        while let Some(latest) = self.facts.last_entry() {
+            if Some(*latest.key()) <= selected {
+                break;
+            }
+            latest.remove();
         }
     }
 
-    /// Note that a running query selects this fact.
-    pub(crate) fn visit(&mut self, epoch: u64, timestamp: u64) {
-        self.visited = self.visited.max(Some((epoch, timestamp)));
+    fn latest_selected(&self) -> Option<(u64, u64)> {
+        self.selected.last().copied().flatten()
+    }
+
+    /// Note that the innermost query selects this fact.
+    pub(crate) fn select(&mut self, epoch: u64, timestamp: u64) {
+        if let Some(selected) = self.selected.last_mut() {
+            *selected = (*selected).max(Some((epoch, timestamp)));
+        }
+    }
+
+    /// Drop the facts that only the innermost query has selected so far.
+    fn deselect(&mut self) {
+        if !self.facts.is_empty() {
+            self.end_query();
+            self.begin_query();
+        }
     }
 
     /// Keep a fact that was just retracted in `epoch` if a query may read it.
     pub(crate) fn keep(&mut self, epoch: u64, entry: FactEntry) {
         let key = (epoch, entry.timestamp.get());
-        if Some(key) <= self.visited {
+        if Some(key) <= self.latest_selected() {
             self.facts.insert(key, entry.fact);
         }
     }
 
     /// Keep what a query may read of a fact base that a reset discards.
     pub(crate) fn keep_all(&mut self, epoch: u64, facts: &FactBase) {
-        let Some(visited) = self.visited else {
+        let Some(selected) = self.latest_selected() else {
             return;
         };
         for (_, entry) in facts.iter() {
             let key = (epoch, entry.timestamp.get());
-            if key <= visited {
+            if key <= selected {
                 self.facts.insert(key, entry.fact.clone());
             }
         }
@@ -145,7 +166,12 @@ impl ActionQueryCursor {
                     fact_id,
                 )
                 .expect("chronological index only yields live facts");
-                engine.retracted_facts.visit(engine.fact_epoch, timestamp);
+                if self.level == 0 && query_name != "delayed-do-for-all-facts" {
+                    // Every member moves on, and only a delayed query comes
+                    // back to the facts it has selected.
+                    engine.retracted_facts.deselect();
+                }
+                engine.retracted_facts.select(engine.fact_epoch, timestamp);
                 self.current.truncate(self.level);
                 self.current.push(address);
                 if self.level + 1 == self.members.len() {
@@ -202,7 +228,7 @@ mod tests {
 
     #[test]
     fn retracted_facts_are_kept_only_while_a_query_may_read_them() {
-        let (mut facts, ids) = fact_base(3);
+        let (facts, ids) = fact_base(3);
         let addresses: Vec<_> = ids
             .iter()
             .map(|id| crate::fact_address::make_fact_address(&facts, None, 1, false, *id).unwrap())
@@ -215,22 +241,35 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        retracted.keep(1, facts.get(ids[0]).unwrap().clone());
+        let select = |retracted: &mut RetractedFacts, fact: usize| {
+            retracted.select(1, addresses[fact].timestamp().unwrap().get());
+        };
+        let retract_all = |retracted: &mut RetractedFacts| {
+            for id in &ids {
+                retracted.keep(1, facts.get(*id).unwrap().clone());
+            }
+        };
+
+        retract_all(&mut retracted);
         assert_eq!(kept(&retracted), [false; 3], "no query runs");
 
         retracted.begin_query();
-        retracted.visit(1, addresses[1].timestamp().unwrap().get());
-        for id in &ids {
-            retracted.keep(1, facts.retract(*id).unwrap());
-        }
+        select(&mut retracted, 1);
+        retract_all(&mut retracted);
         assert_eq!(
             kept(&retracted),
             [true, true, false],
-            "no query saw the last"
+            "no query selected the last"
         );
 
-        // An inner query that ends does not release them.
+        // An inner query releases what only it has selected when it ends, so a
+        // loop around it does not collect those facts.
         retracted.begin_query();
+        retract_all(&mut retracted);
+        assert_eq!(kept(&retracted), [true, true, false]);
+        select(&mut retracted, 2);
+        retract_all(&mut retracted);
+        assert_eq!(kept(&retracted), [true; 3]);
         retracted.end_query();
         assert_eq!(kept(&retracted), [true, true, false]);
 
@@ -241,5 +280,35 @@ mod tests {
 
         retracted.end_query();
         assert_eq!(kept(&retracted), [false; 3]);
+    }
+
+    #[test]
+    fn only_a_delayed_query_keeps_the_retracted_facts_it_has_moved_past() {
+        for (query, expected) in [("do-for-all-facts", 1), ("delayed-do-for-all-facts", 3)] {
+            let mut engine = Engine::new(crate::EngineConfig::utf8());
+            let relation = engine
+                .symbol_table
+                .intern_symbol("item", ferric_rules_core::StringEncoding::Utf8)
+                .unwrap();
+            for value in 0..3 {
+                engine
+                    .fact_base
+                    .assert_ordered(relation, smallvec::smallvec![Value::Integer(value)]);
+            }
+            let members = vec![ResolvedQueryMember {
+                targets: vec![QueryTarget::Ordered(relation)],
+            }];
+            let mut cursor = ActionQueryCursor::new(members, &mut engine).unwrap();
+            assert!(engine.config.begin_action_loop_budget_if_inactive());
+            let mut most_kept = 0;
+            engine.retracted_facts.begin_query();
+            while let Some(candidate) = cursor.next(&mut engine, query).unwrap() {
+                let id = candidate[0].fact_id().unwrap();
+                let entry = engine.fact_base.retract(id).unwrap();
+                engine.retracted_facts.keep(engine.fact_epoch, entry);
+                most_kept = most_kept.max(engine.retracted_facts.facts.len());
+            }
+            assert_eq!(most_kept, expected, "{query}");
+        }
     }
 }

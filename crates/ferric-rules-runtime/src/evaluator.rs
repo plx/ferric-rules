@@ -8196,7 +8196,7 @@ mod tests {
         let address = test_fact_address(engine, fact);
         let timestamp = address.timestamp().unwrap().get();
         engine.retracted_facts.begin_query();
-        engine.retracted_facts.visit(engine.fact_epoch, timestamp);
+        engine.retracted_facts.select(engine.fact_epoch, timestamp);
         CompactFactBindings::from_iter([("f".into(), CompactFactBinding::query_member(address))])
     }
 

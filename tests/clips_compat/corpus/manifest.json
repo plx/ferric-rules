@@ -16260,6 +16260,17 @@
         "retract",
         "reset"
       ]
+    },
+    {
+      "path": "queries/469_slots_across_nested_queries.clp",
+      "level": "interaction",
+      "covers": [
+        "queries",
+        "fact-query",
+        "retract",
+        "modify",
+        "nested-queries"
+      ]
     }
   ]
 }
