@@ -304,10 +304,7 @@ pub enum RuntimeExpr {
         body: Vec<(ferric_rules_parser::ActionExpr, Option<Box<RuntimeExpr>>)>,
         span: Option<SourceSpan>,
         /// As in [`ferric_rules_parser::ActionExpr::Progn`].
-        #[cfg_attr(
-            feature = "serde",
-            serde(default, skip_serializing_if = "std::ops::Not::not")
-        )]
+        #[cfg_attr(feature = "serde", serde(skip))]
         foreach: bool,
     },
     /// CLIPS fact-query macro forms (`do-for-fact`, `do-for-all-facts`,

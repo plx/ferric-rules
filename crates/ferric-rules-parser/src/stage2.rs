@@ -220,12 +220,9 @@ pub enum ActionExpr {
         body: Vec<ActionExpr>,
         span: Span,
         /// Whether the source says `foreach`, for diagnostics (see
-        /// [`field_loop_name`]). Snapshots leave it out if not, as those
-        /// written before it existed always do.
-        #[cfg_attr(
-            feature = "serde",
-            serde(default, skip_serializing_if = "std::ops::Not::not")
-        )]
+        /// [`field_loop_name`]). It has no other meaning, and a snapshot does
+        /// not contain it.
+        #[cfg_attr(feature = "serde", serde(skip))]
         foreach: bool,
     },
     /// CLIPS fact-query macro forms:

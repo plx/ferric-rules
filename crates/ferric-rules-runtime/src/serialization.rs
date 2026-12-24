@@ -1037,35 +1037,31 @@ mod tests {
         }
     }
 
-    /// The name of a `foreach` is the only thing that its field adds to a schema-19
-    /// snapshot. Without it, as in one written before the field existed, the loop
-    /// is a `progn$`.
+    /// Whether a loop was written as `foreach` only matters to its errors, and a
+    /// snapshot has no place for it: the restored loop is a `progn$`.
     #[test]
-    fn a_foreach_keeps_its_name_in_a_field_that_older_snapshots_lack() {
-        fn remove_names(value: &mut serde_json::Value) -> usize {
+    fn a_snapshot_does_not_say_that_a_loop_is_a_foreach() {
+        fn has_name(value: &serde_json::Value) -> bool {
             match value {
-                serde_json::Value::Array(entries) => entries.iter_mut().map(remove_names).sum(),
+                serde_json::Value::Array(entries) => entries.iter().any(has_name),
                 serde_json::Value::Object(entries) => {
-                    let removed = usize::from(entries.remove("foreach").is_some());
-                    removed + entries.values_mut().map(remove_names).sum::<usize>()
+                    entries.contains_key("foreach") || entries.values().any(has_name)
                 }
-                _ => 0,
+                _ => false,
             }
         }
-        for (loop_form, names) in [("(foreach ?x ?list ?x)", 1), ("(progn$ (?x ?list) ?x)", 0)] {
-            let engine =
-                Engine::with_rules(&format!("(deffunction each (?list) {loop_form})")).unwrap();
-            let error = |engine: &mut Engine| engine.eval_str("(each 1)").unwrap_err().to_string();
-            let name = if names == 1 { "`foreach`" } else { "`progn$`" };
-            let bytes = engine.serialize(SerializationFormat::Cbor).unwrap();
-            let mut restored = Engine::deserialize(&bytes, SerializationFormat::Cbor).unwrap();
-            assert!(error(&mut restored).contains(name), "{loop_form}");
-            let mut older = alter_state(&engine, |state| {
-                assert_eq!(remove_names(state), names, "{loop_form}");
-            })
-            .unwrap();
-            assert!(error(&mut older).contains("`progn$`"), "{loop_form}");
-        }
+        // One loop is stored as an action and one as an expression.
+        let mut engine = Engine::with_rules(
+            "(deffunction each (?list) (foreach ?x ?list ?x))
+             (defrule r (list $?l) (test (foreach ?x ?l ?x)) => (foreach ?x ?l ?x))",
+        )
+        .unwrap();
+        let error = |engine: &mut Engine| engine.eval_str("(each 1)").unwrap_err().to_string();
+        assert!(error(&mut engine).contains("`foreach`"));
+        let mut restored = alter_state(&engine, |state| assert!(!has_name(state))).unwrap();
+        assert!(error(&mut restored).contains("`progn$`"));
+        let last = restored.eval_str("(each (create$ 1 2))");
+        assert!(matches!(last, Ok(Value::Integer(2))), "{last:?}");
     }
 
     #[test]

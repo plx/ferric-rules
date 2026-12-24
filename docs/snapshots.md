@@ -19,7 +19,9 @@ preserves subsequent rule behavior, including pending activations and the last
 blocker/support transitions of `not`, `exists`, and negated conjunctions.
 Compilation caches are retained and validated so later rule installation works.
 An already fired activation does not reappear merely because the engine was
-restored. No callbacks or host objects are installed by decoding. Host-facing fact handles
+restored. A snapshot does not say whether a stored loop was written as `foreach` or
+`progn$`, which run alike: after restoration, errors in either name
+`progn$`. No callbacks or host objects are installed by decoding. Host-facing fact handles
 are recreated after restoration; query facts by durable application IDs instead
 of persisting a handle. See [host-api.md](host-api.md).
 
@@ -42,9 +44,7 @@ A join records whether later patterns read the address
 of its fact, and its matches then store that address, which restoration checks
 against the fact and the working-memory epoch. Schema 18 compiled a field that
 reads one into a new variable that matches any value, and is rejected with
-`UnsupportedVersion(18)`. A `foreach` in a stored expression has an optional field
-with its name. Schema-19 snapshots without it still load, and errors in such a
-loop name `progn$`.
+`UnsupportedVersion(18)`.
 
 A generic's methods are stored in dispatch order, which
 depends on the order of their definitions. Schema 17 stored them in index order and is rejected with

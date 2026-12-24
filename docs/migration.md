@@ -739,6 +739,7 @@ it: for `parse_sexprs` and `lex` it is a symbol character.
 
 `ActionExpr::Progn` and the runtime's `RuntimeExpr::Progn` have a new field
 `foreach`: whether the loop was written with that name, which its errors now use.
+Snapshots do not contain it.
 
 In the parser, `Token` and `Connective` lost `Colon`, `Equals` and `LeftArrow` /
 `Assign`; these tokens are now `Symbol`s. A name such as `?x:n` is one
