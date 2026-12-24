@@ -17521,6 +17521,25 @@
         "multifield",
         "return-value-constraint"
       ]
+    },
+    {
+      "path": "patterns/522_gap_two_multislots_with_two_multifields.clp",
+      "level": "boundary",
+      "covers": [
+        "multislot",
+        "multifield"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/522"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): with two multifields in each of two multislots, CLIPS ignores the fields after the last field of the second slot; Ferric requires the slot to end there.",
+        "observed": {
+          "phase": "complete",
+          "output": "two in each a ()()()(5)\ntwo in each a ()()(5)()\none in the first a ()()(5)\none in the first a ()(5)()\none in the second a ()()(5)\n",
+          "diagnostics": []
+        }
+      }
     }
   ]
 }

@@ -85,6 +85,7 @@ difference is permanent, and a `gap` case records each form:
 | Two `(not (and ...))` or `(exists ... ...)` groups in one rule that share a variable of an earlier pattern | Ties only the first group to the variable, so facts for another value satisfy or block the second one. | `patterns/484_gap_second_group_not_joined` |
 | A literal joined with other tests of its field by `&`, such as `?x&5&:(> ?x 10)` | Tests only the literal. A field that joins two equal literals, such as `1&1`, never matches. | `patterns/484_gap_literal_drops_field_tests` |
 | A return-value constraint on a multifield variable, or on a field after a `$?`, such as `$?y&=(create$ 3 2)` and `(m $? ~=(+ 1 2) ?)` | Can compare the result with another part of the fact, so the constraint and its `~` give the opposite answer. It decides the predicate `:(eq ?y (create$ 3 2))` correctly. | `patterns/484_gap_return_value_of_multifield`, `patterns/484_gap_return_value_after_multifield` |
+| A pattern with two multislots that each hold two multifields, such as `(n $?a $?b) (m $?c $?d 2)` | Ignores the fields that follow the last one in the second slot, so `(m $?c $?d 2)` also matches `5 2 1`. With one multifield in either slot it does not. | `patterns/522_gap_two_multislots_with_two_multifields` |
 | A rule that starts with `(not (and (test ...) (not ...)))`, which `(forall (test ...) (P))` stands for | Fires although the group holds. | `patterns/484_gap_leading_test_in_group` |
 
 A single nested group, and groups without a shared variable, agree
@@ -1351,7 +1352,7 @@ its defglobal to exist already.
   current once the initializer has run. An initializer that calls `reset`
   therefore defines its global in MAIN.
 - Cross-module access requires `import`/`export` declarations.
-- Module-qualified references use `?*MODULE::name*` syntax:
+  An imported global is read and bound by its plain name:
 
 ```clp
 (defmodule CONFIG (export defglobal ?ALL))
@@ -1359,12 +1360,18 @@ its defglobal to exist already.
 
 (defmodule MAIN (import CONFIG defglobal ?ALL))
 
+(deffacts MAIN::start (run-it))
+
 (defrule MAIN::update
     (run-it)
     =>
-    (bind ?*CONFIG::base-value* (* ?*CONFIG::base-value* 3))
-    (printout t "value: " ?*CONFIG::base-value* crlf))
+    (bind ?*base-value* (* ?*base-value* 3))
+    (printout t "value: " ?*base-value* crlf))
 ```
+
+- Ferric also resolves `?*CONFIG::base-value*`, in reads and as a `bind` target.
+  This is an extension. CLIPS 6.30 takes the qualifier for a part of the name and
+  rejects the construct (`[GLOBLPSR1]`), even for an exported global.
 
 ### Mutation via bind
 
@@ -1739,7 +1746,6 @@ Constructs can be defined and referenced with `MODULE::name` syntax:
 ```clp
 (deffacts MAIN::startup (go))
 (defrule MAIN::start (go) => (printout t "started" crlf))
-(bind ?*CONFIG::base-value* 42)
 ```
 
 As in CLIPS, defining any construct with a qualified name makes that module
@@ -1750,10 +1756,13 @@ malformed name (`[PRNTUTIL2]`) rejects the construct. The qualifier is not part
 of the name: after `(deffunction LIB::twice (?x) (* 2 ?x))`, code that can see
 LIB calls `(twice 3)` or `(LIB::twice 3)`.
 
-Ferric also accepts the qualified name of a visible deftemplate in facts and
-patterns, such as `(assert (SENSORS::reading (value 1)))`. This is an extension:
-CLIPS 6.30 refuses every qualified name there (`[MODULDEF1]`), so a portable program
-imports the deftemplate and writes `reading`.
+Two uses of qualified names are extensions, which CLIPS 6.30 rejects:
+
+- the name of a visible deftemplate in facts and patterns, such as
+  `(assert (SENSORS::reading (value 1)))` (`[MODULDEF1]` in CLIPS);
+- a defglobal such as `?*CONFIG::base-value*` (`[GLOBLPSR1]` in CLIPS).
+
+A portable program imports the construct and writes `reading` and `?*base-value*`.
 
 ### Focus Stack
 
@@ -2010,9 +2019,10 @@ In source strings, as in CLIPS, a backslash makes the next character literal:
 and `"\q"` is `q`. There are no control-character escapes; use `crlf` and
 `tab` in output calls, or a line break inside the string itself. The field
 scanner reads quoted strings the same way, so `(eq "a\nb" (string-to-field
-"\"a\\nb\""))` is TRUE. One difference remains: a backspace character (U+0008)
-inside a source string is kept, while CLIPS and the field scanner delete the
-character before it.
+"\"a\\nb\""))` is TRUE. Two differences remain, in characters that hardly occur in
+a source string. A backspace (U+0008) is kept, while CLIPS and the field scanner
+delete the character before it. A NUL is kept too, with the text after it, while the
+value of the string ends there in CLIPS: `(str-length "a<NUL>b")` is 3, not 1.
 
 Source text (including `load-facts`) and the field scanner share CLIPS's rules
 for symbols and variables. A symbol continues through every printable ASCII
