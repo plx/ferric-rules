@@ -7,6 +7,10 @@
 //! built here repeats that for the source constraints: it decides the order in
 //! which patterns match a fact, not what they match, so it follows CLIPS even
 //! where CLIPS ignores part of a constraint.
+//!
+//! The key of a test CE, or of a constraint that calls a function, decides more:
+//! rules with equal keys share one evaluation of the test. Two tests that can have
+//! different outcomes must never have the same key.
 
 use std::collections::HashMap;
 
@@ -874,6 +878,11 @@ mod tests {
             (
                 "(r ?x&:(any-factp ((?f t)) (progn$ (?f:a (create$ 1 2)) (> ?f:a ?x))))",
                 "(r ?x&:(any-factp ((?f t)) (progn$ (?f:b (create$ 1 2)) (> ?f:a ?x))))",
+            ),
+            // A loop over `?f` does not hide the slot of a query member `?f`.
+            (
+                "(r ?f:a&:(any-factp ((?f t)) (progn$ (?f (create$ 1)) (= ?f:a 1))))",
+                "(r ?f:a&:(any-factp ((?g t)) (progn$ (?f (create$ 1)) (= ?f:a 1))))",
             ),
             (
                 "(r ?x&:(foreach ?e (create$ 1 2) (> ?e ?x)))",

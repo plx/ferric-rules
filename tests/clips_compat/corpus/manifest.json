@@ -20157,6 +20157,15 @@
         "(printout t crlf)",
         "(run)"
       ]
+    },
+    {
+      "path": "patterns/479_tests_alike_but_for_a_variable.clp",
+      "level": "interaction",
+      "covers": [
+        "test-ce",
+        "any-factp",
+        "progn$"
+      ]
     }
   ]
 }
