@@ -377,7 +377,8 @@ Hosts that build `ferric_rules_core` rules themselves also need these:
   note of the error itself. `MatchHost::comparison_error` is a new method that
   receives the errors of comparisons, with the rules that they belong to.
 - `PredicateMatch::parent_token` is an `Option`: a constraint of one pattern is
-  tested without a partial match.
+  tested without a partial match. Rules share the test of such a constraint, and
+  `ReteNetwork::rules_with_condition` names all that an error concerns.
 - `CompilablePattern` has two new public fields. `walk` holds the tests of a
   pattern that calls on the host, or whose captures and tests depend on their
   order; `conditions` lists the tests of a negated or existential pattern that the

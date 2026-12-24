@@ -36,6 +36,7 @@ use crate::comparison::{ComparisonError, TestOutcome};
 use crate::fact::{Fact, FactBase, FactId, Timestamp};
 use crate::ordered_set::OrderedSet;
 use crate::pattern_network::{ExpressionKey, PatternNodeId, Place};
+use crate::pattern_walk::WalkedTest;
 use crate::sequence::{SequencePattern, SplitEvent, SplitView};
 use crate::strategy::ConflictResolutionStrategy;
 use crate::token::{NodeId, Token, TokenId, TokenStore};
@@ -52,6 +53,9 @@ pub struct PredicateMatch<'t> {
     /// The latest partial match in the network's token store that the condition
     /// can read, or `None` if it reads a single fact alone.
     pub parent_token: Option<TokenId>,
+    /// The part of a pattern that a condition on a single fact belongs to. Other
+    /// rules can share it; see [`ReteNetwork::rules_with_condition`].
+    pub walked: Option<WalkedTest<'t>>,
     /// A copy of the bindings to evaluate with, so the host can stay mutably
     /// borrowed.
     pub token: &'t Token,
@@ -82,7 +86,8 @@ pub trait MatchHost {
     ///
     /// The drive waits for the answer and continues depth first from it, as
     /// CLIPS does. The host must not change the network or the facts here. It
-    /// takes note of an error itself and answers [`TestOutcome::Error`].
+    /// takes note of an error itself and answers [`TestOutcome::Error`]. The
+    /// error concerns all of [`ReteNetwork::rules_with_condition`].
     fn test(&mut self, candidate: PredicateMatch<'_>) -> TestOutcome;
 
     /// A comparison in a condition of `rules`, which the network evaluates
@@ -726,6 +731,16 @@ impl ReteNetwork {
         let mapping = self.alpha.retain_memories(&alpha_memories, &removed);
         self.beta.remap_alpha_memories(&mapping);
         mapping
+    }
+
+    /// The rules that a condition decides about: its owner, or all that share its
+    /// evaluation.
+    #[must_use]
+    pub fn rules_with_condition(&self, condition: &PredicateMatch<'_>) -> Vec<RuleId> {
+        match condition.walked {
+            Some(WalkedTest(part)) => self.beta.rules_with(&part.patterns()),
+            None => vec![condition.rule],
+        }
     }
 
     /// Return whether a rule's retained network nodes have been disabled.
@@ -3234,6 +3249,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             rule,
             condition_index,
             parent_token: Some(parent_token),
+            walked: None,
             token: &token,
         });
         outcome.passed().then(|| {

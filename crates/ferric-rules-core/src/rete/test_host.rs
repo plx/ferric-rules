@@ -102,6 +102,8 @@ impl MatchHost for TestHost {
         let value = candidate.token.bindings.get(VarId(0));
         self.values.push(value.map(|value| (**value).clone()));
         if self.erring.contains(&condition) {
+            let rules = self.rete.rules_with_condition(&candidate);
+            self.errors.push(("condition", rules));
             TestOutcome::Error
         } else {
             (!self.failing.contains(&condition)).into()

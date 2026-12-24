@@ -785,6 +785,14 @@ impl BetaNetwork {
         alpha_ids
     }
 
+    /// The rules that have one of the given patterns, by ID.
+    pub(crate) fn rules_with(&self, patterns: &[(PatternNodeId, AlphaMemoryId)]) -> Vec<RuleId> {
+        self.rules_below(patterns.iter().flat_map(|&(pattern, memory)| {
+            let subscribers = self.patterns.node(pattern).subscribers.iter().copied();
+            subscribers.filter(move |&node| self.pattern_entry(node) == Some((pattern, memory)))
+        }))
+    }
+
     /// The rules that depend on some of the given nodes, by ID.
     pub(crate) fn rules_below(&self, nodes: impl IntoIterator<Item = NodeId>) -> Vec<RuleId> {
         let mut rules = Vec::new();

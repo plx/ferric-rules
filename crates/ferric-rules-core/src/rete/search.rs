@@ -320,6 +320,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 rule,
                 condition_index,
                 parent_token: Some(parent),
+                walked: None,
                 token: &token,
             });
             if !outcome.passed() {

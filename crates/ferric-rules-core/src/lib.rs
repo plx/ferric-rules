@@ -84,7 +84,7 @@ pub use pattern_network::{
     ExpressionKey, ExpressionToken, FieldAccess, PatternEntry, PatternNodeId, PatternNodeKey,
     PatternPath,
 };
-pub use pattern_walk::{PatternExpression, PatternTest, PatternWalk};
+pub use pattern_walk::{PatternExpression, PatternTest, PatternWalk, WalkedTest};
 pub use rete::{
     MatchHost, NetworkDrive, PredicateMatch, ReteCardinality, ReteNetwork, RulePriming,
 };

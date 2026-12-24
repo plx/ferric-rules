@@ -259,6 +259,41 @@ pub(crate) struct WalkEnd {
     pub(crate) checks: Checks,
 }
 
+/// The part of a walk that a test belongs to. All patterns that go through it
+/// share the test's outcome.
+#[derive(Clone, Copy, Debug)]
+pub struct WalkedTest<'t>(pub(crate) WalkPart<'t>);
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WalkPart<'t> {
+    Node(&'t WalkNode),
+    End(&'t WalkEnd),
+}
+
+impl<'t> WalkPart<'t> {
+    pub(crate) fn checks(self) -> &'t Checks {
+        match self {
+            Self::Node(node) => &node.checks,
+            Self::End(end) => &end.checks,
+        }
+    }
+
+    /// The patterns that go through this part, with their memories.
+    pub(crate) fn patterns(self) -> Vec<(PatternNodeId, AlphaMemoryId)> {
+        let mut patterns = Vec::new();
+        let mut pending = Vec::new();
+        match self {
+            Self::Node(node) => pending.push(node),
+            Self::End(end) => patterns.push((end.pattern, end.memory)),
+        }
+        while let Some(node) = pending.pop() {
+            patterns.extend(node.ends.iter().map(|end| (end.pattern, end.memory)));
+            pending.extend(&node.children);
+        }
+        patterns
+    }
+}
+
 /// Tests that run together, with what they need to read their fields.
 #[derive(Debug)]
 pub(crate) struct Checks {

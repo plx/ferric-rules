@@ -140,6 +140,28 @@ fn an_error_names_its_rules_and_does_not_fail_a_host_call() {
 }
 
 #[test]
+fn an_error_names_all_rules_that_share_the_condition() {
+    for (one, two, fact) in [
+        ("?x&:(evenp ?x)", "?y&:(evenp ?y)", "a"),
+        // The patterns part after the constraint.
+        ("?x&:(evenp ?x) 1", "?x&:(evenp ?x) 2", "a 1"),
+        ("$? ?x&:(evenp ?x) 1", "$? ?x&:(evenp ?x) 2", "a 1"),
+        ("?x&:(> ?x 0)", "?y&:(> ?y 0)", "a"),
+        ("?x&:(> ?x 0) ?", "?x&:(> ?x 0) ?y&:(evenp ?y)", "a 1"),
+    ] {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        for (name, pattern) in [("one", one), ("two", two), ("other", "?")] {
+            let rule = format!("(defrule {name} (key) (item {pattern}) =>)");
+            engine.load_str(&rule).unwrap();
+        }
+        eval(&mut engine, &format!("(assert (item {fact}))"));
+        let mut rules = failed_rules(&engine).concat();
+        rules.sort();
+        assert_eq!(rules, ["one", "two"], "{one}, {two}");
+    }
+}
+
+#[test]
 fn an_error_ends_an_assertion_of_several_facts() {
     let assertion = "(assert (item 1) (item a) (item 2)) ";
     let mut engine = load("(defrule positive (item ?x&:(> ?x 0)) =>)");

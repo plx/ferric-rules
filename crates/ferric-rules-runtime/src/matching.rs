@@ -56,7 +56,10 @@ impl MatchHost for EngineHost<'_> {
     fn test(&mut self, candidate: PredicateMatch<'_>) -> TestOutcome {
         match self.0.evaluate_match_condition(&candidate) {
             Ok(passed) => passed.into(),
-            Err(error) => self.0.report_condition_error(&[candidate.rule], error),
+            Err(error) => {
+                let rules = self.0.rete.rules_with_condition(&candidate);
+                self.0.report_condition_error(&rules, error)
+            }
         }
     }
 

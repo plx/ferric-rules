@@ -9,15 +9,14 @@
 use smallvec::SmallVec;
 
 use super::{
-    check_join_fields, check_split_join_test, get_slot_value, AlphaMemoryId, BetaNode, BindingSet,
-    ComparisonError, FactId, JoinTest, JoinTestType, MatchHost, NetworkDrive, NodeId,
-    PatternNodeId, Place, PredicateMatch, SlotIndex, SplitLengths, TestOutcome, Token, TokenId,
-    UnmatchedFacts, ValueRef, VarId,
+    check_join_fields, check_split_join_test, get_slot_value, BetaNode, BindingSet, FactId,
+    JoinTest, JoinTestType, MatchHost, NetworkDrive, NodeId, Place, PredicateMatch, SlotIndex,
+    SplitLengths, TestOutcome, Token, TokenId, UnmatchedFacts, ValueRef, VarId,
 };
 use crate::alpha::{check_field_test, field_test_error, AlphaEntryType, AlphaNode};
 use crate::comparison::non_number;
 use crate::pattern_walk::{
-    place_of, Check, Checks, FieldView, Marker, WalkEnd, WalkNode, WalkTree,
+    place_of, Check, FieldView, Marker, WalkEnd, WalkNode, WalkPart, WalkTree, WalkedTest,
 };
 
 /// Siblings that the walk still has to visit.
@@ -149,42 +148,38 @@ impl<H: MatchHost> NetworkDrive<H> {
         if !fits {
             return TestOutcome::Fail;
         }
-        let (outcome, error) = self.run_checks(&node.checks, fact_id, markers);
-        if let Some(error) = error {
-            let mut ends = Vec::new();
-            let mut pending = vec![node];
-            while let Some(node) = pending.pop() {
-                ends.extend(node.ends.iter().map(|end| (end.pattern, end.memory)));
-                pending.extend(&node.children);
-            }
-            self.report_pattern_error(error, &ends);
-        }
-        outcome
+        self.run_checks(WalkPart::Node(node), fact_id, markers)
     }
 
-    /// Run tests in order up to the first one that does not pass. The host has
-    /// taken note of its own errors; that of a comparison is returned.
+    /// Run the tests of a part of the walk in order up to the first one that
+    /// does not pass. The host takes note of an error.
     fn run_checks(
         &mut self,
-        checks: &Checks,
+        part: WalkPart<'_>,
         fact_id: FactId,
         markers: &[Marker],
-    ) -> (TestOutcome, Option<ComparisonError>) {
+    ) -> TestOutcome {
+        let checks = part.checks();
         for check in &checks.tests {
             // Only a host call ends the borrow of the fact, so each test looks
             // at its fields anew.
             let Some(entry) = self.host.facts().get(fact_id) else {
-                return (TestOutcome::Fail, None);
+                return TestOutcome::Fail;
             };
             let Some(view) = FieldView::new(checks, &entry.fact, markers) else {
-                return (TestOutcome::Fail, None);
+                return TestOutcome::Fail;
             };
             let field = |slot| view.get(slot);
             let outcome = match check {
                 Check::Constant(test) => {
                     let outcome = check_field_test(test, &field);
                     if outcome == TestOutcome::Error {
-                        return (outcome, field_test_error(test, &field));
+                        let error = field_test_error(test, &field);
+                        drop(view);
+                        if let Some(error) = error {
+                            let rules = self.beta.rules_with(&part.patterns());
+                            self.host.comparison_error(error, &rules);
+                        }
                     }
                     outcome
                 }
@@ -206,15 +201,16 @@ impl<H: MatchHost> NetworkDrive<H> {
                         rule: *rule,
                         condition_index: expression.condition_index,
                         parent_token: None,
+                        walked: Some(WalkedTest(part)),
                         token: &token,
                     })
                 }
             };
             if !outcome.passed() {
-                return (outcome, None);
+                return outcome;
             }
         }
-        (TestOutcome::Pass, None)
+        TestOutcome::Pass
     }
 
     /// Keep a match of a pattern and let it enter the joins in its `place`.
@@ -228,10 +224,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let &WalkEnd {
             memory, pattern, ..
         } = end;
-        let (outcome, error) = self.run_checks(&end.checks, fact_id, markers);
-        if let Some(error) = error {
-            self.report_pattern_error(error, &[(pattern, memory)]);
-        }
+        let outcome = self.run_checks(WalkPart::End(end), fact_id, markers);
         if !outcome.passed() {
             return;
         }
@@ -410,21 +403,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let patterns = self.beta.patterns.nodes_for_memory(memory);
         let ends: Vec<_> = patterns.iter().map(|&pattern| (pattern, memory)).collect();
-        self.report_pattern_error(error, &ends);
-    }
-
-    #[cold]
-    fn report_pattern_error(
-        &mut self,
-        error: ComparisonError,
-        ends: &[(PatternNodeId, AlphaMemoryId)],
-    ) {
-        let beta = &self.beta;
-        let nodes = ends.iter().flat_map(|&(pattern, memory)| {
-            let subscribers = beta.patterns.node(pattern).subscribers.iter().copied();
-            subscribers.filter(move |&node| beta.pattern_entry(node) == Some((pattern, memory)))
-        });
-        let rules = beta.rules_below(nodes);
+        let rules = self.beta.rules_with(&ends);
         self.host.comparison_error(error, &rules);
     }
 
