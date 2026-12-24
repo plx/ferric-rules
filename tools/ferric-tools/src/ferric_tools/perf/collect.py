@@ -313,7 +313,7 @@ BENCHMARKS = [
     ("api_query_scan_500i_20c", "query_bench", "api_query_scan_500i_20c/new/estimates.json"),
     ("api_query_scan_1000i_50c", "query_bench", "api_query_scan_1000i_50c/new/estimates.json"),
     ("api_query_scan_5000i_100c", "query_bench", "api_query_scan_5000i_100c/new/estimates.json"),
-    # compile_bench (5)
+    # compile_bench (6)
     ("compile_10r_5t", "compile_bench", "compile_10r_5t/new/estimates.json"),
     ("compile_50r_10t", "compile_bench", "compile_50r_10t/new/estimates.json"),
     (
@@ -330,6 +330,11 @@ BENCHMARKS = [
         "compile_500r_50t",
         "compile_bench",
         "compile_500r_50t/compile_500r_50t/new/estimates.json",
+    ),
+    (
+        "compile_2000r_100t",
+        "compile_bench",
+        "compile_2000r_100t/compile_2000r_100t/new/estimates.json",
     ),
     # module_bench (4, excluding _run_only)
     ("module_3m_100i", "module_bench", "module_3m_100i/new/estimates.json"),

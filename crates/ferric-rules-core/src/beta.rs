@@ -431,7 +431,7 @@ pub enum BetaNode {
         bindings: Arc<[(SlotIndex, VarId)]>,
         /// The variable that holds the address of the matched fact, once a
         /// rule has a later pattern that joins on it. Always the join's own
-        /// [`BetaNetwork::fact_variable`].
+        /// `BetaNetwork::fact_variable`.
         fact_binding: Option<VarId>,
         memory: BetaMemoryId,
         children: Arc<[NodeId]>,

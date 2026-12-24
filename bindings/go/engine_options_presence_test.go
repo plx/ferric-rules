@@ -146,8 +146,8 @@ func TestEngineOptionConstructorSelection(t *testing.T) {
 			}
 		})
 		t.Run(tc.name+"-source", func(t *testing.T) {
-			if got := observeEngineConstructor(t, WithSource("(deffacts startup (ready))"), tc.opt); got != "source-configured" {
-				t.Fatalf("source constructor = %q, want source-configured", got)
+			if got := observeEngineConstructor(t, WithSource("(deffacts startup (ready))"), tc.opt); got != "configured" {
+				t.Fatalf("source constructor = %q, want configured", got)
 			}
 		})
 	}
@@ -165,8 +165,8 @@ func TestEngineOptionConstructorSelection(t *testing.T) {
 	}
 
 	t.Run("source-alone", func(t *testing.T) {
-		if got := observeEngineConstructor(t, WithSource("(deffacts startup (ready))")); got != "source" {
-			t.Fatalf("constructor = %q, want source", got)
+		if got := observeEngineConstructor(t, WithSource("(deffacts startup (ready))")); got != "default" {
+			t.Fatalf("constructor = %q, want default", got)
 		}
 	})
 
@@ -335,19 +335,10 @@ func recordEngineConstructors(t *testing.T) *[]string {
 		calls = append(calls, "configured")
 		return nil
 	}
-	ffiEngineNewWithSource = func(string) ffi.EngineHandle {
-		calls = append(calls, "source")
-		return nil
-	}
-	ffiEngineNewWithSourceConfig = func(string, *ffi.Config) ffi.EngineHandle {
-		calls = append(calls, "source-configured")
-		return nil
-	}
 	ffiEngineDeserializeAs = func([]byte, ffi.SerializationFormat) (ffi.EngineHandle, ffi.ErrorCode) {
 		calls = append(calls, "snapshot")
 		return nil, ffi.ErrOK
 	}
-	ffiLastErrorGlobal = func() string { return "" }
 	return &calls
 }
 

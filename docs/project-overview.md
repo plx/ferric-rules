@@ -92,7 +92,7 @@ to `ferric-rules`; its import name can remain `ferric`.
   own plans. Schema-v3 execution manifests remain supported.
 - `tests/generated/` — tool-generated segments/expectations for `.bat` inputs;
   their presence does not establish executed compatibility.
-- `crates/ferric-rules/tests/scaling_tests.rs` — fourteen `#[ignore]`
+- `crates/ferric-rules/tests/scaling_tests.rs` — fifteen `#[ignore]`
   complexity-class checks run by `just scaling-check`.
 - Formal verification: `#[cfg(kani)]` Kani harnesses in
   `src/<module>/kani_proofs.rs` and `kani_refinement.rs`, plus Verus models in
@@ -128,7 +128,7 @@ that touch Rust crates or Cargo manifests (`scaling.yml`).
   launcher programs; `docker/bench-runner/` — container for bench runs.
 - `.github/workflows/` — CI:
   - every pull request to `main`: `ci.yml` (Rust format/clippy/tests plus the
-    tracing checks and users-guide examples, Rust MSRV 1.75 for the workspace
+    tracing checks, rustdoc and users-guide examples, Rust MSRV 1.75 for the workspace
     excluding the Python binding (MSRV 1.83), Python/Node/Go bindings, FFI
     sanitizer harnesses, cross-binding conformance, Python tools; skipped for site-only changes),
     `pr-assessment.yml` (base-vs-head CLIPS compatibility comparison through

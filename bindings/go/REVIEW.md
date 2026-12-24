@@ -13,7 +13,7 @@ describes the native contract it relies on.
   handle, is a use-after-free. `Close` and the finalizer share `closeWith`,
   which clears the handle only after a successful free.
 - **Thread-local diagnostics.** Reads of the global error channel
-  (`errorFromFFI(rc, nil)`, `ffiLastErrorGlobal`) happen under
+  (`errorFromFFI(rc, nil)`, `ffi.LastErrorGlobal`) happen under
   `runtime.LockOSThread()`, with the failing native call inside the same lock.
   Otherwise the goroutine can migrate between the call and the read.
 - **Stale error text.** An error that Go itself creates does not go through

@@ -38,6 +38,14 @@ are safe-integer numbers. Raw fact IDs are opaque bigint handles belonging
 to their engine; persist application keys and query fresh IDs after restore.
 Stored null/void values, including nested ones, are rejected. Use a `FerricSymbol("nil")` for the CLIPS symbol. Multifields allow at most 32 nested levels and one million values per assertion. External addresses are rejected instead of silently becoming null. A fact address that a rule stored (`?f <- (...)`, or the `<Dummy Fact>` slot default) is returned as an opaque `FerricFactAddress` whose `index` is the printed `<Fact-N>` number or null. It is output only: asserting one is rejected, and the index is not a fact ID. Use fact IDs and application keys to look up facts.
 
+`JSON.stringify` writes the value classes as tagged objects, so symbols stay
+distinct from strings: `{"__type":"FerricSymbol","value":"red"}`,
+`{"__type":"FerricInstanceName","value":"widget"}` and
+`{"__type":"FerricFactAddress","index":1}`. After `JSON.parse`, `assertFact` and
+`assertTemplate` accept the first two in place of the class instances.
+`JSON.stringify` rejects `bigint`, so convert `fact.id` with `toString()`, or
+serialize `fact.fields` and `fact.slots`.
+
 Configuration and format selectors reject fractional/out-of-range numbers.
 `maxCallDepth` accepts integers from zero through 4294967295; zero disallows
 user-function calls. The requested default is 64, while evaluation applies an

@@ -12,6 +12,7 @@
 import { resolve } from "node:path";
 import { convertNativeError } from "./types";
 import type { Fact, FactId, FactIdInput } from "./types";
+import type { WireFactAddress, WireInstanceName, WireSymbol } from "./wire";
 
 // ---------------------------------------------------------------------------
 // Native class type declarations
@@ -30,6 +31,8 @@ export interface NativeFerricSymbol {
   readonly value: string;
   toString(): string;
   valueOf(): string;
+  /** The tagged form that `JSON.stringify` writes. */
+  toJSON(): WireSymbol;
 }
 
 /** Native FerricInstanceName constructor interface. */
@@ -42,6 +45,8 @@ export interface NativeFerricInstanceName {
   readonly value: string;
   toString(): string;
   valueOf(): string;
+  /** The tagged form that `JSON.stringify` writes. */
+  toJSON(): WireInstanceName;
 }
 
 /**
@@ -56,6 +61,8 @@ export interface NativeFerricFactAddressConstructor {
 export interface NativeFerricFactAddress {
   readonly index: number | null;
   toString(): string;
+  /** The tagged form that `JSON.stringify` writes. */
+  toJSON(): WireFactAddress;
 }
 
 /** Native Engine constructor interface. */

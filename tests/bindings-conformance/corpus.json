@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "suite_version": "1.7.0",
+  "suite_version": "1.8.0",
   "bindings": ["rust", "c", "go", "node", "python", "swift"],
   "cases": [
     {
@@ -283,6 +283,11 @@
       "id": "execution.halt",
       "semantic": "execution.halt",
       "canonical": {"fired": 1, "reason": "halt_requested"}
+    },
+    {
+      "id": "execution.halt-at-limit",
+      "semantic": "execution.halt",
+      "canonical": {"fired": 1, "reason": "limit_reached"}
     },
     {
       "id": "execution.diagnostic",

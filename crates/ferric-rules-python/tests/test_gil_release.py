@@ -259,7 +259,17 @@ def test_zero_limit_run_clears_prior_halt_and_action_diagnostics():
     assert engine.diagnostics == []
 
 
-def test_rule_halt_on_detached_chunk_boundary_repairs_limit_result():
+@pytest.mark.parametrize(
+    ("limit", "reason"),
+    [
+        # The halting firing is the last one the caller allowed.
+        (64, ferric.HaltReason.LIMIT_REACHED),
+        # Only the internal chunk ends there.
+        (65, ferric.HaltReason.HALT_REQUESTED),
+        (None, ferric.HaltReason.HALT_REQUESTED),
+    ],
+)
+def test_rule_halt_on_detached_chunk_boundary(limit, reason):
     engine = ferric.Engine.from_source("""
         (defrule count-to-boundary
             ?fact <- (counter ?value&:(< ?value 65))
@@ -270,10 +280,11 @@ def test_rule_halt_on_detached_chunk_boundary_repairs_limit_result():
         (deffacts initial (counter 0))
     """)
 
-    result = engine.run(limit=64)
+    result = engine.run(limit=limit)
 
     assert result.rules_fired == 64
-    assert result.halt_reason == ferric.HaltReason.HALT_REQUESTED
+    assert result.halt_reason == reason
+    assert engine.is_halted
 
 
 def test_idle_and_closed_halt_are_idempotent_and_do_not_latch():

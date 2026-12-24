@@ -708,3 +708,36 @@ fn test_scaling_shared_parent_ncc_fanout() {
         8.0,
     );
 }
+
+/// Loading a rule looks for an older definition of the same name and for a free
+/// rule slot. Neither may search all the rules loaded before it.
+#[test]
+#[ignore = "requires release mode; run via just scaling-check"]
+fn test_scaling_rule_loading() {
+    assert_scaling(
+        "rule_loading",
+        (2000, 8000),
+        |n| {
+            let mut source = String::new();
+            for rule in 0..n {
+                writeln!(
+                    source,
+                    "(defrule r{rule} (a{rule} ?x) (b{rule} ?x&:(> ?x 1)) => (assert (c{rule} ?x)))"
+                )
+                .unwrap();
+            }
+            source
+        },
+        |n, source| {
+            let mut engine = Engine::with_rules(&source).unwrap();
+            assert_eq!(engine.rules().len(), n);
+            for relation in [format!("a{}", n - 1), format!("b{}", n - 1)] {
+                engine.assert_ordered(&relation, 2).unwrap();
+            }
+            assert_run(&mut engine, 1);
+            assert_eq!(engine.fact_count(), 3);
+            engine
+        },
+        8.0,
+    );
+}

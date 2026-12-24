@@ -162,8 +162,8 @@ func TestNewEngineFromSourceReportsTheLimitOnPartialMatches(t *testing.T) {
 	}
 
 	_, err := NewEngine(WithSource("(defrule bad => (nofn))"), WithMaxPartialMatches(4))
-	if !errors.Is(err, ErrParse) || !strings.Contains(err.Error(), "nofn") {
-		t.Fatalf("error = %T %v, want ErrParse", err, err)
+	if !errors.Is(err, ErrCompile) || !strings.Contains(err.Error(), "nofn") {
+		t.Fatalf("error = %T %v, want ErrCompile", err, err)
 	}
 	e, err := NewEngine(WithSource("(deffacts d (a 1)) (defrule once (a ?) =>)"), WithMaxPartialMatches(4))
 	mustNoError(t, err)

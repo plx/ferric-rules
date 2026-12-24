@@ -261,7 +261,7 @@ fn find_rules(ctx: &EvalContext<'_>, raw: &str) -> Vec<RuleId> {
             .collect()
     });
     found.map_or_else(Vec::new, |(module, local)| {
-        engine.compiled_rules(|owner, name| owner == module && name == local)
+        engine.rule_variants(module, &local).to_vec()
     })
 }
 
@@ -284,7 +284,7 @@ fn undefrule(ctx: &mut EvalContext<'_>, raw: &str) {
         };
         undeletable_notices(ctx, "defrule", &names);
     } else if found.is_empty() {
-        let rules = ctx.engine.compiled_rules(|owner, _| owner == module);
+        let rules = ctx.engine.compiled_rules(module);
         ctx.engine.remove_compiled_rules(&rules);
     } else {
         ctx.engine.remove_compiled_rules(&found);

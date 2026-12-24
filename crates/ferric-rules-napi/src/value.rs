@@ -16,8 +16,8 @@
 //! | `FerricFactAddress` | output only; rejected as fact input |
 
 use napi::{
-    Env, Error, JsBigInt, JsBoolean, JsNull, JsNumber, JsObject, JsString, JsUnknown,
-    KeyCollectionMode, KeyConversion, KeyFilter, Result, Status, ValueType,
+    bindgen_prelude::ToNapiValue, Env, Error, JsBigInt, JsBoolean, JsNull, JsNumber, JsObject,
+    JsString, JsUnknown, KeyCollectionMode, KeyConversion, KeyFilter, Result, Status, ValueType,
 };
 use napi_derive::napi;
 
@@ -62,6 +62,15 @@ impl FerricSymbol {
     pub fn value_of(&self) -> String {
         self.name.clone()
     }
+
+    /// Return the tagged form that `JSON.stringify` writes. Assertion accepts it.
+    #[napi(
+        js_name = "toJSON",
+        ts_return_type = "{ __type: 'FerricSymbol', value: string }"
+    )]
+    pub fn to_json(&self, env: Env) -> Result<JsObject> {
+        tagged_object(env, "FerricSymbol", "value", self.name.as_str())
+    }
 }
 
 /// A CLIPS instance name such as `[widget]`, holding the spelling without
@@ -96,6 +105,15 @@ impl FerricInstanceName {
     #[napi]
     pub fn value_of(&self) -> String {
         self.name.clone()
+    }
+
+    /// Return the tagged form that `JSON.stringify` writes. Assertion accepts it.
+    #[napi(
+        js_name = "toJSON",
+        ts_return_type = "{ __type: 'FerricInstanceName', value: string }"
+    )]
+    pub fn to_json(&self, env: Env) -> Result<JsObject> {
+        tagged_object(env, "FerricInstanceName", "value", self.name.as_str())
     }
 }
 
@@ -141,6 +159,25 @@ impl FerricFactAddress {
             None => "<Dummy Fact>".to_owned(),
         }
     }
+
+    /// Return the tagged form that `JSON.stringify` writes.
+    #[napi(
+        js_name = "toJSON",
+        ts_return_type = "{ __type: 'FerricFactAddress', index: number | null }"
+    )]
+    pub fn to_json(&self, env: Env) -> Result<JsObject> {
+        tagged_object(env, "FerricFactAddress", "index", self.index)
+    }
+}
+
+/// Build `{ __type: <class>, <field>: <value> }`, the canonical wire form that
+/// `packages/ferric/src/wire.ts` uses for the value class named `class`. An
+/// object without the tag would not tell a symbol from a string.
+fn tagged_object(env: Env, class: &str, field: &str, value: impl ToNapiValue) -> Result<JsObject> {
+    let mut object = env.create_object()?;
+    object.set("__type", class)?;
+    object.set(field, value)?;
+    Ok(object)
 }
 
 /// Owned input staging: all JavaScript access finishes before a runtime

@@ -249,9 +249,9 @@ fn run_with_external_cancel(
 
     loop {
         // A completed caller limit fixes the result, including the native
-        // result of a zero-limit run, so it wins over a late stop request. The
-        // TypeScript and Swift bindings use the same precedence, and so does Go
-        // for positive limits (a zero limit is unlimited there).
+        // result of a zero-limit run, so it wins over a late stop request and
+        // over a `(halt)` in the last firing, as in one native run. Every other
+        // binding uses the same precedence (a zero limit is unlimited in Go).
         if remaining == 0 {
             return if ran_positive_chunk {
                 Ok(NativeRunResult {
@@ -279,9 +279,9 @@ fn run_with_external_cancel(
         remaining = remaining.saturating_sub(result.rules_fired);
 
         // Preserve every native terminal from the chunk which already
-        // started. Only an inner LimitReached can need repair: when its
-        // limit-th firing requested a rule-side halt, the engine's flag is the
-        // stronger terminal before another chunk can clear it on entry.
+        // started. Only the LimitReached of an inner chunk needs repair: when
+        // its last firing requested a rule-side halt and the caller's limit
+        // allows more firings, the engine's flag ends the run here.
         if matches!(
             result.halt_reason,
             NativeHaltReason::AgendaEmpty
@@ -293,7 +293,7 @@ fn run_with_external_cancel(
                 halt_reason: result.halt_reason,
             });
         }
-        if result.halt_reason == NativeHaltReason::LimitReached && engine.is_halted() {
+        if remaining > 0 && engine.is_halted() {
             return Ok(NativeRunResult {
                 rules_fired: total,
                 halt_reason: NativeHaltReason::HaltRequested,
@@ -693,7 +693,8 @@ impl PyEngine {
     /// # Arguments
     ///
     /// * `limit` -- Maximum number of rule firings (default: unlimited). A
-    ///   completed limit takes precedence over a concurrent `halt()` or `close()`.
+    ///   completed limit takes precedence over a concurrent `halt()` or
+    ///   `close()`, and over a rule's `(halt)` in the last firing.
     #[pyo3(signature = (*, limit=None))]
     fn run(&self, py: Python<'_>, limit: Option<usize>) -> PyResult<RunResult> {
         let run_limit = match limit {
@@ -1067,6 +1068,35 @@ mod tests {
             .expect("run succeeds");
             assert_eq!((result.rules_fired, result.halt_reason), (fired, reason));
             assert!(!engine.is_halted());
+        }
+    }
+
+    #[test]
+    fn a_rule_side_halt_in_the_last_allowed_firing_reports_the_limit() {
+        // The rule halts on its 64th firing, the last one of the first chunk.
+        let source = "(deffacts d (counter 0))
+            (defrule count ?f <- (counter ?n) =>
+              (retract ?f)
+              (assert (counter (+ ?n 1)))
+              (if (= ?n 63) then (halt)))";
+        for (limit, reason) in [
+            (RunLimit::Count(64), NativeHaltReason::LimitReached),
+            (RunLimit::Count(65), NativeHaltReason::HaltRequested),
+            (RunLimit::Unlimited, NativeHaltReason::HaltRequested),
+        ] {
+            let mut chunked = Engine::with_rules(source).expect("valid rules");
+            let result =
+                run_with_external_cancel(&mut chunked, limit, || false).expect("run succeeds");
+            assert_eq!((result.rules_fired, result.halt_reason), (64, reason));
+            assert!(chunked.is_halted());
+
+            // One native run gives the same result.
+            let mut native = Engine::with_rules(source).expect("valid rules");
+            let expected = native.run(limit).expect("run succeeds");
+            assert_eq!(
+                (result.rules_fired, result.halt_reason),
+                (expected.rules_fired, expected.halt_reason)
+            );
         }
     }
 

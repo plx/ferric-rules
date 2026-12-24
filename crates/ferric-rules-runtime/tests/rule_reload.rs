@@ -97,6 +97,23 @@ fn replacement_identity_is_module_and_local_name() {
     assert_eq!(engine.rules().len(), 2);
 }
 
+/// `MAIN:::audit` is the rule `:audit` of MAIN.
+#[test]
+fn a_rule_whose_name_starts_with_a_colon_is_another_rule() {
+    let mut engine = Engine::with_rules(
+        "(deffacts data (order 1))
+         (defrule MAIN:::audit (order ?) => (printout t \"old \"))
+         (defrule audit (order ?) => (printout t \"plain \"))",
+    )
+    .unwrap();
+    engine
+        .load_str("(defrule MAIN:::audit (order ?) => (printout t \"new \"))")
+        .unwrap();
+    assert_eq!(engine.rules().len(), 2);
+    run(&mut engine, 2);
+    assert_eq!(engine.get_output("t"), Some("new plain "));
+}
+
 #[test]
 fn replacement_reclaims_all_disjunction_variants() {
     let mut engine = Engine::with_rules(
@@ -109,6 +126,66 @@ fn replacement_reclaims_all_disjunction_variants() {
     run(&mut engine, 1);
     assert!(engine.find_facts("old").unwrap().is_empty());
     assert_eq!(engine.find_facts("new").unwrap().len(), 1);
+}
+
+#[test]
+fn replacement_finds_variants_in_the_slots_of_removed_rules() {
+    // Rule `c` moves into the slots that `a` left and beyond, so its variants
+    // are neither adjacent nor newer than those of `b`.
+    let mut engine = Engine::with_rules(
+        "(defmodule A) (defmodule B)
+         (defrule A::c (item) => (printout t A crlf))
+         (defrule B::a (item) =>)
+         (defrule B::b (item) => (printout t b crlf))
+         (defrule B::c (or (item) (part)) => (printout t old crlf))
+         (defrule B::erase (go) => (undefrule a))
+         (deffacts B::seed (go))",
+    )
+    .unwrap();
+    engine.set_focus("B").unwrap();
+    engine.run(RunLimit::Unlimited).unwrap();
+    engine.debug_assert_consistency();
+    for (condition, matches) in [
+        ("(or (item) (part) (piece) (item))", 4),
+        ("(or (item) (part))", 2),
+        ("(item)", 1),
+    ] {
+        engine
+            .load_str(&format!(
+                "(defrule B::c {condition} => (printout t new crlf))"
+            ))
+            .unwrap();
+        engine.debug_assert_consistency();
+        let mut names: Vec<_> = engine.rules().iter().map(|(name, _)| *name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names, ["A::c", "B::b", "B::c", "B::erase"]);
+
+        #[cfg(feature = "serde")]
+        let mut engine = {
+            use ferric_rules_runtime::SerializationFormat::Cbor;
+            Engine::deserialize(&engine.serialize(Cbor).unwrap(), Cbor).unwrap()
+        };
+        engine.reset().unwrap();
+        for relation in ["item", "part", "piece"] {
+            engine.assert_ordered(relation, ()).unwrap();
+        }
+        engine.clear_output_channel("t");
+        for module in ["A", "B"] {
+            engine.set_focus(module).unwrap();
+            engine.run(RunLimit::Unlimited).unwrap();
+        }
+        let output = engine.get_output("t").unwrap();
+        assert_eq!(output.matches("new").count(), matches, "{condition}");
+        assert_eq!(output.matches("old").count(), 0, "{condition}");
+        assert_eq!(output.matches('b').count(), 1);
+        assert_eq!(output.matches('A').count(), 1);
+
+        // A replacement after the restore finds every variant too.
+        engine.load_str("(defrule B::c (nothing) =>)").unwrap();
+        engine.debug_assert_consistency();
+        assert_eq!(engine.rules().len(), 4);
+    }
 }
 
 #[test]

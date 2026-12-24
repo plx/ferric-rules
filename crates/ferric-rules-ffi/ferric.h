@@ -1028,8 +1028,13 @@ enum FerricError ferric_engine_clear(struct FerricEngine *engine);
 
 // Create an engine from CLIPS source with default configuration.
 //
-// Returns a heap-allocated engine handle, or null on parse/compile error
-// (sets global error message). The engine has already been loaded and reset.
+// Returns a heap-allocated engine handle, or null if the source cannot be
+// loaded or the reset fails (sets global error message). The engine has
+// already been loaded and reset.
+//
+// Null does not say which kind of error occurred. To get an error code, call
+// `ferric_engine_new`, `ferric_engine_load_string` and `ferric_engine_reset`
+// instead.
 //
 // # Safety
 //
@@ -1040,10 +1045,11 @@ struct FerricEngine *ferric_engine_new_with_source(const char * FERRIC_NULL_TERM
 // Create an engine from CLIPS source with explicit configuration.
 //
 // If `config` is null, defaults are used.
-// Returns null on parse/compile error (sets global error message).
-// There is no error code: to tell an exceeded `max_partial_matches` from other
-// errors, load the source into an engine from `ferric_engine_new_with_config`
-// and reset it.
+// Returns null if the source cannot be loaded or the reset fails (sets global
+// error message). Null does not say which kind of error occurred. To get an
+// error code, such as that of an exceeded `max_partial_matches`, call
+// `ferric_engine_new_with_config`, `ferric_engine_load_string` and
+// `ferric_engine_reset` instead.
 //
 // # Safety
 //

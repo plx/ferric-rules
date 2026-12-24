@@ -149,10 +149,14 @@ refers to its sections.
 - **What CI does not check.**
   - The package has no ESLint or Prettier.
   - Runtime and package test files are not type-checked: `tsx` strips types.
-  - The coverage run (`test:coverage`) is not in CI.
   - Only linux-x64-gnu loading is exercised.
 
   Review these by reading the code.
+- **Coverage gate.** CI runs `npm run test:coverage`, which needs every line,
+  branch and function of the shipped JavaScript covered in one test process.
+  Excluding a shipped file, lowering a threshold or adding a
+  `node:coverage` ignore comment weakens it. A new test file joins it through
+  `test/conformance/coverage-entrypoint.test.ts`.
 
 ## Evidence required
 

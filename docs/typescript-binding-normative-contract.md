@@ -143,6 +143,14 @@ and is removed from the `Engine` prototype before addon initialization completes
 5. `EngineHandle` and `EnginePool` `MUST` preserve `FactId` values as `bigint`
    through structured clone in both request and response directions.
 
+### 3.5 JSON
+1. `toJSON()` of `FerricSymbol`, `FerricInstanceName` and `FerricFactAddress`
+   `MUST` return the canonical wire representation of section 3.4, so that
+   `JSON.stringify` keeps these values distinct from CLIPS strings and integers,
+   alone and inside facts and multifields.
+2. Parsed symbol and instance-name representations `MUST` be accepted as fact
+   inputs with the meaning of the original value.
+
 ## 4. API Semantics
 
 ### 4.1 Engine

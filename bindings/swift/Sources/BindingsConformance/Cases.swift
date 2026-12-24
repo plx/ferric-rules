@@ -50,6 +50,7 @@ func observe(_ caseID: String) async throws -> JSON {
     ])
   case "execution.step": return try await step()
   case "execution.halt": return try await run("halt.clp")
+  case "execution.halt-at-limit": return try await run("halt.clp", limit: 1)
   case "execution.diagnostic": return try await diagnostic()
   case "execution.diagnostic.condition": return try await conditionDiagnostic()
   case "execution.batch-boundary-halt": return try await run("batch-boundary-halt.clp")

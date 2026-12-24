@@ -10,6 +10,8 @@ import * as assert from "node:assert/strict";
 import {
   FerricSymbol,
   fromWire,
+  isWireFactAddress,
+  isWireInstanceName,
   isWireSymbol,
   toWire,
 } from "../../../dist/index";
@@ -34,6 +36,24 @@ test("G-004 malformed wire-symbol-like objects are not treated as symbols", () =
 
   for (const value of malformed) {
     assert.strictEqual(isWireSymbol(value), false);
+  }
+});
+
+test("G-004 malformed wire names and fact addresses are not accepted", () => {
+  const malformed = [
+    { __type: "FerricInstanceName" },
+    { __type: "FerricInstanceName", value: 1 },
+    { __type: "FerricFactAddress" },
+    { __type: "FerricFactAddress", index: "1" },
+    { __type: "Other", value: "x", index: 1 },
+    null,
+    undefined,
+    "text",
+    1,
+  ];
+  for (const value of malformed) {
+    assert.strictEqual(isWireInstanceName(value), false);
+    assert.strictEqual(isWireFactAddress(value), false);
   }
 });
 

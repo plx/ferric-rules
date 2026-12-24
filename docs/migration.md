@@ -1170,7 +1170,9 @@ idempotent destruction barrier. A `halt()` or `close()` that arrives after the
 last firing of an explicit `limit`, or during `run(limit=0)`, no longer changes
 the result: the run returns `LIMIT_REACHED` rather than `HALT_REQUESTED`, as the
 TypeScript and Swift bindings do, and as Go does for positive limits (a zero
-limit means unlimited there). Same-engine reentry during Python conversion is
+limit means unlimited there). The same holds when the last allowed firing itself
+calls `(halt)`: `run(limit=1)` of such a rule returns `LIMIT_REACHED` and leaves
+`is_halted` set, as in every other binding. Same-engine reentry during Python conversion is
 explicitly rejected. This pre-1.0 change removes the creator-thread
 requirement without adding an asynchronous operation queue.
 
@@ -1192,6 +1194,19 @@ need one. `Engine.Clear` now returns an `error` (including `ErrEngineClosed`)
 instead of discarding it. `Engine.Step` now returns `(bool, error)`, reporting
 whether a rule fired; the `FiredRule` type was removed because its `RuleName`
 was never populated.
+
+`NewEngine(WithSource(...))` now returns the same error types and codes as
+`Engine.Load` and `Engine.Reset`: `*ParseError` for a syntax error,
+`*CompileError` for a construct that does not compile, and `*RuntimeError` when
+the first reset fails. Before, every failure was a `*ParseError` with code 0.
+
+In the Node package, `JSON.stringify` now writes `FerricSymbol`,
+`FerricInstanceName` and `FerricFactAddress` as tagged objects, such as
+`{"__type":"FerricSymbol","value":"red"}`, instead of `{}`. `assertFact` and
+`assertTemplate` accept a parsed symbol or instance name; a fact address stays
+output only. In TypeScript, the instance types of the three classes, and so the
+members of `ClipsValue` that describe them, now require `toJSON()`. Code that
+implements or mocks one of these types must add it, or use the class.
 
 ---
 

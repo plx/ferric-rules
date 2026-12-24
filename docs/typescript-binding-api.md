@@ -72,6 +72,7 @@ export interface NativeFerricSymbol {
   readonly value: string;
   toString(): string;
   valueOf(): string;
+  toJSON(): WireSymbol;
 }
 export interface NativeFerricInstanceNameConstructor {
   new (value: string): NativeFerricInstanceName;
@@ -80,6 +81,7 @@ export interface NativeFerricInstanceName {
   readonly value: string;
   toString(): string;
   valueOf(): string;
+  toJSON(): WireInstanceName;
 }
 export interface NativeFerricFactAddressConstructor {
   new (index: number | null): NativeFerricFactAddress;
@@ -87,6 +89,7 @@ export interface NativeFerricFactAddressConstructor {
 export interface NativeFerricFactAddress {
   readonly index: number | null;
   toString(): string;
+  toJSON(): WireFactAddress;
 }
 export declare const FerricSymbol: NativeFerricSymbolConstructor;
 export declare const FerricInstanceName: NativeFerricInstanceNameConstructor;
@@ -102,11 +105,13 @@ interface FerricSymbolInstance {
   readonly value: string;
   toString(): string;
   valueOf(): string;
+  toJSON(): WireSymbolObject;
 }
 interface FerricInstanceNameInstance {
   readonly value: string;
   toString(): string;
   valueOf(): string;
+  toJSON(): WireInstanceNameObject;
 }
 interface WireInstanceNameObject {
   __type: "FerricInstanceName";
@@ -115,6 +120,7 @@ interface WireInstanceNameObject {
 interface FerricFactAddressInstance {
   readonly index: number | null;
   toString(): string;
+  toJSON(): WireFactAddressObject;
 }
 interface WireFactAddressObject {
   __type: "FerricFactAddress";
@@ -148,6 +154,18 @@ objects that merely satisfy a structural interface are not a replacement for
 the constructors or canonical tagged wire objects. The package also exports
 `WireSymbol`, `WireInstanceName` and `WireFactAddress` with those tagged
 transport shapes; the worker-backed APIs handle their conversion automatically.
+
+`JSON.stringify` writes the three classes in the same tagged shapes, through
+their `toJSON()`, so a symbol stays distinct from a string:
+
+```typescript
+JSON.stringify([new FerricSymbol("red"), "red"]);
+// [{"__type":"FerricSymbol","value":"red"},"red"]
+```
+
+Symbols and instance names parsed from that text can be asserted again; fact
+addresses stay output only. `JSON.stringify` rejects `bigint`, so a whole `Fact` with its
+`id`, or a field outside the safe-integer range, needs a replacer.
 
 A CLIPS fact address (`?f <- (...)`) stored in a fact or global is returned as a
 `FerricFactAddress`. Its `index` is the number CLIPS prints in `<Fact-N>`, or

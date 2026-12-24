@@ -5,6 +5,7 @@
 //! transferable ownership for serialized host work.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use smallvec::SmallVec;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -20,7 +21,10 @@ use crate::actions::{self, ActionError, CompiledRuleInfo};
 use crate::config::EngineConfig;
 use crate::evaluator::RuntimeExpr;
 use crate::execution::{FiredRule, HaltReason, RunLimit, RunResult};
-use crate::functions::{ActiveCallable, FunctionEnv, GenericRegistry, GlobalStore, ModuleNameMap};
+use crate::functions::{
+    get_module_entry, get_or_insert_module_entry_with, ActiveCallable, FunctionEnv,
+    GenericRegistry, GlobalStore, ModuleNameMap,
+};
 use crate::host::{
     FactHandle, HostFact, HostState, HostValue, IntoHostFields, SymbolHandle, HOST_VALUE_MAX_ITEMS,
 };
@@ -49,6 +53,10 @@ fn run_result(rules_fired: usize, halt_reason: HaltReason) -> RunResult {
 /// path (activation selection, rule firing, agenda display) compared to
 /// hash-based lookup.
 pub(crate) type RuleIndex<T> = Vec<Option<T>>;
+
+/// The compiled variants of each rule, by owning module and local name and in
+/// slot order. An `or` condition gives a rule several.
+pub(crate) type RuleNameIndex = ModuleNameMap<SmallVec<[RuleId; 1]>>;
 
 /// A named seed definition. Vector order is definition order; replacement
 /// moves the definition to the end of its module's reset sequence.
@@ -208,6 +216,11 @@ pub struct Engine {
     pub(crate) module_registry: ModuleRegistry,
     /// Rule-to-module association for focus-aware execution.
     pub(crate) rule_modules: RuleIndex<ModuleId>,
+    /// Derived from `rule_info` and `rule_modules`; omitted from snapshots.
+    pub(crate) rule_names: RuleNameIndex,
+    /// No slot of `rule_info` below this one is free, apart from the unused slot
+    /// zero; derived, so installing N rules does not search N slots each time.
+    pub(crate) first_free_rule_slot: usize,
     /// Active source rule names in declaration order, independent of reused executable slots.
     pub(crate) rule_declarations: Vec<(ModuleId, String)>,
     /// Template-to-module association for visibility checking.
@@ -322,43 +335,93 @@ impl Engine {
         if rules.is_empty() {
             return;
         }
-        let retired: HashSet<_> = rules
-            .iter()
-            .filter_map(|rule| {
-                let info = rule_index_get(&self.rule_info, *rule)?;
-                let module = *rule_index_get(&self.rule_modules, *rule)?;
-                Some((
-                    module,
-                    info.name
-                        .rsplit("::")
-                        .next()
-                        .unwrap_or(&info.name)
-                        .to_owned(),
-                ))
-            })
-            .collect();
+        // The rules without a variant left.
+        let mut retired = HashSet::default();
         for rule in rules {
-            if let Some(slot) = self.rule_info.get_mut(rule.0 as usize) {
-                *slot = None;
+            let slot = rule.0 as usize;
+            let info = self.rule_info.get_mut(slot).and_then(Option::take);
+            let module = self.rule_modules.get_mut(slot).and_then(Option::take);
+            self.first_free_rule_slot = self.first_free_rule_slot.min(slot);
+            let (Some(info), Some(module)) = (info, module) else {
+                continue;
+            };
+            let name = info.local_name();
+            let Some(names) = self.rule_names.get_mut(&module) else {
+                continue;
+            };
+            if let Some(variants) = names.get_mut(name) {
+                variants.retain(|variant| variant != rule);
+                if variants.is_empty() {
+                    names.remove(name);
+                    retired.insert((module, name.to_owned()));
+                }
             }
-            if let Some(slot) = self.rule_modules.get_mut(rule.0 as usize) {
-                *slot = None;
+            if names.is_empty() {
+                self.rule_names.remove(&module);
             }
         }
-        let remaining: HashSet<_> = self
+        self.rule_declarations
+            .retain(|entry| !retired.contains(entry));
+        self.compiler.remove_rules(&mut self.rete, rules);
+    }
+
+    /// Every compiled variant of one rule, in slot order.
+    pub(crate) fn rule_variants(&self, module: ModuleId, name: &str) -> &[RuleId] {
+        get_module_entry(&self.rule_names, module, name).map_or(&[], |variants| variants.as_slice())
+    }
+
+    /// Register the metadata of a rule about to enter the network, in the slot
+    /// of a removed rule if there is one. Repeated reload and undefine cycles
+    /// then keep metadata bounded by the maximum number of simultaneous rules.
+    pub(crate) fn register_compiled_rule(
+        &mut self,
+        module: ModuleId,
+        info: Arc<CompiledRuleInfo>,
+    ) -> RuleId {
+        let first = self.first_free_rule_slot;
+        let free = self
             .rule_info
             .iter()
-            .zip(&self.rule_modules)
-            .filter_map(|(info, module)| {
-                Some((
-                    *module.as_ref()?,
-                    info.as_ref()?.name.rsplit("::").next()?.to_owned(),
-                ))
-            })
-            .collect();
-        self.rule_declarations
-            .retain(|entry| !retired.contains(entry) || remaining.contains(entry));
-        self.compiler.remove_rules(&mut self.rete, rules);
+            .enumerate()
+            .skip(first)
+            .find_map(|(slot, info)| info.is_none().then_some(slot));
+        let rule = free.map_or_else(
+            || self.compiler.allocate_rule_id(),
+            |slot| RuleId(u32::try_from(slot).expect("rule slots are allocated as 32-bit IDs")),
+        );
+        self.first_free_rule_slot = rule.0 as usize + 1;
+        let variants = get_or_insert_module_entry_with(
+            &mut self.rule_names,
+            module,
+            info.local_name(),
+            SmallVec::new,
+        );
+        let position = variants.partition_point(|variant| variant.0 < rule.0);
+        variants.insert(position, rule);
+        rule_index_insert(&mut self.rule_info, rule, info);
+        rule_index_insert(&mut self.rule_modules, rule, module);
+        rule
+    }
+
+    /// Derive the rule name index of a restored engine.
+    #[cfg(any(feature = "serde", debug_assertions))]
+    pub(crate) fn build_rule_name_index(
+        rule_info: &RuleIndex<Arc<CompiledRuleInfo>>,
+        rule_modules: &RuleIndex<ModuleId>,
+    ) -> RuleNameIndex {
+        let mut names = RuleNameIndex::default();
+        for (slot, (info, module)) in rule_info.iter().zip(rule_modules).enumerate() {
+            if let (Some(info), Some(module), Ok(slot)) = (info, module, u32::try_from(slot)) {
+                get_or_insert_module_entry_with(
+                    &mut names,
+                    *module,
+                    info.local_name(),
+                    SmallVec::new,
+                )
+                .push(RuleId(slot));
+            }
+        }
+        names
     }
 
     /// Requested callable-depth limit, retained for configuration and snapshots.
@@ -415,6 +478,8 @@ impl Engine {
             generics: GenericRegistry::new(),
             module_registry: ModuleRegistry::new(),
             rule_modules: Vec::new(),
+            rule_names: RuleNameIndex::default(),
+            first_free_rule_slot: 1,
             rule_declarations: Vec::new(),
             template_modules: slotmap::SecondaryMap::new(),
             function_modules: HashMap::default(),
@@ -2007,6 +2072,8 @@ impl Engine {
         self.generics = GenericRegistry::new();
         self.module_registry = ModuleRegistry::new();
         self.rule_modules.clear();
+        self.rule_names.clear();
+        self.first_free_rule_slot = 1;
         self.rule_declarations.clear();
         self.template_modules = slotmap::SecondaryMap::new();
         self.function_modules.clear();
@@ -2312,6 +2379,17 @@ impl Engine {
                 "rule {rule_id:?} points to unknown module {module_id:?}"
             );
         }
+
+        assert_eq!(
+            self.rule_names,
+            Self::build_rule_name_index(&self.rule_info, &self.rule_modules),
+            "rule name index differs from the rule metadata"
+        );
+        assert!(
+            (1..self.first_free_rule_slot).all(|slot| self.rule_info[slot].is_some()),
+            "free rule slot below slot {}",
+            self.first_free_rule_slot
+        );
 
         let mut rules_with_terminals = HashSet::new();
         for (node_id, node) in self.rete.beta.iter_nodes() {

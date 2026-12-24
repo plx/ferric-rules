@@ -80,6 +80,7 @@ A release is conformant only if all are true:
 | `B-010` | Sync `Engine` emits every fact ID as `bigint` and round-trips IDs below, at, and above `2^53-1` through every accepting API without loss. | Native conversion boundaries plus high-generation assert/get/retract subprocess. | Fact identifier representation + N-07 | FR-NODE-001 | PASS |
 | `B-011` | Every sync fact-ID consumer accepts `bigint` and legacy safe numbers, while rejecting unsafe numbers, negative/out-of-range bigints, and other types with targeted errors. | Input-kind and boundary matrix for `retract`, `getFact`, and `getFactSlot`. | Fact identifier representation + N-07 | FR-NODE-001 | PASS |
 | `B-012` | CLIPS fact addresses are returned as `FerricFactAddress` values by sync and worker-backed APIs, including inside multifields and for `<Dummy Fact>`, and are rejected as fact input. | Runtime assertion for `facts`/`findFacts`/`getGlobal`/`evaluate` output and for `assertFact`/`assertTemplate` input. | Value conversion CLIPS->JS | #464 | PASS |
+| `B-013` | `JSON.stringify` writes `FerricSymbol`, `FerricInstanceName` and `FerricFactAddress` as their canonical tagged objects, alone and inside facts and multifields; parsed symbols and instance names are accepted as fact input. | Compare the JSON text of each class, of sync and worker-backed fact fields, slots and nested multifields; assert the parsed values again. | Contract section 3.5 | #524 | PASS |
 
 ### C) Error Mapping and Hierarchy
 

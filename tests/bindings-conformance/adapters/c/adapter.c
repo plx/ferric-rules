@@ -989,6 +989,9 @@ static bool run_case(const char *case_id) {
     if (strcmp(case_id, "execution.halt") == 0) {
         return print_run_fixture("halt.clp", -1);
     }
+    if (strcmp(case_id, "execution.halt-at-limit") == 0) {
+        return print_run_fixture("halt.clp", 1);
+    }
     if (strcmp(case_id, "execution.diagnostic") == 0) {
         return execution_diagnostic();
     }

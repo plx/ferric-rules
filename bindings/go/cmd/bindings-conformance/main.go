@@ -562,13 +562,20 @@ func normalizeRun(result *ferric.RunResult) any {
 	return map[string]any{"fired": result.RulesFired, "reason": reason(result.HaltReason)}
 }
 
-func runOnce(limit int) (any, error) {
-	result, engine, err := runFixture("run-limits.clp", limit, false)
+// fixtureRun runs a fixture once and normalizes what the run returned.
+func fixtureRun(name string, limit int, cancelable bool) (any, error) {
+	result, engine, err := runFixture(name, limit, cancelable)
+	if engine != nil {
+		defer func() { _ = engine.Close() }()
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = engine.Close() }()
 	return normalizeRun(result), nil
+}
+
+func runOnce(limit int) (any, error) {
+	return fixtureRun("run-limits.clp", limit, false)
 }
 
 func executionRunLimits() (any, error) {
@@ -876,27 +883,16 @@ func runCase(caseID string) (any, error) {
 	case "execution.step":
 		return executionStep()
 	case "execution.halt":
-		result, engine, err := runFixture("halt.clp", 0, false)
-		if engine != nil {
-			defer func() { _ = engine.Close() }()
-		}
-		if err != nil {
-			return nil, err
-		}
-		return normalizeRun(result), nil
+		return fixtureRun("halt.clp", 0, false)
+	case "execution.halt-at-limit":
+		// A cancelable run goes through the binding's own chunking.
+		return fixtureRun("halt.clp", 1, true)
 	case "execution.diagnostic":
 		return executionDiagnostic()
 	case "execution.diagnostic.condition":
 		return executionConditionDiagnostic()
 	case "execution.batch-boundary-halt":
-		result, engine, err := runFixture("batch-boundary-halt.clp", 0, true)
-		if engine != nil {
-			defer func() { _ = engine.Close() }()
-		}
-		if err != nil {
-			return nil, err
-		}
-		return normalizeRun(result), nil
+		return fixtureRun("batch-boundary-halt.clp", 0, true)
 	case "execution.host-halt.idle":
 		return executionIdleHostHalt()
 	case "execution.host-halt.active":

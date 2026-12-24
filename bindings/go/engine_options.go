@@ -98,6 +98,7 @@ func WithMaxPartialMatches(n int) EngineOption {
 }
 
 // WithSource loads CLIPS source and resets the engine at creation time.
+// NewEngine returns the errors that Engine.Load and Engine.Reset would.
 func WithSource(clips string) EngineOption {
 	return func(c *engineConfig) {
 		c.source = clips

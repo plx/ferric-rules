@@ -14,7 +14,8 @@
  * instances cannot cross postMessage boundaries (structured-clone).
  *
  * The native FerricSymbol class is used for direct Engine calls.
- * Over postMessage, symbols appear as this tagged object.
+ * Over postMessage, symbols appear as this tagged object. `JSON.stringify`
+ * writes the same form, and assertions accept it.
  */
 export interface WireSymbolObject {
   __type: "FerricSymbol";
@@ -32,6 +33,7 @@ export interface FerricSymbolInstance {
   readonly value: string;
   toString(): string;
   valueOf(): string;
+  toJSON(): WireSymbolObject;
 }
 
 /**
@@ -42,6 +44,7 @@ export interface FerricInstanceNameInstance {
   readonly value: string;
   toString(): string;
   valueOf(): string;
+  toJSON(): WireInstanceNameObject;
 }
 
 /** Wire-form representation of a FerricInstanceName. */
@@ -58,6 +61,7 @@ export interface WireInstanceNameObject {
 export interface FerricFactAddressInstance {
   readonly index: number | null;
   toString(): string;
+  toJSON(): WireFactAddressObject;
 }
 
 /** Wire-form representation of a FerricFactAddress. */

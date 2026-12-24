@@ -446,8 +446,8 @@ fn fact_lifecycle() -> Result<JsonValue, String> {
     }))
 }
 
-fn run_once(limit: RunLimit) -> Result<JsonValue, String> {
-    let mut engine = new_with_fixture("run-limits.clp")?;
+fn run_once(name: &str, limit: RunLimit) -> Result<JsonValue, String> {
+    let mut engine = new_with_fixture(name)?;
     let result = engine.run(limit).map_err(|error| error.to_string())?;
     Ok(json!({
         "fired": result.rules_fired,
@@ -457,9 +457,9 @@ fn run_once(limit: RunLimit) -> Result<JsonValue, String> {
 
 fn execution_run_limits() -> Result<JsonValue, String> {
     Ok(json!({
-        "zero": run_once(RunLimit::Count(0))?,
-        "one": run_once(RunLimit::Count(1))?,
-        "unlimited": run_once(RunLimit::Unlimited)?
+        "zero": run_once("run-limits.clp", RunLimit::Count(0))?,
+        "one": run_once("run-limits.clp", RunLimit::Count(1))?,
+        "unlimited": run_once("run-limits.clp", RunLimit::Unlimited)?
     }))
 }
 
@@ -602,6 +602,7 @@ fn run_case(case_id: &str) -> Result<JsonValue, String> {
         "execution.run-limits" => execution_run_limits(),
         "execution.step" => execution_step(),
         "execution.halt" => execution_fixture("halt.clp").map(|(_, result)| result),
+        "execution.halt-at-limit" => run_once("halt.clp", RunLimit::Count(1)),
         "execution.diagnostic" => execution_diagnostic(),
         "execution.diagnostic.condition" => execution_condition_diagnostic(),
         "execution.batch-boundary-halt" => {

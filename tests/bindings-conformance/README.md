@@ -60,15 +60,16 @@ refreshed by querying durable fact fields after snapshot restoration.
 ## Host cancellation and host `halt()`
 
 These are two different host controls. A rule-side `(halt)` is a third thing,
-covered by `execution.halt` and `execution.batch-boundary-halt`.
+covered by `execution.halt`, `execution.halt-at-limit` and
+`execution.batch-boundary-halt`.
 
 **Cancellation** stops a run from outside through the host language's own token.
 It stops the run between chunks of firings, reports the completed progress, and
 does not set the native halt flag. A completed explicit limit fixes the result
 first: a run that has fired its limit, including a run with limit zero, returns
 `LimitReached` even when the cancellation arrives during its last chunk. (Zero
-means unlimited in Go, and Python reports a rule-side `(halt)` on the last firing
-as `HaltRequested`.)
+means unlimited in Go.) A rule-side `(halt)` in the last allowed firing does not
+change that result either; `execution.halt-at-limit` covers it.
 
 | Binding | Token | Already cancelled when the run is called |
 | --- | --- | --- |

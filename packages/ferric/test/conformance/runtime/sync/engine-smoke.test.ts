@@ -304,3 +304,60 @@ test("B-012 fact addresses are rejected as fact input without changing state", (
     e.close();
   }
 });
+
+test("B-013 JSON.stringify writes the value classes as tagged objects", () => {
+  const symbol = { __type: "FerricSymbol", value: "a \"b\"" };
+  const instance = { __type: "FerricInstanceName", value: "i" };
+  const address = { __type: "FerricFactAddress", index: 3 };
+  const dummy = { __type: "FerricFactAddress", index: null };
+  for (const [value, form] of [
+    [new FerricSymbol(symbol.value), symbol],
+    [new FerricInstanceName(instance.value), instance],
+    [new FerricFactAddress(3), address],
+    [new FerricFactAddress(null), dummy],
+  ] as const) {
+    assert.deepStrictEqual(value.toJSON(), form);
+    assert.strictEqual(JSON.stringify(value), JSON.stringify(form));
+  }
+});
+
+test("B-013 JSON of facts and multifields keeps symbols apart from strings", () => {
+  const e = new Engine();
+  try {
+    e.load(`
+      (deftemplate slots (slot one) (multislot many) (slot unset (type FACT-ADDRESS)))
+      (deffacts seed (item sym "str" 1 [i]))
+      (defrule store ?f <- (item $?) => (assert (link ?f) (slots (one red) (many "red" red))))
+    `);
+    e.reset();
+    e.run();
+
+    const sym = (value: string) => ({ __type: "FerricSymbol", value });
+    const item = e.findFacts("item")[0];
+    assert.strictEqual(
+      JSON.stringify(item.fields),
+      '[{"__type":"FerricSymbol","value":"sym"},"str",1,{"__type":"FerricInstanceName","value":"i"}]',
+    );
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(e.findFacts("link")[0].fields)), [
+      { __type: "FerricFactAddress", index: 1 },
+    ]);
+    const slots = e.facts().find((fact) => fact.templateName === "slots")!.slots;
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(slots)), {
+      one: sym("red"),
+      many: ["red", sym("red")],
+      unset: { __type: "FerricFactAddress", index: null },
+    });
+
+    // The parsed forms are fact inputs with the same meaning.
+    const parsed = JSON.parse(JSON.stringify([...item.fields!, [new FerricSymbol("nested")]]));
+    const copy = e.getFact(e.assertFact("copy", ...parsed))!;
+    assert.deepStrictEqual(
+      JSON.parse(JSON.stringify(copy.fields)),
+      [sym("sym"), "str", 1, { __type: "FerricInstanceName", value: "i" }, [sym("nested")]],
+    );
+    assert.ok(copy.fields![0] instanceof FerricSymbol);
+    assert.ok(copy.fields![3] instanceof FerricInstanceName);
+  } finally {
+    e.close();
+  }
+});

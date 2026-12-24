@@ -321,6 +321,14 @@ pub(crate) struct ActivationLayout {
 }
 
 impl CompiledRuleInfo {
+    /// The rule name without its module. It can start with a colon, so the first
+    /// separator counts, as in [`crate::parse_qualified_name`].
+    pub(crate) fn local_name(&self) -> &str {
+        self.name
+            .split_once("::")
+            .map_or(self.name.as_str(), |(_, local)| local)
+    }
+
     pub(crate) fn activation_layout(
         &self,
         symbol_table: &SymbolTable,

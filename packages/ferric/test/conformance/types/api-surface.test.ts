@@ -55,6 +55,9 @@ import type {
   NativeEngine,
   EvaluateRequest,
   EvaluateResult,
+  WireFactAddress,
+  WireInstanceName,
+  WireSymbol,
 } from "../../helpers/ferric";
 
 type Equal<Left, Right> =
@@ -121,6 +124,19 @@ test("A-003 table-driven ClipsValue accepts public value variants", () => {
     null,
   ];
   assert.strictEqual(values.length, 13);
+});
+
+test("B-013 toJSON returns the exported wire types", () => {
+  const symbol: WireSymbol = new FerricSymbol("x").toJSON();
+  const instance: WireInstanceName = new FerricInstanceName("x").toJSON();
+  const address: WireFactAddress = new FerricFactAddress(1).toJSON();
+  // The wire types are ClipsValue members too.
+  const values: ClipsValue[] = [symbol, instance, address];
+  assert.deepStrictEqual(values, [
+    { __type: "FerricSymbol", value: "x" },
+    { __type: "FerricInstanceName", value: "x" },
+    { __type: "FerricFactAddress", index: 1 },
+  ]);
 });
 
 // ---------------------------------------------------------------------------
