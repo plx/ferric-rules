@@ -758,6 +758,8 @@ impl Engine {
         name: &str,
     ) -> Result<(), LoadError> {
         let context = format!("defmethod `{name}`");
+        let mut readable = parameters.clone();
+        readable.insert(crate::functions::CURRENT_ARGUMENT.to_owned());
         for query in queries {
             crate::evaluator::validate_action_depth(query)
                 .map_err(|error| LoadError::Compile(error.to_string()))?;
@@ -797,7 +799,7 @@ impl Engine {
                     expression.push_children(&mut pending);
                 }
             }
-            crate::variable_validation::check_closed_expression(self, module, query, parameters)
+            crate::variable_validation::check_closed_expression(self, module, query, &readable)
                 .map_err(|undefined| undefined.into_error(&format!("method of `{name}`")))?;
             self.validate_expression_query_declarations(query, module, Some(name))?;
             self.validate_action_expr_as_expression(query, module, &context, &HashSet::new())?;
@@ -1348,6 +1350,15 @@ impl Engine {
         let module = self.module_registry.current_module();
         let name = Self::construct_local_name(&method.name);
         crate::callable_names::validate_defmethod_name(&name, &method.span)?;
+        let restrictions = method
+            .parameters
+            .iter()
+            .map(|parameter| (&parameter.type_restrictions, &parameter.span))
+            .chain([(&method.wildcard_type_restrictions, &method.span)]);
+        for (classes, span) in restrictions {
+            crate::evaluator::validate_restriction_classes(classes)
+                .map_err(|message| Self::compile_error_at(span, &message))?;
+        }
         self.check_facts_of_body(method_queries(&method).chain(&method.body), module)?;
         let expressions: Vec<_> = method_queries(&method).chain(&method.body).collect();
         self.prepare_callable_expressions(&expressions, &method.span, module)?;

@@ -206,6 +206,9 @@ These used to load and fail, or silently never match, when they ran:
 
 - A deffunction call with a wrong number of arguments (`[ARGACCES4]`), unless
   `expand$` supplies some of them.
+- A `defmethod` whose parameter restriction names an unknown class
+  (`[GENRCPSR14]`), one class twice (`[GENRCPSR11]`), or a class and one of its
+  superclasses (`[GENRCPSR15]`), such as `(?x NUMBER INTEGER)`.
 - A second `defmodule` for a module (`[CSTRCPSR4]`). It used to replace the
   import and export lists and make the module current. Only `MAIN` can be defined
   again, until it has an import or export list. To return to a module, define the

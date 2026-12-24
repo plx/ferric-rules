@@ -1,0 +1,5 @@
+[GENRCPSR14] Unknown class in method.
+
+ERROR:
+(defmethod MAIN::m
+   ((?x integer

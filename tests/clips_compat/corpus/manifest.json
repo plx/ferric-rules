@@ -18080,6 +18080,98 @@
         "(focus LIB)",
         "(printout t ?*level* (bind ?*level*) crlf)"
       ]
+    },
+    {
+      "path": "generics/523_current_argument.clp",
+      "level": "basic",
+      "covers": [
+        "defmethod",
+        "method-query",
+        "fact-query"
+      ]
+    },
+    {
+      "path": "generics/523_current_argument_wildcard.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "method-query",
+        "wildcard",
+        "runtime-error"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "generics/523_current_argument_in_body_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "method-query",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/523_unknown_class_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/523_lowercase_class_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/523_superclass_class_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/523_subclass_class_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/523_duplicate_class_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/523_wildcard_class_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "generics/523_system_classes.clp",
+      "level": "basic",
+      "covers": [
+        "defmethod",
+        "type-restriction"
+      ]
     }
   ]
 }

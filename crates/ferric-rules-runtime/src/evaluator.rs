@@ -2020,6 +2020,34 @@ fn type_superclasses(type_name: &str) -> &'static [&'static str] {
     }
 }
 
+/// Check the classes of one parameter restriction as CLIPS 6.30 does when it
+/// parses the method: each names a system class, and none repeats or includes
+/// another.
+pub(crate) fn validate_restriction_classes(classes: &[String]) -> Result<(), String> {
+    for (index, class) in classes.iter().enumerate() {
+        let superclasses = type_superclasses(class);
+        if superclasses.is_empty() && class != "OBJECT" {
+            return Err(format!("[GENRCPSR14] Unknown class in method: `{class}`"));
+        }
+        for earlier in &classes[..index] {
+            if earlier == class {
+                return Err(format!(
+                    "[GENRCPSR11] Duplicate classes not allowed in parameter restriction: `{class}`"
+                ));
+            }
+            let redundant = if superclasses.contains(&earlier.as_str()) {
+                class
+            } else if type_superclasses(earlier).contains(&class.as_str()) {
+                earlier
+            } else {
+                continue;
+            };
+            return Err(format!("[GENRCPSR15] {redundant} class is redundant"));
+        }
+    }
+    Ok(())
+}
+
 /// Compare two parameter type lists as CLIPS 6.30's `TypeListCompare` does.
 ///
 /// An empty list (any type) is outranked by any other list. Otherwise, at the
@@ -2166,16 +2194,22 @@ struct SelectedMethod {
     bindings: BindingSet,
 }
 
-/// Evaluate one restriction query with every parameter bound. Caller locals
-/// and method chains are not visible in a restriction query's scope.
+/// Evaluate one restriction query of `argument` with every parameter bound.
+/// Caller locals and method chains are not visible in its scope.
 fn method_query_matches(
     ctx: &mut EvalContext<'_>,
-    query: &RuntimeExpr,
+    query: &crate::functions::MethodQuery,
+    argument: &Value,
     module: crate::modules::ModuleId,
     var_map: &VarMap,
     bindings: &BindingSet,
 ) -> Result<bool, EvalError> {
     let mut locals = CallableLocals::default();
+    if query.reads_argument {
+        // It hides a parameter of the same name, as in CLIPS.
+        let name = crate::functions::CURRENT_ARGUMENT.to_owned();
+        locals.values.insert(name, argument.clone());
+    }
     let mut query_ctx = EvalContext {
         global_module: None,
         bindings,
@@ -2189,7 +2223,7 @@ fn method_query_matches(
         engine: ctx.engine,
         allow_engine_effects: ctx.allow_engine_effects,
     };
-    let value = finish_root_evaluation(eval_inner(&mut query_ctx, query))?;
+    let value = finish_root_evaluation(eval_inner(&mut query_ctx, &query.expression))?;
     Ok(is_truthy(&value, &query_ctx.engine.symbol_table))
 }
 
@@ -2198,7 +2232,8 @@ fn method_query_matches(
 /// runs, stopping at the first failure. Excess arguments reuse the wildcard
 /// restriction, so its query runs once per excess argument (never when there
 /// are none). All parameters are bound before the first query runs, so a
-/// query can reference later parameters and the flattened wildcard.
+/// query can reference later parameters and the flattened wildcard. It reads
+/// the single argument under test as `?current-argument`.
 fn method_applies(
     ctx: &mut EvalContext<'_>,
     chain: &MethodChain,
@@ -2233,7 +2268,7 @@ fn method_applies(
                 span,
             )?),
         };
-        if !method_query_matches(ctx, query, chain.generic_module, var_map, bindings)? {
+        if !method_query_matches(ctx, query, value, chain.generic_module, var_map, bindings)? {
             return Ok(false);
         }
     }

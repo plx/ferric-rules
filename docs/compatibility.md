@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1637
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1686
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -1617,10 +1617,18 @@ makes its method never applicable. In particular, an `ADDRESS`, `PRIMITIVE`
 or `OBJECT` restriction does not match a fact address in Ferric, although
 CLIPS 6.30 matches it.
 
+As in CLIPS, a restriction rejects its method at load if it names anything but a
+system class (`[GENRCPSR14]`), a class twice (`[GENRCPSR11]`), or a class together
+with one of its superclasses, in either order (`[GENRCPSR15]`). Class names are
+case-sensitive.
+
 A parameter query follows its optional type restrictions. It is a function
 call or a global variable such as `((?x INTEGER ?*enabled*))`; a global is
 read again at each dispatch. A query can reference any method parameter,
-including later ones: all arguments are bound before queries run. Queries
+including later ones: all arguments are bound before queries run. In a query,
+`?current-argument` is the argument being tested, as in
+`((?x INTEGER (> ?current-argument 1)))`; for a wildcard it is each single argument
+in turn. Elsewhere that name is an ordinary variable. Queries
 use CLIPS truthiness and are evaluated only as dispatch searches for the next
 applicable method. For each candidate, dispatch walks
 the arguments left to right: it checks the argument's type and then runs its

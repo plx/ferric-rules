@@ -1,0 +1,5 @@
+[GENRCPSR15] STRING class is redundant.
+
+ERROR:
+(defmethod MAIN::m
+   ((?x STRING LEXEME
