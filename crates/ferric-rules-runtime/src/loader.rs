@@ -928,10 +928,12 @@ impl Engine {
     }
 
     /// Whether [`LoadError::Compile`] holds the notice CLIPS prints for a
-    /// definition of an executing construct, which is worded exactly as there.
+    /// definition of an executing construct, or of a deffacts that a reset
+    /// keeps, which is worded exactly as there.
     pub(crate) fn is_active_definition_error(reason: &str) -> bool {
-        (reason.starts_with("[CSTRCPSR4] Cannot redefine defrule ")
-            && reason.ends_with(" while it is in use."))
+        (["defrule", "deffacts"].iter().any(|construct| {
+            reason.starts_with(&format!("[CSTRCPSR4] Cannot redefine {construct} "))
+        }) && reason.ends_with(" while it is in use."))
             || reason.starts_with("[DFNXPSR4] ")
             || reason.starts_with("[GENRCFUN1] ")
     }
@@ -1305,13 +1307,6 @@ impl Engine {
                 facts,
             });
         Ok(())
-    }
-
-    /// Whether [`LoadError::Compile`] holds the notice CLIPS prints for a
-    /// deffacts that a reset keeps, which is worded exactly as there.
-    pub(crate) fn is_active_definition_error(reason: &str) -> bool {
-        reason.starts_with("[CSTRCPSR4] Cannot redefine deffacts ")
-            && reason.ends_with(" while it is in use.")
     }
 
     /// Queue the notice that the CLIPS scanner writes for an integer outside
