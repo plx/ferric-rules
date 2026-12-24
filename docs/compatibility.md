@@ -958,6 +958,14 @@ An action that exceeds the [limit on partial matches](#limit-on-partial-matches)
 the host has set one, is the exception: it empties the agenda, and the engine must be
 reset or cleared.
 
+Ferric leaves out the failing action, while CLIPS 6.30 completes it with a substitute
+value for what failed before it stops the rule. In CLIPS,
+`(modify ?f (tags (delete$ ?tags 1 5)))` with only two tags empties the slot, an
+`assert` still adds its fact, an ordered one without any fields, and a `bind` still sets
+its global. In Ferric the facts and the global stay as they were. Only a `bind` of a
+global to several values, of which one fails, sets it to `()` as in CLIPS. See
+[`(reset)`](#semantics) for facts of a `deffacts`.
+
 An action error does not set the engine's persistent halt flag. `step()` still
 returns the processed activation and exposes the diagnostic without consuming
 the next activation.
@@ -1025,7 +1033,8 @@ for a default). With a variable, or a call of unknown result, only the known fie
 count, so `(tags a b ?x)` cannot fit `(cardinality 0 1)`. A call with an `expand$`
 among its arguments is one of unknown result: a single-field slot with
 `(default-dynamic (create$ (expand$ ?*values*)))` loads, and a fact that needs this
-default is an error (`[TMPLTFUN2]`).
+default is an error (`[TMPLTFUN2]`). That also goes for `assert-string`, where CLIPS
+6.30 stores the multifield in the single-field slot and may crash later.
 
 Ferric checks every complete value again when a fact is asserted, modified or
 duplicated. CLIPS 6.30 does so only after `(set-dynamic-constraint-checking
@@ -2214,7 +2223,8 @@ load error.
 `subseq$` the fields that exist between its two positions. For `delete$` and
 `replace$`, a position outside the multifield or an end before the beginning is an
 error (`[MULTIFUN1]`), which stops the rule: `(delete$ (create$ a b) 1 5)`. So is a
-position below 1 for `insert$`, which appends if the position is past the end.
+position below 1 for `insert$`, which appends if the position is past the end. The
+action with such a call has [no effect](#rhs-evaluation-errors), unlike in CLIPS.
 `member$` returns an INTEGER for a single-field match and a `(start end)`
 pair for a longer contiguous one: `(member$ (create$ b c) (create$ a b c d))`
 is `(2 3)`.

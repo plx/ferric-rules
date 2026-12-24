@@ -1324,6 +1324,12 @@ use `SlotConstraints::default()` when unconstrained. `DefaultValue` has new
 exhaustive consumers must handle them without treating dynamic expressions
 as definition-time values.
 
+A default of a single-field slot that is not one value, such as `(default)`,
+`(default 1 2)` or `(default (create$ 1))`, is now found by the loader and no longer by
+the parser. It is a `LoadError::Compile` instead of a `LoadError::Interpret`, and a
+compile error instead of a parse error in the bindings. The parser returns such a
+default as `DefaultValue::Expressions` or `DefaultValue::Dynamic`.
+
 Ferric retains primitive `(type ...)` unions, `allowed-symbols`,
 `allowed-strings`, `allowed-lexemes`, `allowed-integers`, `allowed-floats`,
 `allowed-numbers`, `allowed-values`, numeric `range`, and multislot
