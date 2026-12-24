@@ -494,7 +494,9 @@ all of them.
 
 A test CE that compares a field of the pattern before it with a variable of an
 earlier pattern, such as `(a ?x) (b ?y) (test (> ?y ?x))`, now runs as a native
-comparison, like the constraint `?y&:(> ?y ?x)`. The diagnostic of an error in it
+comparison, like the constraint `?y&:(> ?y ?x)`. So do the comparisons in an `and`, as
+in `?y&:(and (> ?y ?x) (< ?y 9))`, and those in the `or` of a constraint that reads no
+earlier pattern. The diagnostic of an error in them
 therefore no longer ends in a location such as `at line 1:33`. The error of a native
 comparison names the function that the source has, also in a constraint such as
 `?y&:(> ?x ?y)`, for which it named `<`, and `-` for a subtraction.

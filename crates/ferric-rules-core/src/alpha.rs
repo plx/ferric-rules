@@ -24,7 +24,8 @@ use crate::value::{AtomKey, Value};
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SlotIndex {
     /// Ordered fact field by position (0-based). In a pattern with a
-    /// [`SequencePattern`], the logical field of that plan, for a template as well.
+    /// [`SequencePattern`](crate::SequencePattern), the logical field of that plan, for
+    /// a template as well.
     Ordered(usize),
     /// Template fact slot by position (0-based).
     Template(usize),

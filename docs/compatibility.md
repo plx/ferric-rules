@@ -464,9 +464,11 @@ meet (`patterns/488_*`), once for all rules that share the join.
 Ferric runs simple comparisons as native tests, with the result that calling
 the function would give. A native test replaces one call of `eq`, `neq`, `<>`,
 `!=`, `<`, `>`, `<=` or `>=` between the constrained field and a literal or a
-variable. Either variable may have one INTEGER literal above 0 added or subtracted, as
-in `(> (+ ?x 1) ?min)`, and a return-value constraint such as `=(- ?min 1)` is an
-`eq` of that kind. Every other expression is evaluated as a call.
+variable, or, in a constraint or a test CE, between any field of the pattern and a
+variable of an earlier one. Either variable may have one INTEGER literal above 0 added
+or subtracted, as in `(> (+ ?x 1) ?min)`, and a return-value constraint such as
+`=(- ?min 1)` is an `eq` of that kind. Every other expression is evaluated as a call,
+and so is a comparison with an earlier pattern behind such a call in the same join.
 
 As in CLIPS, `eq`, `neq` and `=(...)` distinguish the types, so
 `(eq (+ ?x 1) ?y)` is FALSE for `1` and `2.0`; `<>` and the orderings compare
@@ -1312,7 +1314,8 @@ rules or the facts. It counts what the match network holds at a time:
   `exists` differ share those conditions, but not the rest;
 - one for each way in which a fact matches a pattern with multifields, if one of these
   tests the ways one by one. Ferric keeps them like CLIPS, also while no other
-  condition of the rule holds:
+  condition of the rule holds. An `and` counts as the tests in it, and so does an
+  `or` in a constraint that reads no earlier pattern:
   - a constraint that calls a function with the pattern's own fields only, such as
     `?y&:(evenp ?y)` or `?y&:(= ?y 1)`;
   - a comparison that is an error for some values: `<`, `<=`, `>`, `>=`, `<>` or `!=`,
