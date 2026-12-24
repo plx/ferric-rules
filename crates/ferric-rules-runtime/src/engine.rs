@@ -264,7 +264,7 @@ pub struct Engine {
     /// the evaluator limits still bound the native stack across them.
     pub(crate) eval_depth_floor: (usize, usize),
     /// The current module that the last run left before `finish_run` selected
-    /// the top focus, for `continue_run`; transient.
+    /// the top focus, for `continue_run`.
     pub(crate) suspended_module: Option<ModuleId>,
     /// Whether a halt has been requested.
     pub(crate) halted: bool,

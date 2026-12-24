@@ -320,6 +320,12 @@ impl Engine {
         if let Some(id) = self.initial_fact_id {
             ensure(self.fact_base.get(id).is_some_and(|entry| matches!(&entry.fact, Fact::Ordered(fact) if fact.fields.is_empty() && self.symbol_table.resolve_symbol_str(fact.relation) == Some("initial-fact"))), "invalid initial-fact identity")?;
         }
+        if let Some(module) = self.suspended_module {
+            ensure(
+                modules.get(module).is_some(),
+                "suspended run has dangling module",
+            )?;
+        }
         for (module, values) in &self.globals.values {
             ensure(modules.get(*module).is_some(), "global has dangling module")?;
             for (name, value) in values {
