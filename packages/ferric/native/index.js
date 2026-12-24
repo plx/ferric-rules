@@ -143,14 +143,24 @@ function marshalSlots(slots) {
   return output;
 }
 
-const originalAssertFact = nativeBinding.Engine.prototype.assertFact;
-nativeBinding.Engine.prototype.assertFact = function (relation, ...fields) {
-  return originalAssertFact.call(this, relation, fields.map((value) => marshalValue(value)));
-};
+// This file runs again when a host reloads its modules, while the native addon
+// and its Engine class stay loaded. Keep each native method under a registered
+// symbol, so that a later run wraps that method and not the earlier wrapper.
+function wrapNativeMethod(name, wrap) {
+  const prototype = nativeBinding.Engine.prototype;
+  const nativeKey = Symbol.for(`@ferric-rules/node.native.${name}`);
+  if (!Object.hasOwn(prototype, nativeKey)) {
+    Object.defineProperty(prototype, nativeKey, { value: prototype[name] });
+  }
+  prototype[name] = wrap(prototype[nativeKey]);
+}
 
-const originalAssertTemplate = nativeBinding.Engine.prototype.assertTemplate;
-nativeBinding.Engine.prototype.assertTemplate = function (templateName, slots) {
-  return originalAssertTemplate.call(this, templateName, marshalSlots(slots));
-};
+wrapNativeMethod("assertFact", (native) => function (relation, ...fields) {
+  return native.call(this, relation, fields.map((value) => marshalValue(value)));
+});
+
+wrapNativeMethod("assertTemplate", (native) => function (templateName, slots) {
+  return native.call(this, templateName, marshalSlots(slots));
+});
 
 module.exports = { ...nativeBinding, __continueRun: continueRun };
