@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1843
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1845
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -49,7 +49,7 @@ exact current output, so the test fails if the behavior changes in either
 direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
-twelve record CLIPS defects that Ferric does not copy (see
+fourteen record CLIPS defects that Ferric does not copy (see
 [CLIPS 6.30 condition defects](#clips-630-condition-defects)), two record
 [expansions](#multifield-functions) that CLIPS handles wrongly, one records what an
 [evaluation error](#rhs-evaluation-errors) leaves behind, and one records an order of
@@ -82,10 +82,12 @@ difference is permanent, and a `gap` case records each form:
 | A return-value constraint on a multifield variable, or on a field after a `$?`, such as `$?y&=(create$ 3 2)` and `(m $? ~=(+ 1 2) ?)` | Can compare the result with another part of the fact, so the constraint and its `~` give the opposite answer. It decides the predicate `:(eq ?y (create$ 3 2))` correctly. | `patterns/484_gap_return_value_of_multifield`, `patterns/484_gap_return_value_after_multifield` |
 | A pattern with two multislots that each hold two multifields, such as `(n $?a $?b) (m $?c $?d 2)` | Ignores the fields that follow the last one in the second slot, so `(m $?c $?d 2)` also matches `5 2 1`. With one multifield in either slot it does not. | `patterns/522_gap_two_multislots_with_two_multifields` |
 | A rule that starts with `(not (and (test ...) (not ...)))`, which `(forall (test ...) (P))` stands for | Fires although the group holds. | `patterns/484_gap_leading_test_in_group` |
+| A group that holds a nested group, if both depend on a variable of an earlier pattern and what comes before the nested group reads it only by `~?x`, in a constraint with a call or in a test CE, such as `(p ?x) (not (and (a ~?x) (not (and (q ?x) (b ?)))))` or `(p ?x) (forall (a ~?x) (q ?x) (b ?))` | Does not tie the nested group to the variable, so facts for any other value satisfy it too. | `patterns/484_gap_nested_group_compared_by_inequality` |
+| A rule added over existing facts that starts with a negated pattern and a test CE, such as `(not (and (p ?x) (test (> ?x 1))))`, if an older rule has the pattern | Lets the first match of the pattern block the rule without running the test. | `patterns/480_gap_late_tested_negation_of_known_pattern` |
 | A rule added over existing facts whose `(not (and ...))` or `(exists ... ...)` group and the conditions before it both occur in older rules | Leaves out what the group already holds, so the `not` passes and the `exists` does not. | `patterns/480_gap_late_group_on_shared_subnetwork` |
 | A rule added over existing facts with a pattern that goes on where an older one ends, such as `(t (a 1) (b ?))` after `(t (a 1))` | Stores the matches of the older pattern once more, so that another rule added later fires twice for one fact. | `patterns/480_gap_late_pattern_extends_another` |
 
-A single nested group, and groups without a shared variable, agree
+Any other single nested group, and groups without a shared variable, agree
 (`patterns/484_double_not_one_group`, `patterns/484_exists_or_ground`).
 
 ### Accepted UTF-8 and format divergences

@@ -8,7 +8,7 @@ A future fix must remove/update its manifest characterization.
 
 The fixes for #320 to #346 resolved the gaps listed below. The manifest still
 characterizes four [accepted permanent output/format divergences](../../../docs/compatibility.md#accepted-utf-8-and-format-divergences)
-and twelve [CLIPS 6.30 condition defects](../../../docs/compatibility.md#clips-630-condition-defects)
+and fourteen [CLIPS 6.30 condition defects](../../../docs/compatibility.md#clips-630-condition-defects)
 that Ferric does not copy ([#484](https://github.com/plx/ferric-rules/issues/484), and
 [#522](https://github.com/plx/ferric-rules/issues/522) for
 [two multislots with two multifields each](patterns/522_gap_two_multislots_with_two_multifields.clp)),
@@ -18,7 +18,7 @@ and two of [sequence expansions that CLIPS handles wrongly](../../../docs/compat
 [nested in an operand](stdlib/546_gap_nested_sequence.clp) and
 [empty in a fact query](queries/546_gap_empty_sequence_in_a_query.clp)
 ([#546](https://github.com/plx/ferric-rules/issues/546) for all three).
-Two of the condition defects concern rules that are added over existing facts.
+Three of the condition defects concern rules that are added over existing facts.
 
 The equal-salience ties of [#400](https://github.com/plx/ferric-rules/issues/400)
 that depend on shared negative joins and on groups of conditions conform since

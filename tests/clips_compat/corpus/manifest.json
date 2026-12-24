@@ -20379,6 +20379,50 @@
         "(printout t (get-focus-stack) crlf)",
         "(run)"
       ]
+    },
+    {
+      "path": "patterns/480_gap_late_tested_negation_of_known_pattern.clp",
+      "level": "boundary",
+      "covers": [
+        "online-rule-installation",
+        "build",
+        "not",
+        "test-ce"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "CLIPS 6.30 defect: a late rule that starts with a negated pattern and a test CE, `(not (and (item ?x) (test (> ?x 1))))`, is blocked by the first match of the pattern, whatever the test says, if an older rule has the pattern. Ferric runs the test.",
+        "observed": {
+          "phase": "complete",
+          "output": "late\nold 1\nearly\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_nested_group_compared_by_inequality.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "and",
+        "exists",
+        "forall",
+        "ncc",
+        "join"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS does not tie a nested group to a variable of an earlier pattern if what comes before it in the outer group reads the variable only by `~?x` or in a call. Ferric joins it.",
+        "observed": {
+          "phase": "complete",
+          "output": "differs 1\nall 1\ntested 1\nequal 1\nany 1\nsingle 1\nsome 2\n",
+          "diagnostics": []
+        }
+      }
     }
   ]
 }
