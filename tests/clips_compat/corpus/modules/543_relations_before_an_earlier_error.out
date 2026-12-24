@@ -1,0 +1,30 @@
+
+[EXPRNPSR3] Missing function declaration for nofun.
+
+ERROR:
+(defrule MAIN::bad
+   (a1 1)
+   =>
+   (assert (a2 1))
+   (nofun
+[ARGACCES4] Function one expected exactly 1 argument(s)
+
+ERROR:
+(deffunction MAIN::bad
+   ()
+   (assert (b1 1))
+   (one)
+
+[PRCDRPSR2] The break function not valid in this context.
+
+ERROR:
+(deffunction MAIN::bad
+   ()
+   (assert (c1 1))
+   (break
+[PRCCODE7] Duplicate parameter names not allowed.
+
+ERROR:
+(deffunction MAIN::one
+   (?x ?x
+(initial-fact a1 a2 b1 c1)

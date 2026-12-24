@@ -55,7 +55,7 @@ fn malformed_lhs_conditional_has_a_located_parser_diagnostic() {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(diagnostic.contains("line 3, column 8"), "{diagnostic}");
+    assert!(diagnostic.contains("line 3, column 17"), "{diagnostic}");
     assert!(diagnostic.contains("then"), "{diagnostic}");
     assert!(!diagnostic.contains("List(["), "{diagnostic}");
 }

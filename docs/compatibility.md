@@ -282,7 +282,7 @@ round-trips.
 As in CLIPS, each top-level form takes effect before the next one is read,
 whether one `load_str` call supplies them all or each has its own. An assertion
 runs before the next form, a rule is installed before the next form, and a
-rejected form affects no other. Static slot defaults, defglobal initializers and
+rejected form does not stop the ones after it. Static slot defaults, defglobal initializers and
 salience expressions therefore see exactly what precedes them, including the
 effects of earlier assertions, and an assertion, deffacts definition,
 initializer, default or salience expression that calls a function defined later
@@ -291,6 +291,15 @@ except to read it in a deffacts field or a dynamic default, which happens only
 when a fact is made. Each form belongs to the module that is current at its
 position, which a `defmodule` or a
 [module-qualified construct name](#module-qualified-names) selects.
+
+Of a rejected form, what comes before the first error counts, as in CLIPS, also if
+it is a syntax error. The ordered relations named there stay declared, so that a
+later fact query can name them, the globals stay defined, and the salience of a
+rule and the static defaults of a deftemplate have been evaluated. Known
+difference: CLIPS reads all patterns of a `not` that has more than one, and all
+values of a default for a single-field slot, before it rejects them; Ferric takes
+in only the first pattern and none of the values. An unbalanced parenthesis or an
+invalid character rejects the whole source instead.
 
 Known difference: CLIPS 6.30 also rejects a deffunction, defmethod or defrule
 that calls a function defined later. Ferric accepts it if a later form of the

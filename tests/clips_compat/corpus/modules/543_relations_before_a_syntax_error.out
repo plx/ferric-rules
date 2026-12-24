@@ -1,0 +1,73 @@
+
+[EXPRNPSR2] Expected a constant, variable, or expression.
+
+ERROR:
+(defrule MAIN::bad
+   (zork 1)
+   =>
+   (assert (blik 2))
+   (if )
+fine
+
+[EXPRNPSR2] Expected a constant, variable, or expression.
+
+ERROR:
+(defrule MAIN::bad
+   (not (and (r1 1)
+             (r2 ?x&:(progn
+                (assert (r3 1))
+                (while(
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for if function.
+
+ERROR:
+(defrule MAIN::bad
+   (s1 1)
+   (test (or (assert (s2 1)) (if (assert (s3 1))
+      (
+
+[EXPRNPSR1] A function name must be a symbol
+
+ERROR:
+(deffunction MAIN::bad
+   ()
+   (while (assert (t1 1)) do
+      (break)
+      (assert (t2 1))
+      ()
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for switch function.
+
+ERROR:
+(deffunction MAIN::bad
+   ()
+   (switch 1
+      (default 
+         (assert (u1 1)))
+      (case 
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for loop-for-count function.
+
+ERROR:
+(deffunction MAIN::bad
+   ()
+   (loop-for-count (?i (progn
+      (assert (v1 1))
+      2) 3(
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for fact-set query function.
+
+ERROR:
+(defmethod MAIN::bad
+   ((?x INTEGER (any-factp ((?f item))
+       (assert (w1 1))(
+
+[EXPRNPSR2] Expected a constant, variable, or expression.
+
+ERROR:
+(deffacts MAIN::bad
+   (x1 1)
+   (x2 (assert (x3 1)) (progn$ (?i )
+
+[EXPRNPSR1] A function name must be a symbol
+(initial-fact item zork blik r1 r2 r3 s1 s2 s3 t1 t2 u1 v1 w1 x1 x2 x3 y1 y2)

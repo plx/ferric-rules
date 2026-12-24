@@ -75,9 +75,13 @@ impl Engine {
             .into());
         }
         let current_module = self.module_registry.current_module();
+        let command = parsed.exprs.remove(0);
         let expression = self
-            .interpret_expression(&parsed.exprs.remove(0), current_module)
-            .map_err(LoadError::Interpret)?;
+            .interpret_expression(&command, current_module)
+            .map_err(|error| {
+                self.declare_rejected_expression(&command, &error, current_module, true);
+                LoadError::Interpret(error)
+            })?;
         let expression = Arc::new(self.prepare_root_expression(
             &expression,
             current_module,

@@ -278,6 +278,11 @@ These used to load, and such rules could fire. CLIPS rejects them too:
   `(assert (MAIN::item 9))` used to assert a fact that was named `MAIN::item` and that
   a pattern `(item ?)` did not match. Drop the qualifier; ordered facts are global.
 
+A construct or command with a syntax error used to have no effect. As in CLIPS, the
+relations that it names before the error now stay declared, the globals before it
+stay defined, and a salience or static default before it is evaluated. A later
+deftemplate of such a name in another module can then conflict (`[CSTRCPSR3]`).
+
 A rule may now read a local above its `bind`, which was rejected before. In a
 `progn$` or `foreach` over `?x`, a rule's `(bind ?x-index ...)` no longer changes
 what the loop body reads, but sets a local that lasts after the loop. A

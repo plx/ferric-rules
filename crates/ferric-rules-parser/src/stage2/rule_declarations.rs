@@ -37,7 +37,7 @@ pub(super) fn interpret(
                     if fields.len() != 2 {
                         return Err(InterpretError::expected(
                             "one salience expression",
-                            attribute.span(),
+                            fields.get(2).unwrap_or(attribute).span(),
                         ));
                     }
                     if let Some(Atom::Integer(value)) = fields[1].as_atom() {

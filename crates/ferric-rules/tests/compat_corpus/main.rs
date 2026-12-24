@@ -136,6 +136,9 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
     // printout. Remove exactly that newline, preserving any preceding newline
     // printed by the program.
     const PARSER_PREFIXES: &[&[u8]] = &[
+        b"ERROR:\n(def",
+        b"[EXPRNPSR1] ",
+        b"[EXPRNPSR2] ",
         b"[EXPRNPSR3] ",
         b"[CSTRCPSR3] ",
         b"[GLOBLPSR1] ",
@@ -161,7 +164,18 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
     let mut in_location = false;
     // The message of this error is on the line after its code.
     let mut in_message = false;
+    // The part of a rejected construct that CLIPS has read ends with the lines that
+    // are indented.
+    let mut in_construct = false;
     for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+        if line == b"ERROR:\n" && !diagnostics.is_empty() {
+            in_construct = true;
+            continue;
+        }
+        in_construct &= line.starts_with(b"(def") || line.starts_with(b"   ");
+        if in_construct {
+            continue;
+        }
         if in_location {
             in_location = line != b"\n";
             continue;
@@ -309,6 +323,8 @@ fn diagnostic_offset(line: &[u8]) -> Option<usize> {
         b"[EMATHFUN3] ",
         b"[MULTIFUN1] ",
         b"[STRNGFUN2] ",
+        b"[EXPRNPSR1] ",
+        b"[EXPRNPSR2] ",
         b"[EXPRNPSR3] ",
         b"[CSTRCPSR3] ",
         b"[PRCDRPSR2] ",
@@ -318,6 +334,7 @@ fn diagnostic_offset(line: &[u8]) -> Option<usize> {
         b"[PRNTUTIL6] ",
         b"[PRCCODE4] ",
         b"[PRCCODE5] ",
+        b"[PRCCODE7] ",
         b"[PRNTUTIL7] ",
         b"[TMPLTDEF1] ",
         b"[GENRCEXE1] ",
@@ -1158,6 +1175,15 @@ fn run_error_split_covers_a_message_on_its_own_line() {
     let (output, diagnostics) = split_diagnostics(output);
     assert_eq!(output, b"before\nafter\n");
     assert_eq!(diagnostics, [b"[GLOBLPSR1] \n".to_vec()]);
+}
+
+#[test]
+fn run_error_split_covers_the_construct_of_a_load_error() {
+    let output = b"before\n\n[EXPRNPSR2] Expected a constant, variable, or expression.\n\nERROR:\n\
+        (defrule MAIN::bad\n   (zork 1)\n   =>\n   (if )\nERROR:\n(after)\n   indented\n";
+    let (output, diagnostics) = split_diagnostics(output);
+    assert_eq!(output, b"before\n(after)\n   indented\n");
+    assert_eq!(diagnostics.len(), 1);
 }
 
 #[test]

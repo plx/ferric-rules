@@ -2,7 +2,7 @@
 
 use ferric_rules_core::Value;
 use ferric_rules_parser::{
-    parse_first_sexpr, ActionExpr, Atom, FileId, InterpretErrorKind, ParseResult, SExpr,
+    parse_first_sexpr, ActionExpr, Atom, FileId, InterpretErrorKind, ParseResult, SExpr, Span,
 };
 
 use crate::effects::dynamic_module;
@@ -10,6 +10,7 @@ use crate::engine::Engine;
 use crate::evaluator::{self, boolean, EvalContext, EvalError, RuntimeExpr, SourceSpan};
 use crate::loader::LoadError;
 use crate::modules::ModuleId;
+use crate::query_source_order::Source;
 use crate::unread_source::ReadError;
 
 pub(crate) fn is_builtin(name: &str) -> bool {
@@ -262,9 +263,13 @@ fn dynamic_source(
     }
     let module = dynamic_module(ctx);
     let read = if name == "eval" {
-        ctx.engine
+        let engine = &mut *ctx.engine;
+        engine
             .interpret_expression(&first, module)
-            .map_err(|error| (LoadError::Interpret(error), None))
+            .map_err(|error| {
+                engine.declare_rejected_expression(&first, &error, module, false);
+                (LoadError::Interpret(error), None)
+            })
     } else {
         read_fact(ctx.engine, first, module)
     };
@@ -294,11 +299,9 @@ fn dynamic_source(
 /// Read the text of a fact as an `assert` of it. Its relation comes before any
 /// error in its fields.
 ///
-/// An expression that cannot be interpreted counts as the first error. If the
-/// text has another one before it that only `reading_first_error` would find,
-/// CLIPS reports that one.
+/// The first error counts, also if it comes before one of the parser.
 fn read_fact(
-    engine: &Engine,
+    engine: &mut Engine,
     fact: SExpr,
     module: ModuleId,
 ) -> Result<ActionExpr, (LoadError, Option<ReadError>)> {
@@ -314,10 +317,21 @@ fn read_fact(
                 (error, Some(ReadError::refused(text)))
             })?;
     }
-    let assert = SExpr::Atom(Atom::Symbol("assert".to_owned()), span);
+    let assert = Span::point(span.start, span.file_id);
+    let assert = SExpr::Atom(Atom::Symbol("assert".to_owned()), assert);
+    let command = SExpr::List(vec![assert, fact], span);
     engine
-        .interpret_expression(&SExpr::List(vec![assert, fact], span), module)
+        .interpret_expression(&command, module)
         .map_err(|error| {
+            if let Some((part, end)) = engine.expression_before(&command, &error, module) {
+                let source = Source::Expressions(std::slice::from_ref(&part));
+                if let earlier @ Some(_) = engine.declare_part(source, module, end) {
+                    let rejected = engine.prepare_eval_expression(&part, module);
+                    let error =
+                        rejected.map_or_else(|(error, _)| error, |_| LoadError::Interpret(error));
+                    return (error, earlier);
+                }
+            }
             let refused = match error.kind {
                 // CLIPS breaks this line.
                 InterpretErrorKind::ReservedName => {

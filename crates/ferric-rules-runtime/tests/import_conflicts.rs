@@ -436,25 +436,95 @@ fn a_rejected_construct_declares_the_relations_before_the_error() {
             "a",
         ),
     ] {
-        let mut engine = engine(
-            "(deftemplate p (slot s) (slot i (type INTEGER)) (multislot m) (multislot if))
-             (deffunction one (?x) ?x)
-             (defmethod g 1 ((?x INTEGER)) 1)
-             (defmodule HID)
-             (deffunction HID::hf () 1)
-             (deffunction MAIN::two () 2)",
-        );
-        let errors = errors(&mut engine, source);
-        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
-        assert_eq!(
-            print(
-                &mut engine,
-                "(delete-member$ (get-deftemplate-list) initial-fact p)"
-            ),
-            format!("({relations})"),
-            "{source}"
-        );
+        check_declared(source, relations);
     }
+}
+
+/// Load `source`, which has one error, and compare the relations that are declared
+/// then.
+fn check_declared(source: &str, relations: &str) {
+    let mut engine = engine(
+        "(deftemplate p (slot s) (slot i (type INTEGER)) (multislot m) (multislot if))
+         (deffunction one (?x) ?x)
+         (defmethod g 1 ((?x INTEGER)) 1)
+         (defmodule HID)
+         (deffunction HID::hf () 1)
+         (deffunction MAIN::two () 2)",
+    );
+    let errors = errors(&mut engine, source);
+    assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+    assert_eq!(
+        print(
+            &mut engine,
+            "(delete-member$ (get-deftemplate-list) initial-fact p)"
+        ),
+        format!("({relations})"),
+        "{source}"
+    );
+}
+
+#[test]
+fn a_construct_with_a_syntax_error_declares_the_relations_before_it() {
+    // The relations are those that CLIPS 6.30 lists after the same source.
+    for (source, relations) in [
+        ("(defrule r (a 1) => (assert (b 1)) (if))", "a b"),
+        ("(defrule r (a 1) (b (assert (c 1))) => (assert (d 1)))", "a b"),
+        ("(defrule r (a 1) (not (and (b 1) (c 1 &))) (d 1) =>)", "a b c"),
+        ("(defrule r (a 1) (exists) (b 1) =>)", "a"),
+        ("(defrule r (a 1) ?f <- (b 1) ?f (c 1) =>)", "a b"),
+        ("(defrule r (a 1) (b 1))", "a b"),
+        ("(defrule r (a ?x&:(and (assert (b 1)) (while (assert (c 1))))) (d 1) =>)", "a b c"),
+        ("(defrule r (test (or (assert (a 1)) (switch 1 x (assert (b 1))))) (c 1) =>)", "a"),
+        ("(defrule r (declare (salience (progn (assert (a 1)) ()))) (b 1) =>)", "a"),
+        ("(defrule r (declare (salience (nofun))) (a 1) => (if))", ""),
+        ("(deffunction f () (if (assert (a 1)) (assert (b 1))))", "a"),
+        ("(deffunction f () (if (assert (a 1)) then (assert (b 1)) () (assert (c 1))))", "a b"),
+        ("(deffunction f () (while (assert (a 1))))", "a"),
+        ("(deffunction f () (while (assert (a 1)) do (break) (assert (b 1)) ()))", "a b"),
+        ("(deffunction f () (loop-for-count (?i 1 (progn (assert (a 1)) 2) (assert (b 1))) do (assert (c 1))))", "a"),
+        ("(deffunction f () (loop-for-count (?i (progn (assert (a 1)) ())) do (assert (b 1))))", "a"),
+        ("(deffunction f () (progn$ (?i (assert (a 1)) (assert (b 1))) (assert (c 1))))", "a"),
+        ("(deffunction f () (foreach ?i (assert (a 1)) (assert (b 1)) () (assert (c 1))))", "a b"),
+        ("(deffunction f () (switch (assert (a 1)) (case (assert (b 1)) (assert (c 1)))))", "a b"),
+        ("(deffunction f () (switch 1 (default (assert (a 1))) (case 1 then (assert (b 1)))))", "a"),
+        ("(deffunction f () (any-factp ((?f p)) (assert (a 1)) (assert (b 1))))", "a"),
+        ("(deffunction f () (do-for-fact ((?f p) (?f p)) (assert (a 1))))", ""),
+        ("(deffunction f () (assert (a (assert (b 1)) (if (assert (c 1)))) (d 1)))", "a b c"),
+        ("(deffunction f () (assert (p (m (assert (a 1)) ()) (s (assert (b 1))))))", "a"),
+        ("(deffunction f () (modify 1 (m (assert (a 1)) ())))", ""),
+        ("(deffunction f () (assert (a 1)) (nofun) (assert (b 1)) (if))", "a"),
+        ("(deffunction f (?x ?x) (assert (a 1)))", ""),
+        ("(defmethod m ((?x INTEGER (assert (a 1))) (?y (assert (b 1)) INTEGER)) (assert (c 1)))", "a b"),
+        ("(defmethod m ((?x INTEGER (assert (a 1)))) (assert (b 1)) (if) (assert (c 1)))", "a b"),
+        ("(defglobal ?*g* = (assert (a 1)) ?*h* = (progn (assert (b 1)) ()) ?*i* = (assert (c 1)))", "a b"),
+        ("(deftemplate t (slot s (default-dynamic (assert (a 1)))) (slot u (default-dynamic (progn (assert (b 1)) ()))))", "a b"),
+        ("(deftemplate t (slot s (default-dynamic (nofun))) (slot u (default-dynamic (progn (assert (b 1)) ()))))", ""),
+        ("(deffacts d (a 1) (b (assert (c 1)) (if (assert (d 1)))) (e 1))", "a b c d"),
+        ("(deffacts d (a (one 1) (while (assert (b 1)))) (c 1))", "a b"),
+        ("(deffacts d (p (if 1) (m (assert (a 1)) ())) (b 1))", "a"),
+        ("(deffacts d (a 1) (not 1) (b 1))", "a"),
+        ("(assert (a (assert (b 1)) ()) (c 1))", "a b"),
+    ] {
+        check_declared(source, relations);
+    }
+}
+
+#[test]
+fn globals_before_a_syntax_error_are_defined() {
+    let mut engine = engine("(defglobal ?*a* = 1)");
+    let errors = errors(
+        &mut engine,
+        "(defglobal ?*a* = 2 ?*b* = (+ ?*a* 1) ?*c* = (progn (assert (r 1)) (if)) ?*d* = 4)",
+    );
+    assert!(
+        matches!(errors.as_slice(), [error] if error.contains("missing condition in (if ...)")),
+        "{errors:?}"
+    );
+    assert_eq!(
+        print(&mut engine, "?*a* ?*b* (get-defglobal-list)"),
+        "23(a b)"
+    );
+    assert_eq!(print(&mut engine, "(any-factp ((?f r)) TRUE)"), "FALSE");
 }
 
 #[test]

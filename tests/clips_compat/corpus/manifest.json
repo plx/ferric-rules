@@ -19211,6 +19211,96 @@
         "compile-time-validation"
       ],
       "error": "load"
+    },
+    {
+      "path": "modules/543_relations_before_a_syntax_error.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "defrule",
+        "deffunction",
+        "defmethod",
+        "deffacts",
+        "fact-query",
+        "ordered-fact",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(defrule bad (zork 1) => (assert (blik 2)) (if))",
+        "(defrule ok => (do-for-all-facts ((?f zork)) TRUE (printout t never)) (printout t fine crlf))",
+        "(reset)",
+        "(run)",
+        "(defrule bad (not (and (r1 1) (r2 ?x&:(progn (assert (r3 1)) (while)))) (r4 1)) =>)",
+        "(defrule bad (s1 1) (test (or (assert (s2 1)) (if (assert (s3 1)) (assert (s4 1))))) =>)",
+        "(deffunction bad () (while (assert (t1 1)) do (break) (assert (t2 1)) () (assert (t3 1))))",
+        "(deffunction bad () (switch 1 (default (assert (u1 1))) (case 1 then (assert (u2 1)))))",
+        "(deffunction bad () (loop-for-count (?i (progn (assert (v1 1)) 2) 3 (assert (v2 1)))))",
+        "(defmethod bad ((?x INTEGER (any-factp ((?f item)) (assert (w1 1)) (assert (w2 1))))) (assert (w3 1)))",
+        "(deffacts bad (x1 1) (x2 (assert (x3 1)) (progn$ (?i))) (x4 1))",
+        "(assert (y1 (assert (item (m (assert (y2 1)) ())))) (y3 1))",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
+    },
+    {
+      "path": "modules/543_relations_before_an_earlier_error.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "defrule",
+        "deffunction",
+        "ordered-fact",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(defrule bad (a1 1) => (assert (a2 1)) (nofun (assert (a3 1))) (if))",
+        "(deffunction bad () (assert (b1 1)) (one) (assert (b2 1)) (while))",
+        "(deffunction bad () (assert (c1 1)) (break) (assert (c2 1)) ())",
+        "(deffunction one (?x ?x) (assert (d1 1)))",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
+    },
+    {
+      "path": "lifecycle/543_globals_before_a_syntax_error.clp",
+      "level": "boundary",
+      "covers": [
+        "defglobal",
+        "deftemplate",
+        "default",
+        "salience",
+        "printout",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(defglobal ?*a* = (say 1) ?*b* = (say 2) ?*c* = (+ (say 3) (if)) ?*d* = (say 4))",
+        "(printout t ?*a* ?*b* (get-defglobal-list) crlf)",
+        "(defrule bad (declare (salience (say 5))) (x 1) => (say 6) ())",
+        "(deftemplate bad (slot a (default (say 7))) (slot b (default (say 8)) (range)) (slot c (default (say 9))))",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
+    },
+    {
+      "path": "facts/543_assert_string_errors_before_a_syntax_error.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "eval",
+        "ordered-fact",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(printout t (assert-string \"(a1 (assert (a2 1)) (nofun) (if x))\") \" after\" crlf)",
+        "(printout t (assert-string \"(b1 (assert (b2 1)) (if x) (nofun))\") \" after\" crlf)",
+        "(printout t (eval \"(create$ (assert (c1 1)) (if) (assert (c2 1)))\") \" after\" crlf)",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
     }
   ]
 }

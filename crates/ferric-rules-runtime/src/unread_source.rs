@@ -11,14 +11,19 @@
 //! variable, leaves every relation declared. So does an error that is not known
 //! here.
 //!
+//! An error of the parser comes before any declaration. [`Engine::declare_part`]
+//! then takes the part of the source before it, and declares what an earlier error
+//! does not cut off.
+//!
 //! The kind of the first error also decides what `assert-string` does with it
 //! ([`ReadError`]).
 
 use std::collections::HashSet;
 
 use ferric_rules_parser::{
-    ActionExpr, Constraint, FactBody, FunctionCall, MethodConstruct, Pattern, RuleConstruct,
-    SlotConstraint, SlotType, Span, TemplatePattern,
+    interpret_action_expr_before, ActionExpr, Constraint, FactBody, FunctionCall, InterpretError,
+    MethodConstruct, Pattern, RuleConstruct, SExpr, SlotConstraint, SlotType, Span,
+    TemplatePattern,
 };
 
 use crate::asserted_facts::misplaced_equals;
@@ -79,6 +84,51 @@ impl Engine {
             .map_err(|error| (error, self.forget_unread(source, module, declared)))
     }
 
+    /// Declare the relations of `source`, the part of a rejected source that ends
+    /// with an error at `end`, up to the first error. Return that error if it
+    /// comes before the end and is known here.
+    pub(crate) fn declare_part(
+        &mut self,
+        source: Source<'_>,
+        module: ModuleId,
+        end: usize,
+    ) -> Option<ReadError> {
+        let (end, error) = self.first_read_error(source, module, end);
+        self.declare_relations_until(source, module, end)
+            .map_or_else(|(_, refused)| refused, |()| error)
+    }
+
+    /// Like [`Self::declare_part`], for an expression or a top-level command that
+    /// the parser rejects with `error`.
+    pub(crate) fn declare_rejected_expression(
+        &mut self,
+        expression: &SExpr,
+        error: &InterpretError,
+        module: ModuleId,
+        is_command: bool,
+    ) {
+        if let Some((part, end)) = self.expression_before(expression, error, module) {
+            let source = if is_command {
+                Source::Command(&part)
+            } else {
+                Source::Expressions(std::slice::from_ref(&part))
+            };
+            self.declare_part(source, module, end);
+        }
+    }
+
+    /// The part of an expression before `error`, and the offset where it ends.
+    pub(crate) fn expression_before(
+        &self,
+        expression: &SExpr,
+        error: &InterpretError,
+        module: ModuleId,
+    ) -> Option<(ActionExpr, usize)> {
+        interpret_action_expr_before(expression, error, &|name| {
+            self.resolve_template_id(name, module).is_ok()
+        })
+    }
+
     /// Of the relations that the rejected `source` declared, all after the first
     /// `declared` declarations, keep those that CLIPS reads before the error, and
     /// return the error if it is known here.
@@ -88,21 +138,32 @@ impl Engine {
         module: ModuleId,
         declared: usize,
     ) -> Option<ReadError> {
+        let (end, error) = self.first_read_error(source, module, usize::MAX);
+        self.withdraw_declarations(declared);
+        // A query of a missing deftemplate is another error that ends the reading.
+        self.declare_relations_until(source, module, end)
+            .map_or_else(|(_, refused)| refused, |()| error)
+    }
+
+    /// Where CLIPS stops reading `source`, at `end` or before, and the error that
+    /// it finds there if it is before.
+    fn first_read_error(
+        &self,
+        source: Source<'_>,
+        module: ModuleId,
+        end: usize,
+    ) -> (usize, Option<ReadError>) {
         let mut reader = Reader {
             engine: self,
             module,
             callable: None,
             top_level: matches!(source, Source::Command(_)),
             fixed: Vec::new(),
-            end: usize::MAX,
+            end,
             error: None,
         };
         reader.source(source);
-        let Reader { end, error, .. } = reader;
-        self.withdraw_declarations(declared);
-        // A query of a missing deftemplate is another error that ends the reading.
-        self.declare_relations_until(source, module, end)
-            .map_or_else(|(_, refused)| refused, |()| error)
+        (reader.end, reader.error)
     }
 }
 
@@ -223,8 +284,18 @@ impl<'a> Reader<'a> {
             self.pattern(pattern);
         }
         for condition in crate::template_identity::rule_lhs_expressions(rule) {
-            if let Ok(expression) = self.engine.interpret_expression(condition, self.module) {
-                self.expression(&expression, OPERAND);
+            match self.engine.interpret_expression(condition, self.module) {
+                Ok(expression) => self.expression(&expression, OPERAND),
+                Err(error) => {
+                    let part = self
+                        .engine
+                        .expression_before(condition, &error, self.module);
+                    let end = part.map_or(error.span.start.offset, |(part, end)| {
+                        self.expression(&part, OPERAND);
+                        end
+                    });
+                    self.refuse_unworded_at(end);
+                }
             }
         }
         for action in &rule.actions {
@@ -422,8 +493,10 @@ impl<'a> Reader<'a> {
                 (members.cloned().collect(), true)
             }
             _ => {
-                if crate::builtin_validation::validate_iteration(expression).is_err() {
-                    self.syntax_error_at(expression_span(expression).start.offset);
+                if let Some(operand) =
+                    crate::builtin_validation::rejected_iteration_operand(expression)
+                {
+                    self.syntax_error_at(expression_span(operand).end.offset);
                 }
                 if let Err((case, text)) = self.engine.duplicate_case(expression, self.module) {
                     self.refuse_at(case.end.offset, &text);
