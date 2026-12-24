@@ -58,4 +58,4 @@ Absolute timings vary across machines and CI runners, which makes them noisy gua
 just scaling-check
 ```
 
-Each test runs a workload at two input sizes 4× apart and verifies that the elapsed-time ratio stays within bounds for its expected complexity class—covering join propagation, engine runs, retraction cascades, churn lifecycles, alpha fanout, `exists` support assertion, indexed NCC completion, independent negative cleanup, dormant focus selection, template multislot joins, and sequence-pattern matching.
+Each test runs a workload at two input sizes 4× apart and verifies that the CPU-time ratio stays within bounds for its expected complexity class—covering join propagation, engine runs, retraction cascades, churn lifecycles, alpha fanout, `exists` support assertion, indexed NCC completion, independent negative cleanup, dormant focus selection, template multislot joins, and sequence-pattern matching.

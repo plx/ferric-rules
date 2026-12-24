@@ -71,6 +71,9 @@ proptest = "=1.6.0"
 # Benchmarking
 criterion = { version = "=0.5.1", features = ["html_reports"] }
 
+# CPU time of a thread, for the scaling tests
+rustix = { version = "0.38", default-features = false, features = ["std", "time"] }
+
 # Temporary files used by tests and cbindgen. 3.15 is the newest line before
 # tempfile moved to getrandom 0.3's newer target dependency graph.
 tempfile = "=3.15.0"

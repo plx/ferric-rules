@@ -417,6 +417,7 @@ dependencies = [
  "ferric-rules-core",
  "ferric-rules-parser",
  "ferric-rules-runtime",
+ "rustix 0.38.44",
  "serde",
  "serde_json",
  "sha2",
