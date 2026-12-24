@@ -19481,6 +19481,40 @@
         "ordered-fact"
       ],
       "recoverable_relation_notices": true
+    },
+    {
+      "path": "facts/544_default_of_an_expanded_call.clp",
+      "level": "boundary",
+      "covers": [
+        "deftemplate",
+        "default",
+        "expand$",
+        "create$",
+        "find-fact",
+        "deffacts",
+        "compile-time-validation"
+      ],
+      "error": "run",
+      "commands": [
+        "(assert (go))",
+        "(run)",
+        "(assert (item (id 2) (size 5)))",
+        "(run)",
+        "(deffacts items (item (id 3)) (item (id 4) (size 6)))",
+        "(reset)",
+        "(run)",
+        "(deftemplate one (slot size (default-dynamic (create$ (expand$ (create$ 1))))))",
+        "(assert (one))",
+        "(deftemplate two (slot size (default (create$ (expand$ (create$ (say 1)))))))",
+        "(deftemplate three (slot size (default (create$ (say 1)))))",
+        "(deftemplate four (slot size (default-dynamic (create$ (say 1)))))",
+        "(deftemplate five (slot size (default-dynamic (find-fact ((?i item)) TRUE))))",
+        "(deftemplate six (slot size (default (say 1) (assert (seen 1)))))",
+        "(deftemplate seven (multislot size (default (create$ (expand$ (create$ (say 1) 2))))))",
+        "(printout t (get-deftemplate-list) crlf)",
+        "(assert (seven))",
+        "(facts)"
+      ]
     }
   ]
 }

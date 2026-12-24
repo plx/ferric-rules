@@ -1,0 +1,47 @@
+before
+
+[TMPLTFUN2] Attempted to assert a multifield value 
+into the single field slot size of deftemplate item.
+[PRCCODE4] Execution halted during the actions of defrule made.
+item 2 5
+
+[TMPLTFUN2] Attempted to assert a multifield value 
+into the single field slot size of deftemplate item.
+
+[TMPLTFUN2] Attempted to assert a multifield value 
+into the single field slot size of deftemplate one.
+[1]
+[DEFAULT1] The default value for a single field slot must be a single field value
+
+ERROR:
+(deftemplate MAIN::two
+   (slot size (default (create$ (expand$ (create$ (say 1)))))
+
+[DEFAULT1] The default value for a single field slot must be a single field value
+
+ERROR:
+(deftemplate MAIN::three
+   (slot size (default (create$ (say 1)))
+
+[DEFAULT1] The default value for a single field slot must be a single field value
+
+ERROR:
+(deftemplate MAIN::four
+   (slot size (default-dynamic (create$ (say 1)))
+
+[DEFAULT1] The default value for a single field slot must be a single field value
+
+ERROR:
+(deftemplate MAIN::five
+   (slot size (default-dynamic (find-fact ((?i item))
+      TRUE))
+
+[DEFAULT1] The default value for a single field slot must be a single field value
+
+ERROR:
+(deftemplate MAIN::six
+   (slot size (default (say 1) (assert (seen 1)))
+[1](initial-fact item go one seen seven)
+f-0     (initial-fact)
+f-1     (seven (size 1 2))
+For a total of 2 facts.

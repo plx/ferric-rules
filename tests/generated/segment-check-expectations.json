@@ -400,7 +400,7 @@
     "drtest04-05.clp": {
       "category": "intentional-invalid-fixture",
       "contains": [
-        "invalid [DEFAULT1] single-field default requires one scalar value"
+        "[DEFAULT1] The default value for the single field slot `one` must be a single field value"
       ],
       "note": "CLIPS 6.30 refuses the same construct (DEFAULT1)."
     },

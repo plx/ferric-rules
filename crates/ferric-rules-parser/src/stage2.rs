@@ -449,9 +449,12 @@ pub enum DefaultValue {
     Value(LiteralValue),
     /// All literal fields of an explicit multifield default, including empty.
     Values(Vec<LiteralValue>),
-    /// Evaluate expressions once, when the template is registered.
+    /// Evaluate expressions once, when the template is registered. Those of a
+    /// single-field slot may be too many or none, or return a multifield, which the
+    /// loader rejects.
     Expressions(Vec<ActionExpr>),
-    /// Evaluate expressions whenever this slot is omitted from an assertion.
+    /// Evaluate expressions whenever this slot is omitted from an assertion. They
+    /// are checked like [`Self::Expressions`].
     Dynamic(Vec<ActionExpr>),
 }
 

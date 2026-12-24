@@ -101,7 +101,6 @@ pub(super) fn interpret_attributes(
                     values,
                     slot_type,
                     name == "default-dynamic",
-                    span,
                     templates,
                 )?);
             }
@@ -369,7 +368,6 @@ fn interpret_default(
     values: &[SExpr],
     slot_type: SlotType,
     dynamic: bool,
-    span: Span,
     templates: Templates<'_>,
 ) -> Result<DefaultValue, InterpretError> {
     for value in values {
@@ -389,21 +387,17 @@ fn interpret_default(
             }
         }
     }
+    // Whether they supply one value to a single-field slot depends on the functions
+    // that they call, which the loader knows.
     let expressions = interpret_action_expr_sequence(values, templates)?;
-    if slot_type == SlotType::Single
-        && (expressions.len() != 1
-            || matches!(&expressions[0], ActionExpr::FunctionCall(call) if call.name == "create$"))
-    {
-        return Err(InterpretError::invalid(
-            "[DEFAULT1] single-field default requires one scalar value",
-            span,
-        ));
-    }
     if dynamic {
         return Ok(DefaultValue::Dynamic(expressions));
     }
     if let [ActionExpr::Literal(literal)] = expressions.as_slice() {
         return Ok(DefaultValue::Value(literal.clone()));
+    }
+    if slot_type == SlotType::Single {
+        return Ok(DefaultValue::Expressions(expressions));
     }
     let mut literals = Vec::new();
     if expressions

@@ -513,6 +513,51 @@ fn invalid_earlier_default_prevents_later_definition_effects() {
     }
 }
 
+/// CLIPS goes by the declared result of the function that is called. It knows none if
+/// an `expand$` supplies some of the arguments.
+#[test]
+fn a_default_known_to_be_a_multifield_does_not_fit_a_single_field_slot() {
+    for value in [
+        "",
+        "1 2",
+        "(create$ 1)",
+        "(first$ (create$ (tick)))",
+        "(explode$ \"a\")",
+        "(find-fact ((?f other)) TRUE)",
+        "(get-focus-stack)",
+    ] {
+        for attribute in ["default", "default-dynamic"] {
+            let mut engine =
+                Engine::with_rules("(deftemplate other) (deffunction tick () (printout t tick))")
+                    .unwrap();
+            let errors = engine
+                .load_str(&format!(
+                    "(deftemplate item (slot n ({attribute} {value})))"
+                ))
+                .unwrap_err();
+            assert!(
+                errors[0].to_string().contains("[DEFAULT1]"),
+                "{attribute} {value}: {errors:?}"
+            );
+            assert_eq!(engine.get_output("t"), None, "{attribute} {value}");
+        }
+    }
+    let expanded = "(create$ (expand$ (create$ 1)))";
+    let mut engine = Engine::new(EngineConfig::default());
+    assert!(engine
+        .load_str(&format!("(deftemplate item (slot n (default {expanded})))"))
+        .is_err());
+    engine
+        .load_str(&format!(
+            "(deftemplate item (slot n (default-dynamic {expanded})))"
+        ))
+        .unwrap();
+    assert!(engine.assert_template("item", &[], ()).is_err());
+    engine
+        .assert_template("item", &["n"], [Value::Integer(8)])
+        .unwrap();
+}
+
 fn diagnostics(engine: &Engine) -> String {
     engine
         .action_diagnostics()

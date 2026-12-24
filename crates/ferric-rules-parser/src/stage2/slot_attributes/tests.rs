@@ -377,7 +377,7 @@ fn dynamic_defaults_keep_literals_globals_and_lexical_loop_query_forms() {
 }
 
 #[test]
-fn conflicting_defaults_and_scalar_multifields_reject_before_evaluation() {
+fn conflicting_defaults_are_rejected() {
     for attributes in [
         "(default 1) (default 2)",
         "(default 1) (default-dynamic 2)",
@@ -390,21 +390,30 @@ fn conflicting_defaults_and_scalar_multifields_reject_before_evaluation() {
     ] {
         rejected(attributes, "default");
     }
-    for attributes in [
-        "(default)",
-        "(default 1 2)",
-        "(default (create$ 7))",
-        "(default-dynamic)",
-        "(default-dynamic 1 2)",
-        "(default-dynamic (create$ 7))",
+}
+
+#[test]
+fn a_single_field_default_keeps_what_only_the_loader_can_count() {
+    for (attributes, count) in [
+        ("(default)", 0),
+        ("(default 1 2)", 2),
+        ("(default (create$ 7))", 1),
+        ("(default (create$ (expand$ (create$ 7))))", 1),
     ] {
-        let errors = interpret(&format!("(deftemplate p (slot x {attributes}))")).unwrap_err();
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.to_string().contains("DEFAULT1")),
-            "{attributes}: {errors:?}"
-        );
+        let Some(DefaultValue::Expressions(values)) = slot(attributes).default else {
+            panic!("{attributes}: expected expressions")
+        };
+        assert_eq!(values.len(), count, "{attributes}");
+    }
+    for (attributes, count) in [
+        ("(default-dynamic)", 0),
+        ("(default-dynamic 1 2)", 2),
+        ("(default-dynamic (create$ 7))", 1),
+    ] {
+        let Some(DefaultValue::Dynamic(values)) = slot(attributes).default else {
+            panic!("{attributes}: expected dynamic expressions")
+        };
+        assert_eq!(values.len(), count, "{attributes}");
     }
 }
 

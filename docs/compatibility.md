@@ -1018,9 +1018,12 @@ As in CLIPS, loading checks what an `assert` in any construct, a `deffacts` or a
 constants, the declared result types of its built-in calls, and the number of
 its fields. A call that returns a multifield, such as `create$`, may supply any
 number of fields of any value, so `(tags (create$ z))` loads even if the slot
-excludes `z`; in a single-field slot it is rejected (`[TMPLTDEF2]`). With a
-variable, or a call of unknown result, only the known fields count, so
-`(tags a b ?x)` cannot fit `(cardinality 0 1)`.
+excludes `z`; in a single-field slot it is rejected (`[TMPLTDEF2]`, or `[DEFAULT1]`
+for a default). With a variable, or a call of unknown result, only the known fields
+count, so `(tags a b ?x)` cannot fit `(cardinality 0 1)`. A call with an `expand$`
+among its arguments is one of unknown result: a single-field slot with
+`(default-dynamic (create$ (expand$ ?*values*)))` loads, and a fact that needs this
+default is an error (`[TMPLTFUN2]`).
 
 Ferric checks every complete value again when a fact is asserted, modified or
 duplicated. CLIPS 6.30 does so only after `(set-dynamic-constraint-checking

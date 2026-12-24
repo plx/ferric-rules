@@ -137,6 +137,7 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
     // printed by the program.
     const PARSER_PREFIXES: &[&[u8]] = &[
         b"ERROR:\n(def",
+        b"[DEFAULT1] ",
         b"[EXPRNPSR1] ",
         b"[EXPRNPSR2] ",
         b"[EXPRNPSR3] ",
@@ -148,6 +149,7 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
         b"[PRNTUTIL5] ",
         b"[FACTMCH1] ",
         b"[PRNTUTIL6] ",
+        b"[TMPLTFUN2] ",
         b"[DRIVE1] ",
     ];
     let bytes: Vec<u8> = bytes
@@ -164,7 +166,7 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
     let (mut output, mut diagnostics) = (Vec::new(), Vec::new());
     // The location of an error in a condition ends with an empty line.
     let mut in_location = false;
-    // The message of this error is on the line after its code.
+    // The message of these errors ends on the line after the code.
     let mut in_message = false;
     // The part of a rejected construct that CLIPS has read ends with the lines that
     // are indented.
@@ -190,7 +192,8 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
         if !diagnostic.is_empty() {
             in_location =
                 diagnostic.starts_with(b"[FACTMCH1] ") || diagnostic.starts_with(b"[DRIVE1] ");
-            in_message = diagnostic.starts_with(b"[GLOBLPSR1] ");
+            in_message =
+                diagnostic.starts_with(b"[GLOBLPSR1] ") || diagnostic.starts_with(b"[TMPLTFUN2] ");
             diagnostics.push(diagnostic.to_vec());
         }
     }
@@ -329,6 +332,7 @@ fn diagnostic_offset(line: &[u8]) -> Option<usize> {
         b"[EXPRNPSR2] ",
         b"[EXPRNPSR3] ",
         b"[CSTRCPSR3] ",
+        b"[DEFAULT1] ",
         b"[PRCDRPSR2] ",
         b"[PRNTUTIL1] Unable to find deftemplate ",
         b"[PRNTUTIL1] Unable to find defmodule ",
@@ -341,6 +345,7 @@ fn diagnostic_offset(line: &[u8]) -> Option<usize> {
         b"[PRCCODE7] ",
         b"[PRNTUTIL7] ",
         b"[TMPLTDEF1] ",
+        b"[TMPLTFUN2] ",
         b"[GENRCEXE1] ",
         b"[GENRCEXE2] ",
         b"[GENRCEXE4] ",

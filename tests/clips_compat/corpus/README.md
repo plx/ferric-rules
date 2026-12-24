@@ -115,10 +115,11 @@ and retain failure artifacts as well as successful results.
   diagnostics. The runner strips only the run-time diagnostics listed in
   `diagnostic_offset` in
   [`compat_corpus/main.rs`](../../../crates/ferric-rules/tests/compat_corpus/main.rs),
-  from the diagnostic to the end of its line, of the next line for `[GLOBLPSR1]`,
-  or of its indented location for `[DRIVE1]` and `[FACTMCH1]`, together with the
-  part of a rejected construct that CLIPS repeats after `ERROR:`; if it follows partially printed output, that
-  program prefix is kept. Other bracketed text stays output, so a run-error
+  from the diagnostic to the end of its line, of the next line for `[GLOBLPSR1]`
+  and `[TMPLTFUN2]`, or of its indented location for `[DRIVE1]` and `[FACTMCH1]`,
+  together with the part of a rejected construct that CLIPS repeats after `ERROR:`;
+  if it follows partially printed output, that program prefix is kept. Other
+  bracketed text stays output, so a run-error
   golden with a new code needs that list extended after CLIPS verification.
   Ferric's own diagnostic text is never compared.
 - A case without `error` compares everything Ferric prints on its standard
