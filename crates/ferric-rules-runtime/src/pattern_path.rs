@@ -573,7 +573,8 @@ impl PathBuilder<'_> {
         let Some(name) = variable(expression) else {
             return Ok(None);
         };
-        let Some((member, slot)) = name.split_once(':') else {
+        let parts = name.split_once(':');
+        let Some((member, slot)) = parts.filter(|(_, slot)| !slot.is_empty()) else {
             return Ok(None);
         };
         let innermost = |name, is_member| {

@@ -317,7 +317,7 @@ impl Engine {
             // Only the end of a slot shows that it is empty or holds a value
             // its constraints refuse.
             let refused = (single && values.is_empty())
-                || interpret_asserted_fields(values).is_ok_and(|values| {
+                || interpret_asserted_fields(values, &|_| false).is_ok_and(|values| {
                     template
                         .validate_supplied_slot(index, &values, &self.symbol_table)
                         .is_err()
@@ -342,6 +342,7 @@ impl Engine {
         let name = asserted_relation(&fields[0])
             .map_err(|error| LoadError::InvalidAssert(error.to_string()))?;
         let module = self.module_registry.current_module();
+        let templates = |name: &str| self.resolve_template_id(name, module).is_ok();
         if let Some(template_id) = self.initializer_template(name, module)? {
             let slots = fields[1..]
                 .iter()
@@ -355,7 +356,7 @@ impl Engine {
                     })?;
                     Ok(FunctionCall {
                         name: name.to_owned(),
-                        args: interpret_asserted_fields(&values[1..])
+                        args: interpret_asserted_fields(&values[1..], &templates)
                             .map_err(LoadError::Interpret)?,
                         span: slot.span(),
                     })
@@ -364,7 +365,8 @@ impl Engine {
             self.prepare_template_initializer(template_id, &slots, expression.span(), module, true)
         } else {
             self.check_relation_qualifier(name, module, &fields[0].span())?;
-            let values = interpret_asserted_fields(&fields[1..]).map_err(LoadError::Interpret)?;
+            let values = interpret_asserted_fields(&fields[1..], &templates)
+                .map_err(LoadError::Interpret)?;
             self.prepare_ordered_initializer(name, &values, module, true)
         }
     }
@@ -422,7 +424,7 @@ impl Engine {
         context: &str,
         top_level: bool,
     ) -> Result<RuntimeExpr, LoadError> {
-        let expression = &*self.read_asserted_facts(expression, module)?;
+        self.check_asserted_facts(expression, module)?;
         self.declare_expression_query_order(std::iter::once(expression), module)?;
         self.validate_source_default_control(expression, module, context)?;
         crate::callable_validation::validate_iterator_binds_with_templates(
@@ -455,7 +457,7 @@ impl Engine {
         expression: &ActionExpr,
         module: ModuleId,
     ) -> Result<RuntimeExpr, LoadError> {
-        let expression = &*self.read_asserted_facts(expression, module)?;
+        self.check_asserted_facts(expression, module)?;
         self.validate_source_default_control(expression, module, "salience")?;
         // Salience is evaluated immediately. An unbound local fails when read,
         // preserving any preceding expression effects, as CLIPS does.
@@ -508,7 +510,7 @@ impl Engine {
         module: ModuleId,
         allow_local_reads: bool,
     ) -> Result<RuntimeExpr, LoadError> {
-        let expression = &*self.read_asserted_facts(expression, module)?;
+        self.check_asserted_facts(expression, module)?;
         if !allow_local_reads {
             crate::variable_validation::check_closed_expression(
                 self,

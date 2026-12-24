@@ -2,11 +2,10 @@
 
 use ferric_rules_core::Value;
 use ferric_rules_parser::{
-    interpret_action_expr, parse_first_sexpr, ActionExpr, Atom, FileId, InterpretError,
-    InterpretErrorKind, ParseResult, SExpr,
+    parse_first_sexpr, ActionExpr, Atom, FileId, InterpretError, InterpretErrorKind, ParseResult,
+    SExpr,
 };
 
-use crate::asserted_facts::RefusedRelation;
 use crate::effects::dynamic_module;
 use crate::engine::Engine;
 use crate::evaluator::{self, boolean, EvalContext, EvalError, RuntimeExpr, SourceSpan};
@@ -265,7 +264,8 @@ fn dynamic_source(
     }
     let module = dynamic_module(ctx);
     let expression = if name == "eval" {
-        interpret_action_expr(&first)
+        ctx.engine
+            .interpret_expression(&first, module)
             .map_err(|error| failure(name, &LoadError::Interpret(error), span))?
     } else {
         // As in CLIPS, a fact whose relation is refused gives a notice and FALSE,
@@ -301,11 +301,6 @@ fn read_fact(engine: &Engine, fact: SExpr, module: ModuleId) -> Result<ActionExp
     let qualified = || {
         RejectedFact::Relation("\n[MODULDEF1] Illegal use of the module specifier.\n".to_owned())
     };
-    let reserved = |error: &InterpretError| {
-        // CLIPS breaks this line.
-        let text = error.message.replace(" meaning and ", " meaning\nand ");
-        RejectedFact::Relation(format!("\n{text}\n"))
-    };
     let span = fact.span();
     let relation = fact
         .as_list()
@@ -314,20 +309,22 @@ fn read_fact(engine: &Engine, fact: SExpr, module: ModuleId) -> Result<ActionExp
         return Err(qualified());
     }
     let assert = SExpr::Atom(Atom::Symbol("assert".to_owned()), span);
-    let expression =
-        interpret_action_expr(&SExpr::List(vec![assert, fact], span)).map_err(|error| {
+    let expression = engine
+        .interpret_expression(&SExpr::List(vec![assert, fact], span), module)
+        .map_err(|error| {
             if error.kind == InterpretErrorKind::ReservedName {
-                reserved(&error)
+                // CLIPS breaks this line.
+                let text = error.message.replace(" meaning and ", " meaning\nand ");
+                RejectedFact::Relation(format!("\n{text}\n"))
             } else {
                 RejectedFact::Syntax(error)
             }
         })?;
     // The fields may assert facts of their own.
-    match engine.refused_relation(&expression, module) {
-        Some(RefusedRelation::Qualified) => Err(qualified()),
-        Some(RefusedRelation::Reserved(error)) => Err(reserved(&error)),
-        None => Ok(expression),
+    if engine.asserts_refused_qualifier(&expression, module) {
+        return Err(qualified());
     }
+    Ok(expression)
 }
 
 /// Evaluate prepared `eval`/`assert-string` source in a fresh local scope.

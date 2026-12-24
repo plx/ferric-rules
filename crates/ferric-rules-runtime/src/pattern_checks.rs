@@ -25,7 +25,7 @@ pub(crate) fn validate_patterns(
             Pattern::Ordered(pattern) => {
                 engine.check_relation_qualifier(&pattern.relation, module, &pattern.span)?;
                 for field in &pattern.constraints {
-                    validate_field(engine, field, None)?;
+                    validate_field(engine, module, field, None)?;
                 }
             }
             Pattern::Template(pattern) => {
@@ -37,7 +37,7 @@ pub(crate) fn validate_patterns(
                         Some((template, template.slot_index(&slot.slot_name)?))
                     });
                     for field in &slot.constraints {
-                        validate_field(engine, field, declared)?;
+                        validate_field(engine, module, field, declared)?;
                     }
                 }
             }
@@ -57,11 +57,12 @@ pub(crate) fn validate_patterns(
 
 fn validate_field(
     engine: &Engine,
+    module: ModuleId,
     field: &Constraint,
     slot: Option<(&RegisteredTemplate, usize)>,
 ) -> Result<(), LoadError> {
     let reject = |message| Err(Engine::compile_error_at(&field.span(), message));
-    if mixes_single_and_multifield(field)? {
+    if mixes_single_and_multifield(engine, module, field)? {
         return reject(
             "[PATTERN2] Single and multifield constraints cannot be mixed in a field constraint",
         );
@@ -85,7 +86,11 @@ fn validate_field(
 /// Whether a field needs both one field and a multifield, negated or not. A
 /// return value counts as what its function declares, and not at all if that is
 /// unknown: CLIPS reads something arbitrary for a deffunction or generic.
-fn mixes_single_and_multifield(field: &Constraint) -> Result<bool, LoadError> {
+fn mixes_single_and_multifield(
+    engine: &Engine,
+    module: ModuleId,
+    field: &Constraint,
+) -> Result<bool, LoadError> {
     let (mut single, mut multiple) = (false, false);
     let mut pending = vec![field];
     while let Some(constraint) = pending.pop() {
@@ -93,7 +98,8 @@ fn mixes_single_and_multifield(field: &Constraint) -> Result<bool, LoadError> {
             Constraint::Literal(_) | Constraint::Variable(..) => single = true,
             Constraint::MultiVariable(..) => multiple = true,
             Constraint::ReturnValue(call, _) => {
-                let call = ferric_rules_parser::interpret_action_expr(call)
+                let call = engine
+                    .interpret_expression(call, module)
                     .map_err(LoadError::Interpret)?;
                 match expression_types(&call) {
                     Some(ValueTypes::MULTIFIELD) => multiple = true,

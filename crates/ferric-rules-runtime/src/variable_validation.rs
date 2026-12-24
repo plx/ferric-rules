@@ -715,7 +715,7 @@ impl Conditions<'_> {
     ) -> Result<(), LoadError> {
         // Expressions the action interpreter cannot read keep their
         // translation diagnostics.
-        let Ok(action) = ferric_rules_parser::interpret_action_expr(expression) else {
+        let Ok(action) = self.engine.interpret_expression(expression, self.module) else {
             return Ok(());
         };
         check_closed_expression(self.engine, self.module, &action, bound).map_err(|invalid| {

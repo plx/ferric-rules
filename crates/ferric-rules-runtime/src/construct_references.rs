@@ -1,8 +1,8 @@
 //! Which callables and defglobals an expression names.
 
 use ferric_rules_parser::{
-    interpret_action_expr, interpret_constructs, parse_sexprs, ActionExpr, Construct, FileId,
-    FunctionCall, InterpreterConfig, Span,
+    interpret_constructs, parse_sexprs, ActionExpr, Construct, FileId, FunctionCall,
+    InterpreterConfig, Span,
 };
 
 use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
@@ -285,7 +285,7 @@ impl Engine {
             CallingConstruct::Rule(rule) => {
                 conditions = rule_lhs_expressions(rule)
                     .into_iter()
-                    .filter_map(|expression| interpret_action_expr(expression).ok())
+                    .filter_map(|expression| self.interpret_expression(expression, module).ok())
                     .collect();
                 rule.actions
                     .iter()

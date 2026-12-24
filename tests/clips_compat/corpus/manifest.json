@@ -17642,6 +17642,25 @@
         "compile-time-validation"
       ],
       "error": "load"
+    },
+    {
+      "path": "facts/527_slots_named_like_functions.clp",
+      "level": "boundary",
+      "covers": [
+        "assert",
+        "modify",
+        "deftemplate",
+        "facts"
+      ]
+    },
+    {
+      "path": "patterns/526_variables_that_end_in_a_colon.clp",
+      "level": "boundary",
+      "covers": [
+        "predicate-constraint",
+        "any-factp",
+        "variable-names"
+      ]
     }
   ]
 }
