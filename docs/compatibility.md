@@ -455,12 +455,26 @@ a change of the engine such as `(assert ...)` or reaches the limit of recursion,
 nesting or loop iterations, just fails: its diagnostic is recorded, and the
 actions, the run or the reset go on.
 
-Two differences concern when a condition is evaluated. For a rule that is built
-over existing facts, CLIPS runs the pattern and join tests fact by fact, while
-Ferric runs all tests of the patterns first
-([#480](https://github.com/plx/ferric-rules/issues/480)). And CLIPS evaluates a
-test CE behind a `not` once more when the `not` becomes blocked, although the
-result cannot matter. Ferric does not evaluate it then.
+These cases differ from CLIPS:
+
+- For a rule that is built over existing facts, CLIPS runs the pattern and join
+  tests fact by fact, while Ferric runs all tests of the patterns first
+  ([#480](https://github.com/plx/ferric-rules/issues/480)).
+- CLIPS evaluates a test CE behind a `not` once more when the `not` becomes
+  blocked, although the result cannot matter. Ferric does not evaluate it then.
+- To clear working memory, a CLIPS reset retracts the facts one by one, which can
+  evaluate the conditions of a `not` or `exists` again. An error there ends the
+  reset with no facts at all. Ferric drops all facts and matches at once and
+  evaluates nothing, so the reset goes on.
+- In a field that reads an earlier pattern, an alternative can itself be a call of
+  a deffunction or generic function. If the error is in the body of that function,
+  CLIPS goes on to the next alternative: a variable can still match, and another
+  such call counts as FALSE and makes CLIPS forget the error, so that a `not` is
+  not blocked. In Ferric the error ends the field there too.
+- After an error, CLIPS can still use the matches that it has found for a
+  `(not (and ...))` or `exists` group that reads no variable from outside. Ferric
+  tests the group for each match of the earlier conditions, where calls give FALSE
+  by then.
 
 ### Conflict Resolution Strategies
 
