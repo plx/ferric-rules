@@ -19,10 +19,9 @@ use crate::alpha::{
     ConstantTestType, SlotIndex,
 };
 use crate::beta::{
-    BetaNode, HostTests, JoinTest, JoinTestType, MatchSearch, RuleId, RuleVariables, Salience,
-    TestOwner,
+    BetaNode, HostTests, JoinTest, JoinTestType, RuleId, RuleVariables, Salience, TestOwner,
 };
-use crate::binding::{VarId, VarMap};
+use crate::binding::{BoundField, VarId, VarMap};
 use crate::fact::FactBase;
 use crate::pattern_network::{
     ExpressionKey, ExpressionToken, PatternEntry, PatternNodeId, PatternPath,
@@ -103,6 +102,9 @@ pub struct MatchCondition {
     /// rule bind are [`ExpressionToken::Variable`]s. Without a key, no other
     /// rule shares the condition.
     pub key: Option<ExpressionKey>,
+    /// The variables that the host reads to evaluate it. It gets the values of
+    /// these and no others.
+    pub variables: Vec<Symbol>,
 }
 
 /// A compilable conditional element in rule order.
@@ -196,7 +198,7 @@ fn maximum_condition_nodes(conditions: &[CompilableCondition]) -> usize {
 pub enum CompileError {
     #[error("rule has no patterns")]
     EmptyRule,
-    #[error("too many variables in rule (limit: 65472)")]
+    #[error("too many variables in rule (limit: 65536)")]
     VarMapOverflow,
     #[error("{resource} requires {required}, exceeding the supported limit of {limit}")]
     ResourceLimit {
@@ -280,37 +282,24 @@ impl TestKey {
     }
 }
 
-/// What the conditions compiled so far have bound in their scope.
+/// What the conditions compiled so far have bound in their scope, by the names that
+/// the rule has for it.
 #[derive(Clone, Default)]
 struct Scope {
-    /// The variables that hold a field of an earlier fact, by the name that the
-    /// rule has for them.
-    variables: HashMap<Symbol, VarId>,
-    /// The join that matches each fact whose address has a name.
+    /// The variables that hold a field of an earlier fact.
+    variables: HashMap<Symbol, BoundField>,
+    /// The joins that match the facts whose addresses have a name.
     facts: HashMap<Symbol, NodeId>,
-    /// Everything that a partial match can bind here, for this rule or another.
-    taken: HashSet<VarId>,
-}
-
-impl Scope {
-    /// The first variable from `start` on that is free here.
-    fn free_variable(&self, start: usize) -> VarId {
-        (start..usize::from(VarId::FIRST_FACT_ADDRESS))
-            .filter_map(|variable| u16::try_from(variable).ok())
-            .map(VarId)
-            .find(|variable| !self.taken.contains(variable))
-            .expect("sharing leaves enough variables")
-    }
 }
 
 /// A negated or existential group whose conditions are being compiled.
 struct OpenGroup {
-    /// What the conditions before the group can bind.
-    bound: HashSet<VarId>,
-    /// The number of facts that those match.
-    facts: u16,
-    /// Which of that the group reads.
-    correlated: Vec<VarId>,
+    /// The node before the group. Every node has a greater number than those before
+    /// it, so this one tells the joins outside the group from those inside.
+    parent: NodeId,
+    /// What the group reads of the facts that the conditions before it match.
+    correlated: Vec<BoundField>,
+    known: HashSet<BoundField>,
 }
 
 /// A rule whose nodes are being built.
@@ -333,42 +322,28 @@ impl RuleBuild<'_> {
             .expect("all rule variables must be prepared before node construction")
     }
 
-    /// The variable to bind for a name at a new node.
-    fn new_variable(&self, name: Symbol, scope: &Scope) -> VarId {
-        let own = self.own_variable(name);
-        if scope.taken.contains(&own) {
-            scope.free_variable(self.var_map.len())
-        } else {
-            own
-        }
-    }
-
-    /// Note that the conditions of the current group read a variable.
-    fn note_read(&mut self, variable: VarId) {
+    /// Note that the conditions of the current group read something.
+    fn note_read(&mut self, field: BoundField) {
         for group in &mut self.groups {
-            let bound = match variable.fact_position() {
-                Some(position) => position < usize::from(group.facts),
-                None => group.bound.contains(&variable),
-            };
-            if bound && !group.correlated.contains(&variable) {
-                group.correlated.push(variable);
+            if field.node.0 <= group.parent.0 && group.known.insert(field) {
+                group.correlated.push(field);
             }
         }
     }
 
-    /// The variable for a name that an earlier condition binds, for a join test.
-    fn bound_variable(&mut self, name: Symbol, scope: &Scope) -> Option<VarId> {
-        let variable = match scope.facts.get(&name) {
-            Some(&join) => self.rete.beta.bind_fact(join),
+    /// What an earlier condition binds under a name, for the network to read.
+    fn bound_field(&mut self, name: Symbol, scope: &Scope) -> Option<BoundField> {
+        let field = match scope.facts.get(&name) {
+            Some(&join) => self.rete.beta.bind(join, None),
             None => *scope.variables.get(&name)?,
         };
-        self.note_read(variable);
-        Some(variable)
+        self.note_read(field);
+        Some(field)
     }
 
     /// Identify the tests at one place of a node as CLIPS does, those in
     /// `compared` first, and note what the host reads to evaluate `conditions`.
-    /// `own` tells which variables the node itself binds.
+    /// `own` tells what the node itself binds.
     fn test_key(
         &mut self,
         compared: Option<&ExpressionKey>,
@@ -379,48 +354,36 @@ impl RuleBuild<'_> {
         if compared.is_none() && conditions.is_empty() {
             return None;
         }
-        let mut comparable = true;
         for condition in conditions {
-            let names: Vec<Symbol> = match &condition.key {
-                Some(key) => key.variables().collect(),
-                None => scope
-                    .variables
-                    .keys()
-                    .chain(scope.facts.keys())
-                    .copied()
-                    .collect(),
-            };
-            comparable &= condition.key.is_some();
-            for name in names {
+            for &name in &condition.variables {
                 if own(name).is_some() {
                     continue;
                 }
                 if let Some(&join) = scope.facts.get(&name) {
-                    let position = self.rete.beta.fact_position(join);
-                    if self.groups.iter().any(|group| position < group.facts) {
-                        self.bound_variable(name, scope);
+                    // The host finds the address itself, but the results of a group
+                    // have to agree with a partial match on what they read.
+                    if self.groups.iter().any(|group| join.0 <= group.parent.0) {
+                        self.bound_field(name, scope);
                     }
-                } else if self.bound_variable(name, scope).is_none() {
-                    comparable = false;
+                } else {
+                    self.bound_field(name, scope);
                 }
             }
         }
-        let beta = &self.rete.beta;
         let keys = conditions.iter().map(|condition| condition.key.as_ref());
         let resolved = compared.map(Some).into_iter().chain(keys).map(|key| {
             key?.resolve(|name| {
                 own(name).or_else(|| {
-                    let variable = match scope.facts.get(&name) {
-                        Some(&join) => VarId::fact_address(beta.fact_position(join))?,
+                    let field = match scope.facts.get(&name) {
+                        Some(&join) => BoundField::address(join),
                         None => *scope.variables.get(&name)?,
                     };
-                    Some(ExpressionToken::Bound(variable))
+                    Some(ExpressionToken::Bound(field))
                 })
             })
         });
         let expression = resolved
             .collect::<Option<Vec<_>>>()
-            .filter(|_| comparable)
             .and_then(ExpressionKey::conjunction);
         Some(expression.map_or_else(
             || TestKey::Own(self.rule, conditions.iter().map(|it| it.index).collect()),
@@ -428,43 +391,34 @@ impl RuleBuild<'_> {
         ))
     }
 
-    /// Where the rule finds the variables of a scope.
-    fn rule_variables(&self, scope: &Scope) -> RuleVariables {
-        let count = self.var_map.len();
-        let same = scope
-            .variables
-            .iter()
-            .all(|(&name, &variable)| self.own_variable(name) == variable)
-            && scope
-                .taken
-                .iter()
-                .filter(|variable| usize::from(variable.0) < count)
-                .all(|&variable| {
-                    let name = self.var_map.name(variable);
-                    scope.variables.get(&name) == Some(&variable)
-                });
-        let renumbered = (!same).then(|| {
-            let mut variables: Vec<_> = scope
-                .variables
-                .iter()
-                .map(|(&name, &variable)| (self.own_variable(name), variable))
-                .collect();
-            variables.sort_unstable_by_key(|(own, _)| own.0);
-            variables.into()
-        });
+    /// Where the rule finds those of the variables that hold a field.
+    fn rule_variables(
+        &self,
+        scope: &Scope,
+        variables: impl IntoIterator<Item = Symbol>,
+    ) -> RuleVariables {
+        let mut fields: Vec<(VarId, BoundField)> = variables
+            .into_iter()
+            .filter_map(|name| {
+                let field = *scope.variables.get(&name)?;
+                Some((self.own_variable(name), field))
+            })
+            .collect();
+        fields.sort_unstable_by_key(|(variable, _)| variable.0);
+        fields.dedup_by_key(|(variable, _)| *variable);
         RuleVariables {
-            count: u16::try_from(count).expect("a rule has fewer variables than fact addresses"),
-            renumbered,
+            fields: fields.into(),
         }
     }
 
     /// The rule's own form of what the host evaluates at one place of a node.
     fn host_tests(&self, conditions: &[&MatchCondition], scope: &Scope) -> Option<HostTests> {
+        let read = conditions.iter().flat_map(|it| &it.variables).copied();
         (!conditions.is_empty()).then(|| HostTests {
             owners: vec![TestOwner {
                 rule: self.rule,
                 conditions: conditions.iter().map(|condition| condition.index).collect(),
-                variables: self.rule_variables(scope),
+                variables: self.rule_variables(scope, read),
             }],
         })
     }
@@ -724,10 +678,6 @@ impl ReteCompiler {
                     .map_err(|_| CompileError::VarMapOverflow)?;
             }
         }
-        // The highest variables stand for fact addresses.
-        if var_map.len() > usize::from(VarId::FIRST_FACT_ADDRESS) {
-            return Err(CompileError::VarMapOverflow);
-        }
         Ok(var_map)
     }
 
@@ -757,7 +707,7 @@ impl ReteCompiler {
         } else {
             self.build_sequence(&mut build, root, conditions, &mut scope)
         };
-        let variables = build.rule_variables(&scope);
+        let variables = build.rule_variables(&scope, scope.variables.keys().copied());
         let RuleBuild {
             alpha_memories,
             unmatched,
@@ -1280,10 +1230,10 @@ impl ReteCompiler {
         let mut tests = Vec::new();
         let mut fields = SmallVec::<[(SlotIndex, Symbol); 8]>::new();
         for &(slot, name) in &pattern.variable_slots {
-            if let Some(variable) = build.bound_variable(name, scope) {
+            if let Some(field) = build.bound_field(name, scope) {
                 tests.push(JoinTest {
                     alpha_slot: slot,
-                    beta_var: variable,
+                    beta_var: field,
                     test_type: JoinTestType::Equal,
                 });
             } else {
@@ -1291,11 +1241,16 @@ impl ReteCompiler {
             }
         }
         // Non-binding variable comparisons produce join tests.
+        let root = build.rete.beta.root_id();
         for &(slot, name, test_type) in &pattern.negated_variable_slots {
-            let variable = build.bound_variable(name, scope);
+            let field = build.bound_field(name, scope);
             tests.push(JoinTest {
                 alpha_slot: slot,
-                beta_var: variable.unwrap_or_else(|| build.own_variable(name)),
+                // Nothing is bound at the root, so the test fails.
+                beta_var: field.unwrap_or(BoundField {
+                    node: root,
+                    index: 0,
+                }),
                 test_type,
             });
         }
@@ -1329,16 +1284,14 @@ impl ReteCompiler {
                 memory.request_index(alpha_slot, build.fact_base);
             }
         }
-        // Backfill parent indexes too, including when this rule is installed late.
+        // Priming the rule fills the parent's indexes.
         if parent == rete.beta.root_id() {
             return;
         }
         if let Some(memory) = rete.beta.memory_id_for_node(parent) {
-            for (_, variable) in indexable_tests(tests, pattern.sequence.as_ref()) {
-                if let Some(memory) = rete.beta.get_memory_mut(memory) {
-                    memory.request_var_index(variable, &rete.token_store);
-                }
-            }
+            let tests = indexable_tests(tests, pattern.sequence.as_ref());
+            let fields = tests.map(|(_, field)| (memory, field));
+            build.unmatched.indexes.extend(fields);
         }
     }
 
@@ -1352,7 +1305,6 @@ impl ReteCompiler {
         key: &NodeKey,
         pattern: &CompilablePattern,
         fields: &[(SlotIndex, Symbol)],
-        suits: impl Fn(NodeId) -> bool,
     ) -> Option<NodeId> {
         let (tests, hands_on) = match &key.kind {
             NodeKind::Join(input) => (&input.tests, !fields.is_empty()),
@@ -1364,7 +1316,7 @@ impl ReteCompiler {
         let beta = &build.rete.beta;
         let plan = pattern.sequence.as_ref();
         let mut other = None;
-        for node in nodes.iter().copied().filter(|&node| suits(node)) {
+        for &node in nodes {
             match beta.sequence(node) {
                 known if known == plan => return Some(node),
                 Some(_) => other = other.or(Some(node)),
@@ -1372,32 +1324,6 @@ impl ReteCompiler {
             }
         }
         other.filter(|_| plan.is_some() && !reads)
-    }
-
-    /// Whether a rule can use a join of other rules and still find a variable
-    /// for everything it has to bind there and below. Only rules with tens of
-    /// thousands of variables cannot.
-    fn has_room(
-        build: &RuleBuild<'_>,
-        join: NodeId,
-        fields: &[(SlotIndex, Symbol)],
-        scope: &Scope,
-    ) -> bool {
-        let beta = &build.rete.beta;
-        let Some(BetaNode::Join { bindings, .. }) = beta.get_node(join) else {
-            return false;
-        };
-        let own = build.var_map.len();
-        let known = fields
-            .iter()
-            .all(|&(slot, _)| beta.field_variable(join, slot).is_some());
-        let first = if known {
-            own
-        } else {
-            beta.first_free_variable(join).max(own)
-        };
-        first + own + scope.taken.len() + bindings.len() + fields.len()
-            <= usize::from(VarId::FIRST_FACT_ADDRESS)
     }
 
     /// Find or create the join for a positive pattern. It binds what any of its
@@ -1418,72 +1344,33 @@ impl ReteCompiler {
             .iter()
             .chain(after.iter().copied())
             .collect();
-        let address = VarId::fact_address(build.rete.beta.facts_through(parent));
         let compared = pattern.comparison_key.as_ref();
-        let matching = build.test_key(compared, &conditions, scope, |name| {
-            if pattern.fact_variable == Some(name) {
-                return address.map(ExpressionToken::Bound);
-            }
-            captured(pattern, fields, name)
-        });
+        let own = captures(pattern, fields);
+        let matching = build.test_key(compared, &conditions, scope, |name| own.get(&name).cloned());
         let key = NodeKey {
             parent,
             kind: NodeKind::Join(input.clone()),
             matching,
             passing: None,
         };
-        let shared = self.shared_node(build, &key, pattern, fields, |join| {
-            Self::has_room(build, join, fields, scope)
-        });
+        let shared = self.shared_node(build, &key, pattern, fields);
         let join = shared.unwrap_or_else(|| {
-            let mut bindings: Vec<(SlotIndex, VarId)> = Vec::new();
-            for &(slot, name) in fields {
-                if bindings.iter().all(|&(bound, _)| bound != slot) {
-                    let variable = build.new_variable(name, scope);
-                    scope.taken.insert(variable);
-                    bindings.push((slot, variable));
-                }
-            }
             let beta = &mut build.rete.beta;
             let entry = PatternEntry::new(input.alpha_memory, input.pattern);
-            let (join, _) = beta.create_join_node(parent, entry, input.tests, bindings);
+            let (join, _) = beta.create_join_node(parent, entry, input.tests, Vec::new());
             beta.set_sequence(join, pattern.sequence.clone());
             self.shared_nodes.entry(key).or_default().push(join);
             join
         });
-
-        let mut first_free = None;
         for &(slot, name) in fields {
-            let bound = build.rete.beta.field_variable(join, slot);
-            let variable = bound.unwrap_or_else(|| {
-                let first =
-                    *first_free.get_or_insert_with(|| build.rete.beta.first_free_variable(join));
-                let own = build.own_variable(name);
-                let variable = if usize::from(own.0) >= first && !scope.taken.contains(&own) {
-                    own
-                } else {
-                    scope.free_variable(first.max(build.var_map.len()))
-                };
-                first_free = Some(first.max(usize::from(variable.0) + 1));
-                build.rete.beta.bind_field(join, slot, variable);
-                variable
-            });
-            scope.variables.insert(name, variable);
-        }
-        if let Some(BetaNode::Join { bindings, .. }) = build.rete.beta.get_node(join) {
-            scope
-                .taken
-                .extend(bindings.iter().map(|&(_, variable)| variable));
+            let field = build.rete.beta.bind(join, Some(slot));
+            scope.variables.insert(name, field);
         }
         if let Some(name) = pattern.fact_variable {
             scope.facts.insert(name, join);
         }
         let tests = build.host_tests(&conditions, scope);
-        if shared.is_some() {
-            build.rete.beta.share_host_tests(join, &tests);
-        } else {
-            build.rete.beta.set_host_tests(join, tests);
-        }
+        build.rete.beta.add_host_tests(join, tests, None);
         join
     }
 
@@ -1501,8 +1388,8 @@ impl ReteCompiler {
     ) -> NodeId {
         let conditions: Vec<_> = pattern.conditions.iter().collect();
         let compared = pattern.comparison_key.as_ref();
-        let own = |name| captured(pattern, fields, name);
-        let matching = build.test_key(compared, &conditions, scope, own);
+        let own = captures(pattern, fields);
+        let matching = build.test_key(compared, &conditions, scope, |name| own.get(&name).cloned());
         let passing = build.test_key(None, after, scope, |_| None);
         let kind = if pattern.negated {
             NodeKind::Negative
@@ -1515,58 +1402,47 @@ impl ReteCompiler {
             matching,
             passing,
         };
-        let shared = self.shared_node(build, &key, pattern, fields, |_| true);
+        let shared = self.shared_node(build, &key, pattern, fields);
+        let node = shared.unwrap_or_else(|| {
+            let beta = &mut build.rete.beta;
+            let can_err = input.tests.iter().any(|test| test.test_type.can_err());
+            let entry = PatternEntry::new(input.alpha_memory, input.pattern);
+            let node = if pattern.negated {
+                beta.create_negative_node(parent, entry, input.tests).0
+            } else {
+                beta.create_exists_node(parent, entry, input.tests).0
+            };
+            beta.set_sequence(node, pattern.sequence.clone());
+            // The splits of a sequence pattern are searched one by one exactly if a
+            // walk has kept them.
+            let one_by_one = if pattern.sequence.is_some() {
+                pattern.walk.is_some()
+            } else {
+                !conditions.is_empty() || can_err
+            };
+            if one_by_one || !after.is_empty() {
+                let slots = fields.iter().filter(|_| !conditions.is_empty());
+                beta.set_search(node, slots.map(|&(slot, _)| Some(slot)).collect());
+            }
+            self.shared_nodes.entry(key).or_default().push(node);
+            node
+        });
 
         // The tests read the fields of the pattern beside earlier variables.
-        let mut inner = scope.clone();
-        let mut bindings: Vec<(SlotIndex, VarId)> = Vec::new();
-        if let Some(node) = shared.and_then(|node| build.rete.beta.get_node(node)) {
-            bindings.extend(node.search().into_iter().flat_map(|it| &it.bindings));
-        } else if !conditions.is_empty() {
+        let matching = if conditions.is_empty() {
+            None
+        } else {
+            let mut inner = scope.clone();
+            let search = build.rete.beta.get_node(node).and_then(BetaNode::search);
             for &(slot, name) in fields {
-                if bindings.iter().all(|&(bound, _)| bound != slot) {
-                    let variable = build.new_variable(name, &inner);
-                    inner.taken.insert(variable);
-                    bindings.push((slot, variable));
+                if let Some(index) = search.and_then(|it| it.bindings.place(Some(slot))) {
+                    inner.variables.insert(name, BoundField { node, index });
                 }
             }
-        }
-        for &(slot, variable) in &bindings {
-            inner.taken.insert(variable);
-            let names = fields.iter().filter(|&&(field, _)| field == slot);
-            inner
-                .variables
-                .extend(names.map(|&(_, name)| (name, variable)));
-        }
-        let matching = build.host_tests(&conditions, &inner);
+            build.host_tests(&conditions, &inner)
+        };
         let passing = build.host_tests(after, scope);
-
-        let beta = &mut build.rete.beta;
-        if let Some(node) = shared {
-            beta.share_host_tests(node, matching.iter().chain(&passing));
-            return node;
-        }
-        // The splits of a sequence pattern are searched one by one exactly if a
-        // walk has kept them.
-        let one_by_one = if pattern.sequence.is_some() {
-            pattern.walk.is_some()
-        } else {
-            matching.is_some() || input.tests.iter().any(|test| test.test_type.can_err())
-        };
-        let search = (one_by_one || passing.is_some()).then_some(MatchSearch {
-            matching,
-            bindings,
-            passing,
-        });
-        let entry = PatternEntry::new(input.alpha_memory, input.pattern);
-        let node = if pattern.negated {
-            beta.create_negative_node(parent, entry, input.tests).0
-        } else {
-            beta.create_exists_node(parent, entry, input.tests).0
-        };
-        beta.set_sequence(node, pattern.sequence.clone());
-        beta.set_search(node, search);
-        self.shared_nodes.entry(key).or_default().push(node);
+        build.rete.beta.add_host_tests(node, matching, passing);
         node
     }
 
@@ -1587,7 +1463,7 @@ impl ReteCompiler {
         let tests = build.host_tests(tests, scope);
         let nodes = self.shared_nodes.entry(key).or_default();
         if let Some(&node) = nodes.first() {
-            build.rete.beta.share_host_tests(node, &tests);
+            build.rete.beta.add_host_tests(node, tests, None);
             return node;
         }
         let (node, _) = build.rete.beta.create_predicate_node(parent, tests);
@@ -1612,9 +1488,9 @@ impl ReteCompiler {
             "NCC structure must be validated before node construction"
         );
         build.groups.push(OpenGroup {
-            bound: scope.taken.clone(),
-            facts: build.rete.beta.facts_through(parent),
+            parent,
             correlated: Vec::new(),
+            known: HashSet::default(),
         });
         let bottom = self.build_sequence(build, parent, conditions, &mut scope.clone());
         let correlated = build.groups.pop().map_or(Vec::new(), |it| it.correlated);
@@ -1633,7 +1509,7 @@ impl ReteCompiler {
         let passing = build.host_tests(after, scope);
         let nodes = self.shared_nodes.entry(key).or_default();
         if let Some(&node) = nodes.first() {
-            build.rete.beta.share_host_tests(node, &passing);
+            build.rete.beta.add_host_tests(node, None, passing);
             return node;
         }
         let beta = &mut build.rete.beta;
@@ -1643,21 +1519,28 @@ impl ReteCompiler {
     }
 }
 
-/// The field of a pattern that binds a name. CLIPS reads it in the same way
-/// whether a constraint of the pattern or a test CE after it refers to it.
-fn captured(
+/// What a pattern binds under each name that is new there. CLIPS reads it in the same
+/// way whether a constraint of the pattern or a test CE after it refers to it.
+fn captures(
     pattern: &CompilablePattern,
     fields: &[(SlotIndex, Symbol)],
-    name: Symbol,
-) -> Option<ExpressionToken> {
-    let &(slot, _) = fields.iter().find(|&&(_, bound)| bound == name)?;
-    let mut variables = pattern.path.iter().flat_map(|path| &path.variables);
-    let access = variables.find(|(variable, _)| *variable == name);
-    Some(
-        access.map_or(ExpressionToken::Captured(slot), |&(_, field)| {
-            ExpressionToken::Field(field)
-        }),
-    )
+) -> HashMap<Symbol, ExpressionToken> {
+    let mut captures: HashMap<_, _> = fields
+        .iter()
+        .map(|&(slot, name)| (name, ExpressionToken::Captured(Some(slot))))
+        .collect();
+    let read = pattern.path.iter().flat_map(|path| &path.variables);
+    for (name, field) in read.rev() {
+        if let Some(token) = captures.get_mut(name) {
+            *token = ExpressionToken::Field(*field);
+        }
+    }
+    captures.extend(
+        pattern
+            .fact_variable
+            .map(|name| (name, ExpressionToken::Captured(None))),
+    );
+    captures
 }
 
 impl Default for ReteCompiler {
@@ -2373,26 +2256,26 @@ mod tests {
         assert_eq!(join_id_1, join_id_2);
     }
 
-    /// A rule with more than half of the variables that there can be has no room at a
-    /// join of another one.
+    /// However many variables a rule has, it can use a join of another one.
     #[test]
-    fn a_join_without_room_is_found_again_when_the_first_one_is_gone() {
-        const MANY: usize = VarId::FIRST_FACT_ADDRESS as usize / 2 + 1;
+    fn rules_with_all_variables_that_there_can_be_share_a_join() {
+        const ALL: usize = u16::MAX as usize + 1;
         let mut compiler = ReteCompiler::new();
         let mut rete = ReteNetwork::new();
         let facts = FactBase::new();
         let mut table = new_table();
         let relations = [intern(&mut table, "a"), intern(&mut table, "b")];
-        let names: Vec<Symbol> = (0..MANY)
+        let names: Vec<Symbol> = (0..ALL)
             .map(|name| intern(&mut table, &format!("v{name}")))
             .collect();
-        let compile = |compiler: &mut ReteCompiler, rete: &mut ReteNetwork, variables| {
+        let mut joins = Vec::new();
+        for variables in [1, ALL, ALL] {
             let shared = CompilablePattern {
                 fact_variable: None,
                 sequence: None,
                 entry_type: AlphaEntryType::OrderedRelation(relations[0]),
                 constant_tests: vec![],
-                variable_slots: vec![(SlotIndex::Ordered(0), names[0])],
+                variable_slots: vec![(SlotIndex::Ordered(joins.len()), names[0])],
                 negated_variable_slots: Vec::new(),
                 negated: false,
                 exists: false,
@@ -2406,8 +2289,8 @@ mod tests {
                 entry_type: AlphaEntryType::OrderedRelation(relations[1]),
                 variable_slots: fields
                     .map(|(field, &name)| (SlotIndex::Ordered(field), name))
+                    .skip(1)
                     .collect(),
-                negated: true,
                 ..shared.clone()
             };
             let rule = CompilableRule {
@@ -2415,23 +2298,17 @@ mod tests {
                 salience: Salience::DEFAULT,
                 patterns: vec![shared, other],
             };
-            let result = compiler.compile_rule(rete, &facts, &rule).unwrap();
-            compiler.validate_snapshot(rete, &table).unwrap();
-            let negative = terminal_parent(rete, result.terminal_node);
-            let join = rete.beta.get_node(negative).and_then(BetaNode::parent_node);
-            (rule.rule_id, join.unwrap())
+            let result = compiler.compile_rule(&mut rete, &facts, &rule).unwrap();
+            compiler.validate_snapshot(&rete, &table).unwrap();
+            joins.push(terminal_parent(&rete, result.terminal_node));
+        }
+        assert_eq!(joins, [joins[0]; 3]);
+        let first = rete.beta.get_node(joins[0]).and_then(BetaNode::parent_node);
+        let Some(BetaNode::Join { bindings, .. }) = first.and_then(|it| rete.beta.get_node(it))
+        else {
+            panic!("a pattern has a join");
         };
-
-        let (first, join) = compile(&mut compiler, &mut rete, 1);
-        let (_, own) = compile(&mut compiler, &mut rete, MANY);
-        assert_ne!(own, join);
-        let (second, shared) = compile(&mut compiler, &mut rete, 1);
-        assert_eq!(shared, join);
-
-        compiler.remove_rules(&mut rete, &[first, second]);
-        compiler.validate_snapshot(&rete, &table).unwrap();
-        let (_, shared) = compile(&mut compiler, &mut rete, 1);
-        assert_eq!(shared, own);
+        assert_eq!(bindings.len(), 3);
     }
 
     #[test]

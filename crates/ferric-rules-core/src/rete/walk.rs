@@ -9,9 +9,9 @@
 use smallvec::SmallVec;
 
 use super::{
-    check_join_fields, check_split_join_test, get_slot_value, BetaNode, BindingSet, FactId,
-    JoinTest, JoinTestType, MatchHost, NetworkDrive, NodeId, PatternNodeId, Place, PredicateMatch,
-    SlotIndex, SplitLengths, TestOutcome, Token, TokenId, ValueRef, VarId,
+    bound_values, check_join_fields, check_split_join_test, get_slot_value, BetaNode, BindingSet,
+    BoundSlots, BoundValues, FactId, HeldValues, JoinTest, JoinTestType, MatchHost, NetworkDrive,
+    NodeId, PatternNodeId, Place, PredicateMatch, SplitLengths, TestOutcome, TokenId, ValueRef,
 };
 use crate::alpha::{check_field_test, field_test_error, AlphaMemoryId, AlphaNode};
 use crate::comparison::non_number;
@@ -151,12 +151,6 @@ impl<H: MatchHost> NetworkDrive<H> {
                         }
                     }
                     drop(view);
-                    let token = Token {
-                        fact: Some(fact_id),
-                        bindings,
-                        parent: None,
-                        owner_node: self.beta.root_id(),
-                    };
                     self.host.test(PredicateMatch {
                         rule: *rule,
                         condition_index: expression.condition_index,
@@ -164,7 +158,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                         parent_token: None,
                         walked: Some(WalkedTest(part)),
                         fact: Some(fact_id),
-                        token: &token,
+                        bindings: &bindings,
                     })
                 }
             };
@@ -297,22 +291,11 @@ impl<H: MatchHost> NetworkDrive<H> {
                 return;
             }
         }
-        let Some(BetaNode::Join {
-            bindings,
-            fact_binding,
-            ..
-        }) = self.beta.get_node(node)
-        else {
+        let Some(BetaNode::Join { bindings, .. }) = self.beta.get_node(node) else {
             return;
         };
-        let (bindings, address) = (bindings.clone(), self.bound_address(*fact_binding, fact_id));
-        if let Some(mut extracted) =
-            self.extend_bindings(node, parent, fact_id, Some(lengths), &bindings)
-        {
-            if let Some((variable, address)) = address {
-                extracted.set(variable, address);
-            }
-            self.emit_join_match(node, parent, fact_id, extracted, Some(lengths.clone()));
+        if let Some(values) = self.bound_values(node, fact_id, Some(lengths), bindings) {
+            self.emit_join_match(node, parent, fact_id, values, Some(lengths.clone()));
         }
     }
 
@@ -353,36 +336,32 @@ impl<H: MatchHost> NetworkDrive<H> {
         else {
             return TestOutcome::Fail;
         };
-        let (Some(token), Some(view)) = (
-            self.token_store.get(parent),
+        let (Some(held), Some(view)) = (
+            self.token_store.values_of(parent),
             self.view(node, fact_id, lengths),
         ) else {
             return TestOutcome::Fail;
         };
         tests
             .iter()
-            .map(|test| check_view(&view, &token.bindings, test))
+            .map(|test| check_view(&view, &held, test))
             .find(|outcome| !outcome.passed())
             .unwrap_or(TestOutcome::Pass)
     }
 
-    /// The bindings of a partial match with the given fields of a fact.
-    pub(super) fn extend_bindings(
+    /// What a node with these `bindings` binds of a fact.
+    pub(super) fn bound_values(
         &self,
         node: NodeId,
-        parent: TokenId,
         fact_id: FactId,
         lengths: Option<&SplitLengths>,
-        fields: &[(SlotIndex, VarId)],
-    ) -> Option<BindingSet> {
-        let mut bindings = self.token_store.get(parent)?.bindings.clone();
+        bindings: &BoundSlots,
+    ) -> Option<BoundValues> {
         let view = self.view(node, fact_id, lengths)?;
-        for &(slot, variable) in fields {
-            if let Some(value) = view.get(slot) {
-                bindings.set(variable, ValueRef::new(value.clone()));
-            }
-        }
-        Some(bindings)
+        let address = self.bound_address(bindings, fact_id);
+        Some(bound_values(bindings, address.as_ref(), |slot| {
+            view.get(slot)
+        }))
     }
 
     /// Report a constant test of the alpha network that is an error.
@@ -424,8 +403,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         else {
             return;
         };
-        let (Some(token), Some(view)) = (
-            self.token_store.get(parent),
+        let (Some(held), Some(view)) = (
+            self.token_store.values_of(parent),
             self.view(node, fact_id, lengths),
         ) else {
             return;
@@ -434,8 +413,8 @@ impl<H: MatchHost> NetworkDrive<H> {
             let JoinTestType::Compare(comparison) = test.test_type else {
                 return None;
             };
-            let erring = check_view(&view, &token.bindings, test) == TestOutcome::Error;
-            let bound = token.bindings.get(test.beta_var);
+            let erring = check_view(&view, &held, test) == TestOutcome::Error;
+            let bound = held.held(test.beta_var);
             erring.then(|| {
                 comparison.error(
                     view.get(test.alpha_slot).and_then(non_number),
@@ -452,13 +431,13 @@ impl<H: MatchHost> NetworkDrive<H> {
 }
 
 /// Evaluate a join test on a fact or on one split of it.
-fn check_view(view: &FieldView<'_>, bindings: &BindingSet, test: &JoinTest) -> TestOutcome {
+fn check_view(view: &FieldView<'_>, parent: &impl HeldValues, test: &JoinTest) -> TestOutcome {
     match view {
         FieldView::Physical(fact) => check_join_fields(
             |slot| get_slot_value(fact, slot),
-            Some(bindings),
+            parent,
             std::slice::from_ref(test),
         ),
-        FieldView::Split(split) => check_split_join_test(split, bindings, test),
+        FieldView::Split(split) => check_split_join_test(split, parent, test),
     }
 }

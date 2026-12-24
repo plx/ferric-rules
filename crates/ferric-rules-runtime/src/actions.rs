@@ -10,7 +10,6 @@ use std::sync::OnceLock;
 
 use ferric_rules_core::beta::Salience;
 use ferric_rules_core::binding::{BindingSet, ValueRef, VarId, VarMap};
-use ferric_rules_core::token::Token;
 use ferric_rules_core::{EncodingError, FactBase, FactId, SymbolTable, Value};
 use ferric_rules_parser::{Action, ActionExpr, FunctionCall, LiteralKind, LiteralValue};
 
@@ -139,7 +138,7 @@ impl ActionEvalEnv {
     }
 
     fn make_eval_context<'ctx>(
-        token: &'ctx Token,
+        matched: &'ctx BindingSet,
         rule_info: &'ctx CompiledRuleInfo,
         context: &'ctx mut ActionExecutionContext<'_>,
         compact_facts: &'ctx crate::evaluator::CompactFactBindings,
@@ -152,7 +151,7 @@ impl ActionEvalEnv {
             // `reset` matches it.
             global_module: (!allow_engine_effects).then_some(context.current_module),
             engine,
-            bindings: &token.bindings,
+            bindings: matched,
             var_map: &rule_info.var_map,
             call_depth,
             expression_depth,
@@ -166,7 +165,7 @@ impl ActionEvalEnv {
 
     fn eval_runtime_expr(
         &mut self,
-        token: &Token,
+        matched: &BindingSet,
         rule_info: &CompiledRuleInfo,
         runtime_expr: &crate::evaluator::RuntimeExpr,
         context: &mut ActionExecutionContext<'_>,
@@ -176,7 +175,7 @@ impl ActionEvalEnv {
             // Canonicalize activation aliases, but leave mutable RHS names in
             // CallableLocals alone: unbind must not resurrect a stale overlay.
             build_runtime_eval_bindings(
-                token,
+                matched,
                 rule_info,
                 &RuntimeBindingEnv::new(),
                 context,
@@ -206,7 +205,7 @@ impl ActionEvalEnv {
             )
         } else {
             let mut ctx = Self::make_eval_context(
-                token,
+                matched,
                 rule_info,
                 context,
                 &self.compact_facts,
@@ -226,7 +225,7 @@ impl ActionEvalEnv {
 
     fn eval_expr(
         &mut self,
-        token: &Token,
+        matched: &BindingSet,
         rule_info: &CompiledRuleInfo,
         expr: &ActionExpr,
         context: &mut ActionExecutionContext<'_>,
@@ -238,7 +237,7 @@ impl ActionEvalEnv {
             &context.engine.config,
         )
         .map_err(ActionError::from)?;
-        self.eval_runtime_expr(token, rule_info, &runtime_expr, context)
+        self.eval_runtime_expr(matched, rule_info, &runtime_expr, context)
     }
 
     fn eval_runtime_expr_with_bindings(
@@ -520,7 +519,7 @@ impl ActionError {
 /// - `errors` is a list of non-fatal action errors that occurred during execution.
 #[allow(clippy::too_many_lines)] // Sequential action/test evaluation flow with explicit error branches.
 pub(crate) fn execute_actions(
-    token: &Token,
+    matched: &BindingSet,
     rule_info: &CompiledRuleInfo,
     context: &mut ActionExecutionContext<'_>,
     collected_facts: &[FactId],
@@ -560,7 +559,7 @@ pub(crate) fn execute_actions(
             .get(index)
             .and_then(Option::as_ref);
         let action_result = execute_single_action(
-            token,
+            matched,
             rule_info,
             &action.call,
             runtime_call,
@@ -609,7 +608,7 @@ pub(crate) fn execute_actions(
 
 /// Evaluate one rule-local predicate for an incoming partial match.
 pub(crate) fn evaluate_test_condition(
-    token: &Token,
+    matched: &BindingSet,
     rule_info: &CompiledRuleInfo,
     test_condition: &CompiledTestCondition,
     context: &mut ActionExecutionContext<'_>,
@@ -621,18 +620,18 @@ pub(crate) fn evaluate_test_condition(
 
     let CompiledTestCondition::Expr(test_expr) = test_condition;
     let result = eval_env
-        .eval_runtime_expr(token, rule_info, test_expr, context)
+        .eval_runtime_expr(matched, rule_info, test_expr, context)
         .map(|value| crate::evaluator::is_truthy(&value, &context.engine.symbol_table));
     flush_deferred_printout(context);
     result
 }
 
-/// Bind pattern fact addresses (`?f <- (...)`) into a match or activation token
-/// copy, so expressions read them through the ordinary binding frame.
+/// Bind pattern fact addresses (`?f <- (...)`) into the variables of a match or an
+/// activation, so expressions read them through the ordinary binding frame.
 /// A same-named pattern variable keeps precedence.
 #[allow(clippy::too_many_arguments)] // Captures engine identity alongside activation bindings.
 pub(crate) fn bind_fact_addresses(
-    token: &mut Token,
+    matched: &mut BindingSet,
     rule_info: &CompiledRuleInfo,
     collected_facts: &[FactId],
     symbol_table: &SymbolTable,
@@ -647,7 +646,7 @@ pub(crate) fn bind_fact_addresses(
         let Some(fact_id) = collected_facts.get(index) else {
             continue;
         };
-        if token.bindings.get(id).is_none() {
+        if matched.get(id).is_none() {
             if let Some(address) = crate::fact_address::make_fact_address(
                 fact_base,
                 initial_fact_id,
@@ -655,9 +654,7 @@ pub(crate) fn bind_fact_addresses(
                 fact_index_starts_at_zero,
                 *fact_id,
             ) {
-                token
-                    .bindings
-                    .set(id, ValueRef::new(Value::FactAddress(address)));
+                matched.set(id, ValueRef::new(Value::FactAddress(address)));
             }
         }
     }
@@ -700,7 +697,7 @@ fn insert_runtime_binding(env: &mut RuntimeBindingEnv, name: &str, value: Value)
 /// Build the frame that RHS expressions see while RHS locals exist, reusing
 /// `frame`'s storage.
 fn build_runtime_eval_bindings(
-    token: &Token,
+    matched: &BindingSet,
     rule_info: &CompiledRuleInfo,
     env: &RuntimeBindingEnv,
     context: &mut ActionExecutionContext<'_>,
@@ -715,7 +712,7 @@ fn build_runtime_eval_bindings(
     for index in 0..rule_info.var_map.len() {
         #[allow(clippy::cast_possible_truncation)] // VarMap limits IDs to u16.
         let outer_id = VarId(index as u16);
-        let Some(value) = token.bindings.get(outer_id) else {
+        let Some(value) = matched.get(outer_id) else {
             continue;
         };
         let original = rule_info.var_map.name(outer_id);
@@ -764,7 +761,7 @@ fn build_runtime_eval_bindings(
 #[allow(clippy::too_many_arguments)] // Action dispatch needs full mutable engine/action context.
 #[allow(clippy::too_many_lines)] // if-branch execution adds necessary verbosity
 fn execute_single_action(
-    token: &Token,
+    matched: &BindingSet,
     rule_info: &CompiledRuleInfo,
     call: &FunctionCall,
     runtime_call: Option<&crate::evaluator::RuntimeExpr>,
@@ -774,7 +771,7 @@ fn execute_single_action(
 ) -> Result<(), ActionError> {
     match call.name.as_str() {
         "printout" if !call.args.iter().any(is_expansion) => {
-            execute_printout(token, rule_info, call, context, eval_env, collected_facts)
+            execute_printout(matched, rule_info, call, context, eval_env, collected_facts)
         }
         "println"
             if !context
@@ -782,7 +779,7 @@ fn execute_single_action(
                 .replaces_extension(context.current_module, "println") =>
         {
             execute_println(
-                token,
+                matched,
                 rule_info,
                 &call.args,
                 context,
@@ -815,7 +812,7 @@ fn execute_single_action(
             [value_expr] => {
                 eval_env.returned = true;
                 let _ =
-                    eval_env.eval_expr(token, rule_info, value_expr, context, collected_facts)?;
+                    eval_env.eval_expr(matched, rule_info, value_expr, context, collected_facts)?;
                 Err(ActionError::RuleReturn)
             }
             _ => Err(ActionError::Evaluator(
@@ -833,16 +830,16 @@ fn execute_single_action(
         "bind" if !call.args.iter().any(is_expansion) => {
             if let [ActionExpr::Variable(name, _), value_expr] = call.args.as_slice() {
                 let value =
-                    eval_env.eval_expr(token, rule_info, value_expr, context, collected_facts)?;
+                    eval_env.eval_expr(matched, rule_info, value_expr, context, collected_facts)?;
                 insert_runtime_binding(&mut eval_env.runtime_bindings, name, value);
                 Ok(())
             } else {
                 // Global bind (or malformed local bind) stays on evaluator semantics.
                 let eval_result = if let Some(runtime_expr) = runtime_call {
-                    eval_env.eval_runtime_expr(token, rule_info, runtime_expr, context)
+                    eval_env.eval_runtime_expr(matched, rule_info, runtime_expr, context)
                 } else {
                     let action_expr = ActionExpr::FunctionCall(call.clone());
-                    eval_env.eval_expr(token, rule_info, &action_expr, context, collected_facts)
+                    eval_env.eval_expr(matched, rule_info, &action_expr, context, collected_facts)
                 };
                 eval_result.map(|_| ())
             }
@@ -864,7 +861,14 @@ fn execute_single_action(
                     (source.clone(), compiled)
                 })
                 .collect();
-            execute_loop_body(token, rule_info, &body, context, eval_env, collected_facts)
+            execute_loop_body(
+                matched,
+                rule_info,
+                &body,
+                context,
+                eval_env,
+                collected_facts,
+            )
         }
         "if" => {
             // `(if <cond> then <action>* [else <action>*])` special form.
@@ -898,19 +902,26 @@ fn execute_single_action(
             }) = if_runtime
             {
                 let cond_value =
-                    eval_env.eval_runtime_expr(token, rule_info, condition, context)?;
+                    eval_env.eval_runtime_expr(matched, rule_info, condition, context)?;
                 let branch =
                     if crate::evaluator::is_truthy(&cond_value, &context.engine.symbol_table) {
                         then_branch
                     } else {
                         else_branch
                     };
-                execute_loop_body(token, rule_info, branch, context, eval_env, collected_facts)
+                execute_loop_body(
+                    matched,
+                    rule_info,
+                    branch,
+                    context,
+                    eval_env,
+                    collected_facts,
+                )
             } else {
                 // Fallback: evaluate as expression (no-op if void).
                 if let Some(runtime_expr) = runtime_call {
                     eval_env
-                        .eval_runtime_expr(token, rule_info, runtime_expr, context)
+                        .eval_runtime_expr(matched, rule_info, runtime_expr, context)
                         .map(|_| ())
                 } else {
                     Ok(())
@@ -936,7 +947,7 @@ fn execute_single_action(
                 loop {
                     // Evaluate condition.
                     let cond_value =
-                        eval_env.eval_runtime_expr(token, rule_info, condition, context)?;
+                        eval_env.eval_runtime_expr(matched, rule_info, condition, context)?;
                     if !crate::evaluator::is_truthy(&cond_value, &context.engine.symbol_table) {
                         break;
                     }
@@ -948,7 +959,7 @@ fn execute_single_action(
                     .map_err(ActionError::from)?;
                     // Execute body items.
                     match execute_loop_body(
-                        token,
+                        matched,
                         rule_info,
                         body,
                         context,
@@ -963,7 +974,7 @@ fn execute_single_action(
                 Ok(())
             } else if let Some(runtime_expr) = runtime_call {
                 eval_env
-                    .eval_runtime_expr(token, rule_info, runtime_expr, context)
+                    .eval_runtime_expr(matched, rule_info, runtime_expr, context)
                     .map(|_| ())
             } else {
                 Ok(())
@@ -989,8 +1000,8 @@ fn execute_single_action(
             }) = lfc_runtime
             {
                 let (start_int, end_int) = {
-                    let sv = eval_env.eval_runtime_expr(token, rule_info, start, context)?;
-                    let ev = eval_env.eval_runtime_expr(token, rule_info, end, context)?;
+                    let sv = eval_env.eval_runtime_expr(matched, rule_info, start, context)?;
+                    let ev = eval_env.eval_runtime_expr(matched, rule_info, end, context)?;
                     let bound = |value: &Value, which: &str| {
                         crate::evaluator::integer_argument(value).ok_or_else(|| {
                             ActionError::EvalError(format!(
@@ -1003,7 +1014,7 @@ fn execute_single_action(
 
                 // A loop owns one lexical scope; RHS overrides survive its iterations.
                 eval_env.with_local_scope(var_name.as_deref(), |eval_env| {
-                    let mut loop_frame: Option<(Token, CompiledRuleInfo, VarId)> = None;
+                    let mut loop_frame: Option<(BindingSet, CompiledRuleInfo, VarId)> = None;
                     for counter in start_int..=end_int {
                         crate::evaluator::consume_action_loop_iteration(
                             &context.engine.config,
@@ -1013,14 +1024,12 @@ fn execute_single_action(
                         .map_err(ActionError::from)?;
                         // Initialize after the first budget check: empty ranges and
                         // exhausted budgets must not introduce a variable early.
-                        let (loop_token, loop_rule_info) = if let Some(var) = var_name {
-                            if let Some((frame_token, _, id)) = &mut loop_frame {
-                                frame_token
-                                    .bindings
-                                    .set(*id, ValueRef::new(Value::Integer(counter)));
+                        let (loop_bindings, loop_rule_info) = if let Some(var) = var_name {
+                            if let Some((frame_bindings, _, id)) = &mut loop_frame {
+                                frame_bindings.set(*id, ValueRef::new(Value::Integer(counter)));
                             } else {
                                 loop_frame = Some(augment_bindings_with_var(
-                                    token,
+                                    matched,
                                     rule_info,
                                     var,
                                     Value::Integer(counter),
@@ -1028,14 +1037,14 @@ fn execute_single_action(
                                     &context.engine.config,
                                 )?);
                             }
-                            let (frame_token, frame_info, _) = loop_frame.as_ref().unwrap();
-                            (frame_token, frame_info)
+                            let (frame_bindings, frame_info, _) = loop_frame.as_ref().unwrap();
+                            (frame_bindings, frame_info)
                         } else {
-                            (token, rule_info)
+                            (matched, rule_info)
                         };
 
                         match execute_loop_body(
-                            loop_token,
+                            loop_bindings,
                             loop_rule_info,
                             body,
                             context,
@@ -1051,7 +1060,7 @@ fn execute_single_action(
                 })
             } else if let Some(runtime_expr) = runtime_call {
                 eval_env
-                    .eval_runtime_expr(token, rule_info, runtime_expr, context)
+                    .eval_runtime_expr(matched, rule_info, runtime_expr, context)
                     .map(|_| ())
             } else {
                 Ok(())
@@ -1076,13 +1085,13 @@ fn execute_single_action(
             }) = switch_runtime
             {
                 // Evaluate the discriminant expression.
-                let disc_value = eval_env.eval_runtime_expr(token, rule_info, expr, context)?;
+                let disc_value = eval_env.eval_runtime_expr(matched, rule_info, expr, context)?;
 
                 // Find first matching case.
                 let mut matched_body = None;
                 for (test_val_expr, case_body) in cases {
                     let test_value =
-                        eval_env.eval_runtime_expr(token, rule_info, test_val_expr, context)?;
+                        eval_env.eval_runtime_expr(matched, rule_info, test_val_expr, context)?;
                     if disc_value.structural_eq(&test_value) {
                         matched_body = Some(case_body);
                         break;
@@ -1098,12 +1107,19 @@ fn execute_single_action(
 
                 // Execute matched body.
                 if let Some(body) = matched_body {
-                    execute_loop_body(token, rule_info, body, context, eval_env, collected_facts)?;
+                    execute_loop_body(
+                        matched,
+                        rule_info,
+                        body,
+                        context,
+                        eval_env,
+                        collected_facts,
+                    )?;
                 }
                 Ok(())
             } else if let Some(runtime_expr) = runtime_call {
                 eval_env
-                    .eval_runtime_expr(token, rule_info, runtime_expr, context)
+                    .eval_runtime_expr(matched, rule_info, runtime_expr, context)
                     .map(|_| ())
             } else {
                 Ok(())
@@ -1130,7 +1146,7 @@ fn execute_single_action(
             {
                 // Keep the evaluated list owned locally while iterating borrowed fields.
                 let list_value =
-                    eval_env.eval_runtime_expr(token, rule_info, list_expr, context)?;
+                    eval_env.eval_runtime_expr(matched, rule_info, list_expr, context)?;
                 let elements = crate::evaluator::loop_fields(
                     &list_value,
                     ferric_rules_parser::field_loop_name(*foreach),
@@ -1139,29 +1155,25 @@ fn execute_single_action(
 
                 let index_var_name = format!("{var_name}-index");
                 eval_env.with_field_scope(var_name, &index_var_name, |eval_env| {
-                    let mut loop_frame: Option<(Token, CompiledRuleInfo, VarId, VarId)> = None;
+                    let mut loop_frame: Option<(BindingSet, CompiledRuleInfo, VarId, VarId)> = None;
                     for (idx, element) in elements.iter().enumerate() {
                         #[allow(clippy::cast_possible_wrap)]
                         // usize→i64: element counts can't exceed i64
                         let one_based = idx as i64 + 1;
 
-                        if let Some((frame_token, _, value_id, index_id)) = &mut loop_frame {
-                            frame_token
-                                .bindings
-                                .set(*value_id, ValueRef::new(element.clone()));
-                            frame_token
-                                .bindings
-                                .set(*index_id, ValueRef::new(Value::Integer(one_based)));
+                        if let Some((frame_bindings, _, value_id, index_id)) = &mut loop_frame {
+                            frame_bindings.set(*value_id, ValueRef::new(element.clone()));
+                            frame_bindings.set(*index_id, ValueRef::new(Value::Integer(one_based)));
                         } else {
                             let (token1, info1, value_id) = augment_bindings_with_var(
-                                token,
+                                matched,
                                 rule_info,
                                 var_name,
                                 element.clone(),
                                 &mut context.engine.symbol_table,
                                 &context.engine.config,
                             )?;
-                            let (frame_token, frame_info, index_id) = augment_bindings_with_var(
+                            let (frame_bindings, frame_info, index_id) = augment_bindings_with_var(
                                 &token1,
                                 &info1,
                                 &index_var_name,
@@ -1169,12 +1181,12 @@ fn execute_single_action(
                                 &mut context.engine.symbol_table,
                                 &context.engine.config,
                             )?;
-                            loop_frame = Some((frame_token, frame_info, value_id, index_id));
+                            loop_frame = Some((frame_bindings, frame_info, value_id, index_id));
                         }
-                        let (loop_token, loop_rule_info, _, _) = loop_frame.as_ref().unwrap();
+                        let (loop_bindings, loop_rule_info, _, _) = loop_frame.as_ref().unwrap();
 
                         match execute_loop_body(
-                            loop_token,
+                            loop_bindings,
                             loop_rule_info,
                             body,
                             context,
@@ -1190,7 +1202,7 @@ fn execute_single_action(
                 })
             } else if let Some(runtime_expr) = runtime_call {
                 eval_env
-                    .eval_runtime_expr(token, rule_info, runtime_expr, context)
+                    .eval_runtime_expr(matched, rule_info, runtime_expr, context)
                     .map(|_| ())
             } else {
                 Ok(())
@@ -1221,7 +1233,7 @@ fn execute_single_action(
             {
                 if matches!(name.as_str(), "any-factp" | "find-fact" | "find-all-facts") {
                     return eval_env
-                        .eval_runtime_expr(token, rule_info, rt, context)
+                        .eval_runtime_expr(matched, rule_info, rt, context)
                         .map(|_| ());
                 }
             }
@@ -1235,7 +1247,7 @@ fn execute_single_action(
             }) = query_runtime
             {
                 execute_query_action(
-                    token,
+                    matched,
                     rule_info,
                     name,
                     bindings,
@@ -1247,7 +1259,7 @@ fn execute_single_action(
                 )
             } else if let Some(runtime_expr) = runtime_call {
                 eval_env
-                    .eval_runtime_expr(token, rule_info, runtime_expr, context)
+                    .eval_runtime_expr(matched, rule_info, runtime_expr, context)
                     .map(|_| ())
             } else {
                 Ok(())
@@ -1257,10 +1269,10 @@ fn execute_single_action(
         // Every other call is an ordinary expression.
         _ => {
             let eval_result = if let Some(runtime_expr) = runtime_call {
-                eval_env.eval_runtime_expr(token, rule_info, runtime_expr, context)
+                eval_env.eval_runtime_expr(matched, rule_info, runtime_expr, context)
             } else {
                 let action_expr = ActionExpr::FunctionCall(call.clone());
-                eval_env.eval_expr(token, rule_info, &action_expr, context, collected_facts)
+                eval_env.eval_expr(matched, rule_info, &action_expr, context, collected_facts)
             };
             eval_result.map(|_| ())
         }
@@ -1291,20 +1303,19 @@ fn rule_info_clone_light(rule_info: &CompiledRuleInfo) -> CompiledRuleInfo {
     }
 }
 
-/// Clone a `Token` and `CompiledRuleInfo` and augment them with an additional
+/// Clone a `BindingSet` and `CompiledRuleInfo` and augment them with an additional
 /// loop variable binding.
 ///
 /// This allows loop body items to reference the loop variable via the normal
-/// `eval_expr(token, rule_info, ...)` path without modifying the original
-/// token or `rule_info`.
+/// `eval_expr(matched, rule_info, ...)` path without modifying the originals.
 fn augment_bindings_with_var(
-    token: &Token,
+    matched: &BindingSet,
     rule_info: &CompiledRuleInfo,
     var_name: &str,
     value: Value,
     symbol_table: &mut SymbolTable,
     config: &crate::config::EngineConfig,
-) -> Result<(Token, CompiledRuleInfo, VarId), ActionError> {
+) -> Result<(BindingSet, CompiledRuleInfo, VarId), ActionError> {
     let sym = symbol_table
         .intern_symbol(var_name, config.string_encoding)
         .map_err(ActionError::from)?;
@@ -1315,10 +1326,10 @@ fn augment_bindings_with_var(
         .get_or_create(sym)
         .map_err(|_| ActionError::EvalError(format!("loop: too many variables for {var_name}")))?;
 
-    let mut new_token = token.clone();
-    new_token.bindings.set(var_id, ValueRef::new(value));
+    let mut new_bindings = matched.clone();
+    new_bindings.set(var_id, ValueRef::new(value));
 
-    Ok((new_token, new_rule_info, var_id))
+    Ok((new_bindings, new_rule_info, var_id))
 }
 
 /// Execute a slice of loop body items.
@@ -1331,7 +1342,7 @@ fn augment_bindings_with_var(
 /// out so the three loop forms can share it.
 #[allow(clippy::too_many_arguments)]
 fn execute_loop_body(
-    token: &Token,
+    matched: &BindingSet,
     rule_info: &CompiledRuleInfo,
     body: &[(
         ferric_rules_parser::ActionExpr,
@@ -1407,16 +1418,22 @@ fn execute_loop_body(
             _ => {
                 // Literal/variable — evaluate as expression; result is discarded.
                 if let Some(rt) = rt_expr {
-                    eval_env.eval_runtime_expr(token, rule_info, rt, context)?;
+                    eval_env.eval_runtime_expr(matched, rule_info, rt, context)?;
                 } else {
-                    eval_env.eval_expr(token, rule_info, action_expr, context, collected_facts)?;
+                    eval_env.eval_expr(
+                        matched,
+                        rule_info,
+                        action_expr,
+                        context,
+                        collected_facts,
+                    )?;
                 }
                 flush_deferred_printout(context);
                 continue;
             }
         };
         execute_single_action(
-            token,
+            matched,
             rule_info,
             &branch_call,
             branch_runtime,
@@ -1436,14 +1453,14 @@ struct QueryFrame<'a> {
     /// Each member with the variable that holds its fact address.
     members: Vec<(&'a str, VarId)>,
     selected: QueryCandidate,
-    token: Token,
+    matched: BindingSet,
     rule_info: CompiledRuleInfo,
 }
 
 impl<'a> QueryFrame<'a> {
     fn new(
         members: &'a [crate::evaluator::RuntimeQueryBinding],
-        token: &Token,
+        matched: &BindingSet,
         rule_info: &CompiledRuleInfo,
         engine: &mut Engine,
     ) -> Result<Self, ActionError> {
@@ -1465,7 +1482,7 @@ impl<'a> QueryFrame<'a> {
         Ok(Self {
             members,
             selected: QueryCandidate::new(),
-            token: token.clone(),
+            matched: matched.clone(),
             rule_info,
         })
     }
@@ -1479,7 +1496,7 @@ impl<'a> QueryFrame<'a> {
             }
             let (name, variable) = self.members[position];
             let value = ValueRef::new(Value::FactAddress(address.clone()));
-            self.token.bindings.set(variable, value);
+            self.matched.set(variable, value);
             crate::evaluator::set_compact_member(&mut eval_env.compact_facts, name, address);
         }
         self.selected.clone_from(candidate);
@@ -1490,7 +1507,7 @@ impl<'a> QueryFrame<'a> {
 /// Immediate queries resume their chronological cursor after each body.
 #[allow(clippy::too_many_arguments)]
 fn execute_query_action(
-    token: &Token,
+    matched: &BindingSet,
     rule_info: &CompiledRuleInfo,
     name: &str,
     bindings: &[crate::evaluator::RuntimeQueryBinding],
@@ -1502,7 +1519,7 @@ fn execute_query_action(
 ) -> Result<(), ActionError> {
     let retained = context.engine.active_query_targets.len();
     let result = execute_query_action_inner(
-        token,
+        matched,
         rule_info,
         name,
         bindings,
@@ -1518,7 +1535,7 @@ fn execute_query_action(
 
 #[allow(clippy::too_many_arguments)]
 fn execute_query_action_inner(
-    token: &Token,
+    matched: &BindingSet,
     rule_info: &CompiledRuleInfo,
     name: &str,
     bindings: &[crate::evaluator::RuntimeQueryBinding],
@@ -1536,7 +1553,7 @@ fn execute_query_action_inner(
     }
     crate::evaluator::validate_query_predicate(
         &mut ActionEvalEnv::make_eval_context(
-            token,
+            matched,
             rule_info,
             context,
             &eval_env.compact_facts,
@@ -1550,7 +1567,7 @@ fn execute_query_action_inner(
     .map_err(ActionError::from)?;
     let expanded =
         crate::query_targets::expand_operands(name, query, bindings, |operand, span| {
-            let value = match eval_env.eval_runtime_expr(token, rule_info, operand, context) {
+            let value = match eval_env.eval_runtime_expr(matched, rule_info, operand, context) {
                 Ok(value) => Ok(value),
                 Err(ActionError::Evaluator(error)) => Err(error),
                 Err(error) => return Err(error),
@@ -1559,7 +1576,7 @@ fn execute_query_action_inner(
         })?;
     let Some(expanded) = expanded else {
         return execute_expanded_query(
-            token,
+            matched,
             rule_info,
             name,
             bindings,
@@ -1571,7 +1588,7 @@ fn execute_query_action_inner(
         );
     };
     let result = execute_expanded_query(
-        token,
+        matched,
         rule_info,
         name,
         &expanded.members,
@@ -1588,7 +1605,7 @@ fn execute_query_action_inner(
 /// Execute a query whose operands need no expansion any more.
 #[allow(clippy::too_many_arguments)]
 fn execute_expanded_query(
-    token: &Token,
+    matched: &BindingSet,
     rule_info: &CompiledRuleInfo,
     name: &str,
     bindings: &[crate::evaluator::RuntimeQueryBinding],
@@ -1601,7 +1618,7 @@ fn execute_expanded_query(
     let delayed = name == "delayed-do-for-all-facts";
     let stop_after_first = name == "do-for-fact";
     let members = crate::query_targets::prepare_query_members(bindings, |expression, span| {
-        let value = eval_env.eval_runtime_expr(token, rule_info, expression, context)?;
+        let value = eval_env.eval_runtime_expr(matched, rule_info, expression, context)?;
         let engine = &mut *context.engine;
         let module = engine.query_target_module(expression, context.current_module);
         engine
@@ -1609,7 +1626,7 @@ fn execute_expanded_query(
             .map_err(ActionError::from)
     })?;
     let mut cursor = ActionQueryCursor::new(members, context.engine)?;
-    let mut frame = QueryFrame::new(bindings, token, rule_info, context.engine)?;
+    let mut frame = QueryFrame::new(bindings, matched, rule_info, context.engine)?;
     let names = || bindings.iter().map(|member| member.variable.as_str());
     context.engine.retracted_facts.begin_query();
     let result = eval_env.with_local_scope(names(), |eval_env| {
@@ -1618,9 +1635,9 @@ fn execute_expanded_query(
             while let Some(candidate) = cursor.next(context.engine, name)? {
                 frame.select(candidate, eval_env);
                 let QueryFrame {
-                    token, rule_info, ..
+                    matched, rule_info, ..
                 } = &frame;
-                let value = eval_env.eval_runtime_expr(token, rule_info, query, context)?;
+                let value = eval_env.eval_runtime_expr(matched, rule_info, query, context)?;
                 if !crate::evaluator::is_truthy(&value, &context.engine.symbol_table) {
                     continue;
                 }
@@ -1628,7 +1645,7 @@ fn execute_expanded_query(
                     selected.push(candidate.clone());
                     continue;
                 }
-                execute_loop_body(token, rule_info, body, context, eval_env, collected_facts)?;
+                execute_loop_body(matched, rule_info, body, context, eval_env, collected_facts)?;
                 if stop_after_first {
                     break;
                 }
@@ -1638,9 +1655,9 @@ fn execute_expanded_query(
                     .map_err(ActionError::from)?;
                 frame.select(candidate, eval_env);
                 let QueryFrame {
-                    token, rule_info, ..
+                    matched, rule_info, ..
                 } = &frame;
-                execute_loop_body(token, rule_info, body, context, eval_env, collected_facts)?;
+                execute_loop_body(matched, rule_info, body, context, eval_env, collected_facts)?;
             }
             Ok(())
         })
@@ -1673,7 +1690,7 @@ fn runtime_value_type_name(value: &Value) -> &'static str {
 /// `crlf`, `tab`, `vtab`, and `ff` producing `\n`, `\t`, `\x0B`, and `\x0C` respectively.
 #[allow(clippy::too_many_arguments)] // Context requires all these parameters
 fn execute_printout(
-    token: &Token,
+    matched: &BindingSet,
     rule_info: &CompiledRuleInfo,
     call: &FunctionCall,
     context: &mut ActionExecutionContext<'_>,
@@ -1697,7 +1714,7 @@ fn execute_printout(
     {
         crate::evaluator::output_channel(name)
     } else {
-        let value = eval_env.eval_expr(token, rule_info, &args[0], context, collected_facts)?;
+        let value = eval_env.eval_expr(matched, rule_info, &args[0], context, collected_facts)?;
         computed = crate::evaluator::output_channel_name(
             &value,
             &context.engine.symbol_table,
@@ -1720,7 +1737,7 @@ fn execute_printout(
     // errors retain the output order and any successfully written prefix.
     let mut output = String::new();
     for arg in &args[1..] {
-        let value = eval_env.eval_expr(token, rule_info, arg, context, collected_facts)?;
+        let value = eval_env.eval_expr(matched, rule_info, arg, context, collected_facts)?;
         crate::value_print::append_printout_value(
             &value,
             &context.engine.symbol_table,
@@ -1739,7 +1756,7 @@ fn execute_printout(
 /// and a trailing newline is appended.
 #[allow(clippy::too_many_arguments)] // Context requires all these parameters
 fn execute_println(
-    token: &Token,
+    matched: &BindingSet,
     rule_info: &CompiledRuleInfo,
     args: &[ActionExpr],
     context: &mut ActionExecutionContext<'_>,
@@ -1763,7 +1780,7 @@ fn execute_println(
                     }));
                 };
                 let value =
-                    eval_env.eval_expr(token, rule_info, operand, context, collected_facts)?;
+                    eval_env.eval_expr(matched, rule_info, operand, context, collected_facts)?;
                 let Value::Multifield(fields) = value else {
                     return Err(ActionError::Evaluator(EvalError::TypeError {
                         function: "expand$".into(),
@@ -1784,7 +1801,7 @@ fn execute_println(
                 }
                 continue;
             }
-            _ => eval_env.eval_expr(token, rule_info, arg, context, collected_facts)?,
+            _ => eval_env.eval_expr(matched, rule_info, arg, context, collected_facts)?,
         };
         crate::value_print::append_printout_value(
             &value,
@@ -1818,12 +1835,7 @@ mod tests {
             let mut engine = Engine::new(crate::EngineConfig::utf8());
             engine.load_str("(defrule frame =>)").unwrap();
             let mut info = rule_info_clone_light(engine.rule_info.iter().flatten().next().unwrap());
-            let mut token = Token {
-                fact: None,
-                parent: None,
-                owner_node: engine.rete.beta.root_id(),
-                bindings: BindingSet::new(),
-            };
+            let mut matched = BindingSet::new();
             let encoding = if mixed_encoding {
                 ferric_rules_core::StringEncoding::Ascii
             } else {
@@ -1833,14 +1845,14 @@ mod tests {
             for (name, value) in names.into_iter().zip([first, second]) {
                 let symbol = engine.symbol_table.intern_symbol(name, encoding).unwrap();
                 let id = info.var_map.get_or_create(symbol).unwrap();
-                token.bindings.set(id, ValueRef::new(Value::Integer(value)));
+                matched.set(id, ValueRef::new(Value::Integer(value)));
             }
             let mut multifield = ferric_rules_core::Multifield::new();
             multifield.extend(fields.into_iter().map(Value::Integer));
             let expected_tail = Value::Multifield(Box::new(multifield));
             let symbol = engine.symbol_table.intern_symbol("$?tail", encoding).unwrap();
             let id = info.var_map.get_or_create(symbol).unwrap();
-            token.bindings.set(id, ValueRef::new(expected_tail.clone()));
+            matched.set(id, ValueRef::new(expected_tail.clone()));
             let symbol = engine.symbol_table.intern_symbol("unbound", encoding).unwrap();
             info.var_map.get_or_create(symbol).unwrap();
 
@@ -1851,7 +1863,7 @@ mod tests {
             let module = engine.module_registry.current_module();
             let mut frame = RuntimeFrame::default();
             build_runtime_eval_bindings(
-                &token, &info, &locals,
+                &matched, &info, &locals,
                 &mut ActionExecutionContext { engine: &mut engine, current_module: module },
                 &mut frame,
             ).unwrap();
@@ -2036,12 +2048,7 @@ mod tests {
         multifield.push(Value::Integer(7));
         multifield.push(Value::Integer(8));
         let shared = Arc::new(Value::Multifield(Box::new(multifield)));
-        let mut token = Token {
-            fact: None,
-            bindings: BindingSet::new(),
-            parent: None,
-            owner_node: ferric_rules_core::token::NodeId(0),
-        };
+        let mut matched = BindingSet::new();
         for (name, value) in [
             ("ordinary", ValueRef::Shared(Arc::clone(&shared))),
             ("local", ValueRef::new(Value::Integer(20))),
@@ -2051,13 +2058,13 @@ mod tests {
                 .intern_symbol(name, engine.config.string_encoding)
                 .unwrap();
             let id = rule_info.var_map.get_or_create(symbol).unwrap();
-            token.bindings.set(id, value);
+            matched.set(id, value);
         }
         let runtime_bindings = HashMap::from([("local".into(), Value::Integer(30))]);
         let current_module = engine.module_registry.current_module();
         let mut frame = RuntimeFrame::default();
         build_runtime_eval_bindings(
-            &token,
+            &matched,
             &rule_info,
             &runtime_bindings,
             &mut ActionExecutionContext {
@@ -2087,7 +2094,7 @@ mod tests {
         };
         assert!(Arc::ptr_eq(&shared, merged));
         // The activation frame itself is unchanged.
-        assert_eq!(token.bindings.bound_count(), 2);
+        assert_eq!(matched.bound_count(), 2);
     }
 
     #[test]
@@ -2183,12 +2190,7 @@ mod tests {
             .load_str("(defrule r ?f <- (a ?x) ?g <- (b ?x) => (printout t (fact-index ?f) crlf))")
             .unwrap();
         let info = rule_info_clone_light(engine.rule_info.iter().flatten().next().unwrap());
-        let mut token = Token {
-            fact: None,
-            bindings: BindingSet::new(),
-            parent: None,
-            owner_node: engine.rete.beta.root_id(),
-        };
+        let mut matched = BindingSet::new();
         let lookup = |engine: &Engine, name: &str| {
             let symbol = engine
                 .symbol_table
@@ -2198,7 +2200,7 @@ mod tests {
         };
         let (f, g) = (lookup(&engine, "f"), lookup(&engine, "g"));
         // A pattern binding of the same name keeps precedence.
-        token.bindings.set(g, ValueRef::new(Value::Integer(-1)));
+        matched.set(g, ValueRef::new(Value::Integer(-1)));
         let relation = engine
             .symbol_table
             .intern_symbol("a", engine.config.string_encoding)
@@ -2207,7 +2209,7 @@ mod tests {
             .fact_base
             .assert_ordered(relation, smallvec::smallvec![Value::Integer(1)]);
         bind_fact_addresses(
-            &mut token,
+            &mut matched,
             &info,
             &[fact_id, fact_id],
             &engine.symbol_table,
@@ -2225,22 +2227,14 @@ mod tests {
             fact_id,
         )
         .unwrap();
-        assert!(token
-            .bindings
+        assert!(matched
             .get(f)
             .unwrap()
             .structural_eq(&Value::FactAddress(address)));
-        assert!(token
-            .bindings
-            .get(g)
-            .unwrap()
-            .structural_eq(&Value::Integer(-1)));
+        assert!(matched.get(g).unwrap().structural_eq(&Value::Integer(-1)));
 
         // Missing collected facts leave the variable unbound.
-        let mut empty = Token {
-            bindings: BindingSet::new(),
-            ..token
-        };
+        let mut empty = BindingSet::new();
         bind_fact_addresses(
             &mut empty,
             &info,
@@ -2252,7 +2246,7 @@ mod tests {
             engine.fact_epoch,
             engine.fact_index_starts_at_zero,
         );
-        assert_eq!(empty.bindings.bound_count(), 0);
+        assert_eq!(empty.bound_count(), 0);
     }
 }
 
@@ -2310,12 +2304,7 @@ mod action_query_validation_tests {
             .unwrap();
         engine.config.max_action_loop_iterations = 0;
         let initial_count = engine.fact_base.len();
-        let token = Token {
-            fact: None,
-            bindings: BindingSet::new(),
-            parent: None,
-            owner_node: ferric_rules_core::token::NodeId(0),
-        };
+        let matched = BindingSet::new();
         let info = CompiledRuleInfo {
             name: "saved-query".into(),
             source_definition: None,
@@ -2342,7 +2331,7 @@ mod action_query_validation_tests {
         };
         context.engine.config.begin_action_loop_budget();
         let result = execute_single_action(
-            &token,
+            &matched,
             &info,
             &action,
             Some(runtime),

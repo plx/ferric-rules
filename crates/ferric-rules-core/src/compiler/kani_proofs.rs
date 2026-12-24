@@ -249,6 +249,7 @@ fn top_level_predicates_are_accepted() {
                 condition: MatchCondition {
                     index: kani::any(),
                     key: None,
+                    variables: Vec::new(),
                 },
                 own_join: kani::any(),
             },
@@ -256,6 +257,7 @@ fn top_level_predicates_are_accepted() {
                 condition: MatchCondition {
                     index: kani::any(),
                     key: None,
+                    variables: Vec::new(),
                 },
                 own_join: kani::any(),
             },
@@ -263,6 +265,7 @@ fn top_level_predicates_are_accepted() {
                 condition: MatchCondition {
                     index: kani::any(),
                     key: None,
+                    variables: Vec::new(),
                 },
                 own_join: kani::any(),
             },

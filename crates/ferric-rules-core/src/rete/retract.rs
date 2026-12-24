@@ -162,19 +162,24 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
     }
 
-    /// Remove tokens from the store, their memories and the agenda.
+    /// Remove tokens from their memories, the agenda and the store.
     fn remove_tokens(&mut self, tokens: Vec<TokenId>, activations: &mut Vec<Activation>) {
-        for id in tokens {
-            let Some(token) = self.token_store.remove(id) else {
+        // A token leaves the store last, because the others can read its values.
+        for &id in &tokens {
+            let Some(owner) = self.token_store.get(id).map(|token| token.owner_node) else {
                 continue;
             };
             activations.extend(self.agenda.remove_activations_for_token(id));
-            if let Some(memory) = self.find_memory_for_node(token.owner_node) {
-                if let Some(memory) = self.beta.get_memory_mut(memory) {
-                    memory.remove_indexed(id, &token.bindings);
+            if let Some(memory) = self.find_memory_for_node(owner) {
+                let rete = &mut **self;
+                if let Some(memory) = rete.beta.get_memory_mut(memory) {
+                    memory.remove_indexed(id, |field| rete.token_store.value(id, field));
                 }
             }
-            self.cleanup_negative_memories_for_token(id, &token);
+            self.cleanup_negative_memories_for_token(id, owner);
+        }
+        for id in tokens {
+            self.token_store.remove(id);
         }
     }
 

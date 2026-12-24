@@ -7,11 +7,11 @@
 //! can read the engine but not change facts, rules or focus
 //! (`allow_engine_effects` is off).
 
+use ferric_rules_core::{BindingSet, RuleId};
 use ferric_rules_core::{
     ComparisonError, FactAddress, FactBase, FactId, MatchHost, NetworkDrive, PredicateMatch,
     ReteNetwork, TestOutcome,
 };
-use ferric_rules_core::{RuleId, Token};
 
 use crate::actions::{self, ActionError};
 use crate::callable_names::is_extension;
@@ -244,10 +244,10 @@ impl Engine {
             )));
         };
         // A predicate sees only the facts already matched at its position.
-        // Later pattern addresses remain unbound in this private token copy.
+        // Later pattern addresses remain unbound in this private copy.
         // The graph retains its original pass-through bindings. Conditions
         // that cannot read an address skip the copy entirely.
-        let mut bound_token: Option<Token> = None;
+        let mut with_addresses: Option<BindingSet> = None;
         let matched = candidate.parent_token.filter(|_| {
             info.condition_reads_fact_addresses(
                 condition_index,
@@ -259,7 +259,7 @@ impl Engine {
             let mut facts = self.rete.token_store.collect_all_facts(matched);
             facts.extend(candidate.fact);
             actions::bind_fact_addresses(
-                bound_token.insert(candidate.token.clone()),
+                with_addresses.insert(candidate.bindings.clone()),
                 info.as_ref(),
                 &facts,
                 &self.symbol_table,
@@ -275,7 +275,7 @@ impl Engine {
             current_module,
         };
         actions::evaluate_test_condition(
-            bound_token.as_ref().unwrap_or(candidate.token),
+            with_addresses.as_ref().unwrap_or(candidate.bindings),
             info.as_ref(),
             condition,
             &mut context,

@@ -2,10 +2,11 @@
 
 use super::test_host::TestHost;
 use super::MatchHost;
-use crate::beta::{BetaNode, JoinTestType};
+use crate::beta::{BetaNetwork, BetaNode, JoinTestType};
 use crate::{
-    AlphaEntryType, CompilableCondition, CompilablePattern, CompileError, FactId, NodeId,
-    ReteCompiler, RuleId, Salience, SlotIndex, StringEncoding, Symbol, SymbolTable, Value, VarId,
+    AlphaEntryType, BoundField, BoundSlots, CompilableCondition, CompilablePattern, CompileError,
+    FactId, NodeId, ReteCompiler, RuleId, Salience, SlotIndex, StringEncoding, Symbol, SymbolTable,
+    Value,
 };
 
 #[derive(Default)]
@@ -105,6 +106,15 @@ impl Network {
     }
 }
 
+/// Where a join binds the address of its fact.
+fn address_of(beta: &BetaNetwork, join: NodeId) -> BoundField {
+    let Some(BetaNode::Join { bindings, .. }) = beta.get_node(join) else {
+        panic!("a positive pattern has a join");
+    };
+    let index = bindings.place(None).expect("a later pattern reads it");
+    BoundField { node: join, index }
+}
+
 fn positive(pattern: CompilablePattern) -> CompilableCondition {
     CompilableCondition::Pattern(pattern)
 }
@@ -140,7 +150,7 @@ fn rules_share_a_join_whatever_they_do_with_the_address() {
         panic!("a positive pattern has a join");
     };
     assert_eq!(tests.len(), 1);
-    assert_eq!(Some(tests[0].beta_var), beta.fact_variable(item));
+    assert_eq!(tests[0].beta_var, address_of(beta, item));
     assert_eq!(tests[0].test_type, JoinTestType::Equal);
 }
 
@@ -184,7 +194,7 @@ fn a_late_rule_gets_the_addresses_of_facts_that_are_already_matched() {
     let beta = &network.host.rete.beta;
     let memory = beta.memory_id_for_node(linked).unwrap();
     let source = beta.get_node(linked).unwrap().parent_node().unwrap();
-    let variable = beta.fact_variable(source).unwrap();
+    let variable = address_of(beta, source);
     let memory = beta.get_memory(memory).unwrap();
     assert!(memory.is_var_indexed(variable));
     let address = network.address(items[7]);
@@ -259,16 +269,13 @@ fn snapshots_reject_forged_address_bindings() {
     };
 
     let (mut network, item, join) = network();
-    let variable = network.host.rete.beta.fact_variable(join).unwrap();
+    let address_place = address_of(&network.host.rete.beta, join).index as usize;
     let token = network.host.rete.token_store.tokens_containing(item);
     let token = token.collect::<Vec<_>>()[0];
     let bind = |network: &mut Network, value: Option<Value>| {
         let tokens = &mut network.host.rete.token_store.tokens;
-        let bindings = &mut tokens.get_mut(token).unwrap().bindings;
-        bindings.addresses = None;
-        if let Some(value) = value {
-            bindings.set(variable, crate::binding::ValueRef::new(value));
-        }
+        let values = &mut tokens.get_mut(token).unwrap().values;
+        values[address_place] = value.map(crate::binding::ValueRef::new);
     };
     let address = network.address(item);
     network.host.epoch = 1;
@@ -281,15 +288,17 @@ fn snapshots_reject_forged_address_bindings() {
     network.host.epoch = 0;
     network.validate();
 
-    let Some(BetaNode::Join { fact_binding, .. }) = network.host.rete.beta.nodes.get_mut(&join)
-    else {
+    // A test on the address reads what its join binds.
+    let Some(BetaNode::Join { bindings, .. }) = network.host.rete.beta.nodes.get_mut(&join) else {
         panic!("a positive pattern has a join");
     };
-    assert_eq!(fact_binding.replace(VarId(0)), Some(variable));
-    assert_eq!(
-        rejection(&network),
-        "join binds its fact to a variable of another node"
-    );
+    *bindings = bindings
+        .iter()
+        .flatten()
+        .map(Some)
+        .collect::<BoundSlots>()
+        .into();
+    assert_eq!(rejection(&network), "join test reads what is not bound");
 }
 
 #[test]

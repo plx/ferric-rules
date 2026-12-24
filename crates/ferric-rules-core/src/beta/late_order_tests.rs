@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use proptest::prelude::*;
 
 use super::*;
-use crate::token::Token;
+use crate::token::{BoundValues, Token};
 
 struct Node {
     /// Its ID, and whether it gets tokens from the right.
@@ -38,7 +38,7 @@ impl Copies {
     fn add_token(&mut self) {
         let token = self.store.insert(Token {
             fact: None,
-            bindings: BindingSet::new(),
+            values: BoundValues::new(),
             parent: None,
             owner_node: NodeId(0),
         });

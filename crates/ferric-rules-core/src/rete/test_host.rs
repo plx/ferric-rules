@@ -12,6 +12,7 @@ pub(crate) fn condition(index: u32) -> MatchCondition {
     MatchCondition {
         index,
         key: Some(ExpressionKey::new(key)),
+        variables: Vec::new(),
     }
 }
 
@@ -121,7 +122,7 @@ impl MatchHost for TestHost {
         );
         let condition = (candidate.rule, candidate.condition_index);
         self.tested.push(condition);
-        let value = candidate.token.bindings.get(VarId(0));
+        let value = candidate.bindings.get(VarId(0));
         self.values.push(value.map(|value| (**value).clone()));
         if self.erring.contains(&condition) {
             let rules = self.rete.rules_with_condition(&candidate);

@@ -66,13 +66,17 @@ regressions, and they rarely show up in a small test.
     `rete/search.rs` decides that for negated and existential nodes.
 
 - **Scoping in negated groups.** Variables bound only inside `not` / `exists` /
-  NCC subnetworks must not become visible to later patterns. Only the positive
-  branch extends `bound_vars` in `compiler.rs`, and NCCs work on a clone of the
-  bound set.
+  NCC subnetworks must not become visible to later patterns. Only `join_node` extends
+  the `Scope` in `compiler.rs`, and groups work on a clone of it.
 - **Which rules use a node.** No rule ends inside a group, so the terminals below a node
   are not all of its rules. Code that needs them follows an NCC partner to its node
-  (`rules_below`) or looks at the owners of the host tests as well
-  (`first_free_variable`).
+  (`rules_below`).
+- **A token holds only what its own join binds** (`Token::values`). Rules share joins,
+  so a join can bind what any number of them read. A token that copied what the
+  tokens before it hold, or what other rules bind, would make memory, snapshots and
+  the assertion of a fact quadratic in the number of rules. Tests and hosts look the
+  rest up through `TokenStore::value`, and a rule gets the values that it reads by
+  its own numbers (`RuleVariables`).
 - **Failure-atomic rule installation.** Every fallible step (validation,
   variable map, node budget) runs before the network is mutated. A new `?` or
   early error return after node construction has started can leave a half-built
@@ -191,9 +195,9 @@ regressions, and they rarely show up in a small test.
   `remove_unblocked` before `add_blocker`, a fresh `allocate_block_order` value
   for each new block order, `set_satisfied` only after `add_support`, a token's
   own group key passed to every operation of `NccMemory`, `release_next` for every
-  result that held matches, until it returns none, and a token's own bindings
-  passed to `insert_indexed` / `remove_indexed`. Only
-  `bind_late_values` may add a binding to stored tokens, with
-  `index_late_binding` for every member of each memory that holds them. A new or
+  result that held matches, until it returns none, and what the token store holds for
+  a token passed to `insert_indexed` / `remove_indexed`, so a token leaves the store
+  after its memories. Only `bind_late_values` may add a value to stored tokens, before
+  any memory is asked to index it. A new or
   changed call to a memory operation must keep them, even when no function a
   model cites changes.

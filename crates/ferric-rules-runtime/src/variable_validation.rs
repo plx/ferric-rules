@@ -10,13 +10,15 @@
 //! The same scopes decide whether a `modify` or `duplicate` changes a fact that
 //! a rule's pattern matched, whose template CLIPS then checks at load too.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use ferric_rules_core::TemplateId;
+use ferric_rules_core::{SymbolTable, TemplateId, Value};
 use ferric_rules_parser::{
     Action, ActionExpr, Constraint, FunctionCall, LiteralKind, Pattern, RuleConstruct, SExpr, Span,
 };
 
+use crate::evaluator::RuntimeExpr;
 use crate::loader::LoadError;
 use crate::modules::ModuleId;
 use crate::Engine;
@@ -453,6 +455,224 @@ impl<'a> Body<'a> {
         self.engine
             .validate_replaced_slots(&self.engine.template_defs[*template], slots, &call.span)
             .map_err(InvalidBody::Slots)
+    }
+}
+
+/// The variables that a compiled expression reads but those that its own loops and
+/// queries define: the ones that its construct has to bind. A name can occur
+/// several times, and some may be bound by the expression itself.
+pub(crate) fn variables_read<'a>(
+    symbols: &'a SymbolTable,
+    expression: &'a RuntimeExpr,
+) -> Vec<Cow<'a, str>> {
+    let mut free = FreeVariables {
+        symbols,
+        lexical: Vec::new(),
+        names: Vec::new(),
+    };
+    free.runtime(expression);
+    free.names
+}
+
+struct FreeVariables<'a> {
+    symbols: &'a SymbolTable,
+    lexical: Vec<Lexical<'a>>,
+    names: Vec<Cow<'a, str>>,
+}
+
+impl<'a> FreeVariables<'a> {
+    fn read(&mut self, name: &'a str) {
+        self.read_name(Cow::Borrowed(variable_name(name)));
+    }
+
+    fn read_name(&mut self, name: Cow<'a, str>) {
+        if !self.lexical.iter().any(|lexical| lexical.defines(&name)) {
+            self.names.push(name);
+        }
+    }
+
+    /// `?member:slot`, which is an ordinary variable outside a query of the member.
+    fn slot_reference(&mut self, member: &str, slot: &str) {
+        let query =
+            |lexical: &Lexical<'_>| matches!(lexical, Lexical::Member(name) if *name == member);
+        if !self.lexical.iter().any(query) {
+            self.read_name(Cow::Owned(format!("{member}:{slot}")));
+        }
+    }
+
+    fn within(
+        &mut self,
+        lexical: impl IntoIterator<Item = Lexical<'a>>,
+        read: impl FnOnce(&mut Self),
+    ) {
+        let outer = self.lexical.len();
+        self.lexical.extend(lexical);
+        read(self);
+        self.lexical.truncate(outer);
+    }
+
+    /// A branch or loop body. The source of each entry is always there.
+    fn body(&mut self, body: &'a [(ActionExpr, Option<Box<RuntimeExpr>>)]) {
+        self.actions(body.iter().map(|(expression, _)| expression));
+    }
+
+    fn runtimes(&mut self, expressions: impl IntoIterator<Item = &'a RuntimeExpr>) {
+        for expression in expressions {
+            self.runtime(expression);
+        }
+    }
+
+    fn actions(&mut self, expressions: impl IntoIterator<Item = &'a ActionExpr>) {
+        for expression in expressions {
+            self.action(expression);
+        }
+    }
+
+    fn runtime(&mut self, expression: &'a RuntimeExpr) {
+        match expression {
+            RuntimeExpr::BoundVar { name, .. } => self.read(name),
+            RuntimeExpr::Literal(_)
+            | RuntimeExpr::GlobalVar { .. }
+            | RuntimeExpr::FailedExpansion(_) => {}
+            RuntimeExpr::Call { name, args, .. } => {
+                if let (
+                    crate::evaluator::COMPACT_FACT_SLOT_REF,
+                    [RuntimeExpr::BoundVar { name, .. }, RuntimeExpr::Literal(Value::Symbol(slot))],
+                ) = (name.as_str(), args.as_slice())
+                {
+                    let slot = self.symbols.resolve_symbol_str(*slot);
+                    return self.slot_reference(name, slot.unwrap_or_default());
+                }
+                let target = matches!(args.first(), Some(RuntimeExpr::BoundVar { .. }));
+                let target = usize::from(target && name == "bind");
+                self.runtimes(&args[target..]);
+            }
+            RuntimeExpr::EffectCall { call, .. } => self.actions(&call.args),
+            RuntimeExpr::If {
+                condition,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.runtime(condition);
+                self.body(then_branch);
+                self.body(else_branch);
+            }
+            RuntimeExpr::While {
+                condition, body, ..
+            } => {
+                self.runtime(condition);
+                self.body(body);
+            }
+            RuntimeExpr::LoopForCount {
+                var_name,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                self.runtime(start);
+                self.runtime(end);
+                let count = var_name.as_deref().map(Lexical::LoopCount);
+                self.within(count, |scope| scope.body(body));
+            }
+            RuntimeExpr::Progn {
+                var_name,
+                list_expr,
+                body,
+                ..
+            } => {
+                self.runtime(list_expr);
+                self.within([Lexical::Field(var_name)], |scope| scope.body(body));
+            }
+            RuntimeExpr::QueryAction {
+                bindings,
+                query,
+                body,
+                ..
+            } => {
+                let restrictions = bindings.iter().flat_map(|binding| &binding.restrictions);
+                self.runtimes(restrictions);
+                let members = bindings
+                    .iter()
+                    .map(|binding| Lexical::Member(&binding.variable));
+                self.within(members, |scope| {
+                    scope.runtime(query);
+                    scope.body(body);
+                });
+            }
+            RuntimeExpr::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                self.runtime(expr);
+                for (value, body) in cases {
+                    self.runtime(value);
+                    self.body(body);
+                }
+                self.body(default.as_deref().unwrap_or_default());
+            }
+        }
+    }
+
+    fn action(&mut self, expression: &'a ActionExpr) {
+        match expression {
+            ActionExpr::Variable(name, _) => self.read(name),
+            ActionExpr::LoopForCount {
+                var_name,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                self.action(start);
+                self.action(end);
+                let count = var_name.as_deref().map(Lexical::LoopCount);
+                self.within(count, |scope| scope.actions(body));
+            }
+            ActionExpr::Progn {
+                var_name,
+                list_expr,
+                body,
+                ..
+            } => {
+                self.action(list_expr);
+                self.within([Lexical::Field(var_name)], |scope| {
+                    scope.actions(body);
+                });
+            }
+            ActionExpr::QueryAction {
+                bindings,
+                query,
+                body,
+                ..
+            } => {
+                let restrictions = bindings.iter().flat_map(|binding| &binding.restrictions);
+                self.actions(restrictions);
+                let members = bindings
+                    .iter()
+                    .map(|binding| Lexical::Member(&binding.variable));
+                self.within(members, |scope| {
+                    scope.action(query);
+                    scope.actions(body);
+                });
+            }
+            ActionExpr::FunctionCall(call) if bound_variable(call).is_some() => {
+                self.actions(&call.args[1..]);
+            }
+            ActionExpr::FunctionCall(call) if slot_reference(call).is_some() => {
+                if let Some((member, slot, _)) = slot_reference(call) {
+                    self.slot_reference(member, slot);
+                }
+            }
+            expression => {
+                let mut children = Vec::new();
+                expression.push_children(&mut children);
+                self.actions(children);
+            }
+        }
     }
 }
 

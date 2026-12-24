@@ -52,10 +52,10 @@ Workload descriptions and measurement protocols are documented in [`benches/READ
 
 ### Complexity-class scaling tests
 
-Absolute timings vary across machines and CI runners, which makes them noisy guards against algorithmic regressions. To catch accidental complexity blowups (such as an `O(N)` retraction or negative-join path silently degrading to `O(N²)`), [`crates/ferric-rules/tests/scaling_tests.rs`](https://github.com/plx/ferric-rules/blob/main/crates/ferric-rules/tests/scaling_tests.rs) runs seventeen release-mode scaling checks:
+Absolute timings vary across machines and CI runners, which makes them noisy guards against algorithmic regressions. To catch accidental complexity blowups (such as an `O(N)` retraction or negative-join path silently degrading to `O(N²)`), [`crates/ferric-rules/tests/scaling_tests.rs`](https://github.com/plx/ferric-rules/blob/main/crates/ferric-rules/tests/scaling_tests.rs) runs eighteen release-mode scaling checks:
 
 ```sh
 just scaling-check
 ```
 
-Each test runs a workload at two input sizes 4× apart and verifies that the CPU-time ratio stays within bounds for its expected complexity class—covering join propagation, engine runs, retraction cascades, churn lifecycles, alpha fanout, `exists` support assertion, indexed NCC completion, independent negative cleanup, dormant focus selection, template multislot joins, sequence-pattern matching, rule loading, facts that enter late rules, and firing rules that share a join.
+Each test runs a workload at two input sizes 4× apart and verifies that the CPU-time ratio stays within bounds for its expected complexity class—covering join propagation, engine runs, retraction cascades, churn lifecycles, alpha fanout, `exists` support assertion, indexed NCC completion, independent negative cleanup, dormant focus selection, template multislot joins, sequence-pattern matching, rule loading, facts that enter late rules, firing rules that share a join, and rules that read different slots of a shared join.

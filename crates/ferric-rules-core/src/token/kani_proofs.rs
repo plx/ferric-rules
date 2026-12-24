@@ -49,7 +49,7 @@ use slotmap::KeyData;
 fn token(fact: Option<FactId>, parent: Option<TokenId>) -> Token {
     Token {
         fact,
-        bindings: BindingSet::new(),
+        values: BoundValues::new(),
         parent,
         owner_node: NodeId(0),
     }

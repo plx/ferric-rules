@@ -10,8 +10,8 @@ use crate::SequenceField::{Multi, Single};
 use crate::{
     AtomKey, Comparison, ComparisonOp, CompilableCondition, CompilablePattern,
     ConflictResolutionStrategy, ConstantTest, ConstantTestType, ExpressionKey, ExpressionToken,
-    FactId, JoinTest, JoinTestType, PatternExpression, PatternTest, PatternWalk, RuleId, SlotIndex,
-    StringEncoding, Value, VarId,
+    FactId, JoinTest, JoinTestType, MatchCondition, PatternExpression, PatternTest, PatternWalk,
+    RuleId, SlotIndex, StringEncoding, Value,
 };
 
 const GREATER: Comparison = Comparison::new(ComparisonOp::GreaterThan, 0, 0);
@@ -246,10 +246,12 @@ fn a_late_rule_with_a_test_finds_all_matches_of_a_known_pattern() {
         walk: None,
         ..tested_first(&mut network, false, vec![])
     };
-    let tested = CompilablePattern {
-        conditions: vec![condition(0)],
-        ..tested_first(&mut network, true, vec![])
-    };
+    let mut tested = tested_first(&mut network, true, vec![]);
+    let variables = vec![tested.variable_slots[0].1];
+    tested.conditions = vec![MatchCondition {
+        variables,
+        ..condition(0)
+    }];
     let key = network.pattern("key", false);
     network.install_conditions(1, &[positive(&key), positive(&plain)]);
     for value in 1..=2 {
@@ -513,7 +515,7 @@ fn an_index_does_not_hide_the_errors_of_earlier_tests() {
 
     let test = |test_type| JoinTest {
         alpha_slot: SlotIndex::Ordered(0),
-        beta_var: VarId(0),
+        beta_var: crate::binding::field(0),
         test_type,
     };
     let tests = [

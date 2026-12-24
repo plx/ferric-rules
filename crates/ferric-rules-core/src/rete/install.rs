@@ -14,8 +14,9 @@ use std::sync::Arc;
 use smallvec::SmallVec;
 
 use super::{
-    AlphaEntryType, AlphaMemory, AlphaMemoryId, BetaMemory, BetaNode, Fact, FactId, MatchHost,
-    NetworkDrive, NodeId, PatternNodeId, Place, SlotIndex, Timestamp, TokenId, Value, ValueRef,
+    AlphaEntryType, AlphaMemory, AlphaMemoryId, BetaMemory, BetaMemoryId, BetaNode, BoundField,
+    Fact, FactId, MatchHost, NetworkDrive, NodeId, PatternNodeId, Place, SlotIndex, Timestamp,
+    TokenId, Value, ValueRef,
 };
 use crate::beta::LateBinding;
 use crate::pattern_network::LatePattern;
@@ -39,13 +40,16 @@ pub struct RulePriming {
 /// A walked pattern: its relation and the memory that holds its matches.
 type Walk = (AlphaEntryType, AlphaMemoryId);
 
-/// What building a rule leaves to the host about the facts that are there.
+/// What building a rule leaves to be done about the facts that are there.
 #[derive(Debug, Default)]
 pub(crate) struct UnmatchedFacts {
     /// New walked patterns, whose memories are still empty.
     pub(crate) walks: Vec<Walk>,
     /// Facts for which a constant test of a new pattern is an error.
     pub(crate) errors: Vec<(FactId, NodeId)>,
+    /// The values by which new nodes look partial matches up. The matches that are
+    /// there can still lack them.
+    pub(crate) indexes: Vec<(BetaMemoryId, BoundField)>,
 }
 
 impl RulePriming {
@@ -63,6 +67,7 @@ impl RulePriming {
         self.terminals.extend(next.terminals);
         self.unmatched.walks.extend(next.unmatched.walks);
         self.unmatched.errors.extend(next.unmatched.errors);
+        self.unmatched.indexes.extend(next.unmatched.indexes);
     }
 }
 
@@ -86,6 +91,12 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// to the network against the facts already present.
     pub fn prime_rule(mut self, priming: &RulePriming) {
         self.bind_late_values();
+        for &(memory, field) in &priming.unmatched.indexes {
+            let rete = &mut *self;
+            if let Some(memory) = rete.beta.get_memory_mut(memory) {
+                memory.request_var_index(field, &rete.token_store);
+            }
+        }
         let patterns = self.new_patterns(priming.first_new_node);
         let (new, known): (Vec<_>, Vec<_>) =
             priming.unmatched.walks.iter().cloned().partition(|walk| {
@@ -194,47 +205,20 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     /// Add what the new rule reads to the existing matches of the joins that did
-    /// not bind it before, and to all matches that extend those. Joins that bind a
-    /// variable already do this as they match.
+    /// not bind it before. Joins that bind it already do this as they match.
     fn bind_late_values(&mut self) {
-        for LateBinding {
-            join,
-            slot,
-            variable,
-        } in std::mem::take(&mut self.beta.late_bindings)
-        {
-            // Every node follows its parent, so a match can copy the binding of
-            // the match that it extends.
-            let mut nodes = vec![join];
-            while let Some(node) = nodes.pop() {
-                let Some(memory_id) = self.find_memory_for_node(node) else {
-                    continue;
-                };
-                let children = self.beta.get_node(node).and_then(BetaNode::child_nodes);
-                nodes.extend(children.into_iter().flat_map(|children| children.iter()));
-                let memory = self.beta.get_memory(memory_id);
-                let mut tokens: Vec<TokenId> =
-                    memory.into_iter().flat_map(BetaMemory::iter).collect();
-                tokens.reverse();
-                for token_id in tokens {
-                    let value = if node == join {
-                        self.late_value(join, slot, token_id)
-                    } else {
-                        let token = self.token_store.get(token_id);
-                        let parent = token.and_then(|token| token.parent);
-                        let parent = parent.and_then(|parent| self.token_store.get(parent));
-                        parent.and_then(|parent| parent.bindings.get(variable).cloned())
-                    };
-                    let Some(value) = value else {
-                        continue;
-                    };
-                    let rete = &mut **self;
-                    if let Some(memory) = rete.beta.get_memory_mut(memory_id) {
-                        memory.index_late_binding(token_id, variable, &value);
-                    }
-                    if let Some(token) = rete.token_store.tokens.get_mut(token_id) {
-                        token.bindings.set(variable, value);
-                    }
+        for LateBinding { field, slot } in std::mem::take(&mut self.beta.late_bindings) {
+            let matches = self
+                .find_memory_for_node(field.node)
+                .and_then(|memory| self.beta.get_memory(memory));
+            let matches: Vec<TokenId> = matches.into_iter().flat_map(BetaMemory::iter).collect();
+            for token in matches {
+                let value = self.late_value(field.node, slot, token);
+                if let Some(token) = self.token_store.tokens.get_mut(token) {
+                    // A join binds its slots in the order of the installation, and so
+                    // do the late ones.
+                    debug_assert_eq!(token.values.len(), field.index as usize);
+                    token.values.push(value);
                 }
             }
         }

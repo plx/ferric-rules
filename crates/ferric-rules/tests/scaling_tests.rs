@@ -802,6 +802,51 @@ fn test_scaling_shared_join_firing() {
     );
 }
 
+/// N rules that read N different slots share the join of the template. It binds all of
+/// them, but what each rule keeps of a match must not grow with what the others read.
+#[test]
+#[ignore = "requires release mode; run via just scaling-check"]
+fn test_scaling_shared_join_fields() {
+    assert_scaling(
+        "shared_join_fields",
+        (400, 1600),
+        |n| {
+            let mut source = String::from("(deftemplate item");
+            for slot in 0..n {
+                write!(source, " (slot s{slot} (default {slot}))").unwrap();
+            }
+            source.push(')');
+            let mut engine = Engine::with_rules(&source).unwrap();
+            for rule in 0..n {
+                engine
+                    .assert_ordered("limit", [integer(rule), integer(rule)])
+                    .unwrap();
+            }
+            let mut rules = String::new();
+            for rule in 0..n {
+                writeln!(
+                    rules,
+                    "(defrule r{rule} (item (s{rule} ?x)) (limit {rule} ?x) =>)"
+                )
+                .unwrap();
+            }
+            (engine, rules)
+        },
+        |n, (mut engine, rules)| {
+            engine.load_str(&rules).unwrap();
+            for _ in 0..4 {
+                engine.load_str("(assert (item))").unwrap();
+                assert_run(&mut engine, n);
+                engine
+                    .load_str("(do-for-all-facts ((?f item)) TRUE (retract ?f))")
+                    .unwrap();
+            }
+            engine
+        },
+        8.0,
+    );
+}
+
 /// A rule that is added over existing facts sees the older matches of a join that it
 /// shares in an order of its own, which refers to that of the rule before it. With an
 /// item after each of N rules, the last order is N steps away from the first. A key
@@ -893,6 +938,31 @@ fn test_scaling_rule_loading() {
             engine.assert_ordered("b", [1, 2]).unwrap();
             engine.assert_ordered("a", 1).unwrap();
             assert_run(&mut engine, 1);
+            engine
+        },
+        8.0,
+    );
+    // Two rules with one pattern of N fields that they name differently, one of them
+    // below a `not` and with a test.
+    assert_scaling(
+        "rule_loading (many variables)",
+        (2000, 8000),
+        |n| {
+            let fields = |name: &str| -> String {
+                let names = (0..n).map(|field| format!(" ?{name}{field}"));
+                names.collect()
+            };
+            let (first, second, last) = (fields("x"), fields("y"), n - 1);
+            format!(
+                "(defrule first (row{first}) (a) =>)
+                 (defrule second (row{second}) (b) =>)
+                 (defrule none (a ?z) (not (row{first}&:(> (abs ?x{last}) ?z))) =>)
+                 (defrule none-again (a ?z) (not (row{second}&:(> (abs ?y{last}) ?z))) =>)"
+            )
+        },
+        |_, source| {
+            let engine = Engine::with_rules(&source).unwrap();
+            assert_eq!(engine.rules().len(), 4);
             engine
         },
         8.0,

@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use slotmap::SlotMap;
 use smallvec::SmallVec;
 
-use crate::binding::BindingSet;
+use crate::binding::{BoundField, ValueRef};
 use crate::fact::FactId;
 
 /// Identifier for a node in the Rete network.
@@ -24,16 +24,57 @@ slotmap::new_key_type! {
 ///
 /// Each token stores only the single fact matched at *this* level of the
 /// network (or `None` for pass-through tokens created by Negative/NCC/Exists
-/// nodes). The complete fact list can be reconstructed by walking the parent
-/// chain via [`TokenStore::collect_all_facts`].
+/// nodes) and what its join binds of that fact. The complete fact list can be
+/// reconstructed by walking the parent chain via
+/// [`TokenStore::collect_all_facts`], and [`TokenStore::value`] finds there what
+/// earlier joins bind.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Token {
     /// The fact matched at this level, or `None` for pass-through tokens.
     pub fact: Option<FactId>,
-    pub bindings: BindingSet,
+    /// What the join of this level binds, in its order. A value is missing if the
+    /// fact does not have the field.
+    pub values: BoundValues,
     pub parent: Option<TokenId>,
     pub owner_node: NodeId,
+}
+
+/// What one join binds of a fact.
+pub type BoundValues = SmallVec<[Option<ValueRef>; 2]>;
+
+/// What a join test reads of the partial match on its left.
+pub(crate) trait HeldValues {
+    fn held(&self, field: BoundField) -> Option<&ValueRef>;
+}
+
+/// The start of a rule, before any fact.
+impl HeldValues for () {
+    fn held(&self, _field: BoundField) -> Option<&ValueRef> {
+        None
+    }
+}
+
+/// Values without a network, for tests of functions that only read them.
+#[cfg(any(test, kani))]
+impl HeldValues for BoundValues {
+    fn held(&self, field: BoundField) -> Option<&ValueRef> {
+        self.get(field.index as usize)?.as_ref()
+    }
+}
+
+/// The values of a token and of those that it extends.
+#[derive(Clone, Copy)]
+pub(crate) struct TokenValues<'s> {
+    store: &'s TokenStore,
+    token: &'s Token,
+}
+
+impl HeldValues for TokenValues<'_> {
+    #[inline]
+    fn held(&self, field: BoundField) -> Option<&ValueRef> {
+        self.store.value_from(self.token, field)
+    }
 }
 
 /// Token storage with reverse indices for efficient retraction.
@@ -241,6 +282,25 @@ impl TokenStore {
         facts
     }
 
+    /// What a token, or one that it extends, holds of a fact.
+    #[must_use]
+    pub fn value(&self, id: TokenId, field: BoundField) -> Option<&ValueRef> {
+        self.value_from(self.tokens.get(id)?, field)
+    }
+
+    /// Everything that a token holds, unless it is gone.
+    pub(crate) fn values_of(&self, id: TokenId) -> Option<TokenValues<'_>> {
+        let token = self.tokens.get(id)?;
+        Some(TokenValues { store: self, token })
+    }
+
+    fn value_from<'s>(&'s self, mut token: &'s Token, field: BoundField) -> Option<&'s ValueRef> {
+        while token.owner_node != field.node {
+            token = self.tokens.get(token.parent?)?;
+        }
+        token.values.get(field.index as usize)?.as_ref()
+    }
+
     /// Return an iterator over all tokens that contain the given fact.
     pub fn tokens_containing(&self, fact_id: FactId) -> impl Iterator<Item = TokenId> + '_ {
         self.fact_to_tokens
@@ -438,7 +498,7 @@ mod tests {
     fn make_token(fact: Option<FactId>, parent: Option<TokenId>, owner_node: NodeId) -> Token {
         Token {
             fact,
-            bindings: BindingSet::new(),
+            values: BoundValues::new(),
             parent,
             owner_node,
         }
@@ -944,7 +1004,7 @@ mod proptests {
                     let fid = fact_ids[fact_idx % fact_ids.len()];
                     let t = Token {
                         fact: Some(fid),
-                        bindings: BindingSet::new(),
+                        values: BoundValues::new(),
                         parent: None,
                         owner_node: NodeId(token_count),
                     };
@@ -962,7 +1022,7 @@ mod proptests {
                         let fid = fact_ids[fact_idx % fact_ids.len()];
                         let t = Token {
                             fact: Some(fid),
-                            bindings: BindingSet::new(),
+                            values: BoundValues::new(),
                             parent: None,
                             owner_node: NodeId(token_count),
                         };
@@ -975,7 +1035,7 @@ mod proptests {
                         let fid = fact_ids[fact_idx % fact_ids.len()];
                         let t = Token {
                             fact: Some(fid),
-                            bindings: BindingSet::new(),
+                            values: BoundValues::new(),
                             parent: Some(parent_id),
                             owner_node: NodeId(token_count),
                         };
@@ -1038,7 +1098,7 @@ mod proptests {
                         let fid = fact_ids[fact_idx % fact_ids.len()];
                         let t = Token {
                             fact: Some(fid),
-                            bindings: BindingSet::new(),
+                            values: BoundValues::new(),
                             parent: None,
                             owner_node: NodeId(token_count),
                         };
@@ -1052,7 +1112,7 @@ mod proptests {
                         if live_vec.is_empty() {
                             let t = Token {
                                 fact: Some(fid),
-                                bindings: BindingSet::new(),
+                                values: BoundValues::new(),
                                 parent: None,
                                 owner_node: NodeId(token_count),
                             };
@@ -1064,7 +1124,7 @@ mod proptests {
                             let parent_id = live_vec[parent_idx % live_vec.len()];
                             let t = Token {
                                 fact: Some(fid),
-                                bindings: BindingSet::new(),
+                                values: BoundValues::new(),
                                 parent: Some(parent_id),
                                 owner_node: NodeId(token_count),
                             };
@@ -1119,7 +1179,7 @@ mod proptests {
                         let fid = fact_ids[fact_idx % fact_ids.len()];
                         let t = Token {
                             fact: Some(fid),
-                            bindings: BindingSet::new(),
+                            values: BoundValues::new(),
                             parent,
                             owner_node: NodeId(token_count),
                         };
@@ -1429,7 +1489,7 @@ mod proptests {
             for i in 0..count {
                 let t = Token {
                     fact: Some(fid),
-                    bindings: BindingSet::new(),
+                    values: BoundValues::new(),
                     parent: None,
                     owner_node: NodeId(i as u32),
                 };
@@ -1459,7 +1519,7 @@ mod proptests {
             for i in 0..count {
                 let id = store.insert(Token {
                     fact: None,
-                    bindings: BindingSet::new(),
+                    values: BoundValues::new(),
                     parent: None,
                     owner_node: NodeId(i as u32),
                 });
@@ -1493,7 +1553,7 @@ mod proptests {
             for (i, &fact_id) in fact_ids.iter().enumerate().take(depth) {
                 let t = Token {
                     fact: Some(fact_id),
-                    bindings: BindingSet::new(),
+                    values: BoundValues::new(),
                     parent: parent_id,
                     owner_node: NodeId(i as u32),
                 };

@@ -19,7 +19,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 
 use crate::alpha::{AlphaEntryType, AlphaMemoryId, SlotIndex};
-use crate::binding::VarId;
+use crate::binding::BoundField;
 use crate::fact::{TemplateId, Timestamp};
 use crate::sequence::SequencePattern;
 use crate::symbol::Symbol;
@@ -57,9 +57,10 @@ pub enum ExpressionToken {
     /// compiler replaces it by one of the next two.
     Variable(Symbol),
     /// What an earlier condition binds, whatever the rule calls it.
-    Bound(VarId),
-    /// The variable that a field of the condition itself binds.
-    Captured(SlotIndex),
+    Bound(BoundField),
+    /// What the condition itself binds: one of its fields, or `None` for the
+    /// address of the fact that it matches.
+    Captured(Option<SlotIndex>),
     /// A global variable, named with its module.
     Global(String),
     /// A variable that a query or loop inside the expression binds, by its place
@@ -166,15 +167,8 @@ impl ExpressionKey {
         Some(Self(tokens))
     }
 
-    /// The variables that conditions of the rule bind.
-    pub(crate) fn variables(&self) -> impl Iterator<Item = Symbol> + '_ {
-        self.0.iter().filter_map(|token| match token {
-            ExpressionToken::Variable(name) => Some(*name),
-            _ => None,
-        })
-    }
-
-    /// Replace these variables, unless one of them is unknown.
+    /// Replace the variables that conditions of the rule bind, unless one of them is
+    /// unknown.
     pub(crate) fn resolve(
         &self,
         mut variable: impl FnMut(Symbol) -> Option<ExpressionToken>,
@@ -191,6 +185,14 @@ impl ExpressionKey {
         self.0.iter().filter_map(|token| match token {
             ExpressionToken::Constant(constant)
             | ExpressionToken::FieldConstant { constant, .. } => Some(constant),
+            _ => None,
+        })
+    }
+
+    /// What the expression reads of earlier conditions.
+    pub(crate) fn bound_fields(&self) -> impl Iterator<Item = BoundField> + '_ {
+        self.0.iter().filter_map(|token| match token {
+            ExpressionToken::Bound(field) => Some(*field),
             _ => None,
         })
     }

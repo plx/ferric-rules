@@ -20,7 +20,6 @@ mod walk;
 mod walk_tests;
 
 use smallvec::SmallVec;
-use std::borrow::Cow;
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 use std::num::NonZeroUsize;
@@ -42,7 +41,7 @@ use crate::alpha::{
 use crate::beta::{
     BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, HostTests, JoinTest, JoinTestType, RuleId,
 };
-use crate::binding::{BindingSet, ValueRef, VarId};
+use crate::binding::{BindingSet, BoundField, BoundSlots, ValueRef};
 use crate::comparison::{ComparisonError, TestOutcome};
 use crate::fact::{Fact, FactBase, FactEntry, FactId, Timestamp};
 use crate::ordered_set::OrderedSet;
@@ -50,7 +49,7 @@ use crate::pattern_network::{PatternNodeId, Place};
 use crate::pattern_walk::{WalkTree, WalkedTest};
 use crate::sequence::{SequencePattern, SplitEvent, SplitView};
 use crate::strategy::ConflictResolutionStrategy;
-use crate::token::{NodeId, Token, TokenId, TokenStore};
+use crate::token::{BoundValues, HeldValues, NodeId, Token, TokenId, TokenStore};
 use crate::value::{AtomKey, FactAddress, Value};
 
 /// A partial match that has reached a match-time condition: a test CE, or a
@@ -72,9 +71,9 @@ pub struct PredicateMatch<'t> {
     /// The fact that a positive pattern adds to this partial match if the
     /// condition passes.
     pub fact: Option<FactId>,
-    /// A copy of the bindings to evaluate with, numbered as the rule does, so the
-    /// host can stay mutably borrowed.
-    pub token: &'t Token,
+    /// Copies of the values that the condition reads, numbered as the rule does, so
+    /// the host can stay mutably borrowed.
+    pub bindings: &'t BindingSet,
 }
 
 /// The owner of a network, its facts and its match-time conditions.
@@ -234,7 +233,7 @@ struct SplitMatch {
     parent: TokenId,
     /// What a join adds to the partial match. A negative or exists node only
     /// needs to know that there is a match, so it gets its first one alone.
-    extension: Option<(BindingSet, SplitLengths)>,
+    extension: Option<(BoundValues, SplitLengths)>,
     /// How many further matches with the same partial match to queue when this
     /// one enters. Zero if there are no more or they are queued already.
     next_batch: usize,
@@ -552,7 +551,7 @@ impl ReteNetwork {
 
         let root_token = Token {
             fact: None,
-            bindings: BindingSet::new(),
+            values: BoundValues::new(),
             parent: None,
             owner_node: root_id,
         };
@@ -639,17 +638,14 @@ impl ReteNetwork {
         }
     }
 
-    /// The match of an activation with its bindings numbered as its rule does. Any
-    /// number of rules can end at the node of the match.
+    /// What the match of an activation binds, numbered as its rule does. Any number of
+    /// rules can end at the node of the match.
     #[must_use]
     #[doc(hidden)]
-    pub fn rule_match(&self, rule: RuleId, token: TokenId) -> Option<Token> {
-        let found = self.token_store.get(token)?;
+    pub fn rule_match(&self, rule: RuleId, token: TokenId) -> Option<BindingSet> {
+        let held = self.token_store.values_of(token)?;
         let variables = self.beta.rule_variables(rule)?;
-        Some(Token {
-            bindings: variables.view(&found.bindings).into_owned(),
-            ..*found
-        })
+        Some(variables.view(|field| held.held(field)))
     }
 
     /// Return whether a rule's retained network nodes have been disabled.
@@ -697,12 +693,8 @@ impl ReteNetwork {
             self.token_store.insert(token)
         };
         if let Some(memory) = self.beta.get_memory_mut(memory) {
-            let bindings = &self
-                .token_store
-                .get(token_id)
-                .expect("stored token must exist")
-                .bindings;
-            memory.insert_indexed(token_id, bindings);
+            let held = |field| self.token_store.value(token_id, field);
+            memory.insert_indexed(token_id, held);
         }
         Some(token_id)
     }
@@ -714,13 +706,12 @@ impl ReteNetwork {
         node: NodeId,
         memory: BetaMemoryId,
         parent: TokenId,
-        bindings: BindingSet,
     ) -> Option<TokenId> {
         self.store_token(
             memory,
             Token {
                 fact: None,
-                bindings,
+                values: BoundValues::new(),
                 parent: Some(parent),
                 owner_node: node,
             },
@@ -985,7 +976,7 @@ impl ReteNetwork {
         crate::snapshot::require_eq!(root_token.owner_node, root_id);
         crate::snapshot::require!(root_token.fact.is_none());
         crate::snapshot::require!(root_token.parent.is_none());
-        crate::snapshot::require_eq!(root_token.bindings.bound_count(), 0);
+        crate::snapshot::require!(root_token.values.is_empty(), "beta root binds something");
 
         for &node in &self.unprimed {
             crate::snapshot::require!(
@@ -1277,12 +1268,12 @@ impl<H: MatchHost> NetworkDrive<H> {
         if self.token_store.get(parent).is_none() {
             return;
         }
-        if let Some((bindings, lengths)) = split.extension {
+        if let Some((values, lengths)) = split.extension {
             if split.next_batch > 0 {
                 let batch = self.next_splits(node, parent, fact_id, &lengths, split.next_batch);
                 self.propagate_splits(node, parent, fact_id, Some(split.arrival), batch);
             }
-            self.emit_join_match(node, parent, fact_id, bindings, Some(lengths));
+            self.emit_join_match(node, parent, fact_id, values, Some(lengths));
         } else if self
             .beta
             .get_node(node)
@@ -1361,9 +1352,9 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let place = self
             .token_store
-            .get(parent)
+            .values_of(parent)
             .zip(self.host.facts().get(fact_id))
-            .and_then(|(parent, entry)| first_split(&entry.fact, parent, tests, sequence))
+            .and_then(|(held, entry)| first_split(&entry.fact, &held, tests, sequence))
             .map(|lengths| self.match_place(*pattern, Some(sequence), &lengths));
         match place {
             Some(place) if place > arriving.place => {
@@ -1497,15 +1488,13 @@ impl<H: MatchHost> NetworkDrive<H> {
             pattern,
             tests,
             bindings,
-            fact_binding,
             sequence,
             ..
         }) = self.beta.get_node(node)
         else {
             return;
         };
-        let fact_binding = *fact_binding;
-        let Some(parent_token) = self.token_store.get(parent) else {
+        let Some(held) = self.token_store.values_of(parent) else {
             return;
         };
         let Some(entry) = self.host.facts().get(fact_id) else {
@@ -1513,9 +1502,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let fact = &entry.fact;
         let Some(sequence) = sequence else {
-            // Ordinary joins reject before copying bindings and copy exactly
-            // once for a successful match, as in the scalar-only network.
-            match check_join(fact, Some(parent_token), tests) {
+            // Ordinary joins reject before copying what they bind.
+            match check_join(fact, &held, tests) {
                 TestOutcome::Pass => {}
                 TestOutcome::Fail => return,
                 TestOutcome::Error => {
@@ -1523,16 +1511,11 @@ impl<H: MatchHost> NetworkDrive<H> {
                     return;
                 }
             }
-            let mut extracted = parent_token.bindings.clone();
-            for &(slot, variable) in bindings.iter() {
-                if let Some(value) = get_slot_value(fact, slot) {
-                    extracted.set(variable, ValueRef::new(value.clone()));
-                }
-            }
-            if let Some((variable, address)) = self.bound_address(fact_binding, fact_id) {
-                extracted.set(variable, address);
-            }
-            self.emit_join_match(node, parent, fact_id, extracted, None);
+            let address = self.bound_address(bindings, fact_id);
+            let values = bound_values(bindings, address.as_ref(), |slot| {
+                get_slot_value(fact, slot)
+            });
+            self.emit_join_match(node, parent, fact_id, values, None);
             return;
         };
         if let Some(accepted) = self.alpha.accepted_splits(*alpha_memory, fact_id) {
@@ -1545,8 +1528,9 @@ impl<H: MatchHost> NetworkDrive<H> {
         let in_turn = self.arrival_at(*pattern, fact_id).is_some()
             && self.beta.patterns.node(*pattern).has_choices();
         let size = if in_turn { 1 } else { SPLIT_BATCH };
-        let parent_bindings = &parent_token.bindings;
-        let first = sequence_matches(fact, parent_bindings, tests, bindings, sequence, None, size);
+        let address = self.bound_address(bindings, fact_id);
+        let binds = (&**bindings, address.as_ref());
+        let first = sequence_matches(fact, &held, tests, binds, sequence, None, size);
         if !first.matches.is_empty() {
             // A parent takes its turn when it arrives, before those that its
             // own matches bring in.
@@ -1568,25 +1552,13 @@ impl<H: MatchHost> NetworkDrive<H> {
         arrival: Option<i64>,
         mut batch: SplitMatches,
     ) {
-        let address = match self.beta.get_node(node) {
-            Some(BetaNode::Join { fact_binding, .. }) => self.bound_address(*fact_binding, fact_id),
-            _ => None,
-        };
         loop {
-            let SplitMatches {
-                mut matches,
-                mut next,
-            } = batch;
-            if let Some((variable, address)) = &address {
-                for (bindings, _) in &mut matches {
-                    bindings.set(*variable, address.clone());
-                }
-            }
+            let SplitMatches { matches, mut next } = batch;
             let Some(last) = matches.len().checked_sub(1) else {
                 return;
             };
             let after = (next > 0).then(|| matches[last].1.clone());
-            for (index, (bindings, lengths)) in matches.into_iter().enumerate() {
+            for (index, (values, lengths)) in matches.into_iter().enumerate() {
                 let coming =
                     arrival.and_then(|arrival| Some((arrival, self.coming_place(node, &lengths)?)));
                 if let Some((arrival, place)) = coming {
@@ -1602,11 +1574,11 @@ impl<H: MatchHost> NetworkDrive<H> {
                         node,
                         arrival,
                         parent,
-                        extension: Some((bindings, lengths)),
+                        extension: Some((values, lengths)),
                         next_batch,
                     });
                 } else if self.token_store.get(parent).is_some() {
-                    self.emit_join_match(node, parent, fact_id, bindings, Some(lengths));
+                    self.emit_join_match(node, parent, fact_id, values, Some(lengths));
                 } else {
                     return;
                 }
@@ -1649,25 +1621,27 @@ impl<H: MatchHost> NetworkDrive<H> {
                 sequence: Some(sequence),
                 ..
             }),
-            Some(parent),
+            Some(held),
             Some(entry),
         ) = (
             self.beta.get_node(node),
-            self.token_store.get(parent),
+            self.token_store.values_of(parent),
             self.host.facts().get(fact_id),
         )
         else {
             return SplitMatches::default();
         };
-        let (fact, parent, after) = (&entry.fact, &parent.bindings, Some(after));
-        sequence_matches(fact, parent, tests, bindings, sequence, after, size)
+        let address = self.bound_address(bindings, fact_id);
+        let binds = (&**bindings, address.as_ref());
+        let after = Some(after);
+        sequence_matches(&entry.fact, &held, tests, binds, sequence, after, size)
     }
 
-    /// What a join with this `fact_binding` binds for a matched fact.
-    fn bound_address(&self, variable: Option<VarId>, fact: FactId) -> Option<(VarId, ValueRef)> {
-        let variable = variable?;
+    /// The address of a matched fact if the join binds it.
+    fn bound_address(&self, bindings: &BoundSlots, fact: FactId) -> Option<ValueRef> {
+        bindings.place(None)?;
         let address = self.host.fact_address(fact)?;
-        Some((variable, ValueRef::new(Value::FactAddress(address))))
+        Some(ValueRef::new(Value::FactAddress(address)))
     }
 
     /// Extend a partial match with a match that has passed the join tests, unless
@@ -1677,7 +1651,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         node: NodeId,
         parent: TokenId,
         fact_id: FactId,
-        bindings: BindingSet,
+        values: BoundValues,
         lengths: Option<SmallVec<[usize; 2]>>,
     ) {
         let Some(BetaNode::Join {
@@ -1690,25 +1664,25 @@ impl<H: MatchHost> NetworkDrive<H> {
             return;
         };
         let (memory, children, host_tests) = (*memory, children.clone(), host_tests.clone());
-        let token = Token {
-            fact: Some(fact_id),
-            bindings,
-            parent: Some(parent),
-            owner_node: node,
-        };
         if let Some(tests) = &host_tests {
-            let outcome = self.run_host_tests(tests, node, parent, Some(fact_id), &token);
+            let outcome = self.run_host_tests(tests, node, parent, Some(fact_id), &values);
             if !outcome.passed() {
                 return;
             }
         }
+        let token = Token {
+            fact: Some(fact_id),
+            values,
+            parent: Some(parent),
+            owner_node: node,
+        };
         if let Some(token_id) = self.store_token(memory, token, lengths) {
             self.propagate_token(token_id, &children);
         }
     }
 
-    /// Let the host evaluate the tests of a node on a partial match: `parent`,
-    /// with the fact that a positive pattern adds, and the bindings of `token`.
+    /// Let the host evaluate the tests of a node on a partial match: `parent`, with the
+    /// fact that a positive pattern adds, and the values that the node itself binds.
     /// Kept out of line so that its locals do not take native stack below every
     /// propagation step.
     #[inline(never)]
@@ -1718,23 +1692,22 @@ impl<H: MatchHost> NetworkDrive<H> {
         node: NodeId,
         parent: TokenId,
         fact: Option<FactId>,
-        token: &Token,
+        own: &[Option<ValueRef>],
     ) -> TestOutcome {
         // The rules that share the node have the same tests.
         let Some(owner) = tests.owners.first() else {
             return TestOutcome::Fail;
         };
-        let renumbered;
-        let token = match owner.variables.view(&token.bindings) {
-            Cow::Borrowed(_) => token,
-            Cow::Owned(bindings) => {
-                renumbered = Token {
-                    bindings,
-                    ..Token::clone(token)
-                };
-                &renumbered
-            }
+        let Some(held) = self.token_store.values_of(parent) else {
+            return TestOutcome::Fail;
         };
+        let bindings = owner.variables.view(|field| {
+            if field.node == node {
+                own.get(field.index as usize)?.as_ref()
+            } else {
+                held.held(field)
+            }
+        });
         for &condition_index in &owner.conditions {
             let outcome = self.host.test(PredicateMatch {
                 rule: owner.rule,
@@ -1743,7 +1716,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 parent_token: Some(parent),
                 walked: None,
                 fact,
-                token,
+                bindings: &bindings,
             });
             if !outcome.passed() {
                 return outcome;
@@ -1770,7 +1743,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         else {
             return;
         };
-        let Some(parent_token) = self.token_store.get(parent_token_id) else {
+        let Some(held) = self.token_store.values_of(parent_token_id) else {
             return;
         };
         let Some(alpha_memory) = self.alpha.get_memory(*alpha_memory) else {
@@ -1779,7 +1752,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let mut fact_ids = collect_candidate_facts(
             alpha_memory,
             indexable_tests(tests, sequence.as_deref()),
-            &parent_token.bindings,
+            &held,
         );
         self.hide_unmatched(*pattern, &mut fact_ids);
         for fact_id in fact_ids {
@@ -1819,11 +1792,9 @@ impl<H: MatchHost> NetworkDrive<H> {
             _ => return,
         };
 
-        // Get parent token for join test evaluation
-        let Some(parent_token) = self.token_store.get(parent_token_id) else {
+        let Some(held) = self.token_store.values_of(parent_token_id) else {
             return;
         };
-        let parent_bindings = parent_token.bindings.clone();
 
         // Check candidate facts in the alpha memory for matches (indexed when possible)
         let Some(alpha_memory) = self.alpha.get_memory(alpha_memory_id) else {
@@ -1832,7 +1803,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let mut fact_ids = collect_candidate_facts(
             alpha_memory,
             indexable_tests(&tests, sequence.as_deref()),
-            &parent_bindings,
+            &held,
         );
 
         self.hide_unmatched(pattern, &mut fact_ids);
@@ -1844,12 +1815,12 @@ impl<H: MatchHost> NetworkDrive<H> {
             };
             let fact = &fact_entry.fact;
 
-            // Re-get parent token (it shouldn't change, but be safe with borrows)
-            let Some(parent_token) = self.token_store.get(parent_token_id) else {
+            // Deferring a match can change the network, but not the partial match.
+            let Some(held) = self.token_store.values_of(parent_token_id) else {
                 return;
             };
 
-            if evaluate_pattern(fact, parent_token, &tests, sequence.as_deref())
+            if evaluate_pattern(fact, &held, &tests, sequence.as_deref())
                 && !self.defer_first_split(neg_node_id, parent_token_id, fact_id)
             {
                 blocking_facts.push(fact_id);
@@ -1915,8 +1886,8 @@ impl<H: MatchHost> NetworkDrive<H> {
             .iter()
             .copied()
             .filter(|&parent| {
-                self.token_store.get(parent).is_some_and(|parent| {
-                    evaluate_pattern(&entry.fact, parent, tests, sequence.as_deref())
+                self.token_store.values_of(parent).is_some_and(|held| {
+                    evaluate_pattern(&entry.fact, &held, tests, sequence.as_deref())
                 })
             })
             .collect()
@@ -2068,16 +2039,16 @@ impl<H: MatchHost> NetworkDrive<H> {
         });
         let lengths = sequence
             .as_deref()
-            .zip(self.token_store.get(parent))
-            .and_then(|(sequence, parent)| {
+            .zip(self.token_store.values_of(parent))
+            .and_then(|(sequence, held)| {
                 let Some(splits) = accepted else {
-                    return first_split(fact, parent, tests, sequence);
+                    return first_split(fact, &held, tests, sequence);
                 };
                 let outcome = |lengths: &SplitLengths| {
                     sequence
                         .project(fact, lengths)
                         .map_or(TestOutcome::Fail, |split| {
-                            check_split_join(&split, &parent.bindings, tests)
+                            check_split_join(&split, &held, tests)
                         })
                 };
                 // An error blocks like a match, but supports only where no
@@ -2144,10 +2115,7 @@ impl<H: MatchHost> NetworkDrive<H> {
 
     /// Evaluate the test CEs after a negated or existential condition.
     fn test_passing(&mut self, tests: &HostTests, node: NodeId, parent: TokenId) -> TestOutcome {
-        let Some(token) = self.token_store.get(parent).cloned() else {
-            return TestOutcome::Fail;
-        };
-        self.run_host_tests(tests, node, parent, None, &token)
+        self.run_host_tests(tests, node, parent, None, &[])
     }
 
     /// Whether tests have the same outcome whenever they are evaluated.
@@ -2176,11 +2144,10 @@ impl<H: MatchHost> NetworkDrive<H> {
             return;
         };
         let (memory, children) = (*memory, children.clone());
-        let Some(token) = self.token_store.get(parent) else {
+        if self.token_store.get(parent).is_none() {
             return;
-        };
-        let bindings = token.bindings.clone();
-        let Some(passed) = self.store_passthrough(node, memory, parent, bindings) else {
+        }
+        let Some(passed) = self.store_passthrough(node, memory, parent) else {
             return;
         };
         match self.beta.get_node(node) {
@@ -2210,7 +2177,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// Remove parent bookkeeping only from children of the token's owner.
     /// Other nodes cannot track this token as their left parent. This cleanup
     /// has no propagation side effects; NCC result retraction is handled separately.
-    fn cleanup_negative_memories_for_token(&mut self, token_id: TokenId, token: &Token) {
+    fn cleanup_negative_memories_for_token(&mut self, token_id: TokenId, owner_node: NodeId) {
         if self.beta.neg_memories.is_empty()
             && self.beta.ncc_memories.is_empty()
             && self.beta.exists_memories.is_empty()
@@ -2220,7 +2187,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let limited = self.partial_match_limit.is_some();
         let Some(children) = self
             .beta
-            .get_node(token.owner_node)
+            .get_node(owner_node)
             .and_then(BetaNode::child_nodes)
             .cloned()
         else {
@@ -2246,7 +2213,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                     ..
                 }) => {
                     let memory = *ncc_memory;
-                    let key = ncc::group_key(&token.bindings, correlated);
+                    let key = ncc::group_key(&self.token_store, token_id, correlated);
                     if let Some(memory) = self.beta.get_ncc_memory_mut(memory) {
                         let listed = limited && memory.has_entered(token_id);
                         memory.remove_parent(&key, token_id);
@@ -2300,11 +2267,9 @@ impl<H: MatchHost> NetworkDrive<H> {
             _ => return,
         };
 
-        // Get parent token for join test evaluation
-        let Some(parent_token) = self.token_store.get(parent_token_id) else {
+        let Some(held) = self.token_store.values_of(parent_token_id) else {
             return;
         };
-        let parent_bindings = parent_token.bindings.clone();
 
         // Check candidate facts in the alpha memory for support (indexed when possible)
         let Some(alpha_memory) = self.alpha.get_memory(alpha_memory_id) else {
@@ -2313,7 +2278,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let mut fact_ids = collect_candidate_facts(
             alpha_memory,
             indexable_tests(&tests, sequence.as_deref()),
-            &parent_bindings,
+            &held,
         );
 
         self.hide_unmatched(pattern, &mut fact_ids);
@@ -2325,12 +2290,12 @@ impl<H: MatchHost> NetworkDrive<H> {
             };
             let fact = &fact_entry.fact;
 
-            // Re-get parent token (for borrow checker safety)
-            let Some(parent_token) = self.token_store.get(parent_token_id) else {
+            // Deferring a match can change the network, but not the partial match.
+            let Some(held) = self.token_store.values_of(parent_token_id) else {
                 return;
             };
 
-            if evaluate_pattern(fact, parent_token, &tests, sequence.as_deref())
+            if evaluate_pattern(fact, &held, &tests, sequence.as_deref())
                 && !self.defer_first_split(exists_node_id, parent_token_id, fact_id)
             {
                 supporting_facts.push(fact_id);
@@ -2471,14 +2436,14 @@ impl<H: MatchHost> NetworkDrive<H> {
             return None;
         };
         let (memory, children, host_tests) = (*memory, children.clone(), host_tests.clone());
-        let token = self.token_store.get(parent_token)?.clone();
+        self.token_store.get(parent_token)?;
         if let Some(tests) = &host_tests {
-            let outcome = self.run_host_tests(tests, node, parent_token, None, &token);
+            let outcome = self.run_host_tests(tests, node, parent_token, None, &[]);
             if !outcome.passed() {
                 return None;
             }
         }
-        let passed = self.store_passthrough(node, memory, parent_token, token.bindings)?;
+        let passed = self.store_passthrough(node, memory, parent_token)?;
         Some((passed, children))
     }
 
@@ -2584,13 +2549,13 @@ const INDEX_SCAN_THRESHOLD: usize = 16;
 
 pub(crate) fn collect_candidate_facts(
     alpha_memory: &AlphaMemory,
-    mut index_tests: impl Iterator<Item = (SlotIndex, VarId)>,
-    parent_bindings: &BindingSet,
+    mut index_tests: impl Iterator<Item = (SlotIndex, BoundField)>,
+    parent: &impl HeldValues,
 ) -> SmallVec<[FactId; 8]> {
     if alpha_memory.len() >= INDEX_SCAN_THRESHOLD {
         if let Some((alpha_slot, beta_var)) = index_tests.next() {
             if alpha_memory.is_slot_indexed(alpha_slot) {
-                if let Some(bound_value) = parent_bindings.get(beta_var) {
+                if let Some(bound_value) = parent.held(beta_var) {
                     if let Some(key) = AtomKey::from_value(bound_value) {
                         return alpha_memory
                             .lookup_by_slot(alpha_slot, &key)
@@ -2612,7 +2577,7 @@ pub(crate) fn collect_candidate_facts(
 /// O(1) hash lookup instead of scanning all parent tokens.
 fn collect_candidate_parent_tokens(
     parent_memory: &BetaMemory,
-    mut index_tests: impl Iterator<Item = (SlotIndex, VarId)>,
+    mut index_tests: impl Iterator<Item = (SlotIndex, BoundField)>,
     fact: &Fact,
 ) -> SmallVec<[TokenId; 8]> {
     if parent_memory.len() >= INDEX_SCAN_THRESHOLD {
@@ -2633,35 +2598,29 @@ fn collect_candidate_parent_tokens(
 }
 
 /// Returns `true` if all tests pass, `false` otherwise.
-///
-/// If `token` is `None`, treats this as a root-level match (no bindings to check).
-pub(crate) fn evaluate_join(fact: &Fact, token: Option<&Token>, tests: &[JoinTest]) -> bool {
-    check_join(fact, token, tests).passed()
+pub(crate) fn evaluate_join(fact: &Fact, parent: &impl HeldValues, tests: &[JoinTest]) -> bool {
+    check_join(fact, parent, tests).passed()
 }
 
 /// Evaluate join tests as [`evaluate_join`] does, telling an error from a test
 /// that fails.
-pub(crate) fn check_join(fact: &Fact, token: Option<&Token>, tests: &[JoinTest]) -> TestOutcome {
-    check_join_fields(
-        |slot| get_slot_value(fact, slot),
-        token.map(|token| &token.bindings),
-        tests,
-    )
+pub(crate) fn check_join(fact: &Fact, parent: &impl HeldValues, tests: &[JoinTest]) -> TestOutcome {
+    check_join_fields(|slot| get_slot_value(fact, slot), parent, tests)
 }
 
 /// Join tests against fields read through `field`, such as a split view.
 pub(crate) fn evaluate_join_fields<'v>(
     field: impl Fn(SlotIndex) -> Option<&'v Value>,
-    bindings: Option<&BindingSet>,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
 ) -> bool {
-    check_join_fields(field, bindings, tests).passed()
+    check_join_fields(field, parent, tests).passed()
 }
 
 /// The outcome of the first join test that does not pass.
 fn check_join_fields<'v>(
     field: impl Fn(SlotIndex) -> Option<&'v Value>,
-    bindings: Option<&BindingSet>,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
 ) -> TestOutcome {
     for test in tests {
@@ -2669,7 +2628,7 @@ fn check_join_fields<'v>(
             return TestOutcome::Fail;
         };
 
-        let Some(token_value) = bindings.and_then(|bindings| bindings.get(test.beta_var)) else {
+        let Some(token_value) = parent.held(test.beta_var) else {
             return TestOutcome::Fail;
         };
 
@@ -2691,7 +2650,7 @@ fn check_join_fields<'v>(
     TestOutcome::Pass
 }
 
-/// Equality keys as physical fact selectors paired with their beta variables.
+/// Equality keys as physical fact selectors paired with what they are compared with.
 /// In a sequence pattern only fields with a fixed physical position qualify:
 /// ordered single fields before the first capture and scalar template slots
 /// (see `SequencePattern::physical_selector`). Captures and shifted fields
@@ -2701,7 +2660,7 @@ fn check_join_fields<'v>(
 pub(crate) fn indexable_tests<'a>(
     tests: &'a [JoinTest],
     sequence: Option<&'a SequencePattern>,
-) -> impl Iterator<Item = (SlotIndex, VarId)> + 'a {
+) -> impl Iterator<Item = (SlotIndex, BoundField)> + 'a {
     let certain = tests.iter().take_while(|test| !test.test_type.can_err());
     certain.filter_map(move |test| {
         if test.test_type != JoinTestType::Equal {
@@ -2714,23 +2673,23 @@ pub(crate) fn indexable_tests<'a>(
     })
 }
 
-/// Whether `fact` matches `token` through the join tests, or through some
+/// Whether `fact` matches `parent` through the join tests, or through some
 /// split when the pattern has a sequence plan. Inlined so that the scans of
 /// negative and exists nodes over scalar patterns stay a direct join test.
 #[inline]
 pub(crate) fn evaluate_pattern(
     fact: &Fact,
-    token: &Token,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
     sequence: Option<&SequencePattern>,
 ) -> bool {
     match sequence {
-        Some(sequence) => any_split_matches(fact, token, tests, sequence),
-        None => evaluate_join(fact, Some(token), tests),
+        Some(sequence) => any_split_matches(fact, parent, tests, sequence),
+        None => evaluate_join(fact, parent, tests),
     }
 }
 
-/// Join predicates read one logical field and an immutable parent binding.
+/// Join predicates read one logical field and an immutable value of the parent.
 /// Select the tests of fields placed since the previous readiness boundary; the
 /// complete fallback includes invalid selectors, so that they still fail.
 #[inline]
@@ -2753,11 +2712,11 @@ fn sequence_join_prefix_matches(
     split: &SplitView<'_>,
     checked: usize,
     complete: bool,
-    bindings: &BindingSet,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
 ) -> bool {
     ready_join_tests(split, checked, complete, tests)
-        .all(|test| split_join_test_matches(split, bindings, test))
+        .all(|test| split_join_test_matches(split, parent, test))
 }
 
 /// Whether one ready join test accepts a split. Snapshot validation prunes with
@@ -2765,67 +2724,63 @@ fn sequence_join_prefix_matches(
 #[inline]
 pub(crate) fn split_join_test_matches(
     split: &SplitView<'_>,
-    bindings: &BindingSet,
+    parent: &impl HeldValues,
     test: &JoinTest,
 ) -> bool {
-    check_split_join_test(split, bindings, test).passed()
+    check_split_join_test(split, parent, test).passed()
 }
 
 /// Evaluate join tests on a split up to the first one that does not pass.
 pub(crate) fn check_split_join(
     split: &SplitView<'_>,
-    bindings: &BindingSet,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
 ) -> TestOutcome {
     tests
         .iter()
-        .map(|test| check_split_join_test(split, bindings, test))
+        .map(|test| check_split_join_test(split, parent, test))
         .find(|outcome| !outcome.passed())
         .unwrap_or(TestOutcome::Pass)
 }
 
 fn check_split_join_test(
     split: &SplitView<'_>,
-    bindings: &BindingSet,
+    parent: &impl HeldValues,
     test: &JoinTest,
 ) -> TestOutcome {
     // Compare a capture in place: copying every candidate capture would
     // make a search that later rejects the split quadratic in its length.
     if let Some(values) = split.capture(test.alpha_slot) {
-        return bindings
-            .get(test.beta_var)
+        return parent
+            .held(test.beta_var)
             .map_or(TestOutcome::Fail, |token| {
                 check_capture_join(values, token, test.test_type)
             });
     }
-    check_join_fields(
-        |slot| split.get(slot),
-        Some(bindings),
-        std::slice::from_ref(test),
-    )
+    check_join_fields(|slot| split.get(slot), parent, std::slice::from_ref(test))
 }
 
 #[inline(never)]
 fn any_split_matches(
     fact: &Fact,
-    token: &Token,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
     sequence: &SequencePattern,
 ) -> bool {
-    first_split(fact, token, tests, sequence).is_some()
+    first_split(fact, parent, tests, sequence).is_some()
 }
 
-/// The capture lengths of the first split of `fact` that matches `token`.
+/// The capture lengths of the first split of `fact` that matches `parent`.
 fn first_split(
     fact: &Fact,
-    token: &Token,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
     sequence: &SequencePattern,
 ) -> Option<SplitLengths> {
     match sequence.search_with_prefix(
         fact,
         &mut |split, checked, complete| {
-            sequence_join_prefix_matches(split, checked, complete, &token.bindings, tests)
+            sequence_join_prefix_matches(split, checked, complete, parent, tests)
         },
         &mut |event| match event {
             SplitEvent::Match(split) => ControlFlow::Break(split.lengths.clone()),
@@ -2840,30 +2795,43 @@ fn first_split(
 /// Whether a candidate split passes the plan's constant tests and the join tests.
 pub(crate) fn split_matches(
     split: &SplitView<'_>,
-    parent_bindings: &BindingSet,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
     sequence: &SequencePattern,
 ) -> bool {
-    sequence.accepts(split)
-        && evaluate_join_fields(|slot| split.get(slot), Some(parent_bindings), tests)
+    sequence.accepts(split) && evaluate_join_fields(|slot| split.get(slot), parent, tests)
+}
+
+/// What a node binds of a match, whose address it only needs if it binds that.
+pub(crate) fn bound_values<'v>(
+    bindings: &BoundSlots,
+    address: Option<&ValueRef>,
+    field: impl Fn(SlotIndex) -> Option<&'v Value>,
+) -> BoundValues {
+    let value = |slot| match slot {
+        Some(slot) => Some(ValueRef::new(field(slot)?.clone())),
+        None => address.cloned(),
+    };
+    bindings.iter().map(value).collect()
 }
 
 /// Some of the splits of a fact that match.
 #[derive(Default)]
 struct SplitMatches {
-    /// Bindings and capture lengths, in the order of the search.
-    matches: SmallVec<[(BindingSet, SplitLengths); 2]>,
+    /// What the join binds and capture lengths, in the order of the search.
+    matches: SmallVec<[(BoundValues, SplitLengths); 2]>,
     /// How many to ask for next, or zero if the search found all.
     next: usize,
 }
 
 /// Up to `size` of the splits of `fact` that match, behind the match with the
-/// capture lengths `after`.
+/// capture lengths `after`. `binds` is what the join binds, and the address of the fact
+/// if that is among it.
 fn sequence_matches(
     fact: &Fact,
-    parent_bindings: &BindingSet,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
-    bindings: &[(SlotIndex, VarId)],
+    binds: (&BoundSlots, Option<&ValueRef>),
     sequence: &SequencePattern,
     after: Option<&[usize]>,
     size: usize,
@@ -2873,17 +2841,12 @@ fn sequence_matches(
         fact,
         after,
         &mut |split, checked, complete| {
-            sequence_join_prefix_matches(split, checked, complete, parent_bindings, tests)
+            sequence_join_prefix_matches(split, checked, complete, parent, tests)
         },
         &mut |event| {
             if let SplitEvent::Match(split) = event {
-                let mut extracted = parent_bindings.clone();
-                for &(slot, variable) in bindings {
-                    if let Some(value) = split.get(slot) {
-                        extracted.set(variable, ValueRef::new(value.clone()));
-                    }
-                }
-                matches.push((extracted, split.lengths.clone()));
+                let values = bound_values(binds.0, binds.1, |slot| split.get(slot));
+                matches.push((values, split.lengths.clone()));
                 if matches.len() >= size {
                     return ControlFlow::Break(());
                 }
@@ -2952,6 +2915,7 @@ mod tests {
     use super::*;
     use crate::alpha::{AlphaEntryType, ConstantTest, ConstantTestType, SlotIndex};
     use crate::beta::{RuleId, Salience};
+    use crate::binding::field;
     use crate::comparison::{Comparison, ComparisonOp};
     use crate::string::FerricString;
     use crate::symbol::{Symbol, SymbolTable};
@@ -2986,7 +2950,7 @@ mod tests {
         assert_eq!(root_token.owner_node, root);
         assert!(root_token.fact.is_none());
         assert!(root_token.parent.is_none());
-        assert_eq!(root_token.bindings.bound_count(), 0);
+        assert!(root_token.values.is_empty());
     }
 
     #[test]
@@ -3447,8 +3411,6 @@ mod tests {
 
     #[test]
     fn two_pattern_rule_with_variable_binding() {
-        use crate::binding::VarId;
-
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
@@ -3482,11 +3444,14 @@ mod tests {
         let root_id = rete.beta.root_id();
 
         // Join1: match (person ?x) — bind ?x from field 0
-        let var_x = VarId(0);
-        let join1_bindings = vec![(SlotIndex::Ordered(0), var_x)];
+        let join1_bindings = vec![SlotIndex::Ordered(0)];
         let (join1_id, _join1_mem_id) =
             rete.beta
                 .create_join_node(root_id, alpha_mem1, vec![], join1_bindings);
+        let var_x = BoundField {
+            node: join1_id,
+            index: 0,
+        };
 
         // Join2: match (age ?x 30) — test that age's field 0 equals ?x
         let join2_tests = vec![JoinTest {
@@ -3561,8 +3526,6 @@ mod tests {
 
     #[test]
     fn join_test_greater_than_filters_numeric_matches() {
-        use crate::binding::VarId;
-
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
@@ -3580,13 +3543,13 @@ mod tests {
         let value_alpha = rete.alpha.create_memory(value_entry);
 
         let root = rete.beta.root_id();
-        let var_x = VarId(0);
-        let (join1, _) = rete.beta.create_join_node(
-            root,
-            threshold_alpha,
-            vec![],
-            vec![(SlotIndex::Ordered(0), var_x)],
-        );
+        let (join1, _) =
+            rete.beta
+                .create_join_node(root, threshold_alpha, vec![], vec![SlotIndex::Ordered(0)]);
+        let var_x = BoundField {
+            node: join1,
+            index: 0,
+        };
         let (join2, _) = rete.beta.create_join_node(
             join1,
             value_alpha,
@@ -3618,8 +3581,6 @@ mod tests {
 
     #[test]
     fn join_test_equal_offset_matches_shifted_value() {
-        use crate::binding::VarId;
-
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
@@ -3637,13 +3598,13 @@ mod tests {
         let target_alpha = rete.alpha.create_memory(target_entry);
 
         let root = rete.beta.root_id();
-        let var_x = VarId(0);
-        let (join1, _) = rete.beta.create_join_node(
-            root,
-            base_alpha,
-            vec![],
-            vec![(SlotIndex::Ordered(0), var_x)],
-        );
+        let (join1, _) =
+            rete.beta
+                .create_join_node(root, base_alpha, vec![], vec![SlotIndex::Ordered(0)]);
+        let var_x = BoundField {
+            node: join1,
+            index: 0,
+        };
         let (join2, _) = rete.beta.create_join_node(
             join1,
             target_alpha,
@@ -3675,8 +3636,6 @@ mod tests {
 
     #[test]
     fn left_activation_with_reverse_assertion_order() {
-        use crate::binding::VarId;
-
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
@@ -3706,11 +3665,14 @@ mod tests {
         // Beta network:
         let root_id = rete.beta.root_id();
 
-        let var_x = VarId(0);
-        let join1_bindings = vec![(SlotIndex::Ordered(0), var_x)];
+        let join1_bindings = vec![SlotIndex::Ordered(0)];
         let (join1_id, _join1_mem_id) =
             rete.beta
                 .create_join_node(root_id, alpha_mem1, vec![], join1_bindings);
+        let var_x = BoundField {
+            node: join1_id,
+            index: 0,
+        };
 
         let join2_tests = vec![JoinTest {
             alpha_slot: SlotIndex::Ordered(0),
@@ -3756,8 +3718,6 @@ mod tests {
 
     #[test]
     fn binding_extraction_stores_correct_values() {
-        use crate::binding::VarId;
-
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
@@ -3774,15 +3734,18 @@ mod tests {
 
         let root_id = rete.beta.root_id();
 
-        let var_x = VarId(0);
-        let var_y = VarId(1);
-        let join1_bindings = vec![
-            (SlotIndex::Ordered(0), var_x),
-            (SlotIndex::Ordered(1), var_y),
-        ];
+        let join1_bindings = vec![SlotIndex::Ordered(0), SlotIndex::Ordered(1)];
         let (join1_id, join1_mem_id) =
             rete.beta
                 .create_join_node(root_id, alpha_mem1, vec![], join1_bindings);
+        let var_x = BoundField {
+            node: join1_id,
+            index: 0,
+        };
+        let var_y = BoundField {
+            node: join1_id,
+            index: 1,
+        };
 
         let rule_id = RuleId(1);
         let _terminal_id = rete
@@ -3804,11 +3767,16 @@ mod tests {
         assert_eq!(join1_memory.len(), 1);
 
         let token_id = join1_memory.iter().next().expect("Token exists");
-        let token = rete.token_store.get(token_id).expect("Token should exist");
 
         // Verify bindings
-        let x_binding = token.bindings.get(var_x).expect("?x should be bound");
-        let y_binding = token.bindings.get(var_y).expect("?y should be bound");
+        let x_binding = rete
+            .token_store
+            .value(token_id, var_x)
+            .expect("?x should be bound");
+        let y_binding = rete
+            .token_store
+            .value(token_id, var_y)
+            .expect("?y should be bound");
 
         assert!(
             matches!(**x_binding, Value::Symbol(_)),
@@ -3819,8 +3787,6 @@ mod tests {
 
     #[test]
     fn retraction_with_variable_bindings() {
-        use crate::binding::VarId;
-
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
@@ -3848,11 +3814,14 @@ mod tests {
 
         let root_id = rete.beta.root_id();
 
-        let var_x = VarId(0);
-        let join1_bindings = vec![(SlotIndex::Ordered(0), var_x)];
+        let join1_bindings = vec![SlotIndex::Ordered(0)];
         let (join1_id, _join1_mem_id) =
             rete.beta
                 .create_join_node(root_id, alpha_mem1, vec![], join1_bindings);
+        let var_x = BoundField {
+            node: join1_id,
+            index: 0,
+        };
 
         let join2_tests = vec![JoinTest {
             alpha_slot: SlotIndex::Ordered(0),
@@ -4242,13 +4211,13 @@ mod tests {
         let root = rete.beta.root_id();
 
         // Join node for (item ?x): binds ?x from slot 0
-        let var_x = VarId(0);
-        let (join_id, _) = rete.beta.create_join_node(
-            root,
-            item_alpha,
-            vec![],
-            vec![(SlotIndex::Ordered(0), var_x)],
-        );
+        let (join_id, _) =
+            rete.beta
+                .create_join_node(root, item_alpha, vec![], vec![SlotIndex::Ordered(0)]);
+        let var_x = BoundField {
+            node: join_id,
+            index: 0,
+        };
 
         // Negative node for (not (exclude ?x)): tests ?x = slot 0
         let neg_tests = vec![JoinTest {
@@ -5298,9 +5267,7 @@ mod tests {
             matching_count in 1usize..5usize,
             nonmatching_count in 1usize..5usize,
         ) {
-            use crate::binding::VarId;
-
-            let mut rete = ReteNetwork::new();
+                let mut rete = ReteNetwork::new();
             let mut fact_base = FactBase::new();
             let mut symbol_table = SymbolTable::new();
 
@@ -5319,13 +5286,16 @@ mod tests {
             let target_alpha = rete.alpha.create_memory(target_entry);
 
             let root = rete.beta.root_id();
-            let var_x = VarId(0);
             let (join1, _) = rete.beta.create_join_node(
                 root,
                 base_alpha,
                 vec![],
-                vec![(SlotIndex::Ordered(0), var_x)],
+                vec![SlotIndex::Ordered(0)],
             );
+            let var_x = BoundField {
+                node: join1,
+                index: 0,
+            };
             let (join2, _) = rete.beta.create_join_node(
                 join1,
                 target_alpha,
@@ -5385,9 +5355,7 @@ mod tests {
         fn beta_var_indices_empty_after_full_retraction(
             n_facts in 1..20_usize,
         ) {
-            use crate::binding::VarId;
-
-            let mut symbol_table = SymbolTable::new();
+                let mut symbol_table = SymbolTable::new();
             let mut fact_base = FactBase::new();
             let mut rete = ReteNetwork::new();
 
@@ -5405,14 +5373,17 @@ mod tests {
             let b_mem = rete.alpha.create_memory(b_entry);
 
             // Join node 1: matches (a ?x) — parent is root
-            let var_x = VarId(0);
             let root = rete.beta.root_id();
             let (join1, join1_mem_id) = rete.beta.create_join_node(
                 root,
                 a_mem,
                 vec![],
-                vec![(SlotIndex::Ordered(0), var_x)],
+                vec![SlotIndex::Ordered(0)],
             );
+            let var_x = BoundField {
+                node: join1,
+                index: 0,
+            };
 
             // Request var index on join1's memory for var_x
             // (this simulates what the compiler does for the child join's equality test)
@@ -5630,13 +5601,13 @@ mod tests {
         let target_alpha = rete.alpha.create_memory(target_entry);
 
         let root = rete.beta.root_id();
-        let var_x = VarId(0);
-        let (join1, _) = rete.beta.create_join_node(
-            root,
-            base_alpha,
-            vec![],
-            vec![(SlotIndex::Ordered(0), var_x)],
-        );
+        let (join1, _) =
+            rete.beta
+                .create_join_node(root, base_alpha, vec![], vec![SlotIndex::Ordered(0)]);
+        let var_x = BoundField {
+            node: join1,
+            index: 0,
+        };
         let (join2, _) = rete.beta.create_join_node(
             join1,
             target_alpha,
@@ -5991,6 +5962,15 @@ mod tests {
             .unwrap()
     }
 
+    /// What the join before this one binds.
+    fn prefix_variable(rete: &ReteNetwork, join: NodeId) -> BoundField {
+        let parent = rete.beta.get_node(join).and_then(BetaNode::parent_node);
+        BoundField {
+            node: parent.unwrap(),
+            index: 0,
+        }
+    }
+
     fn prefix_left_candidates(
         rete: &ReteNetwork,
         join: NodeId,
@@ -6008,7 +5988,7 @@ mod tests {
         collect_candidate_facts(
             rete.alpha.get_memory(*alpha_memory).unwrap(),
             indexable_tests(tests, sequence.as_deref()),
-            &rete.token_store.get(parent).unwrap().bindings,
+            &rete.token_store.values_of(parent).unwrap(),
         )
     }
 
@@ -6050,7 +6030,7 @@ mod tests {
                 let mut fixture = PrefixIndexFixture::new(prefix);
                 let result = fixture.compile_pair();
                 let join = prefix_join(&fixture.rete, &result);
-                let variable = result.var_map.lookup(fixture.variable).unwrap();
+                let variable = prefix_variable(&fixture.rete, join);
                 assert!(fixture
                     .rete
                     .alpha
@@ -6128,7 +6108,7 @@ mod tests {
         };
         assert_eq!(*parent, prefix_join(&fixture.rete, &key_seed));
         assert_eq!(prefix_parent_memory(&fixture.rete, join).len(), 24);
-        let variable = result.var_map.lookup(fixture.variable).unwrap();
+        let variable = prefix_variable(&fixture.rete, join);
         assert!(prefix_parent_memory(&fixture.rete, join).is_var_indexed(variable));
         assert!(fixture
             .rete
@@ -6171,10 +6151,7 @@ mod tests {
         assert_eq!(tests[0].alpha_slot, SlotIndex::Ordered(2));
         assert_eq!(
             indexable_tests(tests, sequence.as_deref()).collect::<Vec<_>>(),
-            vec![(
-                SlotIndex::Ordered(0),
-                result.var_map.lookup(fixture.variable).unwrap()
-            )]
+            vec![(SlotIndex::Ordered(0), prefix_variable(&fixture.rete, join))]
         );
         let memory = fixture
             .rete
@@ -6306,17 +6283,17 @@ mod tests {
         let tests = [
             JoinTest {
                 alpha_slot: SlotIndex::Ordered(0),
-                beta_var: VarId(0),
+                beta_var: field(0),
                 test_type: JoinTestType::NotEqual,
             },
             JoinTest {
                 alpha_slot: SlotIndex::Ordered(1),
-                beta_var: VarId(1),
+                beta_var: field(1),
                 test_type: JoinTestType::Equal,
             },
             JoinTest {
                 alpha_slot: SlotIndex::Ordered(2),
-                beta_var: VarId(2),
+                beta_var: field(2),
                 test_type: JoinTestType::Equal,
             },
         ];
@@ -6335,8 +6312,8 @@ mod tests {
         assert_eq!(
             indexable_tests(&tests, None).collect::<Vec<_>>(),
             vec![
-                (SlotIndex::Ordered(1), VarId(1)),
-                (SlotIndex::Ordered(2), VarId(2)),
+                (SlotIndex::Ordered(1), field(1)),
+                (SlotIndex::Ordered(2), field(2)),
             ]
         );
     }
@@ -6353,7 +6330,7 @@ mod tests {
         sequence.validate().unwrap();
         let tests = [JoinTest {
             alpha_slot: SlotIndex::Template(0),
-            beta_var: VarId(0),
+            beta_var: field(0),
             test_type: JoinTestType::Equal,
         }];
 
@@ -6361,7 +6338,7 @@ mod tests {
         assert!(indexable_tests(&tests, Some(&sequence)).next().is_none());
         assert_eq!(
             indexable_tests(&tests, None).collect::<Vec<_>>(),
-            vec![(SlotIndex::Template(0), VarId(0))]
+            vec![(SlotIndex::Template(0), field(0))]
         );
     }
 
@@ -6387,7 +6364,7 @@ mod tests {
         sequence.validate().unwrap();
         let tests = [JoinTest {
             alpha_slot: SlotIndex::Template(0),
-            beta_var: VarId(0),
+            beta_var: field(0),
             test_type: JoinTestType::Equal,
         }];
 
@@ -6418,7 +6395,7 @@ mod tests {
         let tests: Vec<_> = (0..4)
             .map(|index| JoinTest {
                 alpha_slot: SlotIndex::Template(index),
-                beta_var: VarId(u16::try_from(index).unwrap()),
+                beta_var: field(u32::try_from(index).unwrap()),
                 test_type: JoinTestType::Equal,
             })
             .collect();
@@ -6426,7 +6403,7 @@ mod tests {
         // Only the scalar slot, written third, has a split-independent position.
         assert_eq!(
             indexable_tests(&tests, Some(&sequence)).collect::<Vec<_>>(),
-            vec![(SlotIndex::Template(0), VarId(2))]
+            vec![(SlotIndex::Template(0), field(2))]
         );
     }
 }

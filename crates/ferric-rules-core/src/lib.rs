@@ -66,7 +66,7 @@ pub use beta::{
     BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, HostTests, JoinTest, JoinTestType,
     MatchSearch, RuleId, RuleVariables, Salience, TestOwner,
 };
-pub use binding::{BindingSet, VarId, VarMap};
+pub use binding::{BindingSet, BoundField, BoundSlots, VarId, VarMap};
 pub use comparison::{Comparison, ComparisonError, ComparisonOp, TestOutcome};
 pub use compiler::{
     CompilableCondition, CompilablePattern, CompilableRule, CompileError, CompileResult,
@@ -93,7 +93,7 @@ pub use snapshot::{RuleMetadata, SnapshotValidationError};
 pub use strategy::ConflictResolutionStrategy;
 pub use string::FerricString;
 pub use symbol::{InstanceName, Symbol, SymbolTable};
-pub use token::{NodeId, Token, TokenId, TokenStore};
+pub use token::{BoundValues, NodeId, Token, TokenId, TokenStore};
 pub use validation::{PatternValidationError, PatternViolation, SourceLocation, ValidationStage};
 pub use value::{
     AtomKey, ExternalAddress, ExternalTypeId, FactAddress, IntoFieldValues, Multifield, Value,

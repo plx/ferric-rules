@@ -7,14 +7,20 @@
 
 use std::sync::Arc;
 
-use super::{BetaNode, BindingSet, MatchHost, NetworkDrive, NodeId, TestOutcome, TokenId, VarId};
+use super::{
+    BetaNode, BoundField, MatchHost, NetworkDrive, NodeId, TestOutcome, TokenId, TokenStore,
+};
 use crate::ncc::{NccGroupKey, NccGroupValue, NccMemoryId};
 
 /// What a partial match or a result has to agree on to concern one another.
-pub(crate) fn group_key(bindings: &BindingSet, correlated: &[VarId]) -> NccGroupKey {
+pub(crate) fn group_key(
+    tokens: &TokenStore,
+    token: TokenId,
+    correlated: &[BoundField],
+) -> NccGroupKey {
     correlated
         .iter()
-        .map(|&variable| match bindings.get(variable) {
+        .map(|&field| match tokens.value(token, field) {
             Some(value) => NccGroupValue::from(&**value),
             None => NccGroupValue::Nothing,
         })
@@ -41,7 +47,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         else {
             return None;
         };
-        let key = group_key(&self.token_store.get(token)?.bindings, correlated);
+        self.token_store.get(token)?;
+        let key = group_key(&self.token_store, token, correlated);
         Some((*ncc_memory, *exists, key))
     }
 

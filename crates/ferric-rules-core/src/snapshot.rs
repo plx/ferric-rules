@@ -317,10 +317,10 @@ impl FactBase {
 
 use crate::alpha::{AlphaEntryType, AlphaMemory, AlphaMemoryId, AlphaNode, ConstantTestType};
 use crate::beta::{BetaNode, JoinTest, JoinTestType, RuleId, RuleVariables};
-use crate::binding::VarMap;
+use crate::binding::{BoundField, BoundSlots, VarId, VarMap};
 use crate::rete::ReteNetwork;
 use crate::sequence::{SequencePattern, SplitEvent, SplitView};
-use crate::token::NodeId;
+use crate::token::{BoundValues, HeldValues, NodeId, TokenValues};
 use std::ops::ControlFlow;
 
 // Source compilation allows 64 total condition nodes and 64 alpha value tests,
@@ -474,14 +474,10 @@ fn compare_values(values: &[Value], others: &[Value], cost: &mut usize) -> bool 
 /// Work that `test` spends comparing a capture with a bound multifield in
 /// place. `split_cost` counts the test itself, which is all that any other
 /// comparison takes.
-fn capture_join_cost(
-    split: &SplitView<'_>,
-    bindings: &crate::binding::BindingSet,
-    test: &JoinTest,
-) -> usize {
+fn capture_join_cost(split: &SplitView<'_>, parent: &impl HeldValues, test: &JoinTest) -> usize {
     let mut cost = 0;
     if matches!(test.test_type, JoinTestType::Equal | JoinTestType::NotEqual) {
-        let bound = bindings.get(test.beta_var).map(|value| &**value);
+        let bound = parent.held(test.beta_var).map(|value| &**value);
         if let (Some(values), Some(Value::Multifield(bound))) =
             (split.capture(test.alpha_slot), bound)
         {
@@ -501,7 +497,7 @@ fn capture_join_cost(
 /// overruns its allowance by the comparisons of one step at most.
 fn any_sequence_match(
     fact: &Fact,
-    bindings: Option<&crate::binding::BindingSet>,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
     sequence: &SequencePattern,
     work: &mut Work,
@@ -521,13 +517,10 @@ fn any_sequence_match(
     let search = sequence.search_with_prefix(
         fact,
         &mut |split, checked, complete| {
-            let Some(bindings) = bindings else {
-                return tests.is_empty();
-            };
             crate::rete::ready_join_tests(split, checked, complete, tests).all(|test| {
-                let cost = capture_join_cost(split, bindings, test);
+                let cost = capture_join_cost(split, parent, test);
                 compared.set(compared.get().saturating_add(cost));
-                crate::rete::split_join_test_matches(split, bindings, test)
+                crate::rete::split_join_test_matches(split, parent, test)
             })
         },
         &mut |event| {
@@ -584,48 +577,24 @@ fn sequence_tests_read_captures(sequence: &SequencePattern) -> bool {
     false
 }
 
-/// Bindings a join token must carry for the fields of its fact or split, and
-/// for the address of its fact.
-fn join_bindings<'v>(
-    parent: &crate::token::Token,
-    field: impl Fn(crate::alpha::SlotIndex) -> Option<&'v Value>,
-    bindings: &[(crate::alpha::SlotIndex, crate::binding::VarId)],
-    address: Option<(crate::binding::VarId, Value)>,
-) -> crate::binding::BindingSet {
-    let mut expected = parent.bindings.clone();
-    for &(slot, variable) in bindings {
-        if let Some(value) = field(slot) {
-            expected.set(variable, crate::binding::ValueRef::new(value.clone()));
-        }
-    }
-    if let Some((variable, address)) = address {
-        expected.set(variable, crate::binding::ValueRef::new(address));
-    }
-    expected
-}
-
 /// The address that a join must bind for the fact of one of its tokens. Its
-/// public index takes no part in equality; the check of all binding values
+/// public index takes no part in equality; the check of all bound values
 /// covers it.
-fn bound_address(
-    variable: Option<crate::binding::VarId>,
-    entry: &crate::fact::FactEntry,
-    fact_epoch: u64,
-) -> Option<(crate::binding::VarId, Value)> {
-    let variable = variable?;
+fn bound_address(entry: &crate::fact::FactEntry, fact_epoch: u64) -> crate::binding::ValueRef {
     let index = entry.timestamp.get();
     let address = FactAddress::new(entry.id, fact_epoch, entry.timestamp, index);
-    Some((variable, Value::FactAddress(address)))
+    crate::binding::ValueRef::new(Value::FactAddress(address))
 }
 
 fn validate_sequence_plan(
     sequence: &SequencePattern,
     tests: &[JoinTest],
-    bindings: &[(crate::alpha::SlotIndex, crate::binding::VarId)],
+    bindings: Option<&BoundSlots>,
     symbols: &SymbolTable,
     work: &mut Work,
 ) -> Result<(), SnapshotValidationError> {
-    work.spend(split_cost(sequence, tests).saturating_add(bindings.len()))?;
+    let bound = bindings.map_or(0, BoundSlots::len);
+    work.spend(split_cost(sequence, tests).saturating_add(bound))?;
     snapshot_limit(
         crate::alpha::constant_test_count(&sequence.tests) <= MAX_ALPHA_DEPTH,
         "64 tests per sequence pattern",
@@ -634,7 +603,11 @@ fn validate_sequence_plan(
     let valid_slot = sequence.logical_slot_validator();
     require!(
         tests.iter().all(|test| valid_slot(test.alpha_slot))
-            && bindings.iter().all(|(slot, _)| valid_slot(*slot)),
+            && bindings
+                .into_iter()
+                .flat_map(BoundSlots::iter)
+                .flatten()
+                .all(valid_slot),
         "sequence join has an invalid logical field"
     );
     for test in &sequence.tests {
@@ -650,21 +623,48 @@ fn same_members<T: Eq + std::hash::Hash>(actual: &[T], expected: &[T]) -> bool {
         && expected.iter().all(|id| unique.contains(id))
 }
 
-fn same_bindings(left: &crate::binding::BindingSet, right: &crate::binding::BindingSet) -> bool {
-    type Values<'a> = &'a [Option<crate::binding::ValueRef>];
-    let same = |left: Values, right: Values| {
-        left.len() == right.len()
-            && left.iter().zip(right).all(|(a, b)| match (a, b) {
-                (Some(a), Some(b)) => a.structural_eq(b),
-                (None, None) => true,
-                _ => false,
-            })
-    };
-    same(&left.bindings, &right.bindings)
-        && same(
-            left.addresses.as_deref().unwrap_or_default(),
-            right.addresses.as_deref().unwrap_or_default(),
-        )
+fn same_values(left: &BoundValues, right: &BoundValues) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(a, b)| match (a, b) {
+            (Some(a), Some(b)) => a.structural_eq(b),
+            (None, None) => true,
+            _ => false,
+        })
+}
+
+/// The nodes of a network by their place in a walk that goes through everything
+/// below a node before it leaves the node.
+struct NodePlaces(rustc_hash::FxHashMap<NodeId, (usize, usize)>);
+
+impl NodePlaces {
+    /// Walk a graph whose nodes and links have been checked.
+    fn new(beta: &crate::beta::BetaNetwork) -> Self {
+        let mut places = rustc_hash::FxHashMap::default();
+        let mut entered = 0;
+        let mut pending = vec![(beta.root_id, false)];
+        while let Some((id, done)) = pending.pop() {
+            if done {
+                if let Some((_, last)) = places.get_mut(&id) {
+                    *last = entered;
+                }
+                continue;
+            }
+            entered += 1;
+            places.insert(id, (entered, entered));
+            pending.push((id, true));
+            let below = beta.nodes.get(&id).map_or(&[][..], children);
+            pending.extend(below.iter().map(|&child| (child, false)));
+        }
+        Self(places)
+    }
+
+    /// Whether everything that reaches `node` has passed through `other`.
+    fn is_behind(&self, node: NodeId, other: NodeId) -> bool {
+        match (self.0.get(&node), self.0.get(&other)) {
+            (Some((place, _)), Some((first, last))) => first < place && place <= last,
+            _ => false,
+        }
+    }
 }
 
 fn validate_constant(
@@ -761,7 +761,7 @@ impl ReteNetwork {
         validate: impl Fn(&Value) -> Result<(), SnapshotValidationError>,
     ) -> Result<(), SnapshotValidationError> {
         for token in self.token_store.tokens.values() {
-            for value in token.bindings.values() {
+            for value in token.values.iter().flatten() {
                 validate(value)?;
             }
         }
@@ -848,16 +848,9 @@ impl ReteNetwork {
                     "beta child has wrong parent"
                 );
             }
-            self.validate_variables(id, node, &mut work)?;
             match node {
                 BetaNode::Terminal { complexity, .. } => {
                     require!(*complexity <= 0x07ff, "invalid terminal complexity");
-                }
-                BetaNode::Join {
-                    fact_binding: Some(variable),
-                    ..
-                } if self.beta.fact_variable(id) != Some(*variable) => {
-                    return Err("join binds its fact to a variable of another node".into());
                 }
                 BetaNode::Join {
                     sequence: Some(sequence),
@@ -866,7 +859,7 @@ impl ReteNetwork {
                     bindings,
                     ..
                 } => {
-                    validate_sequence_plan(sequence, tests, bindings, symbols, &mut work)?;
+                    validate_sequence_plan(sequence, tests, Some(bindings), symbols, &mut work)?;
                     let entry = alpha_entries
                         .get(alpha_memory)
                         .ok_or("sequence plan has no alpha source")?;
@@ -880,15 +873,18 @@ impl ReteNetwork {
                     sequence: Some(sequence),
                     alpha_memory,
                     tests,
+                    search,
                     ..
                 }
                 | BetaNode::Exists {
                     sequence: Some(sequence),
                     alpha_memory,
                     tests,
+                    search,
                     ..
                 } => {
-                    validate_sequence_plan(sequence, tests, &[], symbols, &mut work)?;
+                    let bindings = search.as_deref().map(|search| &search.bindings);
+                    validate_sequence_plan(sequence, tests, bindings, symbols, &mut work)?;
                     let entry = alpha_entries
                         .get(alpha_memory)
                         .ok_or("sequence plan has no alpha source")?;
@@ -905,66 +901,6 @@ impl ReteNetwork {
                     owned_memories.insert(memory),
                     "beta memory has multiple owners"
                 );
-                let memory = self.beta.get_memory(memory).ok_or("missing beta memory")?;
-                for token_id in &memory.tokens {
-                    let token = self
-                        .token_store
-                        .get(*token_id)
-                        .ok_or("dangling beta token")?;
-                    require_eq!(token.owner_node, id);
-                }
-                self.validate_late_orders(id, memory, &mut work)?;
-                let mut rebuilt = crate::beta::BetaMemory::new(memory.id);
-                require!(
-                    memory
-                        .indexed_vars
-                        .iter()
-                        .collect::<rustc_hash::FxHashSet<_>>()
-                        .len()
-                        == memory.indexed_vars.len(),
-                    "duplicate indexed beta variable"
-                );
-                work.spend(
-                    memory
-                        .tokens
-                        .len()
-                        .checked_mul(memory.indexed_vars.len() + 1)
-                        .ok_or(SnapshotValidationError::LimitExceeded("validation work"))?,
-                )?;
-                for variable in &memory.indexed_vars {
-                    rebuilt.request_var_index_empty(*variable);
-                }
-                for token_id in &memory.tokens {
-                    rebuilt.insert_indexed(
-                        *token_id,
-                        &self
-                            .token_store
-                            .get(*token_id)
-                            .ok_or("missing indexed token")?
-                            .bindings,
-                    );
-                }
-                require!(
-                    memory.var_indices.len() == rebuilt.var_indices.len(),
-                    "invalid beta variable index"
-                );
-                for (variable, keys) in &memory.var_indices {
-                    let expected = rebuilt
-                        .var_indices
-                        .get(variable)
-                        .ok_or("unexpected beta variable index")?;
-                    require_eq!(keys.len(), expected.len());
-                    for (key, ids) in keys {
-                        let (expected_key, expected) = expected
-                            .get_key_value(key)
-                            .ok_or("wrong beta binding key")?;
-                        validate_index_key_metadata(key, expected_key)?;
-                        require!(
-                            ids == expected,
-                            "inconsistent beta binding membership or order"
-                        );
-                    }
-                }
             }
             match node {
                 BetaNode::Negative { neg_memory, .. } => {
@@ -980,6 +916,13 @@ impl ReteNetwork {
             }
         }
         self.validate_ncc_paths(&mut work)?;
+        self.validate_token_paths(&mut work)?;
+        let places = NodePlaces::new(&self.beta);
+        work.spend(places.0.len())?;
+        for (&id, node) in &self.beta.nodes {
+            self.validate_variables(id, node, &places, &mut work)?;
+            self.validate_beta_memory(id, &mut work)?;
+        }
         // The compiler allocates parents before descendants and never reuses
         // beta IDs. Right-assert dispatch relies on this order. Check it after
         // path validation so corrupt cycles retain their specific diagnostics.
@@ -1071,35 +1014,21 @@ impl ReteNetwork {
         let mut passthrough_parents = rustc_hash::FxHashSet::default();
         for (id, token) in &self.token_store.tokens {
             work.step()?;
-            let node = self
-                .beta
-                .nodes
-                .get(&token.owner_node)
-                .ok_or("dangling token owner")?;
             let memory = self
                 .beta
                 .memory_id_for_node(token.owner_node)
                 .and_then(|id| self.beta.get_memory(id))
                 .ok_or("token owner has no memory")?;
             require!(memory.contains(id), "token missing from owner memory");
-            match (token.parent, parent(node)) {
-                (None, None) => {
-                    require!(
-                        token.fact.is_none() && token.bindings.bound_count() == 0,
-                        "invalid root token"
-                    );
+            match (token.parent, self.beta.nodes.get(&token.owner_node)) {
+                (Some(parent), Some(BetaNode::Predicate { .. })) => {
+                    self.validate_passthrough(parent, id, token.owner_node)?;
                 }
-                (Some(parent_id), Some(parent_node)) => {
-                    let parent_token = self
-                        .token_store
-                        .get(parent_id)
-                        .ok_or("dangling token parent")?;
-                    require_eq!(parent_token.owner_node, parent_node);
-                    if matches!(node, BetaNode::Predicate { .. }) {
-                        self.validate_passthrough(parent_id, id, token.owner_node)?;
-                    }
-                }
-                _ => return Err("invalid token ancestry".to_owned().into()),
+                (None, _) => require!(
+                    token.fact.is_none() && token.values.is_empty(),
+                    "invalid root token"
+                ),
+                _ => {}
             }
             if token.fact.is_none() {
                 require!(
@@ -1110,8 +1039,7 @@ impl ReteNetwork {
             if let Some(fact) = token.fact {
                 require!(facts.get(fact).is_some(), "dangling token fact");
             }
-            snapshot_limit(token.bindings.capacity() <= 65_536, "65,536 token bindings")?;
-            for value in token.bindings.values() {
+            for value in token.values.iter().flatten() {
                 symbols.validate_snapshot_value_checked(value)?;
             }
         }
@@ -1173,90 +1101,160 @@ impl ReteNetwork {
         Ok(())
     }
 
-    /// Check that a node binds each variable once, and that the rules find theirs
-    /// where some condition before the node binds them.
+    /// Check that each token extends one of the node before its own. No chain of
+    /// tokens is a cycle then, so the values that a token holds can be looked up.
+    fn validate_token_paths(&self, work: &mut Work) -> Result<(), SnapshotValidationError> {
+        for token in self.token_store.tokens.values() {
+            work.step()?;
+            let node = self
+                .beta
+                .nodes
+                .get(&token.owner_node)
+                .ok_or("dangling token owner")?;
+            match (token.parent, parent(node)) {
+                (None, None) => {}
+                (Some(parent), Some(parent_node)) => {
+                    let parent = self
+                        .token_store
+                        .get(parent)
+                        .ok_or("dangling token parent")?;
+                    require_eq!(parent.owner_node, parent_node);
+                }
+                _ => return Err("invalid token ancestry".to_owned().into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the memory of a node, with its index.
+    fn validate_beta_memory(
+        &self,
+        id: NodeId,
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
+        let Some(memory) = self.beta.memory_id_for_node(id) else {
+            return Ok(());
+        };
+        let memory = self.beta.get_memory(memory).ok_or("missing beta memory")?;
+        for token_id in &memory.tokens {
+            let token = self
+                .token_store
+                .get(*token_id)
+                .ok_or("dangling beta token")?;
+            require_eq!(token.owner_node, id);
+        }
+        self.validate_late_orders(id, memory, work)?;
+        let mut rebuilt = crate::beta::BetaMemory::new(memory.id);
+        require!(
+            memory
+                .indexed_vars
+                .iter()
+                .collect::<rustc_hash::FxHashSet<_>>()
+                .len()
+                == memory.indexed_vars.len(),
+            "duplicate indexed beta variable"
+        );
+        work.spend(
+            memory
+                .tokens
+                .len()
+                .checked_mul(memory.indexed_vars.len() + 1)
+                .ok_or(SnapshotValidationError::LimitExceeded("validation work"))?,
+        )?;
+        for variable in &memory.indexed_vars {
+            rebuilt.request_var_index_empty(*variable);
+        }
+        for &token in &memory.tokens {
+            rebuilt.insert_indexed(token, |field| self.token_store.value(token, field));
+        }
+        require!(
+            memory.var_indices.len() == rebuilt.var_indices.len(),
+            "invalid beta variable index"
+        );
+        for (variable, keys) in &memory.var_indices {
+            let expected = rebuilt
+                .var_indices
+                .get(variable)
+                .ok_or("unexpected beta variable index")?;
+            require_eq!(keys.len(), expected.len());
+            for (key, ids) in keys {
+                let (expected_key, expected) = expected
+                    .get_key_value(key)
+                    .ok_or("wrong beta binding key")?;
+                validate_index_key_metadata(key, expected_key)?;
+                require!(
+                    ids == expected,
+                    "inconsistent beta binding membership or order"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Check that what a node and its rules read is bound where they look for it: by a
+    /// join before the node, or in the tests on a match by the node itself.
     fn validate_variables(
         &self,
         id: NodeId,
         node: &BetaNode,
+        places: &NodePlaces,
         work: &mut Work,
     ) -> Result<(), SnapshotValidationError> {
-        use crate::binding::VarId;
-
-        fn note(
-            bound: &mut rustc_hash::FxHashSet<VarId>,
-            bindings: &[(crate::alpha::SlotIndex, VarId)],
-        ) -> Result<(), SnapshotValidationError> {
-            let slots: rustc_hash::FxHashSet<_> = bindings.iter().map(|(slot, _)| slot).collect();
-            require!(
-                slots.len() == bindings.len()
-                    && bindings.iter().all(|&(_, variable)| {
-                        variable.fact_position().is_none() && bound.insert(variable)
-                    }),
-                "beta node binds a variable twice"
-            );
-            Ok(())
-        }
-
-        let mut bound = rustc_hash::FxHashSet::default();
-        let mut above = parent(node);
-        while let Some(node) = above.and_then(|id| self.beta.nodes.get(&id)) {
-            work.step()?;
-            if let BetaNode::Join { bindings, .. } = node {
-                work.spend(bindings.len())?;
-                bound.extend(bindings.iter().map(|&(_, variable)| variable));
+        let bound = |field: BoundField| match self.beta.nodes.get(&field.node) {
+            Some(BetaNode::Join { bindings, .. }) => {
+                places.is_behind(id, field.node) && bindings.has(field.index)
             }
-            above = parent(node);
-        }
-        let before = bound.clone();
+            _ => false,
+        };
+        let own = match node {
+            BetaNode::Join { bindings, .. } => Some(&**bindings),
+            _ => node.search().map(|search| &search.bindings),
+        };
+        let bound_here = |field: BoundField| {
+            field.node == id && own.is_some_and(|bindings| bindings.has(field.index))
+                || bound(field)
+        };
+        let finds = |variables: &RuleVariables, bound: &dyn Fn(BoundField) -> bool| {
+            variables
+                .fields
+                .windows(2)
+                .all(|pair| pair[0].0 .0 < pair[1].0 .0)
+                && variables.fields.iter().all(|&(_, field)| bound(field))
+        };
         match node {
-            BetaNode::Join { bindings, .. } => note(&mut bound, bindings)?,
-            BetaNode::Ncc { correlated, .. } => {
-                let facts = usize::from(self.beta.fact_position(id));
+            BetaNode::Join { tests, .. }
+            | BetaNode::Negative { tests, .. }
+            | BetaNode::Exists { tests, .. } => {
+                work.spend(tests.len())?;
                 require!(
-                    correlated
-                        .iter()
-                        .all(|variable| match variable.fact_position() {
-                            Some(position) => position < facts,
-                            None => bound.contains(variable),
-                        })
-                        && same_members(correlated, correlated),
-                    "NCC node reads a variable that is not bound"
+                    tests.iter().all(|test| bound(test.beta_var)),
+                    "join test reads what is not bound"
                 );
             }
-            node => {
-                if let Some(search) = node.search() {
-                    note(&mut bound, &search.bindings)?;
-                }
+            BetaNode::Ncc { correlated, .. } => {
+                work.spend(correlated.len())?;
+                require!(
+                    correlated.iter().all(|&field| bound(field))
+                        && same_members(correlated, correlated),
+                    "NCC node reads what is not bound"
+                );
             }
-        }
-
-        let finds = |variables: &RuleVariables, bound: &rustc_hash::FxHashSet<VarId>| {
-            let renumbered = variables.renumbered.as_deref().unwrap_or_default();
-            let own: rustc_hash::FxHashSet<_> = renumbered.iter().map(|(own, _)| own).collect();
-            own.len() == renumbered.len()
-                && renumbered
-                    .iter()
-                    .all(|(own, shared)| own.0 < variables.count && bound.contains(shared))
-        };
-        if let BetaNode::Terminal { variables, .. } = node {
-            work.spend(variables.renumbered.as_deref().map_or(0, <[_]>::len))?;
-            require!(
-                finds(variables, &bound),
-                "rule reads a variable that is not bound"
-            );
+            BetaNode::Terminal { variables, .. } => {
+                work.spend(variables.fields.len())?;
+                require!(
+                    finds(variables, &bound),
+                    "rule reads a variable that is not bound"
+                );
+            }
+            _ => {}
         }
         for tests in node.host_tests() {
             require!(!tests.owners.is_empty(), "host tests without a rule");
             let passing = node.search().and_then(|search| search.passing.as_ref());
-            let bound = if passing.is_some_and(|passing| std::ptr::eq(passing, tests)) {
-                &before
-            } else {
-                &bound
-            };
+            let passing = passing.is_some_and(|passing| std::ptr::eq(passing, tests));
+            let bound: &dyn Fn(BoundField) -> bool = if passing { &bound } else { &bound_here };
             for owner in &tests.owners {
-                let renumbered = owner.variables.renumbered.as_deref();
-                work.spend(1 + owner.conditions.len() + renumbered.map_or(0, <[_]>::len))?;
+                work.spend(1 + owner.conditions.len() + owner.variables.fields.len())?;
                 require!(
                     !owner.conditions.is_empty() && finds(&owner.variables, bound),
                     "invalid host tests"
@@ -1755,7 +1753,7 @@ impl ReteNetwork {
                         }
                         // Charge the split search the test itself repeats.
                         ConstantTestType::Sequence(plan) => {
-                            any_sequence_match(&entry.fact, None, &[], plan, work)?;
+                            any_sequence_match(&entry.fact, &(), &[], plan, work)?;
                         }
                         _ => {}
                     }
@@ -1902,30 +1900,24 @@ impl ReteNetwork {
                 .ok_or("missing conditional alpha memory")?;
             let mut tracked = rustc_hash::FxHashSet::default();
             for parent in upstream.iter() {
-                let token = self
+                let held = self
                     .token_store
-                    .get(parent)
+                    .values_of(parent)
                     .ok_or("missing conditional parent token")?;
                 let mut matches = rustc_hash::FxHashSet::default();
                 let sequence = sequence.as_deref();
                 for fact in crate::rete::collect_candidate_facts(
                     alpha,
                     crate::rete::indexable_tests(tests, sequence),
-                    &token.bindings,
+                    &held,
                 ) {
                     let fact_value = &facts.get(fact).ok_or("missing conditional fact")?.fact;
                     // A fact counts once, through any matching split.
                     let supports = if let Some(sequence) = sequence {
-                        any_sequence_match(
-                            fact_value,
-                            Some(&token.bindings),
-                            tests,
-                            sequence,
-                            work,
-                        )?
+                        any_sequence_match(fact_value, &held, tests, sequence, work)?
                     } else {
                         work.spend(tests.len() + 1)?;
-                        crate::rete::evaluate_join(fact_value, Some(token), tests)
+                        crate::rete::evaluate_join(fact_value, &held, tests)
                     };
                     if supports {
                         matches.insert(fact);
@@ -2084,15 +2076,7 @@ impl ReteNetwork {
                 .and_then(|id| self.beta.get_memory(id))
                 .ok_or("missing input memory of an NCC node")
         };
-        let bindings = |token| {
-            Ok::<_, &str>(
-                &self
-                    .token_store
-                    .get(token)
-                    .ok_or("dangling NCC token")?
-                    .bindings,
-            )
-        };
+        let key = |token| group_key(&self.token_store, token, correlated);
         // The order in which a side of the node has got its tokens.
         let arrivals = |memory: &crate::beta::BetaMemory, child, from_right| {
             let tokens = memory.iter().collect();
@@ -2105,7 +2089,7 @@ impl ReteNetwork {
         let mut positions = rustc_hash::FxHashMap::default();
         for (position, result) in arrivals(results, *partner, true).into_iter().enumerate() {
             work.spend(correlated.len() + 1)?;
-            let group = memory.groups.get(&group_key(bindings(result)?, correlated));
+            let group = memory.groups.get(&key(result));
             require!(
                 group.is_some_and(|group| group.results.contains(&result)),
                 "NCC result is not in its group"
@@ -2162,7 +2146,7 @@ impl ReteNetwork {
             }
             let group = memory
                 .groups
-                .get(&group_key(bindings(owner)?, correlated))
+                .get(&key(owner))
                 .ok_or("match without its NCC group")?;
             let holder = holders.get(&owner);
             let held = holder.is_some();
@@ -2247,7 +2231,7 @@ impl ReteNetwork {
             .ok_or("missing conditional alpha memory")?;
         let cost = 1 + tests.len() + sequence.map_or(0, SequencePattern::logical_width);
         // Whether a fact can decide about a partial match, and whether it must.
-        let mut outcome = |token: &crate::token::Token, id| {
+        let mut outcome = |held: &TokenValues<'_>, id| {
             let fact = &facts.get(id).ok_or("missing conditional fact")?.fact;
             let mut errs = false;
             let splits = alpha.walk.as_ref().and_then(|walk| walk.splits.get(&id));
@@ -2256,18 +2240,17 @@ impl ReteNetwork {
                 let view = sequence
                     .and_then(|plan| plan.project(fact, lengths))
                     .ok_or("invalid sequence capture lengths")?;
-                match crate::rete::check_split_join(&view, &token.bindings, tests) {
+                match crate::rete::check_split_join(&view, held, tests) {
                     TestOutcome::Pass => return Ok(TestOutcome::Pass),
                     outcome => errs |= outcome == TestOutcome::Error,
                 }
             }
             if splits.is_none() {
                 if let Some(plan) = sequence {
-                    let bindings = Some(&token.bindings);
-                    return Ok(any_sequence_match(fact, bindings, tests, plan, work)?.into());
+                    return Ok(any_sequence_match(fact, held, tests, plan, work)?.into());
                 }
                 work.spend(cost)?;
-                return Ok(crate::rete::check_join(fact, Some(token), tests));
+                return Ok(crate::rete::check_join(fact, held, tests));
             }
             Ok::<_, SnapshotValidationError>(if errs {
                 TestOutcome::Error
@@ -2277,15 +2260,15 @@ impl ReteNetwork {
         };
         let (mut decided, mut passed) = (0, 0);
         for parent in upstream.iter() {
-            let token = self
+            let held = self
                 .token_store
-                .get(parent)
+                .values_of(parent)
                 .ok_or("missing conditional parent token")?;
             let (fact, passthrough) = self.search_state(node, parent)?;
             if let Some(fact) = fact {
                 decided += 1;
                 require!(
-                    alpha.contains(fact) && outcome(token, fact)? != TestOutcome::Fail,
+                    alpha.contains(fact) && outcome(&held, fact)? != TestOutcome::Fail,
                     "partial match is decided by a fact that does not match it"
                 );
             }
@@ -2304,9 +2287,9 @@ impl ReteNetwork {
                 for fact in crate::rete::collect_candidate_facts(
                     alpha,
                     crate::rete::indexable_tests(tests, sequence),
-                    &token.bindings,
+                    &held,
                 ) {
-                    let missed = outcome(token, fact)?;
+                    let missed = outcome(&held, fact)?;
                     require!(
                         missed == TestOutcome::Fail
                             || (missed == TestOutcome::Error
@@ -2395,19 +2378,11 @@ impl ReteNetwork {
             .get(token)
             .ok_or("dangling pass-through token")?;
         require!(
-            token.parent == Some(parent) && token.fact.is_none() && token.owner_node == node,
+            token.parent == Some(parent)
+                && token.fact.is_none()
+                && token.values.is_empty()
+                && token.owner_node == node,
             "invalid pass-through token"
-        );
-        require!(
-            same_bindings(
-                &token.bindings,
-                &self
-                    .token_store
-                    .get(parent)
-                    .ok_or("dangling pass-through parent")?
-                    .bindings
-            ),
-            "inconsistent pass-through bindings"
         );
         Ok(())
     }
@@ -2424,7 +2399,6 @@ impl ReteNetwork {
                 alpha_memory,
                 tests,
                 bindings,
-                fact_binding,
                 host_tests,
                 memory,
                 sequence,
@@ -2440,15 +2414,7 @@ impl ReteNetwork {
                 .ok_or("missing join alpha memory")?;
             if let Some(sequence) = sequence.as_deref() {
                 self.validate_sequence_join(
-                    memory,
-                    alpha,
-                    tests,
-                    bindings,
-                    *fact_binding,
-                    sequence,
-                    facts,
-                    fact_epoch,
-                    work,
+                    memory, alpha, tests, bindings, sequence, facts, fact_epoch, work,
                 )?;
                 continue;
             }
@@ -2458,22 +2424,14 @@ impl ReteNetwork {
                 let parent_id = token.parent.ok_or("join token has no parent")?;
                 let fact_id = token.fact.ok_or("join token has no fact")?;
                 require!(pairs.insert((parent_id, fact_id)), "duplicate join match");
-                let parent_token = self
-                    .token_store
-                    .get(parent_id)
-                    .ok_or("missing join parent")?;
                 let entry = facts.get(fact_id).ok_or("missing join fact")?;
-                work.spend(bindings.len() + parent_token.bindings.capacity() + 1)?;
+                work.spend(bindings.len() + 1)?;
+                let address = bound_address(entry, fact_epoch);
+                let expected = crate::rete::bound_values(bindings, Some(&address), |slot| {
+                    crate::alpha::get_slot_value(&entry.fact, slot)
+                });
                 require!(
-                    same_bindings(
-                        &token.bindings,
-                        &join_bindings(
-                            parent_token,
-                            |slot| crate::alpha::get_slot_value(&entry.fact, slot),
-                            bindings,
-                            bound_address(*fact_binding, entry, fact_epoch)
-                        )
-                    ),
+                    same_values(&token.values, &expected),
                     "inconsistent join token bindings"
                 );
             }
@@ -2483,18 +2441,18 @@ impl ReteNetwork {
                 .and_then(|id| self.beta.get_memory(id))
                 .ok_or("missing join parent memory")?;
             for parent_id in upstream.iter() {
-                let parent_token = self
+                let held = self
                     .token_store
-                    .get(parent_id)
+                    .values_of(parent_id)
                     .ok_or("missing upstream token")?;
                 for fact_id in crate::rete::collect_candidate_facts(
                     alpha,
                     crate::rete::indexable_tests(tests, None),
-                    &parent_token.bindings,
+                    &held,
                 ) {
                     work.spend(tests.len() + 1)?;
                     let fact = &facts.get(fact_id).ok_or("missing alpha fact")?.fact;
-                    if crate::rete::evaluate_join(fact, Some(parent_token), tests) {
+                    if crate::rete::evaluate_join(fact, &held, tests) {
                         // The host can have decided against a match.
                         require!(
                             pairs.remove(&(parent_id, fact_id)) || host_tests.is_some(),
@@ -2518,8 +2476,7 @@ impl ReteNetwork {
         memory: &crate::beta::BetaMemory,
         alpha: &AlphaMemory,
         tests: &[JoinTest],
-        bindings: &[(crate::alpha::SlotIndex, crate::binding::VarId)],
-        fact_binding: Option<crate::binding::VarId>,
+        bindings: &BoundSlots,
         sequence: &SequencePattern,
         facts: &FactBase,
         fact_epoch: u64,
@@ -2543,31 +2500,26 @@ impl ReteNetwork {
                 alpha.contains(fact_id),
                 "join token fact is not in its alpha memory"
             );
-            let parent_token = self
+            let held = self
                 .token_store
-                .get(parent_id)
+                .values_of(parent_id)
                 .ok_or("missing join parent")?;
             let entry = facts.get(fact_id).ok_or("missing join fact")?;
             let fact = &entry.fact;
-            let binding_cost = bindings.len() + parent_token.bindings.capacity() + 2;
+            let binding_cost = bindings.len() + 2;
             work.spend(split_cost(sequence, tests).saturating_add(binding_cost))?;
             let split = sequence
                 .project(fact, lengths)
                 .ok_or("invalid sequence capture lengths")?;
             require!(
-                crate::rete::split_matches(&split, &parent_token.bindings, tests, sequence),
+                crate::rete::split_matches(&split, &held, tests, sequence),
                 "unexpected positive join match"
             );
+            let address = bound_address(entry, fact_epoch);
+            let expected =
+                crate::rete::bound_values(bindings, Some(&address), |slot| split.get(slot));
             require!(
-                same_bindings(
-                    &token.bindings,
-                    &join_bindings(
-                        parent_token,
-                        |slot| split.get(slot),
-                        bindings,
-                        bound_address(fact_binding, entry, fact_epoch)
-                    )
-                ),
+                same_values(&token.values, &expected),
                 "inconsistent join token bindings"
             );
             // Tests and bindings that read a capture copied and compared it.
@@ -2679,15 +2631,19 @@ impl ReteNetwork {
         &self,
         metadata: impl Fn(RuleId) -> Option<RuleMetadata>,
     ) -> Result<(), String> {
-        self.validate_snapshot_rules_checked(metadata)
+        self.validate_snapshot_rules_checked(metadata, |_, _, _| Ok(()))
             .map_err(|error| error.to_string())
     }
 
     /// Validate while retaining the distinction between malformed state and resource limits.
+    ///
+    /// `finds` checks that the given variables of a rule are all that its actions read,
+    /// or with an index all that one of its match-time conditions reads.
     #[doc(hidden)]
     pub fn validate_snapshot_rules_checked(
         &self,
         metadata: impl Fn(RuleId) -> Option<RuleMetadata>,
+        finds: impl Fn(RuleId, Option<u32>, &[VarId]) -> Result<(), SnapshotValidationError>,
     ) -> Result<(), SnapshotValidationError> {
         let metadata = |rule| metadata(rule).ok_or("rule lacks runtime metadata");
         let condition = |rule, index: u32| -> Result<(), SnapshotValidationError> {
@@ -2709,15 +2665,13 @@ impl ReteNetwork {
                 let expected = metadata(*rule)?;
                 require_eq!(*salience, expected.salience);
                 require_eq!(*complexity, expected.complexity);
-                require_eq!(usize::from(variables.count), expected.variables);
+                finds(*rule, None, &variables.iter().collect::<Vec<_>>())?;
             }
             for owner in node.host_tests().flat_map(|tests| &tests.owners) {
-                require_eq!(
-                    usize::from(owner.variables.count),
-                    metadata(owner.rule)?.variables
-                );
+                let variables: Vec<_> = owner.variables.iter().collect();
                 for &index in &owner.conditions {
                     condition(owner.rule, index)?;
+                    finds(owner.rule, Some(index), &variables)?;
                 }
             }
         }
@@ -2725,7 +2679,10 @@ impl ReteNetwork {
         for owner in walks.flat_map(|walk| &walk.owners) {
             metadata(owner.rule)?;
             for expression in &owner.expressions {
-                condition(owner.rule, expression.condition_index)?;
+                let index = expression.condition_index;
+                condition(owner.rule, index)?;
+                let variables = expression.variables.iter().map(|&(_, variable)| variable);
+                finds(owner.rule, Some(index), &variables.collect::<Vec<_>>())?;
             }
         }
         Ok(())
@@ -2740,7 +2697,6 @@ pub struct RuleMetadata {
     pub complexity: u16,
     /// The number of its match-time conditions.
     pub conditions: usize,
-    pub variables: usize,
 }
 
 /// Check the recorded matches of a fact for a walked pattern as far as the
@@ -2924,9 +2880,15 @@ impl crate::compiler::ReteCompiler {
             work.spend(nodes.len())?;
             for tests in [&key.matching, &key.passing].into_iter().flatten() {
                 work.spend(tests.len())?;
-                let constants = tests.expression().into_iter();
-                for constant in constants.flat_map(ExpressionKey::constants) {
+                let expression = tests.expression().into_iter();
+                for constant in expression.clone().flat_map(ExpressionKey::constants) {
                     symbols.validate_snapshot_value_checked(&constant.to_value())?;
+                }
+                for field in expression.flat_map(ExpressionKey::bound_fields) {
+                    require!(
+                        rete.beta.binds(field),
+                        "cached beta node reads what is not bound"
+                    );
                 }
             }
             let of_pattern = matches!(
@@ -3077,7 +3039,7 @@ mod tests {
             for _ in 0..10 {
                 let token = rete.token_store.insert(crate::token::Token {
                     fact: None,
-                    bindings: crate::binding::BindingSet::new(),
+                    values: crate::token::BoundValues::new(),
                     parent: None,
                     owner_node: join,
                 });
@@ -3093,6 +3055,42 @@ mod tests {
         assert_eq!(matches.late_orders.len(), ORDERS);
         rete.validate_late_orders(join, matches, &mut Work(ORDERS))
             .unwrap();
+    }
+
+    /// One rule can bind a wide fact, which others below its join must not pay for.
+    #[test]
+    fn variables_are_checked_without_visiting_what_other_rules_bind() {
+        use crate::alpha::SlotIndex;
+        use crate::binding::VarId;
+
+        const WIDTH: usize = 500;
+        const RULES: usize = 100;
+        let mut rete = ReteNetwork::new();
+        let root = rete.beta.root_id();
+        let bound = (0..WIDTH).map(SlotIndex::Ordered).collect();
+        let (join, _) = rete
+            .beta
+            .create_join_node(root, AlphaMemoryId(0), vec![], bound);
+        let first = BoundField {
+            node: join,
+            index: 0,
+        };
+        for rule in 0..RULES {
+            let variables = RuleVariables {
+                fields: [(VarId(0), first)].into(),
+            };
+            let salience = crate::Salience::DEFAULT;
+            let rule = RuleId(u32::try_from(rule + 1).unwrap());
+            rete.beta
+                .create_rule_node(join, rule, (salience, 0), variables);
+        }
+        let places = NodePlaces::new(&rete.beta);
+        let mut work = Work(RULES);
+        for (&id, node) in &rete.beta.nodes {
+            rete.validate_variables(id, node, &places, &mut work)
+                .unwrap();
+        }
+        assert_eq!(work.0, 0);
     }
 
     #[test]
@@ -3114,10 +3112,10 @@ mod tests {
             ],
         };
         let symbols = SymbolTable::new();
-        validate_sequence_plan(&plan, &[], &[], &symbols, &mut Work(10_000)).unwrap();
+        validate_sequence_plan(&plan, &[], None, &symbols, &mut Work(10_000)).unwrap();
         plan.tests.push(plan.tests[0].clone());
         assert_eq!(
-            validate_sequence_plan(&plan, &[], &[], &symbols, &mut Work(10_000)).unwrap_err(),
+            validate_sequence_plan(&plan, &[], None, &symbols, &mut Work(10_000)).unwrap_err(),
             SnapshotValidationError::LimitExceeded("64 tests per sequence pattern")
         );
         assert_eq!(
@@ -3200,17 +3198,15 @@ mod tests {
             .with_complexity(17);
         let installed = compiler.install_condition_plan(&mut rete, &facts, RuleId(1), plan);
         rete.validate_snapshot(&facts, &symbols).unwrap();
-        let metadata = |complexity, variables| {
+        let metadata = |complexity| {
             Some(RuleMetadata {
                 salience: crate::Salience::DEFAULT,
                 complexity,
                 conditions: 0,
-                variables,
             })
         };
-        rete.validate_snapshot_rules(|_| metadata(17, 0)).unwrap();
-        assert!(rete.validate_snapshot_rules(|_| metadata(18, 0)).is_err());
-        assert!(rete.validate_snapshot_rules(|_| metadata(17, 1)).is_err());
+        rete.validate_snapshot_rules(|_| metadata(17)).unwrap();
+        assert!(rete.validate_snapshot_rules(|_| metadata(18)).is_err());
 
         let original = rete.agenda.pop().unwrap();
         let mut forged = original.clone();
@@ -3349,7 +3345,6 @@ mod tests {
     fn snapshot_rejects_fact_address_metadata_in_rete_index_keys() {
         use crate::alpha::SlotIndex;
         use crate::beta::{JoinTestType, RuleId, Salience};
-        use crate::binding::VarId;
 
         for (corrupt_alpha, invalid_index) in [(true, 0), (true, 99), (false, 0), (false, 99)] {
             let mut symbols = SymbolTable::new();
@@ -3387,14 +3382,14 @@ mod tests {
                 .alpha
                 .create_entry_node(AlphaEntryType::OrderedRelation(right));
             let right_memory = rete.alpha.create_memory(right_entry);
-            let variable = VarId(0);
             let slot = SlotIndex::Ordered(0);
-            let (first_join, first_memory) = rete.beta.create_join_node(
-                rete.beta.root_id(),
-                left_memory,
-                vec![],
-                vec![(slot, variable)],
-            );
+            let (first_join, first_memory) =
+                rete.beta
+                    .create_join_node(rete.beta.root_id(), left_memory, vec![], vec![slot]);
+            let variable = BoundField {
+                node: first_join,
+                index: 0,
+            };
             rete.beta
                 .get_memory_mut(first_memory)
                 .unwrap()
@@ -3511,10 +3506,10 @@ mod tests {
             }],
         };
         assert_eq!(
-            any_sequence_match(&fact, None, &[], &plan, &mut Work(100)).unwrap_err(),
+            any_sequence_match(&fact, &(), &[], &plan, &mut Work(100)).unwrap_err(),
             SnapshotValidationError::LimitExceeded("validation work")
         );
-        assert!(!any_sequence_match(&fact, None, &[], &plan, &mut Work(1000)).unwrap());
+        assert!(!any_sequence_match(&fact, &(), &[], &plan, &mut Work(1000)).unwrap());
     }
 
     #[test]
@@ -3559,6 +3554,7 @@ mod tests {
             ))
         };
         let list = |fields: Vec<Value>| Value::Multifield(Box::new(fields.into_iter().collect()));
+        let holding = |value| BoundValues::from_iter([Some(crate::binding::ValueRef::new(value))]);
         // (row $?whole) against a bound multifield.
         let whole = SequencePattern {
             segments: vec![SequenceSegment {
@@ -3567,10 +3563,9 @@ mod tests {
             }],
             tests: Vec::new(),
         };
-        let variable = crate::binding::VarId(0);
         let tests = [JoinTest {
             alpha_slot: SlotIndex::Ordered(0),
-            beta_var: variable,
+            beta_var: crate::binding::field(0),
             test_type: JoinTestType::Equal,
         }];
         let sum = JoinTestType::Compare(Comparison::new(ComparisonOp::NotEqual, 0, 1));
@@ -3590,8 +3585,7 @@ mod tests {
             // Nor anything of a list of another length.
             (vec![a()], 0, false),
         ] {
-            let mut bindings = crate::binding::BindingSet::new();
-            bindings.set(variable, crate::binding::ValueRef::new(list(bound)));
+            let parent = holding(list(bound));
             for (test_type, comparison, matched) in [
                 (JoinTestType::Equal, comparison, matched),
                 (JoinTestType::NotEqual, comparison, !matched),
@@ -3601,9 +3595,8 @@ mod tests {
                     test_type,
                     ..tests[0].clone()
                 }];
-                let run = |work: &mut Work| {
-                    any_sequence_match(&fact, Some(&bindings), &tests, &whole, work)
-                };
+                let run =
+                    |work: &mut Work| any_sequence_match(&fact, &parent, &tests, &whole, work);
                 let mut work = Work(fixed + comparison);
                 assert_eq!(run(&mut work), Ok(matched));
                 assert_eq!(work.0, 0);
@@ -3639,11 +3632,10 @@ mod tests {
             alpha_slot: SlotIndex::Ordered(1),
             ..tests[0].clone()
         }];
-        let mut bindings = crate::binding::BindingSet::new();
-        bindings.set(variable, crate::binding::ValueRef::new(Value::Integer(-1)));
+        let parent = holding(Value::Integer(-1));
         let fact = row((0..200).map(Value::Integer).collect());
         assert_eq!(
-            any_sequence_match(&fact, Some(&bindings), &tests, &member, &mut Work(3000)),
+            any_sequence_match(&fact, &parent, &tests, &member, &mut Work(3000)),
             Ok(false)
         );
     }
@@ -3670,22 +3662,12 @@ mod tests {
                 test_type: ConstantTestType::Equal(crate::value::AtomKey::Integer(99)),
             }],
         };
-        let token = crate::token::Token {
-            fact: None,
-            parent: None,
-            owner_node: NodeId(0),
-            bindings: crate::binding::BindingSet::new(),
-        };
         // 15 x 15 splits, all rejected by the constant test.
         assert_eq!(
-            any_sequence_match(&fact, Some(&token.bindings), &[], &plan, &mut Work(100))
-                .unwrap_err(),
+            any_sequence_match(&fact, &(), &[], &plan, &mut Work(100)).unwrap_err(),
             SnapshotValidationError::LimitExceeded("validation work")
         );
-        assert!(
-            !any_sequence_match(&fact, Some(&token.bindings), &[], &plan, &mut Work(100_000))
-                .unwrap()
-        );
+        assert!(!any_sequence_match(&fact, &(), &[], &plan, &mut Work(100_000)).unwrap());
     }
 }
 

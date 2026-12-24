@@ -514,7 +514,8 @@ just a comparison, such as `(test (> (abs ?y) ?x))`.
 Hosts that build `ferric_rules_core` rules themselves need these changes:
 
 - `CompilablePattern::conditions` holds `MatchCondition`s: the index of the
-  condition and a key that tells whether two rules mean the same. It also applies
+  condition, the variables that the host reads to evaluate it, and a key that tells
+  whether two rules mean the same. It also applies
   to positive patterns, whose test CEs belong there. `comparison_key` is a new
   field that does the same for `negated_variable_slots`. `None` in either means
   that the condition or the comparisons are compared less thoroughly: a condition
@@ -525,14 +526,22 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
 - `MatchHost::test_identity` is gone, since the keys replace it. `PredicateMatch`
   has two new fields, `node` and `fact`. A condition is now tested before its match
   is stored: `parent_token` is the match before it, and `fact` what the pattern
-  adds. `token` is numbered as `rule` does, also if another rule built the node.
+  adds. `bindings` replaces `token`. It holds the variables that the condition reads,
+  numbered as `rule` does, also if another rule built the node.
+- A `Token` holds only what its own join binds, in `values`, which replaces
+  `bindings`. `TokenStore::value` looks a value up by its `BoundField`: the join that
+  binds it, and its place among what that join binds. `JoinTest::beta_var` and the
+  indexes of a `BetaMemory` name values in the same way, and `insert_indexed` and
+  `remove_indexed` take a function that finds them. `create_join_node` takes the slots
+  to bind without variables.
 - `NetworkDrive::retract_fact` takes the `FactEntry` that the fact base returned
   for the removed fact.
-- A token's variables can be numbered for another rule. `ReteNetwork::rule_match`
-  returns the match of an activation with the numbers of its rule.
+- `ReteNetwork::rule_match` returns what the match of an activation binds, with the
+  numbers of its rule.
 - `ReteNetwork::rules_with_condition` also names all rules that share a condition
   on several patterns.
-- `BetaNode::Join` has a new field, `host_tests`, `BetaNode::Predicate` has it
+- `BetaNode::Join` has a new field, `host_tests`, and its `bindings` include the
+  address that `fact_binding` was for. `BetaNode::Predicate` has `host_tests`
   instead of `rule`, `condition_index` and `own_join`, `BetaNode::Terminal` has
   `variables`, and `BetaNode::Ncc` has `exists`, `correlated` and `passing`.
 - `MatchSearch` has `matching` and `passing` instead of `conditions`: the tests on a
@@ -549,7 +558,7 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
   condition can change. The default, `false`, is always right.
 - The hidden snapshot checks take more: `ReteNetwork::validate_snapshot_rules` and
   `validate_snapshot_rules_checked` a closure that returns `RuleMetadata` instead of
-  a tuple, and `ReteCompiler::validate_snapshot` and `validate_snapshot_checked` the
+  a tuple, the latter also one that checks which variables a rule finds, and `ReteCompiler::validate_snapshot` and `validate_snapshot_checked` the
   symbol table.
 
 ## Pre-1.0 snapshot schema 23

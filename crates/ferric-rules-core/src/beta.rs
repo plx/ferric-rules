@@ -6,11 +6,10 @@
 use crate::ordered_set::OrderedSet;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::alpha::{AlphaMemoryId, SlotIndex};
-use crate::binding::{BindingSet, VarId};
+use crate::binding::{BindingSet, BoundField, BoundSlots, ValueRef, VarId};
 use crate::comparison::Comparison;
 use crate::exists::{ExistsMemory, ExistsMemoryId};
 use crate::ncc::{NccMemory, NccMemoryId};
@@ -18,7 +17,7 @@ use crate::negative::{NegativeMemory, NegativeMemoryId};
 use crate::pattern_network::{PatternEntry, PatternNetwork, PatternNodeId};
 use crate::sequence::SequencePattern;
 use crate::token::{NodeId, TokenId, TokenStore};
-use crate::value::{AtomKey, Value};
+use crate::value::AtomKey;
 
 fn compact_memories<T>(
     memories: &mut Vec<T>,
@@ -61,13 +60,13 @@ impl Salience {
     }
 }
 
-/// A join test compares a variable binding from the left (token) with
+/// A join test compares what the partial match on the left (token) holds with
 /// a slot value from the right (fact).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct JoinTest {
     pub alpha_slot: SlotIndex,
-    pub beta_var: VarId,
+    pub beta_var: BoundField,
     pub test_type: JoinTestType,
 }
 
@@ -138,16 +137,16 @@ pub(crate) struct LateOrder {
 pub struct BetaMemory {
     pub id: BetaMemoryId,
     pub(crate) tokens: OrderedSet<TokenId>,
-    /// Variable indices: `VarId` → `AtomKey` → set of `TokenId`s with that binding value.
+    /// Variable indices: `BoundField` → `AtomKey` → set of `TokenId`s with that value.
     /// Enables O(1) lookup during right activation instead of full parent-token scans.
     #[cfg_attr(
         feature = "serde",
         serde(with = "crate::serde_helpers::fx_hash_map_of_fx_hash_map")
     )]
-    pub(crate) var_indices: HashMap<VarId, HashMap<AtomKey, SmallVec<[TokenId; 4]>>>,
+    pub(crate) var_indices: HashMap<BoundField, HashMap<AtomKey, SmallVec<[TokenId; 4]>>>,
     /// Which variables are currently indexed. Survives `clear()` (like alpha memory's
     /// `indexed_slots`), since the index configuration is a compile-time decision.
-    pub(crate) indexed_vars: SmallVec<[VarId; 4]>,
+    pub(crate) indexed_vars: SmallVec<[BoundField; 2]>,
     /// The orders of the nodes that do not see all tokens as if they had been there
     /// from the start, and those of removed nodes that others were copied from.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
@@ -172,7 +171,7 @@ impl BetaMemory {
     /// Called during online rule compilation when a new child join may be
     /// attached to an already-populated beta memory. Idempotent — duplicate
     /// requests are ignored.
-    pub fn request_var_index(&mut self, var_id: VarId, token_store: &TokenStore) {
+    pub fn request_var_index(&mut self, var_id: BoundField, token_store: &TokenStore) {
         if self.indexed_vars.contains(&var_id) {
             return;
         }
@@ -180,10 +179,7 @@ impl BetaMemory {
         self.indexed_vars.push(var_id);
 
         for token_id in self.tokens.iter().copied() {
-            let Some(value) = token_store
-                .get(token_id)
-                .and_then(|token| token.bindings.get(var_id))
-            else {
+            let Some(value) = token_store.value(token_id, var_id) else {
                 continue;
             };
             let Some(key) = AtomKey::from_value(value) else {
@@ -199,7 +195,7 @@ impl BetaMemory {
     }
 
     /// Request indexing when the beta memory is known to be empty.
-    pub fn request_var_index_empty(&mut self, var_id: VarId) {
+    pub fn request_var_index_empty(&mut self, var_id: BoundField) {
         assert!(
             self.tokens.is_empty(),
             "request_var_index_empty called on non-empty beta memory; use request_var_index() to backfill"
@@ -211,7 +207,7 @@ impl BetaMemory {
 
     /// Returns `true` if the given variable has been requested for indexing.
     #[must_use]
-    pub fn is_var_indexed(&self, var_id: VarId) -> bool {
+    pub fn is_var_indexed(&self, var_id: BoundField) -> bool {
         self.indexed_vars.contains(&var_id)
     }
 
@@ -220,7 +216,11 @@ impl BetaMemory {
     /// Returns the set of tokens whose binding for `var_id` matches `key`,
     /// or `None` if no tokens match (or the variable is not indexed).
     #[must_use]
-    pub fn lookup_by_var(&self, var_id: VarId, key: &AtomKey) -> Option<&SmallVec<[TokenId; 4]>> {
+    pub fn lookup_by_var(
+        &self,
+        var_id: BoundField,
+        key: &AtomKey,
+    ) -> Option<&SmallVec<[TokenId; 4]>> {
         self.var_indices.get(&var_id)?.get(key)
     }
 
@@ -231,16 +231,20 @@ impl BetaMemory {
         self.tokens.insert(token_id);
     }
 
-    /// Insert a token with its bindings, updating variable indices.
+    /// Insert a token, updating variable indices.
     ///
-    /// If the memory has indexed variables, extracts the corresponding binding
-    /// values and adds the token to the appropriate index entries.
-    pub fn insert_indexed(&mut self, token_id: TokenId, bindings: &BindingSet) {
+    /// If the memory has indexed variables, looks up their values with `value` and
+    /// adds the token to the appropriate index entries.
+    pub fn insert_indexed<'v>(
+        &mut self,
+        token_id: TokenId,
+        value: impl Fn(BoundField) -> Option<&'v ValueRef>,
+    ) {
         if !self.tokens.insert(token_id) {
             return;
         }
         for &var_id in &self.indexed_vars {
-            if let Some(value) = bindings.get(var_id) {
+            if let Some(value) = value(var_id) {
                 if let Some(key) = AtomKey::from_value(value) {
                     self.var_indices
                         .entry(var_id)
@@ -253,23 +257,6 @@ impl BetaMemory {
         }
     }
 
-    /// Index a binding that a token gains after its insertion. The caller
-    /// covers all tokens of the memory, oldest first, and none of them may bind
-    /// the variable yet.
-    pub(crate) fn index_late_binding(&mut self, token_id: TokenId, var_id: VarId, value: &Value) {
-        if !self.is_var_indexed(var_id) {
-            return;
-        }
-        if let Some(key) = AtomKey::from_value(value) {
-            self.var_indices
-                .entry(var_id)
-                .or_default()
-                .entry(key)
-                .or_default()
-                .push(token_id);
-        }
-    }
-
     /// Remove a token from the memory.
     ///
     /// If the token is not present, this is a no-op.
@@ -277,14 +264,18 @@ impl BetaMemory {
         self.tokens.remove(&token_id);
     }
 
-    /// Remove a token with its bindings, updating variable indices.
+    /// Remove a token, updating variable indices.
     ///
     /// Mirrors `insert_indexed`: removes the token from all variable index entries
-    /// that correspond to its binding values.
-    pub fn remove_indexed(&mut self, token_id: TokenId, bindings: &BindingSet) {
+    /// that correspond to its values.
+    pub fn remove_indexed<'v>(
+        &mut self,
+        token_id: TokenId,
+        value: impl Fn(BoundField) -> Option<&'v ValueRef>,
+    ) {
         self.remove(token_id);
         for &var_id in &self.indexed_vars {
-            if let Some(value) = bindings.get(var_id) {
+            if let Some(value) = value(var_id) {
                 if let Some(key) = AtomKey::from_value(value) {
                     if let Some(key_map) = self.var_indices.get_mut(&var_id) {
                         if let Some(token_vec) = key_map.get_mut(&key) {
@@ -488,36 +479,34 @@ impl BetaMemory {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RuleId(pub u32);
 
-/// Where a rule finds its variables in the bindings of a partial match.
+/// Where a rule finds its variables in a partial match.
 ///
-/// A rule numbers its variables from 0. Rules that share a join can have
-/// different numbers for what it binds, or bind different fields, so the numbers
-/// in the bindings are those of the rule that needed them first.
+/// A rule numbers its variables from 0, and other rules that share its joins have
+/// numbers of their own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RuleVariables {
-    /// How many variables the rule has, visible here or not.
-    pub(crate) count: u16,
-    /// The number of each visible variable in the rule and in the bindings. Left
-    /// out if they are all the same and no number of the rule means a variable
-    /// of another one.
-    pub(crate) renumbered: Option<Arc<[(VarId, VarId)]>>,
+    /// The rule's number of each variable that it can read, in ascending order, and
+    /// what it stands for.
+    pub(crate) fields: Box<[(VarId, BoundField)]>,
 }
 
 impl RuleVariables {
-    /// Number the bindings of a partial match as the rule does.
+    /// The variables, by the rule's numbers in ascending order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = VarId> + '_ {
+        self.fields.iter().map(|&(variable, _)| variable)
+    }
+
+    /// Number what a partial match holds as the rule does.
     #[must_use]
-    pub fn view<'b>(&self, bindings: &'b BindingSet) -> Cow<'b, BindingSet> {
-        let Some(renumbered) = &self.renumbered else {
-            return Cow::Borrowed(bindings);
-        };
+    pub fn view<'v>(&self, value: impl Fn(BoundField) -> Option<&'v ValueRef>) -> BindingSet {
         let mut view = BindingSet::new();
-        for &(own, shared) in renumbered.iter() {
-            if let Some(value) = bindings.get(shared) {
-                view.set(own, value.clone());
+        for &(variable, field) in self.fields.iter() {
+            if let Some(value) = value(field) {
+                view.set(variable, value.clone());
             }
         }
-        Cow::Owned(view)
+        view
     }
 }
 
@@ -561,8 +550,8 @@ impl HostTests {
 pub struct MatchSearch {
     /// What the host evaluates for each match, after the join tests.
     pub matching: Option<HostTests>,
-    /// The variables that the pattern binds for these tests.
-    pub bindings: Vec<(SlotIndex, VarId)>,
+    /// What the pattern binds for these tests.
+    pub bindings: BoundSlots,
     /// The test CEs that follow the condition. They read the partial match
     /// before it, and it only passes that on if they pass.
     pub passing: Option<HostTests>,
@@ -590,11 +579,9 @@ pub enum BetaNode {
         pattern: PatternNodeId,
         tests: Arc<[JoinTest]>,
         sequence: Option<Arc<SequencePattern>>,
-        bindings: Arc<[(SlotIndex, VarId)]>,
-        /// The variable that holds the address of the matched fact, once a
-        /// rule has a later pattern that joins on it. Always the join's own
-        /// `BetaNetwork::fact_variable`.
-        fact_binding: Option<VarId>,
+        /// What the rules read here or further down. That includes the address of the
+        /// matched fact once a rule has a later pattern that joins on it.
+        bindings: Arc<BoundSlots>,
         /// What the host evaluates for each match, after the join tests: the
         /// field constraints that need it and the test CEs after the pattern.
         host_tests: Option<Arc<HostTests>>,
@@ -641,9 +628,9 @@ pub enum BetaNode {
         /// The NCC partner node ID (at bottom of subnetwork).
         partner: NodeId,
         exists: bool,
-        /// The variables bound before the conjunction that its conditions read.
+        /// What the conditions of the conjunction read of the facts matched before it.
         /// A result concerns every parent token that agrees with it on these.
-        correlated: Arc<[VarId]>,
+        correlated: Arc<[BoundField]>,
         /// The test CEs that follow the condition, see [`MatchSearch::passing`].
         passing: Option<Arc<HostTests>>,
         memory: BetaMemoryId,
@@ -795,10 +782,9 @@ pub struct BetaNetwork {
 /// A binding that the existing matches of a join lack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LateBinding {
-    pub(crate) join: NodeId,
-    /// The field to bind, or `None` for the address of the matched fact.
+    pub(crate) field: BoundField,
+    /// The slot to bind, or `None` for the address of the matched fact.
     pub(crate) slot: Option<SlotIndex>,
-    pub(crate) variable: VarId,
 }
 
 impl BetaNetwork {
@@ -1087,7 +1073,7 @@ impl BetaNetwork {
         parent: NodeId,
         entry: impl Into<PatternEntry>,
         tests: Vec<JoinTest>,
-        bindings: Vec<(SlotIndex, VarId)>,
+        bindings: Vec<SlotIndex>,
     ) -> (NodeId, BetaMemoryId) {
         let entry = entry.into();
         let node_id = self.allocate_node_id();
@@ -1102,8 +1088,7 @@ impl BetaNetwork {
             pattern,
             tests: tests.into(),
             sequence: None,
-            bindings: bindings.into(),
-            fact_binding: None,
+            bindings: Arc::new(bindings.into_iter().map(Some).collect()),
             host_tests: None,
             memory: memory_id,
             children: Arc::from([]),
@@ -1141,140 +1126,94 @@ impl BetaNetwork {
         }
     }
 
-    /// The variable for the address of the fact that a join matches, whether or
-    /// not the join binds it. Only a malformed network has joins without one.
-    pub(crate) fn fact_variable(&self, join: NodeId) -> Option<VarId> {
-        VarId::fact_address(self.fact_position(join))
-    }
-
-    /// The number of facts that match before the one of a join.
-    pub(crate) fn fact_position(&self, join: NodeId) -> u16 {
-        let parent = self.nodes.get(&join).and_then(BetaNode::parent_node);
-        parent.map_or(0, |parent| self.facts_through(parent))
-    }
-
-    /// The number of facts that match on the way to a node, its own included.
-    pub(crate) fn facts_through(&self, node: NodeId) -> u16 {
-        let mut count = 0;
-        let mut current = self.nodes.get(&node);
-        while let Some(node) = current {
-            count += u16::from(matches!(node, BetaNode::Join { .. }));
-            current = node.parent_node().and_then(|it| self.nodes.get(&it));
-        }
-        count
-    }
-
-    /// Make a join bind the address of each fact that it matches, so that new
-    /// nodes below it can join on it. Matches that the join already has get the
-    /// address when the new rule is primed.
-    pub(crate) fn bind_fact(&mut self, join: NodeId) -> VarId {
-        let variable = self
-            .fact_variable(join)
-            .expect("a rule has no more patterns than fact addresses");
-        let Some(BetaNode::Join { fact_binding, .. }) = self.nodes.get_mut(&join) else {
-            panic!("only a join matches a fact that later patterns can name");
+    /// Make a join bind a slot of each fact that it matches, or with `None` the
+    /// address of the fact, if it does not do so already. Matches that the join has
+    /// by now get the value when the rule that needs it is primed.
+    pub(crate) fn bind(&mut self, join: NodeId, slot: Option<SlotIndex>) -> BoundField {
+        let Some(BetaNode::Join {
+            bindings, memory, ..
+        }) = self.nodes.get_mut(&join)
+        else {
+            panic!("only a join binds what it matches");
         };
-        if fact_binding.replace(variable).is_none() {
-            self.bind_late(join, None, variable);
-        }
-        variable
-    }
-
-    /// The variable that a join binds for a field, if it does.
-    pub(crate) fn field_variable(&self, join: NodeId, slot: SlotIndex) -> Option<VarId> {
-        let Some(BetaNode::Join { bindings, .. }) = self.nodes.get(&join) else {
-            return None;
+        let (index, new) = match bindings.place(slot) {
+            Some(index) => (index, false),
+            None => Arc::make_mut(bindings).add(slot),
         };
-        let mut bindings = bindings.iter();
-        bindings.find_map(|&(bound, variable)| (bound == slot).then_some(variable))
-    }
-
-    /// Make a join that other rules use already bind one more field for a new
-    /// rule. Matches that the join already has get the value when the rule is
-    /// primed.
-    pub(crate) fn bind_field(&mut self, join: NodeId, slot: SlotIndex, variable: VarId) {
-        let Some(BetaNode::Join { bindings, .. }) = self.nodes.get_mut(&join) else {
-            panic!("only a join binds the fields of a fact");
-        };
-        *bindings = bindings.iter().copied().chain([(slot, variable)]).collect();
-        self.bind_late(join, Some(slot), variable);
-    }
-
-    fn bind_late(&mut self, join: NodeId, slot: Option<SlotIndex>, variable: VarId) {
-        let memory = self.memory_id_for_node(join);
-        if memory.is_some_and(|memory| !self.memories[memory.0 as usize].is_empty()) {
-            self.late_bindings.push(LateBinding {
-                join,
-                slot,
-                variable,
-            });
+        let field = BoundField { node: join, index };
+        if new && !self.memories[memory.0 as usize].is_empty() {
+            self.late_bindings.push(LateBinding { field, slot });
         }
+        field
     }
 
-    /// The number of the first variable that is free at a join and everywhere
-    /// below it, and that no rule there uses for a variable of its own. The rules
-    /// are those that end below the join and those that read its matches in tests:
-    /// inside a group, no rule ends below it.
-    pub(crate) fn first_free_variable(&self, join: NodeId) -> usize {
-        let mut free = 0;
-        let mut note = |variable: VarId| {
-            if variable.0 < VarId::FIRST_FACT_ADDRESS {
-                free = free.max(usize::from(variable.0) + 1);
+    /// Whether a join binds something, or could be the address of its fact.
+    pub(crate) fn binds(&self, field: BoundField) -> bool {
+        match self.nodes.get(&field.node) {
+            Some(BetaNode::Join { bindings, .. }) => {
+                field == BoundField::address(field.node) || bindings.has(field.index)
             }
-        };
-        let mut pending = vec![join];
-        let mut counts = 0;
-        while let Some(node) = pending.pop().and_then(|id| self.nodes.get(&id)) {
-            pending.extend(node.child_nodes().into_iter().flat_map(|it| it.iter()));
-            for owner in node.host_tests().flat_map(|tests| &tests.owners) {
-                counts = counts.max(usize::from(owner.variables.count));
-            }
-            match node {
-                BetaNode::Join { bindings, .. } => {
-                    bindings.iter().for_each(|&(_, variable)| note(variable));
-                }
-                BetaNode::Terminal { variables, .. } => {
-                    counts = counts.max(usize::from(variables.count));
-                }
-                other => {
-                    let bindings = other.search().into_iter().flat_map(|it| &it.bindings);
-                    bindings.for_each(|&(_, variable)| note(variable));
-                }
-            }
+            _ => false,
         }
-        free.max(counts)
     }
 
-    /// Let a new negative or exists node look for one match at a time.
-    pub(crate) fn set_search(&mut self, node: NodeId, new: Option<MatchSearch>) {
+    /// Let a new negative or exists node look for one match at a time, which binds
+    /// these slots for the tests on it.
+    pub(crate) fn set_search(&mut self, node: NodeId, bindings: BoundSlots) {
         match self.nodes.get_mut(&node) {
             Some(BetaNode::Negative { search, .. } | BetaNode::Exists { search, .. }) => {
-                *search = new.map(Arc::new);
+                *search = Some(Arc::new(MatchSearch {
+                    matching: None,
+                    bindings,
+                    passing: None,
+                }));
             }
             _ => panic!("only negative and exists nodes search for a match"),
         }
     }
 
-    /// Let the host evaluate tests on each match of a new join.
-    pub(crate) fn set_host_tests(&mut self, node: NodeId, new: Option<HostTests>) {
-        let Some(BetaNode::Join { host_tests, .. }) = self.nodes.get_mut(&node) else {
-            panic!("the node takes its tests when it is created");
-        };
-        *host_tests = new.map(Arc::new);
-    }
-
-    /// Add a rule that has the same tests as those that share a node already.
-    pub(crate) fn share_host_tests<'t>(
+    /// Let the host evaluate a rule's tests at a node: those on each match, and those
+    /// before a partial match is passed on. If other rules share the node already,
+    /// they have the same tests.
+    pub(crate) fn add_host_tests(
         &mut self,
         node: NodeId,
-        tests: impl IntoIterator<Item = &'t HostTests>,
+        matching: Option<HostTests>,
+        passing: Option<HostTests>,
     ) {
-        let mut tests = tests.into_iter();
-        if let Some(node) = self.nodes.get_mut(&node) {
-            node.for_each_host_tests(|shared| {
-                let new = tests.next().into_iter().flat_map(|new| &new.owners);
-                shared.owners.extend(new.cloned());
-            });
+        fn add(tests: &mut Option<HostTests>, new: Option<HostTests>) {
+            match (tests, new) {
+                (Some(shared), Some(new)) => shared.owners.extend(new.owners),
+                (tests @ None, new) => *tests = new,
+                (Some(_), None) => {}
+            }
+        }
+        let shared = match self.nodes.get_mut(&node) {
+            Some(BetaNode::Negative { search, .. } | BetaNode::Exists { search, .. }) => {
+                if let Some(search) = search.as_mut().map(Arc::make_mut) {
+                    add(&mut search.matching, matching);
+                    add(&mut search.passing, passing);
+                }
+                return;
+            }
+            Some(
+                BetaNode::Join { host_tests, .. }
+                | BetaNode::Predicate { host_tests, .. }
+                | BetaNode::Ncc {
+                    passing: host_tests,
+                    ..
+                },
+            ) => host_tests,
+            _ => return,
+        };
+        let mut new = matching.or(passing);
+        if let Some(shared) = shared {
+            let shared = Arc::make_mut(shared);
+            shared
+                .owners
+                .extend(new.into_iter().flat_map(|new| new.owners));
+        } else {
+            *shared = new.take().map(Arc::new);
         }
     }
 
@@ -1411,7 +1350,7 @@ impl BetaNetwork {
         parent: NodeId,
         bottom: NodeId,
         exists: bool,
-        correlated: Vec<VarId>,
+        correlated: Vec<BoundField>,
         passing: Option<HostTests>,
     ) -> (NodeId, BetaMemoryId, NccMemoryId) {
         let ncc_memory = NccMemoryId(self.ncc_memories.len() as u32);
@@ -1976,6 +1915,8 @@ mod late_order_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::binding::field;
+    use crate::value::Value;
 
     #[test]
     fn new_near_id_limit_allocates_after_root() {
@@ -1997,18 +1938,11 @@ mod tests {
 
     #[test]
     fn rules_read_a_match_by_their_own_numbers() {
-        use crate::binding::ValueRef;
-        let mut bindings = BindingSet::new();
-        for (variable, value) in [(0, 10), (3, 13)] {
-            bindings.set(VarId(variable), ValueRef::new(Value::Integer(value)));
-        }
-        let same = RuleVariables::default();
-        assert!(matches!(same.view(&bindings), Cow::Borrowed(_)));
-        let renumbered = RuleVariables {
-            count: 3,
-            renumbered: Some([(VarId(1), VarId(3)), (VarId(2), VarId(7))].into()),
+        let values = [10, 11, 12, 13].map(|value| ValueRef::new(Value::Integer(value)));
+        let variables = RuleVariables {
+            fields: [(VarId(1), field(3)), (VarId(2), field(7))].into(),
         };
-        let view = renumbered.view(&bindings);
+        let view = variables.view(|field| values.get(field.index as usize));
         let read = |variable| view.get(VarId(variable)).map(|value| (**value).clone());
         assert!(matches!(read(1), Some(Value::Integer(13))));
         assert!(read(0).is_none() && read(2).is_none() && read(3).is_none());
@@ -2077,7 +2011,7 @@ mod tests {
         let alpha_mem = AlphaMemoryId(5);
         let tests = vec![JoinTest {
             alpha_slot: SlotIndex::Ordered(0),
-            beta_var: VarId(0),
+            beta_var: field(0),
             test_type: JoinTestType::Equal,
         }];
 
@@ -2348,7 +2282,7 @@ mod proptests {
     // BetaMemory variable-index property tests
     // ===========================================================================
 
-    use crate::binding::{BindingSet, ValueRef};
+    use crate::binding::{field, ValueRef};
     use crate::value::{AtomKey, Value};
 
     /// Shadow model for indexed `BetaMemory`: tracks both the token set and a
@@ -2412,11 +2346,16 @@ mod proptests {
         ]
     }
 
-    /// Create a `BindingSet` with a single integer binding at `VarId(var_idx)`.
-    fn make_bindings(var_idx: u16, key_val: i64) -> BindingSet {
-        let mut bs = BindingSet::new();
-        bs.set(VarId(var_idx), ValueRef::new(Value::Integer(key_val)));
-        bs
+    /// The one field that these tests index.
+    const INDEXED: BoundField = field(0);
+
+    /// The value of a token that holds an integer in the indexed field.
+    fn holding<'v>(value: &'v ValueRef) -> impl Fn(BoundField) -> Option<&'v ValueRef> {
+        move |field| (field == INDEXED).then_some(value)
+    }
+
+    fn integer(value: i64) -> ValueRef {
+        ValueRef::new(Value::Integer(value))
     }
 
     proptest! {
@@ -2431,7 +2370,7 @@ mod proptests {
             let mut token_map: SlotMap<TokenId, ()> = SlotMap::with_key();
             let tokens: Vec<TokenId> = (0..5).map(|_| token_map.insert(())).collect();
 
-            let indexed_var = VarId(0);
+            let indexed_var = INDEXED;
             let mut mem = BetaMemory::new(BetaMemoryId(0));
             mem.request_var_index_empty(indexed_var);
 
@@ -2446,21 +2385,21 @@ mod proptests {
                         // If already present with a different key, remove first
                         if let Some(&old_key) = token_keys.get(&token_idx) {
                             if model.tokens.contains(&token_idx) {
-                                let old_bindings = make_bindings(0, old_key);
-                                mem.remove_indexed(tokens[token_idx], &old_bindings);
+                                let old_value = integer(old_key);
+                                mem.remove_indexed(tokens[token_idx], holding(&old_value));
                                 model.remove(token_idx, old_key, 0);
                             }
                         }
-                        let bindings = make_bindings(0, key_val);
-                        mem.insert_indexed(tokens[token_idx], &bindings);
+                        let value = integer(key_val);
+                        mem.insert_indexed(tokens[token_idx], holding(&value));
                         model.insert(token_idx, key_val, 0);
                         token_keys.insert(token_idx, key_val);
                     }
                     IndexedBetaOp::Remove { token_idx } => {
                         if let Some(&stored_key) = token_keys.get(&token_idx) {
                             if model.tokens.contains(&token_idx) {
-                                let bindings = make_bindings(0, stored_key);
-                                mem.remove_indexed(tokens[token_idx], &bindings);
+                                let value = integer(stored_key);
+                                mem.remove_indexed(tokens[token_idx], holding(&value));
                                 model.remove(token_idx, stored_key, 0);
                                 token_keys.remove(&token_idx);
                             }
@@ -2510,7 +2449,7 @@ mod proptests {
             let mut token_map: SlotMap<TokenId, ()> = SlotMap::with_key();
             let tokens: Vec<TokenId> = (0..5).map(|_| token_map.insert(())).collect();
 
-            let indexed_var = VarId(0);
+            let indexed_var = INDEXED;
             let mut mem = BetaMemory::new(BetaMemoryId(0));
             mem.request_var_index_empty(indexed_var);
 
@@ -2520,8 +2459,8 @@ mod proptests {
 
             // Insert 5 tokens with potentially overlapping keys
             for (i, &kv) in key_vals.iter().enumerate() {
-                let bindings = make_bindings(0, kv);
-                mem.insert_indexed(tokens[i], &bindings);
+                let value = integer(kv);
+                mem.insert_indexed(tokens[i], holding(&value));
                 tid_to_key.insert(tokens[i], kv);
             }
 
@@ -2557,13 +2496,13 @@ mod proptests {
             let mut token_map: SlotMap<TokenId, ()> = SlotMap::with_key();
             let tokens: Vec<TokenId> = (0..5).map(|_| token_map.insert(())).collect();
 
-            let indexed_var = VarId(0);
+            let indexed_var = INDEXED;
             let mut mem = BetaMemory::new(BetaMemoryId(0));
             mem.request_var_index_empty(indexed_var);
 
             for (i, &kv) in key_vals.iter().enumerate() {
-                let bindings = make_bindings(0, kv);
-                mem.insert_indexed(tokens[i], &bindings);
+                let value = integer(kv);
+                mem.insert_indexed(tokens[i], holding(&value));
             }
 
             mem.clear();
@@ -2586,9 +2525,9 @@ mod proptests {
 
         /// `request_var_index` is idempotent: calling it twice doesn't duplicate.
         #[test]
-        fn beta_memory_request_var_index_idempotent(var_id in 0..10_u16) {
+        fn beta_memory_request_var_index_idempotent(index in 0..10_u32) {
             let mut mem = BetaMemory::new(BetaMemoryId(0));
-            let vid = VarId(var_id);
+            let vid = field(index);
 
             mem.request_var_index_empty(vid);
             prop_assert!(mem.is_var_indexed(vid));

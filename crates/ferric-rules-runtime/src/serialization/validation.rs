@@ -1,9 +1,11 @@
 //! Validation of runtime metadata after the core graph has been checked.
 
 use super::{Engine, SerializationError};
+use crate::actions::CompiledTestCondition;
 use crate::evaluator::RuntimeExpr;
 use crate::fact_initializer::PreparedFact;
-use ferric_rules_core::{Fact, SequenceSource, SnapshotValidationError, Value};
+use crate::variable_validation::{check_actions, variable_name, variables_read};
+use ferric_rules_core::{Fact, RuleId, SequenceSource, SnapshotValidationError, Value, VarId};
 use ferric_rules_parser::{ActionExpr, SlotType};
 
 fn ensure(condition: bool, message: &str) -> Result<(), SnapshotValidationError> {
@@ -190,17 +192,19 @@ impl Engine {
                 self.validate_expression(expr, module)?;
             }
         }
-        self.rete.validate_snapshot_rules_checked(|id| {
-            self.rule_info
-                .get(id.0 as usize)
-                .and_then(Option::as_ref)
-                .map(|info| ferric_rules_core::RuleMetadata {
-                    salience: info.salience,
-                    complexity: info.complexity,
-                    conditions: info.test_conditions.len(),
-                    variables: info.var_map.len(),
-                })
-        })?;
+        self.rete.validate_snapshot_rules_checked(
+            |id| {
+                self.rule_info
+                    .get(id.0 as usize)
+                    .and_then(Option::as_ref)
+                    .map(|info| ferric_rules_core::RuleMetadata {
+                        salience: info.salience,
+                        complexity: info.complexity,
+                        conditions: info.test_conditions.len(),
+                    })
+            },
+            |rule, condition, variables| self.validate_rule_reads(rule, condition, variables),
+        )?;
         ensure(
             live_rules == terminal_rules.len(),
             "terminal lacks runtime rule metadata",
@@ -515,6 +519,52 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Check that `variables` holds all that a rule's actions read of its match, or
+    /// with an index all that one of its match-time conditions reads.
+    fn validate_rule_reads(
+        &self,
+        rule: RuleId,
+        condition: Option<u32>,
+        variables: &[VarId],
+    ) -> Result<(), SnapshotValidationError> {
+        let slot = rule.0 as usize;
+        let info = self.rule_info.get(slot).and_then(Option::as_ref);
+        let module = self.rule_modules.get(slot).copied().flatten();
+        let (info, module) = info.zip(module).ok_or("rule lacks runtime metadata")?;
+        ensure(
+            variables
+                .iter()
+                .all(|variable| usize::from(variable.0) < info.var_map.len()),
+            "rule reads a variable that it does not have",
+        )?;
+        let names: std::collections::HashSet<String> = variables
+            .iter()
+            .filter_map(|&variable| {
+                self.symbol_table
+                    .resolve_symbol_str(info.var_map.name(variable))
+            })
+            .chain(info.fact_address_vars.keys().map(String::as_str))
+            .map(|name| variable_name(name).to_owned())
+            .collect();
+        let found = if let Some(condition) = condition {
+            let CompiledTestCondition::Expr(expression) = info
+                .test_conditions
+                .get(condition as usize)
+                .ok_or("dangling predicate condition")?;
+            let encoding = self.config.string_encoding;
+            let read = variables_read(&self.symbol_table, expression);
+            read.iter().all(|name| {
+                let symbol = self.symbol_table.find_symbol(name, encoding);
+                let variable = symbol.and_then(|symbol| info.var_map.lookup(symbol));
+                // The expression defines other variables itself.
+                variable.is_none() || names.contains(name.as_ref())
+            })
+        } else {
+            check_actions(self, module, &info.actions, &[], &names).is_ok()
+        };
+        ensure(found, "rule reads a variable that is not bound")
     }
 
     fn validate_snapshot_fact(&self, fact: &Fact) -> Result<(), SnapshotValidationError> {

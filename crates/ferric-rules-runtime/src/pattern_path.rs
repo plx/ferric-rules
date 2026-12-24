@@ -628,7 +628,9 @@ impl<'e> PathBuilder<'e> {
                     return Ok(ExpressionKey::new(ExpressionToken::Field(field)));
                 }
                 self.joined = true;
-                return Ok(ExpressionKey::new(ExpressionToken::Variable(self.symbol(name)?)));
+                return Ok(ExpressionKey::new(ExpressionToken::Variable(
+                    self.symbol(name)?,
+                )));
             }
             Atom::GlobalVar(name) => return Ok(self.global(name)),
             // CLIPS turns this into the call.

@@ -3374,20 +3374,19 @@ mod tests {
             };
             &mut memories.iter_mut().find(is_late).unwrap()["late_orders"][0][1]
         }
-        /// A rule that numbers its variables unlike the join that it shares.
-        fn renumbered(state: &mut serde_json::Value) -> &mut serde_json::Value {
+        /// Where the rule `third` finds its variables, which its actions read.
+        fn variables(state: &mut serde_json::Value) -> &mut Vec<serde_json::Value> {
             let nodes = state["rete"]["beta"]["nodes"].as_array_mut().unwrap();
-            let terminals = nodes.iter_mut().filter(|it| !it[1]["Terminal"].is_null());
-            terminals
-                .map(|it| &mut it[1]["Terminal"]["variables"]["renumbered"])
-                .find(|it| !it.is_null())
-                .unwrap()
+            let third = |it: &&mut serde_json::Value| it[1]["Terminal"]["rule"] == 3;
+            let terminal = &mut nodes.iter_mut().find(third).unwrap()[1]["Terminal"];
+            terminal["variables"]["fields"].as_array_mut().unwrap()
         }
 
         let mut engine = Engine::with_rules(
             "(defrule first (item ?x ?y) (test (< (+ ?x 0) ?y)) (go) =>)
              (defrule second (item ? ?b) (key ?b) =>)
-             (defrule third (item ?a ?b) (test (< (+ ?a 0) ?b)) (key ?a) =>)
+             (defrule third (item ?a ?b) (test (< (+ ?a 0) ?b)) (key ?a)
+               => (printout t ?a ?b))
              (defrule group (item ? ?y) (not (and (part ?y ?p) (lid ?p))) =>)",
         )
         .unwrap();
@@ -3452,18 +3451,32 @@ mod tests {
                 node(state, "Ncc")["correlated"] = serde_json::json!([]);
             }),
             ("a group that reads an unbound variable", |state| {
-                node(state, "Ncc")["correlated"] = serde_json::json!([40]);
+                node(state, "Ncc")["correlated"][0][1] = serde_json::json!(40);
+            }),
+            ("a group that reads a match behind it", |state| {
+                let nodes = state["rete"]["beta"]["nodes"].as_array().unwrap();
+                let joins = nodes.iter().filter(|it| !it[1]["Join"].is_null());
+                let last = joins.max_by_key(|it| it[0].as_u64()).unwrap()[0].clone();
+                node(state, "Ncc")["correlated"][0][0] = last;
+            }),
+            ("a join that binds a field twice", |state| {
+                let bindings = node(state, "Join")["bindings"].as_array_mut().unwrap();
+                bindings.push(bindings[0].clone());
             }),
             ("a group that reads a variable twice", |state| {
                 let correlated = node(state, "Ncc")["correlated"].as_array_mut().unwrap();
                 correlated.push(correlated[0].clone());
             }),
             ("a rule that reads an unbound variable", |state| {
-                renumbered(state)[0][1] = serde_json::json!(40);
+                variables(state)[0][1][1] = serde_json::json!(40);
             }),
             ("a rule with one variable twice", |state| {
-                let variables = renumbered(state).as_array_mut().unwrap();
-                variables.push(variables[0].clone());
+                let again = variables(state)[1].clone();
+                variables(state).push(again);
+            }),
+            ("a rule that lacks a variable of its actions", |state| {
+                assert_eq!(variables(state).len(), 2);
+                variables(state).pop();
             }),
             ("a rule without its terminal", |state| {
                 let terminals = &mut state["rete"]["beta"]["terminals"];
@@ -3536,7 +3549,9 @@ mod tests {
         for (change, alter) in changes {
             let result = alter_state(&engine, alter);
             assert!(
-                matches!(result, Err(SerializationError::InvalidState(_))),
+                matches!(result, Err(SerializationError::InvalidState(_)))
+                    || (*change == "a join that binds a field twice"
+                        && matches!(result, Err(SerializationError::Decode(_)))),
                 "{change}: {:?}",
                 result.err()
             );
@@ -3614,12 +3629,21 @@ mod tests {
             ("a rule that owns the test of others", |state| {
                 let mut foreign = test_owners(state)[0].clone();
                 foreign["rule"] = serde_json::json!(5);
-                foreign["variables"]["count"] = serde_json::json!(0);
+                foreign["variables"]["fields"] = serde_json::json!([]);
                 test_owners(state).push(foreign);
             }),
             ("a rule that owns a test twice", |state| {
                 let again = test_owners(state)[1].clone();
                 test_owners(state).push(again);
+            }),
+            ("a test that lacks one of its variables", |state| {
+                assert_eq!(test_owners(state).len(), 2);
+                test_owners(state)[1]["variables"]["fields"] = serde_json::json!([]);
+            }),
+            ("a pattern test that lacks one of its variables", |state| {
+                let test = &mut walk_owners(state)[1]["expressions"][0];
+                assert_eq!(test["variables"].as_array().unwrap().len(), 1);
+                test["variables"] = serde_json::json!([]);
             }),
             ("a rule that does not own its pattern", |state| {
                 assert_eq!(walk_owners(state).len(), 2);
@@ -3687,6 +3711,52 @@ mod tests {
             large - medium <= (medium - small) * 5 / 2,
             "{small}, {medium}, {large} bytes"
         );
+    }
+
+    /// Rules that read different slots share the join of the template, and so do rules
+    /// with one variable and with hundreds. What the join binds for one of them must not
+    /// be repeated in the matches of the others.
+    #[test]
+    fn matches_take_no_space_for_what_other_rules_read() {
+        let size = |source: &str, facts: &mut dyn Iterator<Item = String>| {
+            let mut engine = Engine::with_rules(source).unwrap();
+            for fact in facts {
+                engine.load_str(&format!("(assert ({fact}))")).unwrap();
+            }
+            engine.debug_assert_consistency();
+            engine.serialize(SerializationFormat::Cbor).unwrap().len()
+        };
+
+        let rules_and_slots = |count: usize| {
+            let slots = (0..count).map(|slot| format!("(slot s{slot} (default {slot}))"));
+            let rules = (0..count)
+                .map(|it| format!("(defrule r{it} (item (s{it} ?x)) (limit {it} ?x) =>)"));
+            let source = format!(
+                "(deftemplate item (slot id) {}) {}",
+                slots.collect::<String>(),
+                rules.collect::<String>()
+            );
+            let limits = (0..count).map(|it| format!("limit {it} {it}"));
+            let items = (0..10).map(|id| format!("item (id {id})"));
+            size(&source, &mut limits.chain(items))
+        };
+        let [small, medium, large] = [30, 60, 120].map(rules_and_slots);
+        assert!(
+            large - medium <= (medium - small) * 5 / 2,
+            "{small}, {medium}, {large} bytes"
+        );
+
+        let facts = |facts: usize, variables: usize| {
+            let names = (0..variables).map(|name| format!(" ?c{name}"));
+            let source = format!(
+                "(defrule wide (item ?id ?) (config{}) =>)
+                 (defrule narrow (item ? ?v) (key ?v) =>)",
+                names.collect::<String>()
+            );
+            size(&source, &mut (0..facts).map(|it| format!("item {it} {it}")))
+        };
+        let [narrow, wide] = [1, 500].map(|names| facts(120, names) - facts(20, names));
+        assert_eq!(narrow, wide);
     }
 
     #[test]
@@ -3809,7 +3879,7 @@ mod tests {
                     .as_array_mut()
                     .unwrap();
                 for token in tokens {
-                    let address = "/value/bindings/addresses/0/Inline/FactAddress";
+                    let address = "/value/values/0/Inline/FactAddress";
                     if let Some(address) = token.pointer_mut(address) {
                         address[field] = serde_json::json!(value);
                         found += 1;
@@ -4340,8 +4410,7 @@ mod tests {
                 .iter_mut()
                 .find(|slot| slot["value"]["fact"].is_object())
                 .unwrap();
-            token["value"]["bindings"]["bindings"][0] =
-                serde_json::json!({"Inline": {"Integer": 42}});
+            token["value"]["values"][0] = serde_json::json!({"Inline": {"Integer": 42}});
         });
         assert!(matches!(result, Err(SerializationError::InvalidState(_))));
     }

@@ -533,14 +533,6 @@ impl RuleVariables {
             .push(CompiledTestCondition::Expr(expression));
         Ok(index)
     }
-
-    /// Add an expression that a join tests.
-    fn add_join_condition(&mut self, test: JoinExpression) -> Result<MatchCondition, LoadError> {
-        Ok(MatchCondition {
-            index: self.add_condition(test.expression)?,
-            key: test.key,
-        })
-    }
 }
 
 /// An argument of a comparison that a native test can read.
@@ -4471,7 +4463,7 @@ impl Engine {
             if let Pattern::Test(sexpr, _span) = pattern {
                 let test = self.compile_test(sexpr)?;
                 conditions.push(CompilableCondition::Predicate {
-                    condition: rule_variables.add_join_condition(test)?,
+                    condition: self.join_condition(test, &mut rule_variables)?,
                     own_join: standalone_tests.binary_search(&test_ces).is_ok(),
                 });
                 test_ces += 1;
@@ -4585,6 +4577,26 @@ impl Engine {
         &after[..tests.count()]
     }
 
+    /// Add an expression that a join tests to the conditions of its rule.
+    fn join_condition(
+        &self,
+        test: JoinExpression,
+        rule_variables: &mut RuleVariables,
+    ) -> Result<MatchCondition, LoadError> {
+        let symbols = &self.symbol_table;
+        let names = crate::variable_validation::variables_read(symbols, &test.expression);
+        let encoding = self.config.string_encoding;
+        let variables = names
+            .iter()
+            .filter_map(|name| symbols.find_symbol(name, encoding))
+            .collect();
+        Ok(MatchCondition {
+            index: rule_variables.add_condition(test.expression)?,
+            key: test.key,
+            variables,
+        })
+    }
+
     fn compile_test(&mut self, expression: &SExpr) -> Result<JoinExpression, LoadError> {
         Ok(JoinExpression {
             expression: self.compile_match_expression(expression, "test CE translation")?,
@@ -4640,7 +4652,7 @@ impl Engine {
             Pattern::Test(sexpr, _) => {
                 let test = self.compile_test(sexpr)?;
                 Ok(CompilableCondition::Predicate {
-                    condition: rule_variables.add_join_condition(test)?,
+                    condition: self.join_condition(test, rule_variables)?,
                     own_join: false,
                 })
             }
@@ -5099,7 +5111,7 @@ impl Engine {
             conditions: tests
                 .join_expressions
                 .into_iter()
-                .map(|test| rule_variables.add_join_condition(test))
+                .map(|test| self.join_condition(test, rule_variables))
                 .collect::<Result<_, _>>()?,
         };
         Ok(compiled)

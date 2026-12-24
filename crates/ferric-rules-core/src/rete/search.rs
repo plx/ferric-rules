@@ -12,8 +12,8 @@ use smallvec::SmallVec;
 
 use super::{
     any_split_matches, check_join, indexable_tests, AlphaMemoryId, AtomKey, BetaNode, FactId,
-    MatchHost, NetworkDrive, NodeId, PatternNodeId, SlotIndex, SplitLengths, TestOutcome, Token,
-    TokenId, Withdrawal,
+    HeldValues, MatchHost, NetworkDrive, NodeId, PatternNodeId, SlotIndex, SplitLengths,
+    TestOutcome, TokenId, Withdrawal,
 };
 
 /// What a search needs to know about its node.
@@ -133,10 +133,10 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         for &parent in parents {
             // Deciding about an earlier one can remove a partial match.
-            let Some(token) = self.token_store.get(parent) else {
+            let Some(held) = self.token_store.values_of(parent) else {
                 continue;
             };
-            let compared = self.compare_unsplit(node_id, token, fact_id);
+            let compared = self.compare_unsplit(node_id, &held, fact_id);
             if compared == Some(TestOutcome::Fail) || !node.leading && self.is_decided(node, parent)
             {
                 continue;
@@ -214,13 +214,11 @@ impl<H: MatchHost> NetworkDrive<H> {
             return None;
         };
         let memory = self.alpha.get_memory(*alpha_memory)?;
-        let bindings = &self.token_store.get(parent)?.bindings;
+        let held = self.token_store.values_of(parent)?;
         let entry = indexable_tests(tests, sequence.as_deref())
             .next()
             .filter(|&(slot, _)| memory.is_slot_indexed(slot))
-            .and_then(|(slot, variable)| {
-                Some((slot, AtomKey::from_value(bindings.get(variable)?)?))
-            });
+            .and_then(|(slot, field)| Some((slot, AtomKey::from_value(held.held(field)?)?)));
         let next = match (withdrawal, &entry) {
             (None, entry) => memory.facts_under(entry.as_ref())?.iter().next().copied(),
             (Some(withdrawal), None) => withdrawal.next,
@@ -248,14 +246,14 @@ impl<H: MatchHost> NetworkDrive<H> {
     ) -> Option<(FactId, Option<TestOutcome>)> {
         let memory = self.alpha.get_memory(candidates.memory)?;
         let facts = memory.facts_under(candidates.entry.as_ref())?;
-        let parent = self.token_store.get(parent)?;
+        let held = self.token_store.values_of(parent)?;
         while let Some(fact) = candidates.next {
             // No other fact is newer than one that is still to come.
             if self.is_hidden(candidates.pattern, fact) {
                 break;
             }
             candidates.next = facts.after(&fact);
-            let compared = self.compare_unsplit(node, parent, fact);
+            let compared = self.compare_unsplit(node, &held, fact);
             if compared != Some(TestOutcome::Fail) {
                 return Some((fact, compared));
             }
@@ -265,7 +263,12 @@ impl<H: MatchHost> NetworkDrive<H> {
 
     /// The outcome of a node's comparisons, unless it depends on the split. Where
     /// no walk has kept the splits, only whether one of them matches counts.
-    fn compare_unsplit(&self, node: NodeId, parent: &Token, id: FactId) -> Option<TestOutcome> {
+    fn compare_unsplit(
+        &self,
+        node: NodeId,
+        parent: &impl HeldValues,
+        id: FactId,
+    ) -> Option<TestOutcome> {
         let (BetaNode::Negative {
             alpha_memory,
             tests,
@@ -283,7 +286,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let fact = &self.host.facts().get(id)?.fact;
         match sequence {
-            None => Some(check_join(fact, Some(parent), tests)),
+            None => Some(check_join(fact, parent, tests)),
             Some(_) if self.alpha.accepted_splits(*alpha_memory, id).is_some() => None,
             Some(sequence) => Some(any_split_matches(fact, parent, tests, sequence).into()),
         }
@@ -324,19 +327,12 @@ impl<H: MatchHost> NetworkDrive<H> {
             Some(search) if search.matching.is_some() => std::sync::Arc::clone(search),
             _ => return outcome,
         };
-        let Some(bindings) = self.extend_bindings(node, parent, fact_id, lengths, &search.bindings)
-        else {
+        let Some(own) = self.bound_values(node, fact_id, lengths, &search.bindings) else {
             return TestOutcome::Fail;
-        };
-        let token = Token {
-            fact: Some(fact_id),
-            bindings,
-            parent: Some(parent),
-            owner_node: node,
         };
         let tests = search.matching.as_ref();
         tests.map_or(TestOutcome::Pass, |tests| {
-            self.run_host_tests(tests, node, parent, None, &token)
+            self.run_host_tests(tests, node, parent, None, &own)
         })
     }
 

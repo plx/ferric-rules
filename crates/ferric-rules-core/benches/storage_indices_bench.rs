@@ -10,7 +10,7 @@
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion};
 use ferric_rules_core::{
     Activation, ActivationId, ActivationSeq, Agenda, AlphaEntryType, AlphaMemory, AlphaMemoryId,
-    AlphaNetwork, AtomKey, BetaMemory, BetaMemoryId, BetaNetwork, BindingSet, CompilableCondition,
+    AlphaNetwork, AtomKey, BetaMemory, BetaMemoryId, BetaNetwork, BoundValues, CompilableCondition,
     CompilablePattern, ConstantTest, ConstantTestType, ExistsMemory, ExistsMemoryId, Fact,
     FactBase, FactId, NccGroupKey, NccGroupValue, NccMemory, NccMemoryId, NegativeMemory,
     NegativeMemoryId, NodeId, ReteCompiler, ReteNetwork, RuleId, Salience, SlotIndex,
@@ -518,7 +518,7 @@ fn bench_token_store_reverse_index_cycle(c: &mut Criterion) {
                     let parent = if idx % 8 == 0 { None } else { chain_tail };
                     let token = Token {
                         fact: Some(fact_pool[idx % fact_pool.len()]),
-                        bindings: BindingSet::new(),
+                        values: BoundValues::new(),
                         parent,
                         owner_node: NodeId((idx % 16) as u32),
                     };
@@ -1173,7 +1173,7 @@ fn bench_token_cascade_stack(c: &mut Criterion) {
         let mut store = TokenStore::new();
         let root = store.insert(Token {
             fact: None,
-            bindings: BindingSet::new(),
+            values: BoundValues::new(),
             parent: None,
             owner_node: NodeId(0),
         });
@@ -1182,7 +1182,7 @@ fn bench_token_cascade_stack(c: &mut Criterion) {
             for _ in 0..depth {
                 parent = store.insert(Token {
                     fact: None,
-                    bindings: BindingSet::new(),
+                    values: BoundValues::new(),
                     parent: Some(parent),
                     owner_node: NodeId(1),
                 });
