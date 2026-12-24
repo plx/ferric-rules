@@ -242,8 +242,9 @@ value after `break`. Ordinary action queries stop selecting members after a
 reset; delayed queries retain their captured tuples and slot values. Old
 addresses remain stale. Mutation during rule match conditions remains
 unsupported, including through called functions. Modify/duplicate can copy a
-fact that the same rule or top-level command has retracted. Later its contents
-are gone; retain field values explicitly when constructing a replacement then.
+fact that the same rule, top-level command or reset has retracted. Later its
+contents are gone; retain field values explicitly when constructing a
+replacement then.
 
 ## Typed fact addresses
 

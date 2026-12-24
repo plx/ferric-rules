@@ -151,6 +151,65 @@ fn retracted_facts_can_be_copied_until_the_evaluation_ends() {
     assert_eq!(engine.fact_count(), 0);
 }
 
+/// Everything that one loaded form or one reset evaluates shares the facts it
+/// removes, as in CLIPS 6.30. Unlike there, they do not outlive it.
+#[test]
+fn a_loaded_form_and_a_reset_keep_the_facts_that_they_remove() {
+    let mut engine = Engine::new(EngineConfig::utf8());
+    engine
+        .load_str(
+            "(deftemplate p (slot v))
+             (defglobal ?*a* = (assert (p (v 1)))
+                        ?*b* = (modify ?*a* (v 2))
+                        ?*c* = (duplicate ?*a* (v 3)))
+             (deftemplate q
+               (slot gone (default (progn (retract ?*b*) 0)))
+               (slot copy (default (progn (duplicate ?*b* (v 4)) 0))))
+             (assert (gone (progn (retract ?*c*) 0)) (copy (duplicate ?*c* (v 5))))",
+        )
+        .unwrap();
+    let values = |engine: &mut Engine| -> Vec<i64> {
+        let list = engine
+            .eval_str(
+                "(progn (bind ?all (create$))
+                   (do-for-all-facts ((?p p)) TRUE (bind ?all (create$ ?all ?p:v))) ?all)",
+            )
+            .unwrap();
+        let Value::Multifield(list) = list else {
+            panic!("{list:?}")
+        };
+        list.iter()
+            .map(|value| match value {
+                Value::Integer(value) => *value,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(values(&mut engine), [4, 5]);
+    assert!(engine
+        .load_str("(assert (p2 (modify ?*b* (v 6))))")
+        .is_err());
+
+    // The host's reset copies what `(reset)` does, from before it as well.
+    engine
+        .load_str(
+            "(defglobal ?*old* = none)
+             (defglobal ?*old* = (if (symbolp ?*old*)
+               then (assert (p (v 7))) else (duplicate ?*old* (v 8))))
+             (deffacts seed (copy (duplicate ?*a* (v 9))))",
+        )
+        .unwrap();
+    for source in [false, true, false] {
+        if source {
+            engine.eval_str("(reset)").unwrap();
+        } else {
+            engine.reset().unwrap();
+        }
+        assert_eq!(values(&mut engine), [2, 3, 8, 9]);
+        assert!(engine.eval_str("(modify ?*a* (v 6))").is_err());
+    }
+}
+
 /// CLIPS 6.30 has no slots to change in an ordered fact and returns FALSE.
 #[test]
 fn modify_of_an_ordered_fact_does_not_reassert_it() {

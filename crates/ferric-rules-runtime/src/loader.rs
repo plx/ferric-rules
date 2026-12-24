@@ -780,7 +780,7 @@ impl Engine {
         // a rejected form does not stop the ones after it.
         for (position, form) in forms.iter().enumerate() {
             load.forward.start_form(position);
-            self.load_form(form, &mut load);
+            self.with_retired_facts(|engine| engine.load_form(form, &mut load));
         }
 
         self.host.prune(&self.fact_base);

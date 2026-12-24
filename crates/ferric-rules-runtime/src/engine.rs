@@ -1632,7 +1632,8 @@ impl Engine {
             return Ok(());
         }
         self.reset_in_progress = true;
-        let result = self.reset_state(preserve_output, clear_halt);
+        let result =
+            self.with_retired_facts(|engine| engine.reset_state(preserve_output, clear_halt));
         self.module_registry
             .set_current_module(self.module_registry.main_module_id());
         self.reset_in_progress = false;
@@ -1656,9 +1657,7 @@ impl Engine {
 
         // Clear all runtime state
         let facts = std::mem::take(&mut self.fact_base);
-        if self.config.action_loop_budget_is_active() {
-            self.retired_facts.retire_all(previous_epoch, facts);
-        }
+        self.retired_facts.retire_all(previous_epoch, facts);
         self.initial_fact_id = None;
         self.fact_index_starts_at_zero = true;
         if clear_halt {
@@ -1912,6 +1911,18 @@ impl Engine {
     pub(crate) fn end_evaluation(&mut self) {
         self.config.end_action_loop_budget();
         self.retired_facts.end_evaluation();
+    }
+
+    /// Keep the facts that the evaluations of `run` remove until all of them are
+    /// done, or longer if an enclosing evaluation still needs them.
+    pub(crate) fn with_retired_facts<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let held = std::mem::replace(&mut self.retired_facts.held, true);
+        let result = run(self);
+        self.retired_facts.held = held;
+        if !self.config.action_loop_budget_is_active() {
+            self.retired_facts.end_evaluation();
+        }
+        result
     }
 
     /// Drain expression output before an effect can clear or replace globals.

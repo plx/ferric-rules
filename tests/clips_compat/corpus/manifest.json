@@ -16055,6 +16055,19 @@
         "(progn (bind ?f (nth$ 1 (find-fact ((?i item)) TRUE))) (retract ?f) (printout t (fact-existp ?f) (modify ?f (n 4)) (duplicate ?f) crlf))",
         "(run)"
       ]
+    },
+    {
+      "path": "facts/462_modify_stale_constructs.clp",
+      "level": "interaction",
+      "covers": [
+        "modify",
+        "duplicate",
+        "defglobal",
+        "deftemplate",
+        "deffacts",
+        "reset"
+      ],
+      "resets": 2
     }
   ]
 }

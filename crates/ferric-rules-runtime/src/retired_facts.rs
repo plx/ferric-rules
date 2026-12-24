@@ -2,8 +2,8 @@
 //!
 //! CLIPS keeps a retracted fact for as long as something holds its address, and
 //! `modify` and `duplicate` copy it like a live one. An address carries only the
-//! fact's identity here, so the engine keeps the contents itself, for the rule or
-//! top-level expression that removed the fact and as long as it runs. They are
+//! fact's identity here, so the engine keeps the contents itself, for the rule,
+//! reset or top-level form that removed the fact and as long as it runs. They are
 //! never part of a snapshot.
 
 use ferric_rules_core::{Fact, FactAddress, FactBase, TemplateFact, Timestamp};
@@ -40,6 +40,9 @@ pub(crate) struct RetiredFacts {
     older: Generation,
     /// Working memory as the last reset found it, and its epoch.
     before_reset: Option<(u64, FactBase)>,
+    /// Whether a reset or a loaded form keeps the facts for the evaluations that
+    /// it still has to run (see `Engine::with_retired_facts`).
+    pub(crate) held: bool,
 }
 
 impl RetiredFacts {
@@ -72,8 +75,12 @@ impl RetiredFacts {
         (*reset_epoch == epoch && entry.timestamp == timestamp).then(|| entry.fact.clone().into())
     }
 
-    /// Release the facts when an activation or a root evaluation ends.
+    /// Release the facts, unless they are held, when an activation, a root
+    /// evaluation or a hold ends.
     pub(crate) fn end_evaluation(&mut self) {
+        if self.held {
+            return;
+        }
         // Clearing a large table costs its capacity, so keep only small ones.
         if self.recent.capacity() > 64 {
             self.recent = Generation::default();
@@ -129,6 +136,10 @@ mod tests {
             assert_eq!(value(&retired, 1, timestamp), Some(7));
             assert_eq!(value(&retired, 2, timestamp), None);
         }
+        retired.held = true;
+        retired.end_evaluation();
+        assert_eq!(value(&retired, 1, count - 1), Some(7));
+        retired.held = false;
         retired.end_evaluation();
         assert_eq!(value(&retired, 1, count - 1), None);
         assert_eq!(retired.older.capacity(), 0);
