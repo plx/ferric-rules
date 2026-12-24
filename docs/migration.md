@@ -713,9 +713,10 @@ must handle.
 
 Source text is now split into symbols and variables as CLIPS 6.30 does it (see
 [String / Symbol Functions](compatibility.md#string--symbol-functions)). `=`, `:`,
-`<-`, `,`, a backquote and `?` can be, or be part of, a symbol, and `load-facts`
-reads back every symbol that `save-facts` writes. Sources that relied on the
-earlier rules need changes:
+`<-`, `,`, a backquote and `?` can be, or be part of, a symbol. So `load-facts` reads
+back symbols such as `:`, `<-`, `a:b`, `a?b` and `,` from a file that `save-facts`
+wrote. As in CLIPS, it still refuses a field that is just `=`. Sources that relied on
+the earlier rules need changes:
 
 - `=?x` in a pattern is a symbol and no longer compares with `?x`. Write `?x`, or
   `?y&:(eq ?y ?x)`.

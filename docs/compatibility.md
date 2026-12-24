@@ -49,7 +49,7 @@ exact current output, so the test fails if the behavior changes in either
 direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
-nine record CLIPS defects that Ferric does not copy (see
+ten record CLIPS defects that Ferric does not copy (see
 [CLIPS 6.30 condition defects](#clips-630-condition-defects)), and eight track
 network topology and installation-history differences: five equal-salience ties described with
 [#400](https://github.com/plx/ferric-rules/issues/400), one tracked in
