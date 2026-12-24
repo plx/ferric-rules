@@ -72,8 +72,8 @@ impl SpannedToken {
 /// errors as possible in a single pass.
 ///
 /// As in CLIPS 6.30 `GetToken`, a NUL or ETX (U+0003) between tokens ends the
-/// source: the text after it is not read. A byte order mark at the start of the
-/// source is skipped.
+/// source: the text after it is not read. U+FEFF is a symbol character, also at
+/// the start: whoever reads a file has to skip its byte order mark.
 ///
 /// # Errors
 ///
@@ -158,12 +158,6 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex_until(mut self, first_only: bool) -> Lexed {
-        // CLIPS skips the byte order mark of a file that it opens (`GenOpen` in
-        // `sysdep.c`). Anywhere else U+FEFF is a symbol character.
-        if self.source.starts_with('\u{feff}') {
-            self.chars.next();
-            self.position.offset += '\u{feff}'.len_utf8();
-        }
         let mut depth = 0_usize;
         while let Some(&(_, ch)) = self.chars.peek() {
             let previous_tokens = self.tokens.len();
@@ -512,14 +506,13 @@ mod tests {
     }
 
     #[test]
-    fn lex_skips_a_byte_order_mark_only_at_the_start() {
-        let tokens = lex("\u{feff}(a\u{feff}b)", file()).unwrap();
-        assert_eq!(tokens.len(), 3);
-        let start = tokens[0].span.start;
-        assert_eq!((start.offset, start.line, start.column), (3, 1, 1));
-        assert_eq!(tokens[1].token, Token::Symbol("a\u{feff}b".into()));
-        assert_eq!(tokens[2].span.start.column, 5);
-        assert!(lex("\u{feff}", file()).unwrap().is_empty());
+    fn lex_reads_a_byte_order_mark_as_a_symbol_character() {
+        let tokens = lex("\u{feff}a (b\u{feff}c)", file()).unwrap();
+        assert_eq!(tokens.len(), 4);
+        assert_eq!(tokens[0].token, Token::Symbol("\u{feff}a".into()));
+        assert_eq!(tokens[2].token, Token::Symbol("b\u{feff}c".into()));
+        let end = tokens[3].span.end;
+        assert_eq!((end.offset, end.line, end.column), (12, 1, 9));
     }
 
     fn limited(source: &str, tokens: usize, errors: usize, first_only: bool) -> Lexed {

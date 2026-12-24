@@ -426,9 +426,10 @@ fn load_facts_reads_operator_symbols_and_save_facts_round_trips_them() {
     }
 }
 
-/// CLIPS skips the byte order mark of a file that it opens.
+/// CLIPS skips the byte order mark of a file that it opens. A host may pass the
+/// content of one to `load_str`.
 #[test]
-fn a_byte_order_mark_before_a_source_is_skipped() {
+fn a_byte_order_mark_before_a_file_or_a_host_source_is_skipped() {
     let (engine, _) = run_load_facts("\u{feff}(a 1)", "");
     assert_eq!(engine.find_facts("a").unwrap().len(), 1);
     let mut engine = Engine::new(EngineConfig::utf8());
@@ -439,4 +440,31 @@ fn a_byte_order_mark_before_a_source_is_skipped() {
         errors[0].to_string().contains("line 1, column 1"),
         "{errors:?}"
     );
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("marked.clp");
+    std::fs::write(&path, "\u{feff}(deffacts seed (a 1))").unwrap();
+    let quoted = path.to_str().unwrap().replace('\\', "/");
+    let loaded = engine.eval_str(&format!("(if (load \"{quoted}\") then 1 else 0)"));
+    assert!(matches!(loaded, Ok(Value::Integer(1))), "{loaded:?}");
+    assert!(engine.load_file(&path).unwrap().warnings.is_empty());
+    // A second one is a symbol, as in CLIPS.
+    std::fs::write(&path, "\u{feff}\u{feff}(deffacts seed (a 1))").unwrap();
+    assert_eq!(engine.load_file(&path).unwrap().warnings.len(), 1);
+}
+
+/// CLIPS 6.30 reads U+FEFF in a string as a part of a symbol, at its start too.
+#[test]
+fn a_byte_order_mark_in_dynamic_source_is_a_symbol_character() {
+    let source = "(defrule run =>
+        (printout t (eq (eval \"\u{feff}abc\") abc) (str-length (eval \"\u{feff}abc\"))
+          (eq (string-to-field \"\u{feff}abc\") (eval \"\u{feff}abc\"))
+          (build \"\u{feff}(deffacts more (b))\"))
+        (assert-string \"\u{feff}(a 1)\")
+        (printout t after))";
+    let mut engine = Engine::with_rules_config(source, EngineConfig::utf8()).unwrap();
+    let result = engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(result.halt_reason, HaltReason::ActionError);
+    assert_eq!(engine.get_output("t"), Some("FALSE4TRUEFALSE"));
+    assert_eq!(engine.find_facts("a").unwrap().len(), 0);
 }

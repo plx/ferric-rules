@@ -733,6 +733,10 @@ value of the call.
 A loop variable may have a colon in its name. Inside a fact query of `?x`, the body of
 a loop over `?x:n` reads the loop variable and not the slot `n` of the member.
 
+A byte order mark is skipped at the start of a file and of the text given to
+`load_str`. It used to be an unexpected character. The parser functions do not skip
+it: for `parse_sexprs` and `lex` it is a symbol character.
+
 `ActionExpr::Progn` and the runtime's `RuntimeExpr::Progn` have a new field
 `foreach`: whether the loop was written with that name, which its errors now use.
 

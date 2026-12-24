@@ -832,6 +832,9 @@ impl Engine {
     /// - `(deffacts ...)` — register named seed facts, asserted only by `reset`
     /// - Other forms produce `UnsupportedForm` errors
     ///
+    /// The source may be the content of a file: a byte order mark at its start is
+    /// skipped, and the locations in errors count from the text after it.
+    ///
     /// # Errors
     ///
     /// Returns a vector of errors if:
@@ -855,6 +858,9 @@ impl Engine {
     /// assert_eq!(result.asserted_facts.len(), 1);
     /// ```
     pub fn load_str(&mut self, source: &str) -> Result<LoadResult, Vec<LoadError>> {
+        let source = source
+            .strip_prefix(crate::source_limits::BYTE_ORDER_MARK)
+            .unwrap_or(source);
         self.load_str_at(source, 1, 1)
     }
 
@@ -1420,7 +1426,7 @@ impl Engine {
     pub fn load_file(&mut self, path: &Path) -> Result<LoadResult, Vec<LoadError>> {
         ferric_span!(info_span, "engine_load_file", path = %path.display());
         let source = crate::source_limits::read_source_file(path).map_err(|e| vec![e])?;
-        self.load_str(&source)
+        self.load_str_at(&source, 1, 1)
     }
 
     /// Prepare all seed facts before replacing the named definition. Loading

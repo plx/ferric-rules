@@ -17565,6 +17565,34 @@
         "foreach",
         "variable-names"
       ]
+    },
+    {
+      "path": "procedural/526_byte_order_mark_in_dynamic_source.clp",
+      "level": "boundary",
+      "covers": [
+        "eval",
+        "build",
+        "string-to-field",
+        "str-length",
+        "source-scanner"
+      ]
+    },
+    {
+      "path": "facts/526_byte_order_mark_in_assert_string.clp",
+      "level": "boundary",
+      "covers": [
+        "assert-string",
+        "source-scanner"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "facts/526_source_with_a_byte_order_mark.clp",
+      "level": "boundary",
+      "covers": [
+        "deffacts",
+        "source-scanner"
+      ]
     }
   ]
 }

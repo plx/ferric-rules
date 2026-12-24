@@ -80,7 +80,7 @@ verus! {
 broadcast use {vstd::std_specs::vec::group_vec_axioms, vstd::seq::group_seq_axioms};
 
 // ---------------------------------------------------------------------------
-// Constants (source_limits.rs:15-16, 76-78)
+// Constants (source_limits.rs:15-16, 86-88)
 // ---------------------------------------------------------------------------
 
 pub const MAX_LOAD_PATTERN_NODES: usize = 1_048_576;
@@ -98,7 +98,7 @@ pub const MAX_EXPANDED_RULE_BYTES: usize = 8_388_608;
 // ---------------------------------------------------------------------------
 
 /// `ferric_rules_parser::Constraint` (stage2.rs:83). Every variant other than
-/// `Not`/`And`/`Or` is a leaf for `check_expansion` (source_limits.rs:138).
+/// `Not`/`And`/`Or` is a leaf for `check_expansion` (source_limits.rs:148).
 pub enum Constraint {
     Leaf,
     Not(Box<Constraint>),
@@ -133,7 +133,7 @@ pub struct Rule {
     pub end_offset: usize,
 }
 
-/// `LoadBudget` (source_limits.rs:44).
+/// `LoadBudget` (source_limits.rs:54).
 pub struct LoadBudget {
     pub nodes: usize,
     pub bytes: usize,
@@ -157,7 +157,7 @@ pub struct ResourceLimit {
     pub limit: usize,
 }
 
-/// `Input` (source_limits.rs:80).
+/// `Input` (source_limits.rs:90).
 pub enum Input<'a> {
     Pattern(&'a Pattern),
     Constraint(&'a Constraint),
@@ -949,7 +949,7 @@ pub proof fn lemma_in_alt_pos(s: Seq<Input>)
 // Exec model of the production code
 // ---------------------------------------------------------------------------
 
-/// Models `fn check` (source_limits.rs:176): the diagnostic fields copied
+/// Models `fn check` (source_limits.rs:186): the diagnostic fields copied
 /// from the rule (name, line, column) are omitted.
 fn check(resource: Resource, required: usize, limit: usize) -> (r: Result<(), ResourceLimit>)
     ensures
@@ -963,7 +963,7 @@ fn check(resource: Resource, required: usize, limit: usize) -> (r: Result<(), Re
 }
 
 impl LoadBudget {
-    /// Models `LoadBudget::charge` (source_limits.rs:50).
+    /// Models `LoadBudget::charge` (source_limits.rs:60).
     fn charge(&mut self, nodes: usize, bytes: usize) -> (r: Result<(), ResourceLimit>)
         ensures
             r is Ok <==> old(self).nodes + nodes <= MAX_LOAD_PATTERN_NODES && old(self).bytes
@@ -1003,7 +1003,7 @@ impl LoadBudget {
 }
 
 /// Models `pending.extend(constraints.iter().map(Input::Constraint))`
-/// (source_limits.rs:98 and 130, and the inner loop of 102-107): pushes in
+/// (source_limits.rs:108 and 140, and the inner loop of 112-117): pushes in
 /// order.
 fn push_constraints<'a>(pending: &mut Vec<Input<'a>>, constraints: &'a Vec<Constraint>)
     ensures
@@ -1031,7 +1031,7 @@ fn push_constraints<'a>(pending: &mut Vec<Input<'a>>, constraints: &'a Vec<Const
 }
 
 /// Models the `pending.extend(...)` of a template pattern
-/// (source_limits.rs:102-107): the constraints of every slot, in order.
+/// (source_limits.rs:112-117): the constraints of every slot, in order.
 fn push_slot_constraints<'a>(pending: &mut Vec<Input<'a>>, slots: &'a Vec<SlotConstraint>)
     ensures
         in_nodes(final(pending)@) == in_nodes(old(pending)@) + slots_nodes(slots@),
@@ -1057,7 +1057,7 @@ fn push_slot_constraints<'a>(pending: &mut Vec<Input<'a>>, slots: &'a Vec<SlotCo
 }
 
 /// Models `pending.extend(children.iter().map(Input::Pattern))`
-/// (source_limits.rs:119, and the `collect` at line 89): pushes in order.
+/// (source_limits.rs:129, and the `collect` at line 99): pushes in order.
 fn push_patterns<'a>(pending: &mut Vec<Input<'a>>, children: &'a Vec<Pattern>)
     ensures
         in_nodes(final(pending)@) == in_nodes(old(pending)@) + ps_nodes(children@),
@@ -1113,7 +1113,7 @@ pub open spec fn error_justified(rule: Rule, budget: LoadBudget, e: ResourceLimi
     }
 }
 
-/// Models `check_expansion` (source_limits.rs:85).
+/// Models `check_expansion` (source_limits.rs:95).
 ///
 /// Proved for every rule (any tree size and shape) and every prior budget:
 /// no arithmetic overflow and no panic; acceptance exactly when the
@@ -1134,7 +1134,7 @@ pub fn check_expansion(rule: &Rule, budget: &mut LoadBudget) -> (r: Result<(), R
 {
     let ghost total_nodes = ps_nodes(rule.patterns@);
     let ghost total_alt = ps_alt(rule.patterns@);
-    // source_limits.rs:89 `rule.patterns.iter().map(Input::Pattern).collect()`
+    // source_limits.rs:99 `rule.patterns.iter().map(Input::Pattern).collect()`
     let mut pending: Vec<Input> = Vec::new();
     let ghost empty = pending@;
     proof {
@@ -1149,7 +1149,7 @@ pub fn check_expansion(rule: &Rule, budget: &mut LoadBudget) -> (r: Result<(), R
     let mut nodes: usize = 0;
     let mut alternatives: usize = 1;
     let source_bytes = rule.end_offset.saturating_sub(rule.start_offset);
-    // source_limits.rs:93 `while let Some(input) = pending.pop()`
+    // source_limits.rs:103 `while let Some(input) = pending.pop()`
     loop
         invariant
             nodes + in_nodes(pending@) == total_nodes,

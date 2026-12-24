@@ -7,11 +7,11 @@
 //! `lex_first` and `lex_at` on concrete sources (with a symbolic start line
 //! and column for `lex_at`). The independent specifications are: a
 //! line/column count from the documented line-ending rule (CR, LF and CRLF
-//! each end one line, lexer.rs:288 and docs/compatibility.md; a column
+//! each end one line, lexer.rs:282 and docs/compatibility.md; a column
 //! counts characters); CLIPS 6.30's symbol characters (printable ASCII
 //! except `<"()&|~;`, as documented for
 //! `numeric_scanner::is_symbol_continuation`); CLIPS 6.30 `ScanString`'s
-//! escape rule (a backslash makes the next character literal, as lexer.rs:332
+//! escape rule (a backslash makes the next character literal, as lexer.rs:326
 //! and docs/compatibility.md document); and declarative maximal-munch
 //! descriptions of each token.
 //!
@@ -121,7 +121,7 @@
 //! arms that assign constants did not prune `scan_number`'s float branch
 //! either; see numeric_scanner/kani_proofs.rs). So the dispatcher `lex_until`
 //! itself (its whitespace, delimiter and connective arms, the `$?`
-//! look-ahead, the byte order mark, the `first_only` depth logic) is checked only on the
+//! look-ahead, the `first_only` depth logic) is checked only on the
 //! concrete sources above, which hold no form feed, NUL or ETX (whitespace
 //! and end of source; unit tests in lexer.rs cover them) and stay far below
 //! `MAX_SOURCE_TOKENS` and `MAX_SYNTAX_ERRORS` (unit tests in lexer.rs lower
@@ -182,7 +182,7 @@ fn as_source(bytes: &[u8]) -> &str {
 }
 
 /// Independent line/column count at byte `offset` of `bytes`, from the
-/// lexer's line-ending rule (CR, LF and CRLF each end one line: lexer.rs:288
+/// lexer's line-ending rule (CR, LF and CRLF each end one line: lexer.rs:282
 /// "CRLF is one line ending", docs/compatibility.md "Comments end at CR or
 /// LF, including files that use CR-only line endings"): the line is 1 plus
 /// the number of line endings before `offset`; the column is 1 plus the
@@ -333,7 +333,7 @@ fn comment_byte(b: u8) -> bool {
     matches!(b, b'a' | b' ' | b';' | b'"' | b'\n' | b'\r') || E_ACUTE.contains(&b)
 }
 
-/// After the dispatcher consumes `;` (lexer.rs:179), `skip_comment` stops at
+/// After the dispatcher consumes `;` (lexer.rs:173), `skip_comment` stops at
 /// the first CR or LF (which it leaves for the dispatcher) or at the end of
 /// input, emits nothing, and keeps the position consistent [every valid
 /// 5-byte source starting with `;` over the alphabet].
@@ -445,7 +445,7 @@ fn any_ascii_byte() -> u8 {
 }
 
 /// Runs `lex_string` on `source` (which starts with `"`, the dispatcher's
-/// precondition at lexer.rs:187) and checks the outcome against the oracle:
+/// precondition at lexer.rs:181) and checks the outcome against the oracle:
 /// a terminated literal yields one `String` token with the decoded content,
 /// spanning the opening through the closing quote; an unterminated one
 /// yields one `UnterminatedString` error spanning to the end of input;
@@ -617,7 +617,7 @@ fn lex_one<'a>(source: &'a str, method: fn(&mut Lexer<'a>)) -> (Lexer<'a>, usize
 }
 
 /// `lex_variable` on `source`, which starts with `?`, or with `$?` when
-/// `multiple` (the dispatcher's precondition at lexer.rs:191 and :192): one
+/// `multiple` (the dispatcher's precondition at lexer.rs:185 and :186): one
 /// token from the start to the lexer's next character. If the character after
 /// the `?` starts a name, the name is the maximal run of symbol characters from
 /// there; otherwise it is empty and the token ends after the `?`. A run of two
@@ -719,7 +719,7 @@ fn lex_variable_reads_multifield_names() {
 }
 
 /// `lex_symbol` on `source`, whose first character is one the dispatcher
-/// hands it (a symbol character or `<`: lexer.rs:202 and :203): one token from
+/// hands it (a symbol character or `<`: lexer.rs:196 and :197): one token from
 /// the start to the lexer's next character, which ends the maximal run of
 /// symbol characters after the first one. It is the `InstanceName` of the text
 /// between the brackets exactly when it is longer than two bytes, starts with

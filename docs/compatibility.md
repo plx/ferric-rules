@@ -2014,8 +2014,9 @@ rejects has none past its error.
 
 Comments end at CR or LF, including files that use CR-only line endings. A form
 feed is whitespace within a line. A NUL or ETX (U+0003) between tokens ends the
-source, so the text after it is not read. A byte order mark at the start of a
-source is skipped.
+source, so the text after it is not read. A byte order mark at the start of a file,
+or of a source that the host passes to `load_str`, is skipped. Anywhere else, such as
+in the text for `eval`, `build` or `assert-string`, U+FEFF is a symbol character.
 
 In source strings, as in CLIPS, a backslash makes the next character literal:
 `"a\"b"` contains a quote and `"a\\b"` one backslash, but `"a\nb"` is `anb`

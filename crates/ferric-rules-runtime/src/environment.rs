@@ -428,7 +428,7 @@ pub(crate) fn load_source(
 ) -> Result<bool, EvalError> {
     // Defglobal initializers, rule-priming conditions, template defaults and
     // fact initializers evaluated by this load continue the caller's depth.
-    let result = crate::effects::with_depth_floor(ctx, |ctx| ctx.engine.load_str(source));
+    let result = crate::effects::with_depth_floor(ctx, |ctx| ctx.engine.load_str_at(source, 1, 1));
     crate::effects::check_partial_match_limit(ctx.engine, span)?;
     let Err(errors) = result else {
         return Ok(true);
