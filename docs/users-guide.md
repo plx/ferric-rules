@@ -390,7 +390,8 @@ _Runnable example: [`examples/users-guide/05-rhs-actions/`](../examples/users-gu
 
 Rule right-hand sides can assert, retract, modify, and duplicate facts, and
 `bind` local variables or globals. Fact-address variables (`?f <- (pattern)`)
-capture a fact's identity so you can hand it to `retract` or `modify`:
+capture a fact's identity so you can hand it to `retract` or `modify`, or match
+facts that store it:
 
 <!-- example: 05-rhs-actions/rules/counter.clp -->
 ```clips

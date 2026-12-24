@@ -5,6 +5,8 @@
 
 #[cfg(test)]
 mod activation_order_tests;
+#[cfg(test)]
+mod fact_address_tests;
 mod negated_pattern;
 #[cfg(test)]
 mod sequence_prefix_tests;
@@ -31,7 +33,7 @@ use crate::pattern_network::{ExpressionKey, PatternNodeId, Place};
 use crate::sequence::{SequencePattern, SplitEvent, SplitView};
 use crate::strategy::ConflictResolutionStrategy;
 use crate::token::{NodeId, Token, TokenId, TokenStore};
-use crate::value::{AtomKey, Value};
+use crate::value::{AtomKey, FactAddress, Value};
 
 pub(crate) use negated_pattern::{
     can_be_error, evaluate_negated_join, negated_split_can_match, negated_split_matches,
@@ -67,6 +69,11 @@ pub trait MatchHost {
     /// The network for mutation, alongside the facts it reads.
     fn split(&mut self) -> (&mut ReteNetwork, &FactBase);
 
+    /// The address of a fact in [`Self::facts`], which a pattern binds with
+    /// `?f <-`. It must equal every other address that this host gives the
+    /// fact, and no address of another fact, a retracted one included.
+    fn fact_address(&self, fact: FactId) -> Option<FactAddress>;
+
     /// Evaluate a test CE for one partial match.
     ///
     /// The drive waits for the answer and continues depth first from it, as
@@ -94,6 +101,10 @@ impl<H: MatchHost + ?Sized> MatchHost for &mut H {
 
     fn split(&mut self) -> (&mut ReteNetwork, &FactBase) {
         (**self).split()
+    }
+
+    fn fact_address(&self, fact: FactId) -> Option<FactAddress> {
+        (**self).fact_address(fact)
     }
 
     fn test(&mut self, candidate: PredicateMatch<'_>) -> bool {
@@ -153,6 +164,12 @@ impl MatchHost for Hostless<'_> {
 
     fn split(&mut self) -> (&mut ReteNetwork, &FactBase) {
         (self.rete, self.facts)
+    }
+
+    /// Without a host there is one working memory, so one epoch.
+    fn fact_address(&self, fact: FactId) -> Option<FactAddress> {
+        let timestamp = self.facts.get(fact)?.timestamp;
+        Some(FactAddress::new(fact, 0, timestamp, timestamp.get()))
     }
 
     fn test(&mut self, _candidate: PredicateMatch<'_>) -> bool {
@@ -1604,9 +1621,62 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// Match a rule that [`ReteCompiler`](crate::ReteCompiler) has just added
     /// to the network against the facts already present.
     pub fn prime_rule(mut self, priming: &RulePriming) {
+        self.bind_matched_facts();
         match &priming.0 {
             Priming::RootChildren(children) => self.activate_root_children(children),
             Priming::Frontier(first_new_node) => self.initialize_beta_frontier(*first_new_node),
+        }
+    }
+
+    /// Add the address of the matched fact to the existing matches of each join
+    /// that a new rule is the first to need it from, and to all matches that
+    /// extend those. Joins that bind the address already do this as they match.
+    fn bind_matched_facts(&mut self) {
+        for join in std::mem::take(&mut self.beta.late_fact_bindings) {
+            let Some(variable) = self.beta.fact_variable(join) else {
+                continue;
+            };
+            // Every node follows its parent, so a match can copy the binding of
+            // the match that it extends.
+            let mut nodes = vec![join];
+            while let Some(node) = nodes.pop() {
+                let Some(memory_id) = self.find_memory_for_node(node) else {
+                    continue;
+                };
+                let children = self.beta.get_node(node).and_then(BetaNode::child_nodes);
+                nodes.extend(children.into_iter().flat_map(|children| children.iter()));
+                let memory = self.beta.get_memory(memory_id);
+                let mut tokens: Vec<TokenId> =
+                    memory.into_iter().flat_map(BetaMemory::iter).collect();
+                tokens.reverse();
+                for token_id in tokens {
+                    let Some(token) = self.token_store.get(token_id) else {
+                        continue;
+                    };
+                    let address = if node == join {
+                        token
+                            .fact
+                            .and_then(|fact| self.bound_address(Some(variable), fact))
+                            .map(|(_, address)| address)
+                    } else {
+                        token
+                            .parent
+                            .and_then(|parent| self.token_store.get(parent))
+                            .and_then(|parent| parent.bindings.get(variable))
+                            .cloned()
+                    };
+                    let Some(address) = address else {
+                        continue;
+                    };
+                    let rete = &mut **self;
+                    if let Some(memory) = rete.beta.get_memory_mut(memory_id) {
+                        memory.index_late_binding(token_id, variable, &address);
+                    }
+                    if let Some(token) = rete.token_store.tokens.get_mut(token_id) {
+                        token.bindings.set(variable, address);
+                    }
+                }
+            }
         }
     }
 
@@ -1725,12 +1795,14 @@ impl<H: MatchHost> NetworkDrive<H> {
             pattern,
             tests,
             bindings,
+            fact_binding,
             sequence,
             ..
         }) = self.beta.get_node(node)
         else {
             return;
         };
+        let fact_binding = *fact_binding;
         let Some(parent_token) = self.token_store.get(parent) else {
             return;
         };
@@ -1750,19 +1822,30 @@ impl<H: MatchHost> NetworkDrive<H> {
                     extracted.set(variable, ValueRef::new(value.clone()));
                 }
             }
+            if let Some((variable, address)) = self.bound_address(fact_binding, fact_id) {
+                extracted.set(variable, address);
+            }
             self.emit_join_match(node, parent, fact_id, extracted, None);
             return;
         };
         // Matching reads only the fact and parent bindings, so collect every
         // split before emission mutates the network.
         let mut matches = sequence_matches(fact, &parent_token.bindings, tests, bindings, sequence);
-        if self
+        if matches.is_empty() {
+            return;
+        }
+        let choices = self
             .arriving
             .as_ref()
             .is_some_and(|arriving| arriving.fact == fact_id)
-            && self.beta.patterns.node(*pattern).has_choices()
-        {
-            let (pattern, sequence) = (*pattern, sequence.clone());
+            && self.beta.patterns.node(*pattern).has_choices();
+        let (pattern, sequence) = (*pattern, sequence.clone());
+        if let Some((variable, address)) = self.bound_address(fact_binding, fact_id) {
+            for (bindings, _) in &mut matches {
+                bindings.set(variable, address.clone());
+            }
+        }
+        if choices {
             matches.retain(|(bindings, lengths)| {
                 let place = self.match_place(pattern, Some(&sequence), lengths);
                 let entered = self
@@ -1782,6 +1865,13 @@ impl<H: MatchHost> NetworkDrive<H> {
             }
             self.emit_join_match(node, parent, fact_id, bindings, Some(lengths));
         }
+    }
+
+    /// What a join with this `fact_binding` binds for a matched fact.
+    fn bound_address(&self, variable: Option<VarId>, fact: FactId) -> Option<(VarId, ValueRef)> {
+        let variable = variable?;
+        let address = self.host.fact_address(fact)?;
+        Some((variable, ValueRef::new(Value::FactAddress(address))))
     }
 
     fn emit_join_match(
@@ -5139,6 +5229,7 @@ mod tests {
         let var_x = make_symbol(symbol_table, "x");
 
         let positive = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(item_sym),
             constant_tests: vec![],
@@ -5149,6 +5240,7 @@ mod tests {
             path: None,
         };
         let ncc_sub_1 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(block_sym),
             constant_tests: vec![],
@@ -5159,6 +5251,7 @@ mod tests {
             path: None,
         };
         let ncc_sub_2 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(reason_sym),
             constant_tests: vec![],
@@ -5301,6 +5394,7 @@ mod tests {
         let [seed, a, b] = ["s", "a", "b"].map(|name| make_symbol(&mut symbols, name));
         let var_x = make_symbol(&mut symbols, "x");
         let pattern = |relation, variable_slots| CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
             constant_tests: vec![],
@@ -5495,6 +5589,7 @@ mod tests {
             .expect("var symbol");
 
         let pattern = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
             constant_tests: vec![],
@@ -6350,6 +6445,7 @@ mod tests {
             let row_relation = make_symbol(&mut symbols, "prefix-row");
             let variable = make_symbol(&mut symbols, "x");
             let key_pattern = CompilablePattern {
+                fact_variable: None,
                 entry_type: AlphaEntryType::OrderedRelation(key_relation),
                 constant_tests: vec![],
                 sequence: None,
@@ -6362,6 +6458,7 @@ mod tests {
             let mut fields = vec![SequenceField::Single; prefix + 1];
             fields.push(SequenceField::Multi);
             let row_pattern = CompilablePattern {
+                fact_variable: None,
                 entry_type: AlphaEntryType::OrderedRelation(row_relation),
                 constant_tests: vec![],
                 sequence: Some(SequencePattern {
@@ -6901,6 +6998,7 @@ mod predicate_and_auto_focus_tests {
 
     fn pattern(relation: Symbol) -> CompilableCondition {
         CompilableCondition::Pattern(CompilablePattern {
+            fact_variable: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
             constant_tests: vec![],
             sequence: None,
@@ -7287,6 +7385,7 @@ mod activation_basis_tests {
 
     fn pattern(relation: Symbol, negated: bool, exists: bool) -> CompilableCondition {
         CompilableCondition::Pattern(CompilablePattern {
+            fact_variable: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
             constant_tests: vec![],
             sequence: None,

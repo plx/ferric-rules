@@ -132,6 +132,7 @@ fn relation() -> AlphaEntryType {
 
 fn plain_pattern(negated: bool, exists: bool) -> CompilablePattern {
     CompilablePattern {
+        fact_variable: None,
         entry_type: relation(),
         constant_tests: Vec::new(),
         sequence: None,

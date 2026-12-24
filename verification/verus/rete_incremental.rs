@@ -75,9 +75,9 @@
 //!   is a map. Join and negative-node tests are arbitrary predicates over
 //!   (parent data, fact data); token bindings are abstracted as the sequence of
 //!   the data of the facts on the token's chain (`Tok.data`), which determines
-//!   the bindings. Sequence (multifield) patterns are not modelled, so
-//!   neither is the queue of their matches (`queue_splits`, `enter_splits`,
-//!   `defer_first_split`).
+//!   the bindings except for fact addresses. Joins on these (`fact_binding`)
+//!   are not modelled. Neither are sequence (multifield) patterns nor the queue
+//!   of their matches (`queue_splits`, `enter_splits`, `defer_first_split`).
 //! * The alpha network and the pattern network are abstracted together by a
 //!   predicate per pattern node (`Net.alpha`); every join that a pattern node
 //!   enters reads the same alpha memory (in production a node can enter joins

@@ -143,7 +143,10 @@ fn ordered1(a: Value) -> Fact {
 /// verified in binding::kani_proofs; going through it here would make CBMC
 /// explore the `Value` clone and drop glue in `SmallVec::resize`).
 fn bindings_of(values: SmallVec<[Option<ValueRef>; 4]>) -> BindingSet {
-    BindingSet { bindings: values }
+    BindingSet {
+        bindings: values,
+        addresses: None,
+    }
 }
 
 fn token_of(bindings: BindingSet) -> Token {

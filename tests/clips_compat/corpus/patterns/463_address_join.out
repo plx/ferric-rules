@@ -1,0 +1,98 @@
+step 0
+step 1
+  equal 1
+  unequal 2
+  bound 1 TRUE
+  predicate 1
+  negated-predicate 2
+  neq-predicate 2
+  return-value 1
+  either 1
+step 2
+  equal 2
+  unequal 1
+  bound 2 TRUE
+  predicate 2
+  negated-predicate 1
+  neq-predicate 1
+  return-value 2
+  either 2
+  two
+step 3
+  unequal 1
+  unequal 2
+  negated-predicate 1
+  negated-predicate 2
+  neq-predicate 1
+  neq-predicate 2
+  either 1
+  either 2
+step 4
+  unequal 1
+  unequal 1
+  unequal 1
+  negated-predicate 1
+  negated-predicate 1
+  negated-predicate 1
+  neq-predicate 1
+  neq-predicate 1
+  neq-predicate 1
+  either 1
+step 5
+  unequal 2
+  unequal 1
+  negated-predicate 2
+  negated-predicate 1
+  neq-predicate 2
+  neq-predicate 1
+  index 1
+done
+step 0
+step 1
+  equal 1
+  unequal 2
+  bound 1 TRUE
+  predicate 1
+  negated-predicate 2
+  neq-predicate 2
+  return-value 1
+  either 1
+step 2
+  equal 2
+  unequal 1
+  bound 2 TRUE
+  predicate 2
+  negated-predicate 1
+  neq-predicate 1
+  return-value 2
+  either 2
+  two
+step 3
+  unequal 1
+  unequal 2
+  negated-predicate 1
+  negated-predicate 2
+  neq-predicate 1
+  neq-predicate 2
+  either 1
+  either 2
+step 4
+  unequal 1
+  unequal 1
+  unequal 1
+  negated-predicate 1
+  negated-predicate 1
+  negated-predicate 1
+  neq-predicate 1
+  neq-predicate 1
+  neq-predicate 1
+  either 1
+step 5
+  unequal 2
+  unequal 1
+  negated-predicate 2
+  negated-predicate 1
+  neq-predicate 2
+  neq-predicate 1
+  index 1
+done

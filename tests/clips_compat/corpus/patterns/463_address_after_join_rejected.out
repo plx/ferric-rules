@@ -1,0 +1,10 @@
+
+[ANALYSIS2] Pattern-address ?f used in CE #3 was previously bound within a pattern CE.
+
+ERROR:
+(defrule MAIN::r
+   ?f <- (a ?)
+   (b ?f)
+   ?f <- (c ?)
+   =>
+   (printout t loaded crlf))

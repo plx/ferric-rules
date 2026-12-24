@@ -8,14 +8,15 @@
 //! (`allow_engine_effects` is off).
 
 use ferric_rules_core::{
-    AtomKey, ExpressionKey, ExpressionToken, FactBase, FactId, MatchHost, NetworkDrive,
-    PredicateMatch, ReteNetwork,
+    AtomKey, ExpressionKey, ExpressionToken, FactAddress, FactBase, FactId, MatchHost,
+    NetworkDrive, PredicateMatch, ReteNetwork,
 };
 use ferric_rules_core::{RuleId, Token};
 
 use crate::actions::{self, ActionError, CompiledTestCondition};
 use crate::engine::{rule_index_get, Engine};
 use crate::evaluator::{has_specialized_parser, is_builtin_callable, RuntimeExpr};
+use crate::fact_address::make_fact_address;
 use crate::modules::ModuleId;
 use crate::qualified_name::parse_qualified_name;
 use crate::tracing_support::ferric_event;
@@ -40,6 +41,16 @@ impl MatchHost for EngineHost<'_> {
 
     fn split(&mut self) -> (&mut ReteNetwork, &FactBase) {
         (&mut self.0.rete, &self.0.fact_base)
+    }
+
+    fn fact_address(&self, fact: FactId) -> Option<FactAddress> {
+        make_fact_address(
+            &self.0.fact_base,
+            self.0.initial_fact_id,
+            self.0.fact_epoch,
+            self.0.fact_index_starts_at_zero,
+            fact,
+        )
     }
 
     fn test(&mut self, candidate: PredicateMatch<'_>) -> bool {

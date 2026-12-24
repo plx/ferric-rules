@@ -230,8 +230,9 @@ application facts/rule source if older data must be rebuilt.
 ### Fact Identity
 
 Each successfully asserted fact receives a unique fact index. Fact addresses
-can be captured via pattern-binding variables (`?f <- (pattern)`) and used in
-`retract`, `modify`, and `duplicate` actions.
+can be captured via pattern-binding variables (`?f <- (pattern)`), used in
+`retract`, `modify`, and `duplicate` actions, and compared in the rest of the LHS
+(see [Fact addresses](#fact-addresses)).
 
 ### Fact Duplication
 
@@ -349,7 +350,10 @@ including all commonly used conditional elements and RHS actions.
   parameter, a loop variable, a query member or a fact address, and after a colon
   accepts only a symbol or a plain integer, so `?x:01` is an error.
 - Fact-address variables (`?f <- (pattern)`) capture the fact identity for
-  use in `retract`/`modify`/`duplicate`.
+  use in `retract`/`modify`/`duplicate` and in later conditions.
+- As in CLIPS, fields spell a variable either `?x` or `$?x` in all patterns that
+  share it (`[ANALYSIS3]`). An address counts as `?x`. Expressions may use either
+  spelling.
 - The RHS may read the variables of positive patterns and every local that it
   binds anywhere, even above the `bind`; a read that runs before the `bind` is a
   run-time error. A loop variable is visible only in its loop body, which cannot
@@ -1094,6 +1098,12 @@ corpus cases. An address bound in only some branches of an `or` may be used
 only where every alternative binds it: like CLIPS, Ferric rejects a RHS that
 uses it (`[PRCCODE3]`). Pure-test `not`/`exists` wrappers are boolean
 conditions and do not introduce fact bindings.
+
+The name of an address has to be new in its scope. As in CLIPS, a second pattern
+with the same address name is rejected at load (`[ANALYSIS1]`), and so is one
+whose name an earlier pattern field binds (`[ANALYSIS2]`), even if only one branch
+of an earlier `or` does either. A name that is local to an earlier `not`, `exists`
+or `forall` is free again after it (`patterns/463_address_names`).
 
 A variable first bound inside `not`, `exists`, or `forall`, including inside
 an `or` or `and` beneath them, is local to that conditional element. A `test`,
@@ -2040,6 +2050,16 @@ and compares by identity with `eq` and `neq`. It is neither an INTEGER nor a
 NUMBER: arithmetic, `str-cat`, and `sym-cat` reject it. Addresses can be stored
 in fact fields, slots, multifields, and globals; engine snapshots preserve
 their identities.
+
+A later pattern can compare its fields with the address of an earlier one, as with
+any variable: `?f <- (item) (holder (ref ?f))` joins each item with the holders of
+its address. `~?f`, `|`, predicate and return-value constraints, fields of
+multislots and `test` CEs work the same way, also inside `not`, `exists`, `forall`,
+`and` and `or` (`patterns/463_*`). Only the address of the very fact matches: an
+address stored before the fact was retracted, or before a `reset`, matches no
+later fact. No fact holds its own address, so in `?f <- (item (ref ?f))` the
+pattern never matches and `~?f` always holds. An expression in a pattern may read
+the pattern's own address, where CLIPS 6.30 crashes.
 
 An INTEGER designator always means a public fact index. It cannot be decoded
 as an internal address. `(fact-relation (fact-index ?f))` therefore names

@@ -1,0 +1,9 @@
+
+[ANALYSIS1] Duplicate pattern-address ?f found in CE #2.
+
+ERROR:
+(defrule MAIN::r
+   ?f <- (a ?)
+   ?f <- (b ?)
+   =>
+   (printout t loaded crlf))

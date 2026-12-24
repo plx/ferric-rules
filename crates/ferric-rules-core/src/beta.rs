@@ -17,7 +17,7 @@ use crate::negative::{NegativeMemory, NegativeMemoryId};
 use crate::pattern_network::{PatternEntry, PatternNetwork, PatternNodeId};
 use crate::sequence::SequencePattern;
 use crate::token::{NodeId, TokenId, TokenStore};
-use crate::value::AtomKey;
+use crate::value::{AtomKey, Value};
 
 fn compact_memories<T>(
     memories: &mut Vec<T>,
@@ -284,6 +284,22 @@ impl BetaMemory {
         }
     }
 
+    /// Index a binding that a token gains after its insertion. The caller
+    /// covers all tokens of the memory, oldest first.
+    pub(crate) fn index_late_binding(&mut self, token_id: TokenId, var_id: VarId, value: &Value) {
+        if !self.is_var_indexed(var_id) {
+            return;
+        }
+        if let Some(key) = AtomKey::from_value(value) {
+            self.var_indices
+                .entry(var_id)
+                .or_default()
+                .entry(key)
+                .or_default()
+                .push(token_id);
+        }
+    }
+
     /// Remove a token from the memory.
     ///
     /// If the token is not present, this is a no-op.
@@ -388,6 +404,10 @@ pub enum BetaNode {
         tests: Arc<[JoinTest]>,
         sequence: Option<Arc<SequencePattern>>,
         bindings: Arc<[(SlotIndex, VarId)]>,
+        /// The variable that holds the address of the matched fact, once a
+        /// rule has a later pattern that joins on it. Always the join's own
+        /// [`BetaNetwork::fact_variable`].
+        fact_binding: Option<VarId>,
         memory: BetaMemoryId,
         children: Arc<[NodeId]>,
     },
@@ -512,6 +532,10 @@ pub struct BetaNetwork {
     /// graph on demand.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) ncc_entry_waits: Option<HashMap<NodeId, NccEntryWait>>,
+    /// Joins that a rule being installed made bind their fact, but whose
+    /// matches still lack the address. Priming the rule empties the list.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) late_fact_bindings: Vec<NodeId>,
 }
 
 /// How an NCC may wait for its subnetwork entry under the same parent.
@@ -566,6 +590,7 @@ impl BetaNetwork {
             next_exists_memory_id: 0,
             patterns: PatternNetwork::default(),
             ncc_entry_waits: Some(HashMap::default()),
+            late_fact_bindings: Vec::new(),
         }
     }
 
@@ -778,6 +803,7 @@ impl BetaNetwork {
             tests: tests.into(),
             sequence: None,
             bindings: bindings.into(),
+            fact_binding: None,
             memory: memory_id,
             children: Arc::from([]),
         };
@@ -801,6 +827,43 @@ impl BetaNetwork {
             ) => *sequence = pattern.map(Arc::new),
             _ => panic!("sequence plans require a fact pattern node"),
         }
+    }
+
+    /// The variable for the address of the fact that a join matches, whether or
+    /// not the join binds it. Only a malformed network has joins without one.
+    pub(crate) fn fact_variable(&self, join: NodeId) -> Option<VarId> {
+        let mut position = 0;
+        let mut node = self.nodes.get(&join);
+        while let Some(parent) = node
+            .and_then(BetaNode::parent_node)
+            .and_then(|parent| self.nodes.get(&parent))
+        {
+            position += u16::from(matches!(parent, BetaNode::Join { .. }));
+            node = Some(parent);
+        }
+        VarId::fact_address(position)
+    }
+
+    /// Make a join bind the address of each fact that it matches, so that new
+    /// nodes below it can join on it. Matches that the join already has get the
+    /// address when the new rule is primed.
+    pub(crate) fn bind_fact(&mut self, join: NodeId) -> VarId {
+        let variable = self
+            .fact_variable(join)
+            .expect("a rule has no more patterns than fact addresses");
+        let Some(BetaNode::Join {
+            fact_binding,
+            memory,
+            ..
+        }) = self.nodes.get_mut(&join)
+        else {
+            panic!("only a join matches a fact that later patterns can name");
+        };
+        if fact_binding.replace(variable).is_none() && !self.memories[memory.0 as usize].is_empty()
+        {
+            self.late_fact_bindings.push(join);
+        }
+        variable
     }
 
     /// Create a predicate node as a child of the given parent.

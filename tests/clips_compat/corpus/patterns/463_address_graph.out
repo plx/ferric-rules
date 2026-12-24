@@ -1,0 +1,7 @@
+edge 1 2
+edge 2 3
+leaf 3
+root 1
+cut
+leaf 1
+root 2

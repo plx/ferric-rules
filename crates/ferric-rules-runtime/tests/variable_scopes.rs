@@ -1,5 +1,6 @@
 //! Load-time variable scoping against CLIPS 6.30: which names a construct may
-//! read, and where. The `460_*` corpus cases hold the CLIPS evidence.
+//! read, and where, and which a pattern address may take. The `460_*` and
+//! `463_*` corpus cases hold the CLIPS evidence.
 
 use ferric_rules_runtime::{Engine, EngineConfig, HaltReason, RunLimit};
 
@@ -385,6 +386,72 @@ fn conditions_read_only_what_an_earlier_condition_binds() {
         "(f ?a&:(progn$ (?i (create$ 1)) (eq ?i ?a)))",
         "(f ?a&:(any-factp ((?f p)) (eq ?f:n ?a)))",
         "(f ?a&:(bind ?b 1))",
+    ] {
+        accepted(&format!("(defrule r {conditions} =>)"));
+    }
+}
+
+#[test]
+fn a_pattern_address_needs_a_name_that_its_scope_does_not_bind() {
+    for (conditions, code) in [
+        ("?f <- (a ?) ?f <- (b ?)", "ANALYSIS1"),
+        ("(and ?f <- (a ?) ?f <- (b ?))", "ANALYSIS1"),
+        ("(or ?f <- (a ?) (b ?)) ?f <- (c ?)", "ANALYSIS1"),
+        ("?f <- (a ?) (b ~?f) ?f <- (c ?)", "ANALYSIS1"),
+        ("(a ?f) ?f <- (b ?)", "ANALYSIS2"),
+        ("(or (a ?f) (b ?)) ?f <- (c ?)", "ANALYSIS2"),
+        ("?f <- (a ?) (b ?f) ?f <- (c ?)", "ANALYSIS2"),
+        ("?f <- (a ?f) ?f <- (b ?)", "ANALYSIS2"),
+        ("(p (m $? ?f $?)) ?f <- (b ?)", "ANALYSIS2"),
+        ("(a $?f) ?f <- (b ?)", "ANALYSIS3"),
+    ] {
+        let rule = format!("(defrule r {conditions} => (printout t ?f))");
+        rejected(&rule, &format!("[{code}] rule `r` variable ?f "));
+    }
+    for conditions in [
+        "(or ?f <- (a ?) ?f <- (b ?))",
+        "(or ?f <- (a ?) (b ?f)) (c ?f)",
+        "(not (a ?f)) ?f <- (b ?)",
+        "(not (a $?f)) ?f <- (b ?)",
+        "(exists (a ?f) (b ?f)) ?f <- (c ?)",
+        "(forall (a ?f) (b ?f)) ?f <- (c ?)",
+        "?f <- (a ?f)",
+    ] {
+        accepted(&format!("(defrule r {conditions} => (printout t ?f))"));
+    }
+}
+
+#[test]
+fn fields_spell_a_variable_in_one_way() {
+    for conditions in [
+        "(a ?v) (b $?v)",
+        "(a $?v) (b ?v)",
+        "(a ?v $?v)",
+        "(a $?v) (b ?w&~?v)",
+        "(a $?v) (b 1|?v)",
+        "(p (m $?v)) (p (n ?v))",
+        "(a ?v) (not (b $?v))",
+        "(a ?v) (not (and (b ?) (c $?v)))",
+        "(not (and (a ?v) (b $?v)))",
+        "(or (a $?v) (b ?)) (c ?v)",
+        "?v <- (a ?) (b $?v)",
+        "?v <- (a $?v)",
+        "?v <- (a ?) (forall (b ?) (c $?v))",
+    ] {
+        rejected(
+            &format!("(defrule r {conditions} =>)"),
+            "[ANALYSIS3] rule `r` variable ?v is used as both a single and a multifield variable",
+        );
+    }
+    for conditions in [
+        // Expressions take either spelling.
+        "(a ?v) (test (eq $?v 1))",
+        "(a $?v) (b ?w&:(member$ ?w ?v)&=(nth$ 1 ?v))",
+        "?v <- (a ?) (test (neq $?v 1))",
+        // Neither variable is visible to the other.
+        "(not (a ?v)) (b $?v)",
+        "(or (a ?v) (b $?v))",
+        "(not (a ?v)) (not (b $?v))",
     ] {
         accepted(&format!("(defrule r {conditions} =>)"));
     }

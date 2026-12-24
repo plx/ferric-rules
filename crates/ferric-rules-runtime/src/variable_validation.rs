@@ -462,9 +462,11 @@ impl<'a> Body<'a> {
 
 /// CLIPS rejects a rule whose conditions read a variable that no earlier
 /// condition in the same scope binds (`[ANALYSIS4]`), in a `test` CE, a
-/// predicate or return-value constraint, or a connected field constraint. Walk
-/// the source conditions in order, before normalization rewrites their scopes,
-/// so a dormant unbound read never becomes a silent match failure.
+/// predicate or return-value constraint, or a connected field constraint. It
+/// also rejects a pattern address whose name is taken (`[ANALYSIS1]`,
+/// `[ANALYSIS2]`) and fields that spell one variable both `?x` and `$?x`
+/// (`[ANALYSIS3]`). Walk the source conditions in order, before normalization
+/// rewrites their scopes, so that none becomes a silent match failure.
 pub(crate) fn validate_conditions(
     engine: &Engine,
     module: ModuleId,
@@ -476,7 +478,54 @@ pub(crate) fn validate_conditions(
         rule: &rule.name,
         quantified: HashSet::new(),
     };
-    conditions.check_all(&rule.patterns, &mut HashSet::new())
+    conditions.check_all(&rule.patterns, &mut Scope::default())
+}
+
+/// What the conditions of one scope have bound so far.
+#[derive(Clone, Default)]
+struct Scope {
+    /// Names that a condition can read.
+    bound: HashSet<String>,
+    /// How each name is bound. CLIPS analyses every alternative of an `or` as a
+    /// rule of its own, so this includes what only some alternatives bind.
+    kinds: HashMap<String, Kinds>,
+}
+
+/// The ways in which the alternatives of a rule bind one name.
+#[derive(Clone, Copy, Default)]
+struct Kinds {
+    /// `?f <- (...)`.
+    address: bool,
+    /// `?x` in a field.
+    single: bool,
+    /// `$?x` in a field.
+    multi: bool,
+}
+
+impl Scope {
+    /// Bind `name` in every alternative, in place of an earlier binding.
+    fn bind(&mut self, name: &str, kind: Kinds) {
+        self.bound.insert(name.to_owned());
+        self.kinds.insert(name.to_owned(), kind);
+    }
+
+    fn kinds(&self, name: &str) -> Kinds {
+        self.kinds.get(name).copied().unwrap_or_default()
+    }
+
+    /// Continue after an `or` whose alternatives end in `branches`.
+    fn join(branches: Vec<Self>) -> Option<Self> {
+        branches.into_iter().reduce(|mut joined, branch| {
+            joined.bound.retain(|name| branch.bound.contains(name));
+            for (name, kinds) in branch.kinds {
+                let all = joined.kinds.entry(name).or_default();
+                all.address |= kinds.address;
+                all.single |= kinds.single;
+                all.multi |= kinds.multi;
+            }
+            joined
+        })
+    }
 }
 
 struct Conditions<'a> {
@@ -489,125 +538,172 @@ struct Conditions<'a> {
 }
 
 impl Conditions<'_> {
-    /// Check conditions that share one scope. `bound` holds the names bound so
-    /// far in it.
-    fn check_all(
-        &mut self,
-        patterns: &[Pattern],
-        bound: &mut HashSet<String>,
-    ) -> Result<(), LoadError> {
+    /// Check conditions that share one scope.
+    fn check_all(&mut self, patterns: &[Pattern], scope: &mut Scope) -> Result<(), LoadError> {
         patterns
             .iter()
-            .try_for_each(|pattern| self.check(pattern, bound))
+            .try_for_each(|pattern| self.check(pattern, scope))
     }
 
-    fn check(&mut self, pattern: &Pattern, bound: &mut HashSet<String>) -> Result<(), LoadError> {
+    fn check(&mut self, pattern: &Pattern, scope: &mut Scope) -> Result<(), LoadError> {
         match pattern {
             Pattern::Ordered(ordered) => ordered
                 .constraints
                 .iter()
-                .try_for_each(|field| self.check_field(field, bound)),
+                .try_for_each(|field| self.check_field(field, scope)),
             Pattern::Template(template) => template
                 .slot_constraints
                 .iter()
                 .flat_map(|slot| &slot.constraints)
-                .try_for_each(|field| self.check_field(field, bound)),
+                .try_for_each(|field| self.check_field(field, scope)),
             // The pattern's own fields can read its address.
             Pattern::Assigned {
-                variable, pattern, ..
+                variable,
+                pattern,
+                span,
             } => {
-                bound.insert(variable.clone());
-                self.check(pattern, bound)
+                self.bind_address(variable, span, scope)?;
+                self.check(pattern, scope)
             }
             Pattern::And(children, _) | Pattern::Logical(children, _) => {
-                self.check_all(children, bound)
+                self.check_all(children, scope)
             }
             // A later condition sees only the names every alternative binds.
             Pattern::Or(children, _) => {
-                let mut common: Option<HashSet<String>> = None;
+                let mut branches = Vec::with_capacity(children.len());
                 for child in children {
-                    let mut branch = bound.clone();
+                    let mut branch = scope.clone();
                     self.check(child, &mut branch)?;
-                    common = Some(match common {
-                        Some(common) => common.intersection(&branch).cloned().collect(),
-                        None => branch,
-                    });
+                    branches.push(branch);
                 }
-                if let Some(common) = common {
-                    *bound = common;
+                if let Some(joined) = Scope::join(branches) {
+                    *scope = joined;
                 }
                 Ok(())
             }
             Pattern::Not(inner, _) => {
-                self.check_quantified(std::slice::from_ref(inner.as_ref()), bound)
+                self.check_quantified(std::slice::from_ref(inner.as_ref()), scope)
             }
             // A forall consequent sees the antecedent, so its children share
             // one scope, as `exists` children do.
             Pattern::Exists(children, _) | Pattern::Forall(children, _) => {
-                self.check_quantified(children, bound)
+                self.check_quantified(children, scope)
             }
             Pattern::Test(expression, _) => {
-                self.check_expression(expression, bound, "is unbound in test")
+                self.check_expression(expression, &scope.bound, "is unbound in test")
             }
         }
     }
 
-    fn check_quantified(
-        &mut self,
-        patterns: &[Pattern],
-        bound: &HashSet<String>,
-    ) -> Result<(), LoadError> {
-        let mut scope = bound.clone();
+    fn check_quantified(&mut self, patterns: &[Pattern], outer: &Scope) -> Result<(), LoadError> {
+        let mut scope = outer.clone();
         self.check_all(patterns, &mut scope)?;
-        self.quantified.extend(scope.difference(bound).cloned());
+        self.quantified
+            .extend(scope.bound.difference(&outer.bound).cloned());
+        Ok(())
+    }
+
+    /// Unlike a field variable, an address never joins on an earlier binding.
+    fn bind_address(&self, name: &str, span: &Span, scope: &mut Scope) -> Result<(), LoadError> {
+        let taken = scope.kinds(name);
+        if taken.multi {
+            return Err(self.mixed(name, span));
+        }
+        if taken.single {
+            let reason = "is a pattern-address that an earlier pattern field binds";
+            return Err(self.invalid("ANALYSIS2", name, span, reason));
+        }
+        if taken.address {
+            let reason = "is the pattern-address of two patterns";
+            return Err(self.invalid("ANALYSIS1", name, span, reason));
+        }
+        let kind = Kinds {
+            address: true,
+            ..Kinds::default()
+        };
+        scope.bind(name, kind);
         Ok(())
     }
 
     /// Only a variable that starts its field, and is not an alternative of a
     /// `|`, binds. Every other constraint of the field reads.
-    fn check_field(
-        &mut self,
-        field: &Constraint,
-        bound: &mut HashSet<String>,
-    ) -> Result<(), LoadError> {
+    fn check_field(&mut self, field: &Constraint, scope: &mut Scope) -> Result<(), LoadError> {
         let constraints = match field {
             Constraint::And(constraints, _) => constraints.as_slice(),
             field => std::slice::from_ref(field),
         };
-        let (Some(Constraint::Variable(name, _) | Constraint::MultiVariable(name, _)), rest) = (
+        let (
+            Some(
+                binding
+                @ (Constraint::Variable(name, span) | Constraint::MultiVariable(name, span)),
+            ),
+            rest,
+        ) = (
             constraints.first(),
             constraints.get(1..).unwrap_or_default(),
-        ) else {
-            return self.check_constraints(constraints, bound);
+        )
+        else {
+            return self.check_constraints(constraints, scope);
         };
-        bound.insert(name.clone());
-        self.check_constraints(rest, bound)
+        let multi = matches!(binding, Constraint::MultiVariable(..));
+        self.check_spelling(name, multi, span, scope)?;
+        let kind = Kinds {
+            single: !multi,
+            multi,
+            address: false,
+        };
+        scope.bind(name, kind);
+        self.check_constraints(rest, scope)
+    }
+
+    /// A field spells a variable as the condition that binds it does. An
+    /// address counts as `?f`. Expressions may use either spelling.
+    fn check_spelling(
+        &self,
+        name: &str,
+        multi: bool,
+        span: &Span,
+        scope: &Scope,
+    ) -> Result<(), LoadError> {
+        let bound = scope.kinds(name);
+        let mixed = if multi {
+            bound.single || bound.address
+        } else {
+            bound.multi
+        };
+        if mixed {
+            Err(self.mixed(name, span))
+        } else {
+            Ok(())
+        }
     }
 
     fn check_constraints(
         &self,
         constraints: &[Constraint],
-        bound: &HashSet<String>,
+        scope: &Scope,
     ) -> Result<(), LoadError> {
         const REASON: &str = "is referenced before being bound";
         constraints
             .iter()
             .try_for_each(|constraint| match constraint {
                 Constraint::Variable(name, span) | Constraint::MultiVariable(name, span) => {
-                    if bound.contains(name) {
+                    let multi = matches!(constraint, Constraint::MultiVariable(..));
+                    self.check_spelling(name, multi, span, scope)?;
+                    if scope.bound.contains(name) {
                         Ok(())
                     } else {
                         Err(self.unbound(name, span, REASON))
                     }
                 }
                 Constraint::Not(inner, _) => {
-                    self.check_constraints(std::slice::from_ref(inner), bound)
+                    self.check_constraints(std::slice::from_ref(inner), scope)
                 }
                 Constraint::And(parts, _) | Constraint::Or(parts, _) => {
-                    self.check_constraints(parts, bound)
+                    self.check_constraints(parts, scope)
                 }
                 Constraint::Predicate(expression, _) | Constraint::ReturnValue(expression, _) => {
-                    self.check_expression(expression, bound, REASON)
+                    self.check_expression(expression, &scope.bound, REASON)
                 }
                 Constraint::Literal(_) | Constraint::Wildcard(_) | Constraint::MultiWildcard(_) => {
                     Ok(())
@@ -646,9 +742,18 @@ impl Conditions<'_> {
         } else {
             reason
         };
+        self.invalid("ANALYSIS4", name, span, reason)
+    }
+
+    fn mixed(&self, name: &str, span: &Span) -> LoadError {
+        let reason = "is used as both a single and a multifield variable";
+        self.invalid("ANALYSIS3", name, span, reason)
+    }
+
+    fn invalid(&self, code: &str, name: &str, span: &Span, reason: &str) -> LoadError {
         Engine::compile_error_at(
             span,
-            &format!("[ANALYSIS4] rule `{}` variable ?{name} {reason}", self.rule),
+            &format!("[{code}] rule `{}` variable ?{name} {reason}", self.rule),
         )
     }
 }

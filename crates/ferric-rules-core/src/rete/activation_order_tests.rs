@@ -65,6 +65,7 @@ impl Network {
             vec![]
         };
         CompilablePattern {
+            fact_variable: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
             constant_tests: vec![],
             sequence: None,

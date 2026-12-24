@@ -117,7 +117,7 @@ pub enum SnapshotFileError {
 pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"FERRIC\0S";
 const HEADER_LEN: usize = 52;
-const SCHEMA_VERSION: u16 = 18;
+const SCHEMA_VERSION: u16 = 19;
 
 /// Envelope codec byte. IDs 0 (bincode), 3 (`MessagePack`) and 4 (Postcard)
 /// belonged to removed codecs and must not be reused.
@@ -2040,11 +2040,11 @@ mod tests {
         }
     }
 
-    /// Source of the committed schema-18 fixture: ordered and template splits,
+    /// Source of the committed schema-19 fixture: ordered and template splits,
     /// one fired, dormant field disjunctions, and executable seed initializers.
     fn split_fixture_engine() -> Engine {
         let mut engine =
-            Engine::with_rules(include_str!("../tests/fixtures/snapshots/schema-18.clp")).unwrap();
+            Engine::with_rules(include_str!("../tests/fixtures/snapshots/schema-19.clp")).unwrap();
         // The limited run suspends in this module and leaves MAIN current.
         engine.load_str("(defmodule FIXTURE-SUSPENDED)").unwrap();
         assert_eq!(engine.run(RunLimit::Count(1)).unwrap().rules_fired, 1);
@@ -2294,8 +2294,17 @@ mod tests {
     }
 
     #[test]
-    fn a_run_continued_after_restore_keeps_its_module() {
+    fn committed_schema_eighteen_snapshot_is_explicitly_rejected() {
         let bytes = include_bytes!("../tests/fixtures/snapshots/schema-18.cbor");
+        assert!(matches!(
+            Engine::deserialize(bytes, SerializationFormat::Cbor),
+            Err(SerializationError::UnsupportedVersion(18))
+        ));
+    }
+
+    #[test]
+    fn a_run_continued_after_restore_keeps_its_module() {
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-19.cbor");
         let mut original = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         for &format in SerializationFormat::ALL {
             let mut restored =
@@ -2321,9 +2330,9 @@ mod tests {
     }
 
     #[test]
-    fn committed_schema_eighteen_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
+    fn committed_schema_nineteen_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
     ) {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-18.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-19.cbor");
         let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         assert_eq!(integer_rows(&engine, "seed-number"), [[8]]);
         assert_eq!(integer_rows(&engine, "random-first"), [[71_876_166]]);
@@ -2430,7 +2439,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_evaluates_global_initializers_only_on_reset() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-18.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-19.cbor");
         let symbol = |engine: &Engine, name: &str| match engine.get_global(name) {
             Some(Value::Symbol(symbol)) => engine.resolve_core_symbol(*symbol).unwrap().to_owned(),
             other => panic!("expected a symbol in {name}: {other:?}"),
@@ -2543,7 +2552,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_preserves_blocker_migration_order() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-18.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-19.cbor");
         for format in SerializationFormat::ALL {
             for (relation, prefix) in [
                 ("fixture-blocker", "negative"),
@@ -2584,7 +2593,7 @@ mod tests {
             "newest\nsplit 1\nlater split 1\nsplit 2\nlater split 2\nsplit 3\nlater split 3\n",
         ]
         .concat();
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-18.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-19.cbor");
         for &format in SerializationFormat::ALL {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             engine.run(RunLimit::Unlimited).unwrap();
@@ -2741,7 +2750,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_restores_auto_focus_and_resolved_salience() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-18.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-19.cbor");
         let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         engine.run(RunLimit::Unlimited).unwrap();
         assert!(engine.get_focus_stack().is_empty());
@@ -2762,7 +2771,7 @@ mod tests {
     fn committed_snapshot_retains_specificity_and_absent_recency_positions() {
         use ferric_rules_core::{Agenda, ConflictResolutionStrategy};
 
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-18.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-19.cbor");
         for (strategy, expected) in [
             (
                 ConflictResolutionStrategy::Lex,
@@ -2792,7 +2801,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_retains_the_functions_and_offsets_of_native_comparisons() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-18.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-19.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -2806,6 +2815,66 @@ mod tests {
                 .unwrap();
             assert_eq!(restored.run(RunLimit::Unlimited).unwrap().rules_fired, 2);
             assert_eq!(restored.get_output("t"), Some("pair 1 2.0\njoin 0.1 1.1\n"));
+        }
+    }
+
+    #[test]
+    fn committed_snapshot_retains_the_addresses_that_later_patterns_join_on() {
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-19.cbor");
+        for &format in SerializationFormat::ALL {
+            let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
+            let bytes = engine.serialize(format).unwrap();
+            let mut restored = Engine::deserialize(&bytes, format).unwrap();
+            restored.run(RunLimit::Unlimited).unwrap();
+            // One holder names a fact that the snapshot had matched, the other
+            // one a new fact.
+            restored
+                .load_str(
+                    "(assert (fixture-address-holder
+                       (nth$ 1 (find-fact ((?f fixture-address-item)) TRUE))))
+                     (assert (fixture-address-holder (assert (fixture-address-item 3))))
+                     (assert (fixture-address-go))",
+                )
+                .unwrap();
+            assert_eq!(restored.run(RunLimit::Unlimited).unwrap().rules_fired, 3);
+            assert_eq!(
+                restored.get_output("t"),
+                Some("holds 1\nholds 3\nlacks 2\n")
+            );
+            assert!(restored.action_diagnostics().is_empty());
+        }
+    }
+
+    #[test]
+    fn snapshots_reject_a_join_address_with_forged_metadata() {
+        let engine = Engine::with_rules(
+            "(deffacts seed (item 1))
+             (defrule r ?f <- (item ?) (holder ?f) =>)",
+        )
+        .unwrap();
+        for (field, value) in [
+            ("epoch", engine.fact_epoch - 1),
+            ("timestamp", 0),
+            ("public_index", 0),
+        ] {
+            let mut found = 0;
+            let result = alter_state(&engine, |state| {
+                let tokens = state["rete"]["token_store"]["tokens"]
+                    .as_array_mut()
+                    .unwrap();
+                for token in tokens {
+                    let address = "/value/bindings/addresses/0/Inline/FactAddress";
+                    if let Some(address) = token.pointer_mut(address) {
+                        address[field] = serde_json::json!(value);
+                        found += 1;
+                    }
+                }
+            });
+            assert_eq!(found, 1, "{field}");
+            assert!(
+                matches!(result, Err(SerializationError::InvalidState(_))),
+                "{field}"
+            );
         }
     }
 
@@ -2836,7 +2905,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_resumes_dynamic_queries_and_typed_lhs_without_evaluation_on_restore() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-18.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-19.cbor");
         for &format in SerializationFormat::ALL {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 8);
@@ -2960,11 +3029,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "regenerates the committed schema-18 fixture; run explicitly after a schema change"]
-    fn regenerate_schema_eighteen_fixture() {
+    #[ignore = "regenerates the committed schema-19 fixture; run explicitly after a schema change"]
+    fn regenerate_schema_nineteen_fixture() {
         let engine = split_fixture_engine();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/snapshots/schema-18.cbor");
+            .join("tests/fixtures/snapshots/schema-19.cbor");
         std::fs::write(path, engine.serialize(SerializationFormat::Cbor).unwrap()).unwrap();
     }
 

@@ -5,7 +5,7 @@
 //! binding tests, and terminal nodes. Node sharing is achieved through canonical
 //! alpha path and positive join caching.
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 
 use crate::alpha::{
@@ -41,6 +41,11 @@ pub struct CompilableRule {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompilablePattern {
     pub entry_type: AlphaEntryType,
+    /// The name of the matched fact's address, for a positive pattern such as
+    /// `?f <- (item)`. Later patterns in its scope that list the name among
+    /// their variables join on the address. Nothing before, the pattern's own
+    /// fields included, may bind it.
+    pub fact_variable: Option<Symbol>,
     pub constant_tests: Vec<ConstantTest>,
     /// Logical field matching for ordered or template sequence constraints.
     pub sequence: Option<SequencePattern>,
@@ -146,7 +151,7 @@ fn maximum_new_beta_nodes(conditions: &[CompilableCondition]) -> usize {
 pub enum CompileError {
     #[error("rule has no patterns")]
     EmptyRule,
-    #[error("too many variables in rule (limit: 65536)")]
+    #[error("too many variables in rule (limit: 65472)")]
     VarMapOverflow,
     #[error("{resource} requires {required}, exceeding the supported limit of {limit}")]
     ResourceLimit {
@@ -186,10 +191,6 @@ struct SymbolSet {
 }
 
 impl SymbolSet {
-    fn new() -> Self {
-        Self::default()
-    }
-
     fn contains(&self, key: Symbol) -> bool {
         match key.0 {
             SymbolId::Ascii(idx) => self.ascii.get(idx as usize).copied().unwrap_or(0) != 0,
@@ -228,6 +229,15 @@ impl SymbolSet {
             }
         }
     }
+}
+
+/// What the patterns compiled so far have bound in their scope.
+#[derive(Clone, Default)]
+struct Scope {
+    /// Variables that hold a field of an earlier fact.
+    bound: SymbolSet,
+    /// The join that matches each fact whose address has a name.
+    facts: HashMap<Symbol, NodeId>,
 }
 
 /// Compiles rule patterns into shared Rete network nodes.
@@ -312,6 +322,7 @@ impl ReteCompiler {
         }
         Self::validate_rule_patterns(&rule.patterns)?;
         let conditions = Self::patterns_as_conditions(&rule.patterns);
+        Self::validate_fact_variables(&conditions)?;
         let var_map = Self::prepare_var_map(&conditions)?;
         rete.beta
             .ensure_node_capacity(maximum_new_beta_nodes(&conditions))?;
@@ -457,6 +468,10 @@ impl ReteCompiler {
         for condition in conditions {
             register_condition(condition, &mut var_map)?;
         }
+        // The highest variables stand for fact addresses.
+        if var_map.len() > usize::from(VarId::FIRST_FACT_ADDRESS) {
+            return Err(CompileError::VarMapOverflow);
+        }
         Ok(var_map)
     }
 
@@ -470,7 +485,7 @@ impl ReteCompiler {
         mut var_map: VarMap,
     ) -> (CompileResult, RulePriming) {
         let mut alpha_memories = Vec::new();
-        let mut bound_vars = SymbolSet::new();
+        let mut scope = Scope::default();
         let mut current_parent = rete.beta.root_id();
         let first_new_beta_node = rete.beta.next_node_id();
         let root_only_runtime = fact_base.is_empty() && rete.token_store.len() == 1;
@@ -492,7 +507,7 @@ impl ReteCompiler {
                         current_parent,
                         pattern,
                         &mut var_map,
-                        &mut bound_vars,
+                        &mut scope,
                         &mut alpha_memories,
                     );
                 }
@@ -516,7 +531,7 @@ impl ReteCompiler {
                         current_parent,
                         subpatterns,
                         &mut var_map,
-                        &bound_vars,
+                        &scope,
                         &mut alpha_memories,
                         false,
                     );
@@ -619,6 +634,47 @@ impl ReteCompiler {
                 }
             }
         }
+        Self::finish_validation(errors)?;
+        Self::validate_fact_variables(conditions)
+    }
+
+    /// Check that every fact variable is new where a positive pattern binds it.
+    /// Node construction could only overwrite an earlier binding, not join.
+    fn validate_fact_variables(conditions: &[CompilableCondition]) -> Result<(), CompileError> {
+        fn check(
+            conditions: &[CompilableCondition],
+            bound: &mut HashSet<Symbol>,
+            errors: &mut Vec<PatternValidationError>,
+        ) {
+            for condition in conditions {
+                match condition {
+                    CompilableCondition::Pattern(pattern) => {
+                        let positive = !pattern.negated && !pattern.exists;
+                        if positive {
+                            bound.extend(pattern.variable_slots.iter().map(|&(_, name)| name));
+                        }
+                        if pattern
+                            .fact_variable
+                            .is_some_and(|variable| !positive || !bound.insert(variable))
+                        {
+                            ReteCompiler::push_unsupported_structure_error(
+                                errors,
+                                "a fact variable needs a positive pattern and a name \
+                                 that nothing has bound yet"
+                                    .to_owned(),
+                            );
+                        }
+                    }
+                    CompilableCondition::Predicate { .. } => {}
+                    CompilableCondition::Ncc(children) => {
+                        check(children, &mut bound.clone(), errors);
+                    }
+                }
+            }
+        }
+
+        let mut errors = Vec::new();
+        check(conditions, &mut HashSet::default(), &mut errors);
         Self::finish_validation(errors)
     }
 
@@ -915,7 +971,7 @@ impl ReteCompiler {
         current_parent: NodeId,
         pattern: &CompilablePattern,
         var_map: &mut VarMap,
-        bound_vars: &mut SymbolSet,
+        scope: &mut Scope,
         alpha_memories: &mut Vec<AlphaMemoryId>,
     ) -> NodeId {
         let alpha_mem = self.ensure_alpha_path(&mut rete.alpha, pattern, fact_base);
@@ -925,12 +981,21 @@ impl ReteCompiler {
         let mut binding_extractions = SmallVec::<[(SlotIndex, VarId); 8]>::new();
         let mut new_bindings = SmallVec::<[Symbol; 8]>::new();
 
-        for &(slot, var_sym) in &pattern.variable_slots {
-            let var_id = var_map
-                .lookup(var_sym)
-                .expect("all rule variables must be prepared before node construction");
+        // The variable that a name stands for, and whether an earlier pattern
+        // binds it.
+        let mut resolve = |name: Symbol| match scope.facts.get(&name) {
+            Some(&join) => (rete.beta.bind_fact(join), true),
+            None => (
+                var_map
+                    .lookup(name)
+                    .expect("all rule variables must be prepared before node construction"),
+                scope.bound.contains(name),
+            ),
+        };
 
-            if bound_vars.contains(var_sym) {
+        for &(slot, var_sym) in &pattern.variable_slots {
+            let (var_id, bound) = resolve(var_sym);
+            if bound {
                 join_tests.push(JoinTest {
                     alpha_slot: slot,
                     beta_var: var_id,
@@ -944,10 +1009,7 @@ impl ReteCompiler {
 
         // Non-binding variable comparisons produce join tests.
         for &(slot, var_sym, test_type) in &pattern.negated_variable_slots {
-            let var_id = var_map
-                .lookup(var_sym)
-                .expect("all rule variables must be prepared before node construction");
-
+            let (var_id, _) = resolve(var_sym);
             join_tests.push(JoinTest {
                 alpha_slot: slot,
                 beta_var: var_id,
@@ -979,7 +1041,9 @@ impl ReteCompiler {
             let joined: SmallVec<[_; 4]> = path
                 .variables
                 .iter()
-                .filter(|(variable, _)| bound_vars.contains(*variable))
+                .filter(|(variable, _)| {
+                    scope.bound.contains(*variable) || scope.facts.contains_key(variable)
+                })
                 .map(|&(_, field)| field)
                 .collect();
             patterns.place_pattern(&pattern.entry_type, path, &joined)
@@ -1001,15 +1065,19 @@ impl ReteCompiler {
             rete.beta.set_sequence(exists_id, pattern.sequence.clone());
             exists_id
         } else {
-            bound_vars.extend(new_bindings);
-            self.ensure_join_node(
+            scope.bound.extend(new_bindings);
+            let join = self.ensure_join_node(
                 &mut rete.beta,
                 current_parent,
                 (alpha_mem, node),
                 join_tests.into_vec(),
                 binding_extractions.into_vec(),
                 pattern.sequence.clone(),
-            )
+            );
+            if let Some(name) = pattern.fact_variable {
+                scope.facts.insert(name, join);
+            }
+            join
         }
     }
 
@@ -1022,7 +1090,7 @@ impl ReteCompiler {
         current_parent: NodeId,
         subconditions: &[CompilableCondition],
         var_map: &mut VarMap,
-        bound_vars: &SymbolSet,
+        scope: &Scope,
         alpha_memories: &mut Vec<AlphaMemoryId>,
         nested: bool,
     ) -> NodeId {
@@ -1040,7 +1108,7 @@ impl ReteCompiler {
                 .create_ncc_node(current_parent, placeholder_partner, ncc_memory_id);
 
         let mut sub_parent = current_parent;
-        let mut sub_bound_vars = bound_vars.clone();
+        let mut sub_scope = scope.clone();
         for subcondition in subconditions {
             match subcondition {
                 CompilableCondition::Pattern(pattern) => {
@@ -1050,7 +1118,7 @@ impl ReteCompiler {
                         sub_parent,
                         pattern,
                         var_map,
-                        &mut sub_bound_vars,
+                        &mut sub_scope,
                         alpha_memories,
                     );
                 }
@@ -1074,7 +1142,7 @@ impl ReteCompiler {
                         sub_parent,
                         inner_conditions,
                         var_map,
-                        &sub_bound_vars,
+                        &sub_scope,
                         alpha_memories,
                         true,
                     );
@@ -1154,6 +1222,7 @@ mod tests {
             rule_id: compiler.allocate_rule_id(),
             salience: Salience::DEFAULT,
             patterns: vec![CompilablePattern {
+                fact_variable: None,
                 sequence: None,
                 entry_type: AlphaEntryType::OrderedRelation(blocked_relation),
                 constant_tests: vec![],
@@ -1219,6 +1288,7 @@ mod tests {
             rule_id: compiler.allocate_rule_id(),
             salience: Salience::DEFAULT,
             patterns: vec![CompilablePattern {
+                fact_variable: None,
                 sequence: None,
                 entry_type: AlphaEntryType::OrderedRelation(foo_relation),
                 constant_tests: vec![],
@@ -1279,6 +1349,7 @@ mod tests {
         let rule_id = compiler.allocate_rule_id();
 
         let pattern = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
             constant_tests: vec![],
@@ -1329,6 +1400,7 @@ mod tests {
         };
 
         let pattern = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
             constant_tests: vec![test],
@@ -1367,6 +1439,7 @@ mod tests {
         let rule_id = compiler.allocate_rule_id();
 
         let pattern = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
             constant_tests: vec![],
@@ -1413,6 +1486,7 @@ mod tests {
         let rule_id = compiler.allocate_rule_id();
 
         let pattern1 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(rel1),
             constant_tests: vec![],
@@ -1424,6 +1498,7 @@ mod tests {
         };
 
         let pattern2 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(rel2),
             constant_tests: vec![],
@@ -1466,6 +1541,7 @@ mod tests {
         let rule_id = compiler.allocate_rule_id();
 
         let pattern1 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(rel1),
             constant_tests: vec![],
@@ -1477,6 +1553,7 @@ mod tests {
         };
 
         let pattern2 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(rel2),
             constant_tests: vec![],
@@ -1509,6 +1586,7 @@ mod tests {
         let relation = intern(&mut table, "person");
 
         let pattern = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
             constant_tests: vec![],
@@ -1556,6 +1634,7 @@ mod tests {
         let rel2 = intern(&mut table, "animal");
 
         let pattern1 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(rel1),
             constant_tests: vec![],
@@ -1567,6 +1646,7 @@ mod tests {
         };
 
         let pattern2 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(rel2),
             constant_tests: vec![],
@@ -1615,6 +1695,7 @@ mod tests {
         let var_x = intern(&mut table, "x");
 
         let pattern1 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(rel1),
             constant_tests: vec![],
@@ -1625,6 +1706,7 @@ mod tests {
             path: None,
         };
         let pattern2 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(rel2),
             constant_tests: vec![],
@@ -1701,6 +1783,7 @@ mod tests {
             rule_id: compiler.allocate_rule_id(),
             salience: Salience::DEFAULT,
             patterns: vec![CompilablePattern {
+                fact_variable: None,
                 sequence: None,
                 entry_type: AlphaEntryType::OrderedRelation(relation),
                 constant_tests: vec![],
@@ -1716,6 +1799,7 @@ mod tests {
             rule_id: compiler.allocate_rule_id(),
             salience: Salience::DEFAULT,
             patterns: vec![CompilablePattern {
+                fact_variable: None,
                 sequence: None,
                 entry_type: AlphaEntryType::OrderedRelation(relation),
                 constant_tests: vec![],
@@ -1753,6 +1837,7 @@ mod tests {
         let var_x = intern(&mut table, "x");
 
         let pattern = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
             constant_tests: vec![],
@@ -1885,6 +1970,7 @@ mod tests {
         };
 
         let pattern = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
             constant_tests: vec![test1, test2],
@@ -1925,6 +2011,7 @@ mod tests {
         };
 
         let pattern = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
             constant_tests: vec![test],
@@ -1963,6 +2050,7 @@ mod tests {
         let rule_id = compiler.allocate_rule_id();
 
         let pattern1 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(rel1),
             constant_tests: vec![],
@@ -1974,6 +2062,7 @@ mod tests {
         };
 
         let pattern2 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(rel2),
             constant_tests: vec![],
@@ -1985,6 +2074,7 @@ mod tests {
         };
 
         let pattern3 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(rel3),
             constant_tests: vec![],
@@ -2026,6 +2116,7 @@ mod tests {
         };
 
         let pattern = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
             constant_tests: vec![test],
@@ -2078,6 +2169,7 @@ mod tests {
         let rule_id = compiler.allocate_rule_id();
 
         let pattern1 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::Template(template_id),
             constant_tests: vec![],
@@ -2089,6 +2181,7 @@ mod tests {
         };
 
         let pattern2 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::Template(template_id),
             constant_tests: vec![],
@@ -2145,6 +2238,7 @@ mod tests {
         let rule_id = compiler.allocate_rule_id();
 
         let positive_pattern = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(item_rel),
             constant_tests: vec![],
@@ -2156,6 +2250,7 @@ mod tests {
         };
 
         let negated_pattern = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(danger_rel),
             constant_tests: vec![],
@@ -2204,6 +2299,7 @@ mod tests {
 
         // (item ?x) (not (exclude ?x))
         let pattern1 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(item_rel),
             constant_tests: vec![],
@@ -2215,6 +2311,7 @@ mod tests {
         };
 
         let pattern2 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(exclude_rel),
             constant_tests: vec![],
@@ -2264,6 +2361,7 @@ mod tests {
         let rule_id = compiler.allocate_rule_id();
 
         let pattern1 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(trigger_rel),
             constant_tests: vec![],
@@ -2275,6 +2373,7 @@ mod tests {
         };
 
         let pattern2 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(person_rel),
             constant_tests: vec![],
@@ -2320,6 +2419,7 @@ mod tests {
 
         // (not (a ?x)) (b ?x): ?x should be introduced by the positive pattern only.
         let pattern1 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(a_rel),
             constant_tests: vec![],
@@ -2330,6 +2430,7 @@ mod tests {
             path: None,
         };
         let pattern2 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(b_rel),
             constant_tests: vec![],
@@ -2370,6 +2471,7 @@ mod tests {
 
         // (exists (a ?x)) (b ?x): ?x should be introduced by the positive pattern only.
         let pattern1 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(a_rel),
             constant_tests: vec![],
@@ -2380,6 +2482,7 @@ mod tests {
             path: None,
         };
         let pattern2 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(b_rel),
             constant_tests: vec![],
@@ -2420,6 +2523,7 @@ mod tests {
         let rule_id = compiler.allocate_rule_id();
 
         let positive = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(item_rel),
             constant_tests: vec![],
@@ -2430,6 +2534,7 @@ mod tests {
             path: None,
         };
         let ncc_sub_1 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(block_rel),
             constant_tests: vec![],
@@ -2440,6 +2545,7 @@ mod tests {
             path: None,
         };
         let ncc_sub_2 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(reason_rel),
             constant_tests: vec![],
@@ -2495,6 +2601,7 @@ mod tests {
         let mut table = new_table();
         let rule_id = compiler.allocate_rule_id();
         let pattern = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(intern(&mut table, "item")),
             constant_tests: vec![],
@@ -2551,6 +2658,7 @@ mod tests {
         let mut table = new_table();
         let baseline = rete.cardinality();
         let pattern = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(intern(&mut table, "item")),
             constant_tests: vec![],
@@ -2646,6 +2754,7 @@ mod tests {
         let rel = intern(&mut table, "checked");
 
         let ncc_positive = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(intern(&mut table, "item")),
             constant_tests: vec![],
@@ -2657,6 +2766,7 @@ mod tests {
         };
 
         let ncc_negated = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(rel),
             constant_tests: vec![],
@@ -2691,6 +2801,7 @@ mod tests {
         let var_x = intern(&mut table, "x");
 
         let invalid_pattern = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(rel),
             constant_tests: vec![],
@@ -2755,6 +2866,7 @@ mod tests {
         let var_x = intern(&mut table, "x");
 
         let pattern_1 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(person_rel),
             constant_tests: vec![],
@@ -2765,6 +2877,7 @@ mod tests {
             path: None,
         };
         let pattern_2 = CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(age_rel),
             constant_tests: vec![],
@@ -2868,6 +2981,7 @@ mod tests {
             variable_slots.push((SlotIndex::Ordered(slot), symbols[sym_idx]));
         }
         CompilablePattern {
+            fact_variable: None,
             sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
             constant_tests: vec![],
@@ -3089,6 +3203,7 @@ mod tests {
                     let relation_sym = symbols[i % symbols.len()];
                     let var_sym = symbols[(i + n_patterns) % symbols.len()];
                     CompilablePattern {
+                        fact_variable: None,
                         sequence: None,
             entry_type: AlphaEntryType::OrderedRelation(relation_sym),
                         constant_tests: vec![],
@@ -3146,6 +3261,7 @@ mod tests {
             rule_id: compiler.allocate_rule_id(),
             salience: Salience::DEFAULT,
             patterns: vec![CompilablePattern {
+                fact_variable: None,
                 sequence: None,
                 entry_type: AlphaEntryType::OrderedRelation(person_sym),
                 constant_tests: vec![],
@@ -3177,6 +3293,7 @@ mod tests {
             salience: Salience::DEFAULT,
             patterns: vec![
                 CompilablePattern {
+                    fact_variable: None,
                     sequence: None,
                     entry_type: AlphaEntryType::OrderedRelation(shape_sym),
                     constant_tests: vec![],
@@ -3187,6 +3304,7 @@ mod tests {
                     path: None,
                 },
                 CompilablePattern {
+                    fact_variable: None,
                     sequence: None,
                     entry_type: AlphaEntryType::OrderedRelation(person_sym),
                     constant_tests: vec![],

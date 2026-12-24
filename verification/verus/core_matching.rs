@@ -103,6 +103,9 @@
 //!   only stores, copies and returns values); the production `extend_from`
 //!   iterates with `enumerate`, the model with an index over the same
 //!   positions.
+//! * `BindingSet` holds rule variables only. The fact addresses that
+//!   production keeps beside them, under the `VarId`s from
+//!   `VarId::FIRST_FACT_ADDRESS` on, are not modelled.
 //!
 //! Known gaps: `request_index` is proved under the precondition that every
 //! memory fact is in the fact base (a fact missing from it would be left out
@@ -155,7 +158,7 @@ pub open spec fn atom_key(v: Val) -> Option<Key> {
     }
 }
 
-/// Models crates/ferric-rules-core/src/rete.rs:3254 `values_join_eq`. Same-type atoms compare by content
+/// Models crates/ferric-rules-core/src/rete.rs:3404 `values_join_eq`. Same-type atoms compare by content
 /// (floats by bits), multifields element-wise (`Value::structural_eq`),
 /// `Void` is incomparable, and every other pair is unequal.
 pub open spec fn join_eq(a: Val, b: Val) -> Option<bool> {
@@ -1906,7 +1909,7 @@ pub struct JoinTest {
 
 pub uninterp spec fn other_test_holds(code: int, fact_value: Val, bound: Val) -> bool;
 
-/// Models crates/ferric-rules-core/src/binding.rs:176 `BindingSet::get` on the binding vector.
+/// Models crates/ferric-rules-core/src/binding.rs:202 `BindingSet::get` on the binding vector.
 pub open spec fn binding_get(b: Seq<Option<Val>>, var: int) -> Option<Val> {
     if 0 <= var < b.len() {
         b[var]
@@ -1915,8 +1918,8 @@ pub open spec fn binding_get(b: Seq<Option<Val>>, var: int) -> Option<Val> {
     }
 }
 
-/// One iteration of the loop of crates/ferric-rules-core/src/rete.rs:3055 `evaluate_join_fields` with
-/// `field = |slot| get_slot_value(fact, slot)` (crates/ferric-rules-core/src/rete.rs:3046
+/// One iteration of the loop of crates/ferric-rules-core/src/rete.rs:3205 `evaluate_join_fields` with
+/// `field = |slot| get_slot_value(fact, slot)` (crates/ferric-rules-core/src/rete.rs:3196
 /// `evaluate_join`).
 pub open spec fn test_passes(f: int, b: Seq<Option<Val>>, t: JoinTest) -> bool {
     match field(f, t.slot) {
@@ -1931,7 +1934,7 @@ pub open spec fn test_passes(f: int, b: Seq<Option<Val>>, t: JoinTest) -> bool {
     }
 }
 
-/// The loop of crates/ferric-rules-core/src/rete.rs:3055 `evaluate_join_fields` from test `i` on: the
+/// The loop of crates/ferric-rules-core/src/rete.rs:3205 `evaluate_join_fields` from test `i` on: the
 /// first failing test returns `false`.
 pub open spec fn evaluate_join_from(f: int, b: Seq<Option<Val>>, tests: Seq<JoinTest>, i: int) -> bool
     decreases tests.len() - i,
@@ -1992,7 +1995,7 @@ pub open spec fn evaluate_negated_join(f: int, b: Seq<Option<Val>>, tests: Seq<J
     negated_join_from(f, b, tests, 0, false)
 }
 
-/// The first item of crates/ferric-rules-core/src/rete.rs:3089 `indexable_tests(tests, None)`, the only
+/// The first item of crates/ferric-rules-core/src/rete.rs:3239 `indexable_tests(tests, None)`, the only
 /// one `collect_candidate_facts` consumes: the first plain `Equal` test.
 pub open spec fn first_indexable(tests: Seq<JoinTest>, i: int) -> Option<(int, int)>
     decreases tests.len() - i,
@@ -2011,7 +2014,7 @@ pub open spec fn index_scan_threshold() -> int {
     16
 }
 
-/// The indexed branch of crates/ferric-rules-core/src/rete.rs:2993 `collect_candidate_facts`; `None`
+/// The indexed branch of crates/ferric-rules-core/src/rete.rs:3143 `collect_candidate_facts`; `None`
 /// means control falls through to the full scan.
 pub open spec fn indexed_candidates(
     m: AlphaMem,
@@ -2043,7 +2046,7 @@ pub open spec fn indexed_candidates(
     }
 }
 
-/// Models crates/ferric-rules-core/src/rete.rs:2993 `collect_candidate_facts` (with the index tests from
+/// Models crates/ferric-rules-core/src/rete.rs:3143 `collect_candidate_facts` (with the index tests from
 /// `indexable_tests(tests, None)`).
 pub open spec fn collect_candidate_facts(
     m: AlphaMem,
@@ -2182,8 +2185,8 @@ pub proof fn lemma_candidates_then_filter_equals_scan(
     }
 }
 
-/// Main theorem (crates/ferric-rules-core/src/rete.rs:1762 `left_activate`,
-/// crates/ferric-rules-core/src/rete.rs:2583 `exists_left_activate` and the
+/// Main theorem (crates/ferric-rules-core/src/rete.rs:1908 `left_activate`,
+/// crates/ferric-rules-core/src/rete.rs:2733 `exists_left_activate` and the
 /// snapshot validators collect candidates with `collect_candidate_facts`
 /// and then keep the facts passing every join test): filtering the
 /// candidates by the join tests yields exactly the facts — in the same
@@ -2210,7 +2213,7 @@ pub proof fn theorem_candidates_then_residual_equals_scan(
     lemma_candidates_then_filter_equals_scan(m, tests, b, pass);
 }
 
-/// The same for crates/ferric-rules-core/src/rete.rs:1799 `negative_left_activate` and the snapshot
+/// The same for crates/ferric-rules-core/src/rete.rs:1945 `negative_left_activate` and the snapshot
 /// validator of negative nodes, which keep the facts that match the negated
 /// join.
 pub proof fn theorem_negated_candidates_then_residual_equals_scan(
@@ -2514,7 +2517,7 @@ pub uninterp spec fn split_value(f: int, split: int, logical: int) -> Option<Val
 /// The number of splits the search can visit for fact `f`.
 pub uninterp spec fn split_count(f: int) -> nat;
 
-/// One join test against a split (crates/ferric-rules-core/src/rete.rs:3055
+/// One join test against a split (crates/ferric-rules-core/src/rete.rs:3205
 /// `evaluate_join_fields` with `field = |slot| split.get(slot)`).
 pub open spec fn split_test_passes(f: int, split: int, b: Seq<Option<Val>>, t: JoinTest) -> bool {
     match split_value(f, split, t.slot) {
@@ -2555,7 +2558,7 @@ pub open spec fn pattern_matches(f: int, b: Seq<Option<Val>>, tests: Seq<JoinTes
     exists|split: int| 0 <= split < split_count(f) && #[trigger] split_join_from(f, split, b, tests, 0)
 }
 
-/// The first item of crates/ferric-rules-core/src/rete.rs:3089
+/// The first item of crates/ferric-rules-core/src/rete.rs:3239
 /// `indexable_tests(tests, Some(plan))`: the first `Equal` test whose
 /// logical field has a physical selector (`selector`, standing for
 /// `SequencePattern::physical_selector`), mapped to that selector.
@@ -2636,7 +2639,7 @@ pub proof fn lemma_split_join_implies_each(
 }
 
 /// Candidate collection for a join with a sequence plan
-/// (crates/ferric-rules-core/src/rete.rs:1762 `left_activate` calls
+/// (crates/ferric-rules-core/src/rete.rs:1908 `left_activate` calls
 /// `collect_candidate_facts` with `indexable_tests(tests, plan)` and then
 /// keeps the facts some split of which passes every join test): if the
 /// physical selectors are sound, filtering the candidates by
@@ -2764,7 +2767,7 @@ impl BindingSet {
         self.bindings.len() <= max_vars()
     }
 
-    /// Models crates/ferric-rules-core/src/binding.rs:168 `BindingSet::new`.
+    /// Models crates/ferric-rules-core/src/binding.rs:149 `BindingSet::new`.
     pub fn new() -> (r: Self)
         ensures
             r.bindings@ == Seq::<Option<u64>>::empty(),
@@ -2773,7 +2776,7 @@ impl BindingSet {
         BindingSet { bindings: Vec::new() }
     }
 
-    /// Models crates/ferric-rules-core/src/binding.rs:176 `BindingSet::get`: total over every `VarId`.
+    /// Models crates/ferric-rules-core/src/binding.rs:202 `BindingSet::get`: total over every `VarId`.
     pub fn get(&self, var: u16) -> (r: Option<u64>)
         ensures
             r == get_spec(self.bindings@, var as int),
@@ -2785,7 +2788,7 @@ impl BindingSet {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/binding.rs:183 `BindingSet::set`.
+    /// Models crates/ferric-rules-core/src/binding.rs:212 `BindingSet::set`.
     pub fn set(&mut self, var: u16, value: u64)
         requires
             old(self).wf(),
@@ -2811,7 +2814,7 @@ impl BindingSet {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/binding.rs:195 `BindingSet::extend_from`. The production loop
+    /// Models crates/ferric-rules-core/src/binding.rs:232 `BindingSet::extend_from`. The production loop
     /// iterates `other.bindings.iter().enumerate()`; the model indexes the
     /// same positions in the same order.
     pub fn extend_from(&mut self, other: &BindingSet)
@@ -2882,7 +2885,7 @@ impl BindingSet {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/binding.rs:208 `BindingSet::capacity`.
+    /// Models crates/ferric-rules-core/src/binding.rs:253 `BindingSet::capacity`.
     pub fn capacity(&self) -> (r: usize)
         ensures
             r == self.bindings.len(),
@@ -2954,7 +2957,7 @@ pub open spec fn var_map_inv(vm: VarMap) -> bool {
             && vm.by_id[vm.by_name[name]] == name
 }
 
-/// Models crates/ferric-rules-core/src/binding.rs:49 `VarMap::get_or_create`; `Err` is
+/// Models crates/ferric-rules-core/src/binding.rs:71 `VarMap::get_or_create`; `Err` is
 /// `VarMapError::TooManyVariables`.
 pub open spec fn get_or_create(vm: VarMap, name: int) -> (VarMap, Result<int, ()>) {
     if vm.by_name.contains_key(name) {
@@ -2969,7 +2972,7 @@ pub open spec fn get_or_create(vm: VarMap, name: int) -> (VarMap, Result<int, ()
     }
 }
 
-/// Models crates/ferric-rules-core/src/binding.rs:68 `VarMap::lookup`.
+/// Models crates/ferric-rules-core/src/binding.rs:90 `VarMap::lookup`.
 pub open spec fn var_map_lookup(vm: VarMap, name: int) -> Option<int> {
     if vm.by_name.contains_key(name) {
         Some(vm.by_name[name])

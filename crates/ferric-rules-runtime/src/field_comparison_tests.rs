@@ -157,6 +157,38 @@ fn comparisons_with_an_earlier_pattern_match_the_evaluator() {
 }
 
 #[test]
+fn comparisons_with_a_pattern_address_match_the_evaluator() {
+    let mut pairs = Pairs::default();
+    for function in FUNCTIONS {
+        for call in [
+            format!("({function} ?y ?f)"),
+            format!("({function} ?f ?y)"),
+            format!("({function} (+ ?y 1) ?f)"),
+            format!("({function} ?y (- ?f 1))"),
+        ] {
+            pairs.add(
+                &format!("?f <- (a ?) (b ?y&:{call})"),
+                &format!("?f <- (a ?) (b ?y) (test {call})"),
+            );
+            // As above, an error blocks the negation.
+            pairs.add(
+                &format!("?f <- (a ?) (not (b ?y&:{call}))"),
+                &format!("?f <- (a ?) (b ?y) (test (not {call}))"),
+            );
+        }
+    }
+    let mut engine = pairs.load();
+    pairs.assert_all_native(&engine);
+    load_ok(&mut engine, "(defglobal ?*own* = none ?*other* = none)");
+    engine.eval_str("(bind ?*own* (assert (a 1)))").unwrap();
+    engine.eval_str("(bind ?*other* (assert (c 1)))").unwrap();
+    for value in VALUES.into_iter().chain(["?*own*", "?*other*"]) {
+        pairs.compare(&mut engine, &format!("(b {value})"));
+    }
+    assert_engine_consistent(&engine);
+}
+
+#[test]
 fn comparisons_within_one_fact_match_the_evaluator() {
     let mut pairs = Pairs::default();
     for function in FUNCTIONS {
@@ -277,10 +309,10 @@ fn calls_that_native_tests_cannot_reproduce_stay_calls() {
             &format!("(a ?x) (not (and (b ?y) (test {call})))"),
         );
     }
-    // Join tests cannot read a fact address.
+    // A pattern has no native test that reads its own address.
     pairs.add(
-        "?f <- (a ?x) (b ?y&:(neq ?y ?f))",
-        "?f <- (a ?x) (b ?y) (test (neq ?y ?f))",
+        "(a ?) ?f <- (b ?y&:(neq ?y ?f))",
+        "(a ?) ?f <- (b ?y) (test (neq ?y ?f))",
     );
     let mut engine = pairs.load();
     for (number, condition) in pairs.conditions.iter().enumerate() {
