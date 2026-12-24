@@ -10,5 +10,6 @@
    (printout t (assert-string "(t5 (bind ?x (nofun)))") " after" crlf)
    (printout t (assert-string "(t6 (if TRUE then (create$ ?)))") " after" crlf)
    (printout t (assert-string "(t7 (while ? do))") " after" crlf)
+   (printout t (assert-string "(t9 (switch 1 (case 1 then 2) (case 1)))") " after" crlf)
    (printout t (assert-string "(t8 (do-for-fact ((?p part)) TRUE (create$ ?p:id 2)))") crlf))
 (defrule asserted (t8 $?values) => (printout t "t8 " ?values crlf))

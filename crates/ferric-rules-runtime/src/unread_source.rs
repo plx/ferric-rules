@@ -97,7 +97,9 @@ impl Engine {
         module: ModuleId,
         end: usize,
     ) -> Option<ReadError> {
-        let (end, error) = self.first_read_error(source, module, end);
+        // An error that CLIPS finds when it has read an item, such as a call, counts at
+        // its end, which can be where the next one starts.
+        let (end, error) = self.first_read_error(source, module, end.saturating_add(1));
         self.declare_relations_until(source, module, end)
             .map_or_else(|(_, refused)| refused, |()| error)
     }
@@ -539,6 +541,11 @@ impl<'a> Reader<'a> {
                 (members.cloned().collect(), true)
             }
             _ => {
+                for expression in operands {
+                    self.expression(expression, operand);
+                }
+                // CLIPS has read the operand or case then, so that an error in it
+                // comes first.
                 if let Some(operand) =
                     crate::builtin_validation::rejected_iteration_operand(expression)
                 {
@@ -546,9 +553,6 @@ impl<'a> Reader<'a> {
                 }
                 if let Err((case, text)) = self.engine.duplicate_case(expression, self.module) {
                     self.refuse_at(case.end.offset, &text);
-                }
-                for expression in operands {
-                    self.expression(expression, operand);
                 }
                 match expression {
                     ActionExpr::LoopForCount { var_name, .. } => {

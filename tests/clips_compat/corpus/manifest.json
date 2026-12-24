@@ -19466,6 +19466,14 @@
         "(printout t (assert-string \"(t6 (loop-for-count (5) do))\") \" after\" crlf)",
         "(printout t (assert-string \"(t7 (if TRUE then ?))\") \" after\" crlf)",
         "(printout t (assert-string \"(t8 (modify ?*g* id))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t9 (modify ?*g* (id 1) ?))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t10 (duplicate ?*g* $?))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t11 (assert (part ?)))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t12 (assert (part (id 1) $?)))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t13 (switch 1 (default ? 1)))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t14 (switch 1 (case 1 then 2 ? 3)))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t15 (bind (5) 1))\") \" after\" crlf)",
+        "(printout t (assert-string \"(t16 (bind (if) (assert (unread 1))))\") \" after\" crlf)",
         "(printout t (eval \"(do-for-fact ((?p part)) TRUE (nofun))\") \" after\" crlf)",
         "(printout t (get-deftemplate-list) crlf)"
       ]

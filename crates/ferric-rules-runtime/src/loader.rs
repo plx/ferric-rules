@@ -3522,6 +3522,10 @@ impl Engine {
                     call,
                 ));
             } else {
+                // CLIPS has read the operand when it finds that its type is wrong.
+                if let Some(operand) = crate::builtin_validation::rejected_iteration_operand(expr) {
+                    self.validate_expression_query_structure(operand, current_module)?;
+                }
                 crate::builtin_validation::validate_iteration(expr)
                     .and_then(|()| self.duplicate_case(expr, current_module))
                     .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;

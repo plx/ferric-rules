@@ -812,7 +812,10 @@ Snapshots do not contain it.
 `InterpretErrorKind` has new variants: `ReservedName` for a relation or deftemplate
 with the name of a conditional element, `FunctionName` for a call that does not start
 with a symbol, `ExpectedExpression` for an operand that is none, and
-`DuplicateQueryMember`. Exhaustive matches must handle them. `ModuleConstruct` has a
+`DuplicateQueryMember`. Exhaustive matches must handle them. The kind stays
+`InvalidStructure` where CLIPS does not look for just a call or an operand: for a field
+or slot of a fact, an action of a form such as `if`, the target of a `bind`, and a loop
+bound or list such as `(5)`. `ModuleConstruct` has a
 new field, `export_spans`, with the place of each export.
 
 `interpret_constructs_with` and `interpret_action_expr_with` take a function that

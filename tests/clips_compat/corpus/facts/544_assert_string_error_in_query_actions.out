@@ -27,7 +27,23 @@ before
 
 [PRNTUTIL2] Syntax Error:  Check appropriate syntax for duplicate/modify function.
 
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for duplicate/modify function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for duplicate/modify function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for deftemplate pattern.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for deftemplate pattern.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for switch function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for switch function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for bind function.
+
+[PRNTUTIL2] Syntax Error:  Check appropriate syntax for bind function.
+
 [EXPRNPSR3] Missing function declaration for nofun.
 
 [PRNTUTIL2] Syntax Error:  Check appropriate syntax for fact-set query function.
-(initial-fact part go total seen t1 t2 t3 t4 t5 t6 t7 t8)
+(initial-fact part go total seen t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11 t12 t13 t14 t15 t16)

@@ -826,6 +826,14 @@ impl InterpretError {
         }
     }
 
+    /// The same error where CLIPS looks for something else than an operand or a call.
+    fn into_syntax_error(self) -> Self {
+        Self {
+            kind: InterpretErrorKind::InvalidStructure,
+            ..self
+        }
+    }
+
     /// Creates an error for an S-expression that exceeds the shared nesting
     /// safety limit.
     pub fn nesting_depth_exceeded(depth: usize, span: Span) -> Self {
@@ -2539,7 +2547,7 @@ fn interpret_action(expr: &SExpr, templates: Templates<'_>) -> Result<Action, In
 /// before it.
 fn interpret_slot(expr: &SExpr, templates: Templates<'_>) -> Result<ActionExpr, InterpretError> {
     let Some(slot) = expr.as_list() else {
-        return interpret_action_expr_inner(expr, templates);
+        return interpret_item(expr, templates);
     };
     let name = slot.first().and_then(SExpr::as_symbol).ok_or_else(|| {
         let span = slot.first().map_or(expr.span(), SExpr::span);
@@ -2551,7 +2559,7 @@ fn interpret_slot(expr: &SExpr, templates: Templates<'_>) -> Result<ActionExpr, 
     });
     Ok(ActionExpr::FunctionCall(FunctionCall {
         name: name.to_owned(),
-        args: interpret_fields(values.map(|(_, value)| value), templates)?,
+        args: interpret_items(values.map(|(_, value)| value), templates)?,
         span: expr.span(),
     }))
 }
@@ -2589,29 +2597,26 @@ fn interpret_asserted_values(
     exprs: &[SExpr],
     templates: Templates<'_>,
 ) -> Result<Vec<ActionExpr>, InterpretError> {
-    interpret_fields(asserted_values(exprs)?, templates)
+    interpret_items(asserted_values(exprs)?, templates)
 }
 
-fn interpret_fields<'a>(
-    values: impl IntoIterator<Item = &'a SExpr>,
+/// Interpret the fields of a fact or slot, or the actions of an `if`, `while`,
+/// `loop-for-count`, `switch` or fact query.
+fn interpret_items<'a>(
+    items: impl IntoIterator<Item = &'a SExpr>,
     templates: Templates<'_>,
 ) -> Result<Vec<ActionExpr>, InterpretError> {
-    let interpret = |expr| {
-        interpret_action_expr_inner(expr, templates).map_err(|error| misplaced_atom(expr, error))
-    };
-    values.into_iter().map(interpret).collect()
+    let interpret = |expr| interpret_item(expr, templates);
+    items.into_iter().map(interpret).collect()
 }
 
-/// The error for a wildcard or connective where CLIPS looks for something else than
-/// an operand, such as a field or an action.
-fn misplaced_atom(expr: &SExpr, error: InterpretError) -> InterpretError {
-    match expr {
-        SExpr::Atom(..) => InterpretError {
-            kind: InterpretErrorKind::InvalidStructure,
-            ..error
-        },
+/// Interpret an item of a form. To CLIPS, a wildcard or connective in its place is a
+/// syntax error of the form, and not a missing operand.
+fn interpret_item(expr: &SExpr, templates: Templates<'_>) -> Result<ActionExpr, InterpretError> {
+    interpret_action_expr_inner(expr, templates).map_err(|error| match expr {
+        SExpr::Atom(..) => error.into_syntax_error(),
         SExpr::List(..) => error,
-    }
+    })
 }
 
 /// The values of an asserted fact or slot. As in CLIPS, a call may have a `=` in
@@ -2658,12 +2663,13 @@ fn interpret_function_call(
     // A bind target is a variable name, not an evaluated expression: it may
     // contain a colon, while such a name elsewhere can be a slot reference.
     let args = match &list[1..] {
-        [target @ SExpr::Atom(atom, _), values @ ..] if name == "bind" => {
-            let target_expr = match atom {
-                Atom::SingleVar(_) | Atom::MultiVar(_) => interpret_variable_name(target),
+        [target, values @ ..] if name == "bind" => {
+            let target = match target.as_atom() {
+                Some(Atom::SingleVar(_) | Atom::MultiVar(_)) => interpret_variable_name(target),
                 _ => interpret_action_expr_inner(target, templates),
             };
-            let mut args = vec![target_expr.map_err(|error| misplaced_atom(target, error))?];
+            // CLIPS does not read what else is there, such as a call.
+            let mut args = vec![target.map_err(InterpretError::into_syntax_error)?];
             args.extend(interpret_action_expr_sequence(values, templates)?);
             args
         }
@@ -2793,15 +2799,6 @@ fn bind_loop_variable(body: &mut [ActionExpr], variable: &str, indexed: bool) {
     }
 }
 
-/// Interpret the actions of an `if`, `while`, `loop-for-count` or fact query. To
-/// CLIPS, a wildcard or connective among them is a syntax error of the form.
-fn interpret_actions(
-    exprs: &[SExpr],
-    templates: Templates<'_>,
-) -> Result<Vec<ActionExpr>, InterpretError> {
-    interpret_fields(exprs, templates)
-}
-
 /// Interpret the bound or list of a loop that has no variable for it.
 fn interpret_unnamed_operand(
     expr: &SExpr,
@@ -2811,10 +2808,7 @@ fn interpret_unnamed_operand(
         let head = expr.as_list().map(|call| call.first());
         if head.is_some_and(|head| head.and_then(SExpr::as_symbol).is_none()) {
             // CLIPS looks for a variable or the name of a function.
-            InterpretError {
-                kind: InterpretErrorKind::InvalidStructure,
-                ..error
-            }
+            error.into_syntax_error()
         } else {
             error
         }
@@ -2863,8 +2857,8 @@ fn interpret_if_expr(
         .position(|e| e.as_symbol() == Some("else"))
         .unwrap_or(branches.len());
     let (then_branch, else_branch) = branches.split_at(else_pos);
-    let then_actions = interpret_actions(then_branch, templates)?;
-    let mut else_actions = interpret_actions(else_branch.get(1..).unwrap_or_default(), templates)?;
+    let then_actions = interpret_items(then_branch, templates)?;
+    let mut else_actions = interpret_items(else_branch.get(1..).unwrap_or_default(), templates)?;
     if else_branch.len() == 1 {
         // CLIPS reads an `else` without actions as `else (progn)`, which is not
         // the same expression as an `if` without `else`.
@@ -2907,7 +2901,7 @@ fn interpret_loop_body(
             ));
         }
     };
-    interpret_actions(body, templates)
+    interpret_items(body, templates)
 }
 
 /// Interpret a CLIPS `(while <cond> do <action>*)` form.
@@ -2989,11 +2983,11 @@ fn interpret_switch_expr(
                         then.span(),
                     ));
                 }
-                let actions = interpret_action_expr_sequence(actions, templates)?;
+                let actions = interpret_items(actions, templates)?;
                 cases.push((case_value, actions));
             }
             Some("default") => {
-                let actions = interpret_action_expr_sequence(&clause_list[1..], templates)?;
+                let actions = interpret_items(&clause_list[1..], templates)?;
                 default = Some(actions);
             }
             _ => {
@@ -3275,7 +3269,7 @@ fn interpret_query_action_expr(
             body_exprs[0].span(),
         ));
     }
-    let body = interpret_actions(body_exprs, templates)?;
+    let body = interpret_items(body_exprs, templates)?;
 
     Ok(ActionExpr::QueryAction {
         name: name.to_string(),
