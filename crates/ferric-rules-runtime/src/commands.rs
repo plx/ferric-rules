@@ -502,7 +502,5 @@ fn load_file(
             span,
         ));
     }
-    let (source, in_use) = crate::environment::without_active_definitions(ctx, source);
-    let loaded = crate::environment::load_source(ctx, &source);
-    Ok(loaded && !in_use)
+    Ok(crate::environment::load_source(ctx, &source))
 }

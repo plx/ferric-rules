@@ -973,6 +973,8 @@ impl Engine {
             self.source_load_depth += 1;
             if let Err(error) = self.select_construct_module(items) {
                 load.errors.push(error);
+            } else if let Some(reason) = self.active_definition_error(items) {
+                load.errors.push(LoadError::Compile(reason));
             } else {
                 let module = self.module_registry.current_module();
                 self.redefine_function(form, module, load);
@@ -1039,6 +1041,51 @@ impl Engine {
             return Err(syntax_error("construct name"));
         }
         Ok(())
+    }
+
+    /// Why CLIPS refuses to replace the construct that `form` defines in the
+    /// current module: it is executing, and this source is loaded by it.
+    fn active_definition_error(&self, form: &[SExpr]) -> Option<String> {
+        if self.active_rules.is_empty() && self.active_callables.is_empty() {
+            return None;
+        }
+        let [keyword, name, ..] = form else {
+            return None;
+        };
+        let keyword = keyword.as_symbol()?;
+        let name = Self::construct_local_name(name.as_symbol()?);
+        let module = self.module_registry.current_module();
+        let active_callable = || {
+            self.active_callables
+                .iter()
+                .any(|(owner, local)| *owner == module && *local == name)
+        };
+        let reason = match keyword {
+            "defrule"
+                if self.active_rules.iter().any(|(owner, info)| {
+                    *owner == module && Self::construct_local_name(&info.name) == name
+                }) =>
+            {
+                format!("[CSTRCPSR4] Cannot redefine defrule {name} while it is in use.")
+            }
+            "deffunction" if active_callable() => {
+                format!("[DFNXPSR4] Deffunction {name} may not be redefined while it is executing.")
+            }
+            "defgeneric" | "defmethod" if active_callable() => format!(
+                "[GENRCFUN1] Defgeneric {name} cannot be modified while one of its methods is executing."
+            ),
+            _ => return None,
+        };
+        Some(reason)
+    }
+
+    /// Whether [`LoadError::Compile`] holds the notice CLIPS prints for a
+    /// definition of an executing construct, which is worded exactly as there.
+    pub(crate) fn is_active_definition_error(reason: &str) -> bool {
+        (reason.starts_with("[CSTRCPSR4] Cannot redefine defrule ")
+            && reason.ends_with(" while it is in use."))
+            || reason.starts_with("[DFNXPSR4] ")
+            || reason.starts_with("[GENRCFUN1] ")
     }
 
     /// Drop the definition that a deffunction whose body was rejected would

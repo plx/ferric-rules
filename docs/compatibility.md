@@ -791,9 +791,8 @@ As in CLIPS, a missing construct, an argument that names no module or construct,
 and a file that cannot be opened print a notice and evaluation continues, except
 that an unknown module, a negative number or an argument of the wrong type in
 `facts`, and a non-numeric limit of `run`, stop it. `load` prints the diagnostics
-of the constructs that fail, loads the others and returns `FALSE`; it does not
-replace a rule or callable that is executing, and reports each such definition
-before it loads the rest of the file, where CLIPS reports it in its place.
+of the constructs that fail, loads the others and returns `FALSE`. Like `build`,
+it does not replace a rule or callable that is executing.
 
 In a test CE the listings show the facts and activations that exist when the
 match reaches it. As in CLIPS, `undefrule` refuses there with `[PRNTUTIL4]`, as

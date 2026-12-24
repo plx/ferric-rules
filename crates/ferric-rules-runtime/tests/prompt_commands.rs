@@ -319,6 +319,60 @@ fn load_reads_a_file_from_a_callable_and_an_expression() {
     assert!(matches!(eval(&mut engine, "(own)"), Value::Symbol(_)));
 }
 
+/// A definition of an executing construct is refused in the module that the
+/// form selects, however the file came to select it, and where it stands.
+#[test]
+fn load_refuses_executing_constructs_in_the_module_each_form_selects() {
+    let directory = tempfile::tempdir().unwrap();
+    for (select, refused) in [
+        ("(deftemplate MAIN::fresh (slot x))", true),
+        ("(defglobal MAIN ?*fresh* = 1)", true),
+        ("(defmodule MAIN (export ?ALL))", true),
+        // CLIPS rejects this one for its import conflict instead.
+        ("(defrule A::fresh =>)", false),
+    ] {
+        let path = directory.path().join("own.clp");
+        std::fs::write(
+            &path,
+            format!(
+                r#"(defglobal A ?*first* = (progn (printout t "init" crlf) 1))
+                   (defrule MAIN::broken => (nofunc))
+                   {select}
+                   (deffunction own () replaced)
+                   (defmethod gen ((?x INTEGER)) replaced)
+                   (defrule caller => replaced)
+                   (defrule MAIN::later => (nofunc))"#
+            ),
+        )
+        .unwrap();
+        let path = path.to_string_lossy().replace('\\', "\\\\");
+        let mut engine = engine(&format!(
+            r#"(defmodule MAIN (export ?ALL))
+               (defmodule A (import MAIN ?ALL))
+               (deffunction MAIN::own () (focus A) (load "{path}"))
+               (defmethod MAIN::gen ((?x INTEGER)) (own))
+               (defrule MAIN::caller => (gen 1))"#
+        ));
+        engine.run(RunLimit::Unlimited).unwrap();
+        let output = drain(&mut engine);
+        let lines: Vec<_> = output.lines().collect();
+        let at = |text: &str| lines.iter().position(|line| line.contains(text));
+        assert_eq!(at("init"), Some(0), "{select}: {output}");
+        let refusals = [
+            "[DFNXPSR4] Deffunction own may not be redefined while it is executing.",
+            "[GENRCFUN1] Defgeneric gen cannot be modified while one of its methods is executing.",
+            "[CSTRCPSR4] Cannot redefine defrule caller while it is in use.",
+        ];
+        if refused {
+            assert!(lines[1].contains("nofunc in rule `MAIN::broken`"), "{output}");
+            assert_eq!(&lines[2..5], refusals, "{select}: {output}");
+            assert!(lines[5].contains("nofunc in rule `MAIN::later`"), "{output}");
+        } else {
+            assert!(refusals.iter().all(|text| at(text).is_none()), "{output}");
+        }
+    }
+}
+
 /// The module that a loaded file selects is current for the rest of the rule.
 #[test]
 fn load_selects_its_last_module_for_the_rest_of_the_rule() {
