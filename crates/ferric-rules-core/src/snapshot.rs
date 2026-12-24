@@ -2848,35 +2848,43 @@ impl crate::compiler::ReteCompiler {
         use crate::compiler::{NodeKey, NodeKind, PatternInput, TestKey};
 
         let mut keys = rustc_hash::FxHashMap::default();
-        for (key, id) in &self.shared_nodes {
+        for (key, nodes) in &self.shared_nodes {
             let expressions = [&key.matching, &key.passing].into_iter().flatten();
-            work.spend(expressions.map(TestKey::len).sum::<usize>() + 1)?;
-            require!(
-                keys.insert(*id, key).is_none(),
-                "duplicate cached beta node"
+            work.spend(expressions.map(TestKey::len).sum::<usize>() + nodes.len())?;
+            let of_pattern = matches!(
+                key.kind,
+                NodeKind::Join(_) | NodeKind::Negative(_) | NodeKind::Exists(_)
             );
+            require!(
+                nodes.len() == 1 || (of_pattern && !nodes.is_empty()),
+                "wrong number of cached beta nodes"
+            );
+            // The first one that suits a rule is shared.
+            require!(
+                nodes.windows(2).all(|pair| pair[0].0 < pair[1].0),
+                "cached beta nodes are not in the order of their creation"
+            );
+            for id in nodes {
+                require!(
+                    keys.insert(*id, key).is_none(),
+                    "duplicate cached beta node"
+                );
+            }
         }
-        let input = |id: &NodeId, tests: &[JoinTest], sequence: Option<&SequencePattern>| {
+        let input = |id: &NodeId, tests: &[JoinTest]| {
             let (pattern, alpha_memory) = rete.beta.pattern_entry(*id)?;
             Some(PatternInput {
                 alpha_memory,
                 pattern,
                 tests: tests.to_vec(),
-                sequence: sequence.cloned(),
             })
         };
         for (id, node) in &rete.beta.nodes {
             work.step()?;
             let kind = match node {
-                BetaNode::Join {
-                    tests, sequence, ..
-                } => input(id, tests, sequence.as_deref()).map(NodeKind::Join),
-                BetaNode::Negative {
-                    tests, sequence, ..
-                } => input(id, tests, sequence.as_deref()).map(NodeKind::Negative),
-                BetaNode::Exists {
-                    tests, sequence, ..
-                } => input(id, tests, sequence.as_deref()).map(NodeKind::Exists),
+                BetaNode::Join { tests, .. } => input(id, tests).map(NodeKind::Join),
+                BetaNode::Negative { tests, .. } => input(id, tests).map(NodeKind::Negative),
+                BetaNode::Exists { tests, .. } => input(id, tests).map(NodeKind::Exists),
                 BetaNode::Ncc {
                     partner, exists, ..
                 } => {
@@ -2895,18 +2903,7 @@ impl crate::compiler::ReteCompiler {
             };
             let kind = kind.ok_or("beta node without its input")?;
             let node_parent = parent(node).ok_or("missing beta parent")?;
-            let Some(key) = keys.remove(id) else {
-                // Rare rules need a join of their own beside one that is shared.
-                require!(
-                    matches!(kind, NodeKind::Join(_))
-                        && self
-                            .shared_nodes
-                            .keys()
-                            .any(|key| key.parent == node_parent && key.kind == kind),
-                    "beta node is not cached"
-                );
-                continue;
-            };
+            let key = keys.remove(id).ok_or("beta node is not cached")?;
             let (matching, passing) = match node {
                 BetaNode::Ncc { passing, .. } => (None, passing.as_deref()),
                 BetaNode::Negative { search, .. } | BetaNode::Exists { search, .. } => {

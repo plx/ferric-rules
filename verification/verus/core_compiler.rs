@@ -68,7 +68,7 @@
 //!   its key describes, and every node that can be shared is cached; it holds for
 //!   `BetaNetwork::new()` / `ReteCompiler::new()` and is preserved by every step.
 //!   - `theorem_sharing_exact`: two conditions get the same node if and only if
-//!     their keys are equal;
+//!     their keys, which include the sequence plan here, are equal;
 //!   - `theorem_snapshot_accepts_compiled_nodes`: the model of
 //!     `ReteCompiler::validate_shared_nodes` (snapshot.rs:2844) returns `Ok` after
 //!     any sequence of such steps.
@@ -113,7 +113,13 @@
 //!   limit, not a structural check) and the rule-ID checks; the 32-bit index
 //!   conversion is implied by `nodes.len() == next_node_id: u32`. Its alpha
 //!   and join parts are separate functions over separate state.
-//! * Sharing model: the parts of a `NodeKey` are codes compared by equality;
+//! * Sharing model: production leaves the sequence plan of a pattern out of its
+//!   `NodeKey`, lists all nodes with a key oldest first, and looks there for one with
+//!   the plan. The model has the plan in the key instead, so that each entry of the
+//!   cache has one node. The snapshot check's comparison of plans has no
+//!   counterpart in production, which only finds the plan in the node, and its
+//!   checks of the length and the order of a list are not modeled.
+//!   The parts of a key are codes compared by equality;
 //!   `BetaNetwork::nodes` (a `HashMap`) is an association list with distinct ids
 //!   (map semantics; a fresh id is never present, so `insert` appends). A node keeps
 //!   its parent, kind and join tests, and whether the host tests its matches and
@@ -140,13 +146,14 @@
 //!   model function cites its production counterpart), not on compiling the
 //!   production code. The Kani harnesses in compiler/kani_proofs.rs and
 //!   snapshot/kani_proofs.rs check the production code on bounded inputs.
-//! * Beta-node sharing is modeled at the level of keys only. Not modeled are two
-//!   exceptions to it: `shared_node` also finds a node whose sequence plan differs
-//!   if the rule reads nothing of the pattern (nor hands on what it binds), and `has_room` makes a rule with tens
-//!   of thousands of variables create a join of its own, which the snapshot check
-//!   allows. Nor are the contents of beta nodes (tests, bindings, late bindings,
-//!   memories, children), `remove_rules` cache remapping, backfill, memory indexes,
-//!   or the runtime's `validate_pattern_tests` details.
+//! * Beta-node sharing is modeled at the level of keys and sequence plans only. Not
+//!   modeled are two exceptions to it: `shared_node` also finds a node with another
+//!   plan if the rule reads nothing of the pattern (nor hands on what it binds), and
+//!   a rule with tens of thousands of variables gets a join of its own if `has_room`
+//!   refuses all that are listed under the key. Nor are the contents of beta nodes
+//!   (tests, bindings, late bindings, memories, children), `remove_rules` cache
+//!   remapping, backfill, memory indexes, or the runtime's `validate_pattern_tests`
+//!   details.
 //! * The source-level validator that emits E0001 (`validate_rule_patterns` in
 //!   ferric-rules-runtime loader.rs) is modeled separately in
 //!   verification/verus/pattern_restrictions.rs.
@@ -2556,7 +2563,8 @@ fn theorem_snapshot_accepts_compiled_alpha_paths(entries: &Vec<u64>, tests: &Vec
 
 /// Models `NodeKey` (compiler.rs:223). A `NodeKind` is a `u64` code compared by
 /// equality (the production types derive `PartialEq`/`Hash`): the variant, and
-/// for a pattern its alpha memory, pattern node and sequence plan, or for a group
+/// for a pattern its alpha memory, pattern node and sequence plan, which production
+/// compares with those of the nodes that it lists under a key, or for a group
 /// the node at the bottom of its subnetwork. Join tests, which production keeps in
 /// the kind as well, are codes of their own, and so are the two `TestKey`s.
 pub struct NodeKeyM {
@@ -2602,8 +2610,8 @@ pub struct BetaNetM {
     pub next_node_id: u32,
 }
 
-/// `shared_nodes: HashMap<NodeKey, NodeId>` (compiler.rs:478) as an association
-/// list with map semantics.
+/// `shared_nodes: HashMap<NodeKey, SmallVec<[NodeId; 1]>>` (compiler.rs:478) as an
+/// association list with map semantics and one node for each key with its plan.
 pub struct NodeCacheM {
     pub shared_nodes: Vec<(NodeKeyM, u32)>,
 }
@@ -2668,8 +2676,9 @@ fn node_key_eq(a: &NodeKeyM, b: &NodeKeyM) -> (r: bool)
         == b.matching && a.passing == b.passing
 }
 
-/// `shared_nodes.get(&key)` under map semantics, in `predicate_node`, `group_node`
-/// and `shared_node` (compiler.rs:1334).
+/// `shared_nodes.entry(key)` under map semantics, in `predicate_node` and
+/// `group_node`, and `shared_node` (compiler.rs:1334), which finds the node with the
+/// plan in the list of the key.
 fn cached(cache: &Vec<(NodeKeyM, u32)>, key: &NodeKeyM) -> (r: Option<u32>)
     ensures
         r matches Some(id) ==> exists|j: int| 0 <= j < cache@.len() && nk((#[trigger] cache@[j]).0) == nk(*key) && cache@[j].1 == id,
@@ -2920,8 +2929,8 @@ fn theorem_sharing_exact(
 
 /// Models `ReteCompiler::validate_shared_nodes` (snapshot.rs:2844), "duplicate
 /// cached beta node", "cached node of another kind", "beta node is not cached",
-/// "cached beta node mismatch" and "dangling cached beta node". Returns `true` for
-/// `Ok`.
+/// "cached beta node mismatch" and "dangling cached beta node", with one node for
+/// each key. Returns `true` for `Ok`.
 fn validate_shared_nodes(compiler: &NodeCacheM, beta: &BetaNetM) -> (ok: bool)
     requires
         shared_wf(compiler.shared_nodes@, *beta),
@@ -2985,7 +2994,7 @@ fn validate_shared_nodes(compiler: &NodeCacheM, beta: &BetaNetM) -> (ok: bool)
                     assert(keys@.contains_key(c[l].1));
                     lemma_cached_spells(c, *beta, keys@[id] as int, i as int);
                 }
-                // `let Some(key) = keys.remove(id) else { "beta node is not cached" }`
+                // `keys.remove(id).ok_or("beta node is not cached")?`
                 let at = match keys.get(&id) {
                     Some(at) => *at,
                     None => return false,

@@ -845,4 +845,30 @@ fn test_scaling_rule_loading() {
         },
         8.0,
     );
+    // CLIPS takes `(b ? $?)` for `(b $? ?)`, so a node for either form will do. A
+    // rule must not look for one among those of the rules that have another test.
+    assert_scaling(
+        "rule_loading (one pattern, other tests)",
+        (2000, 8000),
+        |n| {
+            let mut source = String::new();
+            for rule in 0..n {
+                writeln!(
+                    source,
+                    "(defrule r{rule} (a ?x) (exists (b ? $?)) (test (> ?x {rule})) =>)"
+                )
+                .unwrap();
+            }
+            source
+        },
+        |n, source| {
+            let mut engine = Engine::with_rules(&source).unwrap();
+            assert_eq!(engine.rules().len(), n);
+            engine.assert_ordered("b", [1, 2]).unwrap();
+            engine.assert_ordered("a", 1).unwrap();
+            assert_run(&mut engine, 1);
+            engine
+        },
+        8.0,
+    );
 }

@@ -1125,6 +1125,17 @@ impl BetaNetwork {
         }
     }
 
+    /// How a pattern node divides a fact among the fields of its pattern, if there is
+    /// a choice.
+    pub(crate) fn sequence(&self, node: NodeId) -> Option<&SequencePattern> {
+        match self.nodes.get(&node)? {
+            BetaNode::Join { sequence, .. }
+            | BetaNode::Negative { sequence, .. }
+            | BetaNode::Exists { sequence, .. } => sequence.as_deref(),
+            _ => None,
+        }
+    }
+
     /// The variable for the address of the fact that a join matches, whether or
     /// not the join binds it. Only a malformed network has joins without one.
     pub(crate) fn fact_variable(&self, join: NodeId) -> Option<VarId> {

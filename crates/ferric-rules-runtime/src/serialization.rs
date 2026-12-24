@@ -1535,7 +1535,7 @@ mod tests {
         });
         assert!(matches!(result, Err(SerializationError::InvalidState(_))));
         let result = alter_state(&engine, |state| {
-            state["compiler"]["shared_nodes"][0][1] = serde_json::json!(42);
+            state["compiler"]["shared_nodes"][0][1][0] = serde_json::json!(42);
         });
         assert!(matches!(result, Err(SerializationError::InvalidState(_))));
         // Remove one blocker and its reciprocal link. Local inverse checks still
@@ -3082,9 +3082,6 @@ mod tests {
                     shorten(&mut join["sequence"]);
                 }
             }
-            for entry in state["compiler"]["shared_nodes"].as_array_mut().unwrap() {
-                shorten(&mut entry[0]["kind"]["Join"]["sequence"]);
-            }
         });
         assert!(
             matches!(&result, Err(SerializationError::InvalidState(message))
@@ -4307,8 +4304,8 @@ mod tests {
             if message.contains("invalid logical field"))
         );
         let invalid_cache = alter_state(&engine, |state| {
-            state["compiler"]["shared_nodes"][0][0]["kind"]["Join"]["sequence"]["segments"][0]
-                ["fields"][0] = serde_json::json!("Single");
+            state["compiler"]["shared_nodes"][0][0]["kind"]["Join"]["pattern"] =
+                serde_json::json!(99);
         });
         assert!(
             matches!(invalid_cache, Err(SerializationError::InvalidState(message))
@@ -4385,8 +4382,6 @@ mod tests {
                     .unwrap();
                 join["sequence"]["segments"][0]["source"]["TemplateSlot"] =
                     serde_json::json!(source);
-                state["compiler"]["shared_nodes"][0][0]["kind"]["Join"]["sequence"]["segments"]
-                    [0]["source"]["TemplateSlot"] = serde_json::json!(source);
             });
             assert!(
                 matches!(result, Err(SerializationError::InvalidState(message))
@@ -4938,7 +4933,7 @@ mod tests {
             }
             for entry in state["compiler"]["shared_nodes"].as_array_mut().unwrap() {
                 swap(&mut entry[0]["parent"]);
-                swap(&mut entry[1]);
+                entry[1].as_array_mut().unwrap().iter_mut().for_each(swap);
             }
         });
         assert!(

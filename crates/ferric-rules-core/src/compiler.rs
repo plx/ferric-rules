@@ -217,7 +217,8 @@ pub(crate) struct AlphaPathKey {
     pub(crate) walk: Option<Arc<WalkPlan>>,
 }
 
-/// What rules must have in common to share a beta node.
+/// What rules must have in common to share a beta node. Where the `$?` of a pattern
+/// stands is left out: see [`ReteCompiler::shared_node`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct NodeKey {
@@ -249,7 +250,6 @@ pub(crate) struct PatternInput {
     pub(crate) alpha_memory: AlphaMemoryId,
     pub(crate) pattern: PatternNodeId,
     pub(crate) tests: Vec<JoinTest>,
-    pub(crate) sequence: Option<SequencePattern>,
 }
 
 /// The tests that the host evaluates at one place of a node.
@@ -472,10 +472,12 @@ pub struct ReteCompiler {
     /// Cache: alpha path → memory ID. Ensures identical alpha paths share memory.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
     pub(crate) alpha_path_cache: HashMap<AlphaPathKey, AlphaMemoryId>,
-    /// Cache: what identifies a beta node → its ID. Every node has an entry but
-    /// the terminals and those that had to stay apart from one with the same key.
+    /// Cache: what identifies a beta node → the nodes that have it, oldest first.
+    /// Every node but the terminals is in one list. There are several nodes only for
+    /// a pattern: they divide its facts differently, or a rule had no room at the
+    /// others.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
-    pub(crate) shared_nodes: HashMap<NodeKey, NodeId>,
+    pub(crate) shared_nodes: HashMap<NodeKey, SmallVec<[NodeId; 1]>>,
     /// Next rule ID counter.
     pub(crate) next_rule_id: u32,
 }
@@ -518,14 +520,17 @@ impl ReteCompiler {
         self.shared_nodes = self
             .shared_nodes
             .drain()
-            .filter_map(|(mut key, node)| {
-                rete.beta.get_node(node)?;
+            .filter_map(|(mut key, mut nodes)| {
+                nodes.retain(|node| rete.beta.get_node(*node).is_some());
+                if nodes.is_empty() {
+                    return None;
+                }
                 if let NodeKind::Join(input) | NodeKind::Negative(input) | NodeKind::Exists(input) =
                     &mut key.kind
                 {
                     input.alpha_memory = mapping[input.alpha_memory.0 as usize].unwrap();
                 }
-                Some((key, node))
+                Some((key, nodes))
             })
             .collect();
     }
@@ -1293,7 +1298,6 @@ impl ReteCompiler {
             alpha_memory,
             pattern: placed.unwrap_or_else(|| patterns.default_node(alpha_memory)),
             tests,
-            sequence: pattern.sequence.clone(),
         };
         if pattern.negated || pattern.exists {
             self.quantified_node(build, parent, pattern, input, &fields, after, scope)
@@ -1330,70 +1334,36 @@ impl ReteCompiler {
         }
     }
 
-    /// Find the node of another rule for a pattern.
+    /// Find the node of another rule for a pattern among those that suit.
+    ///
+    /// `(a $? ?)` is `(a ? $?)` to CLIPS. That their fields have other places does not
+    /// matter to a rule that reads none of them. Only a join hands its fields on.
     fn shared_node(
         &self,
         build: &RuleBuild<'_>,
         key: &NodeKey,
-        input: &PatternInput,
+        pattern: &CompilablePattern,
         fields: &[(SlotIndex, Symbol)],
+        suits: impl Fn(NodeId) -> bool,
     ) -> Option<NodeId> {
-        if let Some(&node) = self.shared_nodes.get(key) {
-            return Some(node);
-        }
-        // `(a $? ?)` is `(a ? $?)` to CLIPS. That their fields have other places
-        // does not matter to a rule that reads none of them. Only a join hands its
-        // fields on.
-        input.sequence.as_ref()?;
-        let reads = !input.tests.is_empty() || key.matching.is_some();
-        if reads || (!fields.is_empty() && matches!(key.kind, NodeKind::Join(_))) {
-            return None;
-        }
-        let beta = &build.rete.beta;
-        let children = beta.get_node(key.parent)?.child_nodes()?;
-        let subscribers = &beta.patterns.node(input.pattern).subscribers;
-        // Both lists hold the node if there is one.
-        let candidates = if children.len() < subscribers.len() {
-            children
-        } else {
-            &subscribers[..]
+        let (tests, hands_on) = match &key.kind {
+            NodeKind::Join(input) => (&input.tests, !fields.is_empty()),
+            NodeKind::Negative(input) | NodeKind::Exists(input) => (&input.tests, false),
+            _ => return None,
         };
-        let mut plans = SmallVec::<[&SequencePattern; 4]>::new();
-        for &node in candidates {
-            let Some(
-                BetaNode::Join {
-                    parent,
-                    sequence: Some(plan),
-                    ..
-                }
-                | BetaNode::Negative {
-                    parent,
-                    sequence: Some(plan),
-                    ..
-                }
-                | BetaNode::Exists {
-                    parent,
-                    sequence: Some(plan),
-                    ..
-                },
-            ) = beta.get_node(node)
-            else {
-                continue;
-            };
-            if *parent != key.parent || plans.contains(&&**plan) {
-                continue;
+        let reads = hands_on || !tests.is_empty() || key.matching.is_some();
+        let nodes = self.shared_nodes.get(key)?;
+        let beta = &build.rete.beta;
+        let plan = pattern.sequence.as_ref();
+        let mut other = None;
+        for node in nodes.iter().copied().filter(|&node| suits(node)) {
+            match beta.sequence(node) {
+                known if known == plan => return Some(node),
+                Some(_) => other = other.or(Some(node)),
+                None => {}
             }
-            plans.push(plan);
         }
-        let mut key = key.clone();
-        plans.into_iter().find_map(|plan| {
-            if let NodeKind::Join(input) | NodeKind::Negative(input) | NodeKind::Exists(input) =
-                &mut key.kind
-            {
-                input.sequence = Some(plan.clone());
-            }
-            self.shared_nodes.get(&key).copied()
-        })
+        other.filter(|_| plan.is_some() && !reads)
     }
 
     /// Whether a rule can use a join of other rules and still find a variable
@@ -1454,8 +1424,9 @@ impl ReteCompiler {
             matching,
             passing: None,
         };
-        let known = self.shared_node(build, &key, &input, fields);
-        let shared = known.filter(|&join| Self::has_room(build, join, fields, scope));
+        let shared = self.shared_node(build, &key, pattern, fields, |join| {
+            Self::has_room(build, join, fields, scope)
+        });
         let join = shared.unwrap_or_else(|| {
             let mut bindings: Vec<(SlotIndex, VarId)> = Vec::new();
             for &(slot, name) in fields {
@@ -1468,12 +1439,10 @@ impl ReteCompiler {
             let beta = &mut build.rete.beta;
             let entry = PatternEntry::new(input.alpha_memory, input.pattern);
             let (join, _) = beta.create_join_node(parent, entry, input.tests, bindings);
-            beta.set_sequence(join, input.sequence);
+            beta.set_sequence(join, pattern.sequence.clone());
+            self.shared_nodes.entry(key).or_default().push(join);
             join
         });
-        if known.is_none() {
-            self.shared_nodes.insert(key, join);
-        }
 
         let mut first_free = None;
         for &(slot, name) in fields {
@@ -1538,7 +1507,7 @@ impl ReteCompiler {
             matching,
             passing,
         };
-        let shared = self.shared_node(build, &key, &input, fields);
+        let shared = self.shared_node(build, &key, pattern, fields, |_| true);
 
         // The tests read the fields of the pattern beside earlier variables.
         let mut inner = scope.clone();
@@ -1587,9 +1556,9 @@ impl ReteCompiler {
         } else {
             beta.create_exists_node(parent, entry, input.tests).0
         };
-        beta.set_sequence(node, input.sequence);
+        beta.set_sequence(node, pattern.sequence.clone());
         beta.set_search(node, search);
-        self.shared_nodes.insert(key, node);
+        self.shared_nodes.entry(key).or_default().push(node);
         node
     }
 
@@ -1608,12 +1577,13 @@ impl ReteCompiler {
             passing: None,
         };
         let tests = build.host_tests(tests, scope);
-        if let Some(&node) = self.shared_nodes.get(&key) {
+        let nodes = self.shared_nodes.entry(key).or_default();
+        if let Some(&node) = nodes.first() {
             build.rete.beta.share_host_tests(node, &tests);
             return node;
         }
         let (node, _) = build.rete.beta.create_predicate_node(parent, tests);
-        self.shared_nodes.insert(key, node);
+        nodes.push(node);
         node
     }
 
@@ -1653,13 +1623,14 @@ impl ReteCompiler {
             passing: build.test_key(None, after, scope, |_| None),
         };
         let passing = build.host_tests(after, scope);
-        if let Some(&node) = self.shared_nodes.get(&key) {
+        let nodes = self.shared_nodes.entry(key).or_default();
+        if let Some(&node) = nodes.first() {
             build.rete.beta.share_host_tests(node, &passing);
             return node;
         }
         let beta = &mut build.rete.beta;
         let (node, _, _) = beta.create_ncc_node(parent, bottom, exists, correlated, passing);
-        self.shared_nodes.insert(key, node);
+        nodes.push(node);
         node
     }
 }
@@ -2392,6 +2363,67 @@ mod tests {
         let join_id_1 = terminal_parent(&rete, result1.terminal_node);
         let join_id_2 = terminal_parent(&rete, result2.terminal_node);
         assert_eq!(join_id_1, join_id_2);
+    }
+
+    /// A rule with more than half of the variables that there can be has no room at a
+    /// join of another one.
+    #[test]
+    fn a_join_without_room_is_found_again_when_the_first_one_is_gone() {
+        const MANY: usize = VarId::FIRST_FACT_ADDRESS as usize / 2 + 1;
+        let mut compiler = ReteCompiler::new();
+        let mut rete = ReteNetwork::new();
+        let facts = FactBase::new();
+        let mut table = new_table();
+        let relations = [intern(&mut table, "a"), intern(&mut table, "b")];
+        let names: Vec<Symbol> = (0..MANY)
+            .map(|name| intern(&mut table, &format!("v{name}")))
+            .collect();
+        let mut compile = |compiler: &mut ReteCompiler, rete: &mut ReteNetwork, variables| {
+            let shared = CompilablePattern {
+                fact_variable: None,
+                sequence: None,
+                entry_type: AlphaEntryType::OrderedRelation(relations[0]),
+                constant_tests: vec![],
+                variable_slots: vec![(SlotIndex::Ordered(0), names[0])],
+                negated_variable_slots: Vec::new(),
+                negated: false,
+                exists: false,
+                path: None,
+                walk: None,
+                conditions: Vec::new(),
+                comparison_key: None,
+            };
+            let fields = names[..variables].iter().enumerate();
+            let other = CompilablePattern {
+                entry_type: AlphaEntryType::OrderedRelation(relations[1]),
+                variable_slots: fields
+                    .map(|(field, &name)| (SlotIndex::Ordered(field), name))
+                    .collect(),
+                negated: true,
+                ..shared.clone()
+            };
+            let rule = CompilableRule {
+                rule_id: compiler.allocate_rule_id(),
+                salience: Salience::DEFAULT,
+                patterns: vec![shared, other],
+            };
+            let result = compiler.compile_rule(rete, &facts, &rule).unwrap();
+            compiler.validate_snapshot(rete).unwrap();
+            let negative = terminal_parent(rete, result.terminal_node);
+            let join = rete.beta.get_node(negative).and_then(BetaNode::parent_node);
+            (rule.rule_id, join.unwrap())
+        };
+
+        let (first, join) = compile(&mut compiler, &mut rete, 1);
+        let (_, own) = compile(&mut compiler, &mut rete, MANY);
+        assert_ne!(own, join);
+        let (second, shared) = compile(&mut compiler, &mut rete, 1);
+        assert_eq!(shared, join);
+
+        compiler.remove_rules(&mut rete, &[first, second]);
+        compiler.validate_snapshot(&rete).unwrap();
+        let (_, shared) = compile(&mut compiler, &mut rete, 1);
+        assert_eq!(shared, own);
     }
 
     #[test]

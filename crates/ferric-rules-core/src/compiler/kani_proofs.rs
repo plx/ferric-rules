@@ -79,11 +79,15 @@
 //! verification/verus/core_compiler.rs: `validate_conditions` accepts exactly
 //! the specified condition trees of any shape and size (including the
 //! 64-node limit, reported with the rule's real node count, and acceptance
-//! implies every NCC is non-empty), variable reuse is reported exactly, `maximum_new_beta_nodes`
-//! is exact and bounds every installation, alpha paths and beta nodes are
-//! shared exactly when their keys are equal, and the snapshot's checks of both
-//! caches accept every compiled state. "Compiled networks pass `validate_consistency`" is not proved
-//! anywhere (neither on production code nor on the model).
+//! implies every NCC is non-empty), variable reuse is reported exactly,
+//! `maximum_new_beta_nodes` is exact and bounds every installation, alpha paths
+//! are shared exactly when their keys are equal, and the snapshot's checks of both
+//! caches accept every compiled state. Beta nodes are shared exactly when their
+//! keys and sequence plans are equal, apart from two exceptions that the model
+//! leaves out: a rule that reads no field of a pattern shares its node whatever the
+//! plan, and a rule with tens of thousands of variables can need a join of its own.
+//! "Compiled networks pass `validate_consistency`" is not proved anywhere (neither
+//! on production code nor on the model).
 
 use super::*;
 use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
