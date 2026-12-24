@@ -15089,7 +15089,7 @@
           "phase": "load",
           "output": "",
           "diagnostics": [
-            "pattern validation failed: [E0001] nesting depth 5 exceeds maximum of 4 at 3:68-77 (Rete compilation) — suggestion: reduce nesting depth to 4 or fewer levels"
+            "pattern validation failed: [E0001] nesting depth 5 exceeds maximum of 4 at 3:68-77 (Rete compilation) \u2014 suggestion: reduce nesting depth to 4 or fewer levels"
           ]
         }
       }

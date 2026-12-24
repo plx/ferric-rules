@@ -1528,7 +1528,7 @@ fn run_fact_query(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     let mut selected = Vec::new();
-    let mut found = Multifield::new();
+    let mut found = ferric_rules_core::Multifield::new();
     let mut result = clips_false(
         &mut ctx.engine.symbol_table,
         ctx.engine.config.string_encoding,
@@ -2645,7 +2645,7 @@ fn bind_callable_arguments(
     }
 
     if let Some(wildcard_name) = wildcard_parameter {
-        let mut extra_values = Multifield::new();
+        let mut extra_values = ferric_rules_core::Multifield::new();
         for value in &arg_values[parameters.len()..] {
             match value {
                 Value::Multifield(fields) => {
@@ -3773,7 +3773,9 @@ fn dispatch_global_bind(
     let (value, failure) = match value {
         // As in CLIPS, an error among several values leaves an empty multifield.
         Err(error) if values.len() > 1 => (
-            Some(Value::Multifield(Box::<Multifield>::default())),
+            Some(Value::Multifield(
+                Box::<ferric_rules_core::value::Multifield>::default(),
+            )),
             Some(error),
         ),
         value => (value?, None),
@@ -3934,7 +3936,7 @@ fn bound_value(
         [value] => Some(eval_inner(ctx, value)?),
         _ => {
             let values = eval_args(ctx, values)?;
-            let mut fields = Multifield::new();
+            let mut fields = ferric_rules_core::Multifield::new();
             for value in values {
                 match value {
                     Value::Multifield(multifield) => {
@@ -6035,7 +6037,7 @@ fn builtin_explode_mf(
         });
     };
     let mut scanner = FieldScanner::new(s.as_str().as_bytes());
-    let mut result = Multifield::new();
+    let mut result = ferric_rules_core::value::Multifield::new();
     loop {
         match scan_field(ctx, &mut scanner) {
             FieldToken::Stop => return Ok(Value::Multifield(Box::new(result))),
@@ -6139,7 +6141,7 @@ fn builtin_create_mf(
     _span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     let values = eval_args(ctx, args)?;
-    let mut result = Multifield::new();
+    let mut result = ferric_rules_core::value::Multifield::new();
     for val in values {
         match val {
             Value::Multifield(mf) => {
@@ -6689,7 +6691,9 @@ fn builtin_first_mf(
         Some(v) => Ok(Value::Multifield(Box::new(
             std::iter::once(v.clone()).collect(),
         ))),
-        None => Ok(Value::Multifield(Box::<Multifield>::default())),
+        None => Ok(Value::Multifield(
+            Box::<ferric_rules_core::value::Multifield>::default(),
+        )),
     }
 }
 
@@ -6710,7 +6714,9 @@ fn builtin_rest_mf(
         });
     };
     if mf.len() <= 1 {
-        Ok(Value::Multifield(Box::<Multifield>::default()))
+        Ok(Value::Multifield(
+            Box::<ferric_rules_core::value::Multifield>::default(),
+        ))
     } else {
         Ok(Value::Multifield(Box::new(
             mf[1..].iter().cloned().collect(),
@@ -7600,7 +7606,7 @@ fn builtin_get_focus_stack(
     check_arity_exact("get-focus-stack", args, 0, span)?;
 
     let stack = ctx.engine.module_registry.focus_stack();
-    let mut result = Multifield::new();
+    let mut result = ferric_rules_core::value::Multifield::new();
 
     // Return in top-first order (reverse of internal stack order)
     for &module_id in stack.iter().rev() {
@@ -8078,7 +8084,7 @@ fn read_record_slot_value(
                     span: span.cloned(),
                 });
             }
-            let mf: Multifield = of.fields.iter().cloned().collect();
+            let mf: ferric_rules_core::value::Multifield = of.fields.iter().cloned().collect();
             Value::Multifield(Box::new(mf))
         }
     };
@@ -8115,7 +8121,7 @@ fn builtin_fact_slot_names(
     }
     match &entry.fact {
         ferric_rules_core::Fact::Template(tf) => {
-            let mut result = Multifield::new();
+            let mut result = ferric_rules_core::value::Multifield::new();
             if let Some(reg) = ctx.engine.template_defs.get(tf.template_id) {
                 for slot_name in &reg.slot_names {
                     let sym = ctx
@@ -8145,7 +8151,7 @@ fn builtin_fact_slot_names(
                     actual: "encoding error for \"implied\"".into(),
                     span: span.cloned(),
                 })?;
-            let mut result = Multifield::new();
+            let mut result = ferric_rules_core::value::Multifield::new();
             result.push(Value::Symbol(sym));
             Ok(Value::Multifield(Box::new(result)))
         }
@@ -8702,7 +8708,7 @@ mod tests {
                 ),
             )
             .unwrap();
-            let expected: Multifield = (1..=4).map(Value::Integer).collect();
+            let expected: ferric_rules_core::Multifield = (1..=4).map(Value::Integer).collect();
             assert!(result.structural_eq(&Value::Multifield(Box::new(expected))));
             assert!(eval(ctx, &local_read("$?values"))
                 .unwrap()
@@ -8977,21 +8983,22 @@ mod tests {
         let expr = expression_query("find-all-facts", &[("a", "item"), ("b", "item")], int(1));
         with_compact_context(&mut engine, None, |ctx| {
             let result = eval(ctx, &expr).unwrap();
-            let expected: Multifield = [first, first, first, second, second, first, second, second]
-                .into_iter()
-                .map(|fact| {
-                    Value::FactAddress(
-                        make_fact_address(
-                            &ctx.engine.fact_base,
-                            ctx.engine.initial_fact_id,
-                            ctx.engine.fact_epoch,
-                            ctx.engine.fact_index_starts_at_zero,
-                            fact,
+            let expected: ferric_rules_core::Multifield =
+                [first, first, first, second, second, first, second, second]
+                    .into_iter()
+                    .map(|fact| {
+                        Value::FactAddress(
+                            make_fact_address(
+                                &ctx.engine.fact_base,
+                                ctx.engine.initial_fact_id,
+                                ctx.engine.fact_epoch,
+                                ctx.engine.fact_index_starts_at_zero,
+                                fact,
+                            )
+                            .unwrap(),
                         )
-                        .unwrap(),
-                    )
-                })
-                .collect();
+                    })
+                    .collect();
             assert!(result.structural_eq(&Value::Multifield(Box::new(expected))));
         });
     }
@@ -11338,7 +11345,7 @@ mod tests {
 
     #[test]
     fn eval_multifieldp_true_for_multifield() {
-        use Multifield;
+        use ferric_rules_core::value::Multifield;
         let mf = Multifield::new();
         let (mut engine, vm, bs) = test_ctx();
         let mut ctx = EvalContext {
@@ -12728,7 +12735,7 @@ mod tests {
 
     /// Helper: create a MULTIFIELD `RuntimeExpr` literal from a `Vec` of `Value`s.
     fn mf_lit(values: Vec<Value>) -> RuntimeExpr {
-        let mf: Multifield = values.into_iter().collect();
+        let mf: ferric_rules_core::value::Multifield = values.into_iter().collect();
         RuntimeExpr::Literal(Value::Multifield(Box::new(mf)))
     }
 
