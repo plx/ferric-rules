@@ -18556,6 +18556,101 @@
         "runtime-error"
       ],
       "error": "run"
+    },
+    {
+      "path": "modules/537_import_undefined_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/537_import_before_definition_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/537_import_other_kind_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "defgeneric",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/537_import_unknown_class_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "defclass",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/537_imports_of_what_exists.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "defglobal",
+        "deffunction",
+        "defgeneric"
+      ]
+    },
+    {
+      "path": "modules/537_import_list_last_name_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/537_qualified_call_not_exported_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "export",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/537_qualified_generic_not_exported_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "export",
+        "defgeneric",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
     }
   ]
 }

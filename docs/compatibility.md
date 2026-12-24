@@ -1493,7 +1493,8 @@ values. Read-only matching contexts do not permit engine mutation.
 
 - Functions are registered in their defining module.
 - Calls from another module require `import`/`export`. As in CLIPS, a call with a
-  qualified name, such as `(UTILS::square 5)`, requires only the export:
+  qualified name, such as `(UTILS::square 5)`, requires only the export. Without
+  it, the construct is rejected at load (`[EXPRNPSR3]`):
 
 ```clp
 (defmodule UTILS (export deffunction ?ALL))
@@ -1774,6 +1775,12 @@ Supported construct types for import/export: `deftemplate`, `deffunction`,
 CLIPS does. `?NONE` stands for no construct. Another type, a type without a name,
 `?ALL` or `?NONE`, and anything beside `?ALL` or `?NONE` reject the `defmodule`,
 which then does not become current.
+
+As in CLIPS, an import by name needs the construct to exist and to be exported when
+the `defmodule` is loaded (`[MODULPSR1]`), so define the exporting module's
+constructs first. CLIPS checks only the last name of a list against the exports, and
+Ferric does the same: `(import A deftemplate hidden shown)` loads if A defines both
+and exports `shown`. The module still does not see `hidden`.
 
 As in CLIPS, a module can be defined only once: a second `defmodule` for it is
 rejected (`[CSTRCPSR4]`) and changes neither the module nor the current one. Only

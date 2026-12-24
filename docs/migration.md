@@ -97,9 +97,9 @@ is visible in the calling module: defined there, or exported by its module and
 imported by the caller (see [Export/Import](compatibility.md#exportimport)).
 Previously the loader accepted an unqualified call to a callable defined in
 any module. A module-qualified call such as `(OTHER::f)` needs only the export; one
-to a nonexistent module or callable also fails during loading instead of at run
-time. Add the missing `export`/`import` declarations to programs that relied on
-the old lookup.
+to a nonexistent module or callable, or to one that its module does not export,
+also fails during loading instead of at run time. Add the missing
+`export`/`import` declarations to programs that relied on the old lookup.
 
 A rule that binds the variable of a surrounding `loop-for-count`, `progn$` or
 `foreach` is now a load error, in its actions and conditions, as in CLIPS and as
@@ -256,6 +256,11 @@ These used to load, and such rules could fire. CLIPS rejects them too:
   `red&blue`, for which `red|blue` is probably meant. It never matched.
 - A fact or deftemplate named `and`, `or`, `not`, `test`, `exists`, `forall`, `logical`
   or `object` (`[PATTERN1]`), also in a `load-facts` file. Rename it.
+- An import by name of a construct that does not exist yet or that the module does
+  not export (`[MODULPSR1]`), such as `(import A deftemplate nosuch)`. It used to
+  import nothing. Define the constructs of the exporting module before the importing
+  `defmodule`. The errors for an unknown module and for a missing export have the
+  wording of CLIPS now.
 - A module qualifier on the relation of an ordered fact or pattern (`[MODULDEF1]`).
   `(assert (MAIN::item 9))` used to assert a fact that was named `MAIN::item` and that
   a pattern `(item ?)` did not match. Drop the qualifier; ordered facts are global.

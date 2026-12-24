@@ -2017,13 +2017,18 @@ fn type_superclasses(type_name: &str) -> &'static [&'static str] {
     }
 }
 
+/// Whether CLIPS 6.30 defines a class of this name itself.
+pub(crate) fn is_system_class(name: &str) -> bool {
+    name == "OBJECT" || !type_superclasses(name).is_empty()
+}
+
 /// Check the classes of one parameter restriction as CLIPS 6.30 does when it
 /// parses the method: each names a system class, and none repeats or includes
 /// another.
 pub(crate) fn validate_restriction_classes(classes: &[String]) -> Result<(), String> {
     for (index, class) in classes.iter().enumerate() {
         let superclasses = type_superclasses(class);
-        if superclasses.is_empty() && class != "OBJECT" {
+        if !is_system_class(class) {
             return Err(format!("[GENRCPSR14] Unknown class in method: `{class}`"));
         }
         for earlier in &classes[..index] {

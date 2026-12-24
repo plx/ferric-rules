@@ -381,3 +381,46 @@ fn a_restored_engine_finds_the_same_conflicts() {
         restored.load_str("(defrule C::r (p ?x) =>)").unwrap();
     }
 }
+
+/// CLIPS 6.30 refuses each of these the same way (MODULPSR1).
+#[test]
+fn a_module_imports_only_what_is_there() {
+    const MODULES: &str = "(defmodule A (export deftemplate shown early) (export deffunction ?ALL))
+         (deftemplate A::shown (slot v))
+         (deftemplate A::hidden (slot v))
+         (deffunction A::f () 1)
+         (defmethod A::g () 1)";
+    for (import, what) in [
+        ("A deftemplate nosuch", "the deftemplate nosuch"),
+        ("A deftemplate early", "the deftemplate early"),
+        ("A deftemplate early shown", "the deftemplate early"),
+        ("A deftemplate shown hidden", "the deftemplate hidden"),
+        ("A deftemplate A::shown", "the deftemplate A::shown"),
+        ("A deffunction g", "the deffunction g"),
+        ("A defgeneric g", "the defgeneric g"),
+        ("A defglobal ?ALL", "any defglobal constructs"),
+    ] {
+        let mut engine = engine(MODULES);
+        let errors = errors(&mut engine, &format!("(defmodule C (import {import}))"));
+        let expected = format!("[MODULPSR1] Module A does not export {what}. at line 1, column 14");
+        assert_eq!(errors.len(), 1, "{import}: {errors:?}");
+        assert!(errors[0].contains(&expected), "{import}: {errors:?}");
+        assert_eq!(engine.current_module(), "A", "{import}");
+    }
+    for import in [
+        "A deftemplate shown",
+        // Only the last name has to be exported.
+        "A deftemplate hidden shown",
+        "A deffunction f",
+        "A deffunction ?ALL",
+        "A defglobal ?NONE",
+        "A ?NONE",
+        "A ?ALL",
+    ] {
+        let mut engine = engine(MODULES);
+        engine
+            .load_str(&format!("(defmodule C (import {import}))"))
+            .unwrap_or_else(|errors| panic!("{import}: {errors:?}"));
+        assert_eq!(engine.current_module(), "C", "{import}");
+    }
+}

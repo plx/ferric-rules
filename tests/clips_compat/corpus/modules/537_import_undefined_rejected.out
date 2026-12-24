@@ -1,0 +1,6 @@
+
+[MODULPSR1] Module A does not export the deftemplate q1.
+
+ERROR:
+(defmodule C
+   (import A deftemplate q1)

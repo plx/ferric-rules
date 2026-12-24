@@ -1,0 +1,7 @@
+
+[EXPRNPSR3] Missing function declaration for B::hidden.
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (printout t (B::hidden

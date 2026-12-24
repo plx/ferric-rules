@@ -415,19 +415,14 @@ fn qualified_function_not_visible() {
 (defrule test-call (go) => (printout t (MATH::add 3 4) crlf))
 (deffacts startup (go))
 ";
-    load_ok(&mut engine, source);
-    engine.reset().unwrap();
-    let _result = engine.run(crate::execution::RunLimit::Unlimited).unwrap();
-    let diagnostics = engine.action_diagnostics();
+    let errors = engine.load_str(source).unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let error = errors[0].to_string();
     assert!(
-        diagnostics.iter().any(|d| {
-            let msg = format!("{d}");
-            msg.contains("not visible")
-                || msg.contains("not accessible")
-                || msg.contains("NotVisible")
-        }),
-        "expected visibility error for qualified call, got: {diagnostics:?}"
+        error.contains("[EXPRNPSR3] Missing function declaration for MATH::add"),
+        "{error}"
     );
+    assert!(engine.rules().is_empty());
 }
 
 #[test]

@@ -2410,8 +2410,9 @@ mod tests {
             "template `bar` is not visible from module `B2`",
             "template `foo` is not visible from module `D2`",
             "template `bar` is not visible from module `D2`",
-            "template `foo` is not visible from module `F2`",
-            "template `bar` is not visible from module `F2`",
+            "[MODULPSR1] Module F1 does not export the deftemplate foo.",
+            "[PRNTUTIL1] Unable to find defmodule F2. at line 23,",
+            "[PRNTUTIL1] Unable to find defmodule F2. at line 24,",
             "template `bar` is not visible from module `G2`",
         ];
         assert_eq!(compile_messages.len(), expected.len());

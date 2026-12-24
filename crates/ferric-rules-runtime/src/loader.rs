@@ -1335,9 +1335,6 @@ impl Engine {
                 ),
             ));
         }
-        self.module_registry
-            .validate_imports(&module.imports)
-            .map_err(|message| Self::compile_error_at(&module.span, &message))?;
         self.check_imports(module)?;
         let id = self.module_registry.register(
             &module.name,
@@ -3504,7 +3501,16 @@ impl Engine {
                 .module_registry
                 .get_by_name(&module)
                 .is_some_and(|owner| {
-                    self.functions.contains(owner, &name) || self.generics.contains(owner, &name)
+                    let callable = |construct| {
+                        self.module_registry.is_callable_by_qualified_name(
+                            current_module,
+                            owner,
+                            construct,
+                            &name,
+                        )
+                    };
+                    self.functions.contains(owner, &name) && callable("deffunction")
+                        || self.generics.contains(owner, &name) && callable("defgeneric")
                 }),
             Ok(QualifiedName::Unqualified(name)) => {
                 self.functions.modules_for_name(&name).iter().any(|owner| {

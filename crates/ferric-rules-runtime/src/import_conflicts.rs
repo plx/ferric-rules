@@ -1,12 +1,13 @@
-//! Names that a module would see twice, through its imports and its own
-//! definitions.
+//! What the imports of a module lead to, and names that it would see twice,
+//! through its imports and its own definitions.
 //!
 //! CLIPS 6.30 refuses such a definition (CSTRCPSR3) and leaves the first one in
 //! place. It checks a construct when it reads its name, a defglobal at each
 //! variable, and an ordered relation when a module first uses it, which creates an
 //! implied deftemplate there. Any module may see the conflict: the one that
 //! defines the name, one that imports it, or one that imports it from two others.
-//! A defmodule is checked against the definitions that its imports reach.
+//! A defmodule is checked against the definitions that its imports reach. A
+//! construct that it imports by name must be defined by then (MODULPSR1).
 
 use std::collections::HashMap;
 
@@ -14,6 +15,7 @@ use ferric_rules_parser::{ModuleConstruct, SExpr, Span};
 use rustc_hash::FxHashSet;
 
 use crate::engine::Engine;
+use crate::evaluator::is_system_class;
 use crate::loader::LoadError;
 use crate::modules::ModuleId;
 
@@ -119,8 +121,29 @@ impl Engine {
         )
     }
 
-    /// Refuse a defmodule whose imports reach two definitions of one name.
+    /// Whether `module` defines `name`, a construct of this kind, or imports it.
+    fn finds_construct(&self, module: ModuleId, construct: &str, name: &str) -> bool {
+        if construct == "defclass" {
+            return is_system_class(name);
+        }
+        self.defining_modules(construct, name)
+            .into_iter()
+            .any(|owner| {
+                self.module_registry
+                    .is_construct_visible(module, owner, construct, name)
+            })
+    }
+
+    /// Refuse a defmodule that imports what is not there, or whose imports reach
+    /// two definitions of one name.
     pub(crate) fn check_imports(&self, module: &ModuleConstruct) -> Result<(), LoadError> {
+        for import in &module.imports {
+            self.module_registry
+                .validate_import(import, |module, construct, name| {
+                    self.finds_construct(module, construct, name)
+                })
+                .map_err(|message| Self::compile_error_at(&import.span, &message))?;
+        }
         // MAIN does not import from itself when it is defined again.
         let importer = self.module_registry.get_by_name(&module.name);
         let reached = self

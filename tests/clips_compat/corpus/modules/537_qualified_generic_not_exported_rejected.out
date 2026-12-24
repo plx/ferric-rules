@@ -1,0 +1,6 @@
+
+[EXPRNPSR3] Missing function declaration for B::hidden.
+
+ERROR:
+(defrule MAIN::r
+   (test (eq (B::hidden

@@ -1,0 +1,6 @@
+
+[MODULPSR1] Module A does not export the deffunction f.
+
+ERROR:
+(defmodule C
+   (import A deffunction f)

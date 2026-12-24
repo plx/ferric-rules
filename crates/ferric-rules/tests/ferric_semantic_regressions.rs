@@ -1298,20 +1298,15 @@ fn test_semantic_regression_modules_visibility_boundary_not_exported() {
 (defrule call-hidden (go) => (printout t (MATH::add 1 2) crlf))
 (deffacts startup (go))
 ";
-    let regression = run_ferric_semantic_regression_full(source);
-    // The rule fires (the call executes), but a visibility error must be recorded.
-    let diagnostics = regression.engine().action_diagnostics();
+    let mut engine = Engine::new(EngineConfig::utf8());
+    let errors = engine.load_str(source).unwrap_err();
+    let [error] = errors.as_slice() else {
+        panic!("expected one load error, got: {errors:?}");
+    };
+    let error = error.to_string();
     assert!(
-        !diagnostics.is_empty(),
-        "expected a visibility diagnostic for unexported MATH::add, got none"
-    );
-    let has_visibility_error = diagnostics.iter().any(|d| {
-        let msg = format!("{d}").to_ascii_lowercase();
-        msg.contains("not visible") || msg.contains("notvisible") || msg.contains("visibility")
-    });
-    assert!(
-        has_visibility_error,
-        "expected visibility error in diagnostics, got: {diagnostics:?}"
+        error.contains("[EXPRNPSR3] Missing function declaration for MATH::add"),
+        "{error}"
     );
 }
 
