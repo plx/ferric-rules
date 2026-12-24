@@ -246,6 +246,8 @@ export declare class FerricSymbol {
   toString(): string
   /** Return the symbol name (for JS `valueOf` protocol). */
   valueOf(): string
+  /** Return the tagged form that `JSON.stringify` writes. Assertion accepts it. */
+  toJSON(): { __type: 'FerricSymbol', value: string }
 }
 /**
  * A CLIPS instance name such as `[widget]`, holding the spelling without
@@ -260,6 +262,8 @@ export declare class FerricInstanceName {
   toString(): string
   /** Return the spelling without brackets (for JS `valueOf` protocol). */
   valueOf(): string
+  /** Return the tagged form that `JSON.stringify` writes. Assertion accepts it. */
+  toJSON(): { __type: 'FerricInstanceName', value: string }
 }
 /**
  * A CLIPS fact address, as bound by `?f <- (...)`. Engines return it in facts
@@ -276,4 +280,6 @@ export declare class FerricFactAddress {
   get index(): number | null
   /** Return the CLIPS spelling, `<Fact-N>` or `<Dummy Fact>`. */
   toString(): string
+  /** Return the tagged form that `JSON.stringify` writes. */
+  toJSON(): { __type: 'FerricFactAddress', index: number | null }
 }

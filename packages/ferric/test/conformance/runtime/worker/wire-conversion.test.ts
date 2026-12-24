@@ -197,3 +197,20 @@ test("B-012 fact addresses reach EngineHandle callers and are rejected as input"
     await handle.close();
   }
 });
+
+test("B-013 EngineHandle results stringify as tagged objects and assert again", async () => {
+  const handle = await EngineHandle.create({
+    source: `(deffacts seed (item red "red" [widget] 1))`,
+  });
+  try {
+    const text = JSON.stringify((await handle.findFacts("item"))[0].fields);
+    assert.strictEqual(
+      text,
+      '[{"__type":"FerricSymbol","value":"red"},"red",{"__type":"FerricInstanceName","value":"widget"},1]',
+    );
+    const id = await handle.assertFact("copy", ...JSON.parse(text));
+    assert.strictEqual(JSON.stringify((await handle.getFact(id))!.fields), text);
+  } finally {
+    await handle.close();
+  }
+});
