@@ -80,6 +80,17 @@ impl Comparison {
         !matches!(other, Value::Void) && self.decide(None, Number::of_value(other))
     }
 
+    /// Whether the call is an error for these operands: `+` and every function but
+    /// `eq` and `neq` require numbers. `None` is a field that is a multifield.
+    pub(crate) fn is_error(self, field: Option<&Value>, other: &Value) -> bool {
+        if matches!((field, other), (Some(Value::Void), _) | (_, Value::Void)) {
+            return false;
+        }
+        let numeric = !matches!(self.op, ComparisonOp::Equal | ComparisonOp::NotEqual);
+        (numeric || self.field_offset != 0) && field.and_then(Number::of_value).is_none()
+            || (numeric || self.other_offset != 0) && Number::of_value(other).is_none()
+    }
+
     /// Decide from the numbers among the operands; `None` is any other value.
     fn decide(self, field: Option<Number>, other: Option<Number>) -> bool {
         let (field, other) = match (field, other) {
@@ -233,6 +244,34 @@ mod tests {
             assert!(!comparison(0, op, 1).holds(&one, &text), "{op:?}");
             assert!(!comparison(0, op, 1).holds(&text, &text), "{op:?}");
             assert!(!comparison(0, op, 1).holds(&Value::Void, &one), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn sums_and_numeric_functions_of_other_values_are_errors() {
+        let text = Value::String(crate::FerricString::Ascii((*b"a").into()));
+        let one = Value::Integer(1);
+        for (op, numeric) in [
+            (ComparisonOp::Equal, false),
+            (ComparisonOp::NotEqual, false),
+            (ComparisonOp::NumericNotEqual, true),
+            (ComparisonOp::GreaterThan, true),
+            (ComparisonOp::LessThan, true),
+            (ComparisonOp::GreaterOrEqual, true),
+            (ComparisonOp::LessOrEqual, true),
+        ] {
+            let error = |offset, other_offset, field: Option<&Value>, other| -> bool {
+                comparison(offset, op, other_offset).is_error(field, other)
+            };
+            assert!(!error(1, 1, Some(&one), &Value::Float(1.0)), "{op:?}");
+            assert_eq!(error(0, 1, Some(&text), &one), numeric, "{op:?}");
+            assert_eq!(error(0, 1, None, &one), numeric, "{op:?}");
+            assert_eq!(error(1, 0, Some(&one), &text), numeric, "{op:?}");
+            assert!(error(1, 0, Some(&text), &one), "{op:?}");
+            assert!(error(1, 0, None, &one), "{op:?}");
+            assert!(error(0, 1, Some(&one), &text), "{op:?}");
+            assert!(!error(1, 1, Some(&Value::Void), &text), "{op:?}");
+            assert!(!error(1, 1, Some(&text), &Value::Void), "{op:?}");
         }
     }
 }

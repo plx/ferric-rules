@@ -20,7 +20,9 @@
 //!   `inv`, any join tests and any bindings, `collect_candidate_facts`
 //!   (index path or scan, threshold 16) followed by `evaluate_join` keeps
 //!   exactly the facts, in the same order, that `evaluate_join` keeps from a
-//!   full scan.
+//!   full scan. `theorem_negated_candidates_then_residual_equals_scan` is the
+//!   same for a negative node, where a join test that is an error matches
+//!   (`evaluate_negated_join`).
 //! * `AlphaNetwork` (`theorem_assert_fact_keeps_reverse_index_exact`,
 //!   `theorem_retract_fact_removes_everywhere`): the `fact_to_memories`
 //!   reverse index stays exact — a memory holds a fact iff the index records
@@ -81,9 +83,9 @@
 //!   `Void` and flat multifields of atoms. Instance names, fact addresses and
 //!   external addresses behave like symbols for keys and join equality and
 //!   are not modelled separately.
-//! * Join tests other than `Equal` are an uninterpreted predicate: the
-//!   candidate theorem holds whatever they compute. Their value semantics
-//!   are checked by Kani in crates/ferric-rules-core/src/rete/kani_proofs.rs.
+//! * Join tests other than `Equal` are uninterpreted predicates, for their
+//!   result and for being an error: the candidate theorems hold whatever they
+//!   compute. Their value semantics are checked by Kani in crates/ferric-rules-core/src/rete/kani_proofs.rs.
 //! * Candidate collection is modelled for the scalar (non-sequence) index
 //!   path; for sequence plans only the selector/placement correspondence is
 //!   modelled (`place_segment`/`place_all` describe where each logical field
@@ -95,7 +97,8 @@
 //!   an uninterpreted `split_value(fact, split, logical field)` and takes
 //!   selector soundness (`selector_sound`) as a hypothesis; the selector
 //!   theorems establish it for the placement model only, so the link to
-//!   the production split search is by the citations, not by proof.
+//!   the production split search is by the citations, not by proof. It does
+//!   not cover the errors that match a negated pattern.
 //! * A `ValueRef` in a `BindingSet` is abstracted to a `u64` token (the set
 //!   only stores, copies and returns values); the production `extend_from`
 //!   iterates with `enumerate`, the model with an index over the same
@@ -1946,6 +1949,49 @@ pub open spec fn evaluate_join(f: int, b: Seq<Option<Val>>, tests: Seq<JoinTest>
     evaluate_join_from(f, b, tests, 0)
 }
 
+/// Whether a test that does not pass is an error.
+pub uninterp spec fn other_test_is_error(code: int, fact_value: Val, bound: Val) -> bool;
+
+/// Models crates/ferric-rules-core/src/rete/negated_pattern.rs:148 `evaluate_test` returning
+/// `Outcome::Error`, for a test that does not pass.
+pub open spec fn test_is_error(f: int, b: Seq<Option<Val>>, t: JoinTest) -> bool {
+    match (field(f, t.slot), binding_get(b, t.var), t.ty) {
+        (Some(fact_value), Some(bound), TestTy::Other(code)) => other_test_is_error(
+            code,
+            fact_value,
+            bound,
+        ),
+        _ => false,
+    }
+}
+
+/// The loop of crates/ferric-rules-core/src/rete/negated_pattern.rs:124 `all_until_error` from test `i`
+/// on, where `error` says whether a test before it was an error.
+pub open spec fn negated_join_from(
+    f: int,
+    b: Seq<Option<Val>>,
+    tests: Seq<JoinTest>,
+    i: int,
+    error: bool,
+) -> bool
+    decreases tests.len() - i,
+{
+    if i >= tests.len() || i < 0 {
+        true
+    } else if error && !(tests[i].ty is Equal) {
+        negated_join_from(f, b, tests, i + 1, error)
+    } else if test_passes(f, b, tests[i]) {
+        negated_join_from(f, b, tests, i + 1, error)
+    } else {
+        test_is_error(f, b, tests[i]) && negated_join_from(f, b, tests, i + 1, true)
+    }
+}
+
+/// Models crates/ferric-rules-core/src/rete/negated_pattern.rs:81 `evaluate_negated_join`.
+pub open spec fn evaluate_negated_join(f: int, b: Seq<Option<Val>>, tests: Seq<JoinTest>) -> bool {
+    negated_join_from(f, b, tests, 0, false)
+}
+
 /// The first item of crates/ferric-rules-core/src/rete.rs:2834 `indexable_tests(tests, None)`, the only
 /// one `collect_candidate_facts` consumes: the first plain `Equal` test.
 pub open spec fn first_indexable(tests: Seq<JoinTest>, i: int) -> Option<(int, int)>
@@ -2050,8 +2096,31 @@ pub proof fn lemma_evaluate_join_implies_each(
     }
 }
 
-/// A fact passing every join test has, at the slot of an `Equal` test whose
-/// bound value has a key, exactly that key.
+/// A fact that matches a negated join passes its equality tests.
+pub proof fn lemma_negated_join_implies_each_equality(
+    f: int,
+    b: Seq<Option<Val>>,
+    tests: Seq<JoinTest>,
+    i: int,
+    error: bool,
+    j: int,
+)
+    requires
+        0 <= i <= j < tests.len(),
+        tests[j].ty is Equal,
+        negated_join_from(f, b, tests, i, error),
+    ensures
+        test_passes(f, b, tests[j]),
+    decreases j - i,
+{
+    if i < j {
+        let passed = (error && !(tests[i].ty is Equal)) || test_passes(f, b, tests[i]);
+        lemma_negated_join_implies_each_equality(f, b, tests, i + 1, error || !passed, j);
+    }
+}
+
+/// A fact passing an `Equal` test whose bound value has a key has exactly that
+/// key at the slot of the test.
 pub proof fn lemma_passing_fact_has_index_key(
     f: int,
     b: Seq<Option<Val>>,
@@ -2064,35 +2133,31 @@ pub proof fn lemma_passing_fact_has_index_key(
         tests[j].ty is Equal,
         binding_get(b, tests[j].var) is Some,
         atom_key(binding_get(b, tests[j].var).unwrap()) == Some(key),
-        evaluate_join(f, b, tests),
+        test_passes(f, b, tests[j]),
     ensures
         key_at(f, tests[j].slot) == Some(key),
 {
-    lemma_evaluate_join_implies_each(f, b, tests, 0, j);
     let fact_value = field(f, tests[j].slot).unwrap();
     lemma_join_eq_implies_same_key(fact_value, binding_get(b, tests[j].var).unwrap());
 }
 
-/// Main theorem (crates/ferric-rules-core/src/rete.rs:1478 `left_activate`, crates/ferric-rules-core/src/rete.rs:1532
-/// `negative_left_activate`, crates/ferric-rules-core/src/rete.rs:2261 `exists_left_activate` and the
-/// snapshot validators all collect candidates with `collect_candidate_facts`
-/// and then keep the facts passing every join test): filtering the
-/// candidates by the join tests yields exactly the facts — in the same
-/// order — that filtering the whole memory would, whether or not the index
-/// path is taken, for any number of facts.
-pub proof fn theorem_candidates_then_residual_equals_scan(
+/// Filtering the candidates by a predicate that implies the equality tests
+/// yields exactly the facts, in the same order, that filtering the whole memory
+/// would.
+pub proof fn lemma_candidates_then_filter_equals_scan(
     m: AlphaMem,
     tests: Seq<JoinTest>,
     b: Seq<Option<Val>>,
+    pass: spec_fn(int) -> bool,
 )
     requires
         inv(m),
+        forall|f: int, j: int|
+            0 <= j < tests.len() && tests[j].ty is Equal && #[trigger] pass(f)
+                ==> #[trigger] test_passes(f, b, tests[j]),
     ensures
-        collect_candidate_facts(m, first_indexable(tests, 0), b).filter(
-            |f: int| evaluate_join(f, b, tests),
-        ) == m.facts.filter(|f: int| evaluate_join(f, b, tests)),
+        collect_candidate_facts(m, first_indexable(tests, 0), b).filter(pass) == m.facts.filter(pass),
 {
-    let pass = |f: int| evaluate_join(f, b, tests);
     let first = first_indexable(tests, 0);
     if indexed_candidates(m, first, b) is Some {
         lemma_first_indexable_is_an_equal_test(tests, 0);
@@ -2115,6 +2180,58 @@ pub proof fn theorem_candidates_then_residual_equals_scan(
         }
         lemma_filter_ext(m.facts, |f: int| has_key(f) && pass(f), pass);
     }
+}
+
+/// Main theorem (crates/ferric-rules-core/src/rete.rs:1478 `left_activate`,
+/// crates/ferric-rules-core/src/rete.rs:2261 `exists_left_activate` and the
+/// snapshot validators collect candidates with `collect_candidate_facts`
+/// and then keep the facts passing every join test): filtering the
+/// candidates by the join tests yields exactly the facts — in the same
+/// order — that filtering the whole memory would, whether or not the index
+/// path is taken, for any number of facts.
+pub proof fn theorem_candidates_then_residual_equals_scan(
+    m: AlphaMem,
+    tests: Seq<JoinTest>,
+    b: Seq<Option<Val>>,
+)
+    requires
+        inv(m),
+    ensures
+        collect_candidate_facts(m, first_indexable(tests, 0), b).filter(
+            |f: int| evaluate_join(f, b, tests),
+        ) == m.facts.filter(|f: int| evaluate_join(f, b, tests)),
+{
+    let pass = |f: int| evaluate_join(f, b, tests);
+    assert forall|f: int, j: int|
+        0 <= j < tests.len() && tests[j].ty is Equal && #[trigger] pass(f)
+            implies #[trigger] test_passes(f, b, tests[j]) by {
+        lemma_evaluate_join_implies_each(f, b, tests, 0, j);
+    }
+    lemma_candidates_then_filter_equals_scan(m, tests, b, pass);
+}
+
+/// The same for crates/ferric-rules-core/src/rete.rs:1532 `negative_left_activate` and the snapshot
+/// validator of negative nodes, which keep the facts that match the negated
+/// join.
+pub proof fn theorem_negated_candidates_then_residual_equals_scan(
+    m: AlphaMem,
+    tests: Seq<JoinTest>,
+    b: Seq<Option<Val>>,
+)
+    requires
+        inv(m),
+    ensures
+        collect_candidate_facts(m, first_indexable(tests, 0), b).filter(
+            |f: int| evaluate_negated_join(f, b, tests),
+        ) == m.facts.filter(|f: int| evaluate_negated_join(f, b, tests)),
+{
+    let pass = |f: int| evaluate_negated_join(f, b, tests);
+    assert forall|f: int, j: int|
+        0 <= j < tests.len() && tests[j].ty is Equal && #[trigger] pass(f)
+            implies #[trigger] test_passes(f, b, tests[j]) by {
+        lemma_negated_join_implies_each_equality(f, b, tests, 0, false, j);
+    }
+    lemma_candidates_then_filter_equals_scan(m, tests, b, pass);
 }
 
 // ===========================================================================

@@ -63,9 +63,10 @@
 //! model in the Verus file) and `evaluate_pattern`/`split_matches` with a
 //! sequence plan against a naive split enumeration (both harnesses ran out
 //! of memory in symbolic execution, even with two-field plans and facts).
-//! Not attempted: `collect_candidate_parent_tokens` (beta-memory index) and
-//! the `sequence_matches` binding extraction. Harness-built values are
-//! `mem::forget`-ed instead of dropped, so drop glue is not checked.
+//! Not attempted: `collect_candidate_parent_tokens` (beta-memory index), the
+//! `sequence_matches` binding extraction and `negated_pattern.rs`.
+//! Harness-built values are `mem::forget`-ed instead of dropped, so drop glue
+//! is not checked.
 
 use super::*;
 use crate::comparison::{Comparison, ComparisonOp};

@@ -46,7 +46,9 @@ regressions, and they rarely show up in a small test.
     changes how FLOATs round;
   - every function but `eq` is true for NaN;
   - `NotEqual` is not `!Equal`: a call that is an error, such as a sum with a
-    non-numeric operand, fails both, and so do `Void` operands.
+    non-numeric operand, fails both, and so do `Void` operands;
+  - at a negative node an error is a match (`rete/negated_pattern.rs`), as CLIPS
+    has it. The live node and the snapshot validation must agree on that.
 
   `field_comparison_tests.rs` in the runtime compares every lowered shape with
   the evaluator. A new shape belongs there.

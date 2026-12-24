@@ -129,9 +129,11 @@ fn comparisons_with_an_earlier_pattern_match_the_evaluator() {
                         &format!("(a ?x) (b ?y&:{call})"),
                         &format!("(a ?x) (b ?y) (test {call})"),
                     );
+                    // An error blocks the negation, as in CLIPS, so with one
+                    // fact it holds only if the call is FALSE.
                     pairs.add(
                         &format!("(a ?x) (not (b ?y&:{call}))"),
-                        &format!("(a ?x) (not (and (b ?y) (test {call})))"),
+                        &format!("(a ?x) (b ?y) (test (not {call}))"),
                     );
                 }
             }
@@ -145,7 +147,7 @@ fn comparisons_with_an_earlier_pattern_match_the_evaluator() {
             );
             pairs.add(
                 &format!("(a ?x) (not (b {constraint}{operand}))"),
-                &format!("(a ?x) (not (and (b ?y) (test ({function} ?y {operand}))))"),
+                &format!("(a ?x) (b ?y) (test (not ({function} ?y {operand})))"),
             );
         }
     }

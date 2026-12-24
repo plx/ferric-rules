@@ -50,8 +50,9 @@ direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
 seven record CLIPS defects that Ferric does not copy (see
-[CLIPS 6.30 condition defects](#clips-630-condition-defects)), and eight track
-network topology and installation-history differences: five
+[CLIPS 6.30 condition defects](#clips-630-condition-defects)), two track errors
+in conditions for [#445](https://github.com/plx/ferric-rules/issues/445), and
+eight track network topology and installation-history differences: five
 equal-salience ties described with
 [#400](https://github.com/plx/ferric-rules/issues/400), one tracked in
 [#479](https://github.com/plx/ferric-rules/issues/479), and two
@@ -68,6 +69,7 @@ auto-focus histories from late installation tracked in
 | Nested NCC on a shared subnetwork entry | CLIPS can decide a nested NCC before its shared entry join has seen the token, transiently retracting and refiring the enclosing rule; Ferric waits for the entry and does not refire it. | `patterns/400o_gap_nested_ncc_shared_entry_refire_depth` |
 | Late-installed blocked NCC with auto-focus | Building an auto-focus rule whose NCC is blocked when it is installed can miss the transient focus push CLIPS performs during installation, because a fresh subnetwork does not replay historical fact order. | `modules/398_gap_late_ncc_fresh_parent_first` |
 | Late-installed `(exists (and ...))` holding a negation | Building an auto-focus rule whose `(exists (and ...))` conjunction contains a `not` and does not hold when it is installed can make a transient focus push that CLIPS does not make. | `modules/398_gap_late_exists_conjunction_negation` |
+| Errors in the conditions of a rule | CLIPS prints a diagnostic and stops the rule or reset that caused the error; Ferric prints none for a native comparison and goes on. CLIPS also takes an error in a join test of a negated pattern for a match; Ferric does not do that for every test (see [Predicate and return-value constraints](#predicate-and-return-value-constraints)). | `patterns/499_gap_comparison_error_blocks_negation`, `patterns/446_gap_expression_error_in_negated_pattern` |
 
 One CLIPS-valid form is rejected at load instead of running differently: more
 than four nested quantifiers (see
@@ -394,8 +396,18 @@ variable. Either variable may have one INTEGER literal added or subtracted, as i
 As in CLIPS, `eq`, `neq` and `=(...)` distinguish the types, so
 `(eq (+ ?x 1) ?y)` is FALSE for `1` and `2.0`; `<>` and the orderings compare
 numbers of either type; and an INTEGER sum wraps at the 64-bit limits
-(`patterns/499_*`). A comparison that is an error in CLIPS, such as `(<> ?x 2)`
-for a SYMBOL, does not match. A native test reports no diagnostic for it.
+(`patterns/499_*`).
+
+A constraint whose call is an error, such as `(<> ?x 2)` for a SYMBOL, does not
+match. A native test reports no diagnostic for it. A negated pattern is
+different if the call also reads a variable of an earlier pattern, as in
+`(limit ?l) (not (item (price ?p&:(<> ?p ?l))))`: CLIPS takes the error for a
+match, so an `item` whose price is `nil` blocks the rule. Ferric does the same
+for native tests, but not yet
+([#445](https://github.com/plx/ferric-rules/issues/445)) for an expression that
+it evaluates, a `test` CE in the negated group, or a pattern in which an `eq`
+call fails after the error. There the rule fires
+(`patterns/446_gap_expression_error_in_negated_pattern`).
 
 ### Conflict Resolution Strategies
 

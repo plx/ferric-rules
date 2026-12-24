@@ -463,9 +463,11 @@ like CLIPS 6.30. Programs that relied on the earlier behavior need changes:
 - `mod` with a FLOAT operand returns `a - trunc(a / b) * b`, as CLIPS does.
 - A comparison in a field constraint gives the result of the CLIPS call. `<>`
   compares numbers, so `(b ?y&:(<> ?y 1))` no longer matches `(b 1.0)` or
-  `(b word)`; `neq` keeps the old meaning. `eq`, `neq` and `=(...)` with an
-  offset distinguish INTEGER from FLOAT, `str-compare` accepts SYMBOLs, and
-  sums wrap at the 64-bit limits.
+  `(b word)`; `neq` keeps the old meaning. In a negated pattern, an error in a
+  comparison with a variable of an earlier pattern now blocks the rule, so
+  `(a ?x) (not (b ?y&:(> ?y ?x)))` no longer holds if there is a `(b word)`.
+  `eq`, `neq` and `=(...)` with an offset distinguish INTEGER from FLOAT,
+  `str-compare` accepts SYMBOLs, and sums wrap at the 64-bit limits.
 - `<`, `>`, `<=` and `>=` with a NaN operand are TRUE, as in CLIPS.
 - Under LEX and MEA, a test CE after a group such as `(exists (not (a)) (test ...))`
   can add an absent recency position, and `(exists (exists (a)) (test ...))` can

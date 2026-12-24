@@ -5,6 +5,7 @@
 
 #[cfg(test)]
 mod activation_order_tests;
+mod negated_pattern;
 #[cfg(test)]
 mod sequence_prefix_tests;
 #[cfg(test)]
@@ -27,6 +28,11 @@ use crate::sequence::{SequenceField, SequencePattern, SplitEvent, SplitView};
 use crate::strategy::ConflictResolutionStrategy;
 use crate::token::{NodeId, Token, TokenId, TokenStore};
 use crate::value::{AtomKey, Value};
+
+use negated_pattern::evaluate_negated_pattern;
+pub(crate) use negated_pattern::{
+    can_be_error, evaluate_negated_join, negated_split_can_match, negated_split_matches,
+};
 
 /// A partial match that has reached a test CE.
 #[derive(Clone, Copy, Debug)]
@@ -1544,7 +1550,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 return;
             };
 
-            if evaluate_pattern(fact, parent_token, &tests, sequence.as_deref()) {
+            if evaluate_negated_pattern(fact, parent_token, &tests, sequence.as_deref()) {
                 blocking_facts.push(fact_id);
             }
         }
@@ -1633,7 +1639,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             let Some(parent_token) = rete.token_store.get(parent_token_id) else {
                 continue;
             };
-            if evaluate_pattern(fact, parent_token, &tests, sequence.as_deref()) {
+            if evaluate_negated_pattern(fact, parent_token, &tests, sequence.as_deref()) {
                 if let Some(neg_mem) = rete.beta.get_neg_memory_mut(neg_memory_id) {
                     neg_mem.add_blocker(parent_token_id, fact_id, 0);
                 }
@@ -1648,7 +1654,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 continue;
             };
 
-            if evaluate_pattern(fact, pt_token, &tests, sequence.as_deref()) {
+            if evaluate_negated_pattern(fact, pt_token, &tests, sequence.as_deref()) {
                 to_block.push((parent_token_id, passthrough_id));
             }
         }
@@ -2782,6 +2788,7 @@ pub(crate) fn indexable_tests<'a>(
 /// Whether `fact` matches `token` through the join tests, or through some
 /// split when the pattern has a sequence plan. Inlined so that the scans of
 /// negative and exists nodes over scalar patterns stay a direct join test.
+/// [`negated_pattern`] adds the errors that match a negated pattern.
 #[inline]
 pub(crate) fn evaluate_pattern(
     fact: &Fact,

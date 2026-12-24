@@ -15450,6 +15450,58 @@
         "or",
         "assert"
       ]
+    },
+    {
+      "path": "patterns/499_gap_comparison_error_blocks_negation.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "forall",
+        "exists",
+        "join",
+        "numeric-comparison",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/445"
+        ],
+        "summary": "Ferric reports no diagnostic for a native comparison that is an error. It matches the same facts as CLIPS, which takes the error for a match of a negated pattern after another condition.",
+        "observed": {
+          "phase": "complete",
+          "output": "universal 3\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/446_gap_expression_error_in_negated_pattern.clp",
+      "level": "boundary",
+      "covers": [
+        "not",
+        "and",
+        "test",
+        "predicate-constraint",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/445"
+        ],
+        "summary": "CLIPS takes an error in the join tests of a negated pattern for a match, so the fact blocks the rule. In Ferric an expression that is evaluated, or an `eq` after the erroneous comparison, fails instead and the rule fires.",
+        "observed": {
+          "phase": "complete",
+          "output": "call\nalternatives\ncomplement\ngroup\nequality\nend\n",
+          "diagnostics": [
+            "expression evaluation error: type error in `>`: expected INTEGER or FLOAT, got SYMBOL at line 4:72",
+            "expression evaluation error: type error in `>`: expected INTEGER or FLOAT, got SYMBOL at line 6:78",
+            "expression evaluation error: type error in `>`: expected INTEGER or FLOAT, got SYMBOL at line 5:71",
+            "expression evaluation error: type error in `*`: expected INTEGER or FLOAT, got SYMBOL at line 3:67"
+          ]
+        }
+      }
     }
   ]
 }

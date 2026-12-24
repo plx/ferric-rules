@@ -264,8 +264,9 @@ def batch_source(
         # step is a top-level command on its own line (CLIPS drops the rest
         # of a command line). CLIPS must also parse each command of the case
         # only when it reaches it. A failed load still omits BEGIN.
+        # The reset is in the frame, because it can evaluate conditions.
         steps = "".join(
-            f'(reset)\n(printout t "{begin}_RUN_{index}" crlf)\n(watch statistics)\n'
+            f'(printout t "{begin}_RUN_{index}" crlf)\n(reset)\n(watch statistics)\n'
             f'(run {RUN_LIMIT})\n(unwatch statistics)\n(printout t "{end}_RUN_{index}" crlf)\n'
             for index in range(resets)
         )

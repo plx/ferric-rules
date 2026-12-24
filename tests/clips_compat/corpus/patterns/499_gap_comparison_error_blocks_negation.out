@@ -1,0 +1,26 @@
+[ARGACCES5] Function <> expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #2 in rule existential
+
+[ARGACCES5] Function <> expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #2 in rule positive
+
+[ARGACCES5] Function <> expected argument #2 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #4 in rule universal
+
+[ARGACCES5] Function <> expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #2 in rule negated
+
+universal 3
+end
