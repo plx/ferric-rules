@@ -21816,6 +21816,25 @@
         "(facts WORK)",
         "(facts CHECK)"
       ]
+    },
+    {
+      "path": "patterns/531_split_rejected_after_a_partial_match.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "exists",
+        "multifield",
+        "predicate-constraint",
+        "deffunction"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (b 1 2 3))",
+        "(run)",
+        "(assert (b 4 3 5))",
+        "(run)"
+      ]
     }
   ]
 }

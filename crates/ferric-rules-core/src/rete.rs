@@ -1428,12 +1428,14 @@ impl<H: MatchHost> NetworkDrive<H> {
     ) -> bool {
         let Some(
             BetaNode::Negative {
+                alpha_memory,
                 pattern,
                 tests,
                 sequence: Some(sequence),
                 ..
             }
             | BetaNode::Exists {
+                alpha_memory,
                 pattern,
                 tests,
                 sequence: Some(sequence),
@@ -1443,7 +1445,11 @@ impl<H: MatchHost> NetworkDrive<H> {
         else {
             return false;
         };
-        if !self.beta.patterns.node(*pattern).has_choices() {
+        // A walk offers its splits as it accepts them, and the memory holds those that
+        // have come.
+        if !self.beta.patterns.node(*pattern).has_choices()
+            || self.alpha.accepted_splits(*alpha_memory, fact_id).is_some()
+        {
             return false;
         }
         let Some(arriving) = self.arrival_at(*pattern, fact_id) else {
