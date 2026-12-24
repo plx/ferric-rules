@@ -271,6 +271,11 @@ pub struct Engine {
     pub(crate) watch: crate::inspection::WatchState,
     /// Non-fatal action diagnostics captured during execution.
     pub(crate) action_diagnostics: Vec<ActionError>,
+    /// Whether a condition could not be evaluated, which ends the execution that
+    /// has led to it: a reset, or the actions of a rule or callable and the run.
+    /// This is CLIPS's `HaltExecution`. Transient: it lasts until the outermost
+    /// operation has ended.
+    pub(crate) halted_by_condition: bool,
     /// Evaluator depth `(call_depth, expression_depth)` of the active engine
     /// effect. Evaluation roots that an effect opens (match conditions,
     /// deffacts and defglobal initializers) start here instead of at zero, so
@@ -410,6 +415,7 @@ impl Engine {
             active_rules: Vec::new(),
             watch: crate::inspection::WatchState::default(),
             action_diagnostics: Vec::new(),
+            halted_by_condition: false,
             eval_depth_floor: (0, 0),
             suspended_module: None,
             halted: false,
@@ -636,6 +642,7 @@ impl Engine {
         &mut self,
         result: FactAssertionResult<FactId>,
     ) -> FactAssertionResult {
+        self.halted_by_condition = false;
         self.host.prune(&self.fact_base);
         match result {
             FactAssertionResult::Asserted(id) => {
@@ -1024,7 +1031,9 @@ impl Engine {
             return Err(EngineError::ProtectedInitialFact);
         }
         self.trace_fact(fact_id, false);
-        if self.retract_fact_internal(fact_id) {
+        let retracted = self.retract_fact_internal(fact_id);
+        self.halted_by_condition = false;
+        if retracted {
             Ok(())
         } else {
             Err(EngineError::FactNotFound(handle))
@@ -1457,6 +1466,7 @@ impl Engine {
         );
         self.finish_run();
 
+        self.halted_by_condition = false;
         self.host.prune(&self.fact_base);
         Ok(Some(fired))
     }
@@ -1477,6 +1487,7 @@ impl Engine {
     pub fn run(&mut self, limit: RunLimit) -> Result<RunResult, EngineError> {
         let result = self.run_inner(limit, true);
         self.finish_run();
+        self.halted_by_condition = false;
         self.host.prune(&self.fact_base);
         Ok(result)
     }
@@ -1501,6 +1512,7 @@ impl Engine {
         }
         let result = self.run_inner(limit, false);
         self.finish_run();
+        self.halted_by_condition = false;
         self.host.prune(&self.fact_base);
         Ok(result)
     }
@@ -1613,8 +1625,14 @@ impl Engine {
     /// global whose initializer failed becomes `FALSE`, later ones keep their
     /// current values, and neither the initial fact nor any deffacts are
     /// asserted.
+    ///
+    /// A condition that cannot be evaluated also stops the reset, after the fact
+    /// or the rules that led to it. That is no error of the reset, whose facts
+    /// remain valid: it is reported by [`Self::action_diagnostics`].
     pub fn reset(&mut self) -> Result<(), EngineError> {
-        self.reset_with_output(false, true)
+        let result = self.reset_with_output(false, true);
+        self.halted_by_condition = false;
+        result
     }
 
     /// A source `reset` keeps output and a pending halt: CLIPS 6.30 finishes
@@ -1677,14 +1695,23 @@ impl Engine {
         self.module_registry.reset_focus();
         self.drive().clear_matches();
         self.initialize_globals()?;
+        if self.halted_by_condition {
+            return Ok(());
+        }
 
         // Rules that can match without a fact do so now, after the globals and
         // before the deffacts. Their leading test CEs may read the globals.
         self.drive().prime_cleared();
+        if self.halted_by_condition {
+            return Ok(());
+        }
 
         // Establish the built-in initial fact before any application seed.
         // Unconditional/leading-negative matches already use the non-fact root.
         self.assert_initial_fact()?;
+        if self.halted_by_condition {
+            return Ok(());
+        }
 
         // CLIPS traverses modules in creation order, then each module's current
         // deffacts definitions in definition order. Stable sort preserves both.
@@ -1699,7 +1726,7 @@ impl Engine {
                 self.module_registry.set_current_module(definition.module);
             }
             for initializer in definition.facts {
-                self.with_active_fact(initializer.identity(), |engine| {
+                let seeded = self.with_active_fact(initializer.identity(), |engine| {
                     let fact = engine
                         .evaluate_prepared_fact(&initializer, definition.module)
                         .map_err(|reason| EngineError::FactInitialization {
@@ -1707,7 +1734,11 @@ impl Engine {
                             reason,
                         })?;
                     engine.assert_fact_internal(fact)
-                })?;
+                });
+                if self.halted_by_condition {
+                    return Ok(());
+                }
+                seeded?;
             }
         }
 
@@ -1746,6 +1777,9 @@ impl Engine {
                 }
             };
             self.globals.set(global.module, &global.name, value);
+            if self.halted_by_condition {
+                break;
+            }
             if let Some(reason) = failure {
                 return Err(EngineError::GlobalInitialization {
                     global: global.name,

@@ -27,6 +27,18 @@ pub(crate) struct PatternSlot<'a> {
     pub(crate) constraints: &'a [Constraint],
 }
 
+/// What the path of a pattern says about one of its constraints.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FieldPlacement {
+    /// The position on the path of the node that tests the field. CLIPS drops a
+    /// field that needs no test.
+    pub(crate) node: Option<usize>,
+    /// For each part of the constraint between `&` that CLIPS tests in its
+    /// pattern network, what makes the test the same as another. A `|` is one
+    /// part. The others need no test, or one in the join network.
+    pub(crate) parts: Vec<Option<ExpressionKey>>,
+}
+
 /// What the pattern network tests on one field.
 enum FieldTests {
     Nothing,
@@ -72,12 +84,13 @@ struct PathBuilder<'e> {
 }
 
 impl Engine {
-    /// Build the path of a pattern from its slots in source order.
+    /// Build the path of a pattern from its slots in source order, and place the
+    /// constraints of each slot on it.
     pub(crate) fn pattern_path(
         &mut self,
         slots: &[PatternSlot<'_>],
         ordered: bool,
-    ) -> Result<PatternPath, LoadError> {
+    ) -> Result<(PatternPath, Vec<Vec<FieldPlacement>>), LoadError> {
         let module = self.module_registry.current_module();
         let mut builder = PathBuilder {
             engine: self,
@@ -92,31 +105,33 @@ impl Engine {
             },
         };
         let mut nodes_before_last_multislot = 0;
+        let mut placements = Vec::with_capacity(slots.len());
         for slot in slots {
             if slot.multifield {
                 nodes_before_last_multislot = builder.path.nodes.len();
             }
-            builder.slot(slot)?;
+            placements.push(builder.slot(slot)?);
         }
         // An empty multislot makes CLIPS analyse the single-field slots after
         // it twice. The second time, a variable is compared with itself.
         if let Some(last) = slots.iter().rposition(|slot| slot.multifield) {
             if slots[last].constraints.is_empty() {
                 builder.path.nodes.truncate(nodes_before_last_multislot + 1);
-                for slot in &slots[last + 1..] {
-                    builder.slot(slot)?;
+                for (index, slot) in slots.iter().enumerate().skip(last + 1) {
+                    placements[index] = builder.slot(slot)?;
                 }
             }
         }
         let mut path = builder.path;
         path.shared = !(ordered && path.nodes.is_empty());
-        Ok(path)
+        Ok((path, placements))
     }
 }
 
 impl PathBuilder<'_> {
-    fn slot(&mut self, slot: &PatternSlot<'_>) -> Result<(), LoadError> {
+    fn slot(&mut self, slot: &PatternSlot<'_>) -> Result<Vec<FieldPlacement>, LoadError> {
         let index = slot.index;
+        let mut placements = Vec::with_capacity(slot.constraints.len());
         if !slot.multifield {
             let field = Field {
                 slot: index,
@@ -124,10 +139,11 @@ impl PathBuilder<'_> {
                 access: FieldAccess::Slot(index),
             };
             if let Some(constraint) = slot.constraints.first() {
-                let tests = self.field_tests(constraint, field)?;
-                self.push(field, None, tests, None);
+                let (tests, parts) = self.field_tests(constraint, field)?;
+                let node = self.push(field, None, tests, None);
+                placements.push(FieldPlacement { node, parts });
             }
-            return Ok(());
+            return Ok(placements);
         }
 
         let field_count = |minimum, exact| {
@@ -178,7 +194,7 @@ impl PathBuilder<'_> {
                 access,
             };
 
-            let tests = self.field_tests(constraint, field)?;
+            let (tests, parts) = self.field_tests(constraint, field)?;
             // The first field checks that the slot has enough fields.
             let minimum = singles_after + usize::from(!is_multifield);
             let length = (position == 0 && minimum > 0)
@@ -186,7 +202,8 @@ impl PathBuilder<'_> {
             // A multifield that takes whatever the single fields leave is
             // tested like a single field.
             let multifield = (is_multifield && others).then_some(singles_after);
-            self.push(field, multifield, tests, length);
+            let node = self.push(field, multifield, tests, length);
+            placements.push(FieldPlacement { node, parts });
             if is_multifield {
                 multifields_before += 1;
             } else {
@@ -205,18 +222,20 @@ impl PathBuilder<'_> {
                 node.ends_slot = node.field == last;
             }
         }
-        Ok(())
+        Ok(placements)
     }
 
-    /// Add the nodes of one field. There are none if every fact passes, unless
-    /// it is a multifield whose length other fields depend on.
+    /// Add the nodes of one field and return the position of the last. There are
+    /// none if every fact passes, unless it is a multifield whose length other
+    /// fields depend on.
     fn push(
         &mut self,
         field: Field,
         multifield: Option<usize>,
         tests: FieldTests,
         length: Option<ExpressionKey>,
-    ) {
+    ) -> Option<usize> {
+        let before = self.path.nodes.len();
         let mut node = |tests| {
             self.path.nodes.push(PatternNodeKey {
                 slot: field.slot,
@@ -242,13 +261,16 @@ impl PathBuilder<'_> {
                 node(vec![constant]);
             }
         }
+        let after = self.path.nodes.len();
+        (after > before).then(|| after - 1)
     }
 
+    /// The tests of a field, and the keys of a [`FieldPlacement`].
     fn field_tests(
         &mut self,
         constraint: &Constraint,
         field: Field,
-    ) -> Result<FieldTests, LoadError> {
+    ) -> Result<(FieldTests, Vec<Option<ExpressionKey>>), LoadError> {
         // Only a variable that starts the field binds it; the constraints that
         // it is connected to then refer to this field.
         let variable = |constraint: &Constraint| match constraint {
@@ -281,10 +303,19 @@ impl PathBuilder<'_> {
         let mut in_pattern = true;
         let mut disjuncts = Vec::new();
         let mut constants = Vec::new();
+        let mut keys = vec![None; usize::from(binding.is_some())];
+        let mut identity = Vec::new();
         for conjuncts in alternatives {
             let mut tests = Vec::with_capacity(conjuncts.len());
             for part in conjuncts {
-                match self.constraint_test(part, field)? {
+                let test = self.constraint_test(part, field)?;
+                if single {
+                    keys.push(match &test {
+                        ConstraintTest::Pattern(key) => Some(key.clone()),
+                        ConstraintTest::Nowhere | ConstraintTest::Join => None,
+                    });
+                }
+                match test {
                     ConstraintTest::Nowhere => {}
                     ConstraintTest::Pattern(key) => tests.push(key),
                     // Alternatives are tested together, a conjunct alone.
@@ -295,10 +326,17 @@ impl PathBuilder<'_> {
                     constants.push(ExpressionKey::new(value));
                 }
             }
-            disjuncts.extend(ExpressionKey::conjunction(tests));
+            let test = ExpressionKey::conjunction(tests);
+            // CLIPS forgets an alternative that accepts everything.
+            let anything = || ExpressionKey::list(Vec::new());
+            identity.push(test.clone().unwrap_or_else(anything));
+            disjuncts.extend(test);
         }
         if !in_pattern {
             disjuncts.clear();
+        }
+        if !single {
+            keys.push(in_pattern.then(|| ExpressionKey::call("or", identity)));
         }
         let mut test = match disjuncts.len() {
             0 | 1 => disjuncts.pop(),
@@ -313,14 +351,15 @@ impl PathBuilder<'_> {
             self.path.variables.push((symbol, field.access));
         }
         let constant = ExpressionKey::conjunction(constants).filter(|_| single);
-        Ok(match (constant, test) {
+        let tests = match (constant, test) {
             (Some(constant), _) => FieldTests::Lookup {
                 field: ExpressionKey::new(ExpressionToken::Field(field.access)),
                 constant,
             },
             (None, Some(test)) => FieldTests::Expression(test),
             (None, None) => FieldTests::Nothing,
-        })
+        };
+        Ok((tests, keys))
     }
 
     fn constraint_test(
@@ -642,6 +681,7 @@ mod tests {
             other => panic!("unexpected pattern {other:?}"),
         }
         .unwrap()
+        .0
     }
 
     // CLIPS 6.30 confirms every pair below and in the next test: on reset, two

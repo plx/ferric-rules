@@ -1,7 +1,7 @@
 //! Test CEs run inside the assertion, retraction, reset or installation that
 //! reaches them, so nothing they do may disturb the rest of that operation.
 
-use ferric_rules_runtime::{Engine, RunLimit, Value};
+use ferric_rules_runtime::{ActionError, Engine, HaltReason, RunLimit, Value};
 
 fn output(engine: &mut Engine) -> String {
     let text = engine.get_output("t").unwrap_or_default().to_owned();
@@ -10,12 +10,11 @@ fn output(engine: &mut Engine) -> String {
 }
 
 const FALLIBLE: &str = r#"
-    (deffunction positive (?x) (> (div 6 ?x) 0))
     (defrule direct (item ?x) => (printout t "direct " ?x crlf))
-    (defrule tested (item ?x) (test (positive ?x)) => (printout t "tested " ?x crlf))
-    (defrule guarded (item ?x) (not (and (flag) (test (positive ?x)))) =>
+    (defrule tested (item ?x) (test (> (div 6 ?x) 0)) => (printout t "tested " ?x crlf))
+    (defrule guarded (item ?x) (not (and (flag) (test (> (div 6 ?x) 0)))) =>
       (printout t "guarded " ?x crlf))
-    (defrule unflagged (item ?x) (not (flag)) (test (positive ?x)) =>
+    (defrule unflagged (item ?x) (not (flag)) (test (> (div 6 ?x) 0)) =>
       (printout t "unflagged " ?x crlf))
     (defrule last (declare (salience -1)) ?f <- (flag) => (retract ?f))
 "#;
@@ -25,8 +24,9 @@ fn a_failing_condition_does_not_disturb_the_operation_around_it() {
     let mut engine = Engine::with_rules(FALLIBLE).unwrap();
     engine.assert_ordered("flag", ()).unwrap();
 
-    // `tested` and the test inside `guarded` divide by zero. Neither passes, and
-    // the propagation continues with the other rules.
+    // `tested` and the test inside `guarded` divide by zero. The first does not
+    // match, the second blocks the rule, and the propagation continues with the
+    // other rules. CLIPS 6.30 prints the same in every step.
     let zero = engine.assert_ordered("item", Value::Integer(0)).unwrap();
     assert_eq!(engine.action_diagnostics().len(), 2);
     engine.debug_assert_consistency();
@@ -34,16 +34,21 @@ fn a_failing_condition_does_not_disturb_the_operation_around_it() {
     assert_eq!(engine.action_diagnostics().len(), 2);
     engine.debug_assert_consistency();
 
-    engine.run(RunLimit::Count(4)).unwrap();
-    assert_eq!(
-        output(&mut engine),
-        "direct 2\ntested 2\ndirect 0\nguarded 0\n"
-    );
+    engine.run(RunLimit::Count(3)).unwrap();
+    assert_eq!(output(&mut engine), "direct 2\ntested 2\ndirect 0\n");
 
-    // The retraction in `last` fails on (item 0) and still frees (item 2).
+    // The retraction in `last` fails on (item 0) for `unflagged` and still frees
+    // the other matches, but it ends the run.
+    let run = engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(run.halt_reason, HaltReason::ActionError);
+    assert!(matches!(
+        engine.action_diagnostics(),
+        [ActionError::Condition { rules, .. }, ActionError::Evaluator(_)] if rules == &["unflagged"]
+    ));
+    assert_eq!(output(&mut engine), "");
     engine.run(RunLimit::Unlimited).unwrap();
-    assert_eq!(engine.action_diagnostics().len(), 1);
-    assert_eq!(output(&mut engine), "unflagged 2\nguarded 2\n");
+    assert_eq!(engine.action_diagnostics().len(), 0);
+    assert_eq!(output(&mut engine), "guarded 0\nunflagged 2\nguarded 2\n");
     engine.debug_assert_consistency();
 
     engine.retract(zero).unwrap();

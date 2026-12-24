@@ -13,7 +13,7 @@
 //! larger one is the sibling in front, and a node comes before the nodes below
 //! it. The position never changes when rules are added.
 
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Reverse;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
@@ -567,13 +567,6 @@ impl PatternNetwork {
             .get(&memory)
             .map_or(&[], |nodes| nodes.as_slice())
     }
-
-    /// The order in which a fact reaches two pattern nodes without choices.
-    pub(crate) fn compare(&self, a: PatternNodeId, b: PatternNodeId) -> Ordering {
-        self.node(a)
-            .place(None, &[])
-            .cmp(self.node(b).place(None, &[]))
-    }
 }
 
 #[cfg(test)]
@@ -605,7 +598,7 @@ mod tests {
     }
 
     fn in_order(network: &PatternNetwork, mut nodes: Vec<PatternNodeId>) -> Vec<PatternNodeId> {
-        nodes.sort_by(|a, b| network.compare(*a, *b));
+        nodes.sort_by_key(|&id| network.node(id).place(None, &[]).collect::<Place>());
         nodes
     }
 

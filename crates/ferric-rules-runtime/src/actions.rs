@@ -213,6 +213,9 @@ impl ActionEvalEnv {
         };
         (self.runtime_bindings, self.index_names) = locals.into_parts();
         self.merged_frame.0.clear();
+        if self.allow_engine_effects && context.engine.halted_by_condition && result.is_ok() {
+            return Err(EvalError::HaltedByCondition.into());
+        }
         result
     }
 
@@ -369,27 +372,31 @@ fn is_fact_address_name(name: &str, addresses: &HashMap<String, usize>) -> bool 
         .any(|address| address.strip_prefix("$?").unwrap_or(address) == name)
 }
 
-/// Conservative scan of a compiled match condition. Shadowing query members or
-/// loop variables with an address name still answers `true`.
 fn runtime_expr_reads_fact_addresses(
     root: &crate::evaluator::RuntimeExpr,
     addresses: &HashMap<String, usize>,
 ) -> bool {
+    !addresses.is_empty() && runtime_expr_reads(root, |name| is_fact_address_name(name, addresses))
+}
+
+/// Whether a compiled match condition reads a variable of a wanted name. The scan
+/// is conservative: query members and loop variables that shadow such a name
+/// still answer `true`.
+pub(crate) fn runtime_expr_reads(
+    root: &crate::evaluator::RuntimeExpr,
+    wanted: impl Fn(&str) -> bool,
+) -> bool {
     use crate::evaluator::RuntimeExpr;
-    if addresses.is_empty() {
-        return false;
-    }
     let raw_reads = |entries: &[(ActionExpr, Option<Box<RuntimeExpr>>)]| {
-        entries.iter().any(|(raw, runtime)| {
-            runtime.is_none() && action_expr_reads_fact_addresses(raw, addresses)
-        })
+        entries
+            .iter()
+            .any(|(raw, runtime)| runtime.is_none() && action_expr_reads(raw, &wanted))
     };
     crate::fact_initializer::RuntimeExpressions::new(root).any(|expr| match expr {
-        RuntimeExpr::BoundVar { name, .. } => is_fact_address_name(name, addresses),
-        RuntimeExpr::EffectCall { call, .. } => call
-            .args
-            .iter()
-            .any(|arg| action_expr_reads_fact_addresses(arg, addresses)),
+        RuntimeExpr::BoundVar { name, .. } => wanted(name),
+        RuntimeExpr::EffectCall { call, .. } => {
+            call.args.iter().any(|arg| action_expr_reads(arg, &wanted))
+        }
         RuntimeExpr::If {
             then_branch,
             else_branch,
@@ -407,11 +414,11 @@ fn runtime_expr_reads_fact_addresses(
     })
 }
 
-fn action_expr_reads_fact_addresses(root: &ActionExpr, addresses: &HashMap<String, usize>) -> bool {
+fn action_expr_reads(root: &ActionExpr, wanted: &impl Fn(&str) -> bool) -> bool {
     let mut pending = vec![root];
     while let Some(expr) = pending.pop() {
         if let ActionExpr::Variable(name, _) = expr {
-            if is_fact_address_name(name, addresses) {
+            if wanted(name) {
                 return true;
             }
         }
@@ -457,6 +464,12 @@ pub enum ActionError {
     EvalError(String),
     #[error("expression evaluation error: {0}")]
     Evaluator(#[from] crate::evaluator::EvalError),
+    /// A test CE or field constraint of these rules could not be evaluated.
+    #[error("condition of {}: {error}", rule_list(rules))]
+    Condition {
+        rules: Vec<String>,
+        error: Box<ActionError>,
+    },
     /// Internal non-error signal used to unwind the current rule RHS.
     #[doc(hidden)]
     #[error("internal rule return control escaped the action sequence")]
@@ -465,6 +478,12 @@ pub enum ActionError {
     #[doc(hidden)]
     #[error("internal loop break control escaped the action sequence")]
     LoopBreak,
+}
+
+fn rule_list(rules: &[String]) -> String {
+    let names: Vec<_> = rules.iter().map(|name| format!("`{name}`")).collect();
+    let noun = if names.len() == 1 { "rule" } else { "rules" };
+    format!("{noun} {}", names.join(", "))
 }
 
 impl ActionError {

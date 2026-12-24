@@ -1,17 +1,25 @@
 //! A [`MatchHost`] for core tests: scripted test CEs and a log of the calls.
 
 use super::{MatchHost, NetworkDrive, PredicateMatch, ReteNetwork};
-use crate::{AtomKey, ExpressionKey, ExpressionToken, FactAddress, FactBase, FactId, RuleId};
+use crate::{
+    AtomKey, ComparisonError, ExpressionKey, ExpressionToken, FactAddress, FactBase, FactId,
+    RuleId, TestOutcome, Value, VarId,
+};
 
-/// Owns a network and its facts. A test CE passes unless its rule and
-/// condition index are listed in `failing`.
+/// Owns a network and its facts. A match-time condition passes unless its rule
+/// and condition index are listed in `failing` or `erring`.
 #[derive(Default)]
 pub(crate) struct TestHost {
     pub(crate) rete: ReteNetwork,
     pub(crate) facts: FactBase,
     pub(crate) failing: Vec<(RuleId, u32)>,
-    /// Test CEs in evaluation order.
+    pub(crate) erring: Vec<(RuleId, u32)>,
+    /// Conditions in evaluation order.
     pub(crate) tested: Vec<(RuleId, u32)>,
+    /// The first variable that each of them was evaluated with.
+    pub(crate) values: Vec<Option<Value>>,
+    /// Comparisons that were errors, with the rules they were reported for.
+    pub(crate) errors: Vec<(&'static str, Vec<RuleId>)>,
     /// Auto-focus notices in emission order.
     pub(crate) notices: Vec<RuleId>,
     /// The epoch of the addresses it gives facts.
@@ -82,14 +90,26 @@ impl MatchHost for TestHost {
         ))
     }
 
-    fn test(&mut self, candidate: PredicateMatch<'_>) -> bool {
+    fn test(&mut self, candidate: PredicateMatch<'_>) -> TestOutcome {
         assert!(
-            self.rete.token_store.get(candidate.parent_token).is_some(),
-            "a test CE sees a live partial match"
+            candidate
+                .parent_token
+                .map_or(true, |token| self.rete.token_store.get(token).is_some()),
+            "a condition sees a live partial match"
         );
         let condition = (candidate.rule, candidate.condition_index);
         self.tested.push(condition);
-        !self.failing.contains(&condition)
+        let value = candidate.token.bindings.get(VarId(0));
+        self.values.push(value.map(|value| (**value).clone()));
+        if self.erring.contains(&condition) {
+            TestOutcome::Error
+        } else {
+            (!self.failing.contains(&condition)).into()
+        }
+    }
+
+    fn comparison_error(&mut self, error: ComparisonError, rules: &[RuleId]) {
+        self.errors.push((error.function, rules.to_vec()));
     }
 
     /// Tests with the same condition indices are the same expression.

@@ -34,6 +34,16 @@ pub enum SequenceSource {
     TemplateScalar(usize),
 }
 
+impl SequenceSource {
+    /// The slot that supplies the sequence. An ordered fact is slot 0.
+    fn slot(self) -> usize {
+        match self {
+            Self::Ordered => 0,
+            Self::TemplateSlot(index) | Self::TemplateScalar(index) => index,
+        }
+    }
+}
+
 /// One independently matched sequence, kept in written constraint order.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -85,19 +95,13 @@ impl SequencePattern {
     pub(crate) fn capture_index(&self, slot: usize, field: usize) -> Option<usize> {
         let mut before = 0;
         for segment in &self.segments {
-            let position = match segment.source {
-                SequenceSource::Ordered => 0,
-                SequenceSource::TemplateSlot(index) | SequenceSource::TemplateScalar(index) => {
-                    index
-                }
-            };
             let captures = |fields: &[SequenceField]| {
                 fields
                     .iter()
                     .filter(|field| **field == SequenceField::Multi)
                     .count()
             };
-            if position == slot {
+            if segment.source.slot() == slot {
                 let index = field.checked_sub(1)?;
                 return (segment.fields.get(index) == Some(&SequenceField::Multi))
                     .then(|| before + captures(&segment.fields[..index]));
@@ -351,6 +355,62 @@ impl SequencePattern {
             }
         }
         (lengths.next().is_none() && !self.segments.is_empty()).then_some(split)
+    }
+
+    /// Which logical field is the first of a slot, and how many the slot has. An
+    /// ordered fact is slot 0.
+    pub(crate) fn slot_fields(&self, slot: usize) -> Option<(usize, usize)> {
+        let mut before = 0;
+        for segment in &self.segments {
+            if segment.source.slot() == slot {
+                return Some((before, segment.fields.len()));
+            }
+            before += segment.fields.len();
+        }
+        None
+    }
+
+    /// View the first `placed` logical fields of a split. `length` gives that of
+    /// the capture at a field (from 1) of a slot, or `None` if the capture takes
+    /// what the single fields of the slot leave.
+    pub(crate) fn project_fields<'a>(
+        &'a self,
+        fact: &'a Fact,
+        placed: usize,
+        length: impl Fn(usize, usize) -> Option<usize>,
+    ) -> Option<SplitView<'a>> {
+        let mut split = SplitView {
+            fact,
+            fields: SmallVec::with_capacity(placed),
+            lengths: SmallVec::new(),
+        };
+        for segment in &self.segments {
+            let values = segment_values(segment.source, fact)?;
+            let mut offset = 0_usize;
+            for (index, field) in segment.fields.iter().enumerate() {
+                if split.fields.len() == placed {
+                    return Some(split);
+                }
+                let field = match field {
+                    SequenceField::Single => FieldRef::Single(values.get(offset)?),
+                    SequenceField::Multi => {
+                        let singles = segment.fields[index + 1..].len();
+                        let taken = match length(segment.source.slot(), index + 1) {
+                            Some(taken) => taken,
+                            None => values.len().checked_sub(offset + singles)?,
+                        };
+                        split.lengths.push(taken);
+                        FieldRef::Multi(values.get(offset..offset + taken)?)
+                    }
+                };
+                offset += match field {
+                    FieldRef::Single(_) => 1,
+                    FieldRef::Multi(values) => values.len(),
+                };
+                split.fields.push((field, OnceCell::new()));
+            }
+        }
+        Some(split)
     }
 
     /// Whether some split of `fact` passes every test of the plan.

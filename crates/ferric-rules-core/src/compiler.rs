@@ -5,6 +5,8 @@
 //! binding tests, and terminal nodes. Node sharing is achieved through canonical
 //! alpha path and positive join caching.
 
+use std::sync::Arc;
+
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 
@@ -12,11 +14,12 @@ use crate::alpha::{
     constant_test_count, AlphaEntryType, AlphaMemoryId, AlphaNetwork, ConstantTest,
     ConstantTestType, SlotIndex,
 };
-use crate::beta::{BetaNetwork, BetaNode, JoinTest, JoinTestType, RuleId, Salience};
+use crate::beta::{BetaNetwork, BetaNode, JoinTest, JoinTestType, MatchSearch, RuleId, Salience};
 use crate::binding::{VarId, VarMap};
 use crate::fact::FactBase;
 use crate::pattern_network::{PatternEntry, PatternNodeId, PatternPath};
-use crate::rete::{indexable_tests, ReteNetwork, RulePriming};
+use crate::pattern_walk::{OwnedExpression, PatternTest, PatternWalk, WalkOwner, WalkPlan};
+use crate::rete::{indexable_tests, ReteNetwork, RulePriming, UnmatchedFacts};
 use crate::sequence::SequencePattern;
 use crate::symbol::{Symbol, SymbolId};
 use crate::token::NodeId;
@@ -67,10 +70,20 @@ pub struct CompilablePattern {
     /// alpha path share a place, as old as the first of them whose path chooses
     /// no capture lengths.
     pub path: Option<PatternPath>,
+    /// Tests to run while a fact walks the nodes of `path`, instead of
+    /// `constant_tests` and those of the sequence plan. A pattern needs this if
+    /// one of them is an expression, or if it has a sequence plan and a test
+    /// here or on a variable of an earlier pattern can be an error.
+    pub walk: Option<Box<PatternWalk>>,
+    /// The rule's match-time conditions that a negated or existential pattern
+    /// evaluates on each match, after its comparisons with earlier variables.
+    /// Those of a positive pattern are predicates that follow it.
+    pub conditions: Vec<u32>,
 }
 
 /// A compilable conditional element in rule order.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // Short-lived, and mostly patterns.
 pub enum CompilableCondition {
     /// A single pattern CE (positive, not, or exists).
     Pattern(CompilablePattern),
@@ -169,6 +182,7 @@ pub enum CompileError {
 pub(crate) struct AlphaPathKey {
     pub(crate) entry_type: AlphaEntryType,
     pub(crate) tests: Vec<ConstantTest>,
+    pub(crate) walk: Option<Arc<WalkPlan>>,
 }
 
 /// Canonical key for positive join nodes, used for node sharing.
@@ -443,7 +457,9 @@ impl ReteCompiler {
         ) -> Result<(), CompileError> {
             match condition {
                 CompilableCondition::Pattern(pattern) => {
-                    for &(_, variable) in &pattern.variable_slots {
+                    let walked = pattern.walk.iter().flat_map(|walk| walk.expressions());
+                    let read = walked.flat_map(|expression| &expression.variables);
+                    for &(_, variable) in pattern.variable_slots.iter().chain(read) {
                         var_map
                             .get_or_create(variable)
                             .map_err(|_| CompileError::VarMapOverflow)?;
@@ -485,6 +501,7 @@ impl ReteCompiler {
         mut var_map: VarMap,
     ) -> (CompileResult, RulePriming) {
         let mut alpha_memories = Vec::new();
+        let mut unmatched = UnmatchedFacts::default();
         let mut scope = Scope::default();
         let mut current_parent = rete.beta.root_id();
         let first_new_beta_node = rete.beta.next_node_id();
@@ -504,11 +521,13 @@ impl ReteCompiler {
                     current_parent = self.compile_pattern(
                         rete,
                         fact_base,
+                        rule_id,
                         current_parent,
                         pattern,
                         &mut var_map,
                         &mut scope,
                         &mut alpha_memories,
+                        &mut unmatched,
                     );
                 }
                 CompilableCondition::Predicate {
@@ -533,6 +552,7 @@ impl ReteCompiler {
                         &mut var_map,
                         &scope,
                         &mut alpha_memories,
+                        &mut unmatched,
                         false,
                     );
                 }
@@ -559,7 +579,7 @@ impl ReteCompiler {
                 _ => Vec::new(),
             })
         } else {
-            RulePriming::frontier(first_new_beta_node)
+            RulePriming::frontier(first_new_beta_node, unmatched)
         };
 
         let result = CompileResult {
@@ -680,16 +700,12 @@ impl ReteCompiler {
 
     fn validate_pattern_tests(pattern: &CompilablePattern) -> Result<(), CompileError> {
         Self::validate_alpha_test_count(&pattern.constant_tests)?;
+        Self::validate_walk(pattern)?;
         if let Some(path) = &pattern.path {
             if !path.orders_captures_of(pattern.sequence.as_ref()) {
-                return Err(CompileError::Validation(vec![PatternValidationError::new(
-                    PatternViolation::UnsupportedNestingCombination {
-                        description: "pattern path orders a capture that the pattern lacks"
-                            .to_string(),
-                    },
-                    None,
-                    ValidationStage::ReteCompilation,
-                )]));
+                return Err(Self::unsupported_pattern(
+                    "pattern path orders a capture that the pattern lacks",
+                ));
             }
         }
         if let Some(sequence) = &pattern.sequence {
@@ -724,14 +740,70 @@ impl ReteCompiler {
                 Ok(())
             });
             if let Err(description) = validation {
-                return Err(CompileError::Validation(vec![PatternValidationError::new(
-                    PatternViolation::UnsupportedNestingCombination { description },
-                    None,
-                    ValidationStage::ReteCompilation,
-                )]));
+                return Err(Self::unsupported_pattern(&description));
             }
         }
         Ok(())
+    }
+
+    fn validate_walk(pattern: &CompilablePattern) -> Result<(), CompileError> {
+        let positive = !pattern.negated && !pattern.exists;
+        if positive && !pattern.conditions.is_empty() {
+            return Err(Self::unsupported_pattern(
+                "a positive pattern cannot have match-time conditions",
+            ));
+        }
+        let Some(walk) = &pattern.walk else {
+            if pattern.sequence.is_some() && !pattern.conditions.is_empty() {
+                return Err(Self::unsupported_pattern(
+                    "match-time conditions on a sequence pattern need its walk",
+                ));
+            }
+            return Ok(());
+        };
+        let nodes = pattern.path.as_ref().map(|path| path.nodes.len());
+        let plan = pattern.sequence.as_ref();
+        if nodes != Some(walk.tests.len())
+            || !pattern.constant_tests.is_empty()
+            || plan.is_some_and(|plan| !plan.tests.is_empty())
+        {
+            return Err(Self::unsupported_pattern(
+                "a walked pattern has all its tests at the nodes of its path",
+            ));
+        }
+        let constants: Vec<ConstantTest> = walk
+            .all_tests()
+            .filter_map(|test| match test {
+                PatternTest::Constant(test) => Some(test.clone()),
+                PatternTest::Expression(_) => None,
+            })
+            .collect();
+        Self::check_limit(
+            "alpha tests",
+            constant_test_count(&constants).saturating_add(walk.expressions().count()),
+            MAX_ALPHA_TESTS,
+        )?;
+        if let Some(plan) = plan {
+            // The plan checks tests on its own logical fields.
+            let checked = SequencePattern {
+                segments: plan.segments.clone(),
+                tests: constants,
+            };
+            checked
+                .validate()
+                .map_err(|description| Self::unsupported_pattern(&description))?;
+        }
+        Ok(())
+    }
+
+    fn unsupported_pattern(description: &str) -> CompileError {
+        CompileError::Validation(vec![PatternValidationError::new(
+            PatternViolation::UnsupportedNestingCombination {
+                description: description.to_owned(),
+            },
+            None,
+            ValidationStage::ReteCompilation,
+        )])
     }
 
     fn validate_alpha_test_count(tests: &[ConstantTest]) -> Result<(), CompileError> {
@@ -754,14 +826,9 @@ impl ReteCompiler {
                 ConstantTestType::OrderedFieldCount { .. } | ConstantTestType::Sequence(_)
                     if nested =>
                 {
-                    return Err(CompileError::Validation(vec![PatternValidationError::new(
-                        PatternViolation::UnsupportedNestingCombination {
-                            description: "field disjunction contains a whole-fact constraint"
-                                .to_string(),
-                        },
-                        None,
-                        ValidationStage::ReteCompilation,
-                    )]));
+                    return Err(Self::unsupported_pattern(
+                        "field disjunction contains a whole-fact constraint",
+                    ));
                 }
                 _ => {}
             }
@@ -888,12 +955,14 @@ impl ReteCompiler {
     }
 
     /// Ensure an alpha path exists for a pattern, reusing cached paths when
-    /// possible. A new path's memory is filled from the current facts.
+    /// possible. A new path's memory is filled from the current facts, but for
+    /// what the host has to evaluate or hear of.
     fn ensure_alpha_path(
         &mut self,
         alpha: &mut AlphaNetwork,
         pattern: &CompilablePattern,
         fact_base: &FactBase,
+        unmatched: &mut UnmatchedFacts,
     ) -> AlphaMemoryId {
         let mut tests = pattern.constant_tests.clone();
         // Facts without a split that passes the plan's constants never
@@ -911,6 +980,7 @@ impl ReteCompiler {
         let key = AlphaPathKey {
             entry_type: pattern.entry_type.clone(),
             tests,
+            walk: None,
         };
 
         if let Some(&mem_id) = self.alpha_path_cache.get(&key) {
@@ -920,17 +990,71 @@ impl ReteCompiler {
         // Build the path: entry node → constant test chain → memory
         let entry_node = alpha.create_entry_node(pattern.entry_type.clone());
         let mut current_node = entry_node;
+        let mut test_nodes = Vec::with_capacity(key.tests.len());
 
         for test in &key.tests {
             current_node = alpha.create_constant_test_node(current_node, test.clone());
+            test_nodes.push(current_node);
         }
 
         let mem_id = alpha.create_memory(current_node);
         if !fact_base.is_empty() {
-            alpha.backfill_memory(mem_id, &key.entry_type, &key.tests, fact_base);
+            let errors = alpha.backfill_memory(mem_id, &key.entry_type, &key.tests, fact_base);
+            let errors = errors.into_iter();
+            unmatched
+                .errors
+                .extend(errors.map(|(fact, test)| (fact, test_nodes[test])));
         }
         self.alpha_path_cache.insert(key, mem_id);
         mem_id
+    }
+
+    /// The memory of a walked pattern that ends at `node`, which is new if no
+    /// rule has the same one. Priming the rule fills it.
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_walk(
+        &mut self,
+        rete: &mut ReteNetwork,
+        rule: RuleId,
+        pattern: &CompilablePattern,
+        walk: &PatternWalk,
+        node: PatternNodeId,
+        var_map: &VarMap,
+        unmatched: &mut UnmatchedFacts,
+    ) -> AlphaMemoryId {
+        let keys = pattern.path.as_ref().map_or(&[][..], |path| &path.nodes);
+        let path = &rete.beta.patterns.node(node).path;
+        let plan = WalkPlan::new(node, path, keys, walk, pattern.sequence.as_ref());
+        let key = AlphaPathKey {
+            entry_type: pattern.entry_type.clone(),
+            tests: Vec::new(),
+            walk: Some(Arc::new(plan)),
+        };
+        let memory = if let Some(&memory) = self.alpha_path_cache.get(&key) {
+            memory
+        } else {
+            let plan = key.walk.clone().expect("the key of a walk has its plan");
+            let memory = rete.alpha.create_walk(key.entry_type.clone(), plan);
+            unmatched.walks.push((key.entry_type.clone(), memory));
+            self.alpha_path_cache.insert(key, memory);
+            memory
+        };
+        let variable = |&(slot, symbol)| {
+            let variable = var_map
+                .lookup(symbol)
+                .expect("all rule variables must be prepared before node construction");
+            (slot, variable)
+        };
+        let expressions = walk
+            .expressions()
+            .map(|expression| OwnedExpression {
+                condition_index: expression.condition_index,
+                variables: expression.variables.iter().map(variable).collect(),
+            })
+            .collect();
+        rete.alpha
+            .add_walk_owner(memory, WalkOwner { rule, expressions });
+        memory
     }
 
     /// Ensure a positive join node exists for the given structure.
@@ -963,18 +1087,38 @@ impl ReteCompiler {
         join_id
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn compile_pattern(
         &mut self,
         rete: &mut ReteNetwork,
         fact_base: &FactBase,
+        rule_id: RuleId,
         current_parent: NodeId,
         pattern: &CompilablePattern,
         var_map: &mut VarMap,
         scope: &mut Scope,
         alpha_memories: &mut Vec<AlphaMemoryId>,
+        unmatched: &mut UnmatchedFacts,
     ) -> NodeId {
-        let alpha_mem = self.ensure_alpha_path(&mut rete.alpha, pattern, fact_base);
+        let placed = pattern.path.as_ref().map(|path| {
+            let joined: SmallVec<[_; 4]> = path
+                .variables
+                .iter()
+                .filter(|(variable, _)| {
+                    scope.bound.contains(*variable) || scope.facts.contains_key(variable)
+                })
+                .map(|&(_, field)| field)
+                .collect();
+            rete.beta
+                .patterns
+                .place_pattern(&pattern.entry_type, path, &joined)
+        });
+        let alpha_mem = match (&pattern.walk, placed) {
+            (Some(walk), Some(node)) => {
+                self.ensure_walk(rete, rule_id, pattern, walk, node, var_map, unmatched)
+            }
+            _ => self.ensure_alpha_path(&mut rete.alpha, pattern, fact_base, unmatched),
+        };
         alpha_memories.push(alpha_mem);
 
         let mut join_tests = SmallVec::<[JoinTest; 8]>::new();
@@ -1036,34 +1180,37 @@ impl ReteCompiler {
             }
         }
 
-        let patterns = &mut rete.beta.patterns;
-        let node = if let Some(path) = &pattern.path {
-            let joined: SmallVec<[_; 4]> = path
-                .variables
-                .iter()
-                .filter(|(variable, _)| {
-                    scope.bound.contains(*variable) || scope.facts.contains_key(variable)
-                })
-                .map(|&(_, field)| field)
-                .collect();
-            patterns.place_pattern(&pattern.entry_type, path, &joined)
-        } else {
-            patterns.default_node(alpha_mem)
-        };
+        let node = placed.unwrap_or_else(|| rete.beta.patterns.default_node(alpha_mem));
         let entry = PatternEntry::new(alpha_mem, node);
 
-        if pattern.negated {
-            let (neg_id, _beta_mem, _neg_mem) =
+        if pattern.negated || pattern.exists {
+            // The splits of a sequence pattern are searched one by one exactly if
+            // a walk has kept them.
+            let searches = if pattern.sequence.is_some() {
+                pattern.walk.is_some()
+            } else {
+                !pattern.conditions.is_empty()
+                    || join_tests.iter().any(|test| test.test_type.can_err())
+            };
+            let search = searches.then(|| MatchSearch {
+                conditions: pattern.conditions.iter().map(|&it| (rule_id, it)).collect(),
+                bindings: if pattern.conditions.is_empty() {
+                    Vec::new()
+                } else {
+                    binding_extractions.into_vec()
+                },
+            });
+            let tests = join_tests.into_vec();
+            let node = if pattern.negated {
                 rete.beta
-                    .create_negative_node(current_parent, entry, join_tests.into_vec());
-            rete.beta.set_sequence(neg_id, pattern.sequence.clone());
-            neg_id
-        } else if pattern.exists {
-            let (exists_id, _beta_mem, _exists_mem) =
-                rete.beta
-                    .create_exists_node(current_parent, entry, join_tests.into_vec());
-            rete.beta.set_sequence(exists_id, pattern.sequence.clone());
-            exists_id
+                    .create_negative_node(current_parent, entry, tests)
+                    .0
+            } else {
+                rete.beta.create_exists_node(current_parent, entry, tests).0
+            };
+            rete.beta.set_sequence(node, pattern.sequence.clone());
+            rete.beta.set_search(node, search);
+            node
         } else {
             scope.bound.extend(new_bindings);
             let join = self.ensure_join_node(
@@ -1092,6 +1239,7 @@ impl ReteCompiler {
         var_map: &mut VarMap,
         scope: &Scope,
         alpha_memories: &mut Vec<AlphaMemoryId>,
+        unmatched: &mut UnmatchedFacts,
         nested: bool,
     ) -> NodeId {
         debug_assert!(
@@ -1115,11 +1263,13 @@ impl ReteCompiler {
                     sub_parent = self.compile_pattern(
                         rete,
                         fact_base,
+                        rule_id,
                         sub_parent,
                         pattern,
                         var_map,
                         &mut sub_scope,
                         alpha_memories,
+                        unmatched,
                     );
                 }
                 CompilableCondition::Predicate {
@@ -1144,6 +1294,7 @@ impl ReteCompiler {
                         var_map,
                         &sub_scope,
                         alpha_memories,
+                        unmatched,
                         true,
                     );
                 }
@@ -1231,6 +1382,8 @@ mod tests {
                 negated: true,
                 exists: false,
                 path: None,
+                walk: None,
+                conditions: Vec::new(),
             }],
         };
 
@@ -1297,6 +1450,8 @@ mod tests {
                 negated: false,
                 exists: false,
                 path: None,
+                walk: None,
+                conditions: Vec::new(),
             }],
         };
         let result = compiler
@@ -1358,6 +1513,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let rule = CompilableRule {
@@ -1409,6 +1566,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let rule = CompilableRule {
@@ -1448,6 +1607,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let rule = CompilableRule {
@@ -1495,6 +1656,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let pattern2 = CompilablePattern {
@@ -1507,6 +1670,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let rule = CompilableRule {
@@ -1550,6 +1715,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let pattern2 = CompilablePattern {
@@ -1562,6 +1729,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let rule = CompilableRule {
@@ -1595,6 +1764,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         // Compile first rule
@@ -1643,6 +1814,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let pattern2 = CompilablePattern {
@@ -1655,6 +1828,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         // Compile first rule
@@ -1704,6 +1879,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
         let pattern2 = CompilablePattern {
             fact_variable: None,
@@ -1715,6 +1892,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let rule_id1 = compiler.allocate_rule_id();
@@ -1792,6 +1971,8 @@ mod tests {
                 negated: false,
                 exists: false,
                 path: None,
+                walk: None,
+                conditions: Vec::new(),
             }],
         };
 
@@ -1808,6 +1989,8 @@ mod tests {
                 negated: false,
                 exists: false,
                 path: None,
+                walk: None,
+                conditions: Vec::new(),
             }],
         };
 
@@ -1846,6 +2029,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let rule_id = compiler.allocate_rule_id();
@@ -1979,6 +2164,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let rule = CompilableRule {
@@ -2020,6 +2207,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let rule = CompilableRule {
@@ -2059,6 +2248,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let pattern2 = CompilablePattern {
@@ -2071,6 +2262,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let pattern3 = CompilablePattern {
@@ -2083,6 +2276,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let rule = CompilableRule {
@@ -2125,6 +2320,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         // Compile first rule
@@ -2178,6 +2375,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let pattern2 = CompilablePattern {
@@ -2193,6 +2392,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let rule = CompilableRule {
@@ -2247,6 +2448,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let negated_pattern = CompilablePattern {
@@ -2259,6 +2462,8 @@ mod tests {
             negated: true,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let rule = CompilableRule {
@@ -2308,6 +2513,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let pattern2 = CompilablePattern {
@@ -2320,6 +2527,8 @@ mod tests {
             negated: true,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let rule = CompilableRule {
@@ -2370,6 +2579,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let pattern2 = CompilablePattern {
@@ -2382,6 +2593,8 @@ mod tests {
             negated: false,
             exists: true,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let rule = CompilableRule {
@@ -2428,6 +2641,8 @@ mod tests {
             negated: true,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
         let pattern2 = CompilablePattern {
             fact_variable: None,
@@ -2439,6 +2654,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
         let rule = CompilableRule {
             rule_id,
@@ -2480,6 +2697,8 @@ mod tests {
             negated: false,
             exists: true,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
         let pattern2 = CompilablePattern {
             fact_variable: None,
@@ -2491,6 +2710,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
         let rule = CompilableRule {
             rule_id,
@@ -2532,6 +2753,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
         let ncc_sub_1 = CompilablePattern {
             fact_variable: None,
@@ -2543,6 +2766,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
         let ncc_sub_2 = CompilablePattern {
             fact_variable: None,
@@ -2554,6 +2779,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let conditions = vec![
@@ -2610,6 +2837,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let result = compiler
@@ -2667,6 +2896,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let plan = compiler
@@ -2763,6 +2994,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let ncc_negated = CompilablePattern {
@@ -2775,6 +3008,8 @@ mod tests {
             negated: true,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         // Should succeed: NCC([item, neg(checked)]) is the forall(item, checked) desugaring.
@@ -2813,6 +3048,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let mut rule_compiler = ReteCompiler::new();
@@ -2875,6 +3112,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
         let pattern_2 = CompilablePattern {
             fact_variable: None,
@@ -2886,6 +3125,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         };
 
         let mut rule_compiler = ReteCompiler::new();
@@ -2990,6 +3231,8 @@ mod tests {
             negated: false,
             exists: false,
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         }
     }
 
@@ -3212,6 +3455,8 @@ mod tests {
                         negated: false,
                         exists: false,
                         path: None,
+                        walk: None,
+                        conditions: Vec::new(),
                     }
                 })
                 .collect();
@@ -3270,6 +3515,8 @@ mod tests {
                 negated: false,
                 exists: false,
                 path: None,
+                walk: None,
+                conditions: Vec::new(),
             }],
         };
         let result_a = compiler
@@ -3302,6 +3549,8 @@ mod tests {
                     negated: false,
                     exists: false,
                     path: None,
+                    walk: None,
+                    conditions: Vec::new(),
                 },
                 CompilablePattern {
                     fact_variable: None,
@@ -3313,6 +3562,8 @@ mod tests {
                     negated: false,
                     exists: false,
                     path: None,
+                    walk: None,
+                    conditions: Vec::new(),
                 },
             ],
         };

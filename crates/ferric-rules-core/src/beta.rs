@@ -81,6 +81,14 @@ pub enum JoinTestType {
     Compare(Comparison),
 }
 
+impl JoinTestType {
+    /// Whether the test is an error for some values.
+    #[must_use]
+    pub fn can_err(self) -> bool {
+        matches!(self, Self::Compare(comparison) if comparison.can_err())
+    }
+}
+
 /// Unique identifier for a beta memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -382,6 +390,22 @@ impl BetaMemory {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RuleId(pub u32);
 
+/// How a negative or exists node finds matches if a test on them can be an error
+/// or needs the host.
+///
+/// Such a node works as CLIPS does: it evaluates one match after another until
+/// one decides, keeps that one alone, and goes on from there when its fact is
+/// retracted. A test that CLIPS does not reach is not evaluated. Other nodes
+/// record every match, which gives the same result for tests that only compare.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MatchSearch {
+    /// The rule's match-time conditions to evaluate after the join tests.
+    pub conditions: Vec<(RuleId, u32)>,
+    /// The variables that the pattern binds for these conditions.
+    pub bindings: Vec<(SlotIndex, VarId)>,
+}
+
 /// A node in the beta network.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -441,6 +465,7 @@ pub enum BetaNode {
         pattern: PatternNodeId,
         tests: Arc<[JoinTest]>,
         sequence: Option<Arc<SequencePattern>>,
+        search: Option<Arc<MatchSearch>>,
         memory: BetaMemoryId,
         neg_memory: NegativeMemoryId,
         children: Arc<[NodeId]>,
@@ -469,6 +494,7 @@ pub enum BetaNode {
         pattern: PatternNodeId,
         tests: Arc<[JoinTest]>,
         sequence: Option<Arc<SequencePattern>>,
+        search: Option<Arc<MatchSearch>>,
         memory: BetaMemoryId,
         exists_memory: ExistsMemoryId,
         children: Arc<[NodeId]>,
@@ -498,6 +524,15 @@ impl BetaNode {
             | Self::Ncc { parent, .. }
             | Self::NccPartner { parent, .. }
             | Self::Exists { parent, .. } => Some(*parent),
+        }
+    }
+
+    /// How a negated or existential node looks for one match at a time, if it
+    /// does.
+    pub(crate) fn search(&self) -> Option<&Arc<MatchSearch>> {
+        match self {
+            Self::Negative { search, .. } | Self::Exists { search, .. } => search.as_ref(),
+            _ => None,
         }
     }
 }
@@ -750,6 +785,27 @@ impl BetaNetwork {
         alpha_ids
     }
 
+    /// The rules that depend on some of the given nodes, by ID.
+    pub(crate) fn rules_below(&self, nodes: impl IntoIterator<Item = NodeId>) -> Vec<RuleId> {
+        let mut rules = Vec::new();
+        let mut visited = HashSet::default();
+        let mut pending: Vec<_> = nodes.into_iter().collect();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            match self.nodes.get(&id) {
+                Some(BetaNode::Terminal { rule, .. }) => rules.push(*rule),
+                Some(BetaNode::NccPartner { ncc_node, .. }) => pending.push(*ncc_node),
+                Some(node) => pending.extend(node.child_nodes().into_iter().flat_map(|it| &**it)),
+                None => {}
+            }
+        }
+        rules.sort_unstable_by_key(|rule| rule.0);
+        rules.dedup();
+        rules
+    }
+
     /// Update the compacted alpha memory references and the pattern nodes that
     /// enter the surviving nodes.
     pub(crate) fn remap_alpha_memories(&mut self, mapping: &[Option<AlphaMemoryId>]) {
@@ -867,6 +923,16 @@ impl BetaNetwork {
         variable
     }
 
+    /// Let a new negative or exists node look for one match at a time.
+    pub(crate) fn set_search(&mut self, node: NodeId, new: Option<MatchSearch>) {
+        match self.nodes.get_mut(&node) {
+            Some(BetaNode::Negative { search, .. } | BetaNode::Exists { search, .. }) => {
+                *search = new.map(Arc::new);
+            }
+            _ => panic!("only negative and exists nodes search for a match"),
+        }
+    }
+
     /// Create a predicate node as a child of the given parent.
     ///
     /// Returns the new node and its pass-through beta memory.
@@ -964,6 +1030,7 @@ impl BetaNetwork {
             pattern,
             tests: tests.into(),
             sequence: None,
+            search: None,
             memory: memory_id,
             neg_memory: neg_memory_id,
             children: Arc::from([]),
@@ -1283,6 +1350,7 @@ impl BetaNetwork {
             pattern,
             tests: tests.into(),
             sequence: None,
+            search: None,
             memory: memory_id,
             exists_memory: exists_memory_id,
             children: Arc::from([]),

@@ -1,0 +1,17 @@
+build
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item b)
+   Problem resides in field #1
+      Of pattern #1 in rule built
+
+go on
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item c)
+   Problem resides in field #1
+      Of pattern #1 in rule built
+
+[PRCCODE4] Execution halted during the actions of defrule build.

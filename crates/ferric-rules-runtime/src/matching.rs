@@ -8,14 +8,14 @@
 //! (`allow_engine_effects` is off).
 
 use ferric_rules_core::{
-    AtomKey, ExpressionKey, ExpressionToken, FactAddress, FactBase, FactId, MatchHost,
-    NetworkDrive, PredicateMatch, ReteNetwork,
+    AtomKey, ComparisonError, ExpressionKey, ExpressionToken, FactAddress, FactBase, FactId,
+    MatchHost, NetworkDrive, PredicateMatch, ReteNetwork, TestOutcome,
 };
 use ferric_rules_core::{RuleId, Token};
 
 use crate::actions::{self, ActionError, CompiledTestCondition};
 use crate::engine::{rule_index_get, Engine};
-use crate::evaluator::{has_specialized_parser, is_builtin_callable, RuntimeExpr};
+use crate::evaluator::{has_specialized_parser, is_builtin_callable, EvalError, RuntimeExpr};
 use crate::fact_address::make_fact_address;
 use crate::modules::ModuleId;
 use crate::qualified_name::parse_qualified_name;
@@ -53,8 +53,24 @@ impl MatchHost for EngineHost<'_> {
         )
     }
 
-    fn test(&mut self, candidate: PredicateMatch<'_>) -> bool {
-        self.0.evaluate_match_condition(&candidate)
+    fn test(&mut self, candidate: PredicateMatch<'_>) -> TestOutcome {
+        match self.0.evaluate_match_condition(&candidate) {
+            Ok(passed) => passed.into(),
+            Err(error) => {
+                self.0.report_condition_error(&[candidate.rule], error);
+                TestOutcome::Error
+            }
+        }
+    }
+
+    fn comparison_error(&mut self, error: ComparisonError, rules: &[RuleId]) {
+        let error = EvalError::TypeError {
+            function: error.function.to_owned(),
+            expected: "INTEGER or FLOAT".to_owned(),
+            actual: error.actual.to_owned(),
+            span: None,
+        };
+        self.0.report_condition_error(rules, error.into());
     }
 
     fn test_identity(&self, rule: RuleId, condition_indices: &[u32]) -> Option<ExpressionKey> {
@@ -186,44 +202,70 @@ impl Engine {
         )));
     }
 
+    /// Record an error in a condition of `rules`. As in CLIPS, it also ends the
+    /// execution that has led to the match; see [`Engine::halted_by_condition`].
+    #[cold]
+    fn report_condition_error(&mut self, rules: &[RuleId], error: ActionError) {
+        let mut names: Vec<_> = rules
+            .iter()
+            .filter_map(|&rule| Some(rule_index_get(&self.rule_info, rule)?.name.clone()))
+            .collect();
+        // The variants of a rule with `or` have one name.
+        names.dedup();
+        ferric_event!(
+            warn,
+            rules = ?names,
+            error = %error,
+            "match_condition_eval_error"
+        );
+        self.action_diagnostics.push(ActionError::Condition {
+            rules: names,
+            error: Box::new(error),
+        });
+        self.halted_by_condition = true;
+    }
+
     /// Whether a partial match passes a test CE or another match-time
-    /// condition. An evaluation error is recorded and does not match.
-    fn evaluate_match_condition(&mut self, candidate: &PredicateMatch<'_>) -> bool {
+    /// condition.
+    fn evaluate_match_condition(
+        &mut self,
+        candidate: &PredicateMatch<'_>,
+    ) -> Result<bool, ActionError> {
         let rule = candidate.rule;
         let condition_index = candidate.condition_index as usize;
+        let invariant = |message: String| {
+            ActionError::EvalError(format!("internal invariant violation: {message}"))
+        };
         let Some(info) = rule_index_get(&self.rule_info, rule).cloned() else {
-            self.report_invariant_violation(&format!(
+            return Err(invariant(format!(
                 "predicate for rule {rule:?} has no executable metadata"
-            ));
-            return false;
+            )));
         };
         let Some(condition) = info.test_conditions.get(condition_index) else {
-            self.action_diagnostics.push(ActionError::EvalError(format!(
+            return Err(ActionError::EvalError(format!(
                 "rule `{}` references missing match condition {condition_index}",
                 info.name
             )));
-            return false;
         };
         let Some(current_module) = rule_index_get(&self.rule_modules, rule).copied() else {
-            self.report_invariant_violation(&format!(
+            return Err(invariant(format!(
                 "predicate for rule {rule:?} has no module metadata"
-            ));
-            return false;
+            )));
         };
         // A predicate sees only the facts already matched at its position.
         // Later pattern addresses remain unbound in this private token copy.
         // The graph retains its original pass-through bindings. Conditions
         // that cannot read an address skip the copy entirely.
         let mut bound_token: Option<Token> = None;
-        if info.condition_reads_fact_addresses(
-            condition_index,
-            &self.symbol_table,
-            self.config.string_encoding,
-        ) {
-            let facts = self
-                .rete
-                .token_store
-                .collect_all_facts(candidate.parent_token);
+        let matched = candidate.parent_token.filter(|_| {
+            info.condition_reads_fact_addresses(
+                condition_index,
+                &self.symbol_table,
+                self.config.string_encoding,
+            )
+        });
+        if let Some(matched) = matched {
+            let facts = self.rete.token_store.collect_all_facts(matched);
             actions::bind_fact_addresses(
                 bound_token.insert(candidate.token.clone()),
                 info.as_ref(),
@@ -236,30 +278,15 @@ impl Engine {
                 self.fact_index_starts_at_zero,
             );
         }
-        let evaluation = {
-            let mut context = actions::ActionExecutionContext {
-                engine: self,
-                current_module,
-            };
-            actions::evaluate_test_condition(
-                bound_token.as_ref().unwrap_or(candidate.token),
-                info.as_ref(),
-                condition,
-                &mut context,
-            )
+        let mut context = actions::ActionExecutionContext {
+            engine: self,
+            current_module,
         };
-        match evaluation {
-            Ok(passed) => passed,
-            Err(error) => {
-                ferric_event!(
-                    warn,
-                    rule = %info.name,
-                    error = %error,
-                    "match_condition_eval_error"
-                );
-                self.action_diagnostics.push(error);
-                false
-            }
-        }
+        actions::evaluate_test_condition(
+            bound_token.as_ref().unwrap_or(candidate.token),
+            info.as_ref(),
+            condition,
+            &mut context,
+        )
     }
 }

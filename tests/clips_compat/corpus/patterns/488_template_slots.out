@@ -1,0 +1,19 @@
+last 2
+item y
+first 1
+a 1
+m y
+c 2
+m no
+m x
+c 2
+last 3
+item x
+first no
+a no
+last no
+a 4
+forward ()x(no y)
+forward (x no)y()
+backward y
+done

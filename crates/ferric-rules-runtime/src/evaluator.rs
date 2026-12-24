@@ -48,9 +48,9 @@ impl std::fmt::Display for SourceSpan {
     }
 }
 
-/// Format an optional source span for error messages.
-fn format_span(span: Option<&SourceSpan>) -> String {
-    span.map_or_else(|| "unknown location".to_string(), ToString::to_string)
+/// The place of an error for the end of its message, if it is known.
+fn at_span(span: Option<&SourceSpan>) -> String {
+    span.map_or_else(String::new, |span| format!(" at {span}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -61,13 +61,13 @@ fn format_span(span: Option<&SourceSpan>) -> String {
 #[derive(Clone, Debug, thiserror::Error)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum EvalError {
-    #[error("unknown function `{name}` at {}", format_span(.span.as_ref()))]
+    #[error("unknown function `{name}`{}", at_span(.span.as_ref()))]
     UnknownFunction {
         name: String,
         span: Option<SourceSpan>,
     },
 
-    #[error("wrong number of arguments for `{name}`: expected {expected}, got {actual} at {}", format_span(.span.as_ref()))]
+    #[error("wrong number of arguments for `{name}`: expected {expected}, got {actual}{}", at_span(.span.as_ref()))]
     ArityMismatch {
         name: String,
         expected: String,
@@ -75,7 +75,7 @@ pub enum EvalError {
         span: Option<SourceSpan>,
     },
 
-    #[error("type error in `{function}`: expected {expected}, got {actual} at {}", format_span(.span.as_ref()))]
+    #[error("type error in `{function}`: expected {expected}, got {actual}{}", at_span(.span.as_ref()))]
     TypeError {
         function: String,
         expected: String,
@@ -83,25 +83,25 @@ pub enum EvalError {
         span: Option<SourceSpan>,
     },
 
-    #[error("unbound variable `?{name}` at {}", format_span(.span.as_ref()))]
+    #[error("unbound variable `?{name}`{}", at_span(.span.as_ref()))]
     UnboundVariable {
         name: String,
         span: Option<SourceSpan>,
     },
 
-    #[error("unbound global variable `?*{name}*` at {}", format_span(.span.as_ref()))]
+    #[error("unbound global variable `?*{name}*`{}", at_span(.span.as_ref()))]
     UnboundGlobal {
         name: String,
         span: Option<SourceSpan>,
     },
 
-    #[error("division by zero in `{function}` at {}", format_span(.span.as_ref()))]
+    #[error("division by zero in `{function}`{}", at_span(.span.as_ref()))]
     DivisionByZero {
         function: String,
         span: Option<SourceSpan>,
     },
 
-    #[error("recursion limit exceeded for `{name}` (depth {depth}) at {}", format_span(.span.as_ref()))]
+    #[error("recursion limit exceeded for `{name}` (depth {depth}){}", at_span(.span.as_ref()))]
     RecursionLimit {
         name: String,
         depth: usize,
@@ -111,21 +111,21 @@ pub enum EvalError {
     #[error("expression nesting limit exceeded (limit {limit})")]
     ExpressionNestingLimit { limit: usize },
 
-    #[error("action iteration limit exceeded in `{function}` (limit {limit}) at {}", format_span(.span.as_ref()))]
+    #[error("action iteration limit exceeded in `{function}` (limit {limit}){}", at_span(.span.as_ref()))]
     ActionIterationLimit {
         function: String,
         limit: usize,
         span: Option<SourceSpan>,
     },
 
-    #[error("no applicable method for `{name}` with argument types ({actual_types}) at {}", format_span(.span.as_ref()))]
+    #[error("no applicable method for `{name}` with argument types ({actual_types}){}", at_span(.span.as_ref()))]
     NoApplicableMethod {
         name: String,
         actual_types: String,
         span: Option<SourceSpan>,
     },
 
-    #[error("not visible: `{name}` ({construct_type} defined in module `{owning_module}`) is not accessible from module `{from_module}` at {}", format_span(.span.as_ref()))]
+    #[error("not visible: `{name}` ({construct_type} defined in module `{owning_module}`) is not accessible from module `{from_module}`{}", at_span(.span.as_ref()))]
     NotVisible {
         name: String,
         construct_type: String,
@@ -134,51 +134,57 @@ pub enum EvalError {
         span: Option<SourceSpan>,
     },
 
-    #[error("`return` is not valid outside a callable at {}", format_span(.span.as_ref()))]
+    #[error("`return` is not valid outside a callable{}", at_span(.span.as_ref()))]
     ReturnOutsideCallable { span: Option<SourceSpan> },
 
     /// Internal non-local control signal. Callable boundaries consume this
     /// variant, and the public evaluator converts an escaped signal into
     /// [`EvalError::ReturnOutsideCallable`].
     #[doc(hidden)]
-    #[error("internal return control escaped its callable at {}", format_span(.span.as_ref()))]
+    #[error("internal return control escaped its callable{}", at_span(.span.as_ref()))]
     ReturnControl {
         value: Value,
         span: Option<SourceSpan>,
     },
 
-    #[error("unsupported operation `{operation}`: {reason} at {}", format_span(.span.as_ref()))]
+    #[error("unsupported operation `{operation}`: {reason}{}", at_span(.span.as_ref()))]
     UnsupportedOperation {
         operation: String,
         reason: String,
         span: Option<SourceSpan>,
     },
 
-    #[error("`break` is not valid outside a loop body at {}", format_span(.span.as_ref()))]
+    #[error("`break` is not valid outside a loop body{}", at_span(.span.as_ref()))]
     BreakOutsideLoop { span: Option<SourceSpan> },
 
     /// Internal non-local control signal consumed by the nearest loop body.
     #[doc(hidden)]
-    #[error("internal break control escaped its loop at {}", format_span(.span.as_ref()))]
+    #[error("internal break control escaped its loop{}", at_span(.span.as_ref()))]
     BreakControl { span: Option<SourceSpan> },
 
-    #[error("[EMATHFUN1] Domain error for {function} function at {}", format_span(.span.as_ref()))]
+    #[error("[EMATHFUN1] Domain error for {function} function{}", at_span(.span.as_ref()))]
     MathDomain {
         function: String,
         span: Option<SourceSpan>,
     },
 
-    #[error("[EMATHFUN2] Argument overflow for {function} function at {}", format_span(.span.as_ref()))]
+    #[error("[EMATHFUN2] Argument overflow for {function} function{}", at_span(.span.as_ref()))]
     MathOverflow {
         function: String,
         span: Option<SourceSpan>,
     },
 
-    #[error("[EMATHFUN3] Singularity at asymptote in {function} function at {}", format_span(.span.as_ref()))]
+    #[error("[EMATHFUN3] Singularity at asymptote in {function} function{}", at_span(.span.as_ref()))]
     MathSingularity {
         function: String,
         span: Option<SourceSpan>,
     },
+
+    /// An effect made the engine match a condition that could not be evaluated,
+    /// which ends the actions around the effect. The error of the condition is
+    /// a diagnostic of its own.
+    #[error("execution stopped because a condition could not be evaluated")]
+    HaltedByCondition,
 }
 
 // ---------------------------------------------------------------------------
@@ -879,6 +885,7 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
             ..
         } => {
             let cond_value = eval_inner(ctx, condition)?;
+            check_halt(ctx)?;
             let branch = if is_truthy(&cond_value, &ctx.engine.symbol_table) {
                 then_branch
             } else {
@@ -893,7 +900,8 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
         } => {
             loop {
                 let cond_value = eval_inner(ctx, condition)?;
-                if !is_truthy(&cond_value, &ctx.engine.symbol_table) {
+                check_halt(ctx)?;
+                if !is_truthy(&cond_value, &ctx.engine.symbol_table) || is_cut_short(ctx) {
                     break;
                 }
                 consume_action_loop_iteration(&ctx.engine.config, "while", span.clone())?;
@@ -949,7 +957,8 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
                 ctx.engine.config.string_encoding,
             );
 
-            if start_int > end_int {
+            check_halt(ctx)?;
+            if start_int > end_int || is_cut_short(ctx) {
                 return Ok(false_val);
             }
 
@@ -1129,6 +1138,7 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
             ..
         } => {
             let disc_value = eval_inner(ctx, expr)?;
+            check_halt(ctx)?;
             // Find matching case (equality comparison)
             for (test_val_expr, case_body) in cases {
                 let test_value = eval_inner(ctx, test_val_expr)?;
@@ -1156,6 +1166,22 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
     }
 }
 
+/// Stop a sequence of effects after one of them has led to a condition that
+/// could not be evaluated.
+pub(crate) fn check_halt(ctx: &EvalContext<'_>) -> Result<(), EvalError> {
+    if ctx.engine.halted_by_condition && ctx.allow_engine_effects {
+        return Err(EvalError::HaltedByCondition);
+    }
+    Ok(())
+}
+
+/// Whether `ctx` evaluates a condition after another one could not be. CLIPS
+/// goes on matching then, but calls of deffunctions and generic functions,
+/// queries and longer sequences return FALSE at once.
+fn is_cut_short(ctx: &EvalContext<'_>) -> bool {
+    ctx.engine.halted_by_condition && !ctx.allow_engine_effects
+}
+
 /// Evaluate a structured body while preserving non-local control signals.
 fn eval_sequence(
     ctx: &mut EvalContext<'_>,
@@ -1165,6 +1191,9 @@ fn eval_sequence(
         &mut ctx.engine.symbol_table,
         ctx.engine.config.string_encoding,
     );
+    if body.len() > 1 && is_cut_short(ctx) {
+        return Ok(result);
+    }
     for (source, compiled) in body {
         result = if let Some(expression) = compiled {
             eval_inner(ctx, expression)?
@@ -1173,6 +1202,7 @@ fn eval_sequence(
                 from_action_expr(source, &mut ctx.engine.symbol_table, &ctx.engine.config)?;
             eval_inner(ctx, &expression)?
         };
+        check_halt(ctx)?;
     }
     Ok(result)
 }
@@ -1495,6 +1525,9 @@ fn run_fact_query(
         ctx.engine.config.string_encoding,
     );
     while let Some(candidate) = cursor.next(ctx.engine, name)? {
+        if is_cut_short(ctx) {
+            break;
+        }
         frame.select(candidate);
         let matches = frame.evaluate(ctx, |ctx| {
             let value = eval_inner(ctx, predicate)?;
@@ -1771,7 +1804,10 @@ fn execute_callable_exprs(
     );
     for body_expr in body_exprs {
         match eval_inner(ctx, body_expr) {
-            Ok(value) => result = value,
+            Ok(value) => {
+                result = value;
+                check_halt(ctx)?;
+            }
             Err(EvalError::ReturnControl { value, .. }) => return Ok(value),
             Err(EvalError::BreakControl { span }) => {
                 return Err(EvalError::BreakOutsideLoop { span })
@@ -1827,6 +1863,9 @@ fn dispatch_user_function_inner(
 ) -> Result<Value, EvalError> {
     let span_ref = span.as_ref();
     let max_call_depth = ctx.engine.config.effective_max_call_depth();
+    if ctx.engine.halted_by_condition {
+        return Ok(boolean(ctx, false));
+    }
 
     // Check recursion limit before doing anything else.
     if ctx.call_depth >= max_call_depth {
@@ -2230,6 +2269,9 @@ fn dispatch_generic(
     args: &[RuntimeExpr],
     span: Option<SourceSpan>,
 ) -> Result<Value, EvalError> {
+    if ctx.engine.halted_by_condition {
+        return Ok(boolean(ctx, false));
+    }
     let arg_values = eval_args(ctx, args)?;
     // Argument effects may legally replace a generic's methods before it is
     // executing. Selection observes the current definition after those effects.
@@ -3631,8 +3673,12 @@ fn dispatch_builtin(
                 &mut ctx.engine.symbol_table,
                 ctx.engine.config.string_encoding,
             );
+            if is_cut_short(ctx) {
+                return Ok(result);
+            }
             for arg in args {
                 result = eval_inner(ctx, arg)?;
+                check_halt(ctx)?;
             }
             Ok(result)
         }
@@ -7084,6 +7130,10 @@ fn print_arguments(
 ) -> Result<(), EvalError> {
     for expr in args {
         let value = eval_inner(ctx, expr)?;
+        check_halt(ctx)?;
+        if is_cut_short(ctx) {
+            break;
+        }
         let mut output = String::new();
         crate::value_print::append_printout_value(&value, &ctx.engine.symbol_table, &mut output);
         // Queue each completed argument before evaluating the next one, so
@@ -11938,7 +11988,7 @@ mod tests {
             span: None,
         };
         let msg = format!("{err}");
-        assert!(msg.contains("unknown location"));
+        assert_eq!(msg, "unbound variable `?x`");
     }
 
     #[test]

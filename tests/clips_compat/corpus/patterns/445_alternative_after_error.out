@@ -1,0 +1,21 @@
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[DRIVE1] This error occurred in the join network
+   Problem resides in associated join
+      Of pattern #2 in rule joined
+
+[ARGACCES5] Function + expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item b)
+   Problem resides in field #1
+      Of pattern #1 in rule sum
+
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item b)
+   Problem resides in field #1
+      Of pattern #1 in rule plain
+
+untouched

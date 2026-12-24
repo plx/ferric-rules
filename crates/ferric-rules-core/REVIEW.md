@@ -46,12 +46,22 @@ regressions, and they rarely show up in a small test.
     changes how FLOATs round;
   - every function but `eq` is true for NaN;
   - `NotEqual` is not `!Equal`: a call that is an error, such as a sum with a
-    non-numeric operand, fails both, and so do `Void` operands;
-  - at a negative node an error is a match (`rete/negated_pattern.rs`), as CLIPS
-    has it. The live node and the snapshot validation must agree on that.
+    non-numeric operand, is `TestOutcome::Error` for both, and `Void` operands
+    fail both.
 
   `field_comparison_tests.rs` in the runtime compares every lowered shape with
   the evaluator. A new shape belongs there.
+
+- **An error is not a test that fails.** A test that can be an error is
+  evaluated when CLIPS evaluates it, and its error reaches the host once:
+  - A path that asks only whether a match `passed()` drops the error. It is right
+    for a test without `can_err()`, and for facts that were tested before.
+  - An index, a reordered test or a test that is skipped must not hide an error
+    of an earlier test. `indexable_tests` therefore stops at the first test that
+    can be one, and a pattern whose tests depend on their order is walked
+    (`pattern_walk.rs`).
+  - What an error decides depends on the condition and on what led to it. Only
+    `rete/search.rs` decides that for negated and existential nodes.
 
 - **Scoping in negated groups.** Variables bound only inside `not` / `exists` /
   NCC subnetworks must not become visible to later patterns. Only the positive

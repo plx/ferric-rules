@@ -167,11 +167,8 @@ func TestCancelableRunPreservesDiagnosticsAcrossChunks(t *testing.T) {
 			(initial-fact)
 			=>
 			(assert (candidate 1))
+			(build "(defrule bad-match (candidate ?value&:(/ 1 0)) => (assert (must-not-fire)))")
 			(assert (position 0)))
-		(defrule bad-match
-			(candidate ?value&:(/ 1 0))
-			=>
-			(assert (must-not-fire)))
 		(defrule advance
 			?current <- (position ?n&:(< ?n 100))
 			=>

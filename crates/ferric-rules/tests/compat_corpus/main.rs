@@ -137,6 +137,7 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
         b"[EXPRNPSR3] ",
         b"[PRCDRPSR2] ",
         b"[PRNTUTIL2] ",
+        b"[FACTMCH1] ",
         b"[DRIVE1] ",
     ];
     let bytes: Vec<u8> = bytes
@@ -161,7 +162,8 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
         let (printed, diagnostic) = line.split_at(diagnostic_offset(line).unwrap_or(line.len()));
         output.extend_from_slice(printed);
         if !diagnostic.is_empty() {
-            in_location = diagnostic.starts_with(b"[DRIVE1] ");
+            in_location =
+                diagnostic.starts_with(b"[FACTMCH1] ") || diagnostic.starts_with(b"[DRIVE1] ");
             diagnostics.push(diagnostic.to_vec());
         }
     }
@@ -277,6 +279,7 @@ fn diagnostic_offset(line: &[u8]) -> Option<usize> {
         b"[GENRCEXE4] ",
         b"[GLOBLDEF1] ",
         b"[INSFUN3] ",
+        b"[FACTMCH1] ",
         b"[DRIVE1] ",
     ];
     line.iter().enumerate().find_map(|(offset, &byte)| {
@@ -1103,10 +1106,14 @@ fn run_error_split_covers_the_location_of_a_condition_error() {
     let output =
         b"feed\n[ARGACCES5] Function progn$ expected argument #1 to be of type multifield\n\n\
         [DRIVE1] This error occurred in the join network\n   Problem resides in associated join\n\
-        \x20     Of pattern #1 in rule looped\n\n   indented\n";
+        \x20     Of pattern #1 in rule looped\n\n   indented\n\
+        [ARGACCES5] Function > expected argument #1 to be of type integer or float\n\n\
+        [FACTMCH1] This error occurred in the fact pattern network\n\
+        \x20  Currently active fact: (item b)\n   Problem resides in field #1\n\
+        \x20     Of pattern #1 in rule looped\n\nfed\n";
     let (output, diagnostics) = split_diagnostics(output);
-    assert_eq!(output, b"feed\n   indented\n");
-    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(output, b"feed\n   indented\nfed\n");
+    assert_eq!(diagnostics.len(), 4);
 }
 
 #[test]

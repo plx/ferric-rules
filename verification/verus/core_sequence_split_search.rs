@@ -216,7 +216,7 @@ pub open spec fn all_single_from(fs: Seq<Field>, from: int) -> bool {
 
 /// Events emitted by `place(seg, field, offset, extra, checked)` from a
 /// split holding `fields` and `lengths`; follows the loop of
-/// crates/ferric-rules-core/src/sequence.rs:462 `place`, one recursive step
+/// crates/ferric-rules-core/src/sequence.rs:522 `place`, one recursive step
 /// per loop iteration.
 pub open spec fn spec_place(
     segs: Seq<Seq<Field>>,

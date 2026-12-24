@@ -504,7 +504,7 @@ impl<K> OrderedSetModel<K> {
         &&& it.remaining > 0 ==> it.front == Some(s[lo]) && it.back == Some(s[hi - 1])
     }
 
-    /// Models the loop of crates/ferric-rules-core/src/ordered_set.rs:240
+    /// Models the loop of crates/ferric-rules-core/src/ordered_set.rs:250
     /// `Deserialize::deserialize`: `None` is the "duplicate ordered
     /// membership" error.
     pub open spec fn insert_all(self, values: Seq<K>) -> Option<Self>

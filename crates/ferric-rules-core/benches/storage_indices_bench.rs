@@ -212,6 +212,8 @@ fn bench_compiler_bound_var_cycle(c: &mut Criterion) {
             exists: false,
             negated_variable_slots: Vec::new(),
             path: None,
+            walk: None,
+            conditions: Vec::new(),
         }));
     }
 
@@ -233,6 +235,8 @@ fn bench_compiler_bound_var_cycle(c: &mut Criterion) {
                 exists: false,
                 negated_variable_slots: Vec::new(),
                 path: None,
+                walk: None,
+                conditions: Vec::new(),
             }),
             CompilableCondition::Pattern(CompilablePattern {
                 fact_variable: None,
@@ -249,6 +253,8 @@ fn bench_compiler_bound_var_cycle(c: &mut Criterion) {
                 exists: false,
                 negated_variable_slots: Vec::new(),
                 path: None,
+                walk: None,
+                conditions: Vec::new(),
             }),
             CompilableCondition::Pattern(CompilablePattern {
                 fact_variable: None,
@@ -265,6 +271,8 @@ fn bench_compiler_bound_var_cycle(c: &mut Criterion) {
                 exists: false,
                 negated_variable_slots: Vec::new(),
                 path: None,
+                walk: None,
+                conditions: Vec::new(),
             }),
         ]),
     );
@@ -345,6 +353,8 @@ fn bench_compiler_validation_symbol_slot_cycle(c: &mut Criterion) {
         exists: false,
         negated_variable_slots: Vec::new(),
         path: None,
+        walk: None,
+        conditions: Vec::new(),
     })];
 
     c.bench_function("compiler_validation_symbol_slot_cycle", |b| {

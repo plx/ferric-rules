@@ -51,6 +51,10 @@ pub struct ExistsMemory {
         serde(with = "crate::serde_helpers::fx_hash_map_of_fx_hash_set")
     )]
     pub(crate) fact_to_parents: HashMap<FactId, HashSet<TokenId>>,
+    /// Parent token → chronology of attachment to its supporting fact, at a node
+    /// that searches for one match.
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
+    pub(crate) support_order: HashMap<TokenId, u64>,
 }
 
 impl ExistsMemory {
@@ -62,7 +66,27 @@ impl ExistsMemory {
             support: HashMap::default(),
             satisfied: HashMap::default(),
             fact_to_parents: HashMap::default(),
+            support_order: HashMap::default(),
         }
+    }
+
+    /// Let `fact_id` alone support a parent token, attached to it at `order`.
+    pub(crate) fn set_support(&mut self, parent: TokenId, fact_id: FactId, order: u64) {
+        self.remove_all_support(parent);
+        self.add_support(parent, fact_id);
+        self.support_order.insert(parent, order);
+    }
+
+    pub(crate) fn support_order(&self, parent: TokenId) -> Option<u64> {
+        self.support_order.get(&parent).copied()
+    }
+
+    pub(crate) fn support_orders(&self) -> impl Iterator<Item = &u64> {
+        self.support_order.values()
+    }
+
+    pub(crate) fn support_orders_mut(&mut self) -> impl Iterator<Item = &mut u64> {
+        self.support_order.values_mut()
     }
 
     /// Add a fact as support for a parent token.
@@ -90,6 +114,7 @@ impl ExistsMemory {
             was_removed = facts.remove(&fact_id);
             if facts.is_empty() {
                 self.support.remove(&parent_token_id);
+                self.support_order.remove(&parent_token_id);
             }
         }
 
@@ -150,8 +175,12 @@ impl ExistsMemory {
     pub fn remove_parent_token(&mut self, parent_token_id: TokenId) {
         // Remove from satisfied
         self.satisfied.remove(&parent_token_id);
+        self.remove_all_support(parent_token_id);
+    }
 
-        // Remove from support (and clean up reverse index)
+    fn remove_all_support(&mut self, parent_token_id: TokenId) {
+        self.support_order.remove(&parent_token_id);
+        // Clean up the reverse index too.
         if let Some(facts) = self.support.remove(&parent_token_id) {
             for fact_id in facts {
                 if let Some(parents) = self.fact_to_parents.get_mut(&fact_id) {
@@ -169,6 +198,7 @@ impl ExistsMemory {
         self.support.clear();
         self.satisfied.clear();
         self.fact_to_parents.clear();
+        self.support_order.clear();
     }
 
     /// Check if the exists memory has no entries.
@@ -218,6 +248,14 @@ impl ExistsMemory {
                     self.id
                 );
             }
+        }
+
+        for parent in self.support_order.keys() {
+            crate::snapshot::require!(
+                self.support.contains_key(parent),
+                "ExistsMemory {:?}: token {parent:?} has a chronology but no support",
+                self.id
+            );
         }
 
         // Check 2: satisfied tokens should have non-empty support

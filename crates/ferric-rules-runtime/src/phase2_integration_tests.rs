@@ -219,6 +219,8 @@ mod tests {
                 negated: false,
                 exists: false,
                 path: None,
+                walk: None,
+                conditions: Vec::new(),
             }],
         };
 

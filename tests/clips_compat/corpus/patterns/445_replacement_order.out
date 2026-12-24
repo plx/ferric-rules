@@ -1,0 +1,17 @@
+every 4
+after 4
+none 4
+every 5
+after 5
+none 5
+some 2
+every 6
+after 6
+none 6
+retract 4
+some 3
+retract 5
+some 4
+retract 6
+none after
+none

@@ -130,6 +130,16 @@ impl<K: Copy + Eq + Hash> OrderedSet<K> {
         }
     }
 
+    /// The member that was inserted after `key`.
+    pub(crate) fn after(&self, key: &K) -> Option<K> {
+        if self.entries.capacity() == 0 {
+            self.last
+                .filter(|last| self.first.as_ref() == Some(key) && last != key)
+        } else {
+            self.entries.get(key)?.next
+        }
+    }
+
     pub(crate) fn len(&self) -> usize {
         if self.entries.capacity() == 0 {
             usize::from(self.first.is_some()) + usize::from(self.first != self.last)

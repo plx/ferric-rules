@@ -60,8 +60,10 @@ updating it, is a finding.
   engine must already be in the state a condition may observe: an asserted fact
   is in the fact base, a retracted one is not, a new rule's metadata is
   registered, and reset has reinitialized globals and focus. A condition never
-  starts another drive. Per-candidate predicate error state resets for each
-  candidate.
+  starts another drive. An error in a condition is recorded with its rules and
+  sets `halted_by_condition` until the host call or the top-level command is
+  over; it is never the `Err` of a host call. A new evaluation loop or callable
+  body checks for it with `check_halt`.
 - **In-use holds and scope unwinding.**
   - Holds and scopes are opened through the closure helpers
     (`with_active_facts`, `with_active_expressions`, `with_active_callable`,

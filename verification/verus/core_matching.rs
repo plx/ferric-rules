@@ -20,9 +20,7 @@
 //!   `inv`, any join tests and any bindings, `collect_candidate_facts`
 //!   (index path or scan, threshold 16) followed by `evaluate_join` keeps
 //!   exactly the facts, in the same order, that `evaluate_join` keeps from a
-//!   full scan. `theorem_negated_candidates_then_residual_equals_scan` is the
-//!   same for a negative node, where a join test that is an error matches
-//!   (`evaluate_negated_join`).
+//!   full scan.
 //! * `AlphaNetwork` (`theorem_assert_fact_keeps_reverse_index_exact`,
 //!   `theorem_retract_fact_removes_everywhere`): the `fact_to_memories`
 //!   reverse index stays exact — a memory holds a fact iff the index records
@@ -83,9 +81,9 @@
 //!   `Void` and flat multifields of atoms. Instance names, fact addresses and
 //!   external addresses behave like symbols for keys and join equality and
 //!   are not modelled separately.
-//! * Join tests other than `Equal` are uninterpreted predicates, for their
-//!   result and for being an error: the candidate theorems hold whatever they
-//!   compute. Their value semantics are checked by Kani in crates/ferric-rules-core/src/rete/kani_proofs.rs.
+//! * Join tests other than `Equal` are an uninterpreted predicate: the
+//!   candidate theorem holds whatever they compute. Their value semantics
+//!   are checked by Kani in crates/ferric-rules-core/src/rete/kani_proofs.rs.
 //! * Candidate collection is modelled for the scalar (non-sequence) index
 //!   path; for sequence plans only the selector/placement correspondence is
 //!   modelled (`place_segment`/`place_all` describe where each logical field
@@ -97,15 +95,11 @@
 //!   an uninterpreted `split_value(fact, split, logical field)` and takes
 //!   selector soundness (`selector_sound`) as a hypothesis; the selector
 //!   theorems establish it for the placement model only, so the link to
-//!   the production split search is by the citations, not by proof. It does
-//!   not cover the errors that match a negated pattern.
+//!   the production split search is by the citations, not by proof.
 //! * A `ValueRef` in a `BindingSet` is abstracted to a `u64` token (the set
 //!   only stores, copies and returns values); the production `extend_from`
 //!   iterates with `enumerate`, the model with an index over the same
 //!   positions.
-//! * `BindingSet` holds rule variables only. The fact addresses that
-//!   production keeps beside them, under the `VarId`s from
-//!   `VarId::FIRST_FACT_ADDRESS` on, are not modelled.
 //!
 //! Known gaps: `request_index` is proved under the precondition that every
 //! memory fact is in the fact base (a fact missing from it would be left out
@@ -158,7 +152,7 @@ pub open spec fn atom_key(v: Val) -> Option<Key> {
     }
 }
 
-/// Models crates/ferric-rules-core/src/rete.rs:3404 `values_join_eq`. Same-type atoms compare by content
+/// Models crates/ferric-rules-core/src/rete.rs:3631 `values_join_eq`. Same-type atoms compare by content
 /// (floats by bits), multifields element-wise (`Value::structural_eq`),
 /// `Void` is incomparable, and every other pair is unequal.
 pub open spec fn join_eq(a: Val, b: Val) -> Option<bool> {
@@ -263,7 +257,7 @@ pub open spec fn bucket(facts: Seq<int>, slot: int, key: Key) -> Seq<int> {
     facts.filter(|f: int| key_at(f, slot) == Some(key))
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:272 `lookup_by_slot`: `None` when the slot or key has no
+/// Models crates/ferric-rules-core/src/alpha.rs:373 `lookup_by_slot`: `None` when the slot or key has no
 /// entry.
 pub open spec fn lookup_by_slot(m: AlphaMem, slot: int, key: Key) -> Option<Seq<int>> {
     if m.index.contains_key(slot) && m.index[slot].contains_key(key) {
@@ -326,7 +320,7 @@ pub open spec fn index_add(index: Index, slot: int, key: Key, f: int) -> Index {
     index.insert(slot, keys.insert(key, oset_insert(set, f).0))
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:323 `remove_from_slot_index`.
+/// Models crates/ferric-rules-core/src/alpha.rs:427 `remove_from_slot_index`.
 pub open spec fn remove_from_slot_index(index: Index, slot: int, key: Key, f: int) -> Index {
     if index.contains_key(slot) {
         let key_map = index[slot];
@@ -350,7 +344,7 @@ pub open spec fn remove_from_slot_index(index: Index, slot: int, key: Key, f: in
     }
 }
 
-/// The `for &slot in &self.indexed_slots` loop of crates/ferric-rules-core/src/alpha.rs:180 `insert`, after
+/// The `for &slot in &self.indexed_slots` loop of crates/ferric-rules-core/src/alpha.rs:252 `insert`, after
 /// its first `n` iterations.
 pub open spec fn insert_loop(index: Index, slots: Seq<int>, f: int, n: nat) -> Index
     decreases n,
@@ -367,7 +361,7 @@ pub open spec fn insert_loop(index: Index, slots: Seq<int>, f: int, n: nat) -> I
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:180 `AlphaMemory::insert`.
+/// Models crates/ferric-rules-core/src/alpha.rs:252 `AlphaMemory::insert`.
 pub open spec fn insert(m: AlphaMem, f: int) -> AlphaMem {
     let (facts, added) = oset_insert(m.facts, f);
     if !added {
@@ -377,7 +371,7 @@ pub open spec fn insert(m: AlphaMem, f: int) -> AlphaMem {
     }
 }
 
-/// The `for &slot in &self.indexed_slots` loop of crates/ferric-rules-core/src/alpha.rs:204 `remove`.
+/// The `for &slot in &self.indexed_slots` loop of crates/ferric-rules-core/src/alpha.rs:276 `remove`.
 pub open spec fn remove_loop(index: Index, slots: Seq<int>, f: int, n: nat) -> Index
     decreases n,
 {
@@ -393,7 +387,7 @@ pub open spec fn remove_loop(index: Index, slots: Seq<int>, f: int, n: nat) -> I
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:204 `AlphaMemory::remove`.
+/// Models crates/ferric-rules-core/src/alpha.rs:276 `AlphaMemory::remove`.
 pub open spec fn remove(m: AlphaMem, f: int) -> AlphaMem {
     let (facts, removed) = oset_remove(m.facts, f);
     if !removed {
@@ -403,7 +397,7 @@ pub open spec fn remove(m: AlphaMem, f: int) -> AlphaMem {
     }
 }
 
-/// The backfill loop of crates/ferric-rules-core/src/alpha.rs:223 `request_index` over the first `n`
+/// The backfill loop of crates/ferric-rules-core/src/alpha.rs:324 `request_index` over the first `n`
 /// facts; `in_base` models `fact_base.get(fact_id).is_some()`.
 pub open spec fn backfill_loop(
     index: Index,
@@ -430,7 +424,7 @@ pub open spec fn backfill_loop(
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:223 `AlphaMemory::request_index`.
+/// Models crates/ferric-rules-core/src/alpha.rs:324 `AlphaMemory::request_index`.
 pub open spec fn request_index(m: AlphaMem, slot: int, in_base: Set<int>) -> AlphaMem {
     if m.indexed.contains(slot) {
         m
@@ -443,7 +437,7 @@ pub open spec fn request_index(m: AlphaMem, slot: int, in_base: Set<int>) -> Alp
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:281 `AlphaMemory::clear`: facts and indices are dropped,
+/// Models crates/ferric-rules-core/src/alpha.rs:382 `AlphaMemory::clear`: facts and indices are dropped,
 /// the indexed slots are kept.
 pub open spec fn clear(m: AlphaMem) -> AlphaMem {
     AlphaMem { facts: Seq::empty(), index: Map::empty(), ..m }
@@ -896,7 +890,7 @@ pub proof fn lemma_backfill_loop(
 // Invariant preservation
 // ===========================================================================
 
-/// Models crates/ferric-rules-core/src/alpha.rs:167 `AlphaMemory::new`.
+/// Models crates/ferric-rules-core/src/alpha.rs:238 `AlphaMemory::new`.
 pub open spec fn new_memory() -> AlphaMem {
     AlphaMem { facts: Seq::empty(), index: Map::empty(), indexed: Seq::empty() }
 }
@@ -1005,7 +999,7 @@ pub proof fn lemma_request_index_inv(m: AlphaMem, slot: int, in_base: Set<int>)
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:252 `request_index_empty`, whose `assert!` panics on a
+/// Models crates/ferric-rules-core/src/alpha.rs:353 `request_index_empty`, whose `assert!` panics on a
 /// non-empty memory; the model therefore takes that as a precondition.
 pub open spec fn request_index_empty(m: AlphaMem, slot: int) -> AlphaMem
     recommends
@@ -1238,10 +1232,10 @@ pub uninterp spec fn passes(f: int, test: int) -> bool;
 /// The entry type of a fact (crates/ferric-rules-core/src/alpha.rs:611-614).
 pub uninterp spec fn entry_of(f: int) -> int;
 
-/// Nodes are created parent-first (crates/ferric-rules-core/src/alpha.rs:492
+/// Nodes are created parent-first (crates/ferric-rules-core/src/alpha.rs:621
 /// `create_constant_test_node` gives the new child the next id,
 /// `nodes.len()`, and only appends that id to the parent's children), and
-/// crates/ferric-rules-core/src/alpha.rs:389 `retain_memories` renumbers
+/// crates/ferric-rules-core/src/alpha.rs:509 `retain_memories` renumbers
 /// the kept nodes in their original order, so every child id exceeds its
 /// parent's. Assumed here (a precondition of the network theorems), not
 /// proved: snapshot restore is not modelled.
@@ -1909,6 +1903,16 @@ pub struct JoinTest {
 
 pub uninterp spec fn other_test_holds(code: int, fact_value: Val, bound: Val) -> bool;
 
+pub uninterp spec fn other_test_can_err(code: int) -> bool;
+
+/// Models crates/ferric-rules-core/src/beta.rs `JoinTestType::can_err`.
+pub open spec fn can_err(ty: TestTy) -> bool {
+    match ty {
+        TestTy::Equal => false,
+        TestTy::Other(code) => other_test_can_err(code),
+    }
+}
+
 /// Models crates/ferric-rules-core/src/binding.rs:202 `BindingSet::get` on the binding vector.
 pub open spec fn binding_get(b: Seq<Option<Val>>, var: int) -> Option<Val> {
     if 0 <= var < b.len() {
@@ -1918,8 +1922,8 @@ pub open spec fn binding_get(b: Seq<Option<Val>>, var: int) -> Option<Val> {
     }
 }
 
-/// One iteration of the loop of crates/ferric-rules-core/src/rete.rs:3205 `evaluate_join_fields` with
-/// `field = |slot| get_slot_value(fact, slot)` (crates/ferric-rules-core/src/rete.rs:3196
+/// One iteration of the loop of crates/ferric-rules-core/src/rete.rs:3395 `evaluate_join_fields` with
+/// `field = |slot| get_slot_value(fact, slot)` (crates/ferric-rules-core/src/rete.rs:3380
 /// `evaluate_join`).
 pub open spec fn test_passes(f: int, b: Seq<Option<Val>>, t: JoinTest) -> bool {
     match field(f, t.slot) {
@@ -1934,7 +1938,7 @@ pub open spec fn test_passes(f: int, b: Seq<Option<Val>>, t: JoinTest) -> bool {
     }
 }
 
-/// The loop of crates/ferric-rules-core/src/rete.rs:3205 `evaluate_join_fields` from test `i` on: the
+/// The loop of crates/ferric-rules-core/src/rete.rs:3395 `evaluate_join_fields` from test `i` on: the
 /// first failing test returns `false`.
 pub open spec fn evaluate_join_from(f: int, b: Seq<Option<Val>>, tests: Seq<JoinTest>, i: int) -> bool
     decreases tests.len() - i,
@@ -1952,51 +1956,9 @@ pub open spec fn evaluate_join(f: int, b: Seq<Option<Val>>, tests: Seq<JoinTest>
     evaluate_join_from(f, b, tests, 0)
 }
 
-/// Whether a test that does not pass is an error.
-pub uninterp spec fn other_test_is_error(code: int, fact_value: Val, bound: Val) -> bool;
-
-/// Models crates/ferric-rules-core/src/rete/negated_pattern.rs:157 `evaluate_test` returning
-/// `Outcome::Error`, for a test that does not pass.
-pub open spec fn test_is_error(f: int, b: Seq<Option<Val>>, t: JoinTest) -> bool {
-    match (field(f, t.slot), binding_get(b, t.var), t.ty) {
-        (Some(fact_value), Some(bound), TestTy::Other(code)) => other_test_is_error(
-            code,
-            fact_value,
-            bound,
-        ),
-        _ => false,
-    }
-}
-
-/// The loop of crates/ferric-rules-core/src/rete/negated_pattern.rs:133 `all_until_error` from test `i`
-/// on, where `error` says whether a test before it was an error.
-pub open spec fn negated_join_from(
-    f: int,
-    b: Seq<Option<Val>>,
-    tests: Seq<JoinTest>,
-    i: int,
-    error: bool,
-) -> bool
-    decreases tests.len() - i,
-{
-    if i >= tests.len() || i < 0 {
-        true
-    } else if error && !(tests[i].ty is Equal) {
-        negated_join_from(f, b, tests, i + 1, error)
-    } else if test_passes(f, b, tests[i]) {
-        negated_join_from(f, b, tests, i + 1, error)
-    } else {
-        test_is_error(f, b, tests[i]) && negated_join_from(f, b, tests, i + 1, true)
-    }
-}
-
-/// Models crates/ferric-rules-core/src/rete/negated_pattern.rs:90 `evaluate_negated_join`.
-pub open spec fn evaluate_negated_join(f: int, b: Seq<Option<Val>>, tests: Seq<JoinTest>) -> bool {
-    negated_join_from(f, b, tests, 0, false)
-}
-
-/// The first item of crates/ferric-rules-core/src/rete.rs:3239 `indexable_tests(tests, None)`, the only
-/// one `collect_candidate_facts` consumes: the first plain `Equal` test.
+/// The first item of crates/ferric-rules-core/src/rete.rs:3443 `indexable_tests(tests, None)`, the only
+/// one `collect_candidate_facts` consumes: the first plain `Equal` test, unless
+/// a test that can be an error comes before it.
 pub open spec fn first_indexable(tests: Seq<JoinTest>, i: int) -> Option<(int, int)>
     decreases tests.len() - i,
 {
@@ -2004,6 +1966,8 @@ pub open spec fn first_indexable(tests: Seq<JoinTest>, i: int) -> Option<(int, i
         None
     } else if tests[i].ty is Equal {
         Some((tests[i].slot, tests[i].var))
+    } else if can_err(tests[i].ty) {
+        None
     } else {
         first_indexable(tests, i + 1)
     }
@@ -2014,7 +1978,7 @@ pub open spec fn index_scan_threshold() -> int {
     16
 }
 
-/// The indexed branch of crates/ferric-rules-core/src/rete.rs:3143 `collect_candidate_facts`; `None`
+/// The indexed branch of crates/ferric-rules-core/src/rete.rs:3327 `collect_candidate_facts`; `None`
 /// means control falls through to the full scan.
 pub open spec fn indexed_candidates(
     m: AlphaMem,
@@ -2046,7 +2010,7 @@ pub open spec fn indexed_candidates(
     }
 }
 
-/// Models crates/ferric-rules-core/src/rete.rs:3143 `collect_candidate_facts` (with the index tests from
+/// Models crates/ferric-rules-core/src/rete.rs:3327 `collect_candidate_facts` (with the index tests from
 /// `indexable_tests(tests, None)`).
 pub open spec fn collect_candidate_facts(
     m: AlphaMem,
@@ -2099,31 +2063,8 @@ pub proof fn lemma_evaluate_join_implies_each(
     }
 }
 
-/// A fact that matches a negated join passes its equality tests.
-pub proof fn lemma_negated_join_implies_each_equality(
-    f: int,
-    b: Seq<Option<Val>>,
-    tests: Seq<JoinTest>,
-    i: int,
-    error: bool,
-    j: int,
-)
-    requires
-        0 <= i <= j < tests.len(),
-        tests[j].ty is Equal,
-        negated_join_from(f, b, tests, i, error),
-    ensures
-        test_passes(f, b, tests[j]),
-    decreases j - i,
-{
-    if i < j {
-        let passed = (error && !(tests[i].ty is Equal)) || test_passes(f, b, tests[i]);
-        lemma_negated_join_implies_each_equality(f, b, tests, i + 1, error || !passed, j);
-    }
-}
-
-/// A fact passing an `Equal` test whose bound value has a key has exactly that
-/// key at the slot of the test.
+/// A fact passing every join test has, at the slot of an `Equal` test whose
+/// bound value has a key, exactly that key.
 pub proof fn lemma_passing_fact_has_index_key(
     f: int,
     b: Seq<Option<Val>>,
@@ -2136,31 +2077,35 @@ pub proof fn lemma_passing_fact_has_index_key(
         tests[j].ty is Equal,
         binding_get(b, tests[j].var) is Some,
         atom_key(binding_get(b, tests[j].var).unwrap()) == Some(key),
-        test_passes(f, b, tests[j]),
+        evaluate_join(f, b, tests),
     ensures
         key_at(f, tests[j].slot) == Some(key),
 {
+    lemma_evaluate_join_implies_each(f, b, tests, 0, j);
     let fact_value = field(f, tests[j].slot).unwrap();
     lemma_join_eq_implies_same_key(fact_value, binding_get(b, tests[j].var).unwrap());
 }
 
-/// Filtering the candidates by a predicate that implies the equality tests
-/// yields exactly the facts, in the same order, that filtering the whole memory
-/// would.
-pub proof fn lemma_candidates_then_filter_equals_scan(
+/// Main theorem (crates/ferric-rules-core/src/rete.rs:2059 `left_activate`, crates/ferric-rules-core/src/rete.rs:2096
+/// `negative_left_activate`, crates/ferric-rules-core/src/rete.rs:2910 `exists_left_activate` and the
+/// snapshot validators all collect candidates with `collect_candidate_facts`
+/// and then keep the facts passing every join test): filtering the
+/// candidates by the join tests yields exactly the facts — in the same
+/// order — that filtering the whole memory would, whether or not the index
+/// path is taken, for any number of facts.
+pub proof fn theorem_candidates_then_residual_equals_scan(
     m: AlphaMem,
     tests: Seq<JoinTest>,
     b: Seq<Option<Val>>,
-    pass: spec_fn(int) -> bool,
 )
     requires
         inv(m),
-        forall|f: int, j: int|
-            0 <= j < tests.len() && tests[j].ty is Equal && #[trigger] pass(f)
-                ==> #[trigger] test_passes(f, b, tests[j]),
     ensures
-        collect_candidate_facts(m, first_indexable(tests, 0), b).filter(pass) == m.facts.filter(pass),
+        collect_candidate_facts(m, first_indexable(tests, 0), b).filter(
+            |f: int| evaluate_join(f, b, tests),
+        ) == m.facts.filter(|f: int| evaluate_join(f, b, tests)),
 {
+    let pass = |f: int| evaluate_join(f, b, tests);
     let first = first_indexable(tests, 0);
     if indexed_candidates(m, first, b) is Some {
         lemma_first_indexable_is_an_equal_test(tests, 0);
@@ -2183,58 +2128,6 @@ pub proof fn lemma_candidates_then_filter_equals_scan(
         }
         lemma_filter_ext(m.facts, |f: int| has_key(f) && pass(f), pass);
     }
-}
-
-/// Main theorem (crates/ferric-rules-core/src/rete.rs:1908 `left_activate`,
-/// crates/ferric-rules-core/src/rete.rs:2733 `exists_left_activate` and the
-/// snapshot validators collect candidates with `collect_candidate_facts`
-/// and then keep the facts passing every join test): filtering the
-/// candidates by the join tests yields exactly the facts — in the same
-/// order — that filtering the whole memory would, whether or not the index
-/// path is taken, for any number of facts.
-pub proof fn theorem_candidates_then_residual_equals_scan(
-    m: AlphaMem,
-    tests: Seq<JoinTest>,
-    b: Seq<Option<Val>>,
-)
-    requires
-        inv(m),
-    ensures
-        collect_candidate_facts(m, first_indexable(tests, 0), b).filter(
-            |f: int| evaluate_join(f, b, tests),
-        ) == m.facts.filter(|f: int| evaluate_join(f, b, tests)),
-{
-    let pass = |f: int| evaluate_join(f, b, tests);
-    assert forall|f: int, j: int|
-        0 <= j < tests.len() && tests[j].ty is Equal && #[trigger] pass(f)
-            implies #[trigger] test_passes(f, b, tests[j]) by {
-        lemma_evaluate_join_implies_each(f, b, tests, 0, j);
-    }
-    lemma_candidates_then_filter_equals_scan(m, tests, b, pass);
-}
-
-/// The same for crates/ferric-rules-core/src/rete.rs:1945 `negative_left_activate` and the snapshot
-/// validator of negative nodes, which keep the facts that match the negated
-/// join.
-pub proof fn theorem_negated_candidates_then_residual_equals_scan(
-    m: AlphaMem,
-    tests: Seq<JoinTest>,
-    b: Seq<Option<Val>>,
-)
-    requires
-        inv(m),
-    ensures
-        collect_candidate_facts(m, first_indexable(tests, 0), b).filter(
-            |f: int| evaluate_negated_join(f, b, tests),
-        ) == m.facts.filter(|f: int| evaluate_negated_join(f, b, tests)),
-{
-    let pass = |f: int| evaluate_negated_join(f, b, tests);
-    assert forall|f: int, j: int|
-        0 <= j < tests.len() && tests[j].ty is Equal && #[trigger] pass(f)
-            implies #[trigger] test_passes(f, b, tests[j]) by {
-        lemma_negated_join_implies_each_equality(f, b, tests, 0, false, j);
-    }
-    lemma_candidates_then_filter_equals_scan(m, tests, b, pass);
 }
 
 // ===========================================================================
@@ -2517,7 +2410,7 @@ pub uninterp spec fn split_value(f: int, split: int, logical: int) -> Option<Val
 /// The number of splits the search can visit for fact `f`.
 pub uninterp spec fn split_count(f: int) -> nat;
 
-/// One join test against a split (crates/ferric-rules-core/src/rete.rs:3205
+/// One join test against a split (crates/ferric-rules-core/src/rete.rs:3395
 /// `evaluate_join_fields` with `field = |slot| split.get(slot)`).
 pub open spec fn split_test_passes(f: int, split: int, b: Seq<Option<Val>>, t: JoinTest) -> bool {
     match split_value(f, split, t.slot) {
@@ -2558,10 +2451,11 @@ pub open spec fn pattern_matches(f: int, b: Seq<Option<Val>>, tests: Seq<JoinTes
     exists|split: int| 0 <= split < split_count(f) && #[trigger] split_join_from(f, split, b, tests, 0)
 }
 
-/// The first item of crates/ferric-rules-core/src/rete.rs:3239
+/// The first item of crates/ferric-rules-core/src/rete.rs:3443
 /// `indexable_tests(tests, Some(plan))`: the first `Equal` test whose
 /// logical field has a physical selector (`selector`, standing for
-/// `SequencePattern::physical_selector`), mapped to that selector.
+/// `SequencePattern::physical_selector`), mapped to that selector. No test that
+/// can be an error comes before it.
 pub open spec fn first_indexable_with_plan(
     tests: Seq<JoinTest>,
     selector: spec_fn(int) -> Option<int>,
@@ -2573,6 +2467,8 @@ pub open spec fn first_indexable_with_plan(
         None
     } else if tests[i].ty is Equal && selector(tests[i].slot) is Some {
         Some((selector(tests[i].slot)->Some_0, tests[i].var))
+    } else if can_err(tests[i].ty) {
+        None
     } else {
         first_indexable_with_plan(tests, selector, i + 1)
     }
@@ -2639,7 +2535,7 @@ pub proof fn lemma_split_join_implies_each(
 }
 
 /// Candidate collection for a join with a sequence plan
-/// (crates/ferric-rules-core/src/rete.rs:1908 `left_activate` calls
+/// (crates/ferric-rules-core/src/rete.rs:2059 `left_activate` calls
 /// `collect_candidate_facts` with `indexable_tests(tests, plan)` and then
 /// keeps the facts some split of which passes every join test): if the
 /// physical selectors are sound, filtering the candidates by
