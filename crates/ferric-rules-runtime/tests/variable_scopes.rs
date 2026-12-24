@@ -318,6 +318,32 @@ fn a_variable_name_may_contain_several_colons() {
     }
 }
 
+/// The calls that no native test replaces are checked in quantified patterns too.
+#[test]
+fn calls_in_quantified_patterns_read_only_bound_variables() {
+    for constraint in [
+        "?a&:(> (* ?a 2) ?b)",
+        "=(* ?b 2)",
+        "?a&~:(> ?a ?b)",
+        "~=(* ?b 2)",
+        "1|=(* ?b 2)",
+    ] {
+        for condition in [
+            format!("(not (g {constraint}))"),
+            format!("(exists (g {constraint}))"),
+            format!("(forall (f ?c) (g {constraint}))"),
+            format!("(forall (f ?c) (h ?c) (g {constraint}))"),
+            format!("(not (and (f ?c) (not (g {constraint}))))"),
+        ] {
+            rejected(
+                &format!("(defrule r (e) {condition} =>)"),
+                "[ANALYSIS4] rule `r` variable ?b is ",
+            );
+            accepted(&format!("(defrule r (e ?b) {condition} =>)"));
+        }
+    }
+}
+
 #[test]
 fn conditions_read_only_what_an_earlier_condition_binds() {
     for (conditions, name) in [
