@@ -5338,8 +5338,9 @@ impl Engine {
     }
 
     /// Read an operand that needs no evaluator: a literal, a variable, or one
-    /// addition or subtraction of an INTEGER literal. Longer sums stay calls,
-    /// because folding their literals would change how FLOATs round.
+    /// addition or subtraction of an INTEGER literal, to a variable or to
+    /// another literal. Longer sums stay calls, because folding their literals
+    /// would change how FLOATs round.
     fn comparison_operand(expr: &SExpr) -> Option<ComparisonOperand> {
         if let Some(atom) = expr.as_atom() {
             return Some(match atom {
@@ -5368,6 +5369,14 @@ impl Engine {
             ("+", Atom::SingleVar(name), Atom::Integer(value))
             | ("+", Atom::Integer(value), Atom::SingleVar(name)) => (name, *value),
             ("-", Atom::SingleVar(name), Atom::Integer(value)) => (name, value.checked_neg()?),
+            (function @ ("+" | "-"), Atom::Integer(first), Atom::Integer(second)) => {
+                let value = if function == "+" {
+                    first.checked_add(*second)
+                } else {
+                    first.checked_sub(*second)
+                }?;
+                return Some(ComparisonOperand::Literal(LiteralKind::Integer(value)));
+            }
             _ => return None,
         };
         // `(+ ?x 0)` still rejects a value that is no number.
