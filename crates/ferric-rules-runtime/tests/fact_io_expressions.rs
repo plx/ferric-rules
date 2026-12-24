@@ -122,6 +122,37 @@ fn save_modes_and_selectors_use_module_visibility_and_fact_order() {
 }
 
 #[test]
+fn facts_of_relations_without_a_valid_qualified_name_belong_to_main() {
+    // CLIPS has no such names, but the host can use them. No module declares the
+    // relation.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("facts.fct");
+    let mut engine = Engine::with_rules("(defmodule A) (defmodule MAIN)").unwrap();
+    engine.assert_ordered("a::b::c", vec![1_i64]).unwrap();
+    engine.assert_ordered("::x", vec![2_i64]).unwrap();
+    engine.assert_ordered("y::", vec![3_i64]).unwrap();
+    let mut listed = |module: &str| {
+        engine
+            .eval_str(&format!("(set-current-module {module})"))
+            .unwrap();
+        engine.clear_output_channel("t");
+        engine.eval_str("(facts)").unwrap();
+        assert_eq!(
+            boolean(&mut engine, &format!("(save-facts {})", quoted(&path))),
+            "TRUE"
+        );
+        (
+            engine.get_output("t").unwrap_or_default().to_owned(),
+            std::fs::read_to_string(&path).unwrap(),
+        )
+    };
+    let (output, saved) = listed("MAIN");
+    assert!(output.contains("For a total of 4 facts."), "{output}");
+    assert_eq!(saved, "(initial-fact)\n(a::b::c 1)\n(::x 2)\n(y:: 3)\n");
+    assert_eq!(listed("A"), (String::new(), String::new()));
+}
+
+#[test]
 fn save_evaluates_filename_mode_open_and_selectors_in_reference_order() {
     let directory = tempfile::tempdir().unwrap();
     let absent = directory.path().join("absent/facts.fct");
