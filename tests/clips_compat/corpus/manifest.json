@@ -19803,6 +19803,22 @@
       "recoverable_introspection_notices": true
     },
     {
+      "path": "stdlib/546_failed_sequence_before_a_trace.clp",
+      "level": "boundary",
+      "covers": [
+        "expand$",
+        "defglobal",
+        "and",
+        "or",
+        "eq",
+        "defmethod",
+        "any-factp",
+        "predicate-constraint",
+        "test"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
       "path": "stdlib/546_failed_sequence.clp",
       "level": "boundary",
       "covers": [

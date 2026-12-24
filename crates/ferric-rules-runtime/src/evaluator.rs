@@ -1198,8 +1198,8 @@ fn eval_expanded_call(
     let mut expansion = SequenceExpansion::default();
     let mut expanded = Vec::with_capacity(args.len());
     for arg in args {
-        let operand = expansion.expand(arg, |sequence| {
-            Sequence::new(eval_inner(ctx, sequence), ctx.engine)
+        let operand = expansion.expand(arg, |sequence, span| {
+            Sequence::new(eval_inner(ctx, sequence), span, ctx.engine)
         })?;
         match operand {
             Operand::Fields(fields) => {
@@ -1541,9 +1541,10 @@ fn eval_fact_query_inner(
         ));
     }
     validate_query_predicate(ctx, predicate, name, span, 0)?;
-    let expanded = crate::query_targets::expand_operands(name, predicate, members, |operand| {
-        Sequence::new(eval_inner(ctx, operand), ctx.engine)
-    })?;
+    let expanded =
+        crate::query_targets::expand_operands(name, predicate, members, |operand, span| {
+            Sequence::new(eval_inner(ctx, operand), span, ctx.engine)
+        })?;
     let Some(expanded) = expanded else {
         return eval_expanded_query(ctx, name, members, predicate, body, span);
     };

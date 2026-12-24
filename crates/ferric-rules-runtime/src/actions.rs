@@ -1548,14 +1548,15 @@ fn execute_query_action_inner(
         0,
     )
     .map_err(ActionError::from)?;
-    let expanded = crate::query_targets::expand_operands(name, query, bindings, |operand| {
-        let value = match eval_env.eval_runtime_expr(token, rule_info, operand, context) {
-            Ok(value) => Ok(value),
-            Err(ActionError::Evaluator(error)) => Err(error),
-            Err(error) => return Err(error),
-        };
-        Sequence::new(value, context.engine).map_err(ActionError::Evaluator)
-    })?;
+    let expanded =
+        crate::query_targets::expand_operands(name, query, bindings, |operand, span| {
+            let value = match eval_env.eval_runtime_expr(token, rule_info, operand, context) {
+                Ok(value) => Ok(value),
+                Err(ActionError::Evaluator(error)) => Err(error),
+                Err(error) => return Err(error),
+            };
+            Sequence::new(value, span, context.engine).map_err(ActionError::Evaluator)
+        })?;
     let Some(expanded) = expanded else {
         return execute_expanded_query(
             token,

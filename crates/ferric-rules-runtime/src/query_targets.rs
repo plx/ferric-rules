@@ -114,7 +114,7 @@ pub(crate) fn expand_operands<E: From<EvalError>>(
     name: &str,
     predicate: &RuntimeExpr,
     members: &[RuntimeQueryBinding],
-    mut evaluate: impl FnMut(&RuntimeExpr) -> Result<Sequence, E>,
+    mut evaluate: impl FnMut(&RuntimeExpr, Option<&SourceSpan>) -> Result<Sequence, E>,
 ) -> Result<Option<ExpandedQuery>, E> {
     let mut restrictions = members.iter().flat_map(|member| &member.restrictions);
     if !is_expansion(predicate) && !restrictions.any(is_expansion) {
