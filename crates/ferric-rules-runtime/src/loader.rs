@@ -1139,6 +1139,7 @@ impl Engine {
             self.validate_fact_mutations(expressions, module, false)?;
         }
         load.result.rules.push(rule.clone());
+        crate::variable_validation::resolve_slot_references(&mut rule.actions);
         self.define_or_defer(CallingConstruct::Rule(Box::new(rule)), module, load)
     }
 

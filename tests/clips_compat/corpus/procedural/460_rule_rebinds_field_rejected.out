@@ -1,0 +1,11 @@
+[MULTIFUN2] Cannot rebind field variable in function progn$.
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (if FALSE
+      then
+      (printout t ?x crlf))
+   (progn$ (?x (create$ a b)) 
+      (bind ?x 7)
+      (printout t ?x " "))

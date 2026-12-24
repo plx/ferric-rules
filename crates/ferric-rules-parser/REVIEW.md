@@ -41,9 +41,9 @@ constructs.
   `Pattern::Logical` and the runtime loader rejects it
   (`reject_logical_conditions`). Without that loader check, `logical` would
   compile as a plain conjunction.
-- **Compact `?f:slot` references** are three lexer atoms. Operand lists go
-  through `interpret_action_exprs` or the sequence helpers, never through a
-  per-item `interpret_action_expr`.
+- **Compact `?f:slot` references** are several lexer atoms, joined by
+  `join_colon_variable`. Operand lists go through `interpret_action_exprs` or the
+  sequence helpers, never through a per-item `interpret_action_expr`.
 - **AST serde shape is snapshot format.** `ActionExpr` (which embeds `Span`) and
   `LiteralValue` are stored in snapshots, inside deffunction and method bodies
   and queries. Adding a field, or removing, renaming or retyping a variant or

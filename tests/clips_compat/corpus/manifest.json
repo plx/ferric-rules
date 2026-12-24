@@ -14963,6 +14963,64 @@
         "deffunction",
         "template-constraints"
       ]
+    },
+    {
+      "path": "procedural/460_rule_rebinds_count_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "loop-for-count",
+        "bind",
+        "local-scope",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/460_rule_rebinds_field_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "progn$",
+        "bind",
+        "local-scope",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/460_field_index_hides_local.clp",
+      "level": "interaction",
+      "covers": [
+        "progn$",
+        "foreach",
+        "loop-for-count",
+        "bind",
+        "local-scope",
+        "fact-query",
+        "deffunction"
+      ]
+    },
+    {
+      "path": "patterns/460_unset_colon_local_unbound.clp",
+      "level": "boundary",
+      "covers": [
+        "fact-address",
+        "bind",
+        "local-scope"
+      ],
+      "error": "run"
+    },
+    {
+      "path": "patterns/460_several_colons_in_variable_name.clp",
+      "level": "interaction",
+      "covers": [
+        "ordered-pattern",
+        "template-pattern",
+        "multifield",
+        "connected-constraints",
+        "test",
+        "bind",
+        "fact-query"
+      ]
     }
   ]
 }

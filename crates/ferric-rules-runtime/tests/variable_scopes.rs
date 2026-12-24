@@ -81,6 +81,108 @@ fn reading_a_local_before_its_bind_runs_stops_the_rule() {
     assert_eq!(engine.get_output("t"), Some("before"));
 }
 
+/// A `bind` of a loop variable must not make its name readable elsewhere.
+#[test]
+fn every_body_rejects_a_bind_of_an_enclosing_loop_variable() {
+    for (code, body) in [
+        (
+            "PRCDRPSR1",
+            "(loop-for-count (?i 1 2) (bind ?i 7)) (printout t ?i)",
+        ),
+        (
+            "PRCDRPSR1",
+            "(if FALSE then (printout t ?i)) (loop-for-count (?i 1 2) (bind ?i 7))",
+        ),
+        (
+            "PRCDRPSR1",
+            "(loop-for-count (?x-index 1 2) (progn$ (?x (create$ a)) (bind ?x-index 7)))",
+        ),
+        (
+            "MULTIFUN2",
+            "(progn$ (?x (create$ a b)) (bind ?x 7)) (printout t ?x)",
+        ),
+        (
+            "MULTIFUN2",
+            "(foreach ?x (create$ a b) (while FALSE (bind ?x 7))) (printout t ?x)",
+        ),
+        (
+            "MULTIFUN2",
+            "(progn$ (?x (create$ a b)) (assert (p (n (bind ?x 7)))))",
+        ),
+    ] {
+        rejected(&format!("(defrule r => {body})"), code);
+        rejected(&format!("(deffunction f () {body})"), code);
+        rejected(&format!("(defmethod g () {body})"), code);
+    }
+    // The loop protects its variable only in its body.
+    let body = r"(loop-for-count (?i 1 2) (bind ?j ?i))
+                 (bind ?i 4) (progn$ (?i (create$ a b)) (printout t ?i)) (printout t ?i ?j)";
+    assert_eq!(output(&format!("(defrule r => {body})")), "ab42");
+    assert_eq!(
+        output(&format!("(deffunction f () {body}) (defrule r => (f))")),
+        "ab42"
+    );
+}
+
+/// The index that a `progn$` or `foreach` defines hides the body's own local of
+/// that name from reads, but a `bind` in the loop assigns the local.
+#[test]
+fn a_bind_of_a_field_index_assigns_the_local_that_the_loop_hides() {
+    for (body, expected) in [
+        (
+            r#"(progn$ (?x (create$ a b)) (bind ?x-index 7) (printout t ?x-index " "))
+               (printout t ?x-index)"#,
+            "1 2 7",
+        ),
+        (
+            r#"(bind ?x-index 40)
+               (foreach ?x (create$ a b)
+                 (bind ?x-index (+ ?x-index 10))
+                 (if (= ?x-index 2) then (printout t two " ") (break)))
+               (printout t ?x-index)"#,
+            "two 12",
+        ),
+        (
+            r#"(progn$ (?x (create$ a b))
+                 (progn$ (?x (create$ c)) (bind ?x-index 7) (printout t ?x ?x-index " "))
+                 (printout t ?x ?x-index " "))
+               (printout t ?x-index)"#,
+            "c1 a1 c1 b2 7",
+        ),
+        (
+            r#"(progn$ (?x (create$ a b))
+                 (bind ?x-index 7)
+                 (loop-for-count (?x-index 5 6) (printout t ?x-index " "))
+                 (do-for-all-facts ((?x-index p)) TRUE (printout t ?x-index:n " "))
+                 (printout t ?x-index " "))
+               (printout t ?x-index)"#,
+            "5 6 3 1 5 6 3 2 7",
+        ),
+        (
+            r#"(bind ?x-index 3)
+               (progn$ (?x (create$ a b)) (bind ?x-index) (printout t ?x-index " "))
+               (progn$ (?x (create$)) (bind ?x-index 8))
+               (bind ?x-index (progn$ (?x (create$ a b c)) (bind ?x-index 9) ?x-index))
+               (printout t ?x-index)"#,
+            "1 2 3",
+        ),
+    ] {
+        let facts = "(deffacts d (p (n 3)))";
+        assert_eq!(
+            output(&format!("{facts} (defrule r => {body})")),
+            expected,
+            "{body}"
+        );
+        assert_eq!(
+            output(&format!(
+                "{facts} (deffunction f () {body}) (defrule r => (f))"
+            )),
+            expected,
+            "{body}"
+        );
+    }
+}
+
 #[test]
 fn every_body_rejects_a_variable_it_does_not_define() {
     for (body, name) in [
@@ -154,6 +256,66 @@ fn a_compact_slot_reference_needs_an_enclosing_query_of_its_member() {
         ),
         "5 11 12\n71\n4\n"
     );
+}
+
+/// CLIPS 6.30 reports `f:n` as unbound in each of these.
+#[test]
+fn an_unset_local_never_reads_the_slot_of_a_pattern_address() {
+    for actions in [
+        "(printout t ?f:n) (bind ?f:n 99)",
+        "(if FALSE then (bind ?f:n 99)) (assert (a ?f:n))",
+        "(bind ?f:n 99) (bind ?f:n) (switch 1 (default (printout t ?f:n)))",
+        "(if FALSE then (bind ?f:n 99)) (progn$ (?x (create$ 1)) (loop-for-count 1 (while ?f:n do 1)))",
+        "(do-for-fact ((?f p)) (= ?f:n 1) (bind ?v ?f:n) (if FALSE then (bind ?f:n 9))) (assert (a ?v ?f:n))",
+        "(do-for-fact ((?g p)) (bind-later) (bind ?f:n 9))",
+    ] {
+        let mut engine = load(&format!(
+            "(deffacts d (p (n 1)))
+             (deffunction bind-later () (if FALSE then (bind ?f:n 1)) ?f:n)
+             (defrule r ?f <- (p) => {actions})"
+        ))
+        .unwrap();
+        engine.reset().unwrap();
+        let result = engine.run(RunLimit::Unlimited).unwrap();
+        assert_eq!(result.halt_reason, HaltReason::ActionError, "{actions}");
+        let [error] = engine.action_diagnostics() else {
+            panic!("{actions}")
+        };
+        assert!(
+            error.to_string().contains("unbound variable `?f:n`"),
+            "{actions}: {error}"
+        );
+        assert_eq!(engine.get_output("t").unwrap_or_default(), "", "{actions}");
+        assert!(engine.find_facts("a").unwrap().is_empty(), "{actions}");
+    }
+}
+
+#[test]
+fn a_variable_name_may_contain_several_colons() {
+    assert_eq!(
+        output(
+            r"(deffacts d (a 5 6) (b 6) (c 1 2))
+               (defrule r (a ?x:n:m ?x:1) (b ?y:n&?x:1&~?x:n:m) (c $?z::n) (test (> ?x:1 ?x:n:m)) =>
+                 (bind ?x: (+ ?x:n:m 1))
+                 (bind $?w:2 (create$ ?x: $?z::n))
+                 (printout t ?x:n:m ?x:1 ?y:n ?x: ?w:2 (length$ ?z::n)))"
+        ),
+        "5666(6 1 2)2"
+    );
+    for (rule, name) in [
+        ("(defrule r (a ?x:n) => (printout t ?x:n:m))", "x:n:m"),
+        ("(defrule r (a ?x:n:m) => (printout t ?x:n))", "x:n"),
+        ("(defrule r (a ?x:2) => (printout t ?x:1))", "x:1"),
+    ] {
+        rejected(rule, &format!("Undefined variable {name} "));
+    }
+    // CLIPS loads these. The error replaces a pattern of two fields.
+    for name in ["?x:01", "?x:1.5", "?x:?y"] {
+        rejected(
+            &format!("(defrule r (a {name}) =>)"),
+            "invalid variable name",
+        );
+    }
 }
 
 #[test]

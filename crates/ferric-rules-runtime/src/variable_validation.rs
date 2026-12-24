@@ -88,6 +88,108 @@ impl InvalidBody {
     }
 }
 
+/// The member and slot of a compact `?member:slot` reference, which the parser
+/// keeps as a call on the member's name, and the location of the reference.
+fn slot_reference(call: &FunctionCall) -> Option<(&str, &str, Span)> {
+    match call.args.as_slice() {
+        [ActionExpr::Variable(member, span), ActionExpr::Literal(slot)]
+            if call.name == crate::evaluator::COMPACT_FACT_SLOT_REF =>
+        {
+            match &slot.value {
+                LiteralKind::Symbol(slot) => Some((member, slot, *span)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Replace each `?member:slot` of a rule's actions that no query of `member`
+/// encloses by the ordinary variable that CLIPS takes it for. The references
+/// that remain never read the address of a pattern with the member's name.
+pub(crate) fn resolve_slot_references(actions: &mut [Action]) {
+    for action in actions {
+        resolve_all(&mut action.call.args, &mut Vec::new());
+    }
+}
+
+fn resolve_all(expressions: &mut [ActionExpr], members: &mut Vec<String>) {
+    for expression in expressions {
+        resolve(expression, members);
+    }
+}
+
+fn resolve(expression: &mut ActionExpr, members: &mut Vec<String>) {
+    match expression {
+        ActionExpr::FunctionCall(call) => {
+            let Some((member, slot, _)) = slot_reference(call) else {
+                return resolve_all(&mut call.args, members);
+            };
+            if !members.iter().any(|name| name == member) {
+                *expression = ActionExpr::Variable(format!("{member}:{slot}"), call.span);
+            }
+        }
+        ActionExpr::If {
+            condition,
+            then_actions,
+            else_actions,
+            ..
+        } => {
+            resolve(condition, members);
+            resolve_all(then_actions, members);
+            resolve_all(else_actions, members);
+        }
+        ActionExpr::While {
+            condition, body, ..
+        } => {
+            resolve(condition, members);
+            resolve_all(body, members);
+        }
+        ActionExpr::LoopForCount {
+            start, end, body, ..
+        } => {
+            resolve(start, members);
+            resolve(end, members);
+            resolve_all(body, members);
+        }
+        ActionExpr::Progn {
+            list_expr, body, ..
+        } => {
+            resolve(list_expr, members);
+            resolve_all(body, members);
+        }
+        ActionExpr::QueryAction {
+            bindings,
+            query,
+            body,
+            ..
+        } => {
+            for binding in bindings.iter_mut() {
+                resolve_all(&mut binding.restrictions, members);
+            }
+            let outer = members.len();
+            members.extend(bindings.iter().map(|binding| binding.variable.clone()));
+            resolve(query, members);
+            resolve_all(body, members);
+            members.truncate(outer);
+        }
+        ActionExpr::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            resolve(expr, members);
+            for (value, body) in cases {
+                resolve(value, members);
+                resolve_all(body, members);
+            }
+            resolve_all(default.as_deref_mut().unwrap_or_default(), members);
+        }
+        ActionExpr::Literal(_) | ActionExpr::Variable(..) | ActionExpr::GlobalVariable(..) => {}
+    }
+}
+
 type BodyResult = Result<(), InvalidBody>;
 
 /// Which reads [`Body`] reports.
@@ -314,31 +416,22 @@ impl<'a> Body<'a> {
     }
 
     fn check_call(&mut self, call: &'a FunctionCall, checked: CheckedReads) -> BodyResult {
-        // The parser keeps `?member:slot` as a call on the member's name. It is
-        // a slot reference only inside a query of that member, whatever a loop
-        // in between binds, and otherwise an ordinary variable.
-        if let (crate::evaluator::COMPACT_FACT_SLOT_REF, [member, ActionExpr::Literal(slot)]) =
-            (call.name.as_str(), call.args.as_slice())
-        {
-            if let (ActionExpr::Variable(member, span), LiteralKind::Symbol(slot)) =
-                (member, &slot.value)
-            {
-                let in_query = self
-                    .lexical
-                    .iter()
-                    .any(|lexical| matches!(lexical, Lexical::Member(name) if name == member));
-                if in_query || checked == CheckedReads::ResultQueries {
-                    return Ok(());
-                }
-                let name = format!("{member}:{slot}");
-                if self.defines(&name) {
-                    return Ok(());
-                }
-                return Err(InvalidBody::Undefined(UndefinedVariable {
-                    name,
-                    span: *span,
-                }));
+        // `?member:slot` is a slot reference only inside a query of that
+        // member, whatever a loop in between binds, and otherwise an ordinary
+        // variable.
+        if let Some((member, slot, span)) = slot_reference(call) {
+            let in_query = self
+                .lexical
+                .iter()
+                .any(|lexical| matches!(lexical, Lexical::Member(name) if *name == member));
+            if in_query || checked == CheckedReads::ResultQueries {
+                return Ok(());
             }
+            let name = format!("{member}:{slot}");
+            if self.defines(&name) {
+                return Ok(());
+            }
+            return Err(InvalidBody::Undefined(UndefinedVariable { name, span }));
         }
         self.check_slots(call)?;
         let target = usize::from(bound_variable(call).is_some());

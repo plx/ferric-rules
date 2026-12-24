@@ -5,7 +5,7 @@
 //! - `printout` with per-channel output capture via `OutputRouter`.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use ferric_rules_core::beta::Salience;
@@ -31,6 +31,9 @@ struct ActionEvalEnv {
     /// Query membership has lexical scope independent of ordinary loop values.
     compact_facts: crate::evaluator::CompactFactBindings,
     runtime_bindings: RuntimeBindingEnv,
+    /// `NAME-index` of the enclosing `progn$` and `foreach` loops. A read takes
+    /// the loop's value, while a `bind` assigns the rule's local of that name.
+    index_names: HashSet<String>,
     /// Reused storage for the merged frame built while RHS locals exist.
     merged_frame: RuntimeFrame,
 }
@@ -41,6 +44,7 @@ impl Default for ActionEvalEnv {
             allow_engine_effects: true,
             compact_facts: HashMap::default(),
             runtime_bindings: HashMap::default(),
+            index_names: HashSet::default(),
             merged_frame: Default::default(),
         }
     }
@@ -86,6 +90,22 @@ impl ActionEvalEnv {
             } else {
                 self.runtime_bindings.remove(name);
             }
+        }
+        result
+    }
+
+    /// Mask the field variable of a `progn$` or `foreach` as
+    /// [`Self::with_local_scope`] does, and shadow reads of its index.
+    fn with_field_scope<T>(
+        &mut self,
+        field: &str,
+        index: &str,
+        execute: impl FnOnce(&mut Self) -> Result<T, ActionError>,
+    ) -> Result<T, ActionError> {
+        let entered = self.index_names.insert(index.to_owned());
+        let result = self.with_local_scope([field], execute);
+        if entered {
+            self.index_names.remove(index);
         }
         result
     }
@@ -168,9 +188,10 @@ impl ActionEvalEnv {
         // Expressions may bind RHS locals too. Restore the shared map on both
         // success and error so completed nested effects retain their bindings.
         let mut locals = if self.allow_engine_effects {
-            crate::evaluator::CallableLocals::from_values(std::mem::take(
-                &mut self.runtime_bindings,
-            ))
+            crate::evaluator::CallableLocals::new(
+                std::mem::take(&mut self.runtime_bindings),
+                std::mem::take(&mut self.index_names),
+            )
         } else {
             crate::evaluator::CallableLocals::for_condition()
         };
@@ -197,7 +218,7 @@ impl ActionEvalEnv {
             crate::evaluator::eval_action_expression(&mut ctx, runtime_expr)
                 .map_err(ActionError::from_action_evaluation)
         };
-        self.runtime_bindings = locals.into_values();
+        (self.runtime_bindings, self.index_names) = locals.into_parts();
         self.merged_frame.0.clear();
         result
     }
@@ -1093,60 +1114,56 @@ fn execute_single_action(
                 let elements = crate::evaluator::loop_fields(&list_value, span.as_ref())?;
 
                 let index_var_name = format!("{var_name}-index");
-                eval_env.with_local_scope(
-                    [var_name.as_str(), index_var_name.as_str()],
-                    |eval_env| {
-                        let mut loop_frame: Option<(Token, CompiledRuleInfo, VarId, VarId)> = None;
-                        for (idx, element) in elements.iter().enumerate() {
-                            #[allow(clippy::cast_possible_wrap)]
-                            // usize→i64: element counts can't exceed i64
-                            let one_based = idx as i64 + 1;
+                eval_env.with_field_scope(var_name, &index_var_name, |eval_env| {
+                    let mut loop_frame: Option<(Token, CompiledRuleInfo, VarId, VarId)> = None;
+                    for (idx, element) in elements.iter().enumerate() {
+                        #[allow(clippy::cast_possible_wrap)]
+                        // usize→i64: element counts can't exceed i64
+                        let one_based = idx as i64 + 1;
 
-                            if let Some((frame_token, _, value_id, index_id)) = &mut loop_frame {
-                                frame_token
-                                    .bindings
-                                    .set(*value_id, ValueRef::new(element.clone()));
-                                frame_token
-                                    .bindings
-                                    .set(*index_id, ValueRef::new(Value::Integer(one_based)));
-                            } else {
-                                let (token1, info1, value_id) = augment_bindings_with_var(
-                                    token,
-                                    rule_info,
-                                    var_name,
-                                    element.clone(),
-                                    &mut context.engine.symbol_table,
-                                    &context.engine.config,
-                                )?;
-                                let (frame_token, frame_info, index_id) =
-                                    augment_bindings_with_var(
-                                        &token1,
-                                        &info1,
-                                        &index_var_name,
-                                        Value::Integer(one_based),
-                                        &mut context.engine.symbol_table,
-                                        &context.engine.config,
-                                    )?;
-                                loop_frame = Some((frame_token, frame_info, value_id, index_id));
-                            }
-                            let (loop_token, loop_rule_info, _, _) = loop_frame.as_ref().unwrap();
-
-                            match execute_loop_body(
-                                loop_token,
-                                loop_rule_info,
-                                body,
-                                context,
-                                eval_env,
-                                collected_facts,
-                            ) {
-                                Ok(()) => {}
-                                Err(ActionError::LoopBreak) => break,
-                                Err(error) => return Err(error),
-                            }
+                        if let Some((frame_token, _, value_id, index_id)) = &mut loop_frame {
+                            frame_token
+                                .bindings
+                                .set(*value_id, ValueRef::new(element.clone()));
+                            frame_token
+                                .bindings
+                                .set(*index_id, ValueRef::new(Value::Integer(one_based)));
+                        } else {
+                            let (token1, info1, value_id) = augment_bindings_with_var(
+                                token,
+                                rule_info,
+                                var_name,
+                                element.clone(),
+                                &mut context.engine.symbol_table,
+                                &context.engine.config,
+                            )?;
+                            let (frame_token, frame_info, index_id) = augment_bindings_with_var(
+                                &token1,
+                                &info1,
+                                &index_var_name,
+                                Value::Integer(one_based),
+                                &mut context.engine.symbol_table,
+                                &context.engine.config,
+                            )?;
+                            loop_frame = Some((frame_token, frame_info, value_id, index_id));
                         }
-                        Ok(())
-                    },
-                )
+                        let (loop_token, loop_rule_info, _, _) = loop_frame.as_ref().unwrap();
+
+                        match execute_loop_body(
+                            loop_token,
+                            loop_rule_info,
+                            body,
+                            context,
+                            eval_env,
+                            collected_facts,
+                        ) {
+                            Ok(()) => {}
+                            Err(ActionError::LoopBreak) => break,
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    Ok(())
+                })
             } else if let Some(runtime_expr) = runtime_call {
                 eval_env
                     .eval_runtime_expr(token, rule_info, runtime_expr, context)
@@ -1823,6 +1840,32 @@ mod tests {
                 env.runtime_bindings.get("outside"),
                 Some(Value::Integer(6))
             ));
+        }
+    }
+
+    #[test]
+    fn field_scope_masks_the_field_and_only_shadows_reads_of_the_index() {
+        for error in [
+            ActionError::LoopBreak,
+            ActionError::EvalError("stopped".into()),
+            ActionError::RuleReturn,
+        ] {
+            let mut env = ActionEvalEnv::default();
+            insert_runtime_binding(&mut env.runtime_bindings, "f", Value::Integer(42));
+            insert_runtime_binding(&mut env.runtime_bindings, "f-index", Value::Integer(5));
+            let result: Result<(), ActionError> = env.with_field_scope("f", "f-index", |env| {
+                assert!(!env.runtime_bindings.contains_key("f"));
+                let nested: Result<(), ActionError> =
+                    env.with_field_scope("f", "f-index", |_| Err(error.clone()));
+                assert!(nested.is_err());
+                assert!(env.index_names.contains("f-index"));
+                insert_runtime_binding(&mut env.runtime_bindings, "f-index", Value::Integer(6));
+                Err(error.clone())
+            });
+            assert_eq!(result.unwrap_err().to_string(), error.to_string());
+            assert!(env.index_names.is_empty());
+            assert!(matches!(env.runtime_bindings["f"], Value::Integer(42)));
+            assert!(matches!(env.runtime_bindings["f-index"], Value::Integer(6)));
         }
     }
 

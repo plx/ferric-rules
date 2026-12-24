@@ -173,6 +173,9 @@ These used to load and fail, or silently never match, when they ran:
 - A predicate, return-value or connected field constraint that reads a variable
   nothing before it binds (`[ANALYSIS4]`), such as `(a ?x&~?y)` or `(a 5&?y)`
   without an earlier `?y`.
+- A rule that binds the variable of a surrounding `loop-for-count`
+  (`[PRCDRPSR1]`), `progn$` or `foreach` (`[MULTIFUN2]`). Callables already
+  rejected it.
 - A deffunction, defgeneric or defmethod named after a construct type or a
   system function (`[DFFNXPSR1]`, `[DFFNXPSR2]`, `[GENRCPSR3]`, `[GENRCPSR16]`).
   Its calls used to run the built-in. A defmethod for a function that CLIPS lets
@@ -194,7 +197,13 @@ These used to load and fail, or silently never match, when they ran:
   `(modify 1 (n 2))` (`[TMPLTFUN1]`, `[ARGACCES5]`), or with a slot given twice
   (`[PRNTUTIL5]`). Bind the index to a variable first, or match the fact.
 
-A rule may now read a local above its `bind`, which was rejected before. A
+- A `:` that touches a variable but forms no name that Ferric can read, such as
+  `(a ?x:(> ?x 1))`, which CLIPS rejects too, or `(a ?x:01)`. A pattern used to take
+  it for a second field and never match. Write `?x&:(> ?x 1)` for a predicate.
+
+A rule may now read a local above its `bind`, which was rejected before. In a
+`progn$` or `foreach` over `?x`, a rule's `(bind ?x-index ...)` no longer changes
+what the loop body reads, but sets a local that lasts after the loop. A
 deffunction or defgeneric named `atan2`, `ceiling`, `floor` or `println` now
 replaces the Ferric built-in of that name, which CLIPS 6.30 does not have; calls
 used to run the built-in. Loading no longer looks into `(create$ ...)` in a slot:

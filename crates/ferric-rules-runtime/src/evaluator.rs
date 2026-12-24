@@ -408,9 +408,10 @@ pub(crate) struct CallableLocals {
 }
 
 impl CallableLocals {
-    pub(crate) fn from_values(values: HashMap<String, Value>) -> Self {
+    pub(crate) fn new(values: HashMap<String, Value>, lexical_names: HashSet<String>) -> Self {
         Self {
             values,
+            lexical_names,
             ..Self::default()
         }
     }
@@ -423,8 +424,9 @@ impl CallableLocals {
         }
     }
 
-    pub(crate) fn into_values(self) -> HashMap<String, Value> {
-        self.values
+    /// The parts that [`Self::new`] takes.
+    pub(crate) fn into_parts(self) -> (HashMap<String, Value>, HashSet<String>) {
+        (self.values, self.lexical_names)
     }
 }
 
@@ -7693,21 +7695,24 @@ fn builtin_compact_fact_slot_ref(
             span: span.cloned(),
         });
     };
-    let member = ctx
+    let member = match ctx
         .compact_fact_bindings
-        .and_then(|bindings| bindings.get(name));
-    if member.map_or(true, |member| member.pattern) {
+        .and_then(|bindings| bindings.get(name))
+    {
+        Some(member) if !member.pattern => member,
         // A colon is also legal in an ordinary local name. Only an active
         // lexical fact member takes precedence over that exact full name.
-        let full_name = format!("{name}:{}", compact_slot_name(ctx, *slot, span)?);
-        if let Some(value) = ordinary_binding(ctx, &full_name) {
-            return Ok(value);
+        member => {
+            let full_name = format!("{name}:{}", compact_slot_name(ctx, *slot, span)?);
+            if let Some(value) = ordinary_binding(ctx, &full_name) {
+                return Ok(value);
+            }
+            member.ok_or_else(|| EvalError::UnboundVariable {
+                name: full_name,
+                span: span.cloned(),
+            })?
         }
-    }
-    let member = member.ok_or_else(|| EvalError::UnboundVariable {
-        name: name.clone(),
-        span: span.cloned(),
-    })?;
+    };
     let slot_name = compact_slot_name(ctx, *slot, span)?;
     let fact = member
         .record(&ctx.engine.fact_base, ctx.engine.fact_epoch)
@@ -9119,7 +9124,7 @@ mod tests {
             assert!(
                 matches!(eval(ctx, &compact), Err(EvalError::UnboundVariable {
                 name, span: Some(SourceSpan { line: 4, column: 7 })
-            }) if name == "f")
+            }) if name == "f:value")
             );
         });
         let absent = compact_ref(&mut engine, "missing", "value");
@@ -9472,7 +9477,7 @@ mod tests {
             for chain in [None, Some(method)] {
                 assert!(matches!(
                     execute_callable_body(ctx, &VarMap::new(), &BindingSet::new(), &body, current_module, chain),
-                    Err(EvalError::UnboundVariable { ref name, .. }) if name == "f"
+                    Err(EvalError::UnboundVariable { ref name, .. }) if name == "f:value"
                 ));
             }
             assert!(ctx.compact_fact_bindings.is_some());

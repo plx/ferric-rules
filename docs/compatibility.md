@@ -330,13 +330,18 @@ including all commonly used conditional elements and RHS actions.
 - Variables bind on first occurrence and must be consistent across all
   patterns in the rule. Only a variable that starts its field binds: in
   `?x&~?y`, `5&?y` or `?y|5`, `?y` has to be bound already.
-- `?x:n` in a pattern is a variable of that whole name.
+- As in CLIPS, a variable name may contain colons: `?x:n`, `?x:n:m` and `?x:1` are
+  variables of that whole name. Unlike CLIPS, Ferric rejects such a name for a
+  parameter, a loop variable, a query member or a fact address, and after a colon
+  accepts only a symbol or a plain integer, so `?x:01` is an error.
 - Fact-address variables (`?f <- (pattern)`) capture the fact identity for
   use in `retract`/`modify`/`duplicate`.
 - The RHS may read the variables of positive patterns and every local that it
   binds anywhere, even above the `bind`; a read that runs before the `bind` is a
-  run-time error. A loop variable is visible only in its loop body. Any other
-  read is rejected at load (`[PRCCODE3]`). See
+  run-time error. A loop variable is visible only in its loop body, which cannot
+  bind it (`[PRCDRPSR1]`, `[MULTIFUN2]`). In a `progn$` or `foreach` over `?x`,
+  `?x-index` reads the loop's index, while `(bind ?x-index ...)` sets a local that
+  can be read after the loop. Any other read is rejected at load (`[PRCCODE3]`). See
   [Pattern Nesting Restrictions](#pattern-nesting-restrictions) for reads in
   conditions.
 
