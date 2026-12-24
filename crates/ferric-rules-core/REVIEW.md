@@ -125,11 +125,18 @@ regressions, and they rarely show up in a small test.
   whether it is open, held or barred, so a result that takes over what another one
   held changes nothing. These are only added after `admits_listed_facts`, and
   `release_listed_facts` follows every way in which they go; `validate_consistency`
-  compares the count. A `LateOrder` does not count. Only the installation of a rule
-  adds one, with at most a range for each rule that was installed before. When
-  either check refuses, the network drops all its matches, so whatever is still
-  propagating must find its token gone and end: nothing may create or index state
-  for a token it no longer finds. Without a limit the check is one branch.
+  compares the count. A `LateOrder` does not count. It has a fixed size, and only the
+  installation of a rule adds one. When either check refuses, the network drops all
+  its matches, so whatever is still propagating must find its token gone and end:
+  nothing may create or index state for a token it no longer finds. Without a limit
+  the check is one branch.
+- **Late nodes share what they copied.** The node of a rule that is added later has
+  an order of its own for the matches that were there. It leads to the order that it
+  was copied from (`LateOrder::copied`), also if that node has been removed. No node
+  may keep something for each rule or match before it, in memory or in a snapshot,
+  and a fact that enters it must not go through all the orders behind it
+  (`BetaMemory::arrange`): with one fact and one rule after another, either is
+  quadratic.
 - **The beta root token.** The beta root memory holds exactly one permanent
   empty-prefix token (`seed_root_token`), and `validate_consistency` requires
   it, unless the limit on partial matches was exceeded. Nothing may retract or

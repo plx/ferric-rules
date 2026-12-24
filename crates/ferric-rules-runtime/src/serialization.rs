@@ -2094,12 +2094,20 @@ mod tests {
         engine.load_str("(defmodule FIXTURE-SUSPENDED)").unwrap();
         assert_eq!(engine.run(RunLimit::Count(1)).unwrap().rules_fired, 1);
         assert!(matches!(engine.get_global("seen"), Some(Value::Integer(1))));
-        // A rule that comes after its facts sees them in an order of its own.
+        // The second and third of these have joins that see the older matches in an
+        // order of their own, the last one in an order copied from the second.
         engine
             .load_str(
                 "(defrule fixture-share-late
                    (fixture-share ?late ?) (fixture-share-go ?)
-                   => (printout t \"late \" ?late crlf))",
+                   => (printout t \"late \" ?late crlf))
+                 (defrule fixture-share-turned
+                   (fixture-share ?late ?) (fixture-share-turned)
+                   => (printout t \"turned \" ?late crlf))
+                 (assert (fixture-share 4 5))
+                 (defrule fixture-share-again
+                   (fixture-share ?late ?) (fixture-share-again)
+                   => (printout t \"again \" ?late crlf))",
             )
             .unwrap();
         engine
@@ -2548,12 +2556,21 @@ mod tests {
             assert_eq!(
                 output("(assert (fixture-share 3 9)) (assert (fixture-share-go z))"),
                 "first 1 z,third 7 z,late 1,first 2 z,third 8 z,late 2,\
-                 first 3 z,third 9 z,late 3,second 1 7 z,fourth 1 7,second 2 8 z,\
-                 fourth 2 8,second 3 9 z,fourth 3 9,some 2,some 1,some 3,"
+                 first 4 z,third 5 z,late 4,first 3 z,third 9 z,late 3,\
+                 second 1 7 z,fourth 1 7,second 2 8 z,fourth 2 8,\
+                 second 4 5 z,fourth 4 5,second 3 9 z,fourth 3 9,\
+                 some 2,some 1,some 4,some 3,"
             );
             assert_eq!(output("-a"), "");
-            assert_eq!(output("-b"), "none 3,none 1,none 2,");
-            assert_eq!(output("(assert (fixture-lid b))"), "some 1,some 2,some 3,");
+            assert_eq!(output("-b"), "none 3,none 4,none 1,none 2,");
+            assert_eq!(
+                output("(assert (fixture-lid b))"),
+                "some 1,some 2,some 4,some 3,"
+            );
+            assert_eq!(
+                output("(assert (fixture-share-turned)) (assert (fixture-share-again))"),
+                "again 4,again 1,again 2,again 3,turned 2,turned 1,turned 4,turned 3,"
+            );
         }
     }
 
@@ -3461,19 +3478,42 @@ mod tests {
             ("births without room", |state| {
                 state["rete"]["token_store"]["next_birth"] = serde_json::json!(u64::MAX);
             }),
-            ("a late order without a match", |state| {
-                late(state)["older"].as_array_mut().unwrap().remove(0);
+            ("a late order without its original", |state| {
+                late(state)["copied"] = serde_json::json!(1000);
             }),
-            ("a late order with a range that ends first", |state| {
-                let range = &mut late(state)["older"][0];
-                let from = range["from"].clone();
-                range["from"] = range["to"].clone();
-                range["to"] = from;
+            ("a late order that is its own original", |state| {
+                let memories = state["rete"]["beta"]["memories"].as_array_mut().unwrap();
+                for memory in memories {
+                    for order in memory["late_orders"].as_array_mut().unwrap() {
+                        order[1]["copied"] = order[0].clone();
+                    }
+                }
             }),
-            ("a late order with ranges that overlap", |state| {
-                let older = late(state)["older"].as_array_mut().unwrap();
-                older.push(older[0].clone());
+            ("a late order with a step to nowhere", |state| {
+                late(state)["skipped"] = serde_json::json!(1000);
             }),
+            ("a late order with a wrong number of originals", |state| {
+                late(state)["depth"] = serde_json::json!(7);
+            }),
+            ("a late order from the wrong side", |state| {
+                late(state)["from_right"] = serde_json::json!(true);
+            }),
+            (
+                "a late order of a removed node that nothing copied",
+                |state| {
+                    let beta = &mut state["rete"]["beta"];
+                    let removed = beta["next_node_id"].as_u64().unwrap();
+                    beta["next_node_id"] = serde_json::json!(removed + 1);
+                    let memories = beta["memories"].as_array_mut().unwrap();
+                    for memory in memories {
+                        let orders = memory["late_orders"].as_array_mut().unwrap();
+                        if let Some(mut order) = orders.first().cloned() {
+                            order[0] = serde_json::json!(removed);
+                            orders.push(order);
+                        }
+                    }
+                },
+            ),
             ("a late order from the future", |state| {
                 late(state)["since"] = serde_json::json!(u64::MAX);
             }),
@@ -3494,6 +3534,26 @@ mod tests {
                 result.err()
             );
         }
+    }
+
+    /// A rule that is added behind a shared join keeps the order in which it saw the
+    /// matches there. That must not repeat what the rules before it keep.
+    #[test]
+    fn late_rules_take_space_in_proportion_to_their_number() {
+        let size = |rules: usize| {
+            let mut engine = Engine::with_rules("(defrule first (item ?x) (go) =>)").unwrap();
+            for rule in 0..rules {
+                let source = format!("(defrule late{rule} (item ?x) (k{rule} ?x) =>)");
+                engine.load_str(&source).unwrap();
+                engine.load_str(&format!("(assert (item {rule}))")).unwrap();
+            }
+            engine.serialize(SerializationFormat::Cbor).unwrap().len()
+        };
+        let [small, medium, large] = [50, 100, 200].map(size);
+        assert!(
+            large - medium <= (medium - small) * 5 / 2,
+            "{small}, {medium}, {large} bytes"
+        );
     }
 
     #[test]

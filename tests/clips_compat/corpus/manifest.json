@@ -20423,6 +20423,37 @@
           "diagnostics": []
         }
       }
+    },
+    {
+      "path": "patterns/480_late_rules_share_older_matches_breadth.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "online-rule-installation",
+        "breadth",
+        "shared-beta",
+        "undefrule",
+        "retract"
+      ],
+      "commands": [
+        "(defrule late1 (item ?x) (go 1) => (printout t \"late1 \" ?x crlf))",
+        "(assert (item 3) (item 4))",
+        "(defrule late2 (item ?x) (go 2) => (printout t \"late2 \" ?x crlf))",
+        "(assert (item 5) (item 6))",
+        "(defrule late3 (item ?x) (go 3) => (printout t \"late3 \" ?x crlf))",
+        "(assert (item 7) (item 8))",
+        "(defrule late4 (item ?x) (go 4) => (printout t \"late4 \" ?x crlf))",
+        "(undefrule late2)",
+        "(undefrule late3)",
+        "(assert (item 9))",
+        "(defrule late5 (item ?x) (go 5) => (printout t \"late5 \" ?x crlf))",
+        "(undefrule late4)",
+        "(retract 4 6)",
+        "(assert (item 10))",
+        "(defrule late6 (item ?x) (go 6) => (printout t \"late6 \" ?x crlf))",
+        "(assert (go 0) (go 1) (go 5) (go 6))",
+        "(run)"
+      ]
     }
   ]
 }

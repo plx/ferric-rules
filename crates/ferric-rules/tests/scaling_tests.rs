@@ -750,6 +750,44 @@ fn test_scaling_shared_parent_ncc_fanout() {
     );
 }
 
+/// A rule that is added over existing facts sees the older matches of a join that it
+/// shares in an order of its own, which refers to that of the rule before it. With an
+/// item after each of N rules, the last order is N steps away from the first. A key
+/// that enters all N joins must not take each of those steps for the two items that
+/// it finds there.
+#[test]
+#[ignore = "requires release mode; run via just scaling-check"]
+fn test_scaling_late_rule_fact_entry() {
+    const KEYS: i64 = 32;
+    assert_scaling(
+        "late_rule_fact_entry",
+        (500, 2000),
+        |n| {
+            let mut engine = Engine::new(EngineConfig::utf8());
+            engine.load_str("(assert (item 0 1) (item 0 2))").unwrap();
+            for rule in 1..=n {
+                let source = format!(
+                    "(defrule late-{rule} (item ?key ?n) (key ?key ~?n ~?n ~{rule}) =>)
+                     (assert (item {rule} 0))"
+                );
+                engine.load_str(&source).unwrap();
+            }
+            engine
+        },
+        // Only the last key matches, with both items in every rule.
+        |n, mut engine| {
+            for key in 0..KEYS {
+                engine.assert_ordered("key", [0, 1, 2, -key]).unwrap();
+            }
+            assert_eq!(engine.agenda_len(), 0);
+            engine.assert_ordered("key", [0, 3, 3, -1]).unwrap();
+            assert_run(&mut engine, 2 * n);
+            engine
+        },
+        8.0,
+    );
+}
+
 /// Loading a rule looks for an older definition of the same name and for a free
 /// rule slot. Neither may search all the rules loaded before it.
 #[test]

@@ -613,7 +613,9 @@ impl ReteNetwork {
             let dropped = self.beta.listed_facts_outside(&retained);
             self.release_listed_facts(dropped);
         }
-        let alpha_memories = self.beta.retain_nodes(&retained, &removed);
+        let alpha_memories = self
+            .beta
+            .retain_nodes(&retained, &removed, &self.token_store);
         if self.partial_match_limit.is_some() {
             let kept = self.alpha.kept_splits();
             let mapping = self.alpha.retain_memories(&alpha_memories, &removed);
@@ -736,8 +738,9 @@ impl ReteNetwork {
     }
 
     /// The partial matches on the left of a pattern node that `fact` may match,
-    /// newest first unless the node was [added later](LateOrder). Uses the same indexed lookup as left activation, including
-    /// the fallback for non-indexable keys.
+    /// newest first unless the node was [added later](LateOrder). Uses the same
+    /// indexed lookup as left activation, including the fallback for non-indexable
+    /// keys.
     fn right_parent_candidates(&self, node: NodeId, fact: &Fact) -> SmallVec<[TokenId; 8]> {
         let Some(
             BetaNode::Join {
@@ -770,10 +773,7 @@ impl ReteNetwork {
         };
         let tests = indexable_tests(tests, sequence.as_deref());
         let tokens = collect_candidate_parent_tokens(memory, tests, fact);
-        match memory.late_order(node) {
-            Some(order) => order.arrange(tokens, |token| self.token_store.birth(token)),
-            None => tokens,
-        }
+        memory.arrange((node, false), tokens, |token| self.token_store.birth(token))
     }
 
     /// Whether a node searches an alpha memory for one match at a time.

@@ -92,7 +92,7 @@ to `ferric-rules`; its import name can remain `ferric`.
   own plans. Schema-v3 execution manifests remain supported.
 - `tests/generated/` — tool-generated segments/expectations for `.bat` inputs;
   their presence does not establish executed compatibility.
-- `crates/ferric-rules/tests/scaling_tests.rs` — fifteen `#[ignore]`
+- `crates/ferric-rules/tests/scaling_tests.rs` — sixteen `#[ignore]`
   complexity-class checks run by `just scaling-check`.
 - Formal verification: `#[cfg(kani)]` Kani harnesses in
   `src/<module>/kani_proofs.rs` and `kani_refinement.rs`, plus Verus models in

@@ -913,7 +913,7 @@ impl ReteNetwork {
                         .ok_or("dangling beta token")?;
                     require_eq!(token.owner_node, id);
                 }
-                self.validate_late_orders(node, memory, &mut work)?;
+                self.validate_late_orders(id, memory, &mut work)?;
                 let mut rebuilt = crate::beta::BetaMemory::new(memory.id);
                 require!(
                     memory
@@ -1271,38 +1271,41 @@ impl ReteNetwork {
         Ok(())
     }
 
-    /// Check the orders in which late nodes see the matches of their parent: they
-    /// belong to its children and account for each older match once.
+    /// Check the orders in which late nodes see the matches of their parent. Each
+    /// belongs to one of its children or to a removed node that another one copied,
+    /// and leads to older orders in steps of the expected lengths.
     fn validate_late_orders(
         &self,
-        node: &BetaNode,
+        id: NodeId,
         memory: &crate::beta::BetaMemory,
         work: &mut Work,
     ) -> Result<(), SnapshotValidationError> {
-        for (child, order) in &memory.late_orders {
-            work.spend(order.older.len() + 1)?;
+        let mut orders: Vec<_> = memory.late_orders.iter().collect();
+        work.spend(orders.len())?;
+        // An order is checked before those that lead to it.
+        orders.sort_unstable_by_key(|(node, order)| (order.since, node.0));
+        let copied: rustc_hash::FxHashSet<_> = orders
+            .iter()
+            .filter_map(|(_, order)| order.copied)
+            .collect();
+        for (node, order) in orders {
+            let belongs = match self.beta.nodes.get(node) {
+                Some(child) => {
+                    let from_right = matches!(child, BetaNode::NccPartner { .. });
+                    parent(child) == Some(id) && order.from_right == from_right
+                }
+                None => node.0 < self.beta.next_node_id && copied.contains(node),
+            };
             require!(
-                children(node).contains(child) && order.since <= self.token_store.next_birth,
+                belongs && order.since <= self.token_store.next_birth,
                 "late order of a foreign node"
             );
-            let mut ranges = order.older.clone();
-            ranges.sort_unstable_by_key(|range| range.from);
+            let original = order.copied.map(|copied| memory.late_orders.get(&copied));
             require!(
-                ranges.iter().all(|range| range.from < range.to)
-                    && ranges.windows(2).all(|pair| pair[0].to <= pair[1].from)
-                    && ranges.last().is_some_and(|last| last.to <= order.since),
-                "invalid ranges of a late order"
+                original.map_or(true, |it| it.is_some_and(|it| it.since < order.since))
+                    && memory.steps_from(order.copied) == (order.depth, order.skipped),
+                "late order without its original"
             );
-            for token in &memory.tokens {
-                work.step()?;
-                let birth = self.token_store.birth(*token);
-                let after = ranges.partition_point(|range| range.to <= birth);
-                require!(
-                    birth >= order.since
-                        || ranges.get(after).is_some_and(|range| range.from <= birth),
-                    "late order leaves out a match"
-                );
-            }
         }
         Ok(())
     }
@@ -2038,9 +2041,8 @@ impl ReteNetwork {
         };
         // The order in which a side of the node has got its tokens.
         let arrivals = |memory: &crate::beta::BetaMemory, child, from_right| {
-            let order = memory.late_order(child).cloned().unwrap_or_default();
-            let order = order.extended(self.token_store.next_birth, from_right);
-            order.arrange(memory.iter().collect(), |token| {
+            let tokens = memory.iter().collect();
+            memory.arrange((child, from_right), tokens, |token| {
                 self.token_store.birth(token)
             })
         };
@@ -2989,6 +2991,36 @@ mod tests {
             SnapshotValidationError::LimitExceeded("validation work")
         );
         assert_eq!(work.0, 1);
+    }
+
+    #[test]
+    fn late_orders_are_checked_without_visiting_the_matches() {
+        const ORDERS: usize = 100;
+        let mut rete = ReteNetwork::new();
+        let alpha = AlphaMemoryId(0);
+        let root = rete.beta.root_id();
+        let (join, memory) = rete.beta.create_join_node(root, alpha, vec![], vec![]);
+        let mut sibling = None;
+        for _ in 0..ORDERS {
+            for _ in 0..10 {
+                let token = rete.token_store.insert(crate::token::Token {
+                    fact: None,
+                    bindings: crate::binding::BindingSet::new(),
+                    parent: None,
+                    owner_node: join,
+                });
+                rete.beta.get_memory_mut(memory).unwrap().insert(token);
+            }
+            let (late, _) = rete.beta.create_join_node(join, alpha, vec![], vec![]);
+            let now = rete.token_store.next_birth;
+            let matches = rete.beta.get_memory_mut(memory).unwrap();
+            matches.copy_order((late, false), sibling, (now - 1, now));
+            sibling = Some((late, false));
+        }
+        let matches = rete.beta.get_memory(memory).unwrap();
+        assert_eq!(matches.late_orders.len(), ORDERS);
+        rete.validate_late_orders(join, matches, &mut Work(ORDERS))
+            .unwrap();
     }
 
     #[test]

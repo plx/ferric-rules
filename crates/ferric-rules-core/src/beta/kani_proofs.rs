@@ -36,7 +36,8 @@
 //! in map values, which did not finish within 20 minutes in comparable
 //! harnesses (see negative/kani_proofs.rs). The variable index's agreement with
 //! a naive scan is proved without bounds on a model in
-//! verification/verus/beta_memory.rs. `LateOrder` is covered by unit tests only.
+//! verification/verus/beta_memory.rs. `LateOrder` is covered by unit and property
+//! tests only (late_order_tests.rs).
 //! `JoinTest`/`JoinTestType` are plain data with derived traits and carry no logic
 //! to verify.
 

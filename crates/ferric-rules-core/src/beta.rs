@@ -95,100 +95,36 @@ impl JoinTestType {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BetaMemoryId(pub u32);
 
-/// Tokens that were inserted from one point on and before another, both counted
-/// as in [`TokenStore::birth`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub(crate) struct BirthRange {
-    pub(crate) from: u64,
-    pub(crate) to: u64,
-    /// Whether the last of them comes first.
-    pub(crate) newest_first: bool,
-}
-
-/// The order in which a node sees the matches of its parent.
+/// The order in which a node sees the matches of its parent, if it was added when
+/// some of them were there already.
 ///
 /// CLIPS keeps a copy of the matches for each node. New ones go to the front, or
 /// to the end if they enter a join from the right. A node that is added later
-/// starts with a copy of what another node has, whose order this keeps.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// starts with a copy of what another node has, and keeps its order or the opposite
+/// one. Whatever the order, a match comes before all older ones or after all of
+/// them, so one bit for each match describes it.
+///
+/// A copy agrees with the original on all these bits, or on none. Each order
+/// therefore only has the bit of the matches that came after the copy, and leads to
+/// the original for those of the others. The bits are those of the first original,
+/// which had all its matches newest first; [`Self::reversed`] turns them round.
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct LateOrder {
-    /// The first token that the node got like any other.
+    /// The [birth](TokenStore::birth) of the first token that came after the copy.
     pub(crate) since: u64,
-    /// The earlier ones, in the order in which the node sees them.
-    pub(crate) older: Vec<BirthRange>,
-}
-
-impl LateOrder {
-    /// The order of all tokens until `now` as ranges.
-    pub(crate) fn extended(mut self, now: u64, from_right: bool) -> Self {
-        let newer = BirthRange {
-            from: self.since,
-            to: now,
-            newest_first: !from_right,
-        };
-        if from_right {
-            self.older.push(newer);
-        } else {
-            self.older.insert(0, newer);
-        }
-        Self {
-            since: now,
-            older: self.older,
-        }
-    }
-
-    pub(crate) fn reversed(mut self) -> Self {
-        self.older.reverse();
-        for range in &mut self.older {
-            range.newest_first = !range.newest_first;
-        }
-        self
-    }
-
-    /// Put tokens that are sorted from newest to oldest in this order.
-    pub(crate) fn arrange(
-        &self,
-        tokens: SmallVec<[TokenId; 8]>,
-        birth: impl Fn(TokenId) -> u64,
-    ) -> SmallVec<[TokenId; 8]> {
-        if tokens
-            .last()
-            .map_or(true, |&oldest| birth(oldest) >= self.since)
-        {
-            return tokens;
-        }
-        let before = |bound: u64| tokens.partition_point(|&token| birth(token) >= bound);
-        let mut arranged: SmallVec<[TokenId; 8]> = tokens[..before(self.since)].into();
-        for range in &self.older {
-            let tokens = &tokens[before(range.to)..before(range.from)];
-            if range.newest_first {
-                arranged.extend_from_slice(tokens);
-            } else {
-                arranged.extend(tokens.iter().rev().copied());
-            }
-        }
-        arranged
-    }
-
-    /// Drop the ranges without any of the given tokens, sorted from newest to
-    /// oldest.
-    fn without_empty_ranges(mut self, births: &[u64]) -> Self {
-        let before = |bound: u64| births.partition_point(|&birth| birth >= bound);
-        self.older
-            .retain(|range| before(range.to) < before(range.from));
-        self
-    }
-
-    /// Whether a node would see the tokens like this anyway.
-    fn is_usual(&self, from_right: bool) -> bool {
-        match self.older.as_slice() {
-            [] => true,
-            [range] => range.newest_first != from_right,
-            _ => false,
-        }
-    }
+    /// Whether the node gets new tokens from the right, that is at the end.
+    pub(crate) from_right: bool,
+    /// Whether the node sees all tokens the other way round than the bits say.
+    pub(crate) reversed: bool,
+    /// The node with the original. None if the bits of all older tokens say that they
+    /// are in front. The node itself may have been removed.
+    pub(crate) copied: Option<NodeId>,
+    /// How many originals there are one behind another.
+    pub(crate) depth: u32,
+    /// One of them behind [`Self::copied`], which makes the number of steps to the
+    /// bit of an old token logarithmic in `depth`.
+    pub(crate) skipped: Option<NodeId>,
 }
 
 /// Beta memory: stores tokens (partial matches).
@@ -212,7 +148,8 @@ pub struct BetaMemory {
     /// Which variables are currently indexed. Survives `clear()` (like alpha memory's
     /// `indexed_slots`), since the index configuration is a compile-time decision.
     pub(crate) indexed_vars: SmallVec<[VarId; 4]>,
-    /// The nodes that do not see the tokens newest first.
+    /// The orders of the nodes that do not see all tokens as if they had been there
+    /// from the start, and those of removed nodes that others were copied from.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
     pub(crate) late_orders: HashMap<NodeId, LateOrder>,
 }
@@ -368,24 +305,146 @@ impl BetaMemory {
         }
     }
 
-    /// How a node below this memory sees the tokens, if it was added when some of
-    /// them were there already.
-    pub(crate) fn late_order(&self, node: NodeId) -> Option<&LateOrder> {
-        self.late_orders.get(&node)
+    /// Put tokens of this memory, sorted from newest to oldest, in the order in which
+    /// a node below it sees them. The node comes with whether it gets them from the
+    /// right.
+    pub(crate) fn arrange(
+        &self,
+        (node, from_right): (NodeId, bool),
+        mut tokens: SmallVec<[TokenId; 8]>,
+        birth: impl Fn(TokenId) -> u64,
+    ) -> SmallVec<[TokenId; 8]> {
+        let Some(order) = self.late_orders.get(&node) else {
+            if from_right {
+                tokens.reverse();
+            }
+            return tokens;
+        };
+        // One match has no place of its own among others.
+        if tokens.len() < 2 {
+            return tokens;
+        }
+        let mut last = SmallVec::<[TokenId; 8]>::new();
+        let mut holder = Some(order);
+        tokens.retain(|token| {
+            holder = self.holder(holder, birth(*token));
+            let leads = holder.map_or(true, |it| it.from_right == it.reversed);
+            if leads == order.reversed {
+                last.push(*token);
+            }
+            leads != order.reversed
+        });
+        tokens.extend(last.into_iter().rev());
+        tokens
     }
 
-    /// Keep the order in which a new node sees the tokens that are there. `births`
-    /// has those of the tokens, newest first.
-    pub(crate) fn set_late_order(
+    /// Which of an order and its originals has the bit of the tokens with a birth.
+    fn holder<'m>(&'m self, mut order: Option<&'m LateOrder>, birth: u64) -> Option<&'m LateOrder> {
+        while let Some(newer) = order.filter(|order| order.since > birth) {
+            let next = |node: Option<NodeId>| self.late_orders.get(&node?);
+            let far = next(newer.skipped).filter(|far| far.since > birth);
+            order = far.or_else(|| next(newer.copied));
+        }
+        order
+    }
+
+    /// Let a new node start with the order in which `sibling` sees the tokens that
+    /// are there, or with the opposite one if it does not get new ones from the
+    /// right. `now` is the next birth, and `newest` that of the last token here.
+    pub(crate) fn copy_order(
         &mut self,
-        node: NodeId,
-        order: LateOrder,
-        births: &[u64],
-        from_right: bool,
+        (node, from_right): (NodeId, bool),
+        sibling: Option<(NodeId, bool)>,
+        (newest, now): (u64, u64),
     ) {
-        let order = order.without_empty_ranges(births);
-        if !order.is_usual(from_right) {
-            self.late_orders.insert(node, order);
+        let (copied, sibling_reversed) = match sibling {
+            Some((sibling, from_right)) => match self.late_orders.get(&sibling) {
+                // Nothing has come since the sibling was new.
+                Some(order) if newest < order.since => (order.copied, order.reversed),
+                Some(order) => (Some(sibling), order.reversed),
+                None => (None, from_right),
+            },
+            None => (None, false),
+        };
+        let reversed = sibling_reversed == from_right;
+        // The node sees the tokens like this anyway.
+        if copied.is_none() && reversed == from_right {
+            return;
+        }
+        let (depth, skipped) = self.steps_from(copied);
+        let order = LateOrder {
+            since: now,
+            from_right,
+            reversed,
+            copied,
+            depth,
+            skipped,
+        };
+        self.late_orders.insert(node, order);
+    }
+
+    /// What an order that was copied from the one of a node has as
+    /// [`LateOrder::depth`] and [`LateOrder::skipped`]. The distances that are skipped
+    /// are those of a skew binary number system (Myers, "An applicative random-access
+    /// stack").
+    pub(crate) fn steps_from(&self, copied: Option<NodeId>) -> (u32, Option<NodeId>) {
+        let order = |node: Option<NodeId>| self.late_orders.get(&node?);
+        let depth = |node| order(node).map_or(0, |order| order.depth + 1);
+        let skipped = |node| order(node).and_then(|order| order.skipped);
+        let far = skipped(copied);
+        let next = skipped(far);
+        let same = depth(copied) - depth(far) == depth(far) - depth(next);
+        (depth(copied), if same { next } else { copied })
+    }
+
+    /// Forget the orders of removed nodes that the others can do without: those that
+    /// nothing was copied from, or that no token has its place in any longer.
+    fn retain_orders(&mut self, retained: &HashSet<NodeId>, token_store: &TokenStore) {
+        if self.late_orders.keys().all(|node| retained.contains(node)) {
+            return;
+        }
+        let births: Vec<u64> = self
+            .tokens
+            .iter()
+            .map(|&token| token_store.birth(token))
+            .collect();
+        let before = |bound: u64| births.partition_point(|&birth| birth < bound);
+        // An order leads to older ones only.
+        let mut nodes: Vec<_> = self
+            .late_orders
+            .iter()
+            .map(|(&node, order)| (order.since, node.0))
+            .collect();
+        nodes.sort_unstable();
+        for &(since, node) in &nodes {
+            let copied = self.late_orders[&NodeId(node)].copied;
+            let copied = copied.and_then(|it| self.late_orders.get(&it));
+            if let Some(further) = copied
+                .filter(|copied| before(copied.since) == before(since))
+                .map(|copied| copied.copied)
+            {
+                if let Some(order) = self.late_orders.get_mut(&NodeId(node)) {
+                    order.copied = further;
+                }
+            }
+        }
+        let mut needed = HashSet::default();
+        for &(_, node) in nodes.iter().rev() {
+            let node = NodeId(node);
+            if retained.contains(&node) || needed.contains(&node) {
+                needed.extend(self.late_orders[&node].copied);
+            } else {
+                self.late_orders.remove(&node);
+            }
+        }
+        for (_, node) in nodes {
+            let copied = self.late_orders.get(&NodeId(node)).map(|it| it.copied);
+            if let Some((depth, skipped)) = copied.map(|copied| self.steps_from(copied)) {
+                if let Some(order) = self.late_orders.get_mut(&NodeId(node)) {
+                    order.depth = depth;
+                    order.skipped = skipped;
+                }
+            }
         }
     }
 
@@ -844,6 +903,7 @@ impl BetaNetwork {
         &mut self,
         retained: &HashSet<NodeId>,
         removed_rules: &HashSet<RuleId>,
+        token_store: &TokenStore,
     ) -> HashSet<AlphaMemoryId> {
         self.nodes.retain(|id, _| retained.contains(id));
         for node in self.nodes.values_mut() {
@@ -854,7 +914,7 @@ impl BetaNetwork {
             });
         }
         for memory in &mut self.memories {
-            memory.late_orders.retain(|id, _| retained.contains(id));
+            memory.retain_orders(retained, token_store);
         }
         let mut memory_ids = vec![false; self.memories.len()];
         let mut negative_ids = vec![false; self.neg_memories.len()];
@@ -1864,6 +1924,9 @@ impl BetaNetwork {
 }
 
 #[cfg(test)]
+mod late_order_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1883,48 +1946,6 @@ mod tests {
     #[should_panic(expected = "beta root node ID must leave room")]
     fn new_rejects_maximal_root_id() {
         let _ = BetaNetwork::new(NodeId(u32::MAX));
-    }
-
-    #[test]
-    fn late_nodes_keep_the_order_of_the_copy_that_they_start_with() {
-        let mut ids = slotmap::SlotMap::<TokenId, ()>::with_key();
-        let tokens: Vec<TokenId> = (0..5).map(|_| ids.insert(())).collect();
-        let birth = |token| tokens.iter().position(|&it| it == token).unwrap() as u64;
-        let seen = |order: &LateOrder, count: usize| -> Vec<u64> {
-            let newest_first = tokens[..count].iter().rev().copied().collect();
-            let arranged = order.arrange(newest_first, birth);
-            arranged.into_iter().map(birth).collect()
-        };
-        // A node on the left sees new tokens first and copies the others from one
-        // that sees all of them newest first.
-        let usual = LateOrder::default();
-        assert_eq!(seen(&usual, 3), [2, 1, 0]);
-        let second = usual.extended(3, false).reversed();
-        assert_eq!(seen(&second, 3), [0, 1, 2]);
-        assert_eq!(seen(&second, 5), [4, 3, 0, 1, 2]);
-        // The next one copies from the second.
-        let third = second.clone().extended(4, false).reversed();
-        assert_eq!(seen(&third, 5), [4, 2, 1, 0, 3]);
-        // A join from the right appends what is new.
-        let right = LateOrder::default().extended(5, true);
-        assert_eq!(seen(&right, 5), [0, 1, 2, 3, 4]);
-        assert_eq!(seen(&right.reversed(), 5), [4, 3, 2, 1, 0]);
-
-        let mut memory = BetaMemory::new(BetaMemoryId(0));
-        for &token in &tokens {
-            memory.insert(token);
-        }
-        // An order that the node has anyway is not kept, nor is an empty range.
-        memory.set_late_order(NodeId(1), LateOrder::default(), &[], false);
-        assert!(memory.late_order(NodeId(1)).is_none());
-        memory.set_late_order(NodeId(2), third.clone(), &[4, 2, 1, 0], false);
-        assert!(memory.late_order(NodeId(2)).is_none());
-        memory.set_late_order(NodeId(2), third, &[4, 3, 2, 1, 0], false);
-        assert_eq!(memory.late_order(NodeId(2)).unwrap().older.len(), 2);
-        memory.set_late_order(NodeId(3), second, &[2, 1, 0], false);
-        assert_eq!(seen(memory.late_order(NodeId(3)).unwrap(), 3), [0, 1, 2]);
-        memory.clear();
-        assert!(memory.late_order(NodeId(3)).is_none());
     }
 
     #[test]

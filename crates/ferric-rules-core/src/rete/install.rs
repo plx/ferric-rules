@@ -358,7 +358,8 @@ impl<H: MatchHost> NetworkDrive<H> {
             .find(|child| child.0 < first_new_node.0);
         let from_right =
             |node| matches!(self.beta.get_node(node), Some(BetaNode::NccPartner { .. }));
-        let (sibling_is_right, is_right) = (sibling.is_some_and(from_right), from_right(node));
+        let sibling = sibling.map(|sibling| (sibling, from_right(sibling)));
+        let node = (node, from_right(node));
         let Some(memory) = self
             .find_memory_for_node(parent)
             .and_then(|memory| self.beta.get_memory(memory))
@@ -370,17 +371,14 @@ impl<H: MatchHost> NetworkDrive<H> {
             return matches;
         }
         let birth = |token| self.token_store.birth(token);
-        let seen = sibling
-            .and_then(|sibling| memory.late_order(sibling))
-            .cloned()
-            .unwrap_or_default()
-            .extended(now, sibling_is_right);
-        let births: Vec<u64> = matches.iter().map(|&token| birth(token)).collect();
-        let order = seen.arrange(matches, birth);
-        let taken_over = if is_right { seen } else { seen.reversed() };
+        let births = (birth(matches[0]), now);
         let id = memory.id;
+        let order = match sibling {
+            Some(sibling) => memory.arrange(sibling, matches, birth),
+            None => matches,
+        };
         if let Some(memory) = self.beta.get_memory_mut(id) {
-            memory.set_late_order(node, taken_over, &births, is_right);
+            memory.copy_order(node, sibling, births);
         }
         order
     }

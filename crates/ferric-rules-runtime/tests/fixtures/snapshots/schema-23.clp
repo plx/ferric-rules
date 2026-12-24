@@ -196,8 +196,8 @@
   => (printout t "text " ?text " " ?symbol crlf))
 
 ; Rules share a join whatever they call its fields, and with it the test CE after
-; it. Each result of a group holds the matches that agree with it. The rule that
-; the test adds after the first firing sees the older matches in another order.
+; it. Each result of a group holds the matches that agree with it. The rules that
+; the test adds after the first firing see the older matches in other orders.
 (deffacts fixture-share-seed
   (fixture-share 1 7) (fixture-share 2 8)
   (fixture-part a) (fixture-part b) (fixture-lid a) (fixture-lid b))
