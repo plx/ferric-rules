@@ -166,6 +166,7 @@ jobs:
           npm run build
           npm run lint
           npm test
+          npm run test:coverage
       - name: Smoke the packed package in a clean consumer
         run: node scripts/test-node-package-artifact.mjs
 

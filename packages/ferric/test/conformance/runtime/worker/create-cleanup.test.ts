@@ -553,6 +553,18 @@ test("D-010 immutable, locked-cause, and non-Error failures retain identity when
   });
   assert.strictEqual(Object.isExtensible(lockedCausePrimary), true);
 
+  // Reading the existing cause to combine it with the cleanup failure throws.
+  const throwingCausePrimary = new Error("throwing-cause init failure");
+  let causeReads = 0;
+  Object.defineProperty(throwingCausePrimary, "cause", {
+    configurable: true,
+    get() {
+      causeReads += 1;
+      if (causeReads === 1) throw new Error("cause getter failed");
+      return "unread";
+    },
+  });
+
   const cases: Array<{
     name: string;
     primary: unknown;
@@ -566,6 +578,11 @@ test("D-010 immutable, locked-cause, and non-Error failures retain identity when
       name: "extensible Error with locked cause",
       primary: lockedCausePrimary,
       expectedCause: lockedCause,
+    },
+    {
+      name: "Error whose cause getter throws",
+      primary: throwingCausePrimary,
+      expectedCause: "unread",
     },
     {
       name: "non-Error",
@@ -591,7 +608,7 @@ test("D-010 immutable, locked-cause, and non-Error failures retain identity when
             );
             assert.strictEqual(error, item.primary);
             if (item.primary instanceof Error) {
-              // Frozen errors and locked cause properties cannot accept new
+              // Frozen errors and locked or throwing causes cannot accept new
               // cleanup metadata, so exact identity deliberately wins.
               assert.strictEqual(
                 (item.primary as Error & { cause?: unknown }).cause,
