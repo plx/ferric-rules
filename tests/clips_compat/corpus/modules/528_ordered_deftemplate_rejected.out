@@ -1,0 +1,6 @@
+
+[CSTRCPSR3] Cannot define implied deftemplate q because of an import/export conflict.
+
+ERROR:
+(deffacts A::e
+   (q

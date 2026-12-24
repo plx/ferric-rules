@@ -311,6 +311,8 @@ impl ModuleRegistry {
         }
     }
 
+    /// Whether a module exports a construct, whether or not it has one of that
+    /// name.
     fn module_exports_construct(
         &self,
         module_id: ModuleId,
@@ -366,6 +368,92 @@ impl ModuleRegistry {
 
         visiting.remove(&(from_module, owning_module));
         visible
+    }
+
+    /// How many of `owners`, the modules that define a construct, `imports`
+    /// reach. Like CLIPS, this counts each module once, whatever leads to it, and
+    /// not the importing one.
+    pub(crate) fn imported_owners(
+        &self,
+        importer: Option<ModuleId>,
+        imports: &[ImportSpec],
+        construct_type: &str,
+        construct_name: &str,
+        owners: &[ModuleId],
+    ) -> usize {
+        let mut visited: Vec<_> = importer.into_iter().collect();
+        let mut pending: Vec<_> = imports.iter().collect();
+        let mut count = 0;
+        while let Some(import) = pending.pop() {
+            if !Self::spec_matches(&import.spec, construct_type, construct_name) {
+                continue;
+            }
+            let Some(module) = self.get_by_name(&import.module_name) else {
+                continue;
+            };
+            if visited.contains(&module)
+                || !self.module_exports_construct(module, construct_type, construct_name)
+            {
+                continue;
+            }
+            visited.push(module);
+            count += usize::from(owners.contains(&module));
+            pending.extend(&self.modules[&module].imports);
+        }
+        count
+    }
+
+    /// The modules that `imports` lead to, whatever they name.
+    pub(crate) fn reachable_modules(
+        &self,
+        importer: Option<ModuleId>,
+        imports: &[ImportSpec],
+    ) -> HashSet<ModuleId> {
+        let mut reached = HashSet::new();
+        let mut pending: Vec<_> = imports.iter().collect();
+        while let Some(import) = pending.pop() {
+            let module = self.get_by_name(&import.module_name);
+            if let Some(module) = module.filter(|module| Some(*module) != importer) {
+                if reached.insert(module) {
+                    pending.extend(&self.modules[&module].imports);
+                }
+            }
+        }
+        reached
+    }
+
+    /// Whether any module sees more than one of `owners`, the modules that
+    /// define a construct.
+    pub(crate) fn sees_several(
+        &self,
+        construct_type: &str,
+        construct_name: &str,
+        owners: &[ModuleId],
+    ) -> bool {
+        owners.len() > 1
+            && self.modules.iter().any(|(id, module)| {
+                let imported = self.imported_owners(
+                    Some(*id),
+                    &module.imports,
+                    construct_type,
+                    construct_name,
+                    owners,
+                );
+                imported + usize::from(owners.contains(id)) > 1
+            })
+    }
+
+    /// Whether `MODULE::name`, written in `from_module`, may name a deffunction
+    /// or defgeneric of `owning_module`. As in CLIPS, the export is enough.
+    pub(crate) fn is_callable_by_qualified_name(
+        &self,
+        from_module: ModuleId,
+        owning_module: ModuleId,
+        construct_type: &str,
+        construct_name: &str,
+    ) -> bool {
+        from_module == owning_module
+            || self.module_exports_construct(owning_module, construct_type, construct_name)
     }
 
     /// Check if a construct is visible from `from_module`.

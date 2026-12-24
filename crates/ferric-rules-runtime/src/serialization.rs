@@ -297,11 +297,9 @@ impl EngineSnapshotOwned {
             module_registry: self.module_registry,
             rule_modules: self.rule_modules,
             template_modules: self.template_modules,
-            template_declaration_names: self
-                .template_declarations
-                .iter()
-                .map(|(_, name)| name.clone())
-                .collect(),
+            template_declaration_owners: crate::template_identity::declaration_owners(
+                &self.template_declarations,
+            ),
             template_declarations: self.template_declarations,
             rule_declarations: self.rule_declarations,
             function_modules: self.function_modules,

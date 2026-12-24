@@ -197,8 +197,10 @@ pub(crate) fn validate_query_callable(
         QualifiedName::Unqualified(name) => (name.as_str(), None),
     };
     if let Some(owner) = requested_module {
-        if (functions.contains(owner, name) && visible(owner, name, "deffunction"))
-            || (generics.contains(owner, name) && visible(owner, name, "defgeneric"))
+        let callable =
+            |kind| modules.is_callable_by_qualified_name(current_module, owner, kind, name);
+        if (functions.contains(owner, name) && callable("deffunction"))
+            || (generics.contains(owner, name) && callable("defgeneric"))
         {
             return Ok(());
         }
@@ -207,26 +209,26 @@ pub(crate) fn validate_query_callable(
     if functions.contains(current_module, name) || generics.contains(current_module, name) {
         return Ok(());
     }
-    let mut owners: Vec<_> = functions
-        .modules_for_name(name)
-        .into_iter()
-        .filter(|owner| visible(*owner, name, "deffunction"))
-        .chain(
-            generics
-                .modules_for_name(name)
-                .into_iter()
-                .filter(|owner| visible(*owner, name, "defgeneric")),
-        )
-        .collect();
-    owners.sort_by_key(|owner| owner.0);
-    owners.dedup();
-    match owners.len() {
-        1 => Ok(()),
-        0 => Err(unknown()),
-        _ => Err(format!(
-            "[EXPRNPSR3] query predicate callable `{raw_name}` is ambiguous"
-        )),
+    // As when the call runs, a visible defgeneric comes before a deffunction.
+    for (kind, owners) in [
+        ("defgeneric", generics.modules_for_name(name)),
+        ("deffunction", functions.modules_for_name(name)),
+    ] {
+        match owners
+            .into_iter()
+            .filter(|owner| visible(*owner, name, kind))
+            .count()
+        {
+            0 => {}
+            1 => return Ok(()),
+            _ => {
+                return Err(format!(
+                    "[EXPRNPSR3] query predicate callable `{raw_name}` is ambiguous"
+                ))
+            }
+        }
     }
+    Err(unknown())
 }
 
 /// Translated rule data including fact-address variable bindings.
@@ -646,8 +648,11 @@ impl Engine {
         callable: &CallableDefinition,
         module: crate::modules::ModuleId,
     ) -> Result<DeclaredCallable, LoadError> {
+        // The name can have become a conflict while the construct waited for a
+        // function that it calls.
         match callable {
             CallableDefinition::Function(function) => {
+                self.check_definition("deffunction", module, &function.name, &function.span)?;
                 if self.generics.contains(module, &function.name) {
                     return Err(Self::construct_conflict_error(
                         "deffunction",
@@ -674,6 +679,7 @@ impl Engine {
                 Ok(DeclaredCallable::Function { replaced })
             }
             CallableDefinition::Method(method) => {
+                self.check_definition("defgeneric", module, &method.name, &method.span)?;
                 if self.functions.contains(module, &method.name) {
                     return Err(Self::construct_conflict_error(
                         "defmethod",
@@ -987,7 +993,10 @@ impl Engine {
             // Expressions evaluated while a construct is being defined cannot
             // `build` another one; those of a top-level assertion can.
             self.source_load_depth += 1;
-            if let Err(error) = self.select_construct_module(items) {
+            let named = self
+                .select_construct_module(items)
+                .and_then(|()| self.check_construct_name(items));
+            if let Err(error) = named {
                 load.errors.push(error);
             } else if let Some(reason) = self.active_definition_error(items) {
                 load.errors.push(LoadError::Compile(reason));
@@ -1097,14 +1106,18 @@ impl Engine {
 
     /// The notice CLIPS prints for a [`LoadError::Compile`] that is worded as
     /// there, without the location that Ferric adds: the name is that of a
-    /// construct that cannot be replaced now.
+    /// construct that cannot be replaced now, or conflicts with an import or export.
     pub(crate) fn definition_notice(reason: &str) -> Option<&str> {
         let in_use = ["defrule", "deffacts", "defmodule"]
             .iter()
             .any(|construct| {
                 reason.starts_with(&format!("[CSTRCPSR4] Cannot redefine {construct} "))
             });
-        if !in_use && !reason.starts_with("[DFNXPSR4] ") && !reason.starts_with("[GENRCFUN1] ") {
+        let refused = ["[CSTRCPSR3] ", "[DFFNXPSR5] ", "[GENRCPSR4] "]
+            .iter()
+            .chain(&["[DFNXPSR4] ", "[GENRCFUN1] "])
+            .any(|code| reason.starts_with(code));
+        if !in_use && !refused {
             return None;
         }
         // Names hold no spaces, so the first match is the location.
@@ -1156,7 +1169,6 @@ impl Engine {
         let module = self.module_registry.current_module();
         if let Ok(expression) = self.interpret_expression(form, module) {
             self.declare_expression_query_order(std::iter::once(&expression), module)?;
-            self.declare_expression_templates(&expression, module);
         }
         self.process_assert(facts, result)
     }
@@ -1211,6 +1223,7 @@ impl Engine {
         self.module_registry
             .validate_imports(&module.imports)
             .map_err(|message| Self::compile_error_at(&module.span, &message))?;
+        self.check_imports(module)?;
         let id = self.module_registry.register(
             &module.name,
             module.exports.clone(),
@@ -1231,7 +1244,6 @@ impl Engine {
             self.check_facts_of_action(&action.call, module)?;
         }
         self.declare_rule_query_order(&rule, module)?;
-        self.declare_rule_templates(&rule, module);
         // Query restrictions must exist where the rule is written;
         // later declarations must not make an invalid query loadable.
         for action in &rule.actions {
@@ -1270,9 +1282,6 @@ impl Engine {
                 .flatten()
         };
         self.declare_expression_query_order(expressions(), module)?;
-        for expression in expressions() {
-            self.declare_expression_templates(expression, module);
-        }
         self.register_template(&template, &mut load.result)?;
         load.result.templates.push(template);
         Ok(())
@@ -1284,9 +1293,6 @@ impl Engine {
     ) -> Result<(), LoadError> {
         let module = self.module_registry.current_module();
         self.declare_facts_query_order(&facts.facts, module)?;
-        for fact in &facts.facts {
-            self.declare_fact_templates(fact, module);
-        }
         // Loading only registers the definition; reset asserts its facts.
         self.process_deffacts_construct(facts)
     }
@@ -1387,9 +1393,6 @@ impl Engine {
         module: crate::modules::ModuleId,
     ) -> Result<(), LoadError> {
         self.declare_expression_query_order(expressions.iter().copied(), module)?;
-        for expression in expressions {
-            self.declare_expression_templates(expression, module);
-        }
         for expression in expressions {
             crate::evaluator::validate_action_depth(expression)
                 .map_err(|error| Self::compile_error_at(span, &error.to_string()))?;
@@ -1989,7 +1992,6 @@ impl Engine {
             return Ok(());
         };
         self.declare_expression_query_order(std::iter::once(expression), module)?;
-        self.declare_expression_templates(expression, module);
         let runtime = self.prepare_salience_expression(expression, module)?;
         let bindings = ferric_rules_core::binding::BindingSet::new();
         let var_map = ferric_rules_core::binding::VarMap::new();
@@ -2047,6 +2049,7 @@ impl Engine {
         let mut locals = crate::evaluator::CallableLocals::default();
         for def in &global.globals {
             let initializer_module = self.module_registry.current_module();
+            self.check_definition("defglobal", initializer_module, &def.name, &def.span)?;
             // Declare query targets one initializer at a time, as CLIPS
             // parses each definition just before installing it: a bad
             // target in a later initializer must not discard earlier globals.
@@ -2054,7 +2057,6 @@ impl Engine {
             let initializer =
                 self.prepare_root_expression(&def.value, initializer_module, &context, false)?;
             self.validate_global_references(vec![&def.value], initializer_module, false)?;
-            self.declare_expression_templates(&def.value, initializer_module);
             let value = self
                 .evaluate_global_initializer(&initializer, initializer_module, &mut locals)
                 .map_err(|error| {
@@ -3409,21 +3411,28 @@ impl Engine {
                 .functions
                 .get(self.module_registry.get_by_name(&module)?, &name),
             QualifiedName::Unqualified(name) => {
-                self.functions.get(current_module, &name).or_else(|| {
-                    let owners = self.functions.modules_for_name(&name);
+                let visible = |owners: Vec<_>, construct_type| {
                     let mut visible = owners.into_iter().filter(|owner| {
                         self.module_registry.is_construct_visible(
                             current_module,
                             *owner,
-                            "deffunction",
+                            construct_type,
                             &name,
                         )
                     });
                     // An ambiguous call fails when it runs.
-                    let owner = visible.next()?;
-                    let unique = visible.next().is_none();
-                    unique.then(|| self.functions.get(owner, &name))?
-                })
+                    let owner = visible.next();
+                    owner.filter(|_| visible.next().is_none())
+                };
+                if visible(self.generics.modules_for_name(&name), "defgeneric").is_some() {
+                    return None;
+                }
+                let owner = if self.functions.contains(current_module, &name) {
+                    current_module
+                } else {
+                    visible(self.functions.modules_for_name(&name), "deffunction")?
+                };
+                self.functions.get(owner, &name)
             }
         }
     }
@@ -5877,11 +5886,25 @@ mod tests {
         let mut engine = Engine::with_rules(
             "(defmodule Z (export ?ALL)) (deftemplate Z::item (slot z))
              (defmodule A (export ?ALL)) (deftemplate A::item (slot a))
-             (defmodule BOTH (import Z ?ALL) (import A ?ALL))
+             (defmodule BOTH)
              (defmodule ONE (import A ?ALL))
              (defmodule NONE)",
         )
         .unwrap();
+        // Source cannot declare these imports, which conflict (CSTRCPSR3).
+        let imports = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| ferric_rules_parser::ImportSpec {
+                    module_name: (*name).to_owned(),
+                    spec: ferric_rules_parser::ModuleSpec::All,
+                    span: test_span(1, 1),
+                })
+                .collect()
+        };
+        engine
+            .module_registry
+            .register("BOTH", vec![], imports(&["Z", "A"]));
         let a = engine.module_registry.get_by_name("A").unwrap();
         let both = engine.module_registry.get_by_name("BOTH").unwrap();
         let one = engine.module_registry.get_by_name("ONE").unwrap();
@@ -5919,14 +5942,16 @@ mod tests {
                 format!("unknown template `{name}`")
             );
         }
-        let imports = engine.module_registry.get(one).unwrap().imports.clone();
-        engine.module_registry.register("NONE", vec![], imports);
+        engine
+            .module_registry
+            .register("NONE", vec![], imports(&["A"]));
         assert_eq!(engine.resolve_template_reference("item", none), Ok(a_item));
         engine.module_registry.register("NONE", vec![], vec![]);
         assert_eq!(
             engine.resolve_template_reference("item", none).unwrap_err(),
             "template `item` is not visible from module `NONE`"
         );
+        engine.module_registry.register("BOTH", vec![], vec![]);
         engine
             .load_str("(deftemplate BOTH::item (slot local))")
             .unwrap();
@@ -5952,13 +5977,13 @@ mod tests {
         let engine = Engine::with_rules(
             "(defmodule A (export ?ALL)) (deftemplate A::item (slot a))
              (defmodule B (export ?ALL)) (deftemplate B::item (slot b))
-             (defmodule APP (import A ?ALL) (import B ?ALL))",
+             (defmodule USER (import A ?ALL)) (defmodule APP)",
         )
         .unwrap();
         for &format in SerializationFormat::ALL {
             let mut restored =
                 Engine::deserialize(&engine.serialize(format).unwrap(), format).unwrap();
-            for module in ["A", "B", "APP", "MAIN"] {
+            for module in ["A", "B", "USER", "APP", "MAIN"] {
                 let module = restored.module_registry.get_by_name(module).unwrap();
                 for name in ["item", "A::item", "B::item", "missing"] {
                     assert_eq!(

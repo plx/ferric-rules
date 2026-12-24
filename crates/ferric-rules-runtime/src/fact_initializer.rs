@@ -404,11 +404,10 @@ impl Engine {
         expression: &ActionExpr,
         module: ModuleId,
     ) -> Result<RuntimeExpr, LoadError> {
-        self.declare_expression_query_order(std::iter::once(expression), module)?;
-        self.validate_source_default_control(expression, module, "eval")?;
         // As when loading source, parsing an assertion declares its implied
         // template, whether or not the assertion runs.
-        self.declare_expression_templates(expression, module);
+        self.declare_expression_query_order(std::iter::once(expression), module)?;
+        self.validate_source_default_control(expression, module, "eval")?;
         self.prepare_field(expression, module, false)
     }
 
@@ -553,11 +552,9 @@ impl Engine {
         module: ModuleId,
         allow_local_reads: bool,
     ) -> Result<PreparedFact, LoadError> {
-        self.declare_implicit_template(name, module);
+        self.declare_implicit_template(name, module)
+            .map_err(LoadError::Compile)?;
         self.declare_expression_query_order(fields, module)?;
-        for expression in fields {
-            self.declare_expression_templates(expression, module);
-        }
         let relation = self
             .symbol_table
             .intern_symbol(name, self.config.string_encoding)

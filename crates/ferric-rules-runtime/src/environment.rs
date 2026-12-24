@@ -281,11 +281,18 @@ fn dynamic_source(
             }
         }
     };
-    let expression = ctx
-        .engine
-        .prepare_eval_expression(&expression, module)
-        .map_err(|error| failure(name, &error, span))?;
-    let expression = std::sync::Arc::new(expression);
+    let expression = match ctx.engine.prepare_eval_expression(&expression, module) {
+        Ok(expression) => std::sync::Arc::new(expression),
+        // Of its other parse errors, CLIPS's assert-string goes on after this one.
+        Err(LoadError::Compile(reason))
+            if name != "eval" && reason.starts_with("[CSTRCPSR3] ") =>
+        {
+            let conflict = Engine::definition_notice(&reason).unwrap_or(&reason);
+            evaluator::notice(ctx, format!("\n{conflict}\n"));
+            return Ok(boolean(ctx, false));
+        }
+        Err(error) => return Err(failure(name, &error, span)),
+    };
     if ctx.engine.expression_inserts_address(&expression, module) {
         let reason = if name == "eval" {
             "[STRNGFUN2] Some variables could not be accessed by the eval function"

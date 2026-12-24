@@ -213,6 +213,14 @@ These used to load and fail, or silently never match, when they ran:
   import and export lists and make the module current. Only `MAIN` can be defined
   again, until it has an import or export list. To return to a module, define the
   next construct with its qualified name, such as `(defrule A::r ...)`.
+- A deftemplate, defglobal, deffunction, defgeneric, defmethod or defmodule by
+  which some module sees two definitions of one name (`[CSTRCPSR3]`), and a
+  pattern or fact that does so for an ordered relation. Local definitions used to
+  hide imported ones, and a call of a name imported twice failed when it ran.
+  Rename one definition, or export and import only the names that are needed. See
+  [Export/Import](compatibility.md#exportimport).
+- A deffunction named after an imported defgeneric (`[DFFNXPSR5]`), and a
+  defgeneric or defmethod named after an imported deffunction (`[GENRCPSR4]`).
 - A `deffacts` with a fact that leaves out a slot whose static default is a fact
   address (`[PRNTUTIL6]`), such as a `(type FACT-ADDRESS)` slot without a default.
   Supply the slot.
@@ -253,9 +261,11 @@ A rule may now read a local above its `bind`, which was rejected before. In a
 what the loop body reads, but sets a local that lasts after the loop. A
 deffunction or defgeneric named `atan2`, `ceiling`, `floor` or `println` now
 replaces the Ferric built-in of that name, which CLIPS 6.30 does not have; calls
-used to run the built-in. Loading no longer looks into `(create$ ...)` in a slot:
-a fragment that violates the slot's constraints is reported when the fact is
-built, so an unused `default-dynamic` or a rule that never fires may hold one.
+used to run the built-in. Where a module sees both a deffunction and a
+defgeneric of one name, a call now runs the defgeneric. Loading no longer looks
+into `(create$ ...)` in a slot: a fragment that violates the slot's constraints
+is reported when the fact is built, so an unused `default-dynamic` or a rule that
+never fires may hold one.
 
 ## Expression effects and source lifecycle
 

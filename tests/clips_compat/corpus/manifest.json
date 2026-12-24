@@ -18255,6 +18255,251 @@
         "(eval \"(assert (pair (n 3)))\")",
         "(facts)"
       ]
+    },
+    {
+      "path": "modules/528_deffunction_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_deftemplate_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_defglobal_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "defglobal",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_defgeneric_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "defgeneric",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_defmethod_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "defmethod",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_defmodule_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "defmodule",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_exporter_rejected.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_second_exporter_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "defglobal",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_transitive_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_ordered_pattern_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_ordered_assert_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_ordered_deftemplate_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deftemplate",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_defgeneric_over_deffunction_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "defgeneric",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_deffunction_over_defgeneric_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deffunction",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "modules/528_names_that_do_not_conflict.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "deffunction",
+        "defglobal"
+      ]
+    },
+    {
+      "path": "modules/528_refused_definitions_leave_the_first.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "build",
+        "deffunction",
+        "deftemplate",
+        "defglobal",
+        "defgeneric"
+      ],
+      "recoverable_build_notices": true
+    },
+    {
+      "path": "modules/528_ordered_relation_at_run_time.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "assert-string",
+        "runtime-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(eval \"(assert (own 4))\")",
+        "(assert (q 5))",
+        "(printout t (get-deftemplate-list) crlf)"
+      ]
+    },
+    {
+      "path": "modules/528_generic_before_function.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "import",
+        "defgeneric",
+        "deffunction",
+        "funcall",
+        "sort"
+      ]
+    },
+    {
+      "path": "modules/528_main_defined_again.clp",
+      "level": "interaction",
+      "covers": [
+        "modules",
+        "import",
+        "export",
+        "build",
+        "deffunction"
+      ],
+      "recoverable_build_notices": true
+    },
+    {
+      "path": "modules/528_qualified_call.clp",
+      "level": "basic",
+      "covers": [
+        "modules",
+        "export",
+        "deffunction",
+        "defgeneric"
+      ]
     }
   ]
 }

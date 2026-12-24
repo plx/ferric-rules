@@ -900,12 +900,9 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
                 Err(EvalError::UnknownFunction { name: unknown, .. })
                     if unknown.as_str() == name.as_str() =>
                 {
-                    resolve_user_callable(ctx, ctx.current_module, name, span.as_ref())?.call(
-                        ctx,
-                        name,
-                        args,
-                        span.clone(),
-                    )
+                    let order = CallableOrder::GenericFirst;
+                    resolve_user_callable(ctx, ctx.current_module, name, order, span.as_ref())?
+                        .call(ctx, name, args, span.clone())
                 }
                 Err(e) => Err(e),
             }
@@ -1673,7 +1670,7 @@ fn dispatch_qualified_call(
 
     // Try user-defined function first.
     if ctx.engine.functions.contains(target_module_id, local_name) {
-        if !ctx.engine.module_registry.is_construct_visible(
+        if !ctx.engine.module_registry.is_callable_by_qualified_name(
             ctx.current_module,
             target_module_id,
             "deffunction",
@@ -1692,7 +1689,7 @@ fn dispatch_qualified_call(
 
     // Try generic function.
     if ctx.engine.generics.contains(target_module_id, local_name) {
-        if !ctx.engine.module_registry.is_construct_visible(
+        if !ctx.engine.module_registry.is_callable_by_qualified_name(
             ctx.current_module,
             target_module_id,
             "defgeneric",
@@ -7140,7 +7137,7 @@ fn call_named_builtin(
     dispatch_builtin(ctx, name, counted, span.cloned())
 }
 
-/// A function named by a runtime value (`funcall`, `sort`), and its module.
+/// What a function name refers to, and its module.
 #[derive(Clone, Copy)]
 enum NamedCallable {
     Builtin,
@@ -7164,8 +7161,17 @@ impl NamedCallable {
     }
 }
 
-/// Resolve a function name from `lookup_module`: builtins first, then visible
-/// deffunctions, then visible defgenerics.
+/// The order in which a visible deffunction and a visible defgeneric of one name,
+/// in different modules, are considered. CLIPS prefers the defgeneric when it
+/// reads a call and the deffunction when a name is looked up as the program runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallableOrder {
+    GenericFirst,
+    FunctionFirst,
+}
+
+/// Resolve the function that the value `name` names in `lookup_module`: builtins
+/// first, then visible deffunctions, then visible defgenerics.
 fn resolve_named_callable(
     ctx: &EvalContext<'_>,
     lookup_module: crate::modules::ModuleId,
@@ -7175,7 +7181,7 @@ fn resolve_named_callable(
     if is_builtin_callable(name) && !ctx.engine.replaces_extension(lookup_module, name) {
         return Ok(NamedCallable::Builtin);
     }
-    resolve_user_callable(ctx, lookup_module, name, span)
+    resolve_user_callable(ctx, lookup_module, name, CallableOrder::FunctionFirst, span)
 }
 
 /// Resolve the name of a deffunction or defgeneric from `lookup_module`.
@@ -7183,44 +7189,52 @@ fn resolve_user_callable(
     ctx: &EvalContext<'_>,
     lookup_module: crate::modules::ModuleId,
     name: &str,
+    order: CallableOrder,
     span: Option<&SourceSpan>,
 ) -> Result<NamedCallable, EvalError> {
-    let function_modules = sorted_dedup_modules(ctx.engine.functions.modules_for_name(name));
-    if let Some(target_module) = resolve_unqualified_callable_module(
-        ctx,
-        lookup_module,
-        name,
-        "deffunction",
-        &function_modules,
-        AmbiguityMessages {
-            expected: "unambiguous deffunction resolution",
-            actual: "multiple visible deffunctions; use MODULE::name",
-        },
-        span.cloned(),
-    )? {
-        return Ok(NamedCallable::Function(target_module));
+    let generic_first = order == CallableOrder::GenericFirst;
+    let mut hidden = None;
+    for generic in [generic_first, !generic_first] {
+        let (construct_type, owners, ambiguity) = if generic {
+            (
+                "defgeneric",
+                ctx.engine.generics.modules_for_name(name),
+                AmbiguityMessages {
+                    expected: "unambiguous defgeneric resolution",
+                    actual: "multiple visible defgenerics; use MODULE::name",
+                },
+            )
+        } else {
+            (
+                "deffunction",
+                ctx.engine.functions.modules_for_name(name),
+                AmbiguityMessages {
+                    expected: "unambiguous deffunction resolution",
+                    actual: "multiple visible deffunctions; use MODULE::name",
+                },
+            )
+        };
+        match resolve_unqualified_callable_module(
+            ctx,
+            lookup_module,
+            name,
+            construct_type,
+            &sorted_dedup_modules(owners),
+            ambiguity,
+            span.cloned(),
+        ) {
+            Ok(Some(module)) if generic => return Ok(NamedCallable::Generic(module)),
+            Ok(Some(module)) => return Ok(NamedCallable::Function(module)),
+            Ok(None) => {}
+            // The other kind may be visible.
+            Err(error @ EvalError::NotVisible { .. }) => hidden = Some(error),
+            Err(error) => return Err(error),
+        }
     }
-
-    let generic_modules = sorted_dedup_modules(ctx.engine.generics.modules_for_name(name));
-    if let Some(target_module) = resolve_unqualified_callable_module(
-        ctx,
-        lookup_module,
-        name,
-        "defgeneric",
-        &generic_modules,
-        AmbiguityMessages {
-            expected: "unambiguous defgeneric resolution",
-            actual: "multiple visible defgenerics; use MODULE::name",
-        },
-        span.cloned(),
-    )? {
-        return Ok(NamedCallable::Generic(target_module));
-    }
-
     if name == "println" {
         return Ok(NamedCallable::Builtin);
     }
-    Err(unknown_callable(name, span.cloned()))
+    Err(hidden.unwrap_or_else(|| unknown_callable(name, span.cloned())))
 }
 
 /// Whether a call named `name` would run a deffunction or defgeneric (not a

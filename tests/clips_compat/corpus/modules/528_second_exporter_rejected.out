@@ -1,0 +1,5 @@
+
+[CSTRCPSR3] Cannot define defglobal g because of an import/export conflict.
+
+ERROR:
+(defglobal B ?*g* 

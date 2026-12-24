@@ -1,0 +1,15 @@
+main a
+
+[CSTRCPSR3] Cannot define deffunction f because of an import/export conflict.
+
+ERROR:
+(deffunction MAIN::f
+FALSE
+
+[CSTRCPSR3] Cannot define deffunction f because of an import/export conflict.
+
+ERROR:
+(deffunction A::f
+FALSE
+TRUE
+main a main

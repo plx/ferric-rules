@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1693
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1713
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -1491,7 +1491,8 @@ values. Read-only matching contexts do not permit engine mutation.
 ### Module Scoping
 
 - Functions are registered in their defining module.
-- Cross-module calls require `import`/`export`:
+- Calls from another module require `import`/`export`. As in CLIPS, a call with a
+  qualified name, such as `(UTILS::square 5)`, requires only the export:
 
 ```clp
 (defmodule UTILS (export deffunction ?ALL))
@@ -1724,7 +1725,8 @@ first and keeps the second as written.
 ### Module Scoping
 
 Generic functions are module-scoped and follow the same import/export
-visibility rules as deffunctions.
+visibility rules as deffunctions, including which names
+[conflict](#exportimport).
 
 ### Interaction with deffunction
 
@@ -1776,6 +1778,38 @@ As in CLIPS, a module can be defined only once: a second `defmodule` for it is
 rejected (`[CSTRCPSR4]`) and changes neither the module nor the current one. Only
 `MAIN` can be defined again, until it has an import or export list, and once more
 after `clear`.
+
+No module may see two definitions of one name and kind, whether it defines one of
+them, imports them from two modules, or exports one to a module that has the
+other. As in CLIPS, the later definition is rejected (`[CSTRCPSR3]`) and leaves
+nothing behind:
+
+```clp
+(defmodule A (export ?ALL))
+(deffunction A::f () a)
+(defmodule B (import A ?ALL))
+(deffunction B::f () b) ; [CSTRCPSR3] Cannot define deffunction f ...
+```
+
+- The order does not matter: `A::f` is rejected if `B::f` came first, even if
+  nothing calls either.
+- Each variable of a `defglobal` is checked in turn. Those before the conflict
+  stay defined.
+- A `defmethod` creates or extends the generic function of its own module, so it
+  cannot extend an imported one.
+- A `defmodule` whose imports reach two definitions of a name is rejected as a
+  whole. If there are several such names, Ferric may report another one than CLIPS.
+- An ordered relation counts as a deftemplate of each module that uses it in a
+  pattern or fact without seeing one of that name. After a fact `(p 1)` in the
+  importing module B, a pattern `(p ?x)` in A is rejected. Let one module declare
+  such relations, by using them before the modules that import them do.
+- Only defining `MAIN` again can import a name that `MAIN` itself has. Neither
+  definition can then be replaced. In `MAIN`, the plain name goes on meaning its
+  own one; CLIPS rejects it as ambiguous.
+- A module cannot define a deffunction named after a defgeneric that it imports
+  (`[DFFNXPSR5]`), nor a defgeneric named after a deffunction (`[GENRCPSR4]`). It
+  may come to see both in other ways. A call then runs the defgeneric, while
+  `funcall` and `sort` choose the deffunction.
 
 ### Module-Qualified Names
 
@@ -1851,7 +1885,9 @@ same-module unused-template replacement retain their behavior.
 ### Facts Are Global
 
 Facts exist in a single global working memory. Module scoping affects only
-which rules are eligible to fire, not which facts are visible.
+which rules are eligible to fire, not which facts are visible. Modules that each
+declare an ordered relation of one name share its facts, unlike in CLIPS, and
+`facts` and `save-facts` include all of them for each of these modules.
 
 ---
 
@@ -2194,7 +2230,7 @@ not a SYMBOL stops the rule.
 |----------|----------|
 | `eval` | Evaluate the first expression in a STRING or SYMBOL and return its value |
 | `build` | Load the first construct in a STRING or SYMBOL; return TRUE or FALSE |
-| `assert-string`, `str-assert` | Assert the first fact in a STRING; return its address or FALSE for a suppressed duplicate |
+| `assert-string`, `str-assert` | Assert the first fact in a STRING; return its address, or FALSE for a suppressed duplicate or, with a notice, a [conflicting](#exportimport) relation |
 | `seed` | Set the random stream from one INTEGER seed; returns VOID |
 | `random` | Return an INTEGER, optionally within inclusive INTEGER bounds |
 | `time` | Return wall-clock seconds since the Unix epoch as a FLOAT |

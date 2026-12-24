@@ -638,8 +638,7 @@ fn same_name_functions_can_coexist_across_modules() {
 (defmodule B (export deffunction ?ALL))
 (deffunction f () 2)
 
-(defmodule MAIN (import A deffunction ?ALL) (import B deffunction ?ALL))
-(defrule test-call (go) => (printout t (A::f) " " (B::f) crlf))
+(defrule MAIN::test-call (go) => (printout t (A::f) " " (B::f) crlf))
 (deffacts startup (go))
 "#;
     load_ok(&mut engine, source);
@@ -650,31 +649,21 @@ fn same_name_functions_can_coexist_across_modules() {
 }
 
 #[test]
-fn unqualified_function_call_is_ambiguous_when_multiple_visible() {
+fn importing_one_function_name_from_two_modules_is_rejected() {
     let mut engine = new_utf8_engine();
-    let source = r"
-(defmodule A (export deffunction ?ALL))
-(deffunction f () 1)
-
-(defmodule B (export deffunction ?ALL))
-(deffunction f () 2)
-
-(defmodule MAIN (import A deffunction ?ALL) (import B deffunction ?ALL))
-(defrule test-call (go) => (printout t (f) crlf))
-(deffacts startup (go))
-";
-    load_ok(&mut engine, source);
-    engine.reset().unwrap();
-    let _result = engine.run(crate::execution::RunLimit::Unlimited).unwrap();
-    let diagnostics = engine.action_diagnostics();
+    let errors = engine
+        .load_str(
+            "(defmodule A (export deffunction ?ALL)) (deffunction f () 1)
+             (defmodule B (export deffunction ?ALL)) (deffunction f () 2)
+             (defmodule MAIN (import A deffunction ?ALL) (import B deffunction ?ALL))",
+        )
+        .unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
-        diagnostics.iter().any(|d| {
-            let msg = format!("{d}");
-            msg.to_ascii_lowercase()
-                .contains("multiple visible deffunctions")
-                || msg.to_ascii_lowercase().contains("unambiguous")
-        }),
-        "expected ambiguity diagnostic for unqualified f(), got: {diagnostics:?}"
+        errors[0].to_string().contains(
+            "[CSTRCPSR3] Cannot define defmodule MAIN because of an import/export conflict caused by the deffunction f."
+        ),
+        "{errors:?}"
     );
 }
 
@@ -688,15 +677,16 @@ fn same_name_globals_can_coexist_across_modules() {
 (defmodule B (export defglobal ?ALL))
 (defglobal ?*g* = 2)
 
-(defmodule MAIN (import A defglobal ?ALL) (import B defglobal ?ALL))
-(defrule test-global (go) => (printout t ?*A::g* " " ?*B::g* crlf))
+(defmodule MAIN (import A defglobal ?ALL))
+(defrule test-global (go) => (printout t ?*A::g* " " ?*g*) (focus B))
 (deffacts startup (go))
+(defrule B::test-global => (printout t " " ?*g* crlf))
 "#;
     load_ok(&mut engine, source);
     engine.reset().unwrap();
     run_to_completion(&mut engine);
     let output = engine.get_output("t").unwrap_or("");
-    assert_eq!(output.trim(), "1 2");
+    assert_eq!(output.trim(), "1 1 2");
 }
 
 // ===========================================================================

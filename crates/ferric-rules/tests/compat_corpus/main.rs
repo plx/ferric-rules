@@ -137,6 +137,7 @@ fn split_diagnostics(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
     // printed by the program.
     const PARSER_PREFIXES: &[&[u8]] = &[
         b"[EXPRNPSR3] ",
+        b"[CSTRCPSR3] ",
         b"[PRCDRPSR2] ",
         b"[PRNTUTIL2] ",
         b"[FACTMCH1] ",
@@ -302,6 +303,7 @@ fn diagnostic_offset(line: &[u8]) -> Option<usize> {
         b"[MULTIFUN1] ",
         b"[STRNGFUN2] ",
         b"[EXPRNPSR3] ",
+        b"[CSTRCPSR3] ",
         b"[PRCDRPSR2] ",
         b"[PRNTUTIL1] Unable to find deftemplate ",
         b"[PRNTUTIL1] Unable to find defmodule ",

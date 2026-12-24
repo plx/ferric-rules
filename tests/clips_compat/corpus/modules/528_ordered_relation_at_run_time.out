@@ -1,0 +1,8 @@
+<Fact-3>
+(MAIN::initial-fact MAIN::q A::p A::own)
+
+[CSTRCPSR3] Cannot define implied deftemplate p because of an import/export conflict.
+goes on
+
+[CSTRCPSR3] Cannot define implied deftemplate own because of an import/export conflict.
+(initial-fact q)

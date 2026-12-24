@@ -134,7 +134,9 @@ impl Engine {
         events.sort_by_key(|event| event.span.start.offset);
         for event in events {
             match event.kind {
-                EventKind::DeclareOrdered(name) => self.declare_implicit_template(&name, module),
+                EventKind::DeclareOrdered(name) => self
+                    .declare_implicit_template(&name, module)
+                    .map_err(|message| Self::compile_error_at(&event.span, &message))?,
                 EventKind::QueryLiteral(name) => {
                     self.query_reference(&name, module)
                         .map_err(|message| Self::compile_error_at(&event.span, &message))?;

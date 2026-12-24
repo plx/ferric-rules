@@ -1,0 +1,6 @@
+
+[CSTRCPSR3] Cannot define implied deftemplate p because of an import/export conflict.
+
+ERROR:
+(defrule A::r
+   (p

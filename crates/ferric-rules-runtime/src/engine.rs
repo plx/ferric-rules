@@ -26,6 +26,7 @@ use crate::host::{
 };
 use crate::modules::{ModuleId, ModuleRegistry};
 use crate::router::OutputRouter;
+use crate::template_identity::{declaration_owners, initial_fact_declaration, DeclarationOwners};
 use crate::templates::RegisteredTemplate;
 use crate::tracing_support::{ferric_event, ferric_span};
 
@@ -190,8 +191,8 @@ pub struct Engine {
     pub(crate) template_defs: slotmap::SlotMap<TemplateId, Arc<RegisteredTemplate>>,
     /// Persistent template names in declaration order, including implicit ordered relations.
     pub(crate) template_declarations: Vec<(ModuleId, String)>,
-    /// Derived membership index; omitted from snapshots.
-    pub(crate) template_declaration_names: HashSet<String>,
+    /// The modules that declare each name; derived and omitted from snapshots.
+    pub(crate) template_declaration_owners: DeclarationOwners,
     pub(crate) template_local_ids: crate::loader::TemplateLocalIndex,
     /// Output router for capturing `printout` and related I/O.
     pub(crate) router: OutputRouter,
@@ -404,8 +405,8 @@ impl Engine {
             rule_info: Vec::new(),
             template_ids: HashMap::default(),
             template_defs: slotmap::SlotMap::with_key(),
-            template_declarations: vec![(ModuleId(0), "initial-fact".to_owned())],
-            template_declaration_names: std::iter::once("initial-fact".to_owned()).collect(),
+            template_declaration_owners: declaration_owners(&[initial_fact_declaration()]),
+            template_declarations: vec![initial_fact_declaration()],
             template_local_ids: crate::loader::TemplateLocalIndex::default(),
             router: OutputRouter::new(),
             functions: FunctionEnv::new(),
@@ -574,10 +575,13 @@ impl Engine {
             // is its own local name, so check before allocating a copy.
             if let Some(name) = self
                 .resolve_core_symbol(ordered.relation)
-                .filter(|name| !self.template_declaration_names.contains(*name))
+                .filter(|name| !self.template_declaration_owners.contains_key(*name))
                 .map(str::to_owned)
             {
-                self.declare_implicit_template(&name, self.module_registry.current_module());
+                // Only a qualified name from the host can conflict here.
+                let module = self.module_registry.current_module();
+                self.declare_implicit_template(&name, module)
+                    .map_err(EngineError::InvalidHostValue)?;
             }
         }
         Ok(
@@ -1974,8 +1978,8 @@ impl Engine {
         self.template_ids.clear();
         self.template_defs = slotmap::SlotMap::with_key();
         self.template_local_ids.clear();
-        self.template_declarations = vec![(ModuleId(0), "initial-fact".to_owned())];
-        self.template_declaration_names = std::iter::once("initial-fact".to_owned()).collect();
+        self.template_declarations = vec![initial_fact_declaration()];
+        self.template_declaration_owners = declaration_owners(&self.template_declarations);
         self.active_templates.clear();
         self.active_ordered_relations.clear();
         self.active_expressions.clear();

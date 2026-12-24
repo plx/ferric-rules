@@ -1,0 +1,5 @@
+
+[CSTRCPSR3] Cannot define defgeneric f because of an import/export conflict.
+
+ERROR:
+(defmethod B::f

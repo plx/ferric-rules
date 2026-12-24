@@ -1,0 +1,27 @@
+
+[CSTRCPSR3] Cannot define deffunction f because of an import/export conflict.
+
+ERROR:
+(deffunction B::f
+FALSE B
+
+[CSTRCPSR3] Cannot define deftemplate t because of an import/export conflict.
+
+ERROR:
+(deftemplate B::t
+FALSE B
+
+[CSTRCPSR3] Cannot define defglobal g because of an import/export conflict.
+
+ERROR:
+(defglobal B ?*g* 
+FALSE B
+
+[CSTRCPSR3] Cannot define defgeneric m because of an import/export conflict.
+
+ERROR:
+(defgeneric B::m
+FALSE B
+TRUE B
+aaa(x)1
+(mine)()
