@@ -166,6 +166,9 @@ feature CI does not enable, or a workflow trigger that skips the job.
   - COOL constructs and `logical` are rejected by design.
 - **CLIPS defects.** Conditions that CLIPS 6.30 decides wrongly are evaluated
   logically ("CLIPS 6.30 condition defects" in `docs/compatibility.md`).
+- **Actions with an evaluation error.** An `assert`, `modify`, `duplicate` or
+  `bind` leaves the facts and globals as they were, where CLIPS completes it
+  ("RHS evaluation errors" in `docs/compatibility.md`).
 - **Empty listings.** `(facts)`, `(rules)` and `(agenda)` print nothing when
   empty, matching CLIPS.
 - **CLI.**

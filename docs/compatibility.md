@@ -50,7 +50,8 @@ direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
 ten record CLIPS defects that Ferric does not copy (see
-[CLIPS 6.30 condition defects](#clips-630-condition-defects)), and eight track
+[CLIPS 6.30 condition defects](#clips-630-condition-defects)), one records what an
+[evaluation error](#rhs-evaluation-errors) leaves behind, and eight track
 network topology and installation-history differences: five equal-salience ties described with
 [#400](https://github.com/plx/ferric-rules/issues/400), one tracked in
 [#479](https://github.com/plx/ferric-rules/issues/479), and two
@@ -61,6 +62,7 @@ auto-focus histories from late installation tracked in
 |------|----------------------------|-------|
 | Output that is not UTF-8 | CLIPS emits raw bytes for `%c` of a byte of 128 or more, for `%.Ns` that cuts a multibyte character, and for a scanned string that ends in an escaped end of input. Ferric strings are always UTF-8 and hold U+FFFD instead. | `stdlib/121_format_character_nul_and_bytes`, `stdlib/116_format_unicode_width_and_precision`, `io/read-unterminated-terminal-backslash` |
 | Malformed `format` directives | CLIPS adds its `ll` length modifier and passes a directive such as `%5-3d` to `printf`, which on glibc prints it back as `%5-3lld`; Ferric reports a format error. | `stdlib/120_format_repeated_and_misordered_modifiers` |
+| Actions with an evaluation error | CLIPS completes the `assert`, `modify`, `duplicate` or `bind` around the error with `FALSE` or no fields; Ferric leaves the facts and globals as they were. | `procedural/546_gap_action_with_an_error` |
 | Identical negative/NCC joins | CLIPS shares these joins across rules; Ferric compiles them separately, changing selected equal-salience ties (under LEX/MEA, only when recency and specificity are also equal). | `patterns/400o_gap_shared_negative_assert_depth`, `patterns/400o_gap_shared_negative_retract_depth`, `patterns/400o_gap_identical_ncc_depth` |
 | Redefined leading conditions | On reset, CLIPS visits rules with the same leading condition where the first of them was defined, even after that rule is gone; Ferric goes by the oldest rule that is left. | `agenda/485_gap_redefined_first_join_depth` |
 | Multi-pattern `exists` | Lowering a conjunction through nested NCC nodes can visit independent supports in a different order. | `patterns/400o_gap_independent_multi_exists_depth` |
@@ -193,11 +195,9 @@ asserted. A statically invalid field (an unknown function, an unknown slot, or
 a static multifield in a single slot) rejects the whole command, and so does an
 `assert` without a fact (`[PRNTUTIL2]`) or a `bind` of an undefined global
 (`[GLOBLPSR1]`). An evaluation error, such as `(/ 1 0)` or a read of an unbound
-local variable or an undefined global,
-stops the command and keeps the facts it completed earlier. CLIPS 6.30 still
-inserts the failing fact: an ordered fact loses all of its fields (`(bad)`),
-and a template fact keeps its other slots while the failing slot holds an
-unspecified value. Ferric inserts none of it. Each top-level assertion runs
+local variable or an undefined global, stops the command and keeps the facts it
+completed earlier. CLIPS 6.30 also asserts what is left of the failing fact
+([known difference](#rhs-evaluation-errors)). Each top-level assertion runs
 [in source order](#source-order), in the module current at its position. Void
 results, such as those of `printout`, are omitted from ordered fields and
 multislots, and a void result for a single-field slot is stored as `nil`.
@@ -974,6 +974,26 @@ An error in a condition that an action leads to, as by asserting a fact, ends th
 actions in the same way (see [Errors in conditions](#errors-in-conditions)). It
 adds two diagnostics: the error itself, and that the actions stopped.
 
+Known difference: the actions stop in both engines, but CLIPS 6.30 first completes the
+one with the error. With `(deffunction half (?x) (/ ?x 2))`:
+
+| Action | CLIPS 6.30 | Ferric |
+|--------|------------|--------|
+| `(assert (total 1 (half x)))` | asserts `(total)` | asserts nothing |
+| `(modify ?f (a (half x)))` | replaces the fact with one that has `(a FALSE)` | keeps the fact |
+| `(bind ?*g* (half x))` | sets the global to `FALSE` | keeps its value |
+
+In CLIPS, an ordered fact or multislot loses all of its fields if one of them is an
+error, and later multislots of the fact can lose theirs. A single-field slot or global
+gets what the failed call returned: `FALSE` from a deffunction, but `1.0` from
+`(/ 1 0)`. Ferric keeps such values out of the facts and globals because nothing
+computed them, and the next `run` would match them like any others. The same goes for
+`duplicate`, and for facts that a top-level command, `assert-string` or a `deffacts`
+asserts. Facts that the same `assert` completed before the error stay in both engines.
+A `bind` with several values leaves an empty multifield in both. The case
+`procedural/546_gap_action_with_an_error` records the difference
+([#546](https://github.com/plx/ferric-rules/issues/546)).
+
 **Example -- modify and retract:**
 
 ```clp
@@ -1150,10 +1170,9 @@ introspection functions remain unsupported.
   definition stays and `[CSTRCPSR4]` is printed.
 - An evaluation error during reset stops the reset at that fact. Facts already
   asserted, including those of earlier definitions, remain; later facts and
-  definitions are not asserted. CLIPS 6.30 behaves the same, except that it
-  still inserts the failing fact: an ordered fact loses all of its fields, and
-  a template fact keeps its other slots while the failing slot holds an
-  unspecified value. Ferric inserts none of it. Rust `reset()`
+  definitions are not asserted. CLIPS 6.30 behaves the same, except that it also
+  asserts what is left of the failing fact
+  ([known difference](#rhs-evaluation-errors)). Rust `reset()`
   returns `EngineError::FactInitialization { definition, reason }`; Python and
   Node raise `FerricRuntimeError`; C (and Go through it) returns
   `FERRIC_ERROR_RUNTIME_ERROR`.

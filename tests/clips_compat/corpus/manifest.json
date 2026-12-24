@@ -19743,6 +19743,44 @@
         "(defrule good => (assert (k1 (+ $?*g*))))",
         "(printout t (get-deftemplate-list) crlf)"
       ]
+    },
+    {
+      "path": "procedural/546_gap_action_with_an_error.clp",
+      "level": "boundary",
+      "covers": [
+        "assert",
+        "modify",
+        "bind",
+        "defglobal",
+        "run-error"
+      ],
+      "error": "run",
+      "commands": [
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(run)",
+        "(facts)",
+        "(printout t ?*g* crlf)"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/546"
+        ],
+        "summary": "Intentional difference ([reason](../../../docs/compatibility.md#rhs-evaluation-errors)): after an evaluation error, CLIPS still completes the assert, modify or bind around it, with FALSE or no fields in place of the value; Ferric leaves the facts and globals as they were.",
+        "observed": {
+          "phase": "complete",
+          "output": "f-0     (initial-fact)\nf-1     (t (a 5) (b 6) (m 7))\nf-2     (before 1)\nFor a total of 3 facts.\n1\n",
+          "diagnostics": [
+            "expression evaluation error: type error in `/`: expected INTEGER or FLOAT, got SYMBOL at line 2:24",
+            "type error in `/`: expected INTEGER or FLOAT, got SYMBOL at line 2:24",
+            "type error in `/`: expected INTEGER or FLOAT, got SYMBOL at line 2:24",
+            "type error in `/`: expected INTEGER or FLOAT, got SYMBOL at line 2:24",
+            "type error in `/`: expected INTEGER or FLOAT, got SYMBOL at line 2:24"
+          ]
+        }
+      }
     }
   ]
 }
