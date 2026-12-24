@@ -20467,6 +20467,20 @@
         "fact-address",
         "shared-beta"
       ]
+    },
+    {
+      "path": "modules/479_tests_alike_but_for_the_module.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "deffunction",
+        "defgeneric",
+        "defglobal",
+        "test-ce",
+        "predicate-constraint",
+        "shared-beta",
+        "auto-focus"
+      ]
     }
   ]
 }

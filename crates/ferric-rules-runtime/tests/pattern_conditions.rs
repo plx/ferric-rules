@@ -521,3 +521,34 @@ fn a_test_in_a_group_keeps_its_variables_when_a_rule_binds_more() {
         assert_eq!(rules, ["binds"], "added before fact {late}");
     }
 }
+
+/// Ferric adds `floor` to the functions of CLIPS, and a module that defines its own
+/// calls that one from then on. The rules of other modules keep theirs, also if they
+/// were loaded before.
+#[test]
+fn a_replaced_function_changes_the_tests_of_its_module_only() {
+    let own = "(deffunction A::floor (?x) (- ?x 1.5))";
+    for before in ["", own] {
+        let mut engine = load(&format!(
+            "(defmodule MAIN (export ?ALL))
+             (deftemplate a (slot v))
+             (defmodule A (import MAIN ?ALL))
+             (defmodule B (import MAIN ?ALL))
+             {before}
+             (defrule A::r (a (v ?x)) (test (= (floor ?x) 2)) =>
+               (printout t \"A \" ?x crlf))
+             (defrule B::r (a (v ?x)) (test (= (floor ?x) 2)) =>
+               (printout t \"B \" ?x crlf))"
+        ));
+        if before.is_empty() {
+            engine.load_str(own).unwrap();
+        }
+        engine
+            .load_str("(deffacts MAIN::d (a (v 2.5)) (a (v 3.5)))")
+            .unwrap();
+        engine.reset().unwrap();
+        eval(&mut engine, "(focus B A)");
+        run(&mut engine);
+        assert_eq!(output(&mut engine), "B 2.5\nA 3.5\n", "{before}");
+    }
+}

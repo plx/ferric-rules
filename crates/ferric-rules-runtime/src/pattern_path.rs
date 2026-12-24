@@ -654,7 +654,8 @@ impl<'e> PathBuilder<'e> {
     }
 
     /// The name of a construct that is not defined yet, as if it will be in
-    /// the rule's module.
+    /// the rule's module. A function that Ferric adds to those of CLIPS counts as
+    /// such, because a definition can replace it there.
     fn unresolved(&self, name: &str) -> String {
         let module = self.engine.module_registry.module_name(self.module);
         format!("{}::{name}", module.unwrap_or_default())

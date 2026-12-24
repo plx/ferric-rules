@@ -14,6 +14,7 @@ use ferric_rules_core::{
 use ferric_rules_core::{RuleId, Token};
 
 use crate::actions::{self, ActionError};
+use crate::callable_names::is_extension;
 use crate::engine::{rule_index_get, Engine};
 use crate::evaluator::{has_specialized_parser, is_builtin_callable, is_fixed, EvalError};
 use crate::fact_address::make_fact_address;
@@ -91,54 +92,58 @@ impl MatchHost for EngineHost<'_> {
 }
 
 /// How an [`ExpressionKey`] names the function that `module` calls `name`.
+///
+/// Rules of all modules share a test with the same key, so only a function that no
+/// module can define goes by its bare name. Returns `None` if the call does not name
+/// exactly one construct.
 pub(crate) fn function_name(engine: &Engine, module: ModuleId, name: &str) -> Option<String> {
-    if is_builtin_callable(name) || has_specialized_parser(name) {
+    if (is_builtin_callable(name) && !is_extension(name)) || has_specialized_parser(name) {
         return Some(name.to_owned());
     }
-    ["deffunction", "defgeneric"]
-        .into_iter()
-        .find_map(|kind| definition(engine, module, kind, name))
+    // As when the call runs, a generic function comes before a deffunction.
+    let generic = definitions(engine, module, "defgeneric", name);
+    single(if generic.is_empty() {
+        definitions(engine, module, "deffunction", name)
+    } else {
+        generic
+    })
 }
 
 /// How an [`ExpressionKey`] names the global that `module` calls `name`.
 pub(crate) fn global_name(engine: &Engine, module: ModuleId, name: &str) -> Option<String> {
-    definition(engine, module, "defglobal", name)
+    single(definitions(engine, module, "defglobal", name))
 }
 
-/// The qualified name of what `module` calls `name`. Returns `None` if that is
-/// not exactly one construct.
-fn definition(
-    engine: &Engine,
-    module: ModuleId,
-    construct_type: &str,
-    name: &str,
-) -> Option<String> {
-    let name = parse_qualified_name(name).ok()?;
+fn single(mut names: Vec<String>) -> Option<String> {
+    let name = names.pop();
+    name.filter(|_| names.is_empty())
+}
+
+/// The qualified names of what `name` can mean in `module`.
+fn definitions(engine: &Engine, module: ModuleId, construct_type: &str, name: &str) -> Vec<String> {
+    let Ok(name) = parse_qualified_name(name) else {
+        return Vec::new();
+    };
     let local_name = name.local_name();
     let mut owners = match construct_type {
         "defglobal" => engine.globals.modules_for_name(local_name),
         "deffunction" => engine.functions.modules_for_name(local_name),
         _ => engine.generics.modules_for_name(local_name),
     };
-    let named_module = match name.module_name() {
-        Some(qualifier) => Some(engine.module_registry.get_by_name(qualifier)?),
-        None => owners.contains(&module).then_some(module),
-    };
-    owners.retain(|&owner| match named_module {
-        Some(named_module) => owner == named_module,
-        None => {
-            engine
-                .module_registry
-                .is_construct_visible(module, owner, construct_type, local_name)
-        }
-    });
-    match owners[..] {
-        [owner] => Some(format!(
-            "{}::{local_name}",
-            engine.module_registry.module_name(owner)?
-        )),
-        _ => None,
+    let modules = &engine.module_registry;
+    if let Some(qualifier) = name.module_name() {
+        let owner = modules.get_by_name(qualifier);
+        owners.retain(|&it| Some(it) == owner);
+    } else if owners.contains(&module) {
+        owners = vec![module];
+    } else {
+        owners.retain(|&it| modules.is_construct_visible(module, it, construct_type, local_name));
     }
+    let names = owners.into_iter().filter_map(|owner| {
+        let owner = modules.module_name(owner)?;
+        Some(format!("{owner}::{local_name}"))
+    });
+    names.collect()
 }
 
 impl Engine {
