@@ -91,14 +91,15 @@ bodies now fail during loading, including calls in branches that never execute.
 Forward references within a load remain supported (see
 [the source-order changes](#pre-10-source-order-loading)).
 
-Calls to a deffunction or generic from rule RHS actions, function and method
-bodies, and method queries now fail during loading unless the callable is
-visible in the calling module: defined there, or exported by its module and
+Unqualified calls to a deffunction or generic from rule RHS actions, function
+and method bodies, and method queries now fail during loading unless the callable
+is visible in the calling module: defined there, or exported by its module and
 imported by the caller (see [Export/Import](compatibility.md#exportimport)).
 Previously the loader accepted an unqualified call to a callable defined in
-any module. Module-qualified calls such as `(OTHER::f)` to a nonexistent
-module or callable also fail during loading instead of at run time. Add the missing
-`export`/`import` declarations to programs that relied on the old lookup.
+any module. A module-qualified call such as `(OTHER::f)` needs only the export; one
+to a nonexistent module or callable also fails during loading instead of at run
+time. Add the missing `export`/`import` declarations to programs that relied on
+the old lookup.
 
 A rule that binds the variable of a surrounding `loop-for-count`, `progn$` or
 `foreach` is now a load error, in its actions and conditions, as in CLIPS and as
@@ -180,6 +181,9 @@ These used to load and fail, or silently never match, when they ran:
   system function (`[DFFNXPSR1]`, `[DFFNXPSR2]`, `[GENRCPSR3]`, `[GENRCPSR16]`).
   Its calls used to run the built-in. A defmethod for a function that CLIPS lets
   methods overload, such as `+`, is rejected as unsupported; rename the generic.
+- A deffunction or defmethod named `get-current-module`, `set-current-module`,
+  `pop-focus` or `clear-focus-stack`. Ferric now has these CLIPS functions; remove
+  a definition that stood in for one.
 - A deffunction with two parameters of the same name (`[PRCCODE7]`).
 - A built-in call whose argument is another built-in call with an unsuitable
   result type, such as `(+ 1 (str-cat a))` (`[ARGACCES5]`), and a
