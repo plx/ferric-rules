@@ -2051,27 +2051,26 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// exists node, which is the one that blocks or supports it. Only a pattern
     /// with choices has to look for it.
     fn first_match_place(&self, node: NodeId, parent: TokenId, fact: &Fact) -> Place {
-        let Some(
-            BetaNode::Negative {
-                pattern,
-                tests,
-                sequence,
-                ..
-            }
-            | BetaNode::Exists {
-                pattern,
-                tests,
-                sequence,
-                ..
-            },
-        ) = self.beta.get_node(node)
-        else {
-            return Place::new();
-        };
+        let (pattern, tests, sequence, first): (_, _, _, fn(&_, &_, &_, &_) -> _) =
+            match self.beta.get_node(node) {
+                Some(BetaNode::Negative {
+                    pattern,
+                    tests,
+                    sequence,
+                    ..
+                }) => (pattern, tests, sequence, first_blocking_split),
+                Some(BetaNode::Exists {
+                    pattern,
+                    tests,
+                    sequence,
+                    ..
+                }) => (pattern, tests, sequence, first_split),
+                _ => return Place::new(),
+            };
         let lengths = sequence
             .as_deref()
             .zip(self.token_store.get(parent))
-            .and_then(|(sequence, parent)| first_split(fact, parent, tests, sequence))
+            .and_then(|(sequence, parent)| first(fact, parent, tests, sequence))
             .unwrap_or_default();
         self.match_place(*pattern, sequence.as_deref(), &lengths)
     }

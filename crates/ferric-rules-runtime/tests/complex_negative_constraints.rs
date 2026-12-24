@@ -133,3 +133,32 @@ fn an_error_blocks_only_the_matches_that_its_equality_tests_select() {
     // Only a limit of 3 is not below the item 3, and `word` blocks 15 too.
     assert_eq!(engine.get_output("t"), Some("19 11 7 3 "));
 }
+
+/// A retraction releases the matches it blocked in the order of the splits that
+/// blocked them, also where the test of such a split was an error. The outputs
+/// are those of CLIPS 6.30.
+#[test]
+fn a_retraction_releases_matches_by_the_split_whose_error_blocked_them() {
+    for (fact, released) in [("(r 0 2 foo)", "13"), ("(r 0 foo 2)", "31")] {
+        let mut engine = Engine::new(EngineConfig::default());
+        engine
+            .load_str(
+                "(defrule release (a ?limit) (not (r $? ?x&:(> ?x ?limit) $?))
+                   => (printout t ?limit))",
+            )
+            .unwrap();
+        for command in [
+            "(set-strategy breadth)",
+            "(reset)",
+            "(assert (a 1))",
+            "(assert (a 3))",
+            &format!("(assert {fact})"),
+        ] {
+            engine.eval_str(command).unwrap();
+        }
+        assert_eq!(engine.agenda_len(), 0, "{fact}");
+        engine.eval_str("(retract 3)").unwrap();
+        engine.run(RunLimit::Unlimited).unwrap();
+        assert_eq!(engine.get_output("t"), Some(released), "{fact}");
+    }
+}
