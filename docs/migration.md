@@ -1200,6 +1200,14 @@ was never populated.
 `*CompileError` for a construct that does not compile, and `*RuntimeError` when
 the first reset fails. Before, every failure was a `*ParseError` with code 0.
 
+In the Node package, `JSON.stringify` now writes `FerricSymbol`,
+`FerricInstanceName` and `FerricFactAddress` as tagged objects, such as
+`{"__type":"FerricSymbol","value":"red"}`, instead of `{}`. `assertFact` and
+`assertTemplate` accept a parsed symbol or instance name; a fact address stays
+output only. In TypeScript, the instance types of the three classes, and so the
+members of `ClipsValue` that describe them, now require `toJSON()`. Code that
+implements or mocks one of these types must add it, or use the class.
+
 ---
 
 ## Common Gotchas
