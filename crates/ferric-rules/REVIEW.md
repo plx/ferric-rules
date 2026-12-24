@@ -70,7 +70,7 @@ semantic regressions) and `benches/` (the Criterion suites).
 ## Always check
 
 - **Scaling-test count.** Adding or removing a scaling test updates the count
-  ("fourteen") in `AGENTS.md`, `docs/project-overview.md`,
+  ("fifteen") in `AGENTS.md`, `docs/project-overview.md`,
   `site/src/content/docs/docs/architecture.md` and `site/src/pages/index.astro`,
   and the test lists in `AGENTS.md` and the architecture page.
 - **Bench generators.** Changes to the waltz, manners, join, churn and negation

@@ -177,21 +177,13 @@ impl Engine {
         Ok(text)
     }
 
-    /// The compiled variants of the rules whose module and local name match,
-    /// in definition order.
-    pub(crate) fn compiled_rules(&self, matches: impl Fn(ModuleId, &str) -> bool) -> Vec<RuleId> {
-        self.rule_info
+    /// The compiled variants of a module's rules, in slot order.
+    pub(crate) fn compiled_rules(&self, module: ModuleId) -> Vec<RuleId> {
+        self.rule_modules
             .iter()
-            .zip(&self.rule_modules)
             .enumerate()
-            .filter_map(|(index, (info, module))| {
-                let info = info.as_ref()?;
-                let local = info.name.rsplit("::").next().unwrap_or(&info.name);
-                if !matches((*module)?, local) {
-                    return None;
-                }
-                u32::try_from(index).ok().map(RuleId)
-            })
+            .filter(|(_, owner)| **owner == Some(module))
+            .filter_map(|(index, _)| u32::try_from(index).ok().map(RuleId))
             .collect()
     }
 
@@ -206,7 +198,7 @@ impl Engine {
         let module = rule_index_get(&self.rule_modules, rule)
             .and_then(|module| self.module_registry.module_name(*module))
             .unwrap_or("MAIN");
-        let local = info.name.rsplit("::").next().unwrap_or(&info.name);
+        let local = info.local_name();
         format!("(defrule {module}::{local} ...)\n")
     }
 
@@ -391,12 +383,7 @@ impl Engine {
         let info = rule_index_get(&self.rule_info, activation.rule)?;
         let module = *rule_index_get(&self.rule_modules, activation.rule)?;
         Some(AgendaEntry {
-            rule_name: info
-                .name
-                .rsplit("::")
-                .next()
-                .unwrap_or(&info.name)
-                .to_owned(),
+            rule_name: info.local_name().to_owned(),
             module_name: self.module_registry.module_name(module)?.to_owned(),
             salience: activation.salience.get(),
             basis: activation

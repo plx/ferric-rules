@@ -132,6 +132,21 @@ fn bench_compile_500r_50t(c: &mut Criterion) {
     group.finish();
 }
 
+/// Per-rule work must not depend on the number of rules loaded before.
+fn bench_compile_2000r_100t(c: &mut Criterion) {
+    let source = generate_compile_source(2_000, 100);
+    let mut group = c.benchmark_group("compile_2000r_100t");
+    group.sample_size(10);
+    group.bench_function("compile_2000r_100t", |b| {
+        validate_workload(&source, 2_000, 100);
+        b.iter(|| {
+            let mut engine = Engine::new(EngineConfig::utf8());
+            engine.load_str(&source).unwrap();
+        });
+    });
+    group.finish();
+}
+
 fn generate_existing_wmes(n_wmes: usize) -> String {
     let mut source = String::new();
     for index in 0..n_wmes {
@@ -198,6 +213,7 @@ criterion_group!(
     bench_compile_100r_20t,
     bench_compile_200r_30t,
     bench_compile_500r_50t,
+    bench_compile_2000r_100t,
     bench_online_rule_install,
 );
 criterion_main!(benches);

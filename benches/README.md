@@ -54,6 +54,13 @@ come from release-profile `cargo bench` and Criterion's actual median estimates.
 | `lifecycle_load_reset_run_{100,1000}` | Load, reset, consume N facts and assert N results |
 | `lifecycle_reset_run_{100,1000}` | The same verified workload with compilation excluded |
 
+### compile_bench
+
+| Benchmark | What it measures |
+|-----------|-----------------|
+| `compile_{10r_5t,50r_10t,100r_20t,200r_30t,500r_50t,2000r_100t}` | Load R rules over T templates into a new engine; no reset or run |
+| `online_rule_install/{100,1000}_wmes/{1,10}_rules` | Install rules after working memory is populated |
+
 ### waltz_bench
 
 Simplified Waltz line-labeling benchmark. Labels edges in a scene graph based

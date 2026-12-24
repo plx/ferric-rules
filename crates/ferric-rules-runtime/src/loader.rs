@@ -5,7 +5,6 @@
 //! interpretation of every supported construct, pattern validation, rule
 //! compilation into the Rete network, and top-level `(assert ...)` forms.
 
-use ferric_rules_core::RuleId;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -2370,21 +2369,7 @@ impl Engine {
             .local_name()
             .to_string();
         let module = self.module_registry.current_module();
-        let replaced: Vec<_> = self
-            .rule_info
-            .iter()
-            .enumerate()
-            .filter_map(|(index, info)| {
-                let info = info.as_ref()?;
-                let id = RuleId(u32::try_from(index).ok()?);
-                let same_module =
-                    crate::engine::rule_index_get(&self.rule_modules, id) == Some(&module);
-                (same_module
-                    && parse_qualified_name(&info.name)
-                        .is_ok_and(|name| name.local_name() == local_name))
-                .then_some(id)
-            })
-            .collect();
+        let replaced = self.rule_variants(module, &local_name).to_vec();
         self.remove_compiled_rules(&replaced);
 
         // Only the limit on partial matches can stop the installation now.
@@ -3712,26 +3697,11 @@ impl Engine {
     }
 
     fn install_prepared_rule(&mut self, prepared: PreparedRuleInstallation) -> CompileResult {
-        // Reuse retired executable slots so repeated reload/undefine cycles
-        // keep metadata bounded by the maximum number of simultaneous rules.
-        let rule_id = self
-            .rule_info
-            .iter()
-            .enumerate()
-            .skip(1)
-            .find_map(|(index, slot)| {
-                slot.is_none()
-                    .then(|| RuleId(u32::try_from(index).unwrap()))
-            })
-            .unwrap_or_else(|| self.compiler.allocate_rule_id());
-
-        self.rete
-            .set_rule_auto_focus(rule_id, prepared.info.auto_focus);
-
+        let auto_focus = prepared.info.auto_focus;
         // Publish executable metadata before network initialization can produce
         // a predicate candidate or terminal activation for this rule.
-        crate::engine::rule_index_insert(&mut self.rule_info, rule_id, prepared.info);
-        crate::engine::rule_index_insert(&mut self.rule_modules, rule_id, prepared.module);
+        let rule_id = self.register_compiled_rule(prepared.module, prepared.info);
+        self.rete.set_rule_auto_focus(rule_id, auto_focus);
 
         let (compile_result, priming) = self.compiler.build_condition_plan(
             &mut self.rete,

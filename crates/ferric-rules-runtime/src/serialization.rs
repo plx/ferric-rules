@@ -285,6 +285,8 @@ impl EngineSnapshotOwned {
             rete: self.rete,
             compiler: self.compiler,
             registered_deffacts: self.registered_deffacts,
+            rule_names: Engine::build_rule_name_index(&self.rule_info, &self.rule_modules),
+            first_free_rule_slot: 1,
             rule_info: self.rule_info,
             template_ids: self.template_ids,
             template_local_ids: Engine::build_template_local_index(&self.template_defs),
