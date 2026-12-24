@@ -56,13 +56,22 @@
 //!   error. While it does not change, only the oldest result of a group holds
 //!   parent tokens. So the `held` of a group here stands for the entry of its
 //!   oldest result in `NccMemory::held`, and there is no other entry.
+//! * Production finds the group of a token by its key only when the token enters. From
+//!   then on, `NccParent::group` and `NccMemory::results` have the id of the group.
+//!   The key of a token never changes, so the operations here take the key instead, and
+//!   `groups` stands for both `NccMemory::groups` and the index `NccMemory::keys`. The
+//!   checks of `validate_consistency` that these agree are not part of the model.
 //! * What a removed result held is here the sequence that `remove_result` returns.
 //!   In production it stays in `NccMemory::held` under that result, which stays in
-//!   `NccGroup::results` and is listed in `gone`; `next_result` skips it. Where
+//!   `NccGroup::results` and is listed in `NccMemory::gone`; `next_result` skips it.
+//!   A result that held nothing leaves the group at once, as here. Where
 //!   `remove_parent` takes a parent token out of that entry, `settle` skips it.
-//! * A parent token that `bar` has taken out of its group is an `open` one here.
-//!   Its test CEs fail, and to offer a result to such a token changes nothing
-//!   (`settle_offered`).
+//! * A parent token that `bar` has taken out of its group, so that it has none, is an
+//!   `open` one here. Its test CEs fail, and to offer a result to such a token changes
+//!   nothing (`settle_offered`). At a reset, `ncc_left_activate` also bars a token whose
+//!   test CEs fail before a condition that starts a rule, although their answer can
+//!   change: the model does not cover that, as `pass` is fixed.
+//! * `test_leading`, which evaluates test CEs for their effects only, is not modelled.
 //! * Loops over `OrderedSet::insert` are modelled by `os_insert_all`.
 //! * Signals stand for `pass_on` and `retract_token_cascade`, whose downstream
 //!   effects are assumed not to touch the same node within one operation (true for
@@ -70,8 +79,8 @@
 //!   is open, as production does.
 //!
 //! Caller protocol (preconditions, enforced by `NetworkDrive`):
-//! * Every operation gets the group key of its token (`ncc_entry`, rete/ncc.rs),
-//!   and that never changes for a token: `key` is a function of the token here.
+//! * `enter` and `add_result` get the group key of their token (`ncc_entry`,
+//!   rete/ncc.rs): `key` is a function of the token here.
 //! * A parent token enters once, and a result is added once. A token is never
 //!   both, because only results come from the subnetwork's last node.
 //! * `retract_fact` and `retract_token_cascade` (rete/retract.rs) work in three
@@ -94,7 +103,7 @@ verus! {
 /// Models `TokenId` (crates/ferric-rules-core/src/token.rs:20).
 pub type Tok = u64;
 
-/// Models `NccGroupKey` (crates/ferric-rules-core/src/ncc.rs:52).
+/// Models `NccGroupKey` (crates/ferric-rules-core/src/ncc.rs:61).
 pub type Key = int;
 
 /// `MAX_TOKEN_COUNTER` (crates/ferric-rules-core/src/snapshot.rs:51).
@@ -223,13 +232,13 @@ pub proof fn lemma_reverse<K>(s: Seq<K>)
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-/// Models `struct NccParent` (ncc.rs:76).
+/// Models `struct NccParent` (ncc.rs:111).
 pub struct Parent {
     pub rank: u64,
     pub passed: Option<Tok>,
 }
 
-/// Models `struct NccGroup` (ncc.rs:162).
+/// Models `struct NccGroup` (ncc.rs:198).
 pub struct Group {
     /// Oldest first.
     pub results: Seq<Tok>,
@@ -238,7 +247,7 @@ pub struct Group {
     pub open: Seq<Tok>,
 }
 
-/// Models `struct NccMemory` (ncc.rs:196), without the `id` field.
+/// Models `struct NccMemory` (ncc.rs:230), without the `id` field.
 pub struct NccMem {
     pub parents: Map<Tok, Parent>,
     pub groups: Map<Key, Group>,
@@ -249,7 +258,7 @@ pub open spec fn no_group() -> Group {
     Group { results: Seq::empty(), held: Seq::empty(), open: Seq::empty() }
 }
 
-/// Models `NccGroup::is_empty` (ncc.rs:174).
+/// Models `NccGroup::is_empty` (ncc.rs:207).
 pub open spec fn group_is_empty(g: Group) -> bool {
     g.results.len() == 0 && g.held.len() == 0 && g.open.len() == 0
 }
@@ -316,9 +325,10 @@ pub open spec fn placed_parents(m: NccMem) -> Set<Tok> {
     )
 }
 
-/// Models `NccMemory::validate_consistency` (ncc.rs:407); one conjunct per check.
-/// The checks of `gone`, which is empty between two operations, and of `barred`
-/// have none, as neither is part of the model.
+/// Models `NccMemory::validate_consistency` (ncc.rs:487); one conjunct per check.
+/// The checks of `gone`, which is empty between two operations, of barred tokens, and
+/// of the ids and the index of the groups have none, as these are not part of the
+/// model.
 pub open spec fn validate_consistency(m: NccMem) -> bool {
     &&& m.next_rank <= MAX_TOKEN_COUNTER
     &&& forall|p: Tok| #[trigger] m.parents.contains_key(p) ==> m.parents[p].rank < m.next_rank
@@ -419,12 +429,12 @@ pub proof fn lemma_put(m: NccMem, k: Key, g: Group)
 // ---------------------------------------------------------------------------
 // Operations
 // ---------------------------------------------------------------------------
-/// Models `NccMemory::new` (ncc.rs:214).
+/// Models `NccMemory::new` (ncc.rs:249).
 pub open spec fn new_mem() -> NccMem {
     NccMem { parents: Map::empty(), groups: Map::empty(), next_rank: 0 }
 }
 
-/// Models `NccMemory::clear` (ncc.rs:385).
+/// Models `NccMemory::clear` (ncc.rs:462).
 pub open spec fn clear(m: NccMem) -> NccMem {
     NccMem { parents: Map::empty(), groups: Map::empty(), next_rank: 0 }
 }
@@ -438,7 +448,7 @@ pub open spec fn oldest(g: Group) -> Option<Tok> {
     }
 }
 
-/// Models `NccMemory::enter` (ncc.rs:227): the memory and the oldest result.
+/// Models `NccMemory::enter` (ncc.rs:302): the memory and the oldest result.
 pub open spec fn enter(m: NccMem, k: Key, p: Tok) -> (NccMem, Option<Tok>) {
     let m1 = NccMem {
         parents: m.parents.insert(p, Parent { rank: m.next_rank, passed: None }),
@@ -449,7 +459,7 @@ pub open spec fn enter(m: NccMem, k: Key, p: Tok) -> (NccMem, Option<Tok>) {
     (put(m1, k, Group { open: os_insert(g.open, p), ..g }), oldest(g))
 }
 
-/// Models `NccMemory::add_result` (ncc.rs:250); [`newest_first`] is what it returns.
+/// Models `NccMemory::add_result` (ncc.rs:330); [`newest_first`] is what it returns.
 pub open spec fn add_result(m: NccMem, k: Key, r: Tok) -> NccMem {
     let g = group(m, k);
     put(m, k, Group { results: os_insert(g.results, r), ..g })
@@ -465,12 +475,12 @@ pub open spec fn newest_first(m: NccMem, k: Key, offered: Seq<Tok>) -> bool {
             > m.parents[#[trigger] offered[j]].rank
 }
 
-/// Models `NccMemory::is_open` (ncc.rs:262).
+/// Models `NccMemory::is_open` (ncc.rs:344).
 pub open spec fn is_open(m: NccMem, k: Key, p: Tok) -> bool {
     m.groups.contains_key(k) && m.groups[k].open.contains(p)
 }
 
-/// Models `NccMemory::hold` (ncc.rs:269) by the oldest result of the group.
+/// Models `NccMemory::hold` (ncc.rs:350) by the oldest result of the group.
 pub open spec fn hold(m: NccMem, k: Key, p: Tok) -> NccMem {
     if m.groups.contains_key(k) && m.groups[k].results.len() > 0 && m.groups[k].open.contains(p) {
         let g = m.groups[k];
@@ -480,7 +490,7 @@ pub open spec fn hold(m: NccMem, k: Key, p: Tok) -> NccMem {
     }
 }
 
-/// Models `NccMemory::remove_result` (ncc.rs:295): the memory, and the parent tokens
+/// Models `NccMemory::remove_result` (ncc.rs:376): the memory, and the parent tokens
 /// that `release_next` has to settle, in this order.
 pub open spec fn remove_result(m: NccMem, k: Key, r: Tok) -> (NccMem, Seq<Tok>) {
     if m.groups.contains_key(k) {
@@ -497,7 +507,7 @@ pub open spec fn remove_result(m: NccMem, k: Key, r: Tok) -> (NccMem, Seq<Tok>) 
 }
 
 /// Settles one parent token that a removed result held. Without another result,
-/// that is a call of `NccMemory::release_next` (ncc.rs:314), which opens the token
+/// that is a call of `NccMemory::release_next` (ncc.rs:398), which opens the token
 /// that was held last; with one, see [`hand_over`].
 pub open spec fn release(m: NccMem, k: Key, p: Tok) -> (NccMem, bool) {
     let g = group(m, k);
@@ -508,7 +518,7 @@ pub open spec fn release(m: NccMem, k: Key, p: Tok) -> (NccMem, bool) {
     }
 }
 
-/// Models `NccMemory::release_next` (ncc.rs:314) if the group has another result: that
+/// Models `NccMemory::release_next` (ncc.rs:398) if the group has another result: that
 /// one holds all parent tokens of the removed one, the last one held first.
 pub open spec fn hand_over(m: NccMem, k: Key, released: Seq<Tok>) -> NccMem {
     if released.len() == 0 {
@@ -519,7 +529,7 @@ pub open spec fn hand_over(m: NccMem, k: Key, released: Seq<Tok>) -> NccMem {
     }
 }
 
-/// Models `NccMemory::set_passed` (ncc.rs:340).
+/// Models `NccMemory::set_passed` (ncc.rs:424).
 pub open spec fn set_passed(m: NccMem, p: Tok, passed: Tok) -> NccMem {
     if m.parents.contains_key(p) {
         let parent = Parent { passed: Some(passed), ..m.parents[p] };
@@ -529,7 +539,7 @@ pub open spec fn set_passed(m: NccMem, p: Tok, passed: Tok) -> NccMem {
     }
 }
 
-/// Models `NccMemory::passed` (ncc.rs:348).
+/// Models `NccMemory::passed` (ncc.rs:432).
 pub open spec fn passed(m: NccMem, p: Tok) -> Option<Tok> {
     if m.parents.contains_key(p) {
         m.parents[p].passed
@@ -538,7 +548,7 @@ pub open spec fn passed(m: NccMem, p: Tok) -> Option<Tok> {
     }
 }
 
-/// Models `NccMemory::take_passed` (ncc.rs:353), whose result is [`passed`].
+/// Models `NccMemory::take_passed` (ncc.rs:437), whose result is [`passed`].
 pub open spec fn take_passed(m: NccMem, p: Tok) -> NccMem {
     if m.parents.contains_key(p) {
         NccMem {
@@ -550,7 +560,7 @@ pub open spec fn take_passed(m: NccMem, p: Tok) -> NccMem {
     }
 }
 
-/// Models `NccMemory::remove_parent` (ncc.rs:358).
+/// Models `NccMemory::remove_parent` (ncc.rs:442).
 pub open spec fn remove_parent(m: NccMem, k: Key, p: Tok) -> NccMem {
     if !m.parents.contains_key(p) {
         m
@@ -1013,13 +1023,13 @@ pub proof fn lemma_remove_parent(m: NccMem, key: spec_fn(Tok) -> Key, pending: S
 // ---------------------------------------------------------------------------
 // The parent tokens that one result holds
 // ---------------------------------------------------------------------------
-/// Models `struct HeldTokens` (ncc.rs:90).
+/// Models `struct HeldTokens` (ncc.rs:127).
 pub struct Held {
     pub earlier: Seq<Tok>,
     pub later: Seq<Tok>,
 }
 
-/// Models `HeldTokens::iter` (ncc.rs:105): the sequence that the rest of this file
+/// Models `HeldTokens::iter` (ncc.rs:142): the sequence that the rest of this file
 /// has for them, the first held first.
 pub open spec fn held_seq(h: Held) -> Seq<Tok> {
     h.earlier.reverse() + h.later
@@ -1036,12 +1046,12 @@ pub open spec fn os_insert_all<K>(s: Seq<K>, t: Seq<K>) -> Seq<K>
     }
 }
 
-/// Models `HeldTokens::push` (ncc.rs:109).
+/// Models `HeldTokens::push` (ncc.rs:146).
 pub open spec fn held_push(h: Held, p: Tok) -> Held {
     Held { later: os_insert(h.later, p), ..h }
 }
 
-/// Models `HeldTokens::remove` (ncc.rs:113).
+/// Models `HeldTokens::remove` (ncc.rs:150).
 pub open spec fn held_remove(h: Held, p: Tok) -> Held {
     if h.later.contains(p) {
         Held { later: os_remove(h.later, p), ..h }
@@ -1050,7 +1060,7 @@ pub open spec fn held_remove(h: Held, p: Tok) -> Held {
     }
 }
 
-/// The token that `HeldTokens::pop` (ncc.rs:118) removes: `iter().next_back()`.
+/// The token that `HeldTokens::pop` (ncc.rs:155) removes: `iter().next_back()`.
 pub open spec fn held_last(h: Held) -> Tok {
     if h.later.len() > 0 {
         h.later.last()
@@ -1059,7 +1069,7 @@ pub open spec fn held_last(h: Held) -> Tok {
     }
 }
 
-/// Models `HeldTokens::take_over` (ncc.rs:126).
+/// Models `HeldTokens::take_over` (ncc.rs:163).
 pub open spec fn take_over(h: Held, other: Held) -> Held {
     if h.earlier.len() + h.later.len() < other.earlier.len() + other.later.len() {
         Held {
@@ -1246,7 +1256,9 @@ pub enum Signal {
 pub struct Node {
     /// `exists`: whether a result lets a parent token pass instead of blocking it.
     pub exists: bool,
-    /// The group key of each token (`group_key`, rete/ncc.rs:16).
+    /// Whether the condition is the first one of its rules (`is_leading`).
+    pub leading: bool,
+    /// The group key of each token (`group_key`, rete/ncc.rs:17).
     pub key: spec_fn(Tok) -> Key,
     /// Whether the test CEs behind the condition hold (`group_passes`).
     pub pass: spec_fn(Tok) -> bool,
@@ -1327,13 +1339,16 @@ pub open spec fn pass_on(m: NccMem, p: Tok, pt: Tok) -> (NccMem, Seq<Signal>) {
     (set_passed(m, p, pt), seq![Signal::Propagate(p, pt)])
 }
 
-/// Models `ncc_left_activate` (rete/ncc.rs:56). The loop over the results repeats
-/// a test with a fixed answer here, so its first round decides.
+/// Models `ncc_left_activate` (rete/ncc.rs:61). The loop over the results repeats
+/// a test with a fixed answer here, so its first round decides. At the start of a rule,
+/// the test CEs of a `not` group come before the results.
 pub open spec fn left_activate(n: Node, m: NccMem, p: Tok, pt: Tok) -> (NccMem, Seq<Signal>) {
     let k = (n.key)(p);
     let (m1, offered) = enter(m, k, p);
     if !n.exists {
-        if offered is Some {
+        if n.leading && !(n.pass)(p) {
+            (m1, Seq::empty())
+        } else if offered is Some {
             (hold(m1, k, p), Seq::empty())
         } else if (n.pass)(p) {
             pass_on(m1, p, pt)
@@ -1409,7 +1424,7 @@ pub proof fn lemma_left_activate(n: Node, m: NccMem, p: Tok, pt: Tok)
     }
 }
 
-/// Models the loop of `ncc_right_activate` (rete/ncc.rs:119) over the first `i`
+/// Models the loop of `ncc_right_activate` (rete/ncc.rs:154) over the first `i`
 /// parent tokens that `add_result` offered. `pts` names the pass-throughs.
 pub open spec fn settle_offered(
     n: Node,
@@ -1441,7 +1456,7 @@ pub open spec fn settle_offered(
     }
 }
 
-/// Models `ncc_right_activate` (rete/ncc.rs:119), where `add_result` returned
+/// Models `ncc_right_activate` (rete/ncc.rs:154), where `add_result` returned
 /// `offered`.
 pub open spec fn right_activate(
     n: Node,
@@ -1768,7 +1783,7 @@ pub proof fn lemma_right_activate(
     }
 }
 
-/// Models the loop of `withdraw_results` (rete/retract.rs:189) over one node: the
+/// Models the loop of `withdraw_results` (rete/retract.rs:190) over one node: the
 /// parent tokens that the removed results held, in the order of these.
 pub open spec fn withdraw(n: Node, m: NccMem, results: Seq<Tok>) -> (NccMem, Seq<Tok>)
     decreases results.len(),
@@ -1782,7 +1797,7 @@ pub open spec fn withdraw(n: Node, m: NccMem, results: Seq<Tok>) -> (NccMem, Seq
     }
 }
 
-/// Models the removal of parent tokens by `remove_tokens` (rete/retract.rs:166).
+/// Models the removal of parent tokens by `remove_tokens` (rete/retract.rs:167).
 pub open spec fn drop_parents(n: Node, m: NccMem, gone: Seq<Tok>) -> NccMem
     decreases gone.len(),
 {
@@ -1794,7 +1809,7 @@ pub open spec fn drop_parents(n: Node, m: NccMem, gone: Seq<Tok>) -> NccMem
     }
 }
 
-/// Models `settle_release` (rete/ncc.rs:167) for the first `i` of `released`, one after
+/// Models `settle_release` (rete/ncc.rs:208) for the first `i` of `released`, one after
 /// the other; see [`lemma_hand_over`] for a group with another result.
 pub open spec fn settle(
     n: Node,
@@ -2281,8 +2296,8 @@ pub proof fn lemma_hand_over(
     }
 }
 
-/// The result that `ncc_right_activate` (rete/ncc.rs:119) and `ncc_left_activate`
-/// (rete/ncc.rs:56) pass to `hold` is the oldest one of its group: a new result
+/// The result that `ncc_right_activate` (rete/ncc.rs:154) and `ncc_left_activate`
+/// (rete/ncc.rs:61) pass to `hold` is the oldest one of its group: a new result
 /// where it finds an open token that passes, and otherwise what `enter` returns.
 pub proof fn lemma_oldest_holds(n: Node, m: NccMem, r: Tok, p: Tok)
     requires
@@ -2605,13 +2620,13 @@ pub proof fn theorem_node_sequences(n: Node, ops: Seq<Op>, pts: spec_fn(Tok) -> 
 // ---------------------------------------------------------------------------
 // What counts towards the limit on partial matches
 // ---------------------------------------------------------------------------
-/// Models `NccMemory::has_result` (ncc.rs:466). A result that `gone` lists in
+/// Models `NccMemory::has_result` (ncc.rs:567). A result that `gone` lists in
 /// production has left `results` here.
 pub open spec fn has_result(m: NccMem, k: Key, r: Tok) -> bool {
     m.groups.contains_key(k) && m.groups[k].results.contains(r)
 }
 
-/// What the calls of `withdraw_result` (rete/ncc.rs:154) for `results` release:
+/// What the calls of `withdraw_result` (rete/ncc.rs:193) for `results` release:
 /// one for each that the memory still has at that time.
 pub open spec fn released_for_results(n: Node, m: NccMem, results: Seq<Tok>) -> nat
     decreases results.len(),
@@ -2629,7 +2644,7 @@ pub open spec fn released_for_results(n: Node, m: NccMem, results: Seq<Tok>) -> 
     }
 }
 
-/// What `cleanup_negative_memories_for_token` (rete.rs:2180) releases for `gone`: one
+/// What `cleanup_negative_memories_for_token` (rete.rs:2213) releases for `gone`: one
 /// for each that has entered the node and has not left it.
 pub open spec fn released_for_parents(n: Node, m: NccMem, gone: Seq<Tok>) -> nat
     decreases gone.len(),
@@ -2733,7 +2748,7 @@ pub proof fn lemma_released_for_parents(n: Node, m: NccMem, pending: Set<Tok>, g
 
 /// The count is the number of parent tokens and results in the memory, whichever
 /// result holds a parent token and however often it has changed. That is
-/// `NccMemory::listed_matches` (ncc.rs:474), with which `validate_consistency` of the
+/// `NccMemory::listed_matches` (ncc.rs:573), with which `validate_consistency` of the
 /// network compares the count: `represents` says that the memory has these tokens,
 /// and every result is in one group (`validate_consistency`).
 pub proof fn theorem_counted(n: Node, ops: Seq<Op>, pts: spec_fn(Tok) -> Tok)
@@ -2773,7 +2788,7 @@ pub proof fn theorem_counted(n: Node, ops: Seq<Op>, pts: spec_fn(Tok) -> Tok)
 // ---------------------------------------------------------------------------
 // Witnesses: the preconditions can be met, and the signals are as expected
 // ---------------------------------------------------------------------------
-/// The unit test `tokens_leave_the_oldest_result_last_held_first` (ncc.rs:534):
+/// The unit test `tokens_leave_the_oldest_result_last_held_first` (ncc.rs:768):
 /// the oldest result holds 1 and 2; without it, the next one holds 2 and then 1;
 /// without that one too, both are open.
 pub proof fn example_release_order()
@@ -2825,6 +2840,7 @@ pub proof fn example_node_scenario()
 {
     let n = Node {
         exists: false,
+        leading: false,
         key: |t: Tok| if t == 3 { 1int } else { 0int },
         pass: |t: Tok| true,
     };

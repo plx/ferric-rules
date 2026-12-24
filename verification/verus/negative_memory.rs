@@ -5,8 +5,8 @@
 //!
 //! 1. `new` and `clear` establish `validate_consistency`, and every mutating
 //!    operation (`add_blocker`, `remove_blocker`, `set_unblocked`,
-//!    `remove_unblocked`, `remove_parent_token`) preserves it, provided the
-//!    caller follows the protocol stated in the `requires` clauses (see
+//!    `remove_unblocked`, `remove_parent_token`, `bar`) preserves it, provided
+//!    the caller follows the protocol stated in the `requires` clauses (see
 //!    "Caller protocol" below).
 //! 2. Abstract refinement: the blocker list of each parent behaves as a set
 //!    under `add_blocker` (union) and `remove_blocker` (difference), all other
@@ -20,7 +20,8 @@
 //!    another blocker survives, and is otherwise unchanged.
 //! 5. `remove_parent_token(p)` removes every trace of `p`: it is neither
 //!    blocked nor unblocked, has no block order, and no fact's reverse set
-//!    mentions it; other parents keep their blockers.
+//!    mentions it; other parents keep their blockers. `bar(p)` does the same,
+//!    and `p` counts as barred until its removal or `clear`.
 //!
 //! Model / abstractions (the trusted base besides Verus, vstd and Z3):
 //!
@@ -49,6 +50,11 @@
 //!   blocker is removed with survivors, are fresh: distinct from every other
 //!   live block order (rete.rs `allocate_block_order`).
 //! * `set_unblocked` is only called for a parent that is not blocked.
+//! * Neither is called for a barred parent (rete/search.rs `is_decided`; only a
+//!   node with tests that the host answers bars one, and such a node finds the
+//!   parents of a new match in `search_right`).
+//! * `bar` is only called at a node that starts a rule. All of its parents are
+//!   the root token, so a barred one replaces no other.
 //!
 //! Known gaps: the model does not cover the `Debug`/`serde` paths, and the
 //! fidelity of the model to the Rust source is checked by review (each spec
@@ -194,6 +200,8 @@ pub struct NegMem {
     pub fact_to_blocked: Map<Fct, Set<Tok>>,
     /// `unblocked: HashMap<TokenId, TokenId>`
     pub unblocked: Map<Tok, Tok>,
+    /// `barred: Option<TokenId>`
+    pub barred: Option<Tok>,
 }
 
 /// Representation facts guaranteed by the production types: every
@@ -202,35 +210,37 @@ pub open spec fn wf(m: NegMem) -> bool {
     forall|p: Tok| #[trigger] m.blocked.dom().contains(p) ==> m.blocked[p].no_duplicates()
 }
 
-/// Models `NegativeMemory::validate_consistency` (negative.rs:244); one
+/// Models `NegativeMemory::validate_consistency` (negative.rs:264); one
 /// conjunct per `require!`.
 pub open spec fn validate_consistency(m: NegMem) -> bool {
-    // negative.rs:245-253: chronology covers exactly the blocked parents.
+    // negative.rs:265-273: chronology covers exactly the blocked parents.
     &&& m.block_order.len() == m.blocked.len()
     &&& forall|p: Tok| #[trigger] m.blocked.dom().contains(p) ==> m.block_order.dom().contains(p)
-    // negative.rs:254-259: block orders are unique.
+    // negative.rs:274-279: block orders are unique.
     &&& forall|p: Tok, q: Tok|
         #![trigger m.block_order[p], m.block_order[q]]
         m.block_order.dom().contains(p) && m.block_order.dom().contains(q) && p != q
             ==> m.block_order[p] != m.block_order[q]
-    // negative.rs:261-266: no empty blocker set.
+    // negative.rs:281-286: no empty blocker set.
     &&& forall|p: Tok| #[trigger] m.blocked.dom().contains(p) ==> m.blocked[p].len() > 0
-    // negative.rs:267-274: forward entries have reverse entries.
+    // negative.rs:287-294: forward entries have reverse entries.
     &&& forall|p: Tok, f: Fct|
         #![trigger m.blocked[p].contains(f)]
         m.blocked.dom().contains(p) && m.blocked[p].contains(f) ==> m.fact_to_blocked.dom().contains(
             f,
         ) && m.fact_to_blocked[f].contains(p)
-    // negative.rs:277-282: no empty reverse set.
+    // negative.rs:297-302: no empty reverse set.
     &&& forall|f: Fct| #[trigger]
         m.fact_to_blocked.dom().contains(f) ==> m.fact_to_blocked[f].len() > 0
-    // negative.rs:283-290: reverse entries have forward entries.
+    // negative.rs:303-310: reverse entries have forward entries.
     &&& forall|f: Fct, p: Tok|
         #![trigger m.fact_to_blocked[f].contains(p)]
         m.fact_to_blocked.dom().contains(f) && m.fact_to_blocked[f].contains(p)
             ==> m.blocked.dom().contains(p) && m.blocked[p].contains(f)
-    // negative.rs:294-300: no parent is both blocked and unblocked.
+    // negative.rs:314-320: no parent is both blocked and unblocked.
     &&& forall|p: Tok| #[trigger] m.unblocked.dom().contains(p) ==> !m.blocked.dom().contains(p)
+    // negative.rs:334-340: a barred parent is neither.
+    &&& m.barred matches Some(p) ==> !m.blocked.dom().contains(p) && !m.unblocked.dom().contains(p)
 }
 
 pub open spec fn inv(m: NegMem) -> bool {
@@ -254,22 +264,23 @@ pub open spec fn fresh_order(m: NegMem, p: Tok, order: u64) -> bool {
 // ---------------------------------------------------------------------------
 // Operations (one spec function per production method)
 // ---------------------------------------------------------------------------
-/// Models `NegativeMemory::new` (negative.rs:63).
+/// Models `NegativeMemory::new` (negative.rs:66).
 pub open spec fn new_mem() -> NegMem {
     NegMem {
         blocked: Map::empty(),
         block_order: Map::empty(),
         fact_to_blocked: Map::empty(),
         unblocked: Map::empty(),
+        barred: None,
     }
 }
 
-/// Models `NegativeMemory::clear` (negative.rs:128).
+/// Models `NegativeMemory::clear` (negative.rs:143).
 pub open spec fn clear(m: NegMem) -> NegMem {
     new_mem()
 }
 
-/// Models `NegativeMemory::add_blocker` (negative.rs:78).
+/// Models `NegativeMemory::add_blocker` (negative.rs:93).
 pub open spec fn add_blocker(m: NegMem, p: Tok, f: Fct, order: u64) -> NegMem {
     // if !self.blocked.contains_key(&parent_token_id) { self.block_order.insert(..) }
     let block_order = if !m.blocked.dom().contains(p) {
@@ -291,11 +302,11 @@ pub open spec fn add_blocker(m: NegMem, p: Tok, f: Fct, order: u64) -> NegMem {
         Set::<Tok>::empty()
     };
     let fact_to_blocked = m.fact_to_blocked.insert(f, reverse.insert(p));
-    NegMem { blocked, block_order, fact_to_blocked, unblocked: m.unblocked }
+    NegMem { blocked, block_order, fact_to_blocked, ..m }
 }
 
-/// The reverse-index update shared by `remove_blocker` (negative.rs:117-122)
-/// and the loop body of `remove_parent_token` (negative.rs:202-207).
+/// The reverse-index update shared by `remove_blocker` (negative.rs:132-137)
+/// and the loop body of `remove_parent_token` (negative.rs:219-224).
 pub open spec fn purge_one(f2b: Map<Fct, Set<Tok>>, p: Tok, f: Fct) -> Map<Fct, Set<Tok>> {
     if f2b.dom().contains(f) {
         let tokens = f2b[f].remove(p);
@@ -309,7 +320,7 @@ pub open spec fn purge_one(f2b: Map<Fct, Set<Tok>>, p: Tok, f: Fct) -> Map<Fct, 
     }
 }
 
-/// Models `NegativeMemory::remove_blocker` (negative.rs:97); returns the new
+/// Models `NegativeMemory::remove_blocker` (negative.rs:112); returns the new
 /// state and `now_unblocked`.
 pub open spec fn remove_blocker(m: NegMem, p: Tok, f: Fct, replacement_order: u64) -> (NegMem, bool) {
     // if let Some(blockers) = self.blocked.get_mut(&parent_token_id)
@@ -330,15 +341,15 @@ pub open spec fn remove_blocker(m: NegMem, p: Tok, f: Fct, replacement_order: u6
         (m.blocked, m.block_order, false)
     };
     let fact_to_blocked = purge_one(m.fact_to_blocked, p, f);
-    (NegMem { blocked, block_order, fact_to_blocked, unblocked: m.unblocked }, now_unblocked)
+    (NegMem { blocked, block_order, fact_to_blocked, ..m }, now_unblocked)
 }
 
-/// Models `NegativeMemory::set_unblocked` (negative.rs:168).
+/// Models `NegativeMemory::set_unblocked` (negative.rs:184).
 pub open spec fn set_unblocked(m: NegMem, p: Tok, pt: Tok) -> NegMem {
     NegMem { unblocked: m.unblocked.insert(p, pt), ..m }
 }
 
-/// Models `NegativeMemory::remove_unblocked` (negative.rs:181).
+/// Models `NegativeMemory::remove_unblocked` (negative.rs:197).
 pub open spec fn remove_unblocked(m: NegMem, p: Tok) -> (NegMem, Option<Tok>) {
     let old = if m.unblocked.dom().contains(p) {
         Some(m.unblocked[p])
@@ -349,7 +360,7 @@ pub open spec fn remove_unblocked(m: NegMem, p: Tok) -> (NegMem, Option<Tok>) {
 }
 
 /// Models the `for fact_id in &blockers` loop of `remove_parent_token`
-/// (negative.rs:201-208): processes `facts[i..]` front to back.
+/// (negative.rs:218-225): processes `facts[i..]` front to back.
 pub open spec fn purge_reverse(f2b: Map<Fct, Set<Tok>>, p: Tok, facts: Seq<Fct>, i: int) -> Map<
     Fct,
     Set<Tok>,
@@ -363,7 +374,7 @@ pub open spec fn purge_reverse(f2b: Map<Fct, Set<Tok>>, p: Tok, facts: Seq<Fct>,
     }
 }
 
-/// Models `NegativeMemory::remove_parent_token` (negative.rs:194).
+/// Models `NegativeMemory::remove_parent_token` (negative.rs:210).
 pub open spec fn remove_parent_token(m: NegMem, p: Tok) -> NegMem {
     let unblocked = m.unblocked.remove(p);
     let block_order = m.block_order.remove(p);
@@ -372,7 +383,17 @@ pub open spec fn remove_parent_token(m: NegMem, p: Tok) -> NegMem {
     } else {
         (m.blocked, m.fact_to_blocked)
     };
-    NegMem { blocked, block_order, fact_to_blocked, unblocked }
+    let barred = if m.barred == Some(p) {
+        None
+    } else {
+        m.barred
+    };
+    NegMem { blocked, block_order, fact_to_blocked, unblocked, barred }
+}
+
+/// Models `NegativeMemory::bar` (negative.rs:78).
+pub open spec fn bar(m: NegMem, p: Tok) -> NegMem {
+    NegMem { barred: Some(p), ..remove_parent_token(m, p) }
 }
 
 // ---------------------------------------------------------------------------
@@ -468,11 +489,12 @@ pub proof fn theorem_clear_valid(m: NegMem)
         inv(clear(m)),
         clear(m).blocked.len() == 0,
         clear(m).unblocked.len() == 0,
+        clear(m).barred is None,
 {
 }
 
 /// Under the invariant, the reverse index answers `tokens_blocked_by` exactly
-/// (negative.rs:142): `p` is listed for `f` iff `f` blocks `p`.
+/// (negative.rs:158): `p` is listed for `f` iff `f` blocks `p`.
 pub proof fn theorem_tokens_blocked_by_exact(m: NegMem, f: Fct, p: Tok)
     requires
         inv(m),
@@ -491,6 +513,7 @@ pub proof fn theorem_add_blocker(m: NegMem, p: Tok, f: Fct, order: u64)
     requires
         inv(m),
         !m.unblocked.dom().contains(p),
+        m.barred != Some(p),
         !m.blocked.dom().contains(p) ==> fresh_order(m, p, order),
     ensures
         inv(add_blocker(m, p, f, order)),
@@ -692,6 +715,7 @@ pub proof fn theorem_set_unblocked(m: NegMem, p: Tok, pt: Tok)
     requires
         inv(m),
         !m.blocked.dom().contains(p),
+        m.barred != Some(p),
     ensures
         inv(set_unblocked(m, p, pt)),
         set_unblocked(m, p, pt).unblocked[p] == pt,
@@ -720,6 +744,7 @@ pub proof fn theorem_remove_parent_token(m: NegMem, p: Tok)
         !remove_parent_token(m, p).blocked.dom().contains(p),
         !remove_parent_token(m, p).unblocked.dom().contains(p),
         !remove_parent_token(m, p).block_order.dom().contains(p),
+        remove_parent_token(m, p).barred != Some(p),
         forall|f: Fct| #[trigger]
             remove_parent_token(m, p).fact_to_blocked.dom().contains(f)
                 ==> !remove_parent_token(m, p).fact_to_blocked[f].contains(p),
@@ -783,6 +808,27 @@ pub proof fn theorem_remove_parent_token(m: NegMem, p: Tok)
         assert(m.block_order[a] != m.block_order[b]);
     }
     assert(r.block_order.dom() =~= r.blocked.dom());
+}
+
+pub proof fn theorem_bar(m: NegMem, p: Tok)
+    requires
+        inv(m),
+        m.barred is None || m.barred == Some(p),
+    ensures
+        inv(bar(m, p)),
+        bar(m, p).barred == Some(p),
+        blockers(bar(m, p), p) == Set::<Fct>::empty(),
+        forall|q: Tok| q != p ==> #[trigger] blockers(bar(m, p), q) == blockers(m, q),
+        // Whatever happens to the parent next, it is as if it had never come.
+        inv(remove_parent_token(bar(m, p), p)),
+        remove_parent_token(bar(m, p), p).barred is None,
+{
+    theorem_remove_parent_token(m, p);
+    let r = remove_parent_token(m, p);
+    let b = bar(m, p);
+    assert(b.blocked == r.blocked && b.unblocked == r.unblocked);
+    assert forall|q: Tok| #[trigger] blockers(b, q) == blockers(r, q) by {}
+    theorem_remove_parent_token(b, p);
 }
 
 } // verus!

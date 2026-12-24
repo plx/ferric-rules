@@ -183,7 +183,9 @@ regressions, and they rarely show up in a small test.
   `prime_rule` at installation and `prime_cleared` on reset. A path that skips
   either leaves those rules silently never firing. Between `clear_matches` and
   `prime_cleared`, `unprimed` lists the root's children that wait for it. Whatever
-  happens to their blockers until then, a negation among them passes nothing on.
+  happens to their blockers until then, a negation among them passes nothing on. If its
+  test CEs fail when it is primed, it is `barred`: as in CLIPS, no fact changes that
+  before the next reset.
 
 ## Always check
 

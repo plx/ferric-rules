@@ -224,7 +224,9 @@ Results rest on:
   (`rete/retract.rs`), the order that the pattern network gives to matches, the
   queue for patterns that match a fact in several ways, the walk of a fact
   through patterns with calls (`rete/walk.rs`), negated and existential nodes that
-  search for one match at a time (`rete/search.rs`), errors in tests, which the
+  search for one match at a time (`rete/search.rs`), that several nodes share one
+  comparison of a match (`rete/compare.rs`) and partial matches one copy of a value
+  (`fact_values.rs`), errors in tests, which the
   models take for tests that fail, the limit on partial matches and what the
   network drops when it is exceeded, and "compiled networks
   pass `validate_consistency`". Each proof file lists its own gaps in detail.

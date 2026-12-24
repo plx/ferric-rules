@@ -967,7 +967,7 @@ fn ascii_variant_as_str_is_exact_on_utf8_content() {
 /// Documented-invariant boundary: a raw `Ascii` variant whose content is
 /// not valid UTF-8 makes `as_str` panic (its `expect`), for every such
 /// 2-byte content. Such values cannot come from `FerricString::new`;
-/// snapshot and host boundaries reject them (snapshot.rs:137-138,
+/// snapshot and host boundaries reject them (snapshot.rs:139-140,
 /// ferric-rules-runtime host.rs:134).
 ///
 /// `#[kani::should_panic]` alone only shows that *some* content panics;
