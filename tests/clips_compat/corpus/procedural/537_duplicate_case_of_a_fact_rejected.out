@@ -1,0 +1,10 @@
+
+[PRCDRPSR3] Duplicate case found in switch function.
+
+ERROR:
+(defrule MAIN::r
+   =>
+   (switch 1
+      (case (assert (t (v 1))) then
+         a)
+      (case (assert (t (w 5) (v 1))) 

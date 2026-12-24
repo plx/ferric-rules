@@ -825,7 +825,7 @@ activation order and the blocker history used for future activations.
 | `while` | Conditional loop with `do`, which is optional if a function call follows; returns `FALSE` and shares the configured per-activation action-loop budget |
 | `loop-for-count` | Inclusive count loop with a bare literal, variable, or expression bound, or `(?i end)` / `(?i start end)`, and a `do` as for `while`; returns `FALSE` and shares the configured per-activation action-loop budget |
 | `progn$` / `foreach` | Multifield iteration with element and index binding, or without either as `(progn$ <expression> <action>*)`; there is no `do` keyword, so that a `do` before the actions is a SYMBOL without effect; returns the last body value, `FALSE` for an empty collection, or no value after `break`; a value that is not a multifield is an error |
-| `switch`/`case`/`default` | Multi-branch dispatch; an unmatched value without `default` returns `FALSE`. Two cases with the same expression, such as `1` and `01` but not `1` and `1.0`, are rejected at load (`[PRCDRPSR3]`) |
+| `switch`/`case`/`default` | Multi-branch dispatch; an unmatched value without `default` returns `FALSE`. Two cases with the same expression, such as `1` and `01` but not `1` and `1.0`, are rejected at load (`[PRCDRPSR3]`). To CLIPS, an asserted fact that omits a slot is the same as one that spells out its default; Ferric does not see this if the default is dynamic or empty |
 | `break` | Exit the nearest enclosing loop or action fact query and continue after it |
 | `do-for-fact` | Iterate first matching fact |
 | `do-for-all-facts` | Iterate all matching facts |

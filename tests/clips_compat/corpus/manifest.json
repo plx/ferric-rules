@@ -19001,6 +19001,29 @@
         "compile-time-validation"
       ],
       "error": "load"
+    },
+    {
+      "path": "procedural/537_duplicate_case_of_a_fact_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "switch",
+        "assert",
+        "deftemplate",
+        "default",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/537_cases_of_facts_that_differ.clp",
+      "level": "boundary",
+      "covers": [
+        "switch",
+        "assert",
+        "deftemplate",
+        "multislot",
+        "default"
+      ]
     }
   ]
 }
