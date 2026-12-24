@@ -1,0 +1,4 @@
+[GENRCPSR6] Method index out of range.
+
+ERROR:
+(defmethod MAIN::pick 0

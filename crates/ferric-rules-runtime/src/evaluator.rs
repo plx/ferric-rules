@@ -15,14 +15,16 @@ use std::sync::Arc;
 
 use crate::fact_address::{live_fact_id, public_fact_index};
 use crate::field_scanner::{FieldScanner, FieldToken};
-use ferric_rules_core::binding::{BindingSet, ValueRef, VarMap};
+use ferric_rules_core::binding::{BindingSet, ValueRef, VarId, VarMap};
 use ferric_rules_core::string::FerricString;
 use ferric_rules_core::symbol::{InstanceName, Symbol, SymbolTable};
 use ferric_rules_core::value::Value;
 use ferric_rules_core::{Fact, FactAddress, FactBase, FactId, StringEncoding};
 
 use crate::config::EngineConfig;
-use crate::functions::{GenericFunction, UserFunction};
+use crate::functions::{
+    ActiveCallable, CallableEntry, GenericFunction, RegisteredMethod, UserFunction,
+};
 use crate::qualified_name::{parse_qualified_name, QualifiedName};
 use crate::tracing_support::ferric_event;
 #[cfg(feature = "tracing")]
@@ -303,6 +305,8 @@ pub enum RuntimeExpr {
     /// Fact mutation syntax preserves relation and slot wrappers as data.
     EffectCall {
         call: Box<ferric_rules_parser::FunctionCall>,
+        #[cfg_attr(feature = "serde", serde(skip))]
+        operands: crate::effects::EffectOperands,
     },
 }
 
@@ -312,21 +316,19 @@ pub enum RuntimeExpr {
 
 /// Active generic dispatch chain for `call-next-method` support.
 ///
-/// When a generic method is executing, this tracks the ordered list of
-/// methods and the current position. Restriction
-/// queries run only while selecting the current or next method.
+/// When a generic method is executing, this tracks the generic's methods and
+/// the current position in their dispatch order. All of them stay candidates:
+/// replacement arguments may change which ones apply. Restriction queries run
+/// only while selecting the current or next method.
 #[derive(Clone, Debug)]
-pub struct MethodChain {
-    /// Name of the generic function being dispatched.
-    pub generic_name: String,
+pub(crate) struct MethodChain {
+    pub(crate) generic: Arc<GenericFunction>,
     /// Module where the generic is defined.
-    pub generic_module: crate::modules::ModuleId,
-    /// All methods, in dispatch precedence order; replacement arguments may change applicability.
-    pub candidate_methods: Vec<crate::functions::RegisteredMethod>,
-    /// Index of the currently executing method in `candidate_methods`.
-    pub current_index: usize,
+    pub(crate) generic_module: crate::modules::ModuleId,
+    /// Index of the currently executing method in `generic.methods`.
+    pub(crate) current_index: usize,
     /// The evaluated argument values (used to rebind parameters in the next method).
-    pub arg_values: Vec<Value>,
+    pub(crate) arg_values: Arc<[Value]>,
 }
 
 // ---------------------------------------------------------------------------
@@ -335,42 +337,37 @@ pub struct MethodChain {
 
 /// Fact identities used by compact slot references, independently of mutable
 /// RHS values or same-named loop variables.
-pub(crate) type CompactFactBindings = std::collections::HashMap<String, CompactFactBinding>;
+pub(crate) type CompactFactBindings = rustc_hash::FxHashMap<String, CompactFactBinding>;
 
-/// A lexical fact member. Query bodies may retain the selected immutable record
-/// after retraction; ordinary LHS addresses continue to require a live fact.
+/// A lexical fact member. A query member keeps its fields when its fact is
+/// retracted while the query runs; ordinary LHS addresses require a live fact.
 #[derive(Clone, Debug)]
 pub(crate) struct CompactFactBinding {
     address: FactAddress,
-    retained: Option<Arc<Fact>>,
-    /// Whether this is the address of a rule pattern rather than a query
-    /// member. Only a rule from an older snapshot reads slots of one: CLIPS
+    /// Whether this is a query member rather than the address of a rule pattern.
+    /// Only a rule from an older snapshot reads slots of a pattern address: CLIPS
     /// 6.30 takes `?f:slot` outside a query as a variable of that whole name.
-    pattern: bool,
+    query_member: bool,
 }
 
 impl CompactFactBinding {
-    pub(crate) fn live(address: FactAddress) -> Self {
-        Self {
-            address,
-            retained: None,
-            pattern: false,
-        }
-    }
-
     pub(crate) fn pattern(address: FactAddress) -> Self {
         Self {
-            pattern: true,
-            ..Self::live(address)
+            address,
+            query_member: false,
         }
     }
 
-    pub(crate) fn retained(address: FactAddress, fact: Arc<Fact>) -> Self {
+    pub(crate) fn query_member(address: FactAddress) -> Self {
         Self {
             address,
-            retained: Some(fact),
-            pattern: false,
+            query_member: true,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn address(&self) -> &FactAddress {
+        &self.address
     }
 
     #[cfg(test)]
@@ -380,15 +377,13 @@ impl CompactFactBinding {
             .expect("query members are real facts")
     }
 
-    pub(crate) fn address(&self) -> &FactAddress {
-        &self.address
-    }
-
-    fn record<'a>(&'a self, facts: &'a FactBase, epoch: u64) -> Option<&'a Fact> {
-        live_fact_id(facts, epoch, &self.address)
-            .and_then(|id| facts.get(id))
-            .map(|entry| &entry.fact)
-            .or(self.retained.as_deref())
+    fn record<'a>(&self, engine: &'a crate::Engine) -> Option<&'a Fact> {
+        let facts = &engine.fact_base;
+        match live_fact_id(facts, engine.fact_epoch, &self.address) {
+            Some(id) => facts.get(id).map(|entry| &entry.fact),
+            None if self.query_member => engine.retracted_facts.get(&self.address),
+            None => None,
+        }
     }
 }
 
@@ -449,7 +444,7 @@ pub struct EvalContext<'a> {
     /// Dynamic defaults bind callable names at definition but read direct globals
     /// in the assertion caller. Ordinary callable boundaries clear this override.
     pub(crate) global_module: Option<crate::modules::ModuleId>,
-    pub method_chain: Option<MethodChain>,
+    pub(crate) method_chain: Option<MethodChain>,
     pub(crate) compact_fact_bindings: Option<&'a CompactFactBindings>,
     /// Engine mutation is forbidden during matching, including nested callables.
     pub(crate) allow_engine_effects: bool,
@@ -781,7 +776,9 @@ pub(crate) fn eval_inner(
 #[allow(clippy::too_many_lines)] // The visibility checks add necessary verbosity
 fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value, EvalError> {
     match expr {
-        RuntimeExpr::EffectCall { call } => crate::effects::eval_syntax(ctx, call),
+        RuntimeExpr::EffectCall { call, operands } => {
+            crate::effects::eval_syntax(ctx, call, operands)
+        }
         RuntimeExpr::Literal(v) => Ok(v.clone()),
         RuntimeExpr::BoundVar { name, span } => {
             ordinary_binding(ctx, name).ok_or_else(|| EvalError::UnboundVariable {
@@ -865,61 +862,12 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
                 Err(EvalError::UnknownFunction { name: unknown, .. })
                     if unknown.as_str() == name.as_str() =>
                 {
-                    let function_modules =
-                        sorted_dedup_modules(ctx.engine.functions.modules_for_name(name));
-                    if let Some(target_module) = resolve_unqualified_callable_module(
+                    resolve_user_callable(ctx, ctx.current_module, name, span.as_ref())?.call(
                         ctx,
-                        ctx.current_module,
                         name,
-                        "deffunction",
-                        &function_modules,
-                        AmbiguityMessages {
-                            expected: "unambiguous deffunction resolution",
-                            actual: "multiple visible deffunctions; use MODULE::name",
-                        },
+                        args,
                         span.clone(),
-                    )? {
-                        if let Some(func) = ctx.engine.functions.get(target_module, name).cloned() {
-                            return dispatch_user_function(
-                                ctx,
-                                &func,
-                                target_module,
-                                args,
-                                span.clone(),
-                            );
-                        }
-                    }
-
-                    let generic_modules =
-                        sorted_dedup_modules(ctx.engine.generics.modules_for_name(name));
-                    if let Some(target_module) = resolve_unqualified_callable_module(
-                        ctx,
-                        ctx.current_module,
-                        name,
-                        "defgeneric",
-                        &generic_modules,
-                        AmbiguityMessages {
-                            expected: "unambiguous defgeneric resolution",
-                            actual: "multiple visible defgenerics; use MODULE::name",
-                        },
-                        span.clone(),
-                    )? {
-                        if let Some(generic) = ctx.engine.generics.get(target_module, name).cloned()
-                        {
-                            return dispatch_generic(
-                                ctx,
-                                &generic,
-                                target_module,
-                                args,
-                                span.clone(),
-                            );
-                        }
-                    }
-
-                    Err(EvalError::UnknownFunction {
-                        name: name.clone(),
-                        span: span.clone(),
-                    })
+                    )
                 }
                 Err(e) => Err(e),
             }
@@ -1280,7 +1228,7 @@ pub(crate) fn validate_query_predicate(
     }
     let next = depth + 1;
     match expr {
-        RuntimeExpr::EffectCall { call } => {
+        RuntimeExpr::EffectCall { call, .. } => {
             for argument in
                 crate::effects::evaluated_arguments(ctx.engine, ctx.current_module, call)
             {
@@ -1375,50 +1323,93 @@ pub(crate) fn validate_query_predicate(
     Ok(())
 }
 
-fn with_expression_query_candidate<T>(
-    ctx: &mut EvalContext<'_>,
-    candidate: &crate::query_cursor::QueryCandidate,
-    execute: impl FnOnce(&mut EvalContext<'_>) -> Result<T, EvalError>,
-) -> Result<T, EvalError> {
-    let mut var_map = ctx.var_map.clone();
-    let mut bindings = ctx.bindings.clone();
-    let mut compact_facts = ctx.compact_fact_bindings.cloned().unwrap_or_default();
-    for (name, member) in candidate {
-        let symbol = ctx
-            .engine
-            .symbol_table
-            .intern_symbol(name, ctx.engine.config.string_encoding)
-            .map_err(|error| query_error("query", error.to_string(), None))?;
-        let variable = var_map
-            .get_or_create(symbol)
-            .map_err(|error| query_error("query", error.to_string(), None))?;
-        bindings.set(
-            variable,
-            ValueRef::new(Value::FactAddress(member.address().clone())),
-        );
-        compact_facts.insert(name.clone(), member.clone());
+/// The frame that a query's predicate and body run in: the caller's, with the
+/// members bound to the selected facts.
+struct QueryFrame<'a> {
+    /// Each member with the variable that holds its fact address.
+    members: Vec<(&'a str, VarId)>,
+    selected: crate::query_cursor::QueryCandidate,
+    var_map: VarMap,
+    bindings: BindingSet,
+    compact_facts: CompactFactBindings,
+}
+
+impl<'a> QueryFrame<'a> {
+    fn new(
+        ctx: &mut EvalContext<'_>,
+        members: &'a [RuntimeQueryBinding],
+    ) -> Result<Self, EvalError> {
+        let mut var_map = ctx.var_map.clone();
+        let members = members
+            .iter()
+            .map(|member| {
+                let symbol = ctx
+                    .engine
+                    .symbol_table
+                    .intern_symbol(&member.variable, ctx.engine.config.string_encoding)
+                    .map_err(|error| query_error("query", error.to_string(), None))?;
+                let variable = var_map
+                    .get_or_create(symbol)
+                    .map_err(|error| query_error("query", error.to_string(), None))?;
+                Ok((member.variable.as_str(), variable))
+            })
+            .collect::<Result<_, EvalError>>()?;
+        Ok(Self {
+            members,
+            selected: crate::query_cursor::QueryCandidate::new(),
+            var_map,
+            bindings: ctx.bindings.clone(),
+            compact_facts: ctx.compact_fact_bindings.cloned().unwrap_or_default(),
+        })
     }
-    with_callable_local_scope(
-        ctx,
-        candidate.iter().map(|(name, _)| name.as_str()),
-        None,
-        |ctx| {
-            let mut child = EvalContext {
-                global_module: ctx.global_module,
-                engine: ctx.engine,
-                bindings: &bindings,
-                var_map: &var_map,
-                callable_locals: ctx.callable_locals.as_deref_mut(),
-                call_depth: ctx.call_depth,
-                expression_depth: ctx.expression_depth,
-                current_module: ctx.current_module,
-                method_chain: ctx.method_chain.clone(),
-                compact_fact_bindings: Some(&compact_facts),
-                allow_engine_effects: ctx.allow_engine_effects,
-            };
-            execute(&mut child)
-        },
-    )
+
+    fn select(&mut self, candidate: &crate::query_cursor::QueryCandidate) {
+        for (position, address) in candidate.iter().enumerate() {
+            // The outer members mostly stay while the inner ones advance.
+            if self.selected.get(position) == Some(address) {
+                continue;
+            }
+            let (name, variable) = self.members[position];
+            let value = ValueRef::new(Value::FactAddress(address.clone()));
+            self.bindings.set(variable, value);
+            set_compact_member(&mut self.compact_facts, name, address);
+        }
+        self.selected.clone_from(candidate);
+    }
+
+    fn evaluate<T>(
+        &self,
+        ctx: &mut EvalContext<'_>,
+        execute: impl FnOnce(&mut EvalContext<'_>) -> Result<T, EvalError>,
+    ) -> Result<T, EvalError> {
+        execute(&mut EvalContext {
+            global_module: ctx.global_module,
+            engine: ctx.engine,
+            bindings: &self.bindings,
+            var_map: &self.var_map,
+            callable_locals: ctx.callable_locals.as_deref_mut(),
+            call_depth: ctx.call_depth,
+            expression_depth: ctx.expression_depth,
+            current_module: ctx.current_module,
+            method_chain: ctx.method_chain.clone(),
+            compact_fact_bindings: Some(&self.compact_facts),
+            allow_engine_effects: ctx.allow_engine_effects,
+        })
+    }
+}
+
+/// Point the compact references `?name:slot` at a query's selected fact.
+pub(crate) fn set_compact_member(
+    compact_facts: &mut CompactFactBindings,
+    name: &str,
+    address: &FactAddress,
+) {
+    let member = CompactFactBinding::query_member(address.clone());
+    if let Some(current) = compact_facts.get_mut(name) {
+        *current = member;
+    } else {
+        compact_facts.insert(name.to_owned(), member);
+    }
 }
 
 fn eval_fact_query(
@@ -1462,7 +1453,7 @@ fn eval_fact_query_inner(
         ));
     }
     validate_query_predicate(ctx, predicate, name, span, 0)?;
-    let members = crate::query_targets::prepare_query_members(members, |expression, span| {
+    let resolved = crate::query_targets::prepare_query_members(members, |expression, span| {
         let value = eval_inner(ctx, expression)?;
         // A literal restriction names its template where the query was
         // parsed; a computed one is looked up by name when it runs.
@@ -1473,8 +1464,30 @@ fn eval_fact_query_inner(
         };
         ctx.engine.retain_query_targets(&value, module, span)
     })?;
-    let mut cursor = crate::query_cursor::ActionQueryCursor::new(members, ctx.engine)?;
-    let delayed = name == "delayed-do-for-all-facts";
+    let mut cursor = crate::query_cursor::ActionQueryCursor::new(resolved, ctx.engine)?;
+    let mut frame = QueryFrame::new(ctx, members)?;
+    let names = members.iter().map(|member| member.variable.as_str());
+    // From here on the targets are held in use, so that `clear` cannot discard
+    // this state.
+    ctx.engine.retracted_facts.begin_query();
+    let result = with_callable_local_scope(ctx, names, None, |ctx| {
+        run_fact_query(ctx, name, &mut cursor, &mut frame, predicate, body, span)
+    });
+    ctx.engine.retracted_facts.end_query();
+    result
+}
+
+/// Select tuples and run the query's body on them, in the local scope of its
+/// members. A result query has no body.
+fn run_fact_query(
+    ctx: &mut EvalContext<'_>,
+    name: &str,
+    cursor: &mut crate::query_cursor::ActionQueryCursor,
+    frame: &mut QueryFrame<'_>,
+    predicate: &RuntimeExpr,
+    body: &[(ferric_rules_parser::ActionExpr, Option<Box<RuntimeExpr>>)],
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
     let mut selected = Vec::new();
     let mut found = ferric_rules_core::Multifield::new();
     let mut result = clips_false(
@@ -1482,54 +1495,49 @@ fn eval_fact_query_inner(
         ctx.engine.config.string_encoding,
     );
     while let Some(candidate) = cursor.next(ctx.engine, name)? {
-        let matches = with_expression_query_candidate(ctx, &candidate, |ctx| {
+        frame.select(candidate);
+        let matches = frame.evaluate(ctx, |ctx| {
             let value = eval_inner(ctx, predicate)?;
             Ok(is_truthy(&value, &ctx.engine.symbol_table))
         })?;
         if !matches {
             continue;
         }
-        if name == "any-factp" {
-            return Ok(clips_true(
-                &mut ctx.engine.symbol_table,
-                ctx.engine.config.string_encoding,
-            ));
-        }
-        if !action {
-            found.extend(
-                candidate
-                    .iter()
-                    .map(|(_, member)| Value::FactAddress(member.address().clone())),
-            );
-            if name == "find-fact" {
-                break;
+        match name {
+            "any-factp" => {
+                return Ok(clips_true(
+                    &mut ctx.engine.symbol_table,
+                    ctx.engine.config.string_encoding,
+                ));
             }
-        } else if delayed {
-            selected.push(candidate);
-        } else {
-            match with_expression_query_candidate(ctx, &candidate, |ctx| eval_sequence(ctx, body)) {
+            "find-fact" | "find-all-facts" => {
+                found.extend(candidate.iter().cloned().map(Value::FactAddress));
+            }
+            "delayed-do-for-all-facts" => selected.push(candidate.clone()),
+            _ => match frame.evaluate(ctx, |ctx| eval_sequence(ctx, body)) {
                 Ok(value) => result = value,
                 Err(EvalError::BreakControl { .. }) => return Ok(Value::Void),
                 Err(error) => return Err(error),
-            }
-            if name == "do-for-fact" {
-                break;
-            }
+            },
+        }
+        if matches!(name, "find-fact" | "do-for-fact") {
+            break;
         }
     }
-    for candidate in selected {
+    for candidate in &selected {
         // Each delayed body costs one action-loop iteration, as in the RHS form.
         consume_action_loop_iteration(&ctx.engine.config, name, span.cloned())?;
-        match with_expression_query_candidate(ctx, &candidate, |ctx| eval_sequence(ctx, body)) {
+        frame.select(candidate);
+        match frame.evaluate(ctx, |ctx| eval_sequence(ctx, body)) {
             Ok(value) => result = value,
             Err(EvalError::BreakControl { .. }) => return Ok(Value::Void),
             Err(error) => return Err(error),
         }
     }
-    Ok(if action || name == "any-factp" {
-        result
-    } else {
+    Ok(if matches!(name, "find-fact" | "find-all-facts") {
         Value::Multifield(Box::new(found))
+    } else {
+        result
     })
 }
 
@@ -1595,12 +1603,7 @@ fn dispatch_qualified_call(
         })?;
 
     // Try user-defined function first.
-    if let Some(func) = ctx
-        .engine
-        .functions
-        .get(target_module_id, local_name)
-        .cloned()
-    {
+    if ctx.engine.functions.contains(target_module_id, local_name) {
         if !ctx.engine.module_registry.is_construct_visible(
             ctx.current_module,
             target_module_id,
@@ -1615,16 +1618,11 @@ fn dispatch_qualified_call(
                 span,
             });
         }
-        return dispatch_user_function(ctx, &func, target_module_id, args, span);
+        return dispatch_user_function(ctx, target_module_id, local_name, args, span);
     }
 
     // Try generic function.
-    if let Some(generic) = ctx
-        .engine
-        .generics
-        .get(target_module_id, local_name)
-        .cloned()
-    {
+    if ctx.engine.generics.contains(target_module_id, local_name) {
         if !ctx.engine.module_registry.is_construct_visible(
             ctx.current_module,
             target_module_id,
@@ -1639,7 +1637,7 @@ fn dispatch_qualified_call(
                 span,
             });
         }
-        return dispatch_generic(ctx, &generic, target_module_id, args, span);
+        return dispatch_generic(ctx, target_module_id, local_name, args, span);
     }
 
     Err(EvalError::UnknownFunction {
@@ -1723,21 +1721,10 @@ fn execute_callable_body(
     ctx: &mut EvalContext<'_>,
     var_map: &VarMap,
     bindings: &BindingSet,
-    body: &[ferric_rules_parser::ActionExpr],
+    body: &[RuntimeExpr],
     current_module: crate::modules::ModuleId,
     method_chain: Option<MethodChain>,
 ) -> Result<Value, EvalError> {
-    // Translate body expressions (ActionExpr → RuntimeExpr) BEFORE constructing
-    // the inner EvalContext, because from_action_expr also needs &mut symbol_table.
-    let mut body_exprs = Vec::with_capacity(body.len());
-    for body_expr in body {
-        body_exprs.push(from_action_expr(
-            body_expr,
-            &mut ctx.engine.symbol_table,
-            &ctx.engine.config,
-        )?);
-    }
-
     // Each invocation has its own overrides, leaving original parameters intact
     // for local unbind and leaving caller locals outside the callable's scope.
     let mut callable_locals = CallableLocals::default();
@@ -1766,7 +1753,7 @@ fn execute_callable_body(
         .engine
         .module_registry
         .set_current_module(current_module);
-    let result = execute_callable_exprs(&mut inner_ctx, &body_exprs);
+    let result = execute_callable_exprs(&mut inner_ctx, body);
     inner_ctx
         .engine
         .module_registry
@@ -1795,27 +1782,37 @@ fn execute_callable_exprs(
     Ok(result)
 }
 
-/// Dispatch a call to a user-defined function.
-#[allow(clippy::too_many_lines)]
+fn unknown_callable(name: &str, span: Option<SourceSpan>) -> EvalError {
+    EvalError::UnknownFunction {
+        name: name.to_owned(),
+        span,
+    }
+}
+
+/// Dispatch a call to the deffunction `name` of `module`.
 fn dispatch_user_function(
     ctx: &mut EvalContext<'_>,
-    func: &UserFunction,
-    fn_module: crate::modules::ModuleId,
+    module: crate::modules::ModuleId,
+    name: &str,
     args: &[RuntimeExpr],
     span: Option<SourceSpan>,
 ) -> Result<Value, EvalError> {
-    with_active_callable(ctx, fn_module, &func.name, |ctx| {
-        dispatch_user_function_inner(ctx, func, fn_module, args, span)
+    let Some(func) = ctx.engine.functions.entry(module, name).map(Arc::clone) else {
+        return Err(unknown_callable(name, span));
+    };
+    let active = ActiveCallable::Function(Arc::clone(&func));
+    with_active_callable(ctx, module, active, |ctx| {
+        dispatch_user_function_inner(ctx, &func, module, args, span)
     })
 }
 
 fn with_active_callable<T>(
     ctx: &mut EvalContext<'_>,
     module: crate::modules::ModuleId,
-    name: &str,
+    callable: ActiveCallable,
     evaluate: impl FnOnce(&mut EvalContext<'_>) -> Result<T, EvalError>,
 ) -> Result<T, EvalError> {
-    ctx.engine.active_callables.push((module, name.to_owned()));
+    ctx.engine.active_callables.push((module, callable));
     let result = evaluate(ctx);
     ctx.engine.active_callables.pop();
     result
@@ -1823,7 +1820,7 @@ fn with_active_callable<T>(
 
 fn dispatch_user_function_inner(
     ctx: &mut EvalContext<'_>,
-    func: &UserFunction,
+    func: &CallableEntry<UserFunction>,
     fn_module: crate::modules::ModuleId,
     args: &[RuntimeExpr],
     span: Option<SourceSpan>,
@@ -1881,7 +1878,8 @@ fn dispatch_user_function_inner(
     )?;
     // Execute in the function's definition module so visibility is checked from
     // the function's definition site.
-    execute_callable_body(ctx, &fn_var_map, &fn_bindings, &func.body, fn_module, None)
+    let body = func.translated_body(ctx.engine)?;
+    execute_callable_body(ctx, &fn_var_map, &fn_bindings, body, fn_module, None)
 }
 
 // ---------------------------------------------------------------------------
@@ -1920,16 +1918,15 @@ fn generic_value_type_name(value: &Value) -> &'static str {
     }
 }
 
-/// The result of comparing two restrictions, as CLIPS 6.30's
-/// `TypeListCompare` and `RestrictionsCompare` report it: the first one
-/// outranks the second, is outranked by it, differs without either one
-/// outranking the other, or is identical.
+/// How a new method's restrictions rank against an existing method's, as CLIPS
+/// 6.30's `TypeListCompare` and `RestrictionsCompare` report it. `Lower` also
+/// covers restrictions that differ without either outranking the other, and
+/// `Identical` leaves it to `query_identity` to compare the queries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RestrictionPrecedence {
+pub(crate) enum RestrictionPrecedence {
     Higher,
-    Lower,
-    Different,
     Identical,
+    Lower,
 }
 
 /// Every superclass of a CLIPS 6.30 system class, as
@@ -1952,8 +1949,8 @@ fn type_superclasses(type_name: &str) -> &'static [&'static str] {
 ///
 /// An empty list (any type) is outranked by any other list. Otherwise, at the
 /// first position in written order where one type is a subclass of the other,
-/// the subclass wins. Failing that, the shorter list wins. Lists of equal
-/// length that differ anywhere are `Different`: neither outranks the other.
+/// the subclass wins. Failing that, the shorter list wins. Of two lists of equal
+/// length that differ, neither outranks the other, so each ranks `Lower`.
 fn type_list_compare(a: &[String], b: &[String]) -> RestrictionPrecedence {
     match (a.is_empty(), b.is_empty()) {
         (true, true) => return RestrictionPrecedence::Identical,
@@ -1976,81 +1973,71 @@ fn type_list_compare(a: &[String], b: &[String]) -> RestrictionPrecedence {
     match a.len().cmp(&b.len()) {
         std::cmp::Ordering::Less => RestrictionPrecedence::Higher,
         std::cmp::Ordering::Greater => RestrictionPrecedence::Lower,
-        std::cmp::Ordering::Equal if differ => RestrictionPrecedence::Different,
+        std::cmp::Ordering::Equal if differ => RestrictionPrecedence::Lower,
         std::cmp::Ordering::Equal => RestrictionPrecedence::Identical,
     }
 }
 
-/// Whether method `a` has strictly higher dispatch precedence than `b`, as
-/// CLIPS 6.30's `RestrictionsCompare` decides when it places a new method.
+/// Rank the restrictions of `new` against those of `existing`, as CLIPS 6.30's
+/// `RestrictionsCompare` does when it places a method among those defined
+/// before it.
 ///
-/// The relation is not transitive (a wildcard slot loses at once to a method
-/// without a wildcard, while typed slots compare by their type lists), so it
-/// must not drive a sort: [`GenericFunction::methods_by_precedence`] uses it to
-/// insert methods one at a time, as CLIPS does.
-pub(crate) fn method_has_higher_precedence(
-    a: &crate::functions::RegisteredMethod,
-    b: &crate::functions::RegisteredMethod,
-) -> bool {
-    compare_method_restrictions(a, b).is_lt()
-}
-
-/// Compare two methods' restrictions. Returns `Ordering::Less` if `a` has
-/// higher precedence than `b`, `Ordering::Greater` if `b` does, and
-/// `Ordering::Equal` when neither outranks the other.
+/// Each method's restriction slots are its fixed parameters followed by its
+/// wildcard, compared left to right. A wildcard slot loses at once to a regular
+/// parameter of a method that has no wildcard. Otherwise the first slot whose
+/// type lists are not identical decides ([`type_list_compare`]). With identical
+/// lists, a query outranks no query. When the shared slots tie, a method with
+/// more fixed parameters outranks, then one without a wildcard.
 ///
-/// Following CLIPS 6.30, each method's restriction slots are its fixed
-/// parameters followed by its wildcard, compared left to right. A wildcard slot
-/// loses at once to a regular parameter of a method that has no wildcard.
-/// Otherwise the slots' type lists are compared ([`type_list_compare`]); the
-/// first slot whose lists are not identical decides, and lists that differ
-/// without either outranking the other leave the methods unranked. When the
-/// lists are identical, a query outranks no query. When the shared slots tie,
-/// a method without a wildcard wins, then the method with more slots.
-fn compare_method_restrictions(
-    a: &crate::functions::RegisteredMethod,
-    b: &crate::functions::RegisteredMethod,
-) -> std::cmp::Ordering {
-    let a_slots = method_slot_count(a);
-    let b_slots = method_slot_count(b);
-    for i in 0..a_slots.min(b_slots) {
-        let a_slot = method_slot(a, i);
-        let b_slot = method_slot(b, i);
-        if a_slot.wildcard && b.wildcard_parameter.is_none() {
-            return std::cmp::Ordering::Greater;
+/// The ranking is not transitive, and of two methods without wildcards that tie
+/// on their shared slots, whichever is new outranks the other. It places a
+/// single method; it cannot sort them.
+pub(crate) fn compare_method_restrictions(
+    new: &RegisteredMethod,
+    existing: &RegisteredMethod,
+) -> RestrictionPrecedence {
+    let new_slots = method_slot_count(new);
+    let existing_slots = method_slot_count(existing);
+    for i in 0..new_slots.min(existing_slots) {
+        let new_slot = method_slot(new, i);
+        let existing_slot = method_slot(existing, i);
+        if new_slot.wildcard && existing.wildcard_parameter.is_none() {
+            return RestrictionPrecedence::Lower;
         }
-        if b_slot.wildcard && a.wildcard_parameter.is_none() {
-            return std::cmp::Ordering::Less;
+        if existing_slot.wildcard && new.wildcard_parameter.is_none() {
+            return RestrictionPrecedence::Higher;
         }
-        match type_list_compare(a_slot.types, b_slot.types) {
-            RestrictionPrecedence::Higher => return std::cmp::Ordering::Less,
-            RestrictionPrecedence::Lower => return std::cmp::Ordering::Greater,
-            RestrictionPrecedence::Different => return std::cmp::Ordering::Equal,
-            RestrictionPrecedence::Identical => {}
+        let types = type_list_compare(new_slot.types, existing_slot.types);
+        if types != RestrictionPrecedence::Identical {
+            return types;
         }
-        let order = b_slot.query.cmp(&a_slot.query);
-        if !order.is_eq() {
-            return order;
+        match (new_slot.query, existing_slot.query) {
+            (None, None) | (Some(_), Some(_)) => {}
+            (None, Some(_)) => return RestrictionPrecedence::Lower,
+            (Some(_), None) => return RestrictionPrecedence::Higher,
         }
     }
-    a.wildcard_parameter
-        .is_some()
-        .cmp(&b.wildcard_parameter.is_some())
-        .then_with(|| b_slots.cmp(&a_slots))
+    if new_slots == existing_slots {
+        RestrictionPrecedence::Identical
+    } else if new.parameters.len() > existing.parameters.len() || new.wildcard_parameter.is_none() {
+        RestrictionPrecedence::Higher
+    } else {
+        RestrictionPrecedence::Lower
+    }
 }
 
 /// One restriction slot of a method: a fixed parameter or the wildcard.
 struct MethodSlot<'a> {
     wildcard: bool,
     types: &'a [String],
-    query: bool,
+    query: Option<&'a ferric_rules_parser::ActionExpr>,
 }
 
-fn method_slot_count(method: &crate::functions::RegisteredMethod) -> usize {
+fn method_slot_count(method: &RegisteredMethod) -> usize {
     method.parameters.len() + usize::from(method.wildcard_parameter.is_some())
 }
 
-fn method_slot(method: &crate::functions::RegisteredMethod, slot: usize) -> MethodSlot<'_> {
+fn method_slot(method: &RegisteredMethod, slot: usize) -> MethodSlot<'_> {
     if slot < method.parameters.len() {
         MethodSlot {
             wildcard: false,
@@ -2058,16 +2045,13 @@ fn method_slot(method: &crate::functions::RegisteredMethod, slot: usize) -> Meth
                 .type_restrictions
                 .get(slot)
                 .map_or(&[][..], Vec::as_slice),
-            query: method
-                .parameter_queries
-                .get(slot)
-                .is_some_and(Option::is_some),
+            query: method.parameter_queries.get(slot).and_then(Option::as_ref),
         }
     } else {
         MethodSlot {
             wildcard: true,
             types: &method.wildcard_type_restrictions,
-            query: method.wildcard_query.is_some(),
+            query: method.wildcard_query.as_ref(),
         }
     }
 }
@@ -2075,7 +2059,7 @@ fn method_slot(method: &crate::functions::RegisteredMethod, slot: usize) -> Meth
 /// Prefilter dispatch candidates. A method with a query keeps its type checks
 /// for selection, where they interleave with the queries in argument order;
 /// a method without one has no observable checks, so its types filter here.
-fn method_may_apply(method: &crate::functions::RegisteredMethod, arg_values: &[Value]) -> bool {
+fn method_may_apply(method: &RegisteredMethod, arg_values: &[Value]) -> bool {
     let fixed_count = method.parameters.len();
     let arity = if method.wildcard_parameter.is_some() {
         arg_values.len() >= fixed_count
@@ -2111,7 +2095,7 @@ struct SelectedMethod {
 /// and method chains are not visible in a restriction query's scope.
 fn method_query_matches(
     ctx: &mut EvalContext<'_>,
-    query: &ferric_rules_parser::ActionExpr,
+    query: &RuntimeExpr,
     module: crate::modules::ModuleId,
     var_map: &VarMap,
     bindings: &BindingSet,
@@ -2130,12 +2114,7 @@ fn method_query_matches(
         engine: ctx.engine,
         allow_engine_effects: ctx.allow_engine_effects,
     };
-    let expression = from_action_expr(
-        query,
-        &mut query_ctx.engine.symbol_table,
-        &query_ctx.engine.config,
-    )?;
-    let value = finish_root_evaluation(eval_inner(&mut query_ctx, &expression))?;
+    let value = finish_root_evaluation(eval_inner(&mut query_ctx, query))?;
     Ok(is_truthy(&value, &query_ctx.engine.symbol_table))
 }
 
@@ -2148,37 +2127,31 @@ fn method_query_matches(
 fn method_applies(
     ctx: &mut EvalContext<'_>,
     chain: &MethodChain,
-    method: &crate::functions::RegisteredMethod,
+    method: &CallableEntry<RegisteredMethod>,
     bound: &mut Option<(VarMap, BindingSet)>,
     span: Option<&SourceSpan>,
 ) -> Result<bool, EvalError> {
     let fixed_count = method.parameters.len();
     for (i, value) in chain.arg_values.iter().enumerate() {
-        let (types, query) = if i < fixed_count {
-            (
-                method
-                    .type_restrictions
-                    .get(i)
-                    .map_or(&[][..], Vec::as_slice),
-                method.parameter_queries.get(i).and_then(Option::as_ref),
-            )
+        let types = if i < fixed_count {
+            method
+                .type_restrictions
+                .get(i)
+                .map_or(&[][..], Vec::as_slice)
         } else {
-            (
-                method.wildcard_type_restrictions.as_slice(),
-                method.wildcard_query.as_ref(),
-            )
+            method.wildcard_type_restrictions.as_slice()
         };
         if !types.is_empty() && !types.iter().any(|kind| value_matches_type(value, kind)) {
             return Ok(false);
         }
-        let Some(query) = query else {
+        let Some(query) = method.translated_query(i, ctx.engine)? else {
             continue;
         };
         let (var_map, bindings) = match bound {
             Some(bound) => bound,
             None => bound.insert(bind_callable_arguments(
                 ctx,
-                &chain.generic_name,
+                &chain.generic.name,
                 &method.parameters,
                 method.wildcard_parameter.as_deref(),
                 &chain.arg_values,
@@ -2198,7 +2171,7 @@ fn select_method(
     start: usize,
     span: Option<&SourceSpan>,
 ) -> Result<Option<SelectedMethod>, EvalError> {
-    for (index, method) in chain.candidate_methods.iter().enumerate().skip(start) {
+    for (index, method) in chain.generic.methods.iter().enumerate().skip(start) {
         // Replacement arguments from override-next-method can change arity
         // and type applicability, so the chain holds every method.
         if !method_may_apply(method, &chain.arg_values) {
@@ -2212,7 +2185,7 @@ fn select_method(
             Some(bound) => bound,
             None => bind_callable_arguments(
                 ctx,
-                &chain.generic_name,
+                &chain.generic.name,
                 &method.parameters,
                 method.wildcard_parameter.as_deref(),
                 &chain.arg_values,
@@ -2246,44 +2219,42 @@ fn no_applicable_method(name: &str, arg_values: &[Value], span: Option<SourceSpa
     }
 }
 
-/// Dispatch a call after evaluating arguments once. Restriction queries, and
-/// the type checks of methods that have them, run in argument order as
-/// selection reaches each candidate, throughout the call-next-method chain.
+/// Dispatch a call to the generic `name` of `module` after evaluating the
+/// arguments once. Restriction queries, and the type checks of methods that have
+/// them, run in argument order as selection reaches each candidate, throughout
+/// the call-next-method chain.
 fn dispatch_generic(
     ctx: &mut EvalContext<'_>,
-    generic: &GenericFunction,
-    generic_module: crate::modules::ModuleId,
+    module: crate::modules::ModuleId,
+    name: &str,
     args: &[RuntimeExpr],
     span: Option<SourceSpan>,
 ) -> Result<Value, EvalError> {
     let arg_values = eval_args(ctx, args)?;
     // Argument effects may legally replace a generic's methods before it is
     // executing. Selection observes the current definition after those effects.
-    let generic = ctx
-        .engine
-        .generics
-        .get(generic_module, &generic.name)
-        .cloned()
-        .unwrap_or_else(|| generic.clone());
-    with_active_callable(ctx, generic_module, &generic.name, |ctx| {
-        dispatch_generic_values(ctx, &generic, generic_module, arg_values, span)
+    let Some(generic) = ctx.engine.generics.entry(module, name).map(Arc::clone) else {
+        return Err(unknown_callable(name, span));
+    };
+    let active = ActiveCallable::Generic(Arc::clone(&generic));
+    with_active_callable(ctx, module, active, |ctx| {
+        dispatch_generic_values(ctx, generic, module, arg_values, span)
     })
 }
 
 fn dispatch_generic_values(
     ctx: &mut EvalContext<'_>,
-    generic: &GenericFunction,
+    generic: Arc<GenericFunction>,
     generic_module: crate::modules::ModuleId,
     arg_values: Vec<Value>,
     span: Option<SourceSpan>,
 ) -> Result<Value, EvalError> {
     if !generic
-        .methods_by_precedence()
+        .methods()
         .any(|method| method_may_apply(method, &arg_values))
     {
         return Err(no_applicable_method(&generic.name, &arg_values, span));
     }
-    let candidates: Vec<_> = generic.methods_by_precedence().cloned().collect();
     let max_call_depth = ctx.engine.config.effective_max_call_depth();
     if ctx.call_depth >= max_call_depth {
         ferric_event!(warn, callable = %generic.name, call_depth = ctx.call_depth, max_call_depth, "eval_recursion_limit_reached");
@@ -2293,23 +2264,33 @@ fn dispatch_generic_values(
             span,
         });
     }
-    let mut chain = MethodChain {
-        generic_name: generic.name.clone(),
+    let chain = MethodChain {
+        generic,
         generic_module,
-        candidate_methods: candidates,
         current_index: 0,
-        arg_values,
+        arg_values: arg_values.into(),
     };
     let selected = select_method(ctx, &chain, 0, span.as_ref())?
-        .ok_or_else(|| no_applicable_method(&generic.name, &chain.arg_values, span))?;
+        .ok_or_else(|| no_applicable_method(&chain.generic.name, &chain.arg_values, span))?;
+    execute_selected_method(ctx, chain, &selected)
+}
+
+/// Run the body of a method selected from `chain`, with its position there as
+/// the start of any later search.
+fn execute_selected_method(
+    ctx: &mut EvalContext<'_>,
+    mut chain: MethodChain,
+    selected: &SelectedMethod,
+) -> Result<Value, EvalError> {
     chain.current_index = selected.index;
-    let method = chain.candidate_methods[selected.index].clone();
+    let method = Arc::clone(&chain.generic.methods[selected.index]);
+    let body = method.translated_body(ctx.engine)?;
     execute_callable_body(
         ctx,
         &selected.var_map,
         &selected.bindings,
-        &method.body,
-        generic_module,
+        body,
+        chain.generic_module,
         Some(chain),
     )
 }
@@ -2329,7 +2310,7 @@ fn dispatch_call_next_method(
             span,
         });
     }
-    let Some(mut chain) = ctx.method_chain.clone() else {
+    let Some(chain) = ctx.method_chain.clone() else {
         return Err(EvalError::TypeError {
             function: "call-next-method".to_string(),
             expected: "called from within a generic method body".to_string(),
@@ -2339,31 +2320,22 @@ fn dispatch_call_next_method(
     };
     let max_call_depth = ctx.engine.config.effective_max_call_depth();
     if ctx.call_depth >= max_call_depth {
-        ferric_event!(warn, callable = %chain.generic_name, call_depth = ctx.call_depth, max_call_depth, "eval_recursion_limit_reached");
+        ferric_event!(warn, callable = %chain.generic.name, call_depth = ctx.call_depth, max_call_depth, "eval_recursion_limit_reached");
         return Err(EvalError::RecursionLimit {
-            name: format!("call-next-method for `{}`", chain.generic_name),
+            name: format!("call-next-method for `{}`", chain.generic.name),
             depth: ctx.call_depth,
             span,
         });
     }
     let selected = select_method(ctx, &chain, chain.current_index + 1, span.as_ref())?
         .ok_or_else(|| {
-            ferric_event!(debug, callable = %chain.generic_name, current_index = chain.current_index, "call_next_method_missing_next");
+            ferric_event!(debug, callable = %chain.generic.name, current_index = chain.current_index, "call_next_method_missing_next");
             EvalError::NoApplicableMethod {
-                name: format!("call-next-method for `{}`", chain.generic_name),
+                name: format!("call-next-method for `{}`", chain.generic.name),
                 actual_types: "no next method in dispatch chain".to_string(), span,
             }
         })?;
-    chain.current_index = selected.index;
-    let method = chain.candidate_methods[selected.index].clone();
-    execute_callable_body(
-        ctx,
-        &selected.var_map,
-        &selected.bindings,
-        &method.body,
-        chain.generic_module,
-        Some(chain),
-    )
+    execute_selected_method(ctx, chain, &selected)
 }
 
 /// Generic control operations preserve the caller's chain and argument values.
@@ -2397,10 +2369,10 @@ pub(crate) fn dispatch_method_control(
                     actual: "called outside generic dispatch context".to_owned(),
                     span: span.clone(),
                 })?;
-            chain.arg_values = eval_args(ctx, args)?;
+            chain.arg_values = eval_args(ctx, args)?.into();
             let selected = select_method(ctx, &chain, chain.current_index + 1, span.as_ref())?
                 .ok_or_else(|| {
-                    no_applicable_method(&chain.generic_name, &chain.arg_values, span.clone())
+                    no_applicable_method(&chain.generic.name, &chain.arg_values, span.clone())
                 })?;
             invoke_control_method(ctx, chain, &selected, span)
         }
@@ -2411,34 +2383,25 @@ pub(crate) fn dispatch_method_control(
 
 fn invoke_control_method(
     ctx: &mut EvalContext<'_>,
-    mut chain: MethodChain,
+    chain: MethodChain,
     selected: &SelectedMethod,
     span: Option<SourceSpan>,
 ) -> Result<Value, EvalError> {
     if ctx.call_depth >= ctx.engine.config.effective_max_call_depth() {
         return Err(EvalError::RecursionLimit {
-            name: chain.generic_name.clone(),
+            name: chain.generic.name.clone(),
             depth: ctx.call_depth,
             span,
         });
     }
-    chain.current_index = selected.index;
-    let method = chain.candidate_methods[selected.index].clone();
-    execute_callable_body(
-        ctx,
-        &selected.var_map,
-        &selected.bindings,
-        &method.body,
-        chain.generic_module,
-        Some(chain),
-    )
+    execute_selected_method(ctx, chain, selected)
 }
 
 fn specific_generic(
     ctx: &EvalContext<'_>,
     raw: &str,
     span: Option<&SourceSpan>,
-) -> Result<(crate::modules::ModuleId, GenericFunction), EvalError> {
+) -> Result<(crate::modules::ModuleId, Arc<GenericFunction>), EvalError> {
     let missing = || EvalError::UnsupportedOperation {
         operation: "call-specific-method".to_owned(),
         reason: format!("unable to find generic function `{raw}`"),
@@ -2475,10 +2438,9 @@ fn specific_generic(
     let generic = ctx
         .engine
         .generics
-        .get(module, local)
-        .cloned()
+        .entry(module, local)
         .ok_or_else(missing)?;
-    Ok((module, generic))
+    Ok((module, Arc::clone(generic)))
 }
 
 fn dispatch_specific_method(
@@ -2518,28 +2480,26 @@ fn dispatch_specific_method(
     let generic = ctx
         .engine
         .generics
-        .get(module, &generic.name)
-        .cloned()
-        .unwrap_or(generic);
-    let methods: Vec<_> = generic.methods_by_precedence().cloned().collect();
-    let position = methods
-        .iter()
+        .entry(module, &generic.name)
+        .map_or(generic, Arc::clone);
+    let position = generic
+        .methods()
         .position(|method| i64::from(method.index) == index)
         .ok_or_else(|| EvalError::UnsupportedOperation {
             operation: name.to_owned(),
             reason: format!("unable to find method `{raw}` #{index}"),
             span: span.clone(),
         })?;
-    with_active_callable(ctx, module, &generic.name, |ctx| {
+    let active = ActiveCallable::Generic(Arc::clone(&generic));
+    with_active_callable(ctx, module, active, |ctx| {
         let values = eval_args(ctx, &args[2..])?;
         let chain = MethodChain {
-            generic_name: generic.name.clone(),
+            generic,
             generic_module: module,
-            candidate_methods: methods,
             current_index: position,
-            arg_values: values,
+            arg_values: values.into(),
         };
-        let method = &chain.candidate_methods[position];
+        let method = &chain.generic.methods[position];
         let mut bound = None;
         if !method_may_apply(method, &chain.arg_values)
             || !method_applies(ctx, &chain, method, &mut bound, span.as_ref())?
@@ -2767,20 +2727,16 @@ fn from_action_expr_inner(
             }),
         }),
         ferric_rules_parser::ActionExpr::FunctionCall(call) => {
+            let args = call
+                .args
+                .iter()
+                .map(|arg| from_action_expr_inner(arg, symbol_table, config))
+                .collect::<Result<Vec<_>, _>>()?;
             if matches!(call.name.as_str(), "assert" | "modify" | "duplicate") {
-                // Fact and slot heads translate as plain calls, so this only
-                // surfaces literal encoding errors at load time. The effect
-                // itself evaluates the raw syntax.
-                for arg in &call.args {
-                    from_action_expr_inner(arg, symbol_table, config)?;
-                }
                 return Ok(RuntimeExpr::EffectCall {
                     call: Box::new(call.clone()),
+                    operands: args.into(),
                 });
-            }
-            let mut args = Vec::with_capacity(call.args.len());
-            for arg in &call.args {
-                args.push(from_action_expr_inner(arg, symbol_table, config)?);
             }
             Ok(RuntimeExpr::Call {
                 name: call.name.clone(),
@@ -6713,7 +6669,7 @@ fn builtin_sort(
         }
     }
     let mut scratch = vec![Value::Void; fields.len()];
-    merge_sort_fields(ctx, &predicate, &name, &mut fields, &mut scratch, span)?;
+    merge_sort_fields(ctx, predicate, &name, &mut fields, &mut scratch, span)?;
     Ok(Value::Multifield(Box::new(fields.into_iter().collect())))
 }
 
@@ -6740,21 +6696,21 @@ fn sort_predicate(
             }
             result => result?,
         };
-    let (range, expected) = match &predicate {
+    let (range, expected) = match predicate {
         NamedCallable::Builtin => (
             crate::builtin_validation::arity_range(name),
             "function name expecting two arguments",
         ),
-        NamedCallable::Function(function, _) => {
-            let count = function.parameters.len();
-            (
-                Some((
+        NamedCallable::Function(module) => (
+            ctx.engine.functions.get(module, name).map(|function| {
+                let count = function.parameters.len();
+                (
                     count,
                     function.wildcard_parameter.is_none().then_some(count),
-                )),
-                "deffunction name expecting two arguments",
-            )
-        }
+                )
+            }),
+            "deffunction name expecting two arguments",
+        ),
         NamedCallable::Generic(..) => (None, ""),
     };
     let takes_two = range.map_or(true, |(minimum, maximum)| {
@@ -6771,7 +6727,7 @@ fn sort_predicate(
 /// current heads once: the order in which CLIPS 6.30 calls the predicate.
 fn merge_sort_fields(
     ctx: &mut EvalContext<'_>,
-    predicate: &NamedCallable,
+    predicate: NamedCallable,
     name: &str,
     fields: &mut [Value],
     scratch: &mut [Value],
@@ -6896,16 +6852,17 @@ fn builtin_funcall(
     )
 }
 
-/// A function named by a runtime value (`funcall`, `sort`).
+/// A function named by a runtime value (`funcall`, `sort`), and its module.
+#[derive(Clone, Copy)]
 enum NamedCallable {
     Builtin,
-    Function(UserFunction, crate::modules::ModuleId),
-    Generic(GenericFunction, crate::modules::ModuleId),
+    Function(crate::modules::ModuleId),
+    Generic(crate::modules::ModuleId),
 }
 
 impl NamedCallable {
     fn call(
-        &self,
+        self,
         ctx: &mut EvalContext<'_>,
         name: &str,
         args: &[RuntimeExpr],
@@ -6913,8 +6870,8 @@ impl NamedCallable {
     ) -> Result<Value, EvalError> {
         match self {
             Self::Builtin => dispatch_builtin(ctx, name, args, span),
-            Self::Function(func, module) => dispatch_user_function(ctx, func, *module, args, span),
-            Self::Generic(generic, module) => dispatch_generic(ctx, generic, *module, args, span),
+            Self::Function(module) => dispatch_user_function(ctx, module, name, args, span),
+            Self::Generic(module) => dispatch_generic(ctx, module, name, args, span),
         }
     }
 }
@@ -6930,7 +6887,16 @@ fn resolve_named_callable(
     if is_builtin_callable(name) && !ctx.engine.replaces_extension(lookup_module, name) {
         return Ok(NamedCallable::Builtin);
     }
+    resolve_user_callable(ctx, lookup_module, name, span)
+}
 
+/// Resolve the name of a deffunction or defgeneric from `lookup_module`.
+fn resolve_user_callable(
+    ctx: &EvalContext<'_>,
+    lookup_module: crate::modules::ModuleId,
+    name: &str,
+    span: Option<&SourceSpan>,
+) -> Result<NamedCallable, EvalError> {
     let function_modules = sorted_dedup_modules(ctx.engine.functions.modules_for_name(name));
     if let Some(target_module) = resolve_unqualified_callable_module(
         ctx,
@@ -6944,9 +6910,7 @@ fn resolve_named_callable(
         },
         span.cloned(),
     )? {
-        if let Some(func) = ctx.engine.functions.get(target_module, name) {
-            return Ok(NamedCallable::Function(func.clone(), target_module));
-        }
+        return Ok(NamedCallable::Function(target_module));
     }
 
     let generic_modules = sorted_dedup_modules(ctx.engine.generics.modules_for_name(name));
@@ -6962,18 +6926,13 @@ fn resolve_named_callable(
         },
         span.cloned(),
     )? {
-        if let Some(generic) = ctx.engine.generics.get(target_module, name) {
-            return Ok(NamedCallable::Generic(generic.clone(), target_module));
-        }
+        return Ok(NamedCallable::Generic(target_module));
     }
 
     if name == "println" {
         return Ok(NamedCallable::Builtin);
     }
-    Err(EvalError::UnknownFunction {
-        name: name.to_string(),
-        span: span.cloned(),
-    })
+    Err(unknown_callable(name, span.cloned()))
 }
 
 /// Whether a call named `name` would run a deffunction or defgeneric (not a
@@ -6988,8 +6947,8 @@ pub(crate) fn call_names_user_callable(ctx: &EvalContext<'_>, name: &str) -> boo
             .module_registry
             .get_by_name(&module)
             .is_some_and(|module| {
-                ctx.engine.functions.get(module, &name).is_some()
-                    || ctx.engine.generics.get(module, &name).is_some()
+                ctx.engine.functions.contains(module, &name)
+                    || ctx.engine.generics.contains(module, &name)
             });
     }
     matches!(
@@ -7701,7 +7660,7 @@ fn builtin_compact_fact_slot_ref(
         .compact_fact_bindings
         .and_then(|bindings| bindings.get(name))
     {
-        Some(member) if !member.pattern => member,
+        Some(member) if member.query_member => member,
         // A colon is also legal in an ordinary local name. Only an active
         // lexical fact member takes precedence over that exact full name.
         member => {
@@ -7717,14 +7676,14 @@ fn builtin_compact_fact_slot_ref(
     };
     let slot_name = compact_slot_name(ctx, *slot, span)?;
     let fact = member
-        .record(&ctx.engine.fact_base, ctx.engine.fact_epoch)
+        .record(ctx.engine)
         .ok_or_else(|| EvalError::TypeError {
             function: COMPACT_FACT_SLOT_REF.into(),
             expected: "live or retained query fact".into(),
             actual: format!("fact bound to ?{name} no longer exists"),
             span: span.cloned(),
         })?;
-    if matches!(fact, Fact::Ordered(_)) && member.retained.is_none() {
+    if matches!(fact, Fact::Ordered(_)) && !member.query_member {
         return Err(EvalError::TypeError {
             function: COMPACT_FACT_SLOT_REF.into(),
             expected: "template fact".into(),
@@ -8074,6 +8033,20 @@ mod tests {
             ],
             span: Some(SourceSpan { line: 4, column: 7 }),
         }
+    }
+
+    /// `fact` as the member `?f` of a query that runs until `end_query`.
+    fn select_member(engine: &mut crate::Engine, fact: FactId) -> CompactFactBindings {
+        let address = test_fact_address(engine, fact);
+        let timestamp = address.timestamp().unwrap().get();
+        engine.retracted_facts.begin_query();
+        engine.retracted_facts.select(engine.fact_epoch, timestamp);
+        CompactFactBindings::from_iter([("f".into(), CompactFactBinding::query_member(address))])
+    }
+
+    fn retract(engine: &mut crate::Engine, fact: FactId) {
+        let entry = engine.fact_base.retract(fact).unwrap();
+        engine.retracted_facts.keep(engine.fact_epoch, &entry);
     }
 
     fn with_compact_context<T>(
@@ -8720,9 +8693,9 @@ mod tests {
         let slot = compact_ref(&mut engine, "f", "value");
         for (binding, with_local) in [
             (CompactFactBinding::pattern(address.clone()), 99),
-            (CompactFactBinding::live(address), 10),
+            (CompactFactBinding::query_member(address), 10),
         ] {
-            let scope = CompactFactBindings::from([("f".into(), binding)]);
+            let scope = CompactFactBindings::from_iter([("f".into(), binding)]);
             let mut locals = CallableLocals::default();
             with_compact_local_context(&mut engine, Some(&scope), Some(&mut locals), |ctx| {
                 assert!(eval(ctx, &slot).unwrap().structural_eq(&Value::Integer(10)));
@@ -8898,8 +8871,10 @@ mod tests {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
         add_query_item(&mut engine, 20);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::query_member(address.clone()),
+        )]);
         let slot = compact_ref(&mut engine, "f", "value");
         let inner = expression_query(
             "any-factp",
@@ -9009,8 +8984,10 @@ mod tests {
     fn compact_slot_reads_scalar_and_multifield_from_lexical_fact() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::query_member(address.clone()),
+        )]);
         for slot in ["value", "tags"] {
             let compact = compact_ref(&mut engine, "f", slot);
             let RuntimeExpr::Call { args, .. } = &compact else {
@@ -9046,8 +9023,10 @@ mod tests {
             .fact_base
             .assert_ordered(relation, smallvec::smallvec![Value::Integer(7)]);
         let address = test_fact_address(&engine, fact);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::pattern(address.clone()),
+        )]);
         let compact = compact_ref(&mut engine, "f", "implied");
         let RuntimeExpr::Call { args, .. } = &compact else {
             unreachable!();
@@ -9075,8 +9054,10 @@ mod tests {
     fn compact_slot_rejects_malformed_arguments_without_evaluating_them() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::query_member(address.clone()),
+        )]);
         let compact = compact_ref(&mut engine, "f", "value");
         let RuntimeExpr::Call { args, .. } = compact else {
             unreachable!();
@@ -9119,8 +9100,10 @@ mod tests {
     fn compact_slot_reports_absent_scope_stale_fact_and_missing_slot() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::query_member(address.clone()),
+        )]);
         let compact = compact_ref(&mut engine, "f", "value");
         with_compact_context(&mut engine, None, |ctx| {
             assert!(
@@ -9154,18 +9137,11 @@ mod tests {
     fn retained_compact_record_keeps_old_identity_while_explicit_reads_stay_live() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let record = Arc::new(engine.fact_base.get(fact).unwrap().fact.clone());
-        let member = CompactFactBinding::retained(address.clone(), Arc::clone(&record));
-        let shared = member.clone();
-        assert!(Arc::ptr_eq(
-            member.retained.as_ref().unwrap(),
-            shared.retained.as_ref().unwrap()
-        ));
-        assert_eq!(shared.fact_id(), fact);
-        engine.fact_base.retract(fact).unwrap();
+        let scope = select_member(&mut engine, fact);
+        assert_eq!(scope["f"].fact_id(), fact);
+        retract(&mut engine, fact);
         let replacement = add_query_item(&mut engine, 20);
         assert_ne!(replacement, fact);
-        let scope = CompactFactBindings::from([("f".into(), member)]);
         let compact = compact_ref(&mut engine, "f", "value");
         let tags = compact_ref(&mut engine, "f", "tags");
         let RuntimeExpr::Call { args, .. } = &compact else {
@@ -9225,12 +9201,8 @@ mod tests {
     fn retained_compact_scope_survives_nested_result_queries_and_their_errors() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let record = Arc::new(engine.fact_base.get(fact).unwrap().fact.clone());
-        let scope = CompactFactBindings::from([(
-            "f".into(),
-            CompactFactBinding::retained(address.clone(), Arc::clone(&record)),
-        )]);
-        engine.fact_base.retract(fact).unwrap();
+        let scope = select_member(&mut engine, fact);
+        retract(&mut engine, fact);
         add_query_item(&mut engine, 20);
         let compact = compact_ref(&mut engine, "f", "value");
         let inherited = expression_query(
@@ -9268,23 +9240,19 @@ mod tests {
                 .structural_eq(&Value::Integer(10)));
             assert_eq!(ctx.compact_fact_bindings.unwrap()["f"].fact_id(), fact);
         });
-        assert_eq!(
-            Arc::strong_count(&record),
-            2,
-            "temporary query scopes must release retained records"
+        assert!(engine.retracted_facts.get(&address).is_some());
+        engine.retracted_facts.end_query();
+        assert!(
+            engine.retracted_facts.get(&address).is_none(),
+            "the last query must release the facts retracted meanwhile"
         );
     }
 
     #[test]
     fn retained_compact_record_checks_template_metadata_and_reads_ordered_implied() {
         let (mut engine, fact) = compact_test_engine();
-        let address = test_fact_address(&engine, fact);
-        let record = Arc::new(engine.fact_base.get(fact).unwrap().fact.clone());
-        let scope = CompactFactBindings::from([(
-            "f".into(),
-            CompactFactBinding::retained(address.clone(), record),
-        )]);
-        engine.fact_base.retract(fact).unwrap();
+        let scope = select_member(&mut engine, fact);
+        retract(&mut engine, fact);
         let compact = compact_ref(&mut engine, "f", "value");
         with_compact_context(&mut engine, Some(&scope), |ctx| {
             // The retained record itself supplies fields; the template registry
@@ -9306,12 +9274,8 @@ mod tests {
         let ordered = engine
             .fact_base
             .assert_ordered(relation, smallvec::smallvec![Value::Integer(3)]);
-        let ordered_address = test_fact_address(&engine, ordered);
-        let record = Arc::new(engine.fact_base.retract(ordered).unwrap().fact);
-        let scope = CompactFactBindings::from([(
-            "f".into(),
-            CompactFactBinding::retained(ordered_address, record),
-        )]);
+        let scope = select_member(&mut engine, ordered);
+        retract(&mut engine, ordered);
         let implied = compact_ref(&mut engine, "f", "implied");
         with_compact_context(&mut engine, Some(&scope), |ctx| {
             let Value::Multifield(fields) = eval(ctx, &implied).unwrap() else {
@@ -9353,8 +9317,10 @@ mod tests {
     fn compact_slot_requires_context_while_explicit_accessor_keeps_false_fallback() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::query_member(address.clone()),
+        )]);
         let compact = compact_ref(&mut engine, "f", "value");
         let RuntimeExpr::Call { args, .. } = &compact else {
             unreachable!();
@@ -9387,8 +9353,10 @@ mod tests {
     fn compact_slot_access_stays_lazy_under_boolean_short_circuiting() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::query_member(address.clone()),
+        )]);
         let missing = compact_ref(&mut engine, "f", "missing");
         with_compact_context(&mut engine, Some(&scope), |ctx| {
             let truth = RuntimeExpr::Literal(clips_true(
@@ -9412,8 +9380,10 @@ mod tests {
     fn compact_slot_scope_survives_scalar_loop_and_progn_shadowing() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let scope =
-            CompactFactBindings::from([("f".into(), CompactFactBinding::live(address.clone()))]);
+        let scope = CompactFactBindings::from_iter([(
+            "f".into(),
+            CompactFactBinding::query_member(address.clone()),
+        )]);
         let compact = compact_ref(&mut engine, "f", "value");
         let body = vec![(
             ferric_rules_parser::ActionExpr::Variable("unused".into(), dummy_span()),
@@ -9448,32 +9418,15 @@ mod tests {
     #[test]
     fn compact_slot_scope_is_not_inherited_by_callable_or_method_bodies() {
         let (mut engine, fact) = compact_test_engine();
-        let address = test_fact_address(&engine, fact);
-        let record = Arc::new(engine.fact_base.retract(fact).unwrap().fact);
-        let scope = CompactFactBindings::from([(
-            "f".into(),
-            CompactFactBinding::retained(address.clone(), record),
-        )]);
-        let body = [ferric_rules_parser::ActionExpr::FunctionCall(
-            ferric_rules_parser::FunctionCall {
-                name: COMPACT_FACT_SLOT_REF.into(),
-                args: vec![
-                    ferric_rules_parser::ActionExpr::Variable("f".into(), dummy_span()),
-                    ferric_rules_parser::ActionExpr::Literal(ferric_rules_parser::LiteralValue {
-                        value: ferric_rules_parser::LiteralKind::Symbol("value".into()),
-                        span: dummy_span(),
-                    }),
-                ],
-                span: dummy_span(),
-            },
-        )];
+        let scope = select_member(&mut engine, fact);
+        retract(&mut engine, fact);
+        let body = [compact_ref(&mut engine, "f", "value")];
         with_compact_context(&mut engine, Some(&scope), |ctx| {
             let method = MethodChain {
-                generic_name: "test".into(),
+                generic: Arc::new(GenericFunction::new("test".into())),
                 generic_module: ctx.current_module,
-                candidate_methods: Vec::new(),
                 current_index: 0,
-                arg_values: Vec::new(),
+                arg_values: Arc::new([]),
             };
             let current_module = ctx.current_module;
             for chain in [None, Some(method)] {
@@ -9557,11 +9510,7 @@ mod tests {
     fn fact_addresses_keep_their_spelling_but_do_not_alias_after_reset() {
         let (mut engine, fact) = compact_test_engine();
         let address = test_fact_address(&engine, fact);
-        let record = Arc::new(engine.fact_base.get(fact).unwrap().fact.clone());
-        let scope = CompactFactBindings::from([(
-            "f".into(),
-            CompactFactBinding::retained(address.clone(), record),
-        )]);
+        let scope = select_member(&mut engine, fact);
         engine
             .load_str("(deffacts seed (item (value 20) (tags c)))")
             .unwrap();
@@ -11723,7 +11672,7 @@ mod tests {
     }
 
     #[test]
-    fn type_list_compare_shorter_wins_then_different() {
+    fn type_list_compare_shorter_wins_and_different_is_lower() {
         assert_eq!(
             type_list_compare(&types(&["INTEGER"]), &types(&["INTEGER", "SYMBOL"])),
             RestrictionPrecedence::Higher
@@ -11733,14 +11682,14 @@ mod tests {
                 &types(&["INTEGER", "SYMBOL"]),
                 &types(&["INTEGER", "STRING"])
             ),
-            RestrictionPrecedence::Different
+            RestrictionPrecedence::Lower
         );
         assert_eq!(
             type_list_compare(
                 &types(&["INTEGER", "SYMBOL"]),
                 &types(&["SYMBOL", "INTEGER"])
             ),
-            RestrictionPrecedence::Different
+            RestrictionPrecedence::Lower
         );
         assert_eq!(
             type_list_compare(
@@ -11756,8 +11705,8 @@ mod tests {
         index: i32,
         type_restrictions: Vec<Vec<String>>,
         wildcard: bool,
-    ) -> crate::functions::RegisteredMethod {
-        crate::functions::RegisteredMethod {
+    ) -> RegisteredMethod {
+        RegisteredMethod {
             index,
             parameters: (0..type_restrictions.len())
                 .map(|i| format!("p{i}"))
@@ -11781,12 +11730,12 @@ mod tests {
         let number_method = make_method(1, vec![vec!["NUMBER".to_string()]], false);
         assert_eq!(
             compare_method_restrictions(&integer_method, &number_method),
-            std::cmp::Ordering::Less,
-            "INTEGER method should be more specific (Less) than NUMBER method"
+            RestrictionPrecedence::Higher,
+            "INTEGER method should outrank NUMBER method"
         );
         assert_eq!(
             compare_method_restrictions(&number_method, &integer_method),
-            std::cmp::Ordering::Greater,
+            RestrictionPrecedence::Lower,
         );
     }
 
@@ -11796,7 +11745,7 @@ mod tests {
         let unrestricted = make_method(1, vec![vec![]], false);
         assert_eq!(
             compare_method_restrictions(&restricted, &unrestricted),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
     }
 
@@ -11806,29 +11755,25 @@ mod tests {
         let variadic = make_method(1, vec![vec!["INTEGER".to_string()]], true);
         assert_eq!(
             compare_method_restrictions(&fixed, &variadic),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
     }
 
     #[test]
-    fn compare_specificity_identical_restrictions_tie() {
-        // Identical restrictions: neither outranks the other, so definition
-        // order decides.
+    fn compare_specificity_identical_restrictions() {
         let m0 = make_method(0, vec![vec!["INTEGER".to_string()]], false);
         let m1 = make_method(1, vec![vec!["INTEGER".to_string()]], false);
         assert_eq!(
             compare_method_restrictions(&m0, &m1),
-            std::cmp::Ordering::Equal,
+            RestrictionPrecedence::Identical,
         );
-        assert!(!method_has_higher_precedence(&m0, &m1));
-        assert!(!method_has_higher_precedence(&m1, &m0));
     }
 
     fn typed_wildcard(
-        mut method: crate::functions::RegisteredMethod,
+        mut method: RegisteredMethod,
         types: &[&str],
         query: bool,
-    ) -> crate::functions::RegisteredMethod {
+    ) -> RegisteredMethod {
         method.wildcard_type_restrictions = types.iter().map(|kind| (*kind).to_string()).collect();
         method.wildcard_query = query.then(|| {
             ferric_rules_parser::ActionExpr::Literal(ferric_rules_parser::LiteralValue {
@@ -11846,13 +11791,13 @@ mod tests {
         let variadic = make_method(0, vec![vec![]], true);
         assert_eq!(
             compare_method_restrictions(&fixed, &variadic),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
         let empty = make_method(1, vec![], false);
         let wildcard = make_method(0, vec![], true);
         assert_eq!(
             compare_method_restrictions(&empty, &wildcard),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
     }
 
@@ -11863,20 +11808,20 @@ mod tests {
         let untyped = make_method(2, vec![vec![]], true);
         assert_eq!(
             compare_method_restrictions(&typed, &untyped),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
         // p8: (($?xs INTEGER)) outranks (?x ?y $?z).
         let two_fixed_wild = make_method(2, vec![vec![], vec![]], true);
         assert_eq!(
             compare_method_restrictions(&typed, &two_fixed_wild),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
         // p7: a wildcard slot loses to a regular parameter of a method with
         // no wildcard, whatever its types: (?x ?y) outranks (($?xs INTEGER)).
         let two_fixed = make_method(2, vec![vec![], vec![]], false);
         assert_eq!(
             compare_method_restrictions(&typed, &two_fixed),
-            std::cmp::Ordering::Greater,
+            RestrictionPrecedence::Lower,
         );
     }
 
@@ -11891,7 +11836,7 @@ mod tests {
         let b = make_method(2, vec![vec!["INTEGER".to_string()], vec![]], true);
         assert_eq!(
             compare_method_restrictions(&a, &b),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
         // p5: equal shared slots, so more slots wins:
         // ((?x INTEGER) $?xs) outranks (($?xs INTEGER)).
@@ -11899,7 +11844,7 @@ mod tests {
         let int_fixed_wild = make_method(2, vec![vec!["INTEGER".to_string()]], true);
         assert_eq!(
             compare_method_restrictions(&int_fixed_wild, &typed),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
     }
 
@@ -11910,14 +11855,11 @@ mod tests {
         let untyped = make_method(2, vec![vec![]], true);
         assert_eq!(
             compare_method_restrictions(&queried, &untyped),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
     }
 
-    fn with_query(
-        mut method: crate::functions::RegisteredMethod,
-        slot: usize,
-    ) -> crate::functions::RegisteredMethod {
+    fn with_query(mut method: RegisteredMethod, slot: usize) -> RegisteredMethod {
         method.parameter_queries[slot] = Some(ferric_rules_parser::ActionExpr::Literal(
             ferric_rules_parser::LiteralValue {
                 value: ferric_rules_parser::LiteralKind::Symbol("TRUE".into()),
@@ -11938,11 +11880,11 @@ mod tests {
         );
         assert_eq!(
             compare_method_restrictions(&queried, &plain),
-            std::cmp::Ordering::Equal,
+            RestrictionPrecedence::Lower,
         );
         assert_eq!(
             compare_method_restrictions(&plain, &queried),
-            std::cmp::Ordering::Equal,
+            RestrictionPrecedence::Lower,
         );
         // With identical types, the query decides.
         let queried_same = with_query(
@@ -11951,7 +11893,7 @@ mod tests {
         );
         assert_eq!(
             compare_method_restrictions(&queried_same, &plain),
-            std::cmp::Ordering::Less,
+            RestrictionPrecedence::Higher,
         );
     }
 
@@ -11967,9 +11909,8 @@ mod tests {
         );
         assert_eq!(
             compare_method_restrictions(&b, &a),
-            std::cmp::Ordering::Equal
+            RestrictionPrecedence::Lower
         );
-        assert!(!method_has_higher_precedence(&b, &a));
     }
 
     // -------------------------------------------------------------------

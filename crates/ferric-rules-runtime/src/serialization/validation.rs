@@ -416,17 +416,16 @@ impl Engine {
                         == Some(*module),
                     "generic missing from owner index",
                 )?;
-                ensure(
-                    generic.next_index > 0 && generic.next_index < i32::MAX,
-                    "invalid next method index",
-                )?;
-                let mut previous = 0;
+                ensure(generic.next_index > 0, "invalid next method index")?;
+                let mut indices = rustc_hash::FxHashSet::default();
                 for method in &generic.methods {
                     ensure(
-                        method.index > previous && method.index < generic.next_index,
-                        "inconsistent method order/index",
+                        method.index >= 1
+                            && indices.insert(method.index)
+                            && (method.index < generic.next_index
+                                || generic.next_index == i32::MAX),
+                        "inconsistent method index",
                     )?;
-                    previous = method.index;
                     ensure(
                         method.parameters.len() == method.type_restrictions.len(),
                         "inconsistent method restrictions",
@@ -635,7 +634,7 @@ impl Engine {
                 RuntimeExpr::Call { name, .. } if name == "return" => {
                     return Err("return is not valid in a template default".into())
                 }
-                RuntimeExpr::EffectCall { call } => {
+                RuntimeExpr::EffectCall { call, .. } => {
                     actions.extend(crate::effects::evaluated_arguments(self, module, call));
                 }
                 RuntimeExpr::If {
@@ -708,7 +707,7 @@ impl Engine {
             check_expression_depth(depth)?;
             let mut branches = Vec::new();
             match expr {
-                RuntimeExpr::EffectCall { call } => {
+                RuntimeExpr::EffectCall { call, .. } => {
                     ensure(
                         matches!(call.name.as_str(), "assert" | "modify" | "duplicate"),
                         "invalid syntax effect",

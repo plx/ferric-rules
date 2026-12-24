@@ -364,12 +364,8 @@ fn invalid_methods_do_not_reserve_explicit_or_automatic_indexes() {
              (defmethod f ((?x INTEGER)) (+ ?x 200))"
         )
         .is_err());
-    // Ferric's existing duplicate-index rejection proves the surviving method
-    // received index 1; the rejected automatic method did not consume it.
-    assert!(engine
-        .load_str("(defmethod f 1 ((?x SYMBOL)) 300)")
-        .is_err());
-    assert_eq!(call(&mut engine, "(f 7)"), "207\n");
+    // The rejected automatic method did not consume index 1.
+    assert_eq!(call(&mut engine, "(call-specific-method f 1 7)"), "207\n");
 }
 
 #[test]

@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1505
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1522
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -276,8 +276,8 @@ after that form, as if it had been written there. Nothing evaluated in between
 can use the caller, a previous deffunction of its name is dropped at once as for
 a [rejected body](#rejected-redefinitions), and a rule set aside this way is
 installed after the rules it was written before. If another form defines the
-same deffunction or defrule while one is set aside, the newer definition stands,
-as in CLIPS. `ferric run` scripts and the REPL load each form
+same deffunction, defrule or method while one is set aside, the newer definition
+stands, as in CLIPS. `ferric run` scripts and the REPL load each form
 separately, so there it is an error. Source for both engines should declare the
 function first with an empty body, `(deffunction name (?x))`, and define it
 later.
@@ -1427,38 +1427,25 @@ CLIPS 6.30, the two type lists are compared in written order:
   later restrictions are not compared.
 
 A query adds specificity only when the type lists are identical. When every
-shared position ties, a method without a wildcard wins, then the method with
-more restrictions. For example, `(($?xs INTEGER))` outranks `(?x $?xs)`, while
+shared position ties, the method with more fixed parameters wins, then a method
+without a wildcard. For example, `(($?xs INTEGER))` outranks `(?x $?xs)`, while
 `(?x ?y)` outranks `(($?xs INTEGER))` and `(?x)` outranks `(?x $?xs)`.
 
 This ranking can be cyclic: `(($?x INTEGER))` outranks `((?x NUMBER) $?y)`,
 which outranks `(?x)`, which outranks `(($?x INTEGER))`. As in CLIPS 6.30,
 methods are not sorted. Each method is inserted before the first existing
 method it outranks, or after all of them, so the final order can depend on
-definition order, both for cyclic rankings and for unranked methods. Ferric
-inserts methods in index order, which is definition order unless explicit
-indices are given out of order.
+definition order, both for cyclic rankings and for unranked methods. Indices
+have no influence on it.
 
-Known differences:
-
-- When explicit indices are given out of definition order, CLIPS 6.30 still
-  inserts methods in definition order. Its dispatch order can then differ from
-  Ferric's whenever those methods do not strictly outrank each other, either
-  because the ranking is cyclic or because their restrictions differ without
-  one outranking the other. For example, after
-  `(defmethod g 2 ((?x INTEGER SYMBOL)) A)` and
-  `(defmethod g 1 ((?x INTEGER FLOAT)) B)`, CLIPS 6.30 returns `A` for
-  `(g 1)` and Ferric returns `B`.
-- A `defmethod` whose restrictions are identical to an existing method's adds
-  a second method after it, where CLIPS 6.30 replaces the existing method.
-- Only `INTEGER`, `FLOAT`, `NUMBER`, `SYMBOL`, `STRING`, `LEXEME`,
-  `INSTANCE-NAME`, `MULTIFIELD`, `EXTERNAL-ADDRESS` and `FACT-ADDRESS` match
-  as type restrictions. Other CLIPS class names, such as `PRIMITIVE`,
-  `OBJECT`, `ADDRESS`, `INSTANCE` and `INSTANCE-ADDRESS`, load as method
-  restrictions but never match, so a restriction that names only such classes
-  makes its method never applicable. In particular, an `ADDRESS`, `PRIMITIVE`
-  or `OBJECT` restriction does not match a fact address in Ferric, although
-  CLIPS 6.30 matches it.
+Known difference: only `INTEGER`, `FLOAT`, `NUMBER`, `SYMBOL`, `STRING`,
+`LEXEME`, `INSTANCE-NAME`, `MULTIFIELD`, `EXTERNAL-ADDRESS` and `FACT-ADDRESS`
+match as type restrictions. Other CLIPS class names, such as `PRIMITIVE`,
+`OBJECT`, `ADDRESS`, `INSTANCE` and `INSTANCE-ADDRESS`, load as method
+restrictions but never match, so a restriction that names only such classes
+makes its method never applicable. In particular, an `ADDRESS`, `PRIMITIVE`
+or `OBJECT` restriction does not match a fact address in Ferric, although
+CLIPS 6.30 matches it.
 
 A parameter query follows its optional type restrictions. It is a function
 call or a global variable such as `((?x INTEGER ?*enabled*))`; a global is
@@ -1484,6 +1471,29 @@ load errors.
 (defmethod classify ((?x INTEGER)) (str-cat "integer"))
 ;; (classify 5) => "integer" (INTEGER is more specific than NUMBER)
 ```
+
+### Method Redefinition
+
+As in CLIPS 6.30, a method whose restrictions are identical to those of an
+existing method replaces it and keeps its index and place. Restrictions are
+identical when their type lists and queries are; the names of parameters, and
+of loop variables and fact-query members in queries, do not matter, nor does
+qualifying the name of a deffunction or generic that a query calls. An explicit
+index other than the existing method's is rejected with `[GENRCPSR2]`. The
+search for an identical method stops at the first method that the new one
+outranks, so with cyclic or unranked restrictions a repeated definition can add
+a second method.
+
+A method with other restrictions but an explicit index that is already in use
+replaces the method that has it, and is placed like a new method. Repeating a
+`defgeneric` keeps its methods. While a method of the generic is executing,
+`build` refuses to change the generic (`[GENRCFUN1]`).
+
+Known differences: Ferric treats `foreach` and `progn$` in a query as the same
+function. Two methods whose queries differ only in that are identical in Ferric
+and distinct in CLIPS 6.30. Conversely, Ferric compares a template fact that a
+query asserts as written, and in CLIPS 6.30 its slots may be in another order or
+left out when they have their default value.
 
 ### call-next-method
 
@@ -1517,8 +1527,15 @@ wildcard query and method body receive the flattened binding.
 
 ### Auto-indexing
 
-Method indices are auto-assigned when not explicitly provided. Explicit
-indices are also supported.
+A method's index may follow the generic's name, and a comment string may follow
+the index or, without one, the name. An index below 1 or above 2147483647 is
+rejected with `[GENRCPSR6]`. A method without an index gets one more than the
+highest index used so far, or the lowest unused one after index 2147483647.
+
+Known differences: CLIPS 6.30 keeps only the low 32 bits of an index before that
+check, so it accepts 4294967297 as 1, and stores the low 16 bits, so
+`(call-specific-method g 40000 1)` cannot find method 40000. Ferric rejects the
+first and keeps the second as written.
 
 ### Module Scoping
 
@@ -2298,7 +2315,6 @@ The following features are explicitly out of scope.
 | Load-time checks of the inferred types of variables | Not supported | CLIPS rejects a rule that passes a variable to a function that its slot types or other uses rule out (`RULECSTR1`-`RULECSTR3`); Ferric checks the value when evaluated, so the run stops there |
 | Reentrant `build` during construct initialization | Explicitly rejected | Invoke it after loading; the pinned reference crashes on these initializer cases |
 | Methods for system functions, such as `(defmethod + ...)` | Explicitly rejected | Give the generic function a name of its own; see [Names of system functions](#names-of-system-functions) |
-| Generic and method redefinition through `build` or source loading | Partial support | Repeated `defgeneric` declarations and an occupied explicit method index are rejected. An implicit method with equivalent restrictions is added with a new index instead of replacing the prior method, unlike CLIPS. New methods with distinct restrictions are supported. |
 | Other absent non-COOL built-ins | Not supported | A name omitted from the supported surface is not implicitly provided; unknown calls report `EXPRNPSR3` |
 
 ---

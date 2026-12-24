@@ -5,7 +5,9 @@
 )]
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use ferric_rules_runtime::functions::{FunctionEnv, GenericRegistry, GlobalStore, UserFunction};
+use ferric_rules_runtime::functions::{
+    FunctionEnv, GenericRegistry, GlobalStore, RegisteredMethod, UserFunction,
+};
 use ferric_rules_runtime::{Engine, EngineConfig, ModuleId, ModuleRegistry};
 
 fn module_ids(count: usize) -> Vec<ModuleId> {
@@ -53,15 +55,23 @@ fn build_generic_registry(modules: &[ModuleId], names: &[String]) -> GenericRegi
     for &module in modules {
         for name in names {
             registry.register_generic(module, name);
-            registry.register_method(
-                module,
-                name,
-                Some(1),
-                vec!["x".to_string()],
-                vec![Vec::new()],
-                None,
-                Vec::new(),
-            );
+            registry
+                .define_method(
+                    module,
+                    name,
+                    Some(1),
+                    RegisteredMethod {
+                        index: 1,
+                        parameters: vec!["x".to_string()],
+                        type_restrictions: vec![Vec::new()],
+                        parameter_queries: vec![None],
+                        wildcard_parameter: None,
+                        wildcard_type_restrictions: Vec::new(),
+                        wildcard_query: None,
+                        body: Vec::new(),
+                    },
+                )
+                .expect("the generic has no other method");
         }
     }
     registry

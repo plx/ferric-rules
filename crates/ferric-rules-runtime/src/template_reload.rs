@@ -117,7 +117,7 @@ impl Engine {
                 .any(|restriction| matches!(restriction,
                     RuntimeExpr::Literal(ferric_rules_core::Value::Symbol(symbol))
                     if self.resolve_core_symbol(*symbol).is_some_and(|name| self.template_name_is(name, module, id)))),
-            RuntimeExpr::EffectCall { call } => self.call_uses_template(call, module, id),
+            RuntimeExpr::EffectCall { call, .. } => self.call_uses_template(call, module, id),
             _ => false,
         }
     }

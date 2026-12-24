@@ -111,24 +111,17 @@ impl ActionEvalEnv {
     }
 
     /// Compact references follow query membership even when a loop reuses the
-    /// ordinary variable name. Nested queries temporarily replace that member.
-    fn with_compact_scope<T>(
+    /// ordinary variable name. A nested query replaces members of the same name
+    /// with its own while it runs, and they are restored however it ends.
+    fn with_compact_scope<'a, T>(
         &mut self,
-        bindings: &[(String, CompactFactBinding)],
+        members: impl IntoIterator<Item = &'a str>,
         execute: impl FnOnce(&mut Self) -> Result<T, ActionError>,
     ) -> Result<T, ActionError> {
-        let mut saved = smallvec::SmallVec::<[(&str, Option<CompactFactBinding>); 4]>::new();
-        for (name, binding) in bindings {
-            let previous = if let Some(current) = self.compact_facts.get_mut(name.as_str()) {
-                Some(std::mem::replace(current, binding.clone()))
-            } else {
-                self.compact_facts.insert(name.clone(), binding.clone());
-                None
-            };
-            if saved.iter().all(|(seen, _)| *seen != name) {
-                saved.push((name, previous));
-            }
-        }
+        let saved: smallvec::SmallVec<[(&str, Option<CompactFactBinding>); 4]> = members
+            .into_iter()
+            .map(|name| (name, self.compact_facts.remove(name)))
+            .collect();
         let result = execute(self);
         for (name, previous) in saved {
             if let Some(binding) = previous {
@@ -393,7 +386,7 @@ fn runtime_expr_reads_fact_addresses(
     };
     crate::fact_initializer::RuntimeExpressions::new(root).any(|expr| match expr {
         RuntimeExpr::BoundVar { name, .. } => is_fact_address_name(name, addresses),
-        RuntimeExpr::EffectCall { call } => call
+        RuntimeExpr::EffectCall { call, .. } => call
             .args
             .iter()
             .any(|arg| action_expr_reads_fact_addresses(arg, addresses)),
@@ -1410,47 +1403,60 @@ fn execute_loop_body(
     Ok(())
 }
 
-/// Install both ordinary and compact member scopes once for a predicate/body.
-/// Retained records follow compact members; ordinary aliases remain addresses.
-fn with_query_candidate<T>(
-    candidate: &QueryCandidate,
-    token: &Token,
-    rule_info: &CompiledRuleInfo,
-    context: &mut ActionExecutionContext<'_>,
-    eval_env: &mut ActionEvalEnv,
-    execute: impl FnOnce(
-        &Token,
-        &CompiledRuleInfo,
-        &mut ActionExecutionContext<'_>,
-        &mut ActionEvalEnv,
-    ) -> Result<T, ActionError>,
-) -> Result<T, ActionError> {
-    // One copy of the frame per candidate, extended in place for each member.
-    let mut aug_token = token.clone();
-    let mut aug_rule_info = rule_info_clone_light(rule_info);
-    for (name, member) in candidate {
-        let symbol = context
-            .engine
-            .symbol_table
-            .intern_symbol(name, context.engine.config.string_encoding)
-            .map_err(ActionError::from)?;
-        let var_id = aug_rule_info
-            .var_map
-            .get_or_create(symbol)
-            .map_err(|_| ActionError::EvalError(format!("query: too many variables for {name}")))?;
-        aug_token.bindings.set(
-            var_id,
-            ValueRef::new(Value::FactAddress(member.address().clone())),
-        );
-    }
-    eval_env.with_local_scope(
-        candidate.iter().map(|(name, _)| name.as_str()),
-        |eval_env| {
-            eval_env.with_compact_scope(candidate, |eval_env| {
-                execute(&aug_token, &aug_rule_info, context, eval_env)
+/// The frame that a query's predicate and body run in: the rule's, with the
+/// members bound to the selected facts.
+struct QueryFrame<'a> {
+    /// Each member with the variable that holds its fact address.
+    members: Vec<(&'a str, VarId)>,
+    selected: QueryCandidate,
+    token: Token,
+    rule_info: CompiledRuleInfo,
+}
+
+impl<'a> QueryFrame<'a> {
+    fn new(
+        members: &'a [crate::evaluator::RuntimeQueryBinding],
+        token: &Token,
+        rule_info: &CompiledRuleInfo,
+        engine: &mut Engine,
+    ) -> Result<Self, ActionError> {
+        let mut rule_info = rule_info_clone_light(rule_info);
+        let members = members
+            .iter()
+            .map(|member| {
+                let name = member.variable.as_str();
+                let symbol = engine
+                    .symbol_table
+                    .intern_symbol(name, engine.config.string_encoding)
+                    .map_err(ActionError::from)?;
+                let variable = rule_info.var_map.get_or_create(symbol).map_err(|_| {
+                    ActionError::EvalError(format!("query: too many variables for {name}"))
+                })?;
+                Ok((name, variable))
             })
-        },
-    )
+            .collect::<Result<_, ActionError>>()?;
+        Ok(Self {
+            members,
+            selected: QueryCandidate::new(),
+            token: token.clone(),
+            rule_info,
+        })
+    }
+
+    /// Bind the members to `candidate`, in the query's local and compact scopes.
+    fn select(&mut self, candidate: &QueryCandidate, eval_env: &mut ActionEvalEnv) {
+        for (position, address) in candidate.iter().enumerate() {
+            // The outer members mostly stay while the inner ones advance.
+            if self.selected.get(position) == Some(address) {
+                continue;
+            }
+            let (name, variable) = self.members[position];
+            let value = ValueRef::new(Value::FactAddress(address.clone()));
+            self.token.bindings.set(variable, value);
+            crate::evaluator::set_compact_member(&mut eval_env.compact_facts, name, address);
+        }
+        self.selected.clone_from(candidate);
+    }
 }
 
 /// Delayed queries select every matching tuple before their first body.
@@ -1522,55 +1528,47 @@ fn execute_query_action_inner(
             .map_err(ActionError::from)
     })?;
     let mut cursor = ActionQueryCursor::new(members, context.engine)?;
-    let mut selected = Vec::new();
-    while let Some(candidate) = cursor.next(context.engine, name)? {
-        let result = with_query_candidate(
-            &candidate,
-            token,
-            rule_info,
-            context,
-            eval_env,
-            |token, rule_info, context, eval_env| {
+    let mut frame = QueryFrame::new(bindings, token, rule_info, context.engine)?;
+    let names = || bindings.iter().map(|member| member.variable.as_str());
+    context.engine.retracted_facts.begin_query();
+    let result = eval_env.with_local_scope(names(), |eval_env| {
+        eval_env.with_compact_scope(names(), |eval_env| {
+            let mut selected = Vec::new();
+            while let Some(candidate) = cursor.next(context.engine, name)? {
+                frame.select(candidate, eval_env);
+                let QueryFrame {
+                    token, rule_info, ..
+                } = &frame;
                 let value = eval_env.eval_runtime_expr(token, rule_info, query, context)?;
-                let matched = crate::evaluator::is_truthy(&value, &context.engine.symbol_table);
-                if matched && !delayed {
-                    execute_loop_body(token, rule_info, body, context, eval_env, collected_facts)?;
+                if !crate::evaluator::is_truthy(&value, &context.engine.symbol_table) {
+                    continue;
                 }
-                Ok(matched)
-            },
-        );
-        let matched = match result {
-            Ok(matched) => matched,
-            Err(ActionError::LoopBreak) => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        if matched && delayed {
-            selected.push(candidate);
-        }
-        if matched && stop_after_first {
-            return Ok(());
-        }
+                if delayed {
+                    selected.push(candidate.clone());
+                    continue;
+                }
+                execute_loop_body(token, rule_info, body, context, eval_env, collected_facts)?;
+                if stop_after_first {
+                    break;
+                }
+            }
+            for candidate in &selected {
+                crate::evaluator::consume_action_loop_iteration(&context.engine.config, name, None)
+                    .map_err(ActionError::from)?;
+                frame.select(candidate, eval_env);
+                let QueryFrame {
+                    token, rule_info, ..
+                } = &frame;
+                execute_loop_body(token, rule_info, body, context, eval_env, collected_facts)?;
+            }
+            Ok(())
+        })
+    });
+    context.engine.retracted_facts.end_query();
+    match result {
+        Err(ActionError::LoopBreak) => Ok(()),
+        result => result,
     }
-    for candidate in selected {
-        crate::evaluator::consume_action_loop_iteration(&context.engine.config, name, None)
-            .map_err(ActionError::from)?;
-        let result = with_query_candidate(
-            &candidate,
-            token,
-            rule_info,
-            context,
-            eval_env,
-            |token, rule_info, context, eval_env| {
-                execute_loop_body(token, rule_info, body, context, eval_env, collected_facts)
-            },
-        );
-        match result {
-            Ok(()) => {}
-            Err(ActionError::LoopBreak) => break,
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
 }
 
 fn runtime_value_type_name(value: &Value) -> &'static str {
@@ -1843,6 +1841,17 @@ mod tests {
         }
     }
 
+    fn test_address(low: u64) -> ferric_rules_core::FactAddress {
+        let fact = FactId::from(slotmap::KeyData::from_ffi(0x0000_0001_0000_0000 | low));
+        ferric_rules_core::FactAddress::new(fact, 1, ferric_rules_core::Timestamp::ZERO, 1)
+    }
+
+    fn compact_address(env: &ActionEvalEnv, name: &str) -> Option<ferric_rules_core::FactAddress> {
+        env.compact_facts
+            .get(name)
+            .map(|member| member.address().clone())
+    }
+
     #[test]
     fn field_scope_masks_the_field_and_only_shadows_reads_of_the_index() {
         for error in [
@@ -1871,120 +1880,56 @@ mod tests {
 
     #[test]
     fn compact_query_scope_restores_after_nested_error_and_rule_return() {
-        let outer = FactId::from(slotmap::KeyData::from_ffi(0x0000_0001_0000_0001));
-        let inner = FactId::from(slotmap::KeyData::from_ffi(0x0000_0001_0000_0002));
-        let nested = FactId::from(slotmap::KeyData::from_ffi(0x0000_0001_0000_0003));
+        let [outer, inner, nested] = [1, 2, 3].map(test_address);
         for error in [
             ActionError::EvalError("stopped".into()),
             ActionError::RuleReturn,
         ] {
             let mut env = ActionEvalEnv::default();
-            env.compact_facts.insert(
-                "f".into(),
-                CompactFactBinding::live(ferric_rules_core::FactAddress::new(
-                    outer,
-                    1,
-                    ferric_rules_core::Timestamp::ZERO,
-                    1,
-                )),
-            );
+            env.compact_facts
+                .insert("f".into(), CompactFactBinding::query_member(outer.clone()));
             insert_runtime_binding(&mut env.runtime_bindings, "f", Value::Integer(42));
-            let result: Result<(), ActionError> = env.with_compact_scope(
-                &[
-                    (
-                        "f".into(),
-                        CompactFactBinding::live(ferric_rules_core::FactAddress::new(
-                            inner,
-                            1,
-                            ferric_rules_core::Timestamp::ZERO,
-                            1,
-                        )),
-                    ),
-                    (
-                        "temporary".into(),
-                        CompactFactBinding::live(ferric_rules_core::FactAddress::new(
-                            inner,
-                            1,
-                            ferric_rules_core::Timestamp::ZERO,
-                            1,
-                        )),
-                    ),
-                ],
-                |env| {
-                    assert_eq!(
-                        env.compact_facts.get("f").map(CompactFactBinding::fact_id),
-                        Some(inner)
-                    );
+            let result: Result<(), ActionError> =
+                env.with_compact_scope(["f", "temporary"], |env| {
+                    assert!(env.compact_facts.is_empty());
+                    for name in ["f", "temporary"] {
+                        crate::evaluator::set_compact_member(&mut env.compact_facts, name, &inner);
+                    }
                     env.with_local_scope(["f"], |env| {
                         insert_runtime_binding(&mut env.runtime_bindings, "f", Value::Integer(7));
-                        assert_eq!(
-                            env.compact_facts.get("f").map(CompactFactBinding::fact_id),
-                            Some(inner)
-                        );
+                        assert_eq!(compact_address(env, "f").as_ref(), Some(&inner));
                         Ok(())
                     })?;
                     assert!(matches!(
                         env.runtime_bindings.get("f"),
                         Some(Value::Integer(42))
                     ));
-                    let nested_result: Result<(), ActionError> = env.with_compact_scope(
-                        &[(
-                            "f".into(),
-                            CompactFactBinding::live(ferric_rules_core::FactAddress::new(
-                                nested,
-                                1,
-                                ferric_rules_core::Timestamp::ZERO,
-                                1,
-                            )),
-                        )],
-                        |env| {
-                            assert_eq!(
-                                env.compact_facts.get("f").map(CompactFactBinding::fact_id),
-                                Some(nested)
-                            );
+                    let nested_result: Result<(), ActionError> =
+                        env.with_compact_scope(["f"], |env| {
+                            let members = &mut env.compact_facts;
+                            crate::evaluator::set_compact_member(members, "f", &nested);
+                            assert_eq!(compact_address(env, "f").as_ref(), Some(&nested));
                             Err(error.clone())
-                        },
-                    );
-                    assert_eq!(
-                        env.compact_facts.get("f").map(CompactFactBinding::fact_id),
-                        Some(inner)
-                    );
+                        });
+                    assert_eq!(compact_address(env, "f").as_ref(), Some(&inner));
                     nested_result
-                },
-            );
+                });
             assert_eq!(result.unwrap_err().to_string(), error.to_string());
-            assert_eq!(
-                env.compact_facts.get("f").map(CompactFactBinding::fact_id),
-                Some(outer)
-            );
+            assert_eq!(compact_address(&env, "f").as_ref(), Some(&outer));
             assert!(!env.compact_facts.contains_key("temporary"));
         }
     }
 
     #[test]
     fn compact_query_scope_does_not_leak_into_the_next_query() {
-        let fact = FactId::from(slotmap::KeyData::from_ffi(0x0000_0001_0000_0001));
         let mut env = ActionEvalEnv::default();
         for name in ["f", "g"] {
-            env.with_compact_scope(
-                &[(
-                    name.into(),
-                    CompactFactBinding::live(ferric_rules_core::FactAddress::new(
-                        fact,
-                        1,
-                        ferric_rules_core::Timestamp::ZERO,
-                        1,
-                    )),
-                )],
-                |env| {
-                    assert_eq!(env.compact_facts.len(), 1);
-                    assert_eq!(
-                        env.compact_facts.get(name).map(CompactFactBinding::fact_id),
-                        Some(fact)
-                    );
-                    Ok(())
-                },
-            )
+            env.with_compact_scope([name], |env| {
+                let members = &mut env.compact_facts;
+                crate::evaluator::set_compact_member(members, name, &test_address(1));
+                assert_eq!(env.compact_facts.len(), 1);
+                Ok(())
+            })
             .unwrap();
             assert!(env.compact_facts.is_empty());
         }
@@ -2128,6 +2073,7 @@ mod tests {
                 args: vec![ActionExpr::Variable(name.to_owned(), span)],
                 span,
             }),
+            operands: crate::effects::EffectOperands::default(),
         };
         assert!(runtime_expr_reads_fact_addresses(&effect("f"), &addresses));
         assert!(!runtime_expr_reads_fact_addresses(&effect("g"), &addresses));

@@ -2,7 +2,7 @@
 
 use ferric_rules_core::binding::{BindingSet, VarMap};
 use ferric_rules_core::Value;
-use ferric_rules_parser::{ActionExpr, SlotType};
+use ferric_rules_parser::SlotType;
 
 use crate::evaluator::{self, CallableLocals, EvalContext, EvalError, RuntimeExpr};
 use crate::modules::ModuleId;
@@ -14,10 +14,8 @@ use crate::Engine;
 pub(crate) enum SlotSource<'a> {
     /// A host value the caller has already checked against the slot.
     Supplied(Value),
-    /// Prepared runtime expressions, such as a deffacts slot.
+    /// The runtime expressions of a deffacts slot or an assertion's slot.
     Exprs(&'a [RuntimeExpr]),
-    /// Source fields of an RHS assertion, converted when their slot is reached.
-    Actions(&'a [ActionExpr]),
     /// The template default: a dynamic default is evaluated, a static one copied.
     Default,
 }
@@ -102,21 +100,6 @@ fn evaluate_expressions(
         )));
     }
     Ok(Value::Multifield(Box::new(fields)))
-}
-
-fn evaluate_actions(
-    ctx: &mut EvalContext<'_>,
-    slot_type: SlotType,
-    name: &str,
-    fields: &[ActionExpr],
-) -> Result<Value, SlotFailure> {
-    let expressions = fields
-        .iter()
-        .map(|field| {
-            evaluator::from_action_expr(field, &mut ctx.engine.symbol_table, &ctx.engine.config)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    evaluate_expressions(ctx, slot_type, name, &expressions, VoidPolicy::NilOrOmit)
 }
 
 pub(crate) fn evaluate_dynamic(
@@ -276,7 +259,6 @@ fn evaluate_slots_inner(
             SlotSource::Exprs(expressions) => {
                 evaluate_expressions(ctx, slot_type, name, expressions, VoidPolicy::NilOrOmit)
             }
-            SlotSource::Actions(fields) => evaluate_actions(ctx, slot_type, name, fields),
             SlotSource::Default => match &template.dynamic_defaults[index] {
                 Some(default) => evaluate_dynamic(ctx, default, slot_type, name),
                 None => Ok(template.defaults[index].clone()),

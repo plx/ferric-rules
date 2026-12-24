@@ -193,8 +193,10 @@ fn qualified_and_unqualified_definitions_are_the_same_callable() {
     for (conflict, expected) in [
         ("(defgeneric MAIN::f)", "`f`"),
         ("(defmethod MAIN::f () 1)", "`f`"),
-        ("(defmethod MAIN::m 1 () 1) (defmethod m 1 () 1)", "`m`"),
-        ("(defgeneric k) (defgeneric MAIN::k)", "`k`"),
+        (
+            "(defmethod MAIN::m 1 () 1) (defmethod m 2 () 1)",
+            "GENRCPSR2",
+        ),
         ("(defgeneric n) (deffunction MAIN::n () 1)", "`n`"),
     ] {
         let reported = errors(&mut engine, conflict);
@@ -203,6 +205,10 @@ fn qualified_and_unqualified_definitions_are_the_same_callable() {
             "{conflict}: {reported:?}"
         );
     }
+    engine
+        .load_str("(defmethod k () 1) (defgeneric MAIN::k) (defmethod MAIN::k () 2)")
+        .unwrap();
+    assert_eq!(print(&mut engine, "(k)"), "2");
     // A rejected body is dropped under either spelling.
     assert_eq!(
         errors(&mut engine, "(deffunction MAIN::g () (missing))").len(),

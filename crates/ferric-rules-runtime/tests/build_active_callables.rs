@@ -101,19 +101,19 @@ fn specific_method_index_effects_are_observed_before_the_generic_becomes_active(
 }
 
 #[test]
-fn source_generic_redefinition_keeps_the_documented_existing_method_boundary() {
-    let mut engine = Engine::with_rules("(defgeneric g) (defmethod g 1 (?x) 7)").unwrap();
-    assert!(engine.load_str("(defgeneric g)").is_err());
-    assert!(engine.load_str("(defmethod g 1 (?x) 88)").is_err());
-    engine
-        .load_str(
-            r#"(defmethod g (?x) 99)
-          (defrule check => (printout t (g a) "|" (call-specific-method g 2 a) crlf))"#,
-        )
-        .unwrap();
+fn build_replaces_a_method_with_the_same_restrictions_once_the_generic_returns() {
+    let engine = run(r#"
+      (defgeneric g)
+      (defmethod g 1 (?x) (build "(defmethod g (?x) 99)"))
+      (defrule check =>
+        (printout t (g a) "|" (build "(defgeneric g)") "|")
+        (printout t (build "(defmethod g (?x) 99)") "|" (g a) "|")
+        (printout t (call-specific-method g 1 a) "|")
+        (printout t (build "(defmethod g 2 (?x) 77)") "|" (g a) crlf))"#);
     assert_eq!(
-        engine.run(RunLimit::Unlimited).unwrap().halt_reason,
-        HaltReason::AgendaEmpty
+        engine.get_output("t"),
+        Some("FALSE|TRUE|TRUE|99|99|FALSE|99\n")
     );
-    assert_eq!(engine.get_output("t"), Some("7|99\n"));
+    let notices = engine.get_output("werror").unwrap();
+    assert!(notices.contains("GENRCFUN1") && notices.contains("GENRCPSR2"));
 }

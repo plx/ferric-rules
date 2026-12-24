@@ -35,7 +35,7 @@ impl Engine {
         self.active_expressions.iter().any(|(module, expression)| {
             RuntimeExpressions::new(expression).any(|expression| match expression {
                 RuntimeExpr::Call { name, .. } => self.names_user_callable(name, *module),
-                RuntimeExpr::EffectCall { call } => self
+                RuntimeExpr::EffectCall { call, .. } => self
                     .names_called_by(call, *module)
                     .iter()
                     .any(|name| self.names_user_callable(name, *module)),
@@ -70,6 +70,44 @@ impl Engine {
                 .modules_for_name(name)
                 .iter()
                 .any(|owner| visible(owner, "defgeneric"))
+    }
+
+    /// Whether calls named `a` and `b`, two different names, reach the same
+    /// deffunction or defgeneric from `module`: one is qualified, and names the
+    /// owner of what the other is resolved to.
+    pub(crate) fn same_callable(&self, module: ModuleId, a: &str, b: &str) -> bool {
+        let (Ok(a), Ok(b)) = (
+            crate::parse_qualified_name(a),
+            crate::parse_qualified_name(b),
+        ) else {
+            return false;
+        };
+        a.local_name() == b.local_name()
+            && self
+                .callable_owner(module, &a)
+                .is_some_and(|owner| self.callable_owner(module, &b) == Some(owner))
+    }
+
+    /// The module of the deffunction or defgeneric that `name` is resolved to in
+    /// `module`. A name that several imports match has none.
+    fn callable_owner(&self, module: ModuleId, name: &crate::QualifiedName) -> Option<ModuleId> {
+        let local = name.local_name();
+        if let Some(owner) = name.module_name() {
+            return self.module_registry.get_by_name(owner);
+        }
+        let functions = self.functions.modules_for_name(local);
+        let generics = self.generics.modules_for_name(local);
+        if functions.contains(&module) || generics.contains(&module) {
+            return Some(module);
+        }
+        let functions = functions.iter().map(|owner| (*owner, "deffunction"));
+        let generics = generics.iter().map(|owner| (*owner, "defgeneric"));
+        let mut visible = functions.chain(generics).filter(|(owner, kind)| {
+            self.module_registry
+                .is_construct_visible(module, *owner, kind, local)
+        });
+        let (owner, _) = visible.next()?;
+        visible.next().is_none().then_some(owner)
     }
 
     /// The names `call` and the calls in its arguments use.
@@ -111,7 +149,7 @@ impl Engine {
         };
         let compiled = |expression: &RuntimeExpr, module| match expression {
             RuntimeExpr::Call { name: call, .. } => self.call_reaches(call, module, owner, name),
-            RuntimeExpr::EffectCall { call } => self
+            RuntimeExpr::EffectCall { call, .. } => self
                 .names_called_by(call, module)
                 .iter()
                 .any(|call| self.call_reaches(call, module, owner, name)),

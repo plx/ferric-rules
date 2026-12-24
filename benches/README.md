@@ -90,6 +90,18 @@ retraction cycles.
 These cases time reset plus execution and verify the final accumulated value
 before measurement, including nested counter scopes and progn element indexes.
 
+### Evaluator callables
+
+`eval_callables/*` in `evaluator_bench` makes 1,000 calls per iteration and checks
+their sum against a model: a small deffunction called directly and through
+`funcall`, a deffunction with a long branch that is never taken, a generic with 40
+methods, and a chain of five methods. The cost of a call should not depend on the
+size of the definition.
+
+`eval_effects/*` runs 1,000 `modify` calls, or `retract` and `assert` pairs, whose
+slot values are expressions. They run in a rule's actions and, for `modify`, in a
+deffunction. The last fact's slots are checked against the loop bounds.
+
 ### Shared-value and query workloads
 
 `join_strings_{100,1000}` and `join_nested_multifields_{100,1000}` load three
@@ -102,6 +114,11 @@ They do not claim support for structural multifield equality as a join key.
 of template facts. `api_query_load_*` includes load/reset; `api_query_scan_*`
 measures repeated host-side scans. The expected categories, counts, and sums are
 checked outside timing.
+
+`rhs_query_product_*` is a `do-for-all-facts` in a rule whose predicate rejects
+every pair of two templates. `expression_query_*` calls result queries from a
+deffunction: `find_all_10k` selects 1% of 10,000 facts, `any_product_100x100`
+rejects every pair, and `find_all_wide_1k` scans facts with 100-field multislots.
 
 ### Comparability after correctness repairs
 
