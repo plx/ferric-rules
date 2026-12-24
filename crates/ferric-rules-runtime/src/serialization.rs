@@ -1122,6 +1122,60 @@ mod tests {
         }
     }
 
+    /// Only a reset bars a match, and only the one before a leading negation with a test
+    /// CE that failed.
+    #[test]
+    fn a_match_is_barred_only_before_a_leading_negation_with_a_test() {
+        type Change = fn(&mut serde_json::Value);
+        fn barred(state: &mut serde_json::Value, memory: usize) -> &mut serde_json::Value {
+            &mut state["rete"]["beta"]["neg_memories"][memory]["barred"]
+        }
+        let engine = Engine::with_rules(
+            "(defglobal ?*on* = 0)
+             (defrule left-alone (not (a)) (test (> ?*on* 0)) =>)
+             (defrule untested (not (b)) =>)
+             (defrule tested (c) (not (a)) (test (> ?*on* 0)) =>)
+             (deffacts d (c))",
+        )
+        .unwrap();
+        let restored = alter_state(&engine, |state| {
+            assert!(!barred(state, 0).is_null());
+            assert!(barred(state, 1).is_null() && barred(state, 2).is_null());
+        });
+        assert!(restored.is_ok());
+        let changes: &[Change] = &[
+            |state| *barred(state, 1) = barred(state, 0).clone(),
+            |state| *barred(state, 2) = barred(state, 0).clone(),
+            |state| {
+                let nodes = state["rete"]["beta"]["nodes"].as_array_mut().unwrap();
+                let tested = |it: &&mut serde_json::Value| it[1]["Negative"]["neg_memory"] == 2;
+                let parent =
+                    nodes.iter_mut().find(tested).unwrap()[1]["Negative"]["parent"].clone();
+                let owned = |it: &&serde_json::Value| it["value"]["owner_node"] == parent;
+                let tokens = state["rete"]["token_store"]["tokens"].as_array().unwrap();
+                let index = tokens.iter().position(|it| owned(&it)).unwrap();
+                let version = tokens[index]["version"].clone();
+                *barred(state, 2) = serde_json::json!({"idx": index, "version": version});
+            },
+            |state| {
+                let unprimed = &state["rete"]["beta"]["neg_memories"][0]["id"];
+                assert_eq!(*unprimed, 0);
+                let nodes = state["rete"]["beta"]["nodes"].as_array().unwrap();
+                let first = nodes.iter().find(|it| it[1]["Negative"]["neg_memory"] == 0);
+                let first = first.unwrap()[0].clone();
+                state["rete"]["unprimed"] = serde_json::json!([first]);
+            },
+        ];
+        for (index, change) in changes.iter().enumerate() {
+            let result = alter_state(&engine, change);
+            assert!(
+                matches!(result, Err(SerializationError::InvalidState(_))),
+                "change {index}: {:?}",
+                result.err()
+            );
+        }
+    }
+
     #[test]
     fn compiler_allocator_must_match_runtime_rule_capacity() {
         for source in ["", "(defrule ready (ready) =>)"] {

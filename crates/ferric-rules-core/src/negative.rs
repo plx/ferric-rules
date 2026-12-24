@@ -55,6 +55,9 @@ pub struct NegativeMemory {
     /// Unblocked parent tokens → their pass-through token IDs.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
     pub(crate) unblocked: HashMap<TokenId, TokenId>,
+    /// A parent token that no fact blocks or releases any more. It is neither blocked
+    /// nor unblocked.
+    pub(crate) barred: Option<TokenId>,
 }
 
 impl NegativeMemory {
@@ -67,7 +70,19 @@ impl NegativeMemory {
             block_order: HashMap::default(),
             fact_to_blocked: HashMap::default(),
             unblocked: HashMap::default(),
+            barred: None,
         }
+    }
+
+    /// Take the only parent token out of the memory until it is cleared.
+    pub(crate) fn bar(&mut self, parent_token_id: TokenId) {
+        self.remove_parent_token(parent_token_id);
+        self.barred = Some(parent_token_id);
+    }
+
+    /// Whether a parent token was [barred](Self::bar).
+    pub(crate) fn is_barred(&self, parent_token_id: TokenId) -> bool {
+        self.barred == Some(parent_token_id)
     }
 
     /// Add a fact as a blocker for a parent token.
@@ -130,6 +145,7 @@ impl NegativeMemory {
         self.block_order.clear();
         self.fact_to_blocked.clear();
         self.unblocked.clear();
+        self.barred = None;
     }
 
     /// Check if a parent token is blocked.
@@ -194,6 +210,7 @@ impl NegativeMemory {
     pub fn remove_parent_token(&mut self, parent_token_id: TokenId) {
         // Remove from unblocked
         self.unblocked.remove(&parent_token_id);
+        self.barred = self.barred.filter(|&barred| barred != parent_token_id);
 
         // Remove from blocked (and clean up reverse index)
         self.block_order.remove(&parent_token_id);
@@ -212,7 +229,10 @@ impl NegativeMemory {
     /// Check if the negative memory has no entries.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.blocked.is_empty() && self.fact_to_blocked.is_empty() && self.unblocked.is_empty()
+        self.blocked.is_empty()
+            && self.fact_to_blocked.is_empty()
+            && self.unblocked.is_empty()
+            && self.barred.is_none()
     }
 
     /// Get the number of facts that block a parent token.
@@ -310,6 +330,13 @@ impl NegativeMemory {
                 self.id
             );
         }
+        crate::snapshot::require!(
+            !self
+                .barred
+                .is_some_and(|it| self.is_blocked(it) || self.is_unblocked(it)),
+            "NegativeMemory {:?}: barred parent token is in use",
+            self.id
+        );
         Ok(())
     }
 }

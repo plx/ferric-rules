@@ -20562,6 +20562,74 @@
         "repeated-field-variable",
         "shared-beta"
       ]
+    },
+    {
+      "path": "lifecycle/479_negation_whose_test_fails_at_reset.clp",
+      "level": "interaction",
+      "resets": 0,
+      "covers": [
+        "reset",
+        "not",
+        "ncc",
+        "forall",
+        "test-ce",
+        "defglobal",
+        "assert",
+        "retract"
+      ],
+      "commands": [
+        "(reset)",
+        "(printout t \"after the reset\" crlf)",
+        "(assert (alarm 1))",
+        "(assert (active 1))",
+        "(printout t \"first\" crlf)",
+        "(bind ?*level* 3)",
+        "(assert (alarm 2))",
+        "(assert (active 2))",
+        "(printout t \"second\" crlf)",
+        "(do-for-fact ((?f alarm)) (eq ?f:implied (create$ 2)) (retract ?f))",
+        "(printout t \"gone\" crlf)",
+        "(run)",
+        "(do-for-fact ((?f alarm)) TRUE (retract ?f))",
+        "(printout t \"all gone\" crlf)",
+        "(run)",
+        "(reset)",
+        "(printout t \"after the reset\" crlf)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "lifecycle/479_test_after_leading_negation_comes_first.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "ncc",
+        "test-ce",
+        "online-rule-installation",
+        "assert",
+        "retract"
+      ],
+      "commands": [
+        "(defrule none (not (item ?)) (test (above 1 none)) => (printout t \"none\" crlf))",
+        "(defrule both (not (and (item ?x) (item ?y&~?x))) (test (above 2 both)) => (printout t \"both\" crlf))",
+        "(printout t \"added\" crlf)",
+        "(bind ?*level* 5)",
+        "(retract 2)",
+        "(printout t \"item 2 is gone\" crlf)",
+        "(run)",
+        "(assert (item 3))",
+        "(printout t \"item 3\" crlf)",
+        "(assert (item 4))",
+        "(printout t \"item 4\" crlf)",
+        "(retract 4)",
+        "(printout t \"item 4 is gone\" crlf)",
+        "(retract 3)",
+        "(printout t \"item 3 is gone\" crlf)",
+        "(run)",
+        "(retract 1)",
+        "(printout t \"item 1 is gone\" crlf)",
+        "(run)"
+      ]
     }
   ]
 }

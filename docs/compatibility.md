@@ -556,6 +556,13 @@ variables, without a global, a fact query or a deffunction. CLIPS can also
 evaluate the test once more for a partial match that the same retraction is
 about to remove; Ferric does not.
 
+A `not`, `(not (and ...))` or `forall` that starts a rule is different in two ways
+(`lifecycle/479_*`). The test is evaluated for every fact or result that could block
+the condition, also if one does already. And if the test is FALSE when a `(reset)`
+comes to the rule, that settles the matter: until the next reset nothing blocks the
+rule or releases it, although the test can have become TRUE. For a rule that is added
+later, a FALSE test only means that the facts which are there do not block it.
+
 ### Conflict Resolution Strategies
 
 The host API supports CLIPS depth, breadth, LEX, and MEA ordering. Salience

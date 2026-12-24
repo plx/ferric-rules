@@ -52,6 +52,12 @@ impl<H: MatchHost> NetworkDrive<H> {
         Some((*ncc_memory, *exists, key))
     }
 
+    /// Whether an NCC node is the first condition of its rules.
+    fn is_leading(&self, node: NodeId) -> bool {
+        let node = self.beta.get_node(node);
+        node.and_then(BetaNode::parent_node) == Some(self.beta.root_id())
+    }
+
     /// A partial match enters an NCC node from the left.
     pub(super) fn ncc_left_activate(&mut self, node: NodeId, parent: TokenId) {
         let Some((memory_id, exists, key)) = self.ncc_entry(node, parent) else {
@@ -67,9 +73,21 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let mut offered = memory.enter(key.clone(), parent);
         if !exists {
-            if let Some(result) = offered {
+            // As for a [search](super::search), the test CEs come first at the start of
+            // a rule.
+            let leading = self.is_leading(node);
+            let bars = leading && self.priming;
+            let passes = !leading || self.group_passes(node, &key, parent);
+            let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) else {
+                return;
+            };
+            if !passes {
+                if bars {
+                    memory.bar(&key, parent);
+                }
+            } else if let Some(result) = offered {
                 memory.hold(&key, parent, result);
-            } else if self.group_passes(node, &key, parent) {
+            } else if leading || self.group_passes(node, &key, parent) {
                 self.pass_on(node, parent);
             }
             return;
@@ -115,6 +133,24 @@ impl<H: MatchHost> NetworkDrive<H> {
         outcome.passed()
     }
 
+    /// Evaluate the test CEs after a group that starts a rule although nothing depends
+    /// on them now. CLIPS does so for each result, also if one holds the group already.
+    fn test_leading(&mut self, node: NodeId) {
+        let Some(BetaNode::Ncc {
+            passing: Some(tests),
+            ..
+        }) = self.beta.get_node(node)
+        else {
+            return;
+        };
+        let tests = Arc::clone(tests);
+        let root = self.beta.memory_id_for_node(self.beta.root_id());
+        let root = root.and_then(|memory| self.beta.get_memory(memory)?.iter().next());
+        if let Some(root) = root.filter(|_| !self.are_fixed(&tests)) {
+            self.test_passing(&tests, node, root);
+        }
+    }
+
     /// The subnetwork of an NCC node has a new result.
     pub(super) fn ncc_right_activate(&mut self, node: NodeId, result: TokenId) {
         let Some((memory_id, exists, key)) = self.ncc_entry(node, result) else {
@@ -128,7 +164,11 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) else {
             return;
         };
-        for parent in memory.add_result(key.clone(), result) {
+        let parents = memory.add_result(key.clone(), result);
+        if parents.is_empty() && self.is_leading(node) {
+            self.test_leading(node);
+        }
+        for parent in parents {
             // Settling an earlier partial match can remove a later one.
             let open = |drive: &Self| {
                 let memory = drive.beta.get_ncc_memory(memory_id);

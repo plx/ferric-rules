@@ -7,6 +7,10 @@
 //! error for a test that fails; CLIPS also tests every new match there, although
 //! one has decided already. When the match that decided goes away, an error
 //! decides in its place for every kind of node.
+//!
+//! The test CEs after a negated condition that starts a rule are evaluated before
+//! CLIPS looks for a match. If they fail as a reset comes to the rule, it leaves the
+//! condition alone until the next reset, whatever facts come and go.
 
 use smallvec::SmallVec;
 
@@ -58,7 +62,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             Some(BetaNode::Negative { neg_memory, .. }) => self
                 .beta
                 .get_neg_memory(*neg_memory)
-                .is_some_and(|memory| memory.is_blocked(parent)),
+                .is_some_and(|memory| memory.is_blocked(parent) || memory.is_barred(parent)),
             Some(BetaNode::Exists { exists_memory, .. }) => self
                 .beta
                 .get_exists_memory(*exists_memory)
@@ -84,6 +88,13 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some(node) = self.search_node(node_id) else {
             return;
         };
+        let tested = node.leading && node.negative;
+        if tested && !self.may_pass(node_id, parent) {
+            if self.priming {
+                self.bar(node, parent);
+            }
+            return;
+        }
         let error_decides = node.negative && !node.leading;
         // A reset primes a leading condition after it has tested the facts that
         // came before.
@@ -115,8 +126,21 @@ impl<H: MatchHost> NetworkDrive<H> {
         // A negated condition passes the partial match on if nothing blocks it,
         // an existential one if something supports it.
         let decided = self.is_decided(node, parent);
-        if decided != node.negative && (decided || self.may_pass(node_id, parent)) {
+        if decided != node.negative && (decided || tested || self.may_pass(node_id, parent)) {
             self.pass_on(node_id, parent);
+        }
+    }
+
+    /// Let nothing decide about a partial match any more until the next reset.
+    fn bar(&mut self, node: SearchNode, parent: TokenId) {
+        let Some(BetaNode::Negative { neg_memory, .. }) = self.beta.get_node(node.id) else {
+            return;
+        };
+        let memory = *neg_memory;
+        if let Some(memory) = self.beta.get_neg_memory_mut(memory) {
+            let blockers = memory.blocker_count(parent);
+            memory.bar(parent);
+            self.release_listed_facts(blockers);
         }
     }
 

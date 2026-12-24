@@ -1394,6 +1394,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         self.prime_all_cleared();
     }
 
+    /// A leading negation whose test CEs fail now takes no part in the matching before
+    /// the next reset (`ResetDefrulesPrime` in `rulebsc.c`).
     fn prime_all_cleared(&mut self) {
         if self.partial_match_limit_exceeded {
             return;

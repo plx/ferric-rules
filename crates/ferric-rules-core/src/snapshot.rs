@@ -1884,10 +1884,7 @@ impl ReteNetwork {
                     .beta
                     .get_neg_memory(id)
                     .ok_or("missing negative memory")?;
-                require!(
-                    memory.blocked.is_empty() && memory.unblocked.is_empty(),
-                    "unprimed negative node holds a match"
-                );
+                require!(memory.is_empty(), "unprimed negative node holds a match");
                 continue;
             }
             let upstream = self
@@ -2006,6 +2003,7 @@ impl ReteNetwork {
                     .get_neg_memory(id)
                     .ok_or("missing negative memory")?;
                 require_eq!(tracked.len(), memory.blocked.len() + memory.unblocked.len());
+                require!(memory.barred.is_none(), "match is barred without a test CE");
                 let output = self
                     .beta
                     .memory_id_for_node(node_id)
@@ -2226,6 +2224,23 @@ impl ReteNetwork {
             .memory_id_for_node(*parent)
             .and_then(|id| self.beta.get_memory(id))
             .ok_or("missing conditional parent memory")?;
+        let barred = match node {
+            BetaNode::Negative { neg_memory, .. } => {
+                let memory = self.beta.get_neg_memory(*neg_memory);
+                memory.and_then(|memory| memory.barred)
+            }
+            _ => None,
+        };
+        // Only a reset does that, to conditions that start a rule.
+        require!(
+            barred.map_or(true, |barred| {
+                *parent == self.beta.root_id
+                    && search.passing.is_some()
+                    && !self.unprimed.contains(&node_id)
+                    && upstream.contains(barred)
+            }),
+            "match is barred without a leading test CE that failed"
+        );
         let alpha = self
             .alpha
             .get_memory(*alpha_memory)

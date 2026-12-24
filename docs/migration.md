@@ -503,7 +503,9 @@ comparison names the function that the source has, also in a constraint such as
 
 A test CE after a `not` or `exists` runs again when what decided the condition goes
 or, as long as the test fails, for every further fact that could decide it. A test
-that prints or counts can therefore do so more often than before, like in CLIPS
+that prints or counts can therefore do so more often than before, like in CLIPS. If
+the test CE after a `not` that starts a rule is FALSE at a reset, the rule no longer
+matches before the next one
 ([Test CEs after a negated or existential condition](compatibility.md#test-ces-after-a-negated-or-existential-condition)).
 
 The [limit on partial matches](compatibility.md#limit-on-partial-matches),
