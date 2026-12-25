@@ -88,9 +88,10 @@
 //! * `retract_fact` (rete/retract.rs) works in three steps, which `retract` models:
 //!   withdraw all results that go, remove the parent tokens that go, and settle what
 //!   the results held. `retract_token_cascade` removes the parent tokens first and then
-//!   withdraws and settles one result after another. That is a sequence of `retract`
-//!   steps, the first one without results and the others without parent tokens, which
-//!   `theorem_node_sequences` covers like any other.
+//!   withdraws and settles one result after another, or if some of the results hold
+//!   something, it takes each result and each parent token (`withdraw_entry`) in turn.
+//!   That is a sequence of `retract` steps without results or without parent tokens,
+//!   which `theorem_node_sequences` covers like any other.
 //!
 //! Known gaps: model fidelity is checked by review (each spec function cites its
 //! production function and mirrors its branches), not mechanically. Nothing is proved
@@ -1789,7 +1790,7 @@ pub proof fn lemma_right_activate(
     }
 }
 
-/// Models the calls of `withdraw_result` in `withdraw_fact` (rete/retract.rs:129) for one
+/// Models the calls of `withdraw_result` in `withdraw_fact` (rete/retract.rs:141) for one
 /// node: the parent tokens that the removed results held, in the order of these.
 pub open spec fn withdraw(n: Node, m: NccMem, results: Seq<Tok>) -> (NccMem, Seq<Tok>)
     decreases results.len(),
@@ -1803,7 +1804,7 @@ pub open spec fn withdraw(n: Node, m: NccMem, results: Seq<Tok>) -> (NccMem, Seq
     }
 }
 
-/// Models the removal of parent tokens by `remove_tokens` (rete/retract.rs:253).
+/// Models the removal of parent tokens by `remove_tokens` (rete/retract.rs:330).
 pub open spec fn drop_parents(n: Node, m: NccMem, gone: Seq<Tok>) -> NccMem
     decreases gone.len(),
 {
@@ -2651,7 +2652,7 @@ pub open spec fn released_for_results(n: Node, m: NccMem, results: Seq<Tok>) -> 
     }
 }
 
-/// What `cleanup_negative_memories_for_token` (rete.rs:2311) releases for `gone`: one
+/// What `cleanup_negative_memories_for_token` (rete.rs:2334) releases for `gone`: one
 /// for each that has entered the node and has not left it.
 pub open spec fn released_for_parents(n: Node, m: NccMem, gone: Seq<Tok>) -> nat
     decreases gone.len(),

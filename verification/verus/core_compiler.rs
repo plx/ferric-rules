@@ -8,7 +8,7 @@
 //! # What is proved (unbounded: condition trees of any shape and depth,
 //! any number of patterns, tests and compiled rules)
 //!
-//! * `validate_conditions` (compiler.rs:1058) — iterative limit scan and
+//! * `validate_conditions` (compiler.rs:1243) — iterative limit scan and
 //!   structural diagnostics, `theorem_validate_conditions_exact` and the
 //!   postconditions of `validate_conditions` / `validate_conditions_accepts_exactly`:
 //!   - the first worklist pass counts every condition node exactly once,
@@ -27,8 +27,8 @@
 //!   - the error list is exactly the in-order list of per-node diagnostics
 //!     (`top_errors`), all of kind E0005, and acceptance implies every NCC at
 //!     every depth is non-empty (the `debug_assert!` in `group_node`,
-//!     compiler.rs:1756).
-//! * `validate_pattern_structure` (compiler.rs:1343): the variable-reuse loop
+//!     compiler.rs:1919).
+//! * `validate_pattern_structure` (compiler.rs:1528): the variable-reuse loop
 //!   over a hash map reports a diagnostic exactly when the most recent earlier
 //!   binding of the same variable used a different slot, and reports none at
 //!   all exactly when no variable is bound at two different slots
@@ -40,9 +40,9 @@
 //!   allocates at most that many node IDs whichever nodes other rules have
 //!   already, so after `validate_conditions` and
 //!   `ensure_node_capacity(maximum_new_beta_nodes(..))` succeed the
-//!   `allocate_node_id` `expect` (beta.rs:1723) can never fire: installation
+//!   `allocate_node_id` `expect` (beta.rs:1729) can never fire: installation
 //!   cannot partially fail (`compile_conditions`).
-//! * Alpha-path sharing (`ensure_alpha_path`, compiler.rs:1378, over
+//! * Alpha-path sharing (`ensure_alpha_path`, compiler.rs:1563, over
 //!   `create_entry_node` / `create_constant_test_node` / `create_memory`,
 //!   alpha.rs:598/623/799): from `ReteCompiler::new()` /
 //!   `AlphaNetwork::new()` every call preserves `state_wf`, which states that
@@ -57,12 +57,12 @@
 //!     the same memory and leaves the alpha network and the cache unchanged.
 //! * Snapshot acceptance (`theorem_snapshot_accepts_compiled_alpha_paths`):
 //!   the model of the alpha-cache part of
-//!   `ReteCompiler::validate_snapshot_checked` (snapshot.rs:3219-3273:
+//!   `ReteCompiler::validate_snapshot_checked` (snapshot.rs:3263-3317:
 //!   cache size, `parents`/`owners` reconstruction, duplicate cached memory,
 //!   owner lookup, test-by-test walk, entry match) returns `Ok` on every state
 //!   produced by any sequence of `ensure_alpha_path` calls.
 //! * Beta-node sharing (`pattern_node`, `predicate_node` and `group_node`,
-//!   compiler.rs:1477/1718/1747, interleaved with the creation of nodes that are
+//!   compiler.rs:1662/1880/1910, interleaved with the creation of nodes that are
 //!   never shared): `shared_wf` states that node ids are distinct and
 //!   allocated, cached keys and cached nodes are distinct, each cached node is what
 //!   its key describes, and every node that can be shared is cached; it holds for
@@ -70,14 +70,14 @@
 //!   - `theorem_sharing_exact`: two conditions get the same node if and only if
 //!     their keys, which include the sequence plan here, are equal;
 //!   - `theorem_snapshot_accepts_compiled_nodes`: the model of
-//!     `ReteCompiler::validate_shared_nodes` (snapshot.rs:3380) returns `Ok` after
+//!     `ReteCompiler::validate_shared_nodes` (snapshot.rs:3424) returns `Ok` after
 //!     any sequence of such steps.
 //!
 //! # Abstractions and simplifications (each also noted at its site)
 //!
 //! * A pattern (`CompilablePattern`, compiler.rs:56) keeps `negated`,
 //!   `exists` and its variable bindings (symbol and slot as `u64` codes);
-//!   `validate_pattern_tests` (compiler.rs:1158) is abstracted to its outcome
+//!   `validate_pattern_tests` (compiler.rs:1343) is abstracted to its outcome
 //!   `tests_ok`, and its error to `CompileErrorM::PatternTests` (Kani checks
 //!   that function on production code). `join_key` and the conditions of a
 //!   pattern are left out: nothing here validates them. Predicates keep their index
@@ -87,7 +87,7 @@
 //!   rejects misplaced ones, is not modeled.
 //! * Diagnostic strings are abstracted to `ViolationM` tags; every one of
 //!   them is built by `push_unsupported_structure_error` as an E0005
-//!   `UnsupportedNestingCombination` (compiler.rs:1364). `ResourceLimit`
+//!   `UnsupportedNestingCombination` (compiler.rs:1549). `ResourceLimit`
 //!   keeps `required`/`limit` (its resource name is "rule conditions").
 //! * `HashMap::insert`'s returned previous value is read with `get` just
 //!   before the insert (this vstd's `insert` returns `()`), which the
@@ -97,7 +97,7 @@
 //!   derive `PartialEq`/`Hash`); `alpha_path_cache` is an association list
 //!   with map semantics (lookup by key equality, insert only when absent);
 //!   `tests` passed to `ensure_alpha_path` already includes the appended
-//!   sequence test (compiler.rs:1385-1398). The fact base is empty, so
+//!   sequence test (compiler.rs:1570-1583). The fact base is empty, so
 //!   `backfill_memory` (which only fills memories) is omitted.
 //! * Node-allocation modeling keeps only the node-ID counter; whether a node is
 //!   shared is a free input (`hits`), so the bound holds for every cache state.
@@ -168,7 +168,7 @@ pub const MAX_RULE_CONDITIONS: usize = 64;
 
 /// Models `CompilablePattern` (compiler.rs:56): the flags and variable
 /// bindings `(symbol, slot)` as `u64` codes; `tests_ok` is the outcome of
-/// `validate_pattern_tests` (compiler.rs:1158) for this pattern.
+/// `validate_pattern_tests` (compiler.rs:1343) for this pattern.
 pub struct PatternM {
     pub negated: bool,
     pub exists: bool,
@@ -185,7 +185,7 @@ pub enum CondM {
 }
 
 /// The E0005 diagnostics built by `push_unsupported_structure_error`
-/// (compiler.rs:1364), one tag per message: variable reuse (1124), empty NCC
+/// (compiler.rs:1549), one tag per message: variable reuse (1124), empty NCC
 /// (869), empty nested NCC (1094).
 pub enum ViolationM {
     VariableReuse,
@@ -464,7 +464,7 @@ proof fn lemma_size_member(s: Seq<CondM>, i: int)
     }
 }
 
-/// Models `ReteCompiler::validate_pattern_structure` (compiler.rs:1343).
+/// Models `ReteCompiler::validate_pattern_structure` (compiler.rs:1528).
 fn validate_pattern_structure(pattern: &PatternM, errors: &mut Vec<ViolationM>)
     ensures
         final(errors)@ == old(errors)@ + pattern_errors(*pattern),
@@ -510,7 +510,7 @@ fn validate_pattern_structure(pattern: &PatternM, errors: &mut Vec<ViolationM>)
     }
 }
 
-/// Models `ReteCompiler::validate_ncc_conditions` (compiler.rs:1308).
+/// Models `ReteCompiler::validate_ncc_conditions` (compiler.rs:1493).
 fn validate_ncc_conditions(subconditions: &Vec<CondM>, errors: &mut Vec<ViolationM>)
     ensures
         final(errors)@ == old(errors)@ + ncc_errors(subconditions@),
@@ -563,7 +563,7 @@ fn validate_ncc_conditions(subconditions: &Vec<CondM>, errors: &mut Vec<Violatio
     }
 }
 
-/// Models `ReteCompiler::finish_validation` (compiler.rs:1335).
+/// Models `ReteCompiler::finish_validation` (compiler.rs:1520).
 fn finish_validation(errors: Vec<ViolationM>) -> (r: Result<(), CompileErrorM>)
     ensures
         r matches Ok(()) <==> errors@.len() == 0,
@@ -578,7 +578,7 @@ fn finish_validation(errors: Vec<ViolationM>) -> (r: Result<(), CompileErrorM>)
     }
 }
 
-/// Models `ReteCompiler::validate_conditions` (compiler.rs:1058).
+/// Models `ReteCompiler::validate_conditions` (compiler.rs:1243).
 ///
 /// The precondition only says the node count fits in `usize`: every node is
 /// a distinct heap object, so it always holds for in-memory rules.
@@ -805,7 +805,7 @@ pub open spec fn top_member_ok(c: CondM) -> bool {
 }
 
 /// Every NCC at every depth has at least one subcondition (the
-/// `debug_assert!` in `group_node`, compiler.rs:1756).
+/// `debug_assert!` in `group_node`, compiler.rs:1919).
 pub open spec fn nccs_nonempty(c: CondM) -> bool
     decreases c, 1nat,
 {
@@ -1053,8 +1053,8 @@ pub open spec fn demand(s: Seq<CondM>) -> int {
 }
 
 /// Models `maximum_new_beta_nodes` (compiler.rs:209). Every call site runs
-/// after validation (compiler.rs:790-799, 823-826, and plans built by
-/// `plan_conditions` at compiler.rs:835), which bounds the rule at 64
+/// after validation (compiler.rs:986-995, 1019-1022, and plans built by
+/// `plan_conditions` at compiler.rs:1031), which bounds the rule at 64
 /// condition nodes; the `requires` records that.
 fn maximum_new_beta_nodes(conditions: &Vec<CondM>) -> (r: usize)
     requires
@@ -1116,12 +1116,12 @@ fn maximum_condition_nodes(conditions: &Vec<CondM>) -> (r: usize)
     sum
 }
 
-/// Models the node-ID counter of `BetaNetwork` (beta.rs:824).
+/// Models the node-ID counter of `BetaNetwork` (beta.rs:827).
 pub struct BetaM {
     pub next_node_id: u32,
 }
 
-/// Models `BetaNetwork::allocate_node_id` (beta.rs:1723). Production's
+/// Models `BetaNetwork::allocate_node_id` (beta.rs:1729). Production's
 /// `checked_add(1).expect(..)` panics exactly when the counter is
 /// `u32::MAX`; the `requires` makes every modeled caller prove it is not.
 fn allocate_node_id(beta: &mut BetaM) -> (id: u32)
@@ -1136,7 +1136,7 @@ fn allocate_node_id(beta: &mut BetaM) -> (id: u32)
     id
 }
 
-/// Models `BetaNetwork::ensure_node_capacity` (beta.rs:1701).
+/// Models `BetaNetwork::ensure_node_capacity` (beta.rs:1707).
 fn ensure_node_capacity(beta: &BetaM, required: usize) -> (ok: bool)
     ensures
         ok == (required <= u32::MAX - beta.next_node_id),
@@ -1146,7 +1146,7 @@ fn ensure_node_capacity(beta: &BetaM, required: usize) -> (ok: bool)
 }
 
 /// Models the node allocations of `pattern_node` and `predicate_node`
-/// (compiler.rs:1477/1718): one node, unless another rule has it (`hit`).
+/// (compiler.rs:1662/1880): one node, unless another rule has it (`hit`).
 fn single_node(beta: &mut BetaM, hit: bool)
     requires
         old(beta).next_node_id < u32::MAX,
@@ -1158,7 +1158,7 @@ fn single_node(beta: &mut BetaM, hit: bool)
     }
 }
 
-/// Models the node allocations of `group_node` (compiler.rs:1747): those of the
+/// Models the node allocations of `group_node` (compiler.rs:1910): those of the
 /// subnetwork, then the NCC node and its partner, unless another rule has them.
 fn group_node(beta: &mut BetaM, subconditions: &Vec<CondM>, hits: &Vec<bool>, hit: bool)
     requires
@@ -1179,7 +1179,7 @@ fn group_node(beta: &mut BetaM, subconditions: &Vec<CondM>, hits: &Vec<bool>, hi
     }
 }
 
-/// Models the node allocations of `build_sequence` (compiler.rs:1010): each
+/// Models the node allocations of `build_sequence` (compiler.rs:1206): each
 /// condition in order. Test CEs without a join of their own go to the condition
 /// before them and need no node.
 fn build_sequence(beta: &mut BetaM, conditions: &Vec<CondM>, hits: &Vec<bool>)
@@ -1249,7 +1249,7 @@ fn build_sequence(beta: &mut BetaM, conditions: &Vec<CondM>, hits: &Vec<bool>)
     }
 }
 
-/// Models the node allocations of `build_conditions` (compiler.rs:961): the
+/// Models the node allocations of `build_conditions` (compiler.rs:1157): the
 /// conditions or the node of an empty LHS, then the terminal.
 fn build_conditions(beta: &mut BetaM, conditions: &Vec<CondM>, hits: &Vec<bool>, hit: bool)
     requires
@@ -1268,7 +1268,7 @@ fn build_conditions(beta: &mut BetaM, conditions: &Vec<CondM>, hits: &Vec<bool>,
 
 /// Theorem (installation cannot partially fail): after `validate_conditions`
 /// accepts a rule and `ensure_node_capacity(maximum_new_beta_nodes(..))`
-/// succeeds — the sequence in `compile_conditions` (compiler.rs:815) —
+/// succeeds — the sequence in `compile_conditions` (compiler.rs:1011) —
 /// the modeled installation never reaches the node-ID `expect` panic,
 /// whichever nodes other rules have already, and allocates at most the demand.
 fn compile_conditions(beta: &mut BetaM, conditions: &Vec<CondM>, hits: &Vec<bool>, hit: bool) -> (installed: bool)
@@ -1329,7 +1329,7 @@ pub open spec fn kv(k: AlphaKeyM) -> (u64, Seq<u64>) {
     (k.entry, k.tests@)
 }
 
-/// `alpha_path_cache: HashMap<AlphaPathKey, AlphaMemoryId>` (compiler.rs:714),
+/// `alpha_path_cache: HashMap<AlphaPathKey, AlphaMemoryId>` (compiler.rs:905),
 /// modeled as an association list with map semantics (lookup by key
 /// equality; new keys are added only when absent).
 pub struct CompilerM {
@@ -1343,7 +1343,7 @@ pub open spec fn kind_of(nodes: Seq<AlphaNodeM>, i: int) -> AlphaKindM {
 /// Walking from node `o` through the (ghost) parent links spells `tests`
 /// backwards and ends at an entry node for `entry`: exactly what
 /// `ReteCompiler::validate_snapshot_checked` checks for each cached key
-/// (snapshot.rs:3250-3273: "cached alpha test mismatch", "cached alpha path
+/// (snapshot.rs:3294-3317: "cached alpha test mismatch", "cached alpha path
 /// lacks ancestor", "cached alpha entry mismatch").
 pub open spec fn spells(
     nodes: Seq<AlphaNodeM>,
@@ -1388,7 +1388,7 @@ pub open spec fn alpha_wf_parts(
 
 /// Structural invariant of the alpha network built by the compiler. `par`
 /// is a ghost record of the node whose `children` list received each node;
-/// it is what the snapshot check reconstructs as `parents` (snapshot.rs:3220).
+/// it is what the snapshot check reconstructs as `parents` (snapshot.rs:3264).
 pub open spec fn alpha_wf(a: AlphaM, par: Seq<Option<u32>>) -> bool {
     alpha_wf_parts(a.nodes@, a.entry_nodes@, a.memory_count, a.next_node_id as int, par)
 }
@@ -1405,7 +1405,7 @@ pub open spec fn cache_wf(c: Seq<(AlphaKeyM, u32)>, a: AlphaM, par: Seq<Option<u
 }
 
 /// Cached memory `j` has an owner node whose walk spells its key
-/// ("cached alpha memory lacks owner", snapshot.rs:3244-3248).
+/// ("cached alpha memory lacks owner", snapshot.rs:3288-3292).
 pub open spec fn has_owner(c: Seq<(AlphaKeyM, u32)>, a: AlphaM, par: Seq<Option<u32>>, j: int) -> bool {
     exists|o: int|
         0 <= o < a.nodes@.len() && (#[trigger] a.nodes@[o]).memory == Some(c[j].1)
@@ -1778,7 +1778,7 @@ fn key_eq(a: &AlphaKeyM, b: &AlphaKeyM) -> (r: bool)
     true
 }
 
-/// `alpha_path_cache.get(&key)` (compiler.rs:1404) under map semantics.
+/// `alpha_path_cache.get(&key)` (compiler.rs:1589) under map semantics.
 fn cache_get(cache: &Vec<(AlphaKeyM, u32)>, key: &AlphaKeyM) -> (r: Option<u32>)
     ensures
         r matches Some(m) ==> exists|j: int| 0 <= j < cache@.len() && kv((#[trigger] cache@[j]).0) == kv(*key) && cache@[j].1 == m,
@@ -1799,7 +1799,7 @@ fn cache_get(cache: &Vec<(AlphaKeyM, u32)>, key: &AlphaKeyM) -> (r: Option<u32>)
     None
 }
 
-/// `pattern.constant_tests.clone()` (compiler.rs:1385).
+/// `pattern.constant_tests.clone()` (compiler.rs:1570).
 fn clone_tests(tests: &Vec<u64>) -> (r: Vec<u64>)
     ensures
         r@ == tests@,
@@ -1826,10 +1826,10 @@ pub open spec fn state_wf(c: CompilerM, a: AlphaM, par: Seq<Option<u32>>) -> boo
     alpha_wf(a, par) && cache_wf(c.alpha_path_cache@, a, par)
 }
 
-/// Models `ReteCompiler::ensure_alpha_path` (compiler.rs:1378) on an empty
+/// Models `ReteCompiler::ensure_alpha_path` (compiler.rs:1563) on an empty
 /// fact base (backfill does not change the network's structure). `tests`
 /// is the pattern's constant tests with the sequence test already appended
-/// (compiler.rs:1385-1398).
+/// (compiler.rs:1570-1583).
 fn ensure_alpha_path(
     compiler: &mut CompilerM,
     alpha: &mut AlphaM,
@@ -2048,7 +2048,7 @@ proof fn lemma_cache_after_insert(
 }
 
 /// The empty network and cache satisfy the invariants
-/// (`AlphaNetwork::new`, alpha.rs:487; `ReteCompiler::new`, compiler.rs:726).
+/// (`AlphaNetwork::new`, alpha.rs:487; `ReteCompiler::new`, compiler.rs:917).
 fn new_alpha_state() -> (r: (CompilerM, AlphaM, Ghost<Seq<Option<u32>>>))
     ensures
         state_wf(r.0, r.1, r.2@),
@@ -2238,7 +2238,7 @@ pub open spec fn owners_upto(nodes: Seq<AlphaNodeM>, owners: Seq<Option<u32>>, i
 }
 
 /// Models the alpha-cache part of `ReteCompiler::validate_snapshot_checked`
-/// (snapshot.rs:3219-3273): the cache size check, the `parents`/`owners`
+/// (snapshot.rs:3263-3317): the cache size check, the `parents`/`owners`
 /// reconstruction from children lists and memory fields, and, for every
 /// cached key, the duplicate-memory check and the walk that matches the
 /// key's tests backwards and ends at the key's entry node. The work budget
@@ -2578,7 +2578,8 @@ pub struct NodeKeyM {
     pub passing: Option<u64>,
 }
 
-/// Models `NodeKey::identity` (compiler.rs:276).
+/// Models what `NodeKey` compares (`PartialEq`, compiler.rs:328): `NodeKey::identity` and the
+/// two `TestKey`s. The identity also has a hash of these, which follows from them.
 pub open spec fn nk(k: NodeKeyM) -> (u32, u64, Seq<u64>, Option<Seq<u64>>, bool, Option<u64>, Option<u64>) {
     (k.parent, k.kind, k.tests@, if k.covered { None } else { Some(k.read@) }, k.covered, k.matching, k.passing)
 }
@@ -2613,7 +2614,7 @@ pub open spec fn spells_key(n: BetaNodeM, k: NodeKeyM) -> bool {
     }
 }
 
-/// Models `BetaNetwork` (beta.rs:824): `nodes: HashMap<NodeId, BetaNode>`
+/// Models `BetaNetwork` (beta.rs:827): `nodes: HashMap<NodeId, BetaNode>`
 /// as an association list with distinct keys (map semantics), and
 /// `next_node_id`.
 pub struct BetaNetM {
@@ -2621,7 +2622,7 @@ pub struct BetaNetM {
     pub next_node_id: u32,
 }
 
-/// `shared_nodes: HashMap<NodeKey, SmallVec<[NodeId; 1]>>` (compiler.rs:719) as an
+/// `shared_nodes: HashMap<NodeKey, SmallVec<[NodeId; 1]>>` (compiler.rs:910) as an
 /// association list with map semantics and one node for each key with its plan.
 pub struct NodeCacheM {
     pub shared_nodes: Vec<(NodeKeyM, u32)>,
@@ -2699,7 +2700,7 @@ fn copy(v: &Vec<u64>) -> (r: Vec<u64>)
     r
 }
 
-/// `NodeKey` equality (`PartialEq` by `NodeKey::identity`, compiler.rs:276).
+/// `NodeKey` equality (`PartialEq`, compiler.rs:328).
 fn node_key_eq(a: &NodeKeyM, b: &NodeKeyM) -> (r: bool)
     ensures
         r == (nk(*a) == nk(*b)),
@@ -2709,7 +2710,7 @@ fn node_key_eq(a: &NodeKeyM, b: &NodeKeyM) -> (r: bool)
 }
 
 /// `shared_nodes.entry(key)` under map semantics, in `predicate_node` and
-/// `group_node`, and `shared_node` (compiler.rs:1614), which finds the node with the
+/// `group_node`, and `shared_node` (compiler.rs:1793), which finds the node with the
 /// plan in the list of the key.
 fn cached(cache: &Vec<(NodeKeyM, u32)>, key: &NodeKeyM) -> (r: Option<u32>)
     ensures
@@ -2731,7 +2732,7 @@ fn cached(cache: &Vec<(NodeKeyM, u32)>, key: &NodeKeyM) -> (r: Option<u32>)
     None
 }
 
-/// Models `BetaNetwork::allocate_node_id` (beta.rs:1723) plus
+/// Models `BetaNetwork::allocate_node_id` (beta.rs:1729) plus
 /// `self.nodes.insert(node_id, node)`: the id is fresh (every key is below the
 /// counter), so the map gains one entry.
 fn create_node(b: &mut BetaNetM, node: BetaNodeM) -> (id: u32)
@@ -2807,7 +2808,7 @@ fn create_other_node(b: &mut BetaNetM, Ghost(c): Ghost<Seq<(NodeKeyM, u32)>>) ->
 }
 
 /// Models what `pattern_node`, `predicate_node` and `group_node`
-/// (compiler.rs:1477/1718/1747) do with the cache: the node that is cached
+/// (compiler.rs:1662/1880/1910) do with the cache: the node that is cached
 /// under the key, or a new one with the join tests of the key, which the cache then
 /// lists. `matching` says whether this rule has tests for the host. The keys that
 /// `join_key` and `test_key` make exist whenever there are such tests, and `join_key`
@@ -2902,7 +2903,7 @@ fn ensure_node(
     id
 }
 
-/// `BetaNetwork::new(root_node_id)` (beta.rs:859) holds only the root node
+/// `BetaNetwork::new(root_node_id)` (beta.rs:862) holds only the root node
 /// and starts its counter after it; `ReteCompiler::new` has an empty cache.
 fn new_node_state(root: u32) -> (r: (NodeCacheM, BetaNetM))
     requires
@@ -2962,7 +2963,7 @@ fn theorem_sharing_exact(
     (id1, id2)
 }
 
-/// Models `ReteCompiler::validate_shared_nodes` (snapshot.rs:3380), "duplicate
+/// Models `ReteCompiler::validate_shared_nodes` (snapshot.rs:3424), "duplicate
 /// cached beta node", "cached node of another kind", "beta node is not cached",
 /// "cached beta node mismatch" and "dangling cached beta node", with one node for
 /// each key. Returns `true` for `Ok`.

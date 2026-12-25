@@ -153,7 +153,7 @@ pub open spec fn atom_key(v: Val) -> Option<Key> {
     }
 }
 
-/// Models crates/ferric-rules-core/src/rete.rs:2953 `values_join_eq`. Same-type atoms compare by content
+/// Models crates/ferric-rules-core/src/rete.rs:2982 `values_join_eq`. Same-type atoms compare by content
 /// (floats by bits), multifields element-wise (`Value::structural_eq`),
 /// `Void` is incomparable, and every other pair is unequal.
 pub open spec fn join_eq(a: Val, b: Val) -> Option<bool> {
@@ -1226,7 +1226,7 @@ pub struct Net {
     pub f2m: Map<int, Seq<int>>,
 }
 
-/// `evaluate_test(fact, test)` (crates/ferric-rules-core/src/alpha.rs:1106); its semantics are checked by
+/// `evaluate_test(fact, test)` (crates/ferric-rules-core/src/alpha.rs:1111); its semantics are checked by
 /// the Kani harnesses, here it is uninterpreted.
 pub uninterp spec fn passes(f: int, test: int) -> bool;
 
@@ -1281,7 +1281,7 @@ pub open spec fn child_count(net: Net, node: int) -> int {
     }
 }
 
-/// The child loop of `propagate` (crates/ferric-rules-core/src/alpha.rs:1044-1051) over the first `k`
+/// The child loop of `propagate` (crates/ferric-rules-core/src/alpha.rs:1049-1056) over the first `k`
 /// children of `node`.
 pub open spec fn propagate_children(net: Net, node: int, f: int, k: int) -> Seq<int>
     decreases net.nodes.len() - node, k,
@@ -1675,7 +1675,7 @@ pub proof fn lemma_propagate_children_includes(net: Net, node: int, f: int, k: i
     }
 }
 
-/// Declarative characterization of `propagate` (crates/ferric-rules-core/src/alpha.rs:1009): for a network built
+/// Declarative characterization of `propagate` (crates/ferric-rules-core/src/alpha.rs:1014): for a network built
 /// parent-first, the memories `propagate` accepts below `node` are exactly
 /// the memories reachable from `node` through nodes whose tests all pass.
 pub proof fn theorem_propagate_is_reachability(net: Net, node: int, f: int, m: int)
@@ -1923,8 +1923,8 @@ pub open spec fn binding_get(b: Seq<Option<Val>>, var: int) -> Option<Val> {
     }
 }
 
-/// One iteration of the loop of crates/ferric-rules-core/src/rete.rs:2706 `evaluate_join_fields` with
-/// `field = |slot| get_slot_value(fact, slot)` (crates/ferric-rules-core/src/rete.rs:2695
+/// One iteration of the loop of crates/ferric-rules-core/src/rete.rs:2729 `evaluate_join_fields` with
+/// `field = |slot| get_slot_value(fact, slot)` (crates/ferric-rules-core/src/rete.rs:2718
 /// `evaluate_join`).
 pub open spec fn test_passes(f: int, b: Seq<Option<Val>>, t: JoinTest) -> bool {
     match field(f, t.slot) {
@@ -1939,7 +1939,7 @@ pub open spec fn test_passes(f: int, b: Seq<Option<Val>>, t: JoinTest) -> bool {
     }
 }
 
-/// The loop of crates/ferric-rules-core/src/rete.rs:2706 `evaluate_join_fields` from test `i` on: the
+/// The loop of crates/ferric-rules-core/src/rete.rs:2729 `evaluate_join_fields` from test `i` on: the
 /// first failing test returns `false`.
 pub open spec fn evaluate_join_from(f: int, b: Seq<Option<Val>>, tests: Seq<JoinTest>, i: int) -> bool
     decreases tests.len() - i,
@@ -1957,7 +1957,7 @@ pub open spec fn evaluate_join(f: int, b: Seq<Option<Val>>, tests: Seq<JoinTest>
     evaluate_join_from(f, b, tests, 0)
 }
 
-/// The first item of crates/ferric-rules-core/src/rete.rs:2756 `indexable_tests(tests, None)`, the only
+/// The first item of crates/ferric-rules-core/src/rete.rs:2779 `indexable_tests(tests, None)`, the only
 /// one `collect_candidate_facts` consumes: the first plain `Equal` test, unless
 /// a test that can be an error comes before it.
 pub open spec fn first_indexable(tests: Seq<JoinTest>, i: int) -> Option<(int, int)>
@@ -1974,12 +1974,12 @@ pub open spec fn first_indexable(tests: Seq<JoinTest>, i: int) -> Option<(int, i
     }
 }
 
-/// crates/ferric-rules-core/src/rete.rs:2646 `INDEX_SCAN_THRESHOLD`.
+/// crates/ferric-rules-core/src/rete.rs:2669 `INDEX_SCAN_THRESHOLD`.
 pub open spec fn index_scan_threshold() -> int {
     16
 }
 
-/// The indexed branch of crates/ferric-rules-core/src/rete.rs:2648 `collect_candidate_facts`; `None`
+/// The indexed branch of crates/ferric-rules-core/src/rete.rs:2671 `collect_candidate_facts`; `None`
 /// means control falls through to the full scan.
 pub open spec fn indexed_candidates(
     m: AlphaMem,
@@ -2011,7 +2011,7 @@ pub open spec fn indexed_candidates(
     }
 }
 
-/// Models crates/ferric-rules-core/src/rete.rs:2648 `collect_candidate_facts` (with the index tests from
+/// Models crates/ferric-rules-core/src/rete.rs:2671 `collect_candidate_facts` (with the index tests from
 /// `indexable_tests(tests, None)`).
 pub open spec fn collect_candidate_facts(
     m: AlphaMem,
@@ -2087,8 +2087,8 @@ pub proof fn lemma_passing_fact_has_index_key(
     lemma_join_eq_implies_same_key(fact_value, binding_get(b, tests[j].var).unwrap());
 }
 
-/// Main theorem (crates/ferric-rules-core/src/rete.rs:1853 `left_activate`, crates/ferric-rules-core/src/rete.rs:1918
-/// `negative_left_activate`, crates/ferric-rules-core/src/rete.rs:2370 `exists_left_activate` and the
+/// Main theorem (crates/ferric-rules-core/src/rete.rs:1875 `left_activate`, crates/ferric-rules-core/src/rete.rs:1940
+/// `negative_left_activate`, crates/ferric-rules-core/src/rete.rs:2393 `exists_left_activate` and the
 /// snapshot validators all collect candidates with `collect_candidate_facts`
 /// and then keep the facts passing every join test): filtering the
 /// candidates by the join tests yields exactly the facts — in the same
@@ -2411,7 +2411,7 @@ pub uninterp spec fn split_value(f: int, split: int, logical: int) -> Option<Val
 /// The number of splits the search can visit for fact `f`.
 pub uninterp spec fn split_count(f: int) -> nat;
 
-/// One join test against a split (crates/ferric-rules-core/src/rete.rs:2706
+/// One join test against a split (crates/ferric-rules-core/src/rete.rs:2729
 /// `evaluate_join_fields` with `field = |slot| split.get(slot)`).
 pub open spec fn split_test_passes(f: int, split: int, b: Seq<Option<Val>>, t: JoinTest) -> bool {
     match split_value(f, split, t.slot) {
@@ -2444,7 +2444,7 @@ pub open spec fn split_join_from(
     }
 }
 
-/// `evaluate_pattern` with a plan (crates/ferric-rules-core/src/rete.rs:2776,
+/// `evaluate_pattern` with a plan (crates/ferric-rules-core/src/rete.rs:2799,
 /// via `any_split_matches`): some split passes every join test. Which
 /// splits the search visits and how it prunes them is abstracted to
 /// `split_count`; only the existence of a passing split matters here.
@@ -2452,7 +2452,7 @@ pub open spec fn pattern_matches(f: int, b: Seq<Option<Val>>, tests: Seq<JoinTes
     exists|split: int| 0 <= split < split_count(f) && #[trigger] split_join_from(f, split, b, tests, 0)
 }
 
-/// The first item of crates/ferric-rules-core/src/rete.rs:2756
+/// The first item of crates/ferric-rules-core/src/rete.rs:2779
 /// `indexable_tests(tests, Some(plan))`: the first `Equal` test whose
 /// logical field has a physical selector (`selector`, standing for
 /// `SequencePattern::physical_selector`), mapped to that selector. No test that
@@ -2536,7 +2536,7 @@ pub proof fn lemma_split_join_implies_each(
 }
 
 /// Candidate collection for a join with a sequence plan
-/// (crates/ferric-rules-core/src/rete.rs:1853 `left_activate` calls
+/// (crates/ferric-rules-core/src/rete.rs:1875 `left_activate` calls
 /// `collect_candidate_facts` with `indexable_tests(tests, plan)` and then
 /// keeps the facts some split of which passes every join test): if the
 /// physical selectors are sound, filtering the candidates by
