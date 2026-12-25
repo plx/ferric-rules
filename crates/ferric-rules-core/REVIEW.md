@@ -179,7 +179,9 @@ regressions, and they rarely show up in a small test.
   the native tests as well, and restoring a snapshot compares them with those of the
   node. A rule with other native tests therefore gets a join of its own, which changes
   the order of ties. `tests/shared_joins.rs` in the runtime lists conditions that CLIPS
-  shares or not; get new rows from `(watch compilations)` in CLIPS.
+  shares or not; get new rows from `(watch compilations)` in CLIPS. A key can hold long
+  expressions, and removing a rule can move all keys, so hashing one must not go
+  through these.
 - **Late nodes share what they copied.** The node of a rule that is added later has
   an order of its own for the matches that were there. It leads to the order that it
   was copied from (`LateOrder::copied`), also if that node has been removed. No node

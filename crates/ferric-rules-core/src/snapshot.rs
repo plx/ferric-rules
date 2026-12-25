@@ -3447,6 +3447,7 @@ impl crate::compiler::ReteCompiler {
                 covered,
                 matching: matching_key,
                 passing: passing_key,
+                ..
             } = key;
             work.spend(cached_tests.len())?;
             require!(

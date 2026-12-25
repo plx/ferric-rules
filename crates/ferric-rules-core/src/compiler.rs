@@ -269,20 +269,41 @@ pub(crate) struct NodeKey {
     pub(crate) matching: Option<TestKey>,
     /// The test CEs after a negated or existential condition.
     pub(crate) passing: Option<TestKey>,
+    /// The hash of `matching` and `passing`. These hold whole expressions, and all keys
+    /// are hashed again when a rule goes.
+    expressions: u64,
 }
 
 impl NodeKey {
-    /// All that has to be the same for two rules.
+    pub(crate) fn new(
+        parent: NodeId,
+        kind: NodeKind,
+        (tests, covered): (Vec<JoinTest>, bool),
+        matching: Option<TestKey>,
+        passing: Option<TestKey>,
+    ) -> Self {
+        let mut hasher = rustc_hash::FxHasher::default();
+        (&matching, &passing).hash(&mut hasher);
+        Self {
+            parent,
+            kind,
+            tests,
+            covered,
+            matching,
+            passing,
+            expressions: hasher.finish(),
+        }
+    }
+
+    /// All that has to be the same for two rules but the expressions.
     fn identity(&self) -> impl PartialEq + Hash + '_ {
         let compared = |test: &JoinTest| {
             let with = (!self.covered).then_some(test.beta_var);
             (test.alpha_slot, test.test_type, with)
         };
         let tests: SmallVec<[_; 4]> = self.tests.iter().map(compared).collect();
-        (
-            (self.parent, &self.kind, tests, self.covered),
-            (&self.matching, &self.passing),
-        )
+        let node = (self.parent, &self.kind, tests, self.covered);
+        (node, self.expressions)
     }
 }
 
@@ -300,20 +321,14 @@ impl<'de> serde::Deserialize<'de> for NodeKey {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let (parent, kind, (tests, covered, matching, passing)) =
             serde::Deserialize::deserialize(deserializer)?;
-        Ok(Self {
-            parent,
-            kind,
-            tests,
-            covered,
-            matching,
-            passing,
-        })
+        Ok(Self::new(parent, kind, (tests, covered), matching, passing))
     }
 }
 
 impl PartialEq for NodeKey {
     fn eq(&self, other: &Self) -> bool {
         self.identity() == other.identity()
+            && (&self.matching, &self.passing) == (&other.matching, &other.passing)
     }
 }
 
@@ -932,22 +947,27 @@ impl ReteCompiler {
                 false
             }
         });
-        self.shared_nodes = self
-            .shared_nodes
-            .drain()
-            .filter_map(|(mut key, mut nodes)| {
-                nodes.retain(|node| rete.beta.get_node(*node).is_some());
-                if nodes.is_empty() {
-                    return None;
-                }
-                if let NodeKind::Join(input) | NodeKind::Negative(input) | NodeKind::Exists(input) =
-                    &mut key.kind
-                {
-                    input.alpha_memory = mapping[input.alpha_memory.0 as usize].unwrap();
-                }
-                Some((key, nodes))
-            })
-            .collect();
+        self.shared_nodes.retain(|_, nodes| {
+            nodes.retain(|node| rete.beta.get_node(*node).is_some());
+            !nodes.is_empty()
+        });
+        // Only the numbers of alpha memories change in a key.
+        let moved = |(old, new): (usize, &Option<AlphaMemoryId>)| {
+            new.is_some_and(|memory| memory.0 as usize != old)
+        };
+        if !mapping.iter().enumerate().any(moved) {
+            return;
+        }
+        let keys =
+            HashMap::with_capacity_and_hasher(self.shared_nodes.len(), rustc_hash::FxBuildHasher);
+        for (mut key, nodes) in std::mem::replace(&mut self.shared_nodes, keys) {
+            if let NodeKind::Join(input) | NodeKind::Negative(input) | NodeKind::Exists(input) =
+                &mut key.kind
+            {
+                input.alpha_memory = mapping[input.alpha_memory.0 as usize].unwrap();
+            }
+            self.shared_nodes.insert(key, nodes);
+        }
     }
 
     /// Compile a rule into the rete network.
@@ -1716,14 +1736,7 @@ impl ReteCompiler {
         } else {
             None
         };
-        let key = NodeKey {
-            parent,
-            kind,
-            tests: tests.clone(),
-            covered,
-            matching,
-            passing,
-        };
+        let key = NodeKey::new(parent, kind, (tests.clone(), covered), matching, passing);
         let entry = PatternEntry::new(input.alpha_memory, input.pattern);
         let shared = self.shared_node(build, &key, pattern, &fields);
         let node = shared.unwrap_or_else(|| {
@@ -1872,14 +1885,14 @@ impl ReteCompiler {
         scope: &Scope,
     ) -> NodeId {
         build.note_tests(tests, scope);
-        let key = NodeKey {
+        let matching = build.test_key(tests, scope);
+        let key = NodeKey::new(
             parent,
-            kind: NodeKind::Predicate,
-            tests: Vec::new(),
-            covered: true,
-            matching: build.test_key(tests, scope),
-            passing: None,
-        };
+            NodeKind::Predicate,
+            (Vec::new(), true),
+            matching,
+            None,
+        );
         let tests = build.host_tests(tests, scope);
         let nodes = self.shared_nodes.entry(key).or_default();
         if let Some(&node) = nodes.first() {
@@ -1924,14 +1937,8 @@ impl ReteCompiler {
             let references = (!references.is_empty()).then(|| ExpressionKey::list(references));
             references.map(TestKey::Expression)
         };
-        let key = NodeKey {
-            parent,
-            kind: kind(bottom),
-            tests: Vec::new(),
-            covered: true,
-            matching,
-            passing: build.test_key(after, scope),
-        };
+        let passing = build.test_key(after, scope);
+        let key = NodeKey::new(parent, kind(bottom), (Vec::new(), true), matching, passing);
         let passing = build.host_tests(after, scope);
         let nodes = self.shared_nodes.entry(key).or_default();
         if let Some(&node) = nodes.first() {
@@ -2060,6 +2067,36 @@ mod tests {
         } else {
             panic!("Expected terminal node");
         }
+    }
+
+    /// All keys are hashed again when a rule goes, so that must not go through the test
+    /// CEs of the whole rule base.
+    #[test]
+    fn a_node_key_is_hashed_without_its_expressions() {
+        #[derive(Default)]
+        struct Counting(usize);
+        impl Hasher for Counting {
+            fn write(&mut self, bytes: &[u8]) {
+                self.0 += bytes.len();
+            }
+            fn finish(&self) -> u64 {
+                0
+            }
+        }
+        let key = |tokens: i64| {
+            let constant = |it| ExpressionToken::Constant(AtomKey::Integer(it));
+            let arguments = (0..tokens).map(|it| ExpressionKey::new(constant(it)));
+            let test = TestKey::Expression(ExpressionKey::call("or", arguments.collect()));
+            let tests = (Vec::new(), true);
+            NodeKey::new(NodeId(1), NodeKind::Predicate, tests, Some(test), None)
+        };
+        let bytes = |key: &NodeKey| {
+            let mut hasher = Counting::default();
+            key.hash(&mut hasher);
+            hasher.0
+        };
+        assert_eq!(bytes(&key(1)), bytes(&key(1000)));
+        assert!(key(9) == key(9) && key(9) != key(10));
     }
 
     #[test]
