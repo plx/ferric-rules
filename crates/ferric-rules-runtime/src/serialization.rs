@@ -2629,7 +2629,7 @@ mod tests {
             let twice = engine.find_facts("fixture-twice").unwrap()[0].0;
             engine.retract(twice).unwrap();
             engine.run(RunLimit::Unlimited).unwrap();
-            assert_eq!(engine.get_output("t"), Some("two\none\n"));
+            assert_eq!(engine.get_output("t"), Some("supported\ntwo\none\n"));
         }
     }
 

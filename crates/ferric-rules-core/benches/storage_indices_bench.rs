@@ -928,10 +928,10 @@ fn bench_beta_exists_memory_store_cycle(c: &mut Criterion) {
 
                     for &exists_memory_id in &exists_memory_ids {
                         if let Some(memory) = beta.get_exists_memory_mut(exists_memory_id) {
-                            black_box(memory.add_support(parent_token_id, fact_id));
+                            black_box(memory.add_support(parent_token_id, fact_id, 0));
                             memory.set_satisfied(parent_token_id, passthrough_token_id);
                             black_box(memory.remove_satisfied(parent_token_id));
-                            black_box(memory.remove_support(parent_token_id, fact_id));
+                            black_box(memory.remove_support(parent_token_id, fact_id, 0));
                         }
 
                         touched += beta
@@ -1010,6 +1010,7 @@ fn bench_exists_memory_outer_index_cycle(c: &mut Criterion) {
                     black_box(memory.add_support(
                         token_pool[idx % token_pool.len()],
                         fact_pool[idx % fact_pool.len()],
+                        0,
                     ));
                 }
 
@@ -1030,6 +1031,7 @@ fn bench_exists_memory_outer_index_cycle(c: &mut Criterion) {
                     black_box(memory.remove_support(
                         token_pool[idx % token_pool.len()],
                         fact_pool[idx % fact_pool.len()],
+                        0,
                     ));
                 }
 

@@ -577,6 +577,9 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
   also records the variables of its rule. A rule has one terminal only.
 - `NccMemory` tracks which result holds which partial match, by the variables that
   they agree on, and has other methods.
+- `ExistsMemory::add_support` and `remove_support` take a place in the chronology, like
+  `add_blocker` and `remove_blocker` of a `NegativeMemory`, and facts have to be added in
+  the order of their assertion.
 - `ValueRef::Shared` holds a `SharedValue`, which dereferences to the value and keeps its
   hash. Partial matches share large values of a fact, so the same one can be in several.
 - After decoding a `ReteNetwork`, call `ReteNetwork::restore_groups` before anything else.

@@ -53,7 +53,8 @@ pub(crate) const MAX_TOKEN_COUNTER: u64 = u64::MAX / 2;
 use std::collections::hash_map::Entry;
 
 use crate::comparison::TestOutcome;
-use crate::fact::{Fact, FactBase};
+use crate::fact::{Fact, FactBase, FactId};
+use crate::ordered_set::OrderedSet;
 use crate::symbol::SymbolTable;
 use crate::value::{AtomKey, FactAddress, Value};
 
@@ -2019,30 +2020,7 @@ impl ReteNetwork {
                             .blocked
                             .get(&parent)
                             .ok_or("incomplete negative blocker membership")?;
-                        require!(
-                            blockers.len() == matches.len(),
-                            "incomplete negative blocker membership"
-                        );
-                        // Left scans and later right assertions both retain
-                        // oldest-first supports. Reordering identical members
-                        // would change the primary blocker after restoration.
-                        let mut previous = None;
-                        for fact in blockers {
-                            work.step()?;
-                            require!(
-                                matches.contains(fact),
-                                "incomplete negative blocker membership"
-                            );
-                            let timestamp = facts
-                                .get(*fact)
-                                .ok_or("missing negative blocker")?
-                                .timestamp;
-                            require!(
-                                previous.map_or(true, |earlier| earlier < timestamp),
-                                "negative blocker supports are not in assertion order"
-                            );
-                            previous = Some(timestamp);
-                        }
+                        validate_listed_facts(blockers, &matches, facts, work)?;
                         require!(
                             !memory.unblocked.contains_key(&parent),
                             "blocked negative parent has pass-through"
@@ -2062,10 +2040,11 @@ impl ReteNetwork {
                         );
                     } else {
                         tracked.insert(parent);
-                        require!(
-                            memory.support.get(&parent) == Some(&matches),
-                            "incomplete exists support membership"
-                        );
+                        let supports = memory
+                            .support
+                            .get(&parent)
+                            .ok_or("incomplete exists support membership")?;
+                        validate_listed_facts(supports, &matches, facts, work)?;
                         let passthrough = memory
                             .satisfied
                             .get(&parent)
@@ -2094,10 +2073,6 @@ impl ReteNetwork {
                     .get_exists_memory(id)
                     .ok_or("missing exists memory")?;
                 require_eq!(tracked.len(), memory.support.len());
-                require!(
-                    memory.support_order.is_empty(),
-                    "exists memory with all supports has a chronology"
-                );
                 let output = self
                     .beta
                     .memory_id_for_node(node_id)
@@ -2573,13 +2548,10 @@ impl ReteNetwork {
                     .get_exists_memory(*exists_memory)
                     .ok_or("missing exists memory")?;
                 single(memory.support_count(parent))?;
-                require!(
-                    memory.support.contains_key(&parent)
-                        == memory.support_order.contains_key(&parent),
-                    "missing exists support chronology"
-                );
-                let mut facts = memory.support.get(&parent).into_iter().flatten().copied();
-                Ok((facts.next(), memory.get_passthrough(parent)))
+                Ok((
+                    memory.primary_support(parent),
+                    memory.get_passthrough(parent),
+                ))
             }
             _ => Ok((None, None)),
         }
@@ -2906,6 +2878,40 @@ impl ReteNetwork {
         }
         Ok(())
     }
+}
+
+/// Check the facts that a negative or exists memory lists for a partial match against
+/// those that match it. Left scans and later right assertions both retain
+/// oldest-first supports. Reordering identical members would change the primary
+/// one after restoration.
+fn validate_listed_facts(
+    listed: &OrderedSet<FactId>,
+    matches: &rustc_hash::FxHashSet<FactId>,
+    facts: &FactBase,
+    work: &mut Work,
+) -> Result<(), SnapshotValidationError> {
+    require!(
+        listed.len() == matches.len(),
+        "incomplete blocker or support membership"
+    );
+    let mut previous = None;
+    for fact in listed {
+        work.step()?;
+        require!(
+            matches.contains(fact),
+            "incomplete blocker or support membership"
+        );
+        let timestamp = facts
+            .get(*fact)
+            .ok_or("missing blocker or support")?
+            .timestamp;
+        require!(
+            previous.map_or(true, |earlier| earlier < timestamp),
+            "blockers or supports are not in assertion order"
+        );
+        previous = Some(timestamp);
+    }
+    Ok(())
 }
 
 /// What the runtime knows about a compiled rule.
@@ -3515,8 +3521,10 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_rejects_reordered_negative_supports_after_fact_slot_reuse() {
-        for activate_before_facts in [false, true] {
+    fn snapshot_rejects_reordered_supports_after_fact_slot_reuse() {
+        for (activate_before_facts, exists) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
             let mut symbols = SymbolTable::new();
             let relation = symbols
                 .intern_symbol("blocker", crate::StringEncoding::Ascii)
@@ -3527,17 +3535,18 @@ mod tests {
                 .alpha
                 .create_entry_node(AlphaEntryType::OrderedRelation(relation));
             let alpha = rete.alpha.create_memory(entry);
-            let (negative, _, memory) =
-                rete.beta
-                    .create_negative_node(rete.beta.root_id(), alpha, vec![]);
-            let terminal = rete.beta.create_terminal_node(
-                negative,
-                crate::RuleId(1),
-                crate::Salience::DEFAULT,
-            );
-            let priming = || {
-                crate::RulePriming::new(negative, terminal, crate::rete::UnmatchedFacts::default())
+            let root = rete.beta.root_id();
+            // Each is the first memory of its kind.
+            let node = if exists {
+                rete.beta.create_exists_node(root, alpha, vec![]).0
+            } else {
+                rete.beta.create_negative_node(root, alpha, vec![]).0
             };
+            let terminal =
+                rete.beta
+                    .create_terminal_node(node, crate::RuleId(1), crate::Salience::DEFAULT);
+            let priming =
+                || crate::RulePriming::new(node, terminal, crate::rete::UnmatchedFacts::default());
             if activate_before_facts {
                 rete.hostless(&facts).prime_rule(&priming());
             }
@@ -3557,27 +3566,28 @@ mod tests {
             rete.assert_fact(replacement, &facts.get(replacement).unwrap().fact, &facts);
             rete.validate_snapshot(&facts, &symbols).unwrap();
 
-            let negative_memory = rete.beta.get_neg_memory_mut(memory).unwrap();
-            let parent = *negative_memory.blocked.keys().next().unwrap();
+            let listed = if exists {
+                &mut rete.beta.exists_memories[0].support
+            } else {
+                &mut rete.beta.neg_memories[0].blocked
+            };
+            let supports = listed.values_mut().next().unwrap();
             assert_eq!(
-                negative_memory.blocked[&parent]
-                    .iter()
-                    .copied()
-                    .collect::<Vec<_>>(),
+                supports.iter().copied().collect::<Vec<_>>(),
                 vec![asserted[0], asserted[2], replacement]
             );
             let mut reordered = crate::ordered_set::OrderedSet::default();
             for id in [asserted[2], asserted[0], replacement] {
                 reordered.insert(id);
             }
-            negative_memory.blocked.insert(parent, reordered);
+            *supports = reordered;
             // Forward/reverse membership and block positions still agree, so
             // only snapshot validation can detect the forged primary support.
             rete.validate_consistency().unwrap();
             assert!(rete
                 .validate_snapshot(&facts, &symbols)
                 .unwrap_err()
-                .contains("negative blocker supports are not in assertion order"));
+                .contains("blockers or supports are not in assertion order"));
         }
     }
 

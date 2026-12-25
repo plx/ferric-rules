@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::{
     BetaNode, BoundField, MatchHost, NetworkDrive, NodeId, TestOutcome, TokenId, TokenStore,
 };
-use crate::ncc::{NccGroupKey, NccMemoryId};
+use crate::ncc::{NccGroupKey, NccMemory, NccMemoryId};
 use crate::token::TokenValues;
 
 /// What a partial match or a result has to agree on to concern one another.
@@ -26,11 +26,11 @@ pub(crate) fn group_key(
     values.collect()
 }
 
-/// A result that is gone and has left the partial matches it held.
+/// A result of the subnetwork of an NCC node.
 #[derive(Clone, Copy)]
-pub(super) struct NccRelease {
-    node: NodeId,
-    result: TokenId,
+pub(super) struct NccResult {
+    pub(super) node: NodeId,
+    pub(super) token: TokenId,
 }
 
 impl<H: MatchHost> NetworkDrive<H> {
@@ -188,25 +188,47 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
     }
 
-    /// Take a result that is about to be removed from the memory of an NCC node.
-    /// Returns what it releases if it held partial matches.
-    pub(super) fn withdraw_result(&mut self, node: NodeId, result: TokenId) -> Option<NccRelease> {
+    fn ncc_memory(&self, node: NodeId) -> Option<&NccMemory> {
         let BetaNode::Ncc { ncc_memory, .. } = self.beta.get_node(node)? else {
             return None;
         };
+        self.beta.get_ncc_memory(*ncc_memory)
+    }
+
+    /// Whether a result holds partial matches at its NCC node.
+    pub(super) fn holds_matches(&self, result: NccResult) -> bool {
+        let memory = self.ncc_memory(result.node);
+        memory.is_some_and(|memory| memory.is_holder(result.token))
+    }
+
+    /// Stop counting a result that is about to be removed.
+    pub(super) fn unlist_result(&mut self, result: NccResult) {
+        if self.partial_match_limit.is_some() {
+            // A late node may not have seen it yet.
+            let memory = self.ncc_memory(result.node);
+            let listed = memory.is_some_and(|memory| memory.has_result(result.token));
+            self.release_listed_facts(usize::from(listed));
+        }
+    }
+
+    /// Take a result out of the memory of its NCC node. Returns whether it held
+    /// partial matches, which are to be [settled](Self::settle_release).
+    pub(super) fn withdraw_result(&mut self, result: NccResult) -> bool {
+        let Some(BetaNode::Ncc { ncc_memory, .. }) = self.beta.get_node(result.node) else {
+            return false;
+        };
         let memory = *ncc_memory;
-        let memory = self.beta.get_ncc_memory_mut(memory)?;
-        // A late node may not have seen it yet.
-        let listed = memory.has_result(result);
-        let held = memory.remove_result(result);
-        self.release_listed_facts(usize::from(listed));
-        held.then_some(NccRelease { node, result })
+        let memory = self.beta.get_ncc_memory_mut(memory);
+        memory.is_some_and(|memory| memory.remove_result(result.token))
     }
 
     /// Let the next younger result of the group hold the partial matches that a
     /// removed one held, or settle them for good if there is none.
-    pub(super) fn settle_release(&mut self, release: NccRelease) {
-        let NccRelease { node, result } = release;
+    pub(super) fn settle_release(&mut self, result: NccResult) {
+        let NccResult {
+            node,
+            token: result,
+        } = result;
         let Some(BetaNode::Ncc {
             exists, ncc_memory, ..
         }) = self.beta.get_node(node)

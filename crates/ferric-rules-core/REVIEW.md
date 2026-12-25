@@ -114,8 +114,8 @@ regressions, and they rarely show up in a small test.
   It must also be covered by `validate_consistency`. Existing holders show the
   scale: agenda indexes, the terminals of the rules, beta variable indexes,
   `late_orders`, token births and entries,
-  negative/exists maps (with `block_order`) and the parents, groups and holding
-  results of NCC memories.
+  negative/exists maps (with `block_order` and `support_order`) and the parents,
+  groups and holding results of NCC memories.
 - **Snapshot state is untrusted input** (`snapshot.rs`).
   - A new field that is not derived, marked `serde(skip)` or given a silent
     `serde(default)`, loses data on restore.

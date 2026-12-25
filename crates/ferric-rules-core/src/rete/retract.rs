@@ -6,30 +6,39 @@
 //! of them blocks or supports is settled when its turn comes (`retract.c`). Here all
 //! of them are removed at once and what they held is settled afterwards, in the
 //! order of these turns. That is the same because CLIPS ignores a partial match
-//! that waits for its removal.
+//! that waits for its removal. What is settled can also take a partial match that these
+//! extend, and then their turns come at once ([`PendingReleases`]).
 
 use std::cmp::Reverse;
 
+use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
 
 use super::copies::{ChildPlaces, CopyTime};
-use super::ncc::NccRelease;
+use super::ncc::NccResult;
 use super::{
     ferric_span, Activation, BetaNode, Fact, FactEntry, FactId, MatchHost, NetworkDrive, NodeId,
-    Place, Timestamp, TokenId,
+    Place, Timestamp, Token, TokenId,
 };
 
 /// What a retraction releases.
 pub(super) enum Transition {
     Negative(NodeId, TokenId),
-    Ncc(NccRelease),
+    Ncc(NccResult),
     Exists(NodeId, TokenId),
 }
 
 /// The turn of a transition: first the last match of the fact, then for each match
-/// what its partial matches hold and then what it holds itself, the newest first.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct TransitionKey(Reverse<MatchTurn>, u8, SmallVec<[CopyTime; 2]>);
+/// what its partial matches hold and then what it holds itself, the newest first. A
+/// turn that takes place during another one starts with the times of that one.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct TransitionKey(Reverse<MatchTurn>, Holder, SmallVec<[CopyTime; 2]>);
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Holder {
+    PartialMatch,
+    Match,
+}
 
 /// Orders the matches of a fact by when they were found: first by the
 /// installation of the rule that did not have the pattern before.
@@ -37,11 +46,34 @@ pub(super) type MatchTurn = (u32, Place);
 
 impl TransitionKey {
     /// The turn of what a match of the fact blocks or supports since `order`.
-    pub(super) fn block(found: MatchTurn, kind: u8, order: u64) -> Self {
+    pub(super) fn block(found: MatchTurn, order: u64) -> Self {
         let time = (Reverse(order), (false, 0));
-        Self(Reverse(found), kind, smallvec::smallvec![time])
+        Self(Reverse(found), Holder::Match, smallvec::smallvec![time])
     }
 }
+
+/// A fact that goes. Without its timestamp, all patterns count as older.
+#[derive(Clone, Copy)]
+struct Retracted<'f> {
+    id: FactId,
+    fact: &'f Fact,
+    timestamp: Option<Timestamp>,
+}
+
+/// The turns of the results that a retraction takes, as far as they have been asked for.
+#[derive(Default)]
+struct ResultTurns {
+    places: ChildPlaces,
+    /// By result and the partner node that it has entered.
+    known: HashMap<(TokenId, NodeId), TransitionKey>,
+    /// The place of each partial match among those that a result releases at a node.
+    released: HashMap<(NodeId, TokenId), HashMap<TokenId, u64>>,
+}
+
+/// What the results that a retracted fact takes with it have yet to release, by each
+/// partial match that has passed a negated or existential condition, does not have the
+/// fact itself and is part of the result. Each comes with its turns from there on.
+pub(super) type PendingReleases = HashMap<TokenId, Vec<(SmallVec<[CopyTime; 2]>, NccResult)>>;
 
 impl<H: MatchHost> NetworkDrive<H> {
     /// Retract a fact that the host has just removed from its facts.
@@ -93,7 +125,11 @@ impl<H: MatchHost> NetworkDrive<H> {
         self.fact_values.remove(fact_id);
 
         let mut transitions = Vec::new();
-        let releases = self.withdraw_results(&removed);
+        let mut releases = self.results_among(&removed);
+        releases.retain(|&(result, _)| {
+            self.unlist_result(result);
+            self.withdraw_result(result)
+        });
         self.collect_match_retractions(
             fact_id,
             fact,
@@ -102,14 +138,20 @@ impl<H: MatchHost> NetworkDrive<H> {
             &mut transitions,
         );
         let single = releases.len() + transitions.len() < 2;
-        let mut places = ChildPlaces::default();
-        for (result, partner, release) in releases {
+        let mut turns = ResultTurns::default();
+        let retracted = Retracted {
+            id: fact_id,
+            fact,
+            timestamp,
+        };
+        for (result, partner) in releases {
             let key = if single {
-                TransitionKey::block(MatchTurn::default(), 0, 0)
+                TransitionKey::block(MatchTurn::default(), 0)
             } else {
-                self.result_turn(result, partner, (fact_id, timestamp), &mut places)
+                self.expect_release(result, partner, fact_id, &mut turns.places);
+                self.result_turn(result.token, partner, retracted, &mut turns)
             };
-            transitions.push((key, Transition::Ncc(release)));
+            transitions.push((key, Transition::Ncc(result)));
         }
         transitions.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
 
@@ -121,7 +163,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 Transition::Negative(node, parent) => {
                     self.apply_negative_retraction(node, parent, fact_id);
                 }
-                Transition::Ncc(release) => self.settle_release(release),
+                Transition::Ncc(result) => self.settle_release(result),
                 Transition::Exists(node, parent) => {
                     self.apply_exists_retraction(node, parent, fact_id);
                 }
@@ -136,20 +178,74 @@ impl<H: MatchHost> NetworkDrive<H> {
     pub(super) fn retract_token_cascade(&mut self, token_id: TokenId) {
         let mut removed = Vec::new();
         self.token_store.collect_subtree(token_id, &mut removed);
-        let mut releases = self.withdraw_results(&removed);
-        if releases.len() > 1 {
-            let mut places = ChildPlaces::default();
-            let above = self
-                .token_store
-                .get(token_id)
-                .and_then(|token| token.parent);
-            releases.sort_by_cached_key(|&(result, partner, _)| {
-                self.turns_below(above, result, partner, &mut places)
-            });
+        let results = self.results_among(&removed);
+        let pending = self.pending_releases.remove(&token_id).unwrap_or_default();
+        // Nothing depends on the order if no result holds anything.
+        let ordered = results.len() + pending.len() > 1
+            && (!pending.is_empty()
+                || results
+                    .iter()
+                    .any(|&(result, _)| self.holds_matches(result)));
+        let mut places = ChildPlaces::default();
+        let token = self.token_store.get(token_id);
+        let above = token.and_then(|token| token.parent);
+        let with_turns = results.into_iter().map(|(result, partner)| {
+            let turns = if ordered {
+                self.turns_below(above, result.token, partner, &mut places)
+            } else {
+                SmallVec::new()
+            };
+            (turns, result)
+        });
+        let mut results: Vec<_> = with_turns.collect();
+        for &(_, result) in &results {
+            self.unlist_result(result);
         }
+        results.extend(pending);
+        results.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
         self.remove_tokens(removed, &mut Vec::new());
-        for (_, _, release) in releases {
-            self.settle_release(release);
+        // Unlike results with a retracted fact, one of these can hold what another one
+        // releases, until its own turn comes.
+        for (_, result) in results {
+            self.withdraw_result(result);
+            self.settle_release(result);
+        }
+    }
+
+    /// Remember what a result of a retracted fact releases for the case that a partial
+    /// match before the fact goes first.
+    fn expect_release(
+        &mut self,
+        result: NccResult,
+        partner: NodeId,
+        fact_id: FactId,
+        places: &mut ChildPlaces,
+    ) {
+        let mut chain = SmallVec::<[(TokenId, NodeId, bool); 8]>::new();
+        let mut before = 0;
+        let mut entered = partner;
+        let mut current = Some(result.token);
+        while let Some((id, token)) = current.and_then(|id| Some((id, self.token_store.get(id)?))) {
+            let passed = matches!(
+                self.beta.get_node(token.owner_node),
+                Some(BetaNode::Ncc { .. } | BetaNode::Exists { .. })
+            );
+            chain.push((id, entered, passed));
+            if token.fact == Some(fact_id) {
+                before = chain.len();
+            }
+            entered = token.owner_node;
+            current = token.parent;
+        }
+        for index in before..chain.len() {
+            let (above, _, passed) = chain[index];
+            if passed {
+                let turns = chain[..=index].iter().rev();
+                let turns = turns.map(|&(id, entered, _)| self.copy_time(id, entered, places));
+                let turns = turns.collect();
+                let pending = self.pending_releases.entry(above).or_default();
+                pending.push((turns, result));
+            }
         }
     }
 
@@ -176,66 +272,130 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
     }
 
-    /// Take tokens that are about to be removed from the NCC nodes which they are
-    /// results of. Returns what those that held something release, with the result
-    /// and the partner node that it has entered.
-    fn withdraw_results(&mut self, tokens: &[TokenId]) -> Vec<(TokenId, NodeId, NccRelease)> {
-        let mut releases = Vec::new();
+    /// The subnetwork results among some tokens, with the partner node that each has
+    /// entered.
+    fn results_among(&self, tokens: &[TokenId]) -> Vec<(NccResult, NodeId)> {
+        let mut results = Vec::new();
         if self.beta.ncc_memories.is_empty() {
-            return releases;
+            return results;
         }
-        for &result in tokens {
-            let Some(children) = self
-                .token_store
-                .get(result)
-                .and_then(|token| self.beta.get_node(token.owner_node))
-                .and_then(BetaNode::child_nodes)
-                .cloned()
-            else {
-                continue;
-            };
-            for &child in children.iter() {
-                let Some(BetaNode::NccPartner { ncc_node, .. }) = self.beta.get_node(child) else {
-                    continue;
-                };
-                let release = self.withdraw_result(*ncc_node, result);
-                releases.extend(release.map(|release| (result, child, release)));
+        for &token in tokens {
+            let owner = self.token_store.get(token).map(|token| token.owner_node);
+            let owner = owner.and_then(|owner| self.beta.get_node(owner));
+            let children = owner.and_then(BetaNode::child_nodes);
+            for &partner in children.into_iter().flat_map(|children| children.iter()) {
+                if let Some(&BetaNode::NccPartner { ncc_node: node, .. }) =
+                    self.beta.get_node(partner)
+                {
+                    results.push((NccResult { node, token }, partner));
+                }
             }
         }
-        releases
+        results
     }
 
-    /// The turn of a subnetwork result that a retracted fact takes with it.
+    /// The turn of a subnetwork result that a retracted fact takes with it. It goes with
+    /// the last match of the fact that it contains, unless an existential condition in it
+    /// has lost its support by then.
     fn result_turn(
         &self,
         result: TokenId,
         partner: NodeId,
-        (fact_id, timestamp): (FactId, Option<Timestamp>),
-        places: &mut ChildPlaces,
+        retracted: Retracted<'_>,
+        turns: &mut ResultTurns,
     ) -> TransitionKey {
-        // The result goes with the last match of the fact that it contains.
-        let mut last: Option<(MatchTurn, Option<TokenId>)> = None;
+        if let Some(known) = turns.known.get(&(result, partner)) {
+            return known.clone();
+        }
+        let mut first: Option<TransitionKey> = None;
+        let mut below = SmallVec::<[CopyTime; 4]>::new();
+        let mut entered = partner;
         let mut current = Some(result);
         while let Some((id, token)) = current.and_then(|id| Some((id, self.token_store.get(id)?))) {
-            if token.fact == Some(fact_id) {
-                if let Some(BetaNode::Join {
-                    pattern, sequence, ..
-                }) = self.beta.get_node(token.owner_node)
-                {
-                    let lengths = self.token_store.match_lengths(id).unwrap_or_default();
-                    let place = self.match_place(*pattern, sequence.as_deref(), lengths);
-                    let pattern = self.beta.patterns.node(*pattern);
-                    let found = (pattern.installation_for(timestamp), place);
-                    if last.as_ref().map_or(true, |(other, _)| found > *other) {
-                        last = Some((found, token.parent));
-                    }
-                }
+            below.push(self.copy_time(id, entered, &mut turns.places));
+            let turn = if token.fact == Some(retracted.id) {
+                let turn = self.match_turn(token.owner_node, id, retracted);
+                Some(TransitionKey(
+                    Reverse(turn),
+                    Holder::PartialMatch,
+                    SmallVec::new(),
+                ))
+            } else {
+                self.support_turn(token, retracted, turns)
+            };
+            if let Some(mut turn) = turn {
+                turn.2.extend(below.iter().rev().copied());
+                first = Some(first.map_or(turn.clone(), |first| first.min(turn)));
             }
+            entered = token.owner_node;
             current = token.parent;
         }
-        let (found, above) = last.unwrap_or_default();
-        let turns = self.turns_below(above, result, partner, places);
-        TransitionKey(Reverse(found), 0, turns)
+        let first = first.unwrap_or_else(|| TransitionKey::block(MatchTurn::default(), 0));
+        turns.known.insert((result, partner), first.clone());
+        first
+    }
+
+    /// The turn of the match of a retracted fact in a token of a join.
+    fn match_turn(&self, join: NodeId, token: TokenId, retracted: Retracted<'_>) -> MatchTurn {
+        let Some(BetaNode::Join {
+            pattern, sequence, ..
+        }) = self.beta.get_node(join)
+        else {
+            return MatchTurn::default();
+        };
+        let lengths = self.token_store.match_lengths(token).unwrap_or_default();
+        let place = self.match_place(*pattern, sequence.as_deref(), lengths);
+        let pattern = self.beta.patterns.node(*pattern);
+        (pattern.installation_for(retracted.timestamp), place)
+    }
+
+    /// When the support of a token goes that has passed an existential condition, if the
+    /// retraction leaves none.
+    fn support_turn(
+        &self,
+        token: &Token,
+        retracted: Retracted<'_>,
+        turns: &mut ResultTurns,
+    ) -> Option<TransitionKey> {
+        let node = token.owner_node;
+        let parent = token.parent?;
+        match self.beta.get_node(node)? {
+            BetaNode::Exists {
+                exists_memory,
+                pattern,
+                ..
+            } => {
+                let memory = self.beta.get_exists_memory(*exists_memory)?;
+                if memory.primary_support(parent) != Some(retracted.id)
+                    || memory.support_count(parent) > 1
+                    || self.can_search_next(node, parent)
+                {
+                    return None;
+                }
+                let place = self.first_match_place(node, parent, retracted.fact);
+                let pattern = self.beta.patterns.node(*pattern);
+                let found = (pattern.installation_for(retracted.timestamp), place);
+                Some(TransitionKey::block(found, memory.support_order(parent)?))
+            }
+            BetaNode::Ncc {
+                exists: true,
+                partner,
+                ncc_memory,
+                ..
+            } => {
+                let memory = self.beta.get_ncc_memory(*ncc_memory)?;
+                let holder = memory.released_by(parent)?;
+                let mut turn = self.result_turn(holder, *partner, retracted, turns);
+                let released = turns
+                    .released
+                    .entry((node, holder))
+                    .or_insert_with(|| memory.releases(holder).zip(0..).collect());
+                let place = released.get(&parent).copied().unwrap_or_default();
+                turn.2.push((Reverse(0), (false, place)));
+                Some(turn)
+            }
+            _ => None,
+        }
     }
 
     /// The turns of the partial matches from the one below `above` to the result

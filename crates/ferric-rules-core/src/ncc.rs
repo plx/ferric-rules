@@ -143,6 +143,10 @@ impl HeldTokens {
         self.earlier.iter().rev().chain(&self.later).copied()
     }
 
+    fn contains(&self, parent: TokenId) -> bool {
+        self.later.contains(&parent) || self.earlier.contains(&parent)
+    }
+
     pub(crate) fn push(&mut self, parent: TokenId) {
         self.later.insert(parent);
     }
@@ -418,6 +422,29 @@ impl NccMemory {
         self.gone.remove(&result);
         self.forget_result(id, result);
         None
+    }
+
+    /// Whether a result holds parent tokens.
+    pub(crate) fn is_holder(&self, result: TokenId) -> bool {
+        self.held.contains_key(&result)
+    }
+
+    /// The result that holds a parent token, if it is gone and no other one can take over
+    /// from it.
+    pub(crate) fn released_by(&self, parent: TokenId) -> Option<TokenId> {
+        let group = self.group_of_parent(parent)?;
+        let mut results = group.results.iter().copied();
+        let holds = |result: &TokenId| self.held.get(result).is_some_and(|it| it.contains(parent));
+        let holder = results.find(holds)?;
+        let released =
+            self.gone.contains(&holder) && group.next_result(Some(holder), &self.gone).is_none();
+        released.then_some(holder)
+    }
+
+    /// The parent tokens that a result holds, in the order in which it releases them.
+    pub(crate) fn releases(&self, result: TokenId) -> impl Iterator<Item = TokenId> + '_ {
+        let held = self.held.get(&result);
+        held.into_iter().flat_map(|held| held.iter().rev())
     }
 
     /// Record the token that passes a parent token on.

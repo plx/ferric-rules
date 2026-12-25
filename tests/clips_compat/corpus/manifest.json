@@ -20703,6 +20703,58 @@
         "(printout t \"f 1 is gone\" crlf)",
         "(run)"
       ]
+    },
+    {
+      "path": "patterns/479_exists_loses_support_in_turn.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "ncc",
+        "retract",
+        "activation-order"
+      ],
+      "commands": [
+        "(retract 1)",
+        "(printout t \"b 1 is gone\" crlf)",
+        "(run)",
+        "(retract 2)",
+        "(printout t \"b 2 is gone\" crlf)",
+        "(run)",
+        "(retract 8)",
+        "(printout t \"f 1 is gone\" crlf)",
+        "(run)",
+        "(retract 11)",
+        "(printout t \"f 2 is gone\" crlf)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/479_group_result_loses_its_support_first.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "ncc",
+        "retract",
+        "shared-beta",
+        "activation-order"
+      ],
+      "commands": [
+        "(retract 1)",
+        "(printout t \"b is gone\" crlf)",
+        "(run)",
+        "(retract 4)",
+        "(printout t \"d is gone\" crlf)",
+        "(run)",
+        "(retract 8)",
+        "(retract 9)",
+        "(printout t \"g is gone\" crlf)",
+        "(run)",
+        "(retract 11)",
+        "(printout t \"j is gone\" crlf)",
+        "(run)"
+      ]
     }
   ]
 }

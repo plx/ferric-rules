@@ -236,6 +236,24 @@ impl<H: MatchHost> NetworkDrive<H> {
         found.is_some()
     }
 
+    /// Whether there are facts among which [`Self::search_next`] can find one. Only the
+    /// comparisons count, as the host may not be asked twice.
+    pub(super) fn can_search_next(&self, node_id: NodeId, parent: TokenId) -> bool {
+        let entry = self
+            .search_node(node_id)
+            .zip(self.beta.pattern_entry(node_id));
+        let Some((_, (_, memory))) = entry else {
+            return false;
+        };
+        let mut withdrawals = self.withdrawing.iter();
+        let withdrawal = withdrawals.find(|withdrawal| withdrawal.memory == memory);
+        let candidates = withdrawal.and_then(|it| self.candidates(node_id, parent, Some(it)));
+        candidates.is_some_and(|mut candidates| {
+            self.next_candidate(node_id, parent, &mut candidates)
+                .is_some()
+        })
+    }
+
     /// The facts that may match a partial match. After the retraction of the one
     /// that decided, only later facts are left.
     pub(super) fn candidates(

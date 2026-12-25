@@ -36,7 +36,7 @@ use install::Installation;
 pub use install::RulePriming;
 pub(crate) use install::UnmatchedFacts;
 pub(crate) use ncc::group_key;
-use retract::{Transition, TransitionKey};
+use retract::{PendingReleases, Transition, TransitionKey};
 
 use crate::agenda::{Activation, ActivationId, ActivationSeq, Agenda, RecencyTag};
 use crate::alpha::{
@@ -1016,6 +1016,7 @@ pub struct NetworkDrive<H: MatchHost> {
     /// What partial matches have found in place of the match that was retracted.
     replacing: Replacing,
     last_matches: LastMatches,
+    pending_releases: PendingReleases,
 }
 
 impl<H: MatchHost> Deref for NetworkDrive<H> {
@@ -1044,6 +1045,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             installing: None,
             replacing: Replacing::default(),
             last_matches: None,
+            pending_releases: PendingReleases::default(),
         }
     }
 
@@ -1984,10 +1986,9 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
     }
 
-    /// Remove nonprimary blockers immediately and capture the place and the
-    /// chronology of primary links before any migration or unblock changes
-    /// their positions. Exists supports are only collected: withdrawing the last
-    /// one at its own place is what CLIPS does.
+    /// Remove nonprimary blockers and supports immediately and capture the place and
+    /// the chronology of primary links before any migration or unblock changes
+    /// their positions.
     fn collect_match_retractions(
         &mut self,
         fact_id: FactId,
@@ -2027,7 +2028,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                                     .block_order(parent)
                                     .expect("blocked parent has chronology");
                                 transitions.push((
-                                    TransitionKey::block(place(self, node, parent), 1, order),
+                                    TransitionKey::block(place(self, node, parent), order),
                                     Transition::Negative(node, parent),
                                 ));
                             } else {
@@ -2038,18 +2039,26 @@ impl<H: MatchHost> NetworkDrive<H> {
                         }
                     }
                     Some(BetaNode::Exists { exists_memory, .. }) => {
-                        let Some(memory) = self.beta.get_exists_memory(*exists_memory) else {
+                        let memory_id = *exists_memory;
+                        let Some(memory) = self.beta.get_exists_memory(memory_id) else {
                             continue;
                         };
                         for parent in memory.parents_supported_by(fact_id) {
-                            // The one match that a search has found is on the
-                            // same list as those that block.
-                            let (kind, order) =
-                                memory.support_order(parent).map_or((2, 0), |it| (1, it));
-                            transitions.push((
-                                TransitionKey::block(place(self, node, parent), kind, order),
-                                Transition::Exists(node, parent),
-                            ));
+                            let Some(memory) = self.beta.get_exists_memory_mut(memory_id) else {
+                                continue;
+                            };
+                            if memory.primary_support(parent) == Some(fact_id) {
+                                let order = memory
+                                    .support_order(parent)
+                                    .expect("supported parent has chronology");
+                                transitions.push((
+                                    TransitionKey::block(place(self, node, parent), order),
+                                    Transition::Exists(node, parent),
+                                ));
+                            } else {
+                                memory.remove_support(parent, fact_id, 0);
+                                self.release_listed_facts(1);
+                            }
                         }
                     }
                     _ => {}
@@ -2314,13 +2323,13 @@ impl<H: MatchHost> NetworkDrive<H> {
         }) {
             return;
         }
-        if let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) {
-            for &fact_id in &supporting_facts {
-                exists_mem.add_support(parent_token_id, fact_id);
-            }
-        }
-
         if !supporting_facts.is_empty() {
+            let order = self.allocate_block_order();
+            if let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) {
+                for fact_id in supporting_facts {
+                    exists_mem.add_support(parent_token_id, fact_id, order);
+                }
+            }
             // Has support → satisfied. Create pass-through token and propagate.
             self.pass_on(exists_node_id, parent_token_id);
         }
@@ -2345,11 +2354,20 @@ impl<H: MatchHost> NetworkDrive<H> {
         {
             return;
         }
+        let supported = self
+            .beta
+            .get_exists_memory(exists_memory_id)
+            .is_some_and(|memory| memory.support_count(parent_token_id) > 0);
+        let order = if supported {
+            0
+        } else {
+            self.allocate_block_order()
+        };
         let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) else {
             return;
         };
         let old_count = exists_mem.support_count(parent_token_id);
-        let new_count = exists_mem.add_support(parent_token_id, fact_id);
+        let new_count = exists_mem.add_support(parent_token_id, fact_id, order);
         if old_count > 0 || new_count == 0 {
             return;
         }
@@ -2374,10 +2392,11 @@ impl<H: MatchHost> NetworkDrive<H> {
         if self.search_next(exists_node_id, parent_token_id, fact_id) {
             return;
         }
+        let order = self.allocate_block_order();
         let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) else {
             return;
         };
-        let (new_count, was_removed) = exists_mem.remove_support(parent_token_id, fact_id);
+        let (new_count, was_removed) = exists_mem.remove_support(parent_token_id, fact_id, order);
         if !was_removed {
             return;
         }

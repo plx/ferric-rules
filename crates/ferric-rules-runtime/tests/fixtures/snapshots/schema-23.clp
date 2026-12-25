@@ -222,3 +222,5 @@
   (not (and (fixture-twice-go) (fixture-twice ?))) => (printout t "one" crlf))
 (defrule fixture-twice-two
   (not (and (fixture-twice-go) (fixture-twice ?) (fixture-twice ?))) => (printout t "two" crlf))
+(defrule fixture-twice-supported
+  (not (and (fixture-twice-go) (exists (fixture-twice ?)))) => (printout t "supported" crlf))

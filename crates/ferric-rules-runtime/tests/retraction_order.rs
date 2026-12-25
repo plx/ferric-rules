@@ -148,3 +148,103 @@ fn copies_of_a_late_rule_take_turns() {
         check(&[(&program(first, second), "late1 late2 ")]);
     }
 }
+
+/// A fact supports `exists` conditions of several rules, or also blocks a `not`. CLIPS
+/// links each partial match to its first support, and goes through these links.
+#[test]
+fn an_exists_loses_its_support_in_turn() {
+    check(&[
+        (
+            r#"(defrule one (not (and (c ?) (exists (b ?)))) => (printout t "one "));
+               (defrule two (not (and (a ?) (exists (b ?)))) => (printout t "two "));
+               (assert (b 1)); (assert (b 2)); (assert (a 1)); (assert (c 2));
+               (retract 1); (retract 2); (run)"#,
+            "one two ",
+        ),
+        (
+            r#"(defrule one (not (and (exists (a ?)))) => (printout t "one "));
+               (defrule two (go) (not (and (b ?) (exists (a ?)))) => (printout t "two "));
+               (assert (b 2)); (assert (a 2)); (assert (go)); (retract 2); (run)"#,
+            "one two ",
+        ),
+        // The support moves on to the next fact, and with it the turn. One matches both
+        // conditions, so the rule does not fire again.
+        (
+            r#"(defrule one (not (and (exists (b ?)) (not (b ?)))) => (printout t "one "));
+               (assert (b 1)); (assert (b 2)); (retract 1); (run); (retract 2); (run)"#,
+            "one ",
+        ),
+        (
+            r#"(defrule one (k ?x) (not (and (a ?x) (exists (b ?)))) => (printout t "one" ?x " "));
+               (assert (k 1)); (assert (k 2)); (assert (k 3)); (assert (b 1)); (assert (a 3));
+               (assert (a 1)); (assert (b 2)); (assert (a 2)); (run); (retract 4); (run);
+               (retract 7); (run)"#,
+            "one2 one1 one3 ",
+        ),
+    ]);
+}
+
+/// A result can go before the turn of its own match of the fact comes, because a condition
+/// in it loses its support or is blocked.
+#[test]
+fn a_result_goes_with_what_it_rests_on() {
+    check(&[
+        // The match of a later pattern supports an `exists` in the result.
+        (
+            r#"(defrule one (exists (and (not (b ?)) (exists (a ?)))) => (printout t "one "));
+               (defrule two (not (and (c ?y) (b ?y) (exists (b ?x)))) => (printout t "two "));
+               (assert (b 1)); (assert (c 1)); (assert (a 2)); (retract 1); (run)"#,
+            "one two ",
+        ),
+        (
+            r#"(assert (c 1));
+               (defrule one (exists (and (not (and (b ?x) (not (c ?x)) (c ?))))) =>
+                 (printout t "one "));
+               (defrule two (not (and (c ?y) (exists (c ?y)))) => (printout t "two "));
+               (assert (b 2)); (retract 1); (run)"#,
+            "one two ",
+        ),
+        // The last result of a group in it goes first.
+        (
+            r#"(assert (c 1));
+               (defrule one (not (and (c ?) (exists (and (exists (a ?)) (c ?))))) =>
+                 (printout t "one "));
+               (defrule two (not (and (exists (c ?)) (exists (and (c ?) (a ?))))) =>
+                 (printout t "two "));
+               (assert (a 2)); (retract 1); (run)"#,
+            "two one ",
+        ),
+        (
+            r#"(defrule one
+                 (not (and (exists (b ?)) (c ?) (exists (and (b ?) (exists (c ?)) (c ?)))
+                   (not (and (exists (a ?)) (not (a ?)))))) => (printout t "one "));
+               (defrule two (not (and (b ?) (c ?) (exists (b ?)))) => (printout t "two "));
+               (assert (b 1)); (assert (c 1)); (assert (b 2)); (retract 1); (retract 2); (run)"#,
+            "two one ",
+        ),
+        // A result blocks what the match of the fact extends.
+        (
+            r#"(assert (go)); (assert (b 1));
+               (defrule one (go) (not (and (exists (and (a ?) (b ?))) (a ?))) =>
+                 (printout t "one "));
+               (defrule two (go) (not (and (a ?) (exists (and (c ?))) (not (and (not (a ?)))))) =>
+                 (printout t "two "));
+               (assert (a 1)); (assert (a 2)); (assert (c 2)); (retract 3); (retract 4); (run)"#,
+            "two one ",
+        ),
+    ]);
+}
+
+/// What extends a partial match goes in turn. Until then, a result among it can hold what
+/// another one has released.
+#[test]
+fn a_result_holds_matches_until_its_turn() {
+    check(&[(
+        r#"(defrule one (go) (not (and (exists (a ?)) (c ?) (not (and (not (c ?)))))) =>
+             (printout t "one "));
+           (defrule two (go) (not (and (exists (a ?)) (c ?) (exists (and (not (a ?)))))) =>
+             (printout t "two "));
+           (assert (go)); (assert (a 1)); (assert (c 1)); (assert (c 2)); (retract 2); (run)"#,
+        "two one ",
+    )]);
+}
