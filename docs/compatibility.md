@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1885
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1887
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -507,14 +507,19 @@ or a division by zero, has the effects that it has in CLIPS (`patterns/445_*`,
   error runs only if its body is a single action (`generics/530_*`). No other
   function or method starts there. A loop or query that starts there gets as far as
   its first condition, and `progn$` as far as its first action. `printout` writes
-  nothing more. An `expand$` whose operand is no multifield ends this state if the
-  call around it does not evaluate the argument, as in `(and FALSE (expand$ (f a)))`.
-  Then everything goes on as if there had been no error. A `run` or `clear` there does
-  nothing, and neither does a `reset` in a rule or callable. An `assert` of several
-  facts stops after the first with an error. An asserted fact stays, a retracted one is
-  gone, and the next `run()` goes on with the agenda. A reset stops after the fact that
-  it asserted; `reset()` succeeds, and the facts that would have followed are missing.
-  Building a rule with `build` is the exception: the actions go on.
+  nothing more, and neither do `facts`, `rules` and `agenda`, except that a listing of
+  all modules has the headings up to the first module with an item (`io/530_*`). CLIPS
+  also leaves that module, or the one that the listing names, as the current one for the
+  rest of the action; Ferric does not. `read` and `readline` give the STRING
+  `"*** READ ERROR ***"`, and `load` defines nothing. An `expand$` whose operand is no
+  multifield ends this state if the call around it does not evaluate the argument, as in
+  `(and FALSE (expand$ (f a)))`. Then everything goes on as if there had been no error.
+  A `run` or `clear` there does nothing, and neither does a `reset` in a rule or
+  callable. An `assert` of several facts stops after the first with an error. An
+  asserted fact stays, a retracted one is gone, and the next `run()` goes on with the
+  agenda. A reset stops after the fact that it asserted; `reset()` succeeds, and the
+  facts that would have followed are missing. Building a rule with `build` is the
+  exception: the actions go on.
 - In the rest of the assertion, retraction or reset, comparisons are still
   evaluated, but a call to a deffunction or generic function in a condition gives
   FALSE without running it, and so does a query, a loop, a `progn` or a `switch`.

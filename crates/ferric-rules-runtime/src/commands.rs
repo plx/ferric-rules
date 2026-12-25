@@ -562,5 +562,9 @@ fn load_file(
             span,
         ));
     }
+    // CLIPS then stops before the first construct and reports no failure.
+    if evaluator::is_halted(ctx) {
+        return Ok(true);
+    }
     crate::environment::load_source(ctx, &source, span)
 }

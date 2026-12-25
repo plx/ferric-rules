@@ -361,6 +361,29 @@ fn a_clear_after_an_error_changes_nothing() {
     }
 }
 
+/// As in CLIPS, which gives TRUE nevertheless.
+#[test]
+fn a_load_after_an_error_defines_nothing() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "(defrule loaded =>)").unwrap();
+    let path = file.path().to_string_lossy().replace('\\', "\\\\");
+    let mut engine = load(&format!(
+        "(defrule positive (item ?x&:(> ?x 0)) =>)
+         (deffunction try (?x) (assert (item ?x)) TRUE)
+         (defrule loads (go ?x) => (assert (loaded (try ?x) (load \"{path}\"))))"
+    ));
+    for (item, reason, rules, values) in [
+        ("a", HaltReason::ActionError, 2, "(loaded FALSE TRUE)"),
+        ("1", HaltReason::AgendaEmpty, 3, "(loaded TRUE TRUE)"),
+    ] {
+        eval(&mut engine, &format!("(assert (go {item}))"));
+        assert_eq!(run(&mut engine), reason);
+        assert_eq!(engine.rules().len(), rules);
+        let (_, newest) = engine.fact_listing().pop().unwrap();
+        assert_eq!(engine.format_fact(newest).unwrap(), values);
+    }
+}
+
 #[test]
 fn an_error_ends_the_actions_and_the_run() {
     let mut engine = load(

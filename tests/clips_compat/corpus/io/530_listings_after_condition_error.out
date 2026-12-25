@@ -1,0 +1,126 @@
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item a)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule facts.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item b)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule all-facts.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item c)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of deffunction show.
+[PRCCODE4] Execution halted during the actions of defrule body.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item d)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule argument.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item e)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule rules.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item f)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+MAIN:
+[PRCCODE4] Execution halted during the actions of defrule all-rules.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item g)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[PRCCODE4] Execution halted during the actions of defrule agenda.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item h)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+MAIN:
+EMPTY:
+LAST:
+[PRCCODE4] Execution halted during the actions of defrule all-agendas.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item i)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+MAIN
+[PRCCODE4] Execution halted during the actions of defrule others.
+FALSE0
+f-0     (initial-fact)
+f-1     (go)
+f-2     (go facts)
+f-3     (item a)
+f-4     (go all-facts)
+f-5     (item b)
+f-6     (go body)
+f-7     (item c)
+f-8     (go argument)
+f-9     (item d)
+f-10    (go rules)
+f-11    (item e)
+f-12    (go all-rules)
+f-13    (item f)
+f-14    (go agenda)
+f-15    (item g)
+f-16    (go all-agendas)
+f-17    (item h)
+f-18    (go others)
+f-19    (item i)
+For a total of 20 facts.
+positive
+facts
+all-facts
+body
+argument
+rules
+all-rules
+agenda
+all-agendas
+others
+For a total of 10 defrules.
+MAIN:
+EMPTY:
+LAST:
+   0      last: f-1
+   -1     done: f-1
+For a total of 2 activations.

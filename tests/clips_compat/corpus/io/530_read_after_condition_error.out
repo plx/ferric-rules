@@ -1,0 +1,10 @@
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item a)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+FALSE, *** READ ERROR ***, *** READ ERROR ***
+[PRCCODE4] Execution halted during the actions of defrule reads.

@@ -21671,6 +21671,58 @@
           "diagnostics": []
         }
       }
+    },
+    {
+      "path": "io/530_listings_after_condition_error.clp",
+      "level": "interaction",
+      "covers": [
+        "facts",
+        "rules",
+        "list-defrules",
+        "agenda",
+        "list-focus-stack",
+        "defmodule",
+        "evaluation-error"
+      ],
+      "error": "run",
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (go))",
+        "(assert (go facts))",
+        "(run 1)",
+        "(assert (go all-facts))",
+        "(run 1)",
+        "(assert (go body))",
+        "(run 1)",
+        "(assert (go argument))",
+        "(run 1)",
+        "(assert (go rules))",
+        "(run 1)",
+        "(assert (go all-rules))",
+        "(run 1)",
+        "(assert (go agenda))",
+        "(run 1)",
+        "(assert (go all-agendas))",
+        "(run 1)",
+        "(assert (go others))",
+        "(run 1)",
+        "(printout t ?*count* crlf)",
+        "(facts)",
+        "(rules)",
+        "(agenda *)"
+      ]
+    },
+    {
+      "path": "io/530_read_after_condition_error.clp",
+      "level": "boundary",
+      "covers": [
+        "read",
+        "readline",
+        "format",
+        "evaluation-error"
+      ],
+      "error": "run"
     }
   ]
 }
