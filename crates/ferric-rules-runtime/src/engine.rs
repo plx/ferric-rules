@@ -293,7 +293,8 @@ pub struct Engine {
     /// execution that has led to it: a reset, or the actions of a rule or callable
     /// and the run. An error in an action ends these itself, so it sets this only
     /// where the action goes on: a `retract` with further targets. Transient: it
-    /// lasts until the outermost operation has ended.
+    /// lasts until the outermost operation has ended, or until the next one if that
+    /// has failed. See [`Self::begin_operation`].
     pub(crate) halted_by_condition: bool,
     /// CLIPS's `EvaluationError` while a `retract` goes on after a target that has
     /// failed. A loop or `switch` in a later target does not get its values then.
@@ -471,11 +472,15 @@ impl Engine {
         }
     }
 
-    /// Start an operation of the host. Every host call that can match does this
-    /// first, because the split attempts of the previous operation would count
-    /// otherwise. A rule that fires is an operation too.
+    /// Start an operation of the host. Every host call that can match or fire does
+    /// this first. The split attempts of the previous operation would count
+    /// otherwise, and an error in a condition would still halt the engine if that
+    /// operation failed before its end. For split attempts, a rule that fires is an
+    /// operation too.
     pub(crate) fn begin_operation(&mut self) {
         self.rete.renew_split_attempts();
+        self.halted_by_condition = false;
+        self.failed_target = false;
     }
 
     /// Create a new engine with the given configuration.
@@ -1598,6 +1603,7 @@ impl Engine {
     pub fn step(&mut self) -> Result<Option<FiredRule>, EngineError> {
         ferric_span!(info_span, "engine_step");
         self.check_match_limits()?;
+        self.begin_operation();
         self.drop_reported_diagnostics();
         self.ensure_focus();
 
@@ -1654,6 +1660,7 @@ impl Engine {
     /// limit. A run that does so itself ends with [`HaltReason::ActionError`].
     pub fn run(&mut self, limit: RunLimit) -> Result<RunResult, EngineError> {
         self.check_match_limits()?;
+        self.begin_operation();
         let result = self.run_inner(limit, true);
         self.end_host_run();
         Ok(result)
@@ -1672,6 +1679,7 @@ impl Engine {
     #[doc(hidden)]
     pub fn continue_run(&mut self, limit: RunLimit) -> Result<RunResult, EngineError> {
         self.check_match_limits()?;
+        self.begin_operation();
         // The previous chunk ended like a run. Undo what one longer run would
         // not have done: it keeps the current module, and facts that the host
         // asserted in between can still fire MAIN's rules.

@@ -1134,6 +1134,36 @@ fn a_retraction_that_looks_for_the_next_match_stops_at_the_limit() {
     }
 }
 
+/// An error in a condition stops the reset that has led to it, but not one that follows an
+/// assertion with such an error and too many attempts.
+#[test]
+fn a_condition_that_failed_before_the_limit_stops_no_later_reset() {
+    let source = format!(
+        "(deffacts d (path {}))
+         (defrule slow (key ?a ?b ?c) (path $? ?a $? ?b $? ?c $?) =>)
+         (defrule fails (key $?) (test (> (div 1 0) 1)) =>)
+         (defrule go (path $?) =>)",
+        "x ".repeat(20)
+    );
+    for clears in [false, true] {
+        let mut engine = limited(100);
+        engine.load_str(&source).unwrap();
+        engine.reset().unwrap();
+        let key = ["x", "x", "y"].map(|name| engine.symbol_value(name).unwrap());
+        let error = engine.assert_ordered("key", key).unwrap_err();
+        assert!(is_limit(&error, 100));
+        assert_eq!(engine.action_diagnostics().len(), 1);
+        if clears {
+            engine.clear();
+            engine.load_str(&source).unwrap();
+        }
+        engine.reset().unwrap();
+        assert_eq!(engine.fact_count(), 1);
+        assert_eq!(engine.agenda_len(), 1);
+        assert_consistent(&engine);
+    }
+}
+
 /// With both limits, the engine reports the one that it exceeds first.
 #[test]
 fn both_limits_hold_together() {

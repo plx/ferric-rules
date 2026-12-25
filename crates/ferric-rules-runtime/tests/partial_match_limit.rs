@@ -695,6 +695,33 @@ fn a_reset_that_exceeds_the_limit_leaves_the_engine_stopped() {
     }
 }
 
+/// An error in a condition stops the reset that has led to it, but not one that follows an
+/// assertion with such an error and too many matches.
+#[test]
+fn a_condition_that_failed_before_the_limit_stops_no_later_reset() {
+    let source = "
+        (deffacts d (b 0) (b 1) (b 2) (b 3) (b 4) (b 5))
+        (defrule pairs (a ?x) (b ?y) =>)
+        (defrule fails (a ?x) (test (> (div 1 0) ?x)) =>)
+        (defrule go (b ?) =>)";
+    for clears in [false, true] {
+        let mut engine = limited(15);
+        engine.load_str(source).unwrap();
+        engine.reset().unwrap();
+        let error = engine.assert_ordered("a", 1_i64).unwrap_err();
+        assert!(is_limit(&error, 15));
+        assert_eq!(engine.action_diagnostics().len(), 1);
+        if clears {
+            engine.clear();
+            engine.load_str(source).unwrap();
+        }
+        engine.reset().unwrap();
+        assert_eq!(engine.fact_count(), 6);
+        assert_eq!(engine.agenda_len(), 6);
+        assert_consistent(&engine);
+    }
+}
+
 #[test]
 fn constructs_can_be_removed_before_a_reset() {
     let mut engine = limited(6);

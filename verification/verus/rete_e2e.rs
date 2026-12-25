@@ -795,12 +795,12 @@ pub enum Op {
 }
 
 /// Models the engine's calls into the network:
-/// crates/ferric-rules-runtime/src/engine.rs:845 `Engine::assert_with_result`
-/// (`FactBase` insertion, then `NetworkDrive::assert_fact`), engine.rs:1156
+/// crates/ferric-rules-runtime/src/engine.rs:850 `Engine::assert_with_result`
+/// (`FactBase` insertion, then `NetworkDrive::assert_fact`), engine.rs:1161
 /// `Engine::retract` (`FactBase::retract`, then `NetworkDrive::retract_fact`
 /// with the removed fact; an unknown handle is an error, here a no-op), and
-/// engine.rs:1821 `Engine::reset` (engine.rs:1865 `reset_state`:
-/// `FactBase::new()` and, at engine.rs:1896, `clear_matches`, the half of
+/// engine.rs:1829 `Engine::reset` (engine.rs:1873 `reset_state`:
+/// `FactBase::new()` and, at engine.rs:1904, `clear_matches`, the half of
 /// `clear_working_memory` that matters here, since no modelled shape can
 /// match without a fact; the facts asserted afterwards are not modelled).
 pub open spec fn step(shape: Shape, st: (Net, Wm), op: Op) -> (Net, Wm) {
