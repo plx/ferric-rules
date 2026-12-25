@@ -18,8 +18,5 @@ What it shows:
 - Facts are global — both modules see the same fact — but rule eligibility
   is module-scoped.
 
-> **Note:** pre-asserted facts work well with focus stacks. Chained
-> cross-module phases are more limited: facts asserted or modified while one
-> focused module is running do not reliably create activations for a later
-> focused module. For those pipelines, assert from the host between focus
-> changes or keep the chain in one module and order phases with salience.
+> **Note:** a later module also sees the facts that an earlier one asserts or
+> modifies while it has the focus, so phases can be chained this way.
