@@ -23,11 +23,13 @@ Three of the condition defects concern rules that are added over existing facts.
 The equal-salience ties of [#400](https://github.com/plx/ferric-rules/issues/400)
 that depend on shared negative joins and on groups of conditions conform since
 [#479](https://github.com/plx/ferric-rules/issues/479), and the focus history of
-late rules since [#480](https://github.com/plx/ferric-rules/issues/480). One
-[order remains](patterns/479_gap_join_shared_across_places_of_a_multifield_breadth.clp):
-that of rules that place the `$?` of one pattern differently. Historical
-issue descriptions below are not a substitute for the exact observations in the
-manifest.
+late rules since [#480](https://github.com/plx/ferric-rules/issues/480). Two orders
+remain: that of
+[rules that place the `$?` of one pattern differently](patterns/479_gap_join_shared_across_places_of_a_multifield_breadth.clp),
+and that of the matches that a `not` releases if a
+[call decides in which way a fact blocks them](patterns/479_gap_split_that_a_call_decides_on.clp).
+Historical issue descriptions below are not a substitute for the exact observations
+in the manifest.
 
 One [#483](https://github.com/plx/ferric-rules/issues/483) case preserves the
 explicit limit of four nested quantifiers, with its CLIPS golden and the exact,

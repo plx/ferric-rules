@@ -259,7 +259,9 @@ snapshot leaves out: the values of the partial matches and what the groups of
 conditions depend on. What that finds is also limited to 64 MiB of estimated storage,
 including the text of strings, because any number of partial matches can hold a part of
 the same fact: a list of N fields that matches `(l $?a ?x $?b)` takes about N²
-values. A value is charged before it is copied. Validation charges cross-products and
+values. A value is charged before it is copied, and a short multifield with room for
+eight fields, so patterns that bind many multislots can reach this limit before that on
+bytes. Validation charges cross-products and
 test/index widths before evaluating them. Rules that differ only in a test CE have
 conditions of their own in the network, but matches are compared and groups are looked at
 once for all of them. Engines with expensive validation or large stored

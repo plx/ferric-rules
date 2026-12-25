@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1863
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1867
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -554,8 +554,11 @@ fact can match `(not (l $? ?x $?))` in as many ways as it has fields. Ferric lea
 evaluations that cannot make a difference: those of a test that has been FALSE and
 that only computes a value from literals and variables, without a global, a fact query
 or a deffunction, if the same fact matches in another way or if the test follows a
-group of conditions. CLIPS can also evaluate the test once more for a partial match
-that the same retraction is about to remove; Ferric does not.
+group of conditions. A constraint with a function call or a comparison, such as
+`?x&:(> ?x ?k)`, is evaluated for each way, and so is the test behind it then. CLIPS can
+also evaluate the test once more for a partial match that the same retraction is about to
+remove. Ferric does so only for what a group of conditions releases
+(see the [Activation Ordering Contract](#activation-ordering-contract)).
 
 A `not`, `(not (and ...))` or `forall` that starts a rule is different in two ways
 (`lifecycle/479_*`). The test is evaluated for every match or result that could block
