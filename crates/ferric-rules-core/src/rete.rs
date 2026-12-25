@@ -1784,7 +1784,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         if !tested.map_or_else(is_live, TestOutcome::passed) {
             return None;
         }
-        let mut values = BoundValues::new();
+        let mut values = self.viewed_values(node);
         let after = self.bind_values(node, fact_id, lengths.as_ref(), &mut values);
         let (memory, children) = after?;
         let token = Token {

@@ -54,27 +54,28 @@ impl Viewed {
         }
         self.reads = reads;
     }
-
-    /// A copy of a value of a fact, if the tests have read it.
-    fn copy(&self, fact: FactId, place: ValuePlace) -> Option<ValueRef> {
-        let mut reads = self.reads.iter();
-        let (variable, _) = reads.find(|(_, read)| *read == Read::Matched(fact, place))?;
-        self.values.get(*variable).cloned()
-    }
 }
 
 /// Finds in a fact what a pattern matches.
 struct MatchPlaces<'n> {
     /// How the pattern splits the fact, if it does.
     split: Option<(&'n SplitLengths, &'n SequencePattern)>,
-    /// All fields of the split, once the place of one that depends on it is needed.
+    /// Whether several places are wanted, so that finding all of them at once is cheaper.
+    several: bool,
+    /// All fields of the split, once they are needed.
     fields: Option<SmallVec<[ValuePlace; 8]>>,
 }
 
 impl<'n> MatchPlaces<'n> {
-    fn new(lengths: Option<&'n SplitLengths>, sequence: Option<&'n SequencePattern>) -> Self {
+    /// `wanted` is how many places are looked for, or a greater number.
+    fn new(
+        lengths: Option<&'n SplitLengths>,
+        sequence: Option<&'n SequencePattern>,
+        wanted: usize,
+    ) -> Self {
         Self {
             split: lengths.zip(sequence),
+            several: wanted > 1,
             fields: None,
         }
     }
@@ -83,8 +84,11 @@ impl<'n> MatchPlaces<'n> {
         let Some((lengths, plan)) = self.split else {
             return Some(ValuePlace::Slot(slot));
         };
-        if let Some(slot) = plan.physical_selector(slot) {
-            return Some(ValuePlace::Slot(slot));
+        if !self.several {
+            // One place that does not depend on the split is found without the others.
+            if let Some(slot) = plan.physical_selector(slot) {
+                return Some(ValuePlace::Slot(slot));
+            }
         }
         let fields = self.fields.get_or_insert_with(|| plan.places(lengths));
         ValuePlace::of(slot, Some(fields))
@@ -114,7 +118,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some(owner) = owner.filter(|_| host.network().token_store.get(parent).is_some()) else {
             return Some(TestOutcome::Fail);
         };
-        let mut places = MatchPlaces::new(lengths, sequence);
+        let fields = &owner.variables.fields;
+        let mut places = MatchPlaces::new(lengths, sequence, fields.len());
         let mut read = |field: BoundField| {
             if field.node != node {
                 return Read::Held(parent, field);
@@ -128,7 +133,6 @@ impl<H: MatchHost> NetworkDrive<H> {
                 None => Read::Nothing,
             }
         };
-        let fields = &owner.variables.fields;
         let viewed = viewed.get_or_insert_with(Box::default);
         let known = viewed.holds(fields.iter().map(|&(it, field)| (it, read(field))));
         let tests: RuleTests = (owner.rule, SmallVec::from_slice(&owner.conditions));
@@ -215,6 +219,31 @@ impl<H: MatchHost> NetworkDrive<H> {
         TestOutcome::Pass
     }
 
+    /// What a join binds of a match, as far as its own tests, which have just been
+    /// evaluated for the match, have read it.
+    pub(super) fn viewed_values(&self, join: NodeId) -> BoundValues {
+        let mut values = BoundValues::new();
+        let Some(BetaNode::Join {
+            host_tests: Some(tests),
+            bindings,
+            ..
+        }) = self.beta.get_node(join)
+        else {
+            return values;
+        };
+        values.resize(bindings.len(), None);
+        if let (Some(owner), Some(viewed)) = (tests.owners.first(), &self.viewed) {
+            for &(variable, field) in owner.variables.fields.iter() {
+                if field.node == join {
+                    if let Some(value) = values.get_mut(field.index as usize) {
+                        *value = viewed.values.get(variable).cloned();
+                    }
+                }
+            }
+        }
+        values
+    }
+
     /// Fill in what a join binds of a match, as far as it is not there yet. Returns the
     /// memory that keeps the match and the nodes that it goes on to.
     pub(super) fn bind_values(
@@ -224,8 +253,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         lengths: Option<&SplitLengths>,
         values: &mut BoundValues,
     ) -> Option<(BetaMemoryId, Arc<[NodeId]>)> {
-        let Self { host, viewed, .. } = self;
-        let (rete, facts) = host.split();
+        let (rete, facts) = self.host.split();
         let BetaNode::Join {
             bindings,
             sequence,
@@ -238,20 +266,18 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let fact = &facts.get(fact_id)?.fact;
         let after = (*memory, Arc::clone(children));
-        let mut places = MatchPlaces::new(lengths, sequence.as_deref());
+        let mut places = MatchPlaces::new(lengths, sequence.as_deref(), bindings.len());
         values.resize(bindings.len(), None);
         for (value, slot) in values.iter_mut().zip(bindings.iter()) {
             if let (None, Some(slot)) = (&value, slot) {
-                *value = places.find(slot).and_then(|place| {
-                    let copy = viewed.as_ref().and_then(|it| it.copy(fact_id, place));
-                    copy.or_else(|| rete.fact_values.get(fact_id, fact, place))
-                });
+                let place = places.find(slot);
+                *value = place.and_then(|place| rete.fact_values.get(fact_id, fact, place));
             }
         }
         let address = bindings.place(None);
         let address = address.and_then(|place| values.get_mut(place as usize));
         if let Some(address) = address.filter(|address| address.is_none()) {
-            let known = host.fact_address(fact_id);
+            let known = self.host.fact_address(fact_id);
             *address = known.map(Value::FactAddress).map(ValueRef::new);
         }
         Some(after)
@@ -270,7 +296,8 @@ mod tests {
     use crate::rete::activation_order_tests::Network;
     use crate::rete::test_host::condition;
     use crate::{
-        CompilableCondition, ConflictResolutionStrategy, MatchCondition, StringEncoding, Symbol,
+        CompilableCondition, ConflictResolutionStrategy, MatchCondition, SequenceField,
+        SequenceSegment, SequenceSource, StringEncoding, Symbol,
     };
 
     fn symbol(network: &mut Network, name: &str) -> Symbol {
@@ -333,6 +360,57 @@ mod tests {
             }
             assert_eq!(network.rules().len(), RULES / 2);
         }
+    }
+
+    /// Whatever a join's own tests have read, and in which order, a match gets all values
+    /// that the join binds, each at its place.
+    #[test]
+    fn a_match_binds_values_that_its_tests_have_read_or_not() {
+        let mut network = Network::new(ConflictResolutionStrategy::Depth);
+        let names = ["a", "b", "c", "d"].map(|name| symbol(&mut network, name));
+        let mut item = network.pattern("item", false);
+        item.variable_slots = (0..).map(SlotIndex::Ordered).zip(names).collect();
+        // `(item ?a ?b ?c $?d)`
+        let mut fields = vec![SequenceField::Single; 3];
+        fields.push(SequenceField::Multi);
+        item.sequence = Some(SequencePattern {
+            segments: vec![SequenceSegment {
+                source: SequenceSource::Ordered,
+                fields,
+            }],
+            tests: vec![],
+        });
+        let [a, b, c, d] = names;
+        let reads = [vec![], vec![c], vec![d, b], vec![d, c, b, a]];
+        for (rule, read) in (1..).zip(reads.clone()) {
+            let item = CompilableCondition::Pattern(item.clone());
+            network.install_conditions(rule, &[item, test(rule, read)]);
+        }
+        network.assert("item", &[1, 2, 3, 4, 5]);
+        let store = &network.host.rete.token_store;
+        let bound: Vec<_> = store
+            .tokens
+            .values()
+            .filter(|token| token.fact.is_some())
+            .map(|token| {
+                let values = token.values.iter();
+                let values = values.map(|value| match &**value.as_ref().unwrap() {
+                    Value::Integer(value) => vec![*value],
+                    Value::Multifield(values) => values
+                        .as_slice()
+                        .iter()
+                        .map(|value| match value {
+                            Value::Integer(value) => *value,
+                            other => panic!("unexpected value {other:?}"),
+                        })
+                        .collect(),
+                    other => panic!("unexpected value {other:?}"),
+                });
+                values.collect::<Vec<_>>()
+            })
+            .collect();
+        let expected = vec![vec![1], vec![2], vec![3], vec![4, 5]];
+        assert_eq!(bound, vec![expected; reads.len()]);
     }
 
     /// Nodes that a match enters one after another read what their own rule wants.
