@@ -340,6 +340,9 @@ const MAX_BETA_PATH_NODES: usize = 66;
 // dependency bound, separate from source syntax and the beta parent path.
 const MAX_COMPILED_NCC_DEPTH: usize = 8;
 const MAX_VALIDATION_WORK: usize = 10_000_000;
+/// Snapshots leave out what partial matches hold of their facts. That can be much more than
+/// their own size, since any number of partial matches can hold a part of the same fact.
+const MAX_RESTORED_BYTES: usize = 64 * 1024 * 1024;
 /// String bytes a comparison may read per operation of the validation allowance.
 /// Comparing one such block takes about as long as any other operation.
 const COMPARED_BYTES_PER_OPERATION: usize = 64;
@@ -397,6 +400,23 @@ impl Work {
             .checked_sub(count)
             .ok_or(SnapshotValidationError::LimitExceeded("validation work"))?;
         Ok(())
+    }
+}
+
+/// The storage that restoration may take for what a snapshot leaves out, in bytes.
+struct Storage(usize);
+impl Storage {
+    fn spend(&mut self, bytes: usize) -> Result<(), SnapshotValidationError> {
+        let left = self.0.checked_sub(bytes);
+        self.0 = left.ok_or(SnapshotValidationError::LimitExceeded(
+            "64 MiB partial match value",
+        ))?;
+        Ok(())
+    }
+
+    /// Hold so many values, not counting those that need room elsewhere.
+    fn hold(&mut self, count: usize) -> Result<(), SnapshotValidationError> {
+        self.spend(count.saturating_mul(std::mem::size_of::<Option<crate::binding::ValueRef>>()))
     }
 }
 
@@ -2365,8 +2385,9 @@ impl ReteNetwork {
         fact_epoch: u64,
     ) -> Result<(), SnapshotValidationError> {
         let mut work = Work(MAX_VALIDATION_WORK);
-        self.restore_values(facts, fact_epoch, &mut work)?;
-        self.restore_groups(&mut work)
+        let mut storage = Storage(MAX_RESTORED_BYTES);
+        self.restore_values(facts, fact_epoch, &mut work, &mut storage)?;
+        self.restore_groups(&mut work, &mut storage)
     }
 
     fn restore_values(
@@ -2374,6 +2395,7 @@ impl ReteNetwork {
         facts: &FactBase,
         fact_epoch: u64,
         work: &mut Work,
+        storage: &mut Storage,
     ) -> Result<(), SnapshotValidationError> {
         let sequence_matches = &self.token_store.sequence_matches;
         for (id, token) in &mut self.token_store.tokens {
@@ -2387,6 +2409,7 @@ impl ReteNetwork {
             };
             let entry = facts.get(fact).ok_or("dangling token fact")?;
             work.spend(bindings.len())?;
+            storage.hold(bindings.len())?;
             let split = match sequence.as_deref().zip(sequence_matches.get(id)) {
                 Some((plan, lengths)) if !bindings.is_empty() => {
                     work.spend(plan.logical_width())?;
@@ -2397,11 +2420,17 @@ impl ReteNetwork {
             token.values.clear();
             for slot in bindings.iter() {
                 let value = if let Some(slot) = slot {
-                    let place = ValuePlace::of(slot, split.as_deref());
-                    let get = |place| self.fact_values.get_counted(fact, &entry.fact, place);
-                    let (value, cost) = place.and_then(get).unzip();
-                    work.spend(cost.unwrap_or_default())?;
-                    value
+                    let Some(place) = ValuePlace::of(slot, split.as_deref()) else {
+                        token.values.push(None);
+                        continue;
+                    };
+                    let values = &mut self.fact_values;
+                    work.step()?;
+                    values.get_paid(fact, &entry.fact, place, |found| {
+                        let cost = found.cost();
+                        work.spend(cost.work)?;
+                        storage.spend(cost.bytes)
+                    })?
                 } else {
                     Some(bound_address(entry, fact_epoch))
                 };
@@ -2411,7 +2440,11 @@ impl ReteNetwork {
         Ok(())
     }
 
-    fn restore_groups(&mut self, work: &mut Work) -> Result<(), SnapshotValidationError> {
+    fn restore_groups(
+        &mut self,
+        work: &mut Work,
+        storage: &mut Storage,
+    ) -> Result<(), SnapshotValidationError> {
         if self.beta.ncc_memories.is_empty() {
             return Ok(());
         }
@@ -2461,6 +2494,7 @@ impl ReteNetwork {
                                 return Ok(key.clone());
                             }
                             work.borrow_mut().spend(MAX_BETA_PATH_NODES + reads.len())?;
+                            storage.hold(reads.len())?;
                             let key = crate::rete::group_key(tokens, token, &reads);
                             keys.insert(token, key.clone());
                             Ok::<_, SnapshotValidationError>(key)

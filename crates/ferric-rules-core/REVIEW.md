@@ -133,6 +133,8 @@ regressions, and they rarely show up in a small test.
     the tokens before anything else is checked. It has to find every read of a condition,
     so a node that starts to read something in a new way has to be known there, and it
     has to share what the live network shares, or a restored engine needs more memory.
+    What it copies can be much larger than the snapshot, so it is charged by its size
+    (`Storage`) as well as by the work.
   - A check that looks at each node on its own takes rules x matches, since rules that
     differ in a test CE have nodes of their own. What these nodes have in common is
     checked once (`Comparisons`, `GroupMembers`).

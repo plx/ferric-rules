@@ -256,10 +256,13 @@ to save at about 530 tags and 530 items, matching or not.
 Graph validation has a 10,000,000-operation work allowance. Compiler-cache validation
 has a separate equal one, and so has the work before validation that finds what a
 snapshot leaves out: the values of the partial matches and what the groups of
-conditions depend on. Validation charges cross-products and test/index
-widths before evaluating them. Rules that differ only in a test CE have conditions of
-their own in the network, but matches are compared and groups are looked at once for all
-of them. Engines with expensive validation or large stored
+conditions depend on. What that finds is also limited to 64 MiB of estimated storage,
+including the text of strings, because any number of partial matches can hold a part of
+the same fact: a list of N fields that matches `(l $?a ?x $?b)` takes about N²
+values. A value is charged before it is copied. Validation charges cross-products and
+test/index widths before evaluating them. Rules that differ only in a test CE have
+conditions of their own in the network, but matches are compared and groups are looked at
+once for all of them. Engines with expensive validation or large stored
 state can exceed these persistence bounds; their direct engine API remains usable.
 
 An engine that has discarded its partial matches because they exceeded

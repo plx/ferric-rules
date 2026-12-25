@@ -32,7 +32,7 @@ pub(crate) enum ValuePlace {
 
 /// What a [`ValuePlace`] finds in a fact.
 #[derive(Clone, Copy)]
-enum Found<'f> {
+pub(crate) enum Found<'f> {
     One(&'f Value),
     Several(&'f [Value]),
 }
@@ -91,25 +91,42 @@ impl Found<'_> {
         }
     }
 
-    /// The work that a copy takes: one step for each value, and for some text.
-    fn cost(self) -> usize {
-        let mut cost = 0_usize;
-        let mut pending = vec![match self {
-            Self::One(value) => std::slice::from_ref(value),
-            Self::Several(fields) => fields,
-        }];
+    pub(crate) fn cost(self) -> CopyCost {
+        let mut cost = CopyCost { work: 0, bytes: 0 };
+        // A multifield has room for a few fields in any case.
+        let (values, mut least) = match self {
+            Self::One(value) => (std::slice::from_ref(value), 0),
+            Self::Several(fields) => (fields, Self::SMALL_FIELDS),
+        };
+        let mut pending = vec![values];
         while let Some(values) = pending.pop() {
-            cost = cost.saturating_add(values.len() + 1);
+            cost.work = cost.work.saturating_add(values.len() + 1);
+            let room = values.len().max(least);
+            least = Self::SMALL_FIELDS;
+            let room = room.saturating_mul(std::mem::size_of::<Value>());
+            cost.bytes = cost.bytes.saturating_add(room);
             for value in values {
                 match value {
                     Value::Multifield(fields) => pending.push(fields.as_slice()),
-                    Value::String(text) => cost = cost.saturating_add(text.len() / 64),
+                    Value::String(text) => {
+                        cost.work = cost.work.saturating_add(text.len() / 64);
+                        cost.bytes = cost.bytes.saturating_add(text.len());
+                    }
                     _ => {}
                 }
             }
         }
         cost
     }
+}
+
+/// What a copy of a value takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CopyCost {
+    /// One step for each value, and for some text.
+    pub(crate) work: usize,
+    /// An estimate of the storage, with all of the text.
+    pub(crate) bytes: usize,
 }
 
 /// The large values that partial matches hold, by the fact and the place in it.
@@ -133,42 +150,41 @@ struct KnownValues {
 impl FactValues {
     /// The value at a place of a fact, if it has one there.
     pub(crate) fn get(&mut self, id: FactId, fact: &Fact, place: ValuePlace) -> Option<ValueRef> {
-        self.find(id, fact, place).map(|(value, _)| value)
+        let free = |_: Found<'_>| Ok::<_, std::convert::Infallible>(());
+        match self.get_paid(id, fact, place, free) {
+            Ok(value) => value,
+            Err(never) => match never {},
+        }
     }
 
-    /// Like [`Self::get`], with the work that it takes if the value has to be copied.
-    pub(crate) fn get_counted(
+    /// Like [`Self::get`], but if the value has to be copied, `pay` can refuse the cost
+    /// before that.
+    pub(crate) fn get_paid<E>(
         &mut self,
         id: FactId,
         fact: &Fact,
         place: ValuePlace,
-    ) -> Option<(ValueRef, usize)> {
-        let (value, copied) = self.find(id, fact, place)?;
-        Some((value, copied.map_or(1, Found::cost)))
-    }
-
-    /// A value, with what has been copied to get it.
-    fn find<'f>(
-        &mut self,
-        id: FactId,
-        fact: &'f Fact,
-        place: ValuePlace,
-    ) -> Option<(ValueRef, Option<Found<'f>>)> {
-        let found = place.find(fact)?;
+        pay: impl FnOnce(Found<'_>) -> Result<(), E>,
+    ) -> Result<Option<ValueRef>, E> {
+        let Some(found) = place.find(fact) else {
+            return Ok(None);
+        };
         if !found.is_large() {
-            return Some((ValueRef::new(found.copy()), Some(found)));
+            pay(found)?;
+            return Ok(Some(ValueRef::new(found.copy())));
         }
         let known = self.facts.entry(id).or_default();
         if let Some(value) = known.places.get(&place).and_then(Weak::upgrade) {
-            return Some((ValueRef::Shared(value), None));
+            return Ok(Some(ValueRef::Shared(value)));
         }
+        pay(found)?;
         if known.places.len() >= known.limit {
             known.places.retain(|_, value| value.strong_count() > 0);
             known.limit = 4.max(2 * known.places.len());
         }
         let value = Arc::new(SharedValue::new(found.copy()));
         known.places.insert(place, Arc::downgrade(&value));
-        Some((ValueRef::Shared(value), Some(found)))
+        Ok(Some(ValueRef::Shared(value)))
     }
 
     /// Forget a fact that is about to go.
@@ -252,6 +268,21 @@ mod tests {
         assert_eq!(values.facts().collect::<Vec<_>>(), [other]);
         values.clear();
         assert_eq!(values.facts().count(), 0);
+    }
+
+    #[test]
+    fn a_copy_costs_as_much_as_it_holds() {
+        let value = std::mem::size_of::<Value>();
+        let cost = |value: &Value| Found::One(value).cost();
+        let small = cost(&Value::Integer(1));
+        assert_eq!((small.work, small.bytes), (2, value));
+        let text = cost(&string(6400));
+        assert_eq!((text.work, text.bytes), (102, value + 6400));
+        let list: Vec<_> = (0..20).map(|_| string(64)).collect();
+        let several = Found::Several(&list).cost();
+        assert_eq!((several.work, several.bytes), (41, 20 * (value + 64)));
+        let one = Found::Several(&list[..1]).cost();
+        assert_eq!((one.work, one.bytes), (3, 8 * value + 64));
     }
 
     #[test]

@@ -4207,6 +4207,42 @@ mod tests {
         }
     }
 
+    /// What partial matches hold of their facts is not in a snapshot, so a small one could
+    /// stand for any amount of it. Here each way to split a list has parts of its own.
+    #[test]
+    fn restored_partial_matches_hold_a_limited_amount() {
+        for (fields, length, fits) in [
+            // Short strings, which each part has once more.
+            (600, 60, true),
+            (1000, 60, false),
+            // Long ones, whose parts take little work.
+            (30, 50_000, true),
+            (60, 50_000, false),
+        ] {
+            let mut engine = Engine::with_rules("(defrule r (l $?a ?x $?b) =>)").unwrap();
+            let string = Value::String(engine.create_string(&"x".repeat(length)).unwrap());
+            engine.assert_ordered("l", vec![string; fields]).unwrap();
+            for &format in SerializationFormat::ALL {
+                let saved = engine.serialize(format);
+                if fits {
+                    let restored = Engine::deserialize(&saved.unwrap(), format).unwrap();
+                    assert_eq!(restored.agenda_len(), fields);
+                } else {
+                    assert!(
+                        matches!(
+                            saved,
+                            Err(SerializationError::LimitExceeded(
+                                "64 MiB partial match value"
+                            ))
+                        ),
+                        "{fields} strings of {length}: {:?}",
+                        saved.err()
+                    );
+                }
+            }
+        }
+    }
+
     /// The results of a group that starts another group can have to agree on what only the
     /// rest of the outer one reads. A snapshot cannot claim that for anything else.
     #[test]
