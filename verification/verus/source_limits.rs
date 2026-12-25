@@ -125,7 +125,7 @@ pub enum Pattern {
     Assigned(Box<Pattern>),
 }
 
-/// `ferric_rules_parser::RuleConstruct` (stage2.rs:468): the LHS and the
+/// `ferric_rules_parser::RuleConstruct` (stage2.rs:527): the LHS and the
 /// byte offsets of the rule's span.
 pub struct Rule {
     pub patterns: Vec<Pattern>,

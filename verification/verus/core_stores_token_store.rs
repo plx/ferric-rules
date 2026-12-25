@@ -29,7 +29,7 @@
 //!   - returns each removed token exactly once, paired with its pre-state
 //!     value; leaves all other tokens untouched; and preserves `wf`.
 //! * Fact retraction as performed by `NetworkDrive::retract_fact`
-//!   (crates/ferric-rules-core/src/rete/retract.rs:68 fn withdraw_fact:
+//!   (crates/ferric-rules-core/src/rete/retract.rs:85 fn withdraw_fact:
 //!   `tokens_containing`, then `retraction_roots`, then the subtree of each root,
 //!   in any order, then the removal of all their tokens): the subtrees have no
 //!   token in common, `wf` is preserved, every removed token is reported once
@@ -62,7 +62,8 @@
 //!   `Map<_, Set<T>>`; `HashSet::is_empty` as `len() == 0`.
 //! * `sequence_matches` is modelled by its key set (the lengths payload is
 //!   never inspected by the store).
-//! * `values` and `owner_node` are omitted: no modelled operation reads them.
+//! * `values` and `owner_node` are omitted: no modelled operation reads them. So is
+//!   `entries`, from which `remove` only takes the ones of the removed token.
 //!   `TokenStore::value`, which finds a value in the token or one above it, is
 //!   not modelled.
 //! * The order in which `subtree.extend(self.children(id))` visits children is
@@ -72,8 +73,9 @@
 //! * Ghost fields `issued`, `rank`, `next_rank` record every id ever issued
 //!   and an insertion rank; they express the acyclicity that the production
 //!   store inherits from inserting parents before children. For live tokens
-//!   the ranks are the `births` of production, whose checks in
-//!   `validate_consistency` are not modelled.
+//!   the ranks are in the order of the `births` of production, whose clock (`tick`)
+//!   also gives numbers to `entries`. The checks of both in `validate_consistency`
+//!   are not modelled.
 //! * `Vec` / `SmallVec` result buffers are `Seq`s. Iteration over
 //!   a `HashSet` (`for &token_id in affected` in `retraction_roots`) is an
 //!   arbitrary duplicate-free enumeration of the set (`affected_order`);
@@ -96,14 +98,14 @@ verus! {
 
 broadcast use {vstd::set::group_set_lemmas, vstd::map::group_map_lemmas};
 
-/// Models `Token` (crates/ferric-rules-core/src/token.rs:33), keeping the
+/// Models `Token` (crates/ferric-rules-core/src/token.rs:35), keeping the
 /// two fields the store reads.
 pub struct TokenModel<T, F> {
     pub fact: Option<F>,
     pub parent: Option<T>,
 }
 
-/// Models `TokenStore` (crates/ferric-rules-core/src/token.rs:121) plus ghost
+/// Models `TokenStore` (crates/ferric-rules-core/src/token.rs:200) plus ghost
 /// fields `issued`, `rank`, `next_rank`.
 pub struct StoreModel<T, F> {
     pub tokens: Map<T, TokenModel<T, F>>,
@@ -123,7 +125,7 @@ pub open spec fn enumerates<T>(order: spec_fn(T, Set<T>) -> Seq<T>) -> bool {
 
 /// Remove `id` from the set stored under `key`, dropping the entry when the
 /// set becomes empty (the `get_mut` / `remove` / `is_empty` / `remove`
-/// pattern used twice in crates/ferric-rules-core/src/token.rs:209 fn remove).
+/// pattern used twice in crates/ferric-rules-core/src/token.rs:328 fn remove).
 pub open spec fn remove_from_index<K, T>(index: Map<K, Set<T>>, key: K, id: T) -> Map<K, Set<T>> {
     if index.contains_key(key) {
         let set = index[key].remove(id);
@@ -155,7 +157,7 @@ impl<T, F> StoreModel<T, F> {
     }
 
     /// The production checks of
-    /// crates/ferric-rules-core/src/token.rs:414 fn validate_consistency.
+    /// crates/ferric-rules-core/src/token.rs:562 fn validate_consistency.
     pub open spec fn validate(self) -> bool {
         // sequence match metadata references live tokens with a fact
         &&& forall|t: T| #[trigger]
@@ -218,7 +220,7 @@ impl<T, F> StoreModel<T, F> {
     // -----------------------------------------------------------------------
     // Operations
     // -----------------------------------------------------------------------
-    /// Models crates/ferric-rules-core/src/token.rs:159 fn insert; `id` is the
+    /// Models crates/ferric-rules-core/src/token.rs:249 fn insert; `id` is the
     /// key returned by `self.tokens.insert(token)`.
     pub open spec fn insert(self, token: TokenModel<T, F>, id: T) -> Self {
         let tokens = self.tokens.insert(id, token);
@@ -257,13 +259,13 @@ impl<T, F> StoreModel<T, F> {
         &&& token.parent is Some ==> self.tokens.contains_key(token.parent->0)
     }
 
-    /// Models crates/ferric-rules-core/src/token.rs:187 fn insert_sequence_match.
+    /// Models crates/ferric-rules-core/src/token.rs:306 fn insert_sequence_match.
     pub open spec fn insert_sequence_match(self, token: TokenModel<T, F>, id: T) -> Self {
         let inserted = self.insert(token, id);
         StoreModel { sequence_matches: inserted.sequence_matches.insert(id), ..inserted }
     }
 
-    /// Models crates/ferric-rules-core/src/token.rs:209 fn remove.
+    /// Models crates/ferric-rules-core/src/token.rs:328 fn remove.
     pub open spec fn remove(self, id: T) -> (Self, Option<TokenModel<T, F>>) {
         if !self.tokens.contains_key(id) {
             // `self.tokens.remove(id)?`
@@ -301,7 +303,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/token.rs:343 fn children.
+    /// Models crates/ferric-rules-core/src/token.rs:491 fn children.
     pub open spec fn children(self, id: T, order: spec_fn(T, Set<T>) -> Seq<T>) -> Seq<T> {
         if self.parent_to_children.contains_key(id) {
             order(id, self.parent_to_children[id])
@@ -310,7 +312,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// The loop of crates/ferric-rules-core/src/token.rs:266 fn collect_subtree. The
+    /// The loop of crates/ferric-rules-core/src/token.rs:388 fn collect_subtree. The
     /// condition on the number of tokens is only there for termination: it never
     /// ends the loop (`lemma_subtree_loop`).
     pub open spec fn subtree_loop(
@@ -329,7 +331,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/token.rs:266 fn collect_subtree, as far
+    /// Models crates/ferric-rules-core/src/token.rs:388 fn collect_subtree, as far
     /// as what it appends.
     pub open spec fn collect_subtree(self, root: T, order: spec_fn(T, Set<T>) -> Seq<T>) -> Seq<T> {
         self.subtree_loop(seq![root], 0, order)
@@ -354,7 +356,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/token.rs:250 fn remove_cascade.
+    /// Models crates/ferric-rules-core/src/token.rs:372 fn remove_cascade.
     pub open spec fn remove_cascade(self, root: T, order: spec_fn(T, Set<T>) -> Seq<T>) -> (
         Self,
         Seq<(T, TokenModel<T, F>)>,
@@ -892,7 +894,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// The parent walk of crates/ferric-rules-core/src/token.rs:355
+    /// The parent walk of crates/ferric-rules-core/src/token.rs:503
     /// fn retraction_roots: `true` when the walk meets an affected parent.
     pub open spec fn has_affected_ancestor(self, t: T, affected: Set<T>) -> bool
         decreases self.rank[t],
@@ -913,7 +915,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/token.rs:335 fn tokens_containing.
+    /// Models crates/ferric-rules-core/src/token.rs:483 fn tokens_containing.
     pub open spec fn tokens_containing(self, fact: F) -> Set<T> {
         if self.fact_to_tokens.contains_key(fact) {
             self.fact_to_tokens[fact]
@@ -922,13 +924,13 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// Models the result set of crates/ferric-rules-core/src/token.rs:355
+    /// Models the result set of crates/ferric-rules-core/src/token.rs:503
     /// fn retraction_roots (the production `Vec` lists it in hash-set order).
     pub open spec fn root_set(self, affected: Set<T>) -> Set<T> {
         affected.filter(|t: T| !self.has_affected_ancestor(t, affected))
     }
 
-    /// The `for root in ..` loop of crates/ferric-rules-core/src/rete/retract.rs:65
+    /// The `for root in ..` loop of crates/ferric-rules-core/src/rete/retract.rs:87
     /// fn withdraw_fact, which appends the subtree of each root to one vector.
     pub open spec fn collect_subtrees(self, roots: Seq<T>, order: spec_fn(T, Set<T>) -> Seq<T>) -> Seq<T>
         decreases roots.len(),
@@ -1284,7 +1286,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// The first loop of crates/ferric-rules-core/src/token.rs:294
+    /// The first loop of crates/ferric-rules-core/src/token.rs:417
     /// fn collect_all_facts:
     /// `while let Some(id) = current { chain.push(id);
     ///   current = self.tokens.get(id).and_then(|t| t.parent); }`.
@@ -1314,7 +1316,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// The second loop of crates/ferric-rules-core/src/token.rs:294
+    /// The second loop of crates/ferric-rules-core/src/token.rs:417
     /// fn collect_all_facts: `for &id in chain.iter().rev()`, pushing the fact
     /// of every live token that has one.
     pub open spec fn collect_facts_rev(self, chain: Seq<T>, facts: Seq<F>) -> Seq<F>
@@ -1334,7 +1336,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/token.rs:294 fn collect_all_facts.
+    /// Models crates/ferric-rules-core/src/token.rs:417 fn collect_all_facts.
     pub open spec fn collect_all_facts(self, token_id: T) -> Seq<F> {
         self.collect_facts_rev(self.collect_chain(Some(token_id), Seq::empty()), Seq::empty())
     }
@@ -1631,7 +1633,7 @@ impl<T, F> StoreModel<T, F> {
 // retraction_roots: the loop itself
 // ---------------------------------------------------------------------------
 impl<T, F> StoreModel<T, F> {
-    /// The outer loop of crates/ferric-rules-core/src/token.rs:355
+    /// The outer loop of crates/ferric-rules-core/src/token.rs:503
     /// fn retraction_roots, `for &token_id in affected`, visiting the affected
     /// set in the hash-set order `affected_order`; the inner parent walk is
     /// `has_affected_ancestor` (`is_root` is its negation).
@@ -1657,7 +1659,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/token.rs:355 fn retraction_roots.
+    /// Models crates/ferric-rules-core/src/token.rs:503 fn retraction_roots.
     pub open spec fn retraction_roots(self, affected: Set<T>, affected_order: Seq<T>) -> Seq<T> {
         self.retraction_roots_loop(affected, affected_order, Seq::empty())
     }
@@ -1777,7 +1779,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// `NetworkDrive::retract_fact` (crates/ferric-rules-core/src/rete/retract.rs:63
+    /// `NetworkDrive::retract_fact` (crates/ferric-rules-core/src/rete/retract.rs:85
     /// fn withdraw_fact) end to end: `tokens_containing` collected into a set,
     /// `retraction_roots` over any hash-set order of it, then the subtree of each
     /// root.

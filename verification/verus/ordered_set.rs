@@ -447,7 +447,7 @@ impl OrderedSet {
         }
     }
 
-    /// Models `OrderedSet::len` (crates/ferric-rules-core/src/ordered_set.rs:133 fn len).
+    /// Models `OrderedSet::len` (crates/ferric-rules-core/src/ordered_set.rs:143 fn len).
     /// `usize::from(b)` is written as `if b { 1 } else { 0 }`.
     pub fn len(&self) -> (r: usize)
         requires
@@ -473,7 +473,7 @@ impl OrderedSet {
         }
     }
 
-    /// Models `OrderedSet::is_empty` (crates/ferric-rules-core/src/ordered_set.rs:141 fn is_empty).
+    /// Models `OrderedSet::is_empty` (crates/ferric-rules-core/src/ordered_set.rs:151 fn is_empty).
     pub fn is_empty(&self) -> (r: bool)
         requires
             self.inv(),
@@ -483,7 +483,7 @@ impl OrderedSet {
         self.first.is_none()
     }
 
-    /// Models `OrderedSet::clear` (crates/ferric-rules-core/src/ordered_set.rs:145 fn clear).
+    /// Models `OrderedSet::clear` (crates/ferric-rules-core/src/ordered_set.rs:155 fn clear).
     pub fn clear(&mut self, caps: Caps)
         requires
             old(self).inv(),
@@ -754,7 +754,7 @@ impl<'a> Iter<'a> {
     }
 
     /// Models `Iterator::next` for `Iter`
-    /// (crates/ferric-rules-core/src/ordered_set.rs:170 fn next).
+    /// (crates/ferric-rules-core/src/ordered_set.rs:180 fn next).
     pub fn next(&mut self) -> (r: Option<u64>)
         requires
             old(self).inv(),
@@ -825,7 +825,7 @@ impl<'a> Iter<'a> {
     }
 
     /// Models `DoubleEndedIterator::next_back` for `Iter`
-    /// (crates/ferric-rules-core/src/ordered_set.rs:199 fn next_back).
+    /// (crates/ferric-rules-core/src/ordered_set.rs:209 fn next_back).
     pub fn next_back(&mut self) -> (r: Option<u64>)
         requires
             old(self).inv(),
@@ -895,8 +895,8 @@ impl<'a> Iter<'a> {
     }
 
     /// Models `Iterator::size_hint` for `Iter`
-    /// (crates/ferric-rules-core/src/ordered_set.rs:193); the `ExactSizeIterator::len`
-    /// (ordered_set.rs:221) is its lower bound.
+    /// (crates/ferric-rules-core/src/ordered_set.rs:203); the `ExactSizeIterator::len`
+    /// (ordered_set.rs:231) is its lower bound.
     pub fn size_hint(&self) -> (r: (usize, Option<usize>))
         requires
             self.inv(),
@@ -909,7 +909,7 @@ impl<'a> Iter<'a> {
 }
 
 impl OrderedSet {
-    /// Models `OrderedSet::iter` (crates/ferric-rules-core/src/ordered_set.rs:151 fn iter).
+    /// Models `OrderedSet::iter` (crates/ferric-rules-core/src/ordered_set.rs:161 fn iter).
     pub fn iter<'a>(&'a self) -> (it: Iter<'a>)
         requires
             self.inv(),

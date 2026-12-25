@@ -66,16 +66,16 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Models `TokenId` (crates/ferric-rules-core/src/token.rs:20).
+/// Models `TokenId` (crates/ferric-rules-core/src/token.rs:22).
 pub type Tok = u64;
 
-/// Models `FactId` (crates/ferric-rules-core/src/fact.rs:172).
+/// Models `FactId` (crates/ferric-rules-core/src/fact.rs:174).
 pub type Fct = u64;
 
 // ---------------------------------------------------------------------------
 // OrderedSet<K> abstraction (crates/ferric-rules-core/src/ordered_set.rs)
 // ---------------------------------------------------------------------------
-/// Models `OrderedSet::insert` (ordered_set.rs:36): an absent key is appended.
+/// Models `OrderedSet::insert` (ordered_set.rs:32): an absent key is appended.
 pub open spec fn os_insert<K>(s: Seq<K>, k: K) -> Seq<K> {
     if s.contains(k) {
         s
@@ -84,7 +84,7 @@ pub open spec fn os_insert<K>(s: Seq<K>, k: K) -> Seq<K> {
     }
 }
 
-/// Models `OrderedSet::remove` (ordered_set.rs:96): the key is unlinked in place.
+/// Models `OrderedSet::remove` (ordered_set.rs:92): the key is unlinked in place.
 pub open spec fn os_remove<K>(s: Seq<K>, k: K) -> Seq<K> {
     if s.contains(k) {
         s.remove(s.index_of(k))
@@ -210,36 +210,36 @@ pub open spec fn wf(m: NegMem) -> bool {
     forall|p: Tok| #[trigger] m.blocked.dom().contains(p) ==> m.blocked[p].no_duplicates()
 }
 
-/// Models `NegativeMemory::validate_consistency` (negative.rs:264); one
+/// Models `NegativeMemory::validate_consistency` (negative.rs:276); one
 /// conjunct per `require!`.
 pub open spec fn validate_consistency(m: NegMem) -> bool {
-    // negative.rs:265-273: chronology covers exactly the blocked parents.
+    // negative.rs:277-285: chronology covers exactly the blocked parents.
     &&& m.block_order.len() == m.blocked.len()
     &&& forall|p: Tok| #[trigger] m.blocked.dom().contains(p) ==> m.block_order.dom().contains(p)
-    // negative.rs:274-279: block orders are unique.
+    // negative.rs:286-291: block orders are unique.
     &&& forall|p: Tok, q: Tok|
         #![trigger m.block_order[p], m.block_order[q]]
         m.block_order.dom().contains(p) && m.block_order.dom().contains(q) && p != q
             ==> m.block_order[p] != m.block_order[q]
-    // negative.rs:281-286: no empty blocker set.
+    // negative.rs:293-298: no empty blocker set.
     &&& forall|p: Tok| #[trigger] m.blocked.dom().contains(p) ==> m.blocked[p].len() > 0
-    // negative.rs:287-294: forward entries have reverse entries.
+    // negative.rs:299-306: forward entries have reverse entries.
     &&& forall|p: Tok, f: Fct|
         #![trigger m.blocked[p].contains(f)]
         m.blocked.dom().contains(p) && m.blocked[p].contains(f) ==> m.fact_to_blocked.dom().contains(
             f,
         ) && m.fact_to_blocked[f].contains(p)
-    // negative.rs:297-302: no empty reverse set.
+    // negative.rs:309-314: no empty reverse set.
     &&& forall|f: Fct| #[trigger]
         m.fact_to_blocked.dom().contains(f) ==> m.fact_to_blocked[f].len() > 0
-    // negative.rs:303-310: reverse entries have forward entries.
+    // negative.rs:315-322: reverse entries have forward entries.
     &&& forall|f: Fct, p: Tok|
         #![trigger m.fact_to_blocked[f].contains(p)]
         m.fact_to_blocked.dom().contains(f) && m.fact_to_blocked[f].contains(p)
             ==> m.blocked.dom().contains(p) && m.blocked[p].contains(f)
-    // negative.rs:314-320: no parent is both blocked and unblocked.
+    // negative.rs:326-332: no parent is both blocked and unblocked.
     &&& forall|p: Tok| #[trigger] m.unblocked.dom().contains(p) ==> !m.blocked.dom().contains(p)
-    // negative.rs:334-340: a barred parent is neither.
+    // negative.rs:333-339: a barred parent is neither.
     &&& m.barred matches Some(p) ==> !m.blocked.dom().contains(p) && !m.unblocked.dom().contains(p)
 }
 

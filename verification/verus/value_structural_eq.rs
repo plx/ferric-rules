@@ -18,7 +18,7 @@
 //!
 //! # Model and trusted base
 //!
-//! * `Value` (value.rs:279) is modeled by the datatype below. `Float(f64)`
+//! * `Value` (value.rs:280) is modeled by the datatype below. `Float(f64)`
 //!   is modeled by its bit pattern, which is all `structural_eq` inspects
 //!   (`a.to_bits() == b.to_bits()`); `String(FerricString)` by its bytes
 //!   (FerricString equality is byte equality, string.rs:82, checked in
@@ -51,7 +51,7 @@ pub enum SymbolId {
     Utf8(u32),
 }
 
-/// Models `FactAddressData` (crates/ferric-rules-core/src/value.rs:61).
+/// Models `FactAddressData` (crates/ferric-rules-core/src/value.rs:62).
 pub struct FactAddressData {
     pub fact_id: u64,
     pub epoch: u64,
@@ -59,7 +59,7 @@ pub struct FactAddressData {
     pub public_index: u64,
 }
 
-/// Models `Value` (crates/ferric-rules-core/src/value.rs:279), variant for
+/// Models `Value` (crates/ferric-rules-core/src/value.rs:280), variant for
 /// variant. `FactAddress(None)` is the dummy address.
 pub enum Value {
     Symbol(SymbolId),
@@ -82,7 +82,7 @@ pub open spec fn fact_address_eq(a: Option<FactAddressData>, b: Option<FactAddre
     }
 }
 
-/// Models `Value::structural_eq` (value.rs:310 fn structural_eq), arm for
+/// Models `Value::structural_eq` (value.rs:311 fn structural_eq), arm for
 /// arm in the production order.
 pub open spec fn structural_eq(a: Value, b: Value) -> bool
     decreases a, 2nat,

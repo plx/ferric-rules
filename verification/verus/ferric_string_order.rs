@@ -22,8 +22,8 @@
 //!
 //! # Model and trusted base
 //!
-//! * `FerricString::eq` (string.rs:82) is `self.as_bytes() == other.as_bytes()`
-//!   and `FerricString::cmp` (string.rs:97) is
+//! * `FerricString::eq` (string.rs:84) is `self.as_bytes() == other.as_bytes()`
+//!   and `FerricString::cmp` (string.rs:99) is
 //!   `self.as_bytes().cmp(other.as_bytes())`. Both delegate to core's
 //!   `[u8]` implementations: equality compares lengths and then the bytes;
 //!   ordering compares the common prefix (memcmp) and then the lengths. The

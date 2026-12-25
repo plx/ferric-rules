@@ -40,11 +40,11 @@
 //!   allocates at most that many node IDs whichever nodes other rules have
 //!   already, so after `validate_conditions` and
 //!   `ensure_node_capacity(maximum_new_beta_nodes(..))` succeed the
-//!   `allocate_node_id` `expect` (beta.rs:1686) can never fire: installation
+//!   `allocate_node_id` `expect` (beta.rs:1723) can never fire: installation
 //!   cannot partially fail (`compile_conditions`).
 //! * Alpha-path sharing (`ensure_alpha_path`, compiler.rs:1378, over
 //!   `create_entry_node` / `create_constant_test_node` / `create_memory`,
-//!   alpha.rs:484/509/534): from `ReteCompiler::new()` /
+//!   alpha.rs:598/623/799): from `ReteCompiler::new()` /
 //!   `AlphaNetwork::new()` every call preserves `state_wf`, which states that
 //!   the cache maps distinct keys to distinct memories, has one entry per
 //!   memory, and every cached memory's owner node walks back through its
@@ -57,7 +57,7 @@
 //!     the same memory and leaves the alpha network and the cache unchanged.
 //! * Snapshot acceptance (`theorem_snapshot_accepts_compiled_alpha_paths`):
 //!   the model of the alpha-cache part of
-//!   `ReteCompiler::validate_snapshot_checked` (snapshot.rs:2995-3049:
+//!   `ReteCompiler::validate_snapshot_checked` (snapshot.rs:3219-3273:
 //!   cache size, `parents`/`owners` reconstruction, duplicate cached memory,
 //!   owner lookup, test-by-test walk, entry match) returns `Ok` on every state
 //!   produced by any sequence of `ensure_alpha_path` calls.
@@ -70,7 +70,7 @@
 //!   - `theorem_sharing_exact`: two conditions get the same node if and only if
 //!     their keys, which include the sequence plan here, are equal;
 //!   - `theorem_snapshot_accepts_compiled_nodes`: the model of
-//!     `ReteCompiler::validate_shared_nodes` (snapshot.rs:3128) returns `Ok` after
+//!     `ReteCompiler::validate_shared_nodes` (snapshot.rs:3352) returns `Ok` after
 //!     any sequence of such steps.
 //!
 //! # Abstractions and simplifications (each also noted at its site)
@@ -1116,12 +1116,12 @@ fn maximum_condition_nodes(conditions: &Vec<CondM>) -> (r: usize)
     sum
 }
 
-/// Models the node-ID counter of `BetaNetwork` (beta.rs:799).
+/// Models the node-ID counter of `BetaNetwork` (beta.rs:824).
 pub struct BetaM {
     pub next_node_id: u32,
 }
 
-/// Models `BetaNetwork::allocate_node_id` (beta.rs:1686). Production's
+/// Models `BetaNetwork::allocate_node_id` (beta.rs:1723). Production's
 /// `checked_add(1).expect(..)` panics exactly when the counter is
 /// `u32::MAX`; the `requires` makes every modeled caller prove it is not.
 fn allocate_node_id(beta: &mut BetaM) -> (id: u32)
@@ -1136,7 +1136,7 @@ fn allocate_node_id(beta: &mut BetaM) -> (id: u32)
     id
 }
 
-/// Models `BetaNetwork::ensure_node_capacity` (beta.rs:1664).
+/// Models `BetaNetwork::ensure_node_capacity` (beta.rs:1701).
 fn ensure_node_capacity(beta: &BetaM, required: usize) -> (ok: bool)
     ensures
         ok == (required <= u32::MAX - beta.next_node_id),
@@ -1296,7 +1296,7 @@ fn compile_conditions(beta: &mut BetaM, conditions: &Vec<CondM>, hits: &Vec<bool
 // Alpha path sharing (`ensure_alpha_path`) and the snapshot cache check
 // ---------------------------------------------------------------------------
 
-/// Models `AlphaNode` (alpha.rs:140): an entry node for a fact type, or a
+/// Models `AlphaNode` (alpha.rs:141): an entry node for a fact type, or a
 /// constant-test node. Entry types and tests are abstracted to `u64` codes
 /// compared by equality (the production keys derive `Eq`/`Hash`).
 pub enum AlphaKindM {
@@ -1310,7 +1310,7 @@ pub struct AlphaNodeM {
     pub memory: Option<u32>,
 }
 
-/// Models `AlphaNetwork` (alpha.rs:455): `nodes`, the number of memories
+/// Models `AlphaNetwork` (alpha.rs:456): `nodes`, the number of memories
 /// (`memories.len()` = `next_memory_id`), `entry_nodes`, `next_node_id`.
 pub struct AlphaM {
     pub nodes: Vec<AlphaNodeM>,
@@ -1343,7 +1343,7 @@ pub open spec fn kind_of(nodes: Seq<AlphaNodeM>, i: int) -> AlphaKindM {
 /// Walking from node `o` through the (ghost) parent links spells `tests`
 /// backwards and ends at an entry node for `entry`: exactly what
 /// `ReteCompiler::validate_snapshot_checked` checks for each cached key
-/// (snapshot.rs:3026-3049: "cached alpha test mismatch", "cached alpha path
+/// (snapshot.rs:3250-3273: "cached alpha test mismatch", "cached alpha path
 /// lacks ancestor", "cached alpha entry mismatch").
 pub open spec fn spells(
     nodes: Seq<AlphaNodeM>,
@@ -1388,7 +1388,7 @@ pub open spec fn alpha_wf_parts(
 
 /// Structural invariant of the alpha network built by the compiler. `par`
 /// is a ghost record of the node whose `children` list received each node;
-/// it is what the snapshot check reconstructs as `parents` (snapshot.rs:2996).
+/// it is what the snapshot check reconstructs as `parents` (snapshot.rs:3220).
 pub open spec fn alpha_wf(a: AlphaM, par: Seq<Option<u32>>) -> bool {
     alpha_wf_parts(a.nodes@, a.entry_nodes@, a.memory_count, a.next_node_id as int, par)
 }
@@ -1405,7 +1405,7 @@ pub open spec fn cache_wf(c: Seq<(AlphaKeyM, u32)>, a: AlphaM, par: Seq<Option<u
 }
 
 /// Cached memory `j` has an owner node whose walk spells its key
-/// ("cached alpha memory lacks owner", snapshot.rs:3020-3024).
+/// ("cached alpha memory lacks owner", snapshot.rs:3244-3248).
 pub open spec fn has_owner(c: Seq<(AlphaKeyM, u32)>, a: AlphaM, par: Seq<Option<u32>>, j: int) -> bool {
     exists|o: int|
         0 <= o < a.nodes@.len() && (#[trigger] a.nodes@[o]).memory == Some(c[j].1)
@@ -1486,7 +1486,7 @@ proof fn lemma_spells_frame(
     }
 }
 
-/// Models `AlphaNetwork::create_entry_node` (alpha.rs:597).
+/// Models `AlphaNetwork::create_entry_node` (alpha.rs:598).
 fn create_entry_node(a: &mut AlphaM, entry_type: u64, Ghost(par): Ghost<Seq<Option<u32>>>) -> (r: (
     u32,
     Ghost<Seq<Option<u32>>>,
@@ -1630,7 +1630,7 @@ proof fn lemma_add_test_node(
     }
 }
 
-/// Models `AlphaNetwork::create_constant_test_node` (alpha.rs:622). The
+/// Models `AlphaNetwork::create_constant_test_node` (alpha.rs:623). The
 /// parent's `children.push` is done by taking the node out and putting it
 /// back (`Vec::remove`/`insert`), which has the same effect on the vector as
 /// production's in-place `node_mut(parent)` update.
@@ -1685,7 +1685,7 @@ fn create_constant_test_node(a: &mut AlphaM, parent: u32, test: u64, Ghost(par):
     (node_id, Ghost(par.push(Some(parent))))
 }
 
-/// Models `AlphaNetwork::create_memory` (alpha.rs:798) on a node that has no
+/// Models `AlphaNetwork::create_memory` (alpha.rs:799) on a node that has no
 /// memory yet (the only way `ensure_alpha_path` calls it, proved there).
 fn create_memory(a: &mut AlphaM, node_id: u32, Ghost(par): Ghost<Seq<Option<u32>>>) -> (memory_id: u32)
     requires
@@ -2048,7 +2048,7 @@ proof fn lemma_cache_after_insert(
 }
 
 /// The empty network and cache satisfy the invariants
-/// (`AlphaNetwork::new`, alpha.rs:486; `ReteCompiler::new`, compiler.rs:726).
+/// (`AlphaNetwork::new`, alpha.rs:487; `ReteCompiler::new`, compiler.rs:726).
 fn new_alpha_state() -> (r: (CompilerM, AlphaM, Ghost<Seq<Option<u32>>>))
     ensures
         state_wf(r.0, r.1, r.2@),
@@ -2238,7 +2238,7 @@ pub open spec fn owners_upto(nodes: Seq<AlphaNodeM>, owners: Seq<Option<u32>>, i
 }
 
 /// Models the alpha-cache part of `ReteCompiler::validate_snapshot_checked`
-/// (snapshot.rs:2995-3049): the cache size check, the `parents`/`owners`
+/// (snapshot.rs:3219-3273): the cache size check, the `parents`/`owners`
 /// reconstruction from children lists and memory fields, and, for every
 /// cached key, the duplicate-memory check and the walk that matches the
 /// key's tests backwards and ends at the key's entry node. The work budget
@@ -2613,7 +2613,7 @@ pub open spec fn spells_key(n: BetaNodeM, k: NodeKeyM) -> bool {
     }
 }
 
-/// Models `BetaNetwork` (beta.rs:799): `nodes: HashMap<NodeId, BetaNode>`
+/// Models `BetaNetwork` (beta.rs:824): `nodes: HashMap<NodeId, BetaNode>`
 /// as an association list with distinct keys (map semantics), and
 /// `next_node_id`.
 pub struct BetaNetM {
@@ -2731,7 +2731,7 @@ fn cached(cache: &Vec<(NodeKeyM, u32)>, key: &NodeKeyM) -> (r: Option<u32>)
     None
 }
 
-/// Models `BetaNetwork::allocate_node_id` (beta.rs:1686) plus
+/// Models `BetaNetwork::allocate_node_id` (beta.rs:1723) plus
 /// `self.nodes.insert(node_id, node)`: the id is fresh (every key is below the
 /// counter), so the map gains one entry.
 fn create_node(b: &mut BetaNetM, node: BetaNodeM) -> (id: u32)
@@ -2902,7 +2902,7 @@ fn ensure_node(
     id
 }
 
-/// `BetaNetwork::new(root_node_id)` (beta.rs:834) holds only the root node
+/// `BetaNetwork::new(root_node_id)` (beta.rs:859) holds only the root node
 /// and starts its counter after it; `ReteCompiler::new` has an empty cache.
 fn new_node_state(root: u32) -> (r: (NodeCacheM, BetaNetM))
     requires
@@ -2962,7 +2962,7 @@ fn theorem_sharing_exact(
     (id1, id2)
 }
 
-/// Models `ReteCompiler::validate_shared_nodes` (snapshot.rs:3128), "duplicate
+/// Models `ReteCompiler::validate_shared_nodes` (snapshot.rs:3352), "duplicate
 /// cached beta node", "cached node of another kind", "beta node is not cached",
 /// "cached beta node mismatch" and "dangling cached beta node", with one node for
 /// each key. Returns `true` for `Ok`.
