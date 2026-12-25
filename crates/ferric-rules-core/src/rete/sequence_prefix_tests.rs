@@ -77,6 +77,7 @@ fn assert_equivalent(
     let SplitMatches {
         matches: actual,
         next,
+        ..
     } = search(None, usize::MAX);
     assert_eq!(next, 0);
     // A search that stops and goes on finds the same splits.

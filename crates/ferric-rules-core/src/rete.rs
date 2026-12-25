@@ -234,7 +234,8 @@ struct Turn {
 /// A coming match of the arriving fact with a partial match on the left of a
 /// node. The greatest one enters the join network first.
 struct SplitMatch {
-    place: Place,
+    /// Nodes that compare alike have the same one, not only an equal one.
+    place: Arc<Place>,
     node: NodeId,
     /// Greater for a newer partial match.
     arrival: i64,
@@ -247,15 +248,9 @@ struct SplitMatch {
     next_batch: usize,
 }
 
-impl SplitMatch {
-    fn rank(&self) -> (Reverse<&Place>, u32, i64) {
-        (Reverse(&self.place), self.node.0, self.arrival)
-    }
-}
-
 impl PartialEq for SplitMatch {
     fn eq(&self, other: &Self) -> bool {
-        self.rank() == other.rank()
+        self.cmp(other).is_eq()
     }
 }
 
@@ -269,7 +264,13 @@ impl PartialOrd for SplitMatch {
 
 impl Ord for SplitMatch {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.rank().cmp(&other.rank())
+        let place = if Arc::ptr_eq(&self.place, &other.place) {
+            Ordering::Equal
+        } else {
+            other.place.cmp(&self.place)
+        };
+        let node = |split: &Self| (split.node.0, split.arrival);
+        place.then_with(|| node(self).cmp(&node(other)))
     }
 }
 
@@ -800,6 +801,8 @@ impl ReteNetwork {
         sequence: Option<&SequencePattern>,
         lengths: &[usize],
     ) -> Place {
+        #[cfg(test)]
+        compare::PLACES.with(|count| count.set(count.get() + 1));
         self.beta
             .patterns
             .node(pattern)
@@ -1248,10 +1251,10 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// Let the queued matches that come before `limit` enter the join network.
     fn enter_splits(&mut self, limit: Option<&Place>, fact_id: FactId) {
         while let Some(first) =
-            self.next_split(|split| limit.map_or(true, |limit| split.place < *limit))
+            self.next_split(|split| limit.map_or(true, |limit| *split.place < *limit))
         {
             let node = first.node;
-            let place = first.place.clone();
+            let place = Arc::clone(&first.place);
             if let Some(arriving) = &mut self.arriving {
                 arriving.place.clone_from(&place);
             }
@@ -1375,7 +1378,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             Some((place, lengths)) if place > arriving.place => {
                 let arrival = self.next_arrival();
                 self.queue_split(SplitMatch {
-                    place,
+                    place: Arc::new(place),
                     node,
                     arrival,
                     parent,
@@ -1582,6 +1585,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let arrival = in_turn.then(|| self.next_arrival());
         let first = SplitMatches {
             matches: smallvec::smallvec![first],
+            places: SmallVec::new(),
             next,
         };
         self.propagate_splits(node, parent, fact_id, arrival, first);
@@ -1610,14 +1614,19 @@ impl<H: MatchHost> NetworkDrive<H> {
         mut batch: SplitMatches,
     ) {
         loop {
-            let SplitMatches { matches, mut next } = batch;
+            let SplitMatches {
+                matches,
+                places,
+                mut next,
+            } = batch;
             let Some(last) = matches.len().checked_sub(1) else {
                 return;
             };
             let after = (next > 0).then(|| matches[last].clone());
             for (index, lengths) in matches.into_iter().enumerate() {
-                let coming =
-                    arrival.and_then(|arrival| Some((arrival, self.coming_place(node, &lengths)?)));
+                let known = places.get(index);
+                let place = |_| self.coming_place(node, &lengths, known);
+                let coming = arrival.and_then(|arrival| Some((arrival, place(arrival)?)));
                 if let Some((arrival, place)) = coming {
                     // The search goes on from the last match when it enters: all
                     // further ones are still to come too.
@@ -1648,12 +1657,21 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     /// The place of a match of the arriving fact at a node with a sequence plan
-    /// if it is still to come.
-    fn coming_place(&self, node: NodeId, lengths: &[usize]) -> Option<Place> {
+    /// if it is still to come. It can be `known` already.
+    fn coming_place(
+        &self,
+        node: NodeId,
+        lengths: &[usize],
+        known: Option<&Arc<Place>>,
+    ) -> Option<Arc<Place>> {
         let arriving = self.arriving.as_ref()?;
-        let (pattern, _) = self.beta.pattern_entry(node)?;
-        let place = self.match_place(pattern, self.beta.sequence(node), lengths);
-        (place > arriving.place).then_some(place)
+        let place = if let Some(known) = known {
+            Arc::clone(known)
+        } else {
+            let (pattern, _) = self.beta.pattern_entry(node)?;
+            Arc::new(self.match_place(pattern, self.beta.sequence(node), lengths))
+        };
+        (*place > arriving.place).then_some(place)
     }
 
     /// Up to `size` matches of a fact with `parent` at a node with a sequence
@@ -1672,7 +1690,12 @@ impl<H: MatchHost> NetworkDrive<H> {
             Some((key, None)) => Some(key),
             None => None,
         };
-        let splits = self.find_splits(node, parent, fact_id, after, size);
+        let mut splits = self.find_splits(node, parent, fact_id, after, size);
+        if key.is_some() && self.enters_in_turn(node, fact_id) {
+            let place = |lengths: &SplitLengths| self.coming_place(node, lengths, None);
+            let places: Option<_> = splits.matches.iter().map(place).collect();
+            splits.places = places.unwrap_or_default();
+        }
         if let Some((key, arriving)) = key.zip(self.arriving.as_mut()) {
             let further = FurtherSplits {
                 after: after.clone(),
@@ -2902,6 +2925,8 @@ pub(crate) fn split_matches(
 struct SplitMatches {
     /// Their capture lengths, in the order of the search.
     matches: SmallVec<[SplitLengths; 2]>,
+    /// Their places, if other nodes have the same ones and all are still to come.
+    places: SmallVec<[Arc<Place>; 2]>,
     /// How many to ask for next, or zero if the search found all.
     next: usize,
 }
@@ -2939,7 +2964,11 @@ fn sequence_matches(
     } else {
         0
     };
-    SplitMatches { matches, next }
+    SplitMatches {
+        matches,
+        places: SmallVec::new(),
+        next,
+    }
 }
 
 /// Equality for join values, including complete multifield slot values.

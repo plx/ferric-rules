@@ -252,8 +252,8 @@ impl<H: MatchHost> NetworkDrive<H> {
             let Some(next) = further.matches.into_iter().next() else {
                 return;
             };
-            let coming = self.enters_in_turn(id, fact_id);
-            let coming = coming.then(|| self.coming_place(id, &next)).flatten();
+            let place = || self.coming_place(id, &next, further.places.first());
+            let coming = self.enters_in_turn(id, fact_id).then(place).flatten();
             if let Some(place) = coming {
                 let arrival = arrival.unwrap_or_else(|| self.next_arrival());
                 self.queue_split(SplitMatch {

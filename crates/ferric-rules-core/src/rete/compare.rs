@@ -162,7 +162,7 @@ pub(super) struct FurtherSplits {
     pub(super) splits: SplitMatches,
 }
 
-pub(super) type FurtherKey = (TokenId, AlphaMemoryId, Comparisons);
+pub(super) type FurtherKey = (TokenId, AlphaMemoryId, PatternNodeId, Comparisons);
 
 type EntryKey = (AlphaMemoryId, PatternNodeId, Comparisons);
 
@@ -550,7 +550,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             tests: Arc::clone(tests),
             sequence: sequence.clone(),
         };
-        let key = (parent, *alpha_memory, comparisons);
+        let key = (parent, *alpha_memory, *pattern, comparisons);
         let known = arriving.further.get(&key);
         let known = known.filter(|known| known.after[..] == *after);
         let known = known.map(|known| known.splits.clone());
@@ -562,6 +562,8 @@ impl<H: MatchHost> NetworkDrive<H> {
 thread_local! {
     /// How many comparisons this thread has made.
     pub(super) static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many places of matches it has found.
+    pub(super) static PLACES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -661,6 +663,33 @@ mod tests {
         let before = COMPARISONS.with(std::cell::Cell::get);
         change();
         COMPARISONS.with(std::cell::Cell::get) - before
+    }
+
+    /// Matches of an arriving fact wait for their turn at each node, but the place of a
+    /// further one is found once for all nodes that compare alike.
+    #[test]
+    fn rules_that_differ_in_a_test_ce_find_a_place_once() {
+        let places = |rules: u32, times: usize| {
+            let mut network = Network::new(ConflictResolutionStrategy::Depth);
+            let limit = CompilableCondition::Pattern(network.pattern("limit", true));
+            let list = CompilableCondition::Pattern(network.any_item(None));
+            for rule in 1..=rules {
+                let test = CompilableCondition::Predicate {
+                    condition: condition(rule),
+                    own_join: false,
+                };
+                network.install_conditions(rule, &[limit.clone(), list.clone(), test]);
+            }
+            network.assert("limit", &[1]);
+            let before = PLACES.with(std::cell::Cell::get);
+            network.assert("item", &vec![1; times]);
+            let all = usize::try_from(rules).unwrap() * times;
+            assert_eq!(network.host.rete.agenda.len(), all);
+            PLACES.with(std::cell::Cell::get) - before
+        };
+        let further = |rules| places(rules, 50) - places(rules, 1);
+        assert_eq!(further(RULES), further(1));
+        assert_eq!(further(1), 49);
     }
 
     /// Whichever side a match comes from, what the rules have in common is compared once

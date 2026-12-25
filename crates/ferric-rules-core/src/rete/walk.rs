@@ -226,7 +226,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 }
             } else {
                 while let Some(split) =
-                    self.next_split(|split| split.node == node && split.place == *place)
+                    self.next_split(|split| split.node == node && *split.place == *place)
                 {
                     self.enter_split(split, fact_id);
                 }
