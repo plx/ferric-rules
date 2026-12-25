@@ -3392,7 +3392,6 @@ impl crate::compiler::ReteCompiler {
         Ok(())
     }
 
-    /// Check that rules can find each node by what identifies it.
     /// Whether a rule has a node and shares it with no other one. The node can be in a
     /// group within others, which lead to the rule through their partners.
     fn is_only_below(
@@ -3421,6 +3420,7 @@ impl crate::compiler::ReteCompiler {
         Ok(terminal.is_some_and(|terminal| visited.contains(terminal)))
     }
 
+    /// Check that rules can find each node by what identifies it.
     fn validate_shared_nodes(
         &self,
         rete: &ReteNetwork,

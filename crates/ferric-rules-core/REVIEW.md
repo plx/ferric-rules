@@ -99,8 +99,8 @@ regressions, and they rarely show up in a small test.
   their own, so a value that each token copied would take facts x width x rules. Tokens
   get what they bind from `FactValues` (`fact_values.rs`), through `bind_values`. A copy
   that a test needs is only made if that test reads the value. `FactValues` keeps
-  nothing alive, so the removal of a rule leaves it as it is, but it must forget a fact
-  before the fact's ID can mean something else.
+  nothing alive, but it must forget a fact before the fact's ID can mean something else,
+  and when rules go, the facts that no pattern matches any more.
 - **Failure-atomic rule installation.** Every fallible step (validation,
   variable map, node budget) runs before the network is mutated. A new `?` or
   early error return after node construction has started can leave a half-built
