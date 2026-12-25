@@ -4207,6 +4207,32 @@ mod tests {
         }
     }
 
+    /// A group that starts a rule with a test CE belongs to this rule alone, also if it is
+    /// the first condition of other groups.
+    #[test]
+    fn groups_that_start_with_a_test_can_be_saved_within_others() {
+        for conditions in [
+            "(not (and (test (> ?*on* 0)) (a ?)))",
+            "(not (and (not (and (test (> ?*on* 0)) (a ?))) (b ?)))",
+            "(exists (and (not (and (exists (and (test (> ?*on* 0)) (a ?))) (b ?))) (c ?)))
+             (not (and (test (> ?*on* 0)) (not (and (a ?) (test (> ?*on* 0)) (b ?)))))",
+        ] {
+            let mut engine = Engine::with_rules(&format!(
+                "(defglobal ?*on* = 1) (deffacts seed (a 1) (b 1) (c 1))
+                 (defrule one {conditions} =>) (defrule two {conditions} (c ?) =>)"
+            ))
+            .unwrap();
+            for &format in SerializationFormat::ALL {
+                engine.reset().unwrap();
+                let saved = engine.serialize(format).unwrap();
+                let agenda = engine.agenda_len();
+                engine = Engine::deserialize(&saved, format).unwrap();
+                engine.debug_assert_consistency();
+                assert_eq!(engine.agenda_len(), agenda);
+            }
+        }
+    }
+
     /// A rule that is added behind a shared join keeps the order in which it saw the
     /// matches there. That must not repeat what the rules before it keep.
     #[test]

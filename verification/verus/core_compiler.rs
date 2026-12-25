@@ -70,7 +70,7 @@
 //!   - `theorem_sharing_exact`: two conditions get the same node if and only if
 //!     their keys, which include the sequence plan here, are equal;
 //!   - `theorem_snapshot_accepts_compiled_nodes`: the model of
-//!     `ReteCompiler::validate_shared_nodes` (snapshot.rs:3352) returns `Ok` after
+//!     `ReteCompiler::validate_shared_nodes` (snapshot.rs:3380) returns `Ok` after
 //!     any sequence of such steps.
 //!
 //! # Abstractions and simplifications (each also noted at its site)
@@ -2962,7 +2962,7 @@ fn theorem_sharing_exact(
     (id1, id2)
 }
 
-/// Models `ReteCompiler::validate_shared_nodes` (snapshot.rs:3352), "duplicate
+/// Models `ReteCompiler::validate_shared_nodes` (snapshot.rs:3380), "duplicate
 /// cached beta node", "cached node of another kind", "beta node is not cached",
 /// "cached beta node mismatch" and "dangling cached beta node", with one node for
 /// each key. Returns `true` for `Ok`.

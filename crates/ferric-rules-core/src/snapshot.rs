@@ -3327,7 +3327,8 @@ impl crate::compiler::ReteCompiler {
         id: NodeId,
         key: &crate::compiler::TestKey,
         tests: Option<&crate::beta::HostTests>,
-    ) -> Result<(), String> {
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
         use crate::compiler::TestKey;
 
         let is_join = |join| matches!(rete.beta.nodes.get(&join), Some(BetaNode::Join { .. }));
@@ -3340,8 +3341,7 @@ impl crate::compiler::ReteCompiler {
             }
             (TestKey::Own(..), Some(_)) => false,
             (TestKey::Own(rule, conditions), None) => {
-                let terminal = rete.beta.terminals.get(rule);
-                conditions.is_empty() && terminal.is_some_and(|it| places.is_behind(*it, id))
+                conditions.is_empty() && Self::is_only_below(rete, id, *rule, work)?
             }
         };
         require!(valid, "cached beta node reads what is not bound");
@@ -3349,6 +3349,34 @@ impl crate::compiler::ReteCompiler {
     }
 
     /// Check that rules can find each node by what identifies it.
+    /// Whether a rule has a node and shares it with no other one. The node can be in a
+    /// group within others, which lead to the rule through their partners.
+    fn is_only_below(
+        rete: &ReteNetwork,
+        node: NodeId,
+        rule: crate::beta::RuleId,
+        work: &mut Work,
+    ) -> Result<bool, SnapshotValidationError> {
+        let mut visited = rustc_hash::FxHashSet::default();
+        let mut pending = vec![node];
+        while let Some(id) = pending.pop() {
+            work.step()?;
+            if !visited.insert(id) {
+                continue;
+            }
+            match rete.beta.nodes.get(&id) {
+                Some(BetaNode::Terminal { rule: other, .. }) if *other != rule => {
+                    return Ok(false);
+                }
+                Some(BetaNode::NccPartner { ncc_node, .. }) => pending.push(*ncc_node),
+                Some(node) => pending.extend(children(node)),
+                None => return Ok(false),
+            }
+        }
+        let terminal = rete.beta.terminals.get(&rule);
+        Ok(terminal.is_some_and(|terminal| visited.contains(terminal)))
+    }
+
     fn validate_shared_nodes(
         &self,
         rete: &ReteNetwork,
@@ -3422,7 +3450,7 @@ impl crate::compiler::ReteCompiler {
             );
             for (key, tests) in [(matching_key, matching), (passing_key, passing)] {
                 if let Some(key) = key {
-                    Self::validate_test_key(rete, &places, *id, key, tests)?;
+                    Self::validate_test_key(rete, &places, *id, key, tests, work)?;
                 }
             }
         }
