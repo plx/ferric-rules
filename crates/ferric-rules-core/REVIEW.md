@@ -79,8 +79,13 @@ regressions, and they rarely show up in a small test.
     `rete/search.rs` decides that for negated and existential nodes.
 
 - **Scoping in negated groups.** Variables bound only inside `not` / `exists` /
-  NCC subnetworks must not become visible to later patterns. Only `join_node` extends
-  the `Scope` in `compiler.rs`, and groups work on a clone of it.
+  NCC subnetworks must not become visible to later patterns. Only `Scope::add_pattern`
+  extends the `Scope` in `compiler.rs`, for a positive pattern, and groups work on a
+  clone of it.
+- **What a group is tied to.** `note_pattern` and `note_tests` note all that conditions
+  read and refer to, in the order of CLIPS. If a group starts with another group, they
+  go through the whole outer one before it has nodes (`look_ahead`), because CLIPS
+  compares the inner one on that too, so nothing else may note a read.
 - **Which rules use a node.** No rule ends inside a group, so the terminals below a node
   are not all of its rules. Code that needs them follows an NCC partner to its node
   (`rules_below`).

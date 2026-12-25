@@ -786,6 +786,9 @@ same order (`patterns/479_*`):
   pattern one after the other and then through its test CEs, but in each of these from
   the last variable to the first. `(exists (k) (m ?y&:(> ?y ?x)&:(> ?y ?w)))` therefore
   differs from the same with `:(and (> ?y ?x) (> ?y ?w))`.
+- If the first condition of a group is a group too, the inner one counts as referring to
+  whatever the outer one refers to. `(not (and (a) (b)))` alone is therefore not the same
+  as in `(exists (not (and (a) (b))) (c ?x))`, where `?x` comes from an earlier pattern.
 
 A group that starts a rule is not shared if its own first condition is a test CE, as in
 `(not (and (test ...) (a)))`, `(exists (test ...) (a))` or `(forall (test ...) (a))`, or
@@ -804,7 +807,9 @@ the older rule
 `(exists (a) (b))` and the double negation `(not (not (and (a) (b))))` are one
 condition, which the first result of the conjunction satisfies and the loss of
 the last one ends. A group of conditions holds for all partial matches that
-agree on the variables which the group reads: its first result is offered to all
+agree on the variables which the group reads, and if it is the first condition of
+another group, on those which that one reads
+(`patterns/479_group_that_starts_a_group`): its first result is offered to all
 of them, newest first, and when it goes away the next result takes them over in
 the opposite order, or they are released in that order. If the conditions inside
 a group start with a join that older rules have too, a partial match can reach

@@ -4207,6 +4207,39 @@ mod tests {
         }
     }
 
+    /// The results of a group that starts another group can have to agree on what only the
+    /// rest of the outer one reads. A snapshot cannot claim that for anything else.
+    #[test]
+    fn a_group_that_starts_a_group_keeps_what_it_is_tied_to() {
+        let mut engine = Engine::with_rules(
+            "(defrule r (a ?x ?y) (exists (exists (t ?) (c ?y)) (b ?x)) =>)
+             (deffacts seed (a 1 1) (a 2 1) (t 1) (c 1) (b 1))",
+        )
+        .unwrap();
+        engine.reset().unwrap();
+        // The outer group reads both fields itself, the inner one only the second.
+        let alter = |change: &dyn Fn(&mut serde_json::Value)| {
+            alter_state(&engine, |state| {
+                let nodes = state["rete"]["beta"]["nodes"].as_array_mut().unwrap();
+                let groups = nodes.iter_mut().filter_map(|node| {
+                    let tied = node[1].get_mut("Ncc")?.get_mut("tied")?;
+                    (*tied != serde_json::json!([])).then_some(tied)
+                });
+                groups.for_each(change);
+            })
+        };
+        let tied = std::cell::RefCell::new(Vec::new());
+        let same = alter(&|field| tied.borrow_mut().push(field.clone()));
+        assert!(same.is_ok());
+        let tied = tied.into_inner();
+        assert!(!tied.is_empty() && tied.iter().all(|it| *it == tied[0]));
+        let field = &tied[0][0];
+        assert_eq!(tied[0], serde_json::json!([field]));
+        let unbound = serde_json::json!([field[0], 2]);
+        let result = alter(&|tied| *tied = serde_json::json!([field, unbound]));
+        assert!(matches!(result, Err(SerializationError::InvalidState(_))));
+    }
+
     /// A group that starts a rule with a test CE belongs to this rule alone, also if it is
     /// the first condition of other groups.
     #[test]

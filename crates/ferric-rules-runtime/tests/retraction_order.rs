@@ -270,3 +270,43 @@ fn a_blocked_match_can_go_before_its_release() {
         ),
     ]);
 }
+
+/// If a group starts with another group, what the rest of the outer one reads of earlier
+/// patterns also tells the results of the inner one apart.
+#[test]
+fn a_group_that_starts_a_group_is_tied_to_the_same() {
+    check(&[
+        (
+            r#"(defrule r (a ?x) (exists (exists (t ?) (c ?)) (b ?x)) => (printout t "r" ?x " "));
+               (assert (a 1)); (assert (a 2)); (assert (b 1)); (assert (b 2)); (assert (t 1));
+               (assert (c 1)); (run)"#,
+            "r2 r1 ",
+        ),
+        // The result for `(a 2)` does not take hold of `(a 1)`.
+        (
+            r#"(defglobal ?*g* = 1);
+               (defrule r (a ?z) (not (and (exists (c ?) (d ?)) (test (> ?z ?*g*)))) =>
+                 (printout t "r" ?z " "));
+               (assert (a 1)); (bind ?*g* 0); (assert (a 2)); (retract 2); (run)"#,
+            "r1 ",
+        ),
+        (
+            r#"(defrule one (a ?z) (not (and (c ?) (d ?))) => (printout t "one" ?z " "));
+               (defrule three (a ?z) (exists (not (and (c ?) (d ?))) (e ?z)) =>
+                 (printout t "three" ?z " "));
+               (assert (c 1)); (assert (e 1)); (assert (a 1)); (assert (d 1)); (retract 4);
+               (run)"#,
+            "three1 one1 ",
+        ),
+        // The test CE is evaluated for the partial match that the result concerns.
+        (
+            r#"(deffunction seen (?x) (printout t "s" ?x " ") (> ?x 1));
+               (defrule r (a ?x ?y)
+                   (not (and (exists (not (and (c ?) (d ?))) (e ?y)) (test (seen ?x)))) =>
+                 (printout t "r" ?x ?y " "));
+               (assert (c 1)); (assert (a 1 1)); (assert (a 1 2)); (assert (a 2 1));
+               (assert (e 1)); (assert (d 1)); (assert (e 2)); (retract 6); (run)"#,
+            "s1 s1 s1 s1 s2 s2 s2 s2 s1 s2 r12 r11 ",
+        ),
+    ]);
+}

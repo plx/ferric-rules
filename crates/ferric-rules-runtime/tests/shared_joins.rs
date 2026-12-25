@@ -268,6 +268,72 @@ fn conditions_with_other_tests_in_clips_are_not_shared() {
     }
 }
 
+/// Conditions of two rules with groups that start with groups, and how many joins (`+j`) the
+/// second rule has of its own in CLIPS.
+const NESTED: &[(&str, &str, usize)] = &[
+    (
+        "(l ?x) (not (and (not (and (k) (m ?))) (p ?x)))",
+        "(l ?z) (not (and (not (and (k) (m ?))) (p ?z)))",
+        0,
+    ),
+    // The inner group is compared on what the rest of the outer one refers to.
+    (
+        "(l ?x) (not (and (k) (m ?)))",
+        "(l ?x) (not (and (not (and (k) (m ?))) (p ?)))",
+        2,
+    ),
+    (
+        "(l ?x) (not (and (k) (m ?)))",
+        "(l ?x) (not (and (not (and (k) (m ?))) (p ?x)))",
+        3,
+    ),
+    (
+        "(l ?x) (not (and (not (and (k) (m ?))) (p ?x)))",
+        "(l ?x) (not (and (not (and (k) (m ?))) (m ?x)))",
+        2,
+    ),
+    (
+        "(l ?x ?y) (not (and (not (and (k) (m ?))) (p ?x) (q ?y)))",
+        "(l ?x ?y) (not (and (not (and (k) (m ?))) (p ?y) (q ?x)))",
+        4,
+    ),
+    // A reference counts once for each of the groups that are open.
+    (
+        "(l ?x) (not (and (k) (m ?x)))",
+        "(l ?x) (not (and (not (and (k) (m ?x))) (p ?)))",
+        3,
+    ),
+    // One that an earlier group of the rule has made does not count.
+    (
+        "(l ?x) (not (and (q ?x) (k))) (not (and (k) (m ?)))",
+        "(l ?x) (not (and (q ?x) (k))) (not (and (not (and (k) (m ?))) (p ?x)))",
+        2,
+    ),
+    // A group that comes later has only the references of its own conditions.
+    (
+        "(l ?x ?y) (not (and (p ?y) (not (and (k) (m ?))) (q ?x)))",
+        "(l ?x ?y) (not (and (p ?y) (not (and (k) (m ?))) (q ?)))",
+        2,
+    ),
+];
+
+#[test]
+fn a_group_that_starts_a_group_is_shared_as_in_clips() {
+    for &(one, other, expected) in NESTED {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        let mut joins = Vec::new();
+        for (name, conditions) in [("one", one), ("other", other)] {
+            engine
+                .load_str(&format!("(defrule {name} {conditions} =>)"))
+                .unwrap();
+            engine.debug_assert_consistency();
+            // A group has two nodes for a join of CLIPS.
+            joins.push(nodes(&engine) - engine.rete().cardinality().ncc_memories);
+        }
+        assert_eq!(joins[1] - joins[0] - 1, expected, "{one}, {other}");
+    }
+}
+
 /// Every rule reads what it shares with others under its own names, also after they
 /// are gone.
 #[test]

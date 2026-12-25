@@ -858,7 +858,7 @@ fn bench_beta_ncc_memory_store_cycle(c: &mut Criterion) {
                 let root = beta.root_id();
                 for _ in 0..128 {
                     let (bottom, _) = beta.create_predicate_node(root, None);
-                    beta.create_ncc_node(root, bottom, false, vec![], None);
+                    beta.create_ncc_node(root, bottom, false, vec![], vec![], None);
                 }
 
                 let ncc_memory_ids: Vec<NccMemoryId> = beta.ncc_memory_ids().collect();

@@ -682,6 +682,9 @@ pub enum BetaNode {
         /// ([`ReteNetwork::restore`](crate::ReteNetwork::restore)).
         #[cfg_attr(feature = "serde", serde(skip, default = "read_nothing"))]
         correlated: Arc<[BoundField]>,
+        /// The part of it that these conditions do not read, but that the rest of a group
+        /// reads which starts with this one.
+        tied: Arc<[BoundField]>,
         /// The test CEs that follow the condition, see [`MatchSearch::passing`].
         passing: Option<Arc<HostTests>>,
         memory: BetaMemoryId,
@@ -1407,7 +1410,8 @@ impl BetaNetwork {
     }
 
     /// Create the NCC node and its partner for a subnetwork that starts below
-    /// `parent` and ends at `bottom`.
+    /// `parent` and ends at `bottom`. `correlated` is what results have to agree on with
+    /// a token, and `tied` the part of it that the subnetwork does not read.
     ///
     /// Returns the NCC node, which passes tokens of `parent` on, as described at
     /// [`BetaNode::Ncc`].
@@ -1418,6 +1422,7 @@ impl BetaNetwork {
         bottom: NodeId,
         exists: bool,
         mut correlated: Vec<BoundField>,
+        tied: Vec<BoundField>,
         passing: Option<HostTests>,
     ) -> (NodeId, BetaMemoryId, NccMemoryId) {
         correlated.sort_unstable_by_key(|&field| field_order(field));
@@ -1438,6 +1443,7 @@ impl BetaNetwork {
                 partner,
                 exists,
                 correlated: correlated.into(),
+                tied: tied.into(),
                 passing: passing.map(Arc::new),
                 memory,
                 ncc_memory,
@@ -2179,14 +2185,14 @@ mod tests {
         let above = join(&mut net, root, 0);
         let (first, second) = (join(&mut net, above, 1), join(&mut net, above, 2));
         let bottom = join(&mut net, first, 3);
-        let (ncc, _, _) = net.create_ncc_node(above, bottom, false, Vec::new(), None);
+        let (ncc, _, _) = net.create_ncc_node(above, bottom, false, vec![], vec![], None);
         let children = |net: &BetaNetwork, node| {
             let children = net.get_node(node).and_then(BetaNode::child_nodes);
             children.unwrap().to_vec()
         };
         // Children are visited from the last one to the first.
         assert_eq!(children(&net, above), [first, ncc, second]);
-        let (exists, _, _) = net.create_ncc_node(above, bottom, true, Vec::new(), None);
+        let (exists, _, _) = net.create_ncc_node(above, bottom, true, vec![], vec![], None);
         assert_eq!(children(&net, above), [first, ncc, exists, second]);
         let partners =
             children(&net, bottom)

@@ -6624,9 +6624,9 @@ mod predicate_and_auto_focus_tests {
             let rete = &mut self.host.rete;
             let (first, _) = rete.beta.create_join_node(self.join, alpha, vec![], vec![]);
             let bottom = Self::predicates(rete, first, RuleId(1), predicates);
-            let (ncc, _, _) = rete
-                .beta
-                .create_ncc_node(self.join, bottom, false, vec![], None);
+            let (ncc, _, _) =
+                rete.beta
+                    .create_ncc_node(self.join, bottom, false, vec![], vec![], None);
             rete.beta
                 .create_terminal_node(ncc, RuleId(1), Salience::DEFAULT);
             rete.set_rule_auto_focus(RuleId(1), true);

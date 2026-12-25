@@ -30,7 +30,8 @@ of persisting a handle. See [host-api.md](host-api.md).
 The current schema is 23. Rules share the joins that they share in CLIPS, and a
 snapshot retains what each of them needs from a shared join: which variables it
 binds, which rules a constraint or test CE belongs to, which partial matches a
-result of a negated or existential group holds, in which order a rule that was
+result of a negated or existential group holds, what a group is compared on because it
+starts another group, in which order a rule that was
 added over existing facts visits the older matches, and when these reached its joins.
 What a partial match holds of its facts is left out, since restoration finds it in the
 facts. Schema 22 stored a network of

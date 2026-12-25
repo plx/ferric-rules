@@ -20795,6 +20795,45 @@
         "(run)",
         "(report)"
       ]
+    },
+    {
+      "path": "patterns/479_group_that_starts_a_group.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "ncc",
+        "test",
+        "retract",
+        "shared-beta",
+        "activation-order"
+      ],
+      "commands": [
+        "(assert (d 1))",
+        "(bind ?*limit* 0)",
+        "(assert (d 2))",
+        "(retract 8)",
+        "(run)",
+        "(assert (h 1))",
+        "(assert (j 1))",
+        "(assert (g 1))",
+        "(assert (i 1))",
+        "(retract 12)",
+        "(run)",
+        "(assert (l 1))",
+        "(assert (m 1))",
+        "(assert (k 1 1))",
+        "(assert (k 1 2))",
+        "(assert (k 2 1))",
+        "(assert (n 1))",
+        "(assert (o 1))",
+        "(assert (n 2))",
+        "(assert (o 2))",
+        "(run)",
+        "(retract 13)",
+        "(printout t \"l\" crlf)",
+        "(run)"
+      ]
     }
   ]
 }

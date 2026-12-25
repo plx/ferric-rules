@@ -569,7 +569,7 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
 - `BetaNode::Join` has a new field, `host_tests`, and its `bindings` include the
   address that `fact_binding` was for. `BetaNode::Predicate` has `host_tests`
   instead of `rule`, `condition_index` and `own_join`, `BetaNode::Terminal` has
-  `variables`, and `BetaNode::Ncc` has `exists`, `correlated` and `passing`.
+  `variables`, and `BetaNode::Ncc` has `exists`, `correlated`, `tied` and `passing`.
 - `BetaNode::Join::bindings` and `MatchSearch::bindings` are `BoundSlots`: the slots that
   the node binds in their order, with `None` for the address of the fact, and without
   variables, since each rule has its own numbers (`RuleVariables`).

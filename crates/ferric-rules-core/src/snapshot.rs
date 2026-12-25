@@ -656,6 +656,10 @@ fn same_members<T: Eq + std::hash::Hash>(actual: &[T], expected: &[T]) -> bool {
         && expected.iter().all(|id| unique.contains(id))
 }
 
+/// What NCC nodes have in common that differ only in the test CEs after the group: the node
+/// before it, its last one, and what else its results are tied to.
+type GroupConditions<'n> = (NodeId, NodeId, &'n [BoundField]);
+
 /// The partial matches and results of NCC nodes with the same conditions, by what they
 /// have to agree on. Rules with other test CEs after a group have a node each, but these
 /// have all tokens in common.
@@ -2182,7 +2186,7 @@ impl ReteNetwork {
         node_id: NodeId,
         node: &'n BetaNode,
         unprimed: bool,
-        groups: &mut rustc_hash::FxHashMap<(NodeId, NodeId), GroupMembers<'n>>,
+        groups: &mut rustc_hash::FxHashMap<GroupConditions<'n>, GroupMembers<'n>>,
         work: &mut Work,
     ) -> Result<(), SnapshotValidationError> {
         let BetaNode::Ncc {
@@ -2190,6 +2194,7 @@ impl ReteNetwork {
             partner,
             exists,
             correlated,
+            tied,
             passing,
             memory: output,
             ncc_memory,
@@ -2217,7 +2222,7 @@ impl ReteNetwork {
                 .ok_or("missing input memory of an NCC node")
         };
         let members = groups
-            .entry((*parent, bottom))
+            .entry((*parent, bottom, tied))
             .or_insert_with(|| GroupMembers::new(correlated));
         members.reads_as(correlated, work)?;
         // Tokens that agree are in one group, and others in another one.
@@ -2427,6 +2432,7 @@ impl ReteNetwork {
             let BetaNode::Ncc {
                 parent,
                 partner,
+                tied,
                 ncc_memory,
                 ..
             } = node
@@ -2435,12 +2441,14 @@ impl ReteNetwork {
             };
             let bottom = self.beta.nodes.get(partner).and_then(self::parent);
             let bottom = bottom.ok_or("inconsistent NCC partner")?;
-            let nodes = alike.entry((*parent, bottom)).or_default();
+            work.spend(tied.len())?;
+            let conditions = (*parent, bottom, std::sync::Arc::clone(tied));
+            let nodes = alike.entry(conditions).or_default();
             nodes.push((id, *ncc_memory));
         }
         let mut reads_at = rustc_hash::FxHashMap::default();
-        for ((parent, bottom), nodes) in alike {
-            let reads = self.group_reads(parent, bottom, &mut reads_at, work)?;
+        for ((parent, bottom, tied), nodes) in alike {
+            let reads = self.group_reads(parent, bottom, &tied, &mut reads_at, work)?;
             let mut keys = rustc_hash::FxHashMap::<TokenId, NccGroupKey>::default();
             let tokens = &self.token_store;
             for (id, memory) in nodes {
@@ -2468,13 +2476,14 @@ impl ReteNetwork {
         Ok(())
     }
 
-    /// What the conditions of a group read of the joins up to `parent`. The group ends at
-    /// `bottom`. `reads_at` keeps what the rules read at each node, since groups can have
-    /// nodes in common.
+    /// What the conditions of a group read of the joins up to `parent`, and what else its
+    /// results are `tied` to. The group ends at `bottom`. `reads_at` keeps what the rules
+    /// read at each node, since groups can have nodes in common.
     fn group_reads(
         &self,
         parent: NodeId,
         bottom: NodeId,
+        tied: &[BoundField],
         reads_at: &mut rustc_hash::FxHashMap<NodeId, Vec<BoundField>>,
         work: &mut Work,
     ) -> Result<std::sync::Arc<[BoundField]>, SnapshotValidationError> {
@@ -2499,6 +2508,7 @@ impl ReteNetwork {
                 pending.push(*partner);
             }
         }
+        reads.extend(tied);
         reads.sort_unstable_by_key(|&field| crate::beta::field_order(field));
         reads.dedup();
         Ok(reads.into())
