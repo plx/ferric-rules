@@ -54,6 +54,7 @@ use std::collections::hash_map::Entry;
 
 use crate::comparison::TestOutcome;
 use crate::fact::{Fact, FactBase, FactId};
+use crate::ncc::{NccGroup, NccGroupId, NccGroupKey};
 use crate::ordered_set::OrderedSet;
 use crate::symbol::SymbolTable;
 use crate::value::{AtomKey, FactAddress, Value};
@@ -321,9 +322,10 @@ impl FactBase {
 use crate::alpha::{AlphaEntryType, AlphaMemory, AlphaMemoryId, AlphaNode, ConstantTestType};
 use crate::beta::{BetaNode, JoinTest, JoinTestType, RuleId, RuleVariables};
 use crate::binding::{BoundField, BoundSlots, VarId, VarMap};
+use crate::fact_values::ValuePlace;
 use crate::rete::ReteNetwork;
 use crate::sequence::{SequencePattern, SplitEvent, SplitView};
-use crate::token::{BoundValues, HeldValues, NodeId, TestValues};
+use crate::token::{HeldValues, NodeId, TestValues, TokenId};
 use std::ops::ControlFlow;
 
 // Source compilation allows 64 total condition nodes and 64 alpha value tests,
@@ -456,11 +458,15 @@ fn split_cost(sequence: &SequencePattern, tests: &[JoinTest]) -> usize {
 
 /// Whether two keys of NCC groups agree, charging for the contents that this reads.
 fn compare_keys(
-    key: &crate::ncc::NccGroupKey,
-    other: &crate::ncc::NccGroupKey,
+    key: &NccGroupKey,
+    other: &NccGroupKey,
     work: &mut Work,
 ) -> Result<bool, SnapshotValidationError> {
-    let mut cost = 0;
+    work.step()?;
+    if key.is(other) {
+        return Ok(true);
+    }
+    let mut cost = key.values().len();
     let mut same = |value: &crate::binding::ValueRef, other: &crate::binding::ValueRef| {
         value.is(other)
             || compare_values(
@@ -606,26 +612,11 @@ fn sequence_tests_read_captures(sequence: &SequencePattern) -> bool {
     false
 }
 
-/// The address that a join must bind for the fact of one of its tokens. Its
-/// public index takes no part in equality; the check of all bound values
-/// covers it.
+/// The address that a join binds for the fact of one of its tokens.
 fn bound_address(entry: &crate::fact::FactEntry, fact_epoch: u64) -> crate::binding::ValueRef {
     let index = entry.timestamp.get();
     let address = FactAddress::new(entry.id, fact_epoch, entry.timestamp, index);
     crate::binding::ValueRef::new(Value::FactAddress(address))
-}
-
-/// What a join must bind of a match, whose address it only needs if it binds that.
-fn bound_values<'v>(
-    bindings: &BoundSlots,
-    address: &crate::binding::ValueRef,
-    field: impl Fn(crate::alpha::SlotIndex) -> Option<&'v Value>,
-) -> BoundValues {
-    let value = |slot| match slot {
-        Some(slot) => Some(crate::binding::ValueRef::new(field(slot)?.clone())),
-        None => Some(address.clone()),
-    };
-    bindings.iter().map(value).collect()
 }
 
 fn validate_sequence_plan(
@@ -665,13 +656,98 @@ fn same_members<T: Eq + std::hash::Hash>(actual: &[T], expected: &[T]) -> bool {
         && expected.iter().all(|id| unique.contains(id))
 }
 
-fn same_values(left: &BoundValues, right: &BoundValues) -> bool {
-    left.len() == right.len()
-        && left.iter().zip(right).all(|(a, b)| match (a, b) {
-            (Some(a), Some(b)) => a.structural_eq(b),
-            (None, None) => true,
-            _ => false,
-        })
+/// The partial matches and results of NCC nodes with the same conditions, by what they
+/// have to agree on. Rules with other test CEs after a group have a node each, but these
+/// have all tokens in common.
+struct GroupMembers<'n> {
+    /// What the conditions read.
+    correlated: &'n std::sync::Arc<[BoundField]>,
+    /// The set of tokens that agree with each other, by its number.
+    sets: rustc_hash::FxHashMap<TokenId, usize>,
+    keys: Vec<NccGroupKey>,
+    /// The sets by the hashes of their keys.
+    by_hash: rustc_hash::FxHashMap<u64, Vec<usize>>,
+}
+
+impl<'n> GroupMembers<'n> {
+    fn new(correlated: &'n std::sync::Arc<[BoundField]>) -> Self {
+        Self {
+            correlated,
+            sets: rustc_hash::FxHashMap::default(),
+            keys: Vec::new(),
+            by_hash: rustc_hash::FxHashMap::default(),
+        }
+    }
+
+    /// Check that another node reads the same.
+    fn reads_as(
+        &self,
+        correlated: &std::sync::Arc<[BoundField]>,
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
+        work.step()?;
+        if !std::sync::Arc::ptr_eq(self.correlated, correlated) {
+            work.spend(correlated.len())?;
+            require!(
+                self.correlated == correlated,
+                "NCC nodes with the same conditions read other values"
+            );
+        }
+        Ok(())
+    }
+
+    /// The set that a token belongs to.
+    fn set_of(
+        &mut self,
+        token: TokenId,
+        tokens: &crate::token::TokenStore,
+        work: &mut Work,
+    ) -> Result<usize, SnapshotValidationError> {
+        work.step()?;
+        if let Some(&set) = self.sets.get(&token) {
+            return Ok(set);
+        }
+        work.spend(MAX_BETA_PATH_NODES + self.correlated.len())?;
+        let key = crate::rete::group_key(tokens, token, self.correlated);
+        let alike = self.by_hash.entry(key.stored_hash()).or_default();
+        for &set in &*alike {
+            if compare_keys(&self.keys[set], &key, work)? {
+                self.sets.insert(token, set);
+                return Ok(set);
+            }
+        }
+        let set = self.keys.len();
+        alike.push(set);
+        self.keys.push(key);
+        self.sets.insert(token, set);
+        Ok(set)
+    }
+
+    /// Whether the key of a group is that of a set. The groups of all nodes share one
+    /// after [`ReteNetwork::restore`], so it takes little to ask that for each of them.
+    fn has_key(
+        &mut self,
+        set: usize,
+        key: &NccGroupKey,
+        work: &mut Work,
+    ) -> Result<bool, SnapshotValidationError> {
+        let same = compare_keys(&self.keys[set], key, work)?;
+        if same {
+            self.keys[set] = key.clone();
+        }
+        Ok(same)
+    }
+}
+
+/// How a node compares the facts of an alpha memory with the partial matches of the node
+/// before it. Rules that differ only in a test CE have nodes of their own that compare
+/// alike, so each pair is compared once for all of them, as in `rete/compare.rs`.
+#[derive(PartialEq, Eq, Hash)]
+struct Comparisons<'n> {
+    parent: NodeId,
+    alpha_memory: AlphaMemoryId,
+    tests: &'n [JoinTest],
+    sequence: Option<&'n SequencePattern>,
 }
 
 /// The nodes of a network by their place in a walk that goes through everything
@@ -784,47 +860,20 @@ fn parent(node: &BetaNode) -> Option<NodeId> {
 }
 
 impl ReteNetwork {
-    /// Visit persisted binding values after structural graph validation.
-    #[doc(hidden)]
-    pub fn validate_snapshot_binding_values(
-        &self,
-        validate: impl Fn(&Value) -> Result<(), String>,
-    ) -> Result<(), String> {
-        self.validate_snapshot_binding_values_checked(|value| {
-            validate(value).map_err(SnapshotValidationError::from)
-        })
-        .map_err(|error| error.to_string())
-    }
-
-    /// Validate while retaining the distinction between malformed state and resource limits.
-    #[doc(hidden)]
-    pub fn validate_snapshot_binding_values_checked(
-        &self,
-        validate: impl Fn(&Value) -> Result<(), SnapshotValidationError>,
-    ) -> Result<(), SnapshotValidationError> {
-        for token in self.token_store.tokens.values() {
-            for value in token.values.iter().flatten() {
-                validate(value)?;
-            }
-        }
-        Ok(())
-    }
-
     /// Validate persisted graph identities, runtime memberships, and reverse indexes.
     #[doc(hidden)]
     pub fn validate_snapshot(&self, facts: &FactBase, symbols: &SymbolTable) -> Result<(), String> {
-        self.validate_snapshot_checked(facts, 0, symbols)
+        self.validate_snapshot_checked(facts, symbols)
             .map_err(|error| error.to_string())
     }
 
     /// Validate while retaining the distinction between malformed state and resource limits.
-    /// `fact_epoch` is the working-memory epoch of the addresses that joins bind.
+    /// What tokens hold of their facts is not looked at, as [`Self::restore`] finds it.
     #[doc(hidden)]
     #[allow(clippy::too_many_lines)]
     pub fn validate_snapshot_checked(
         &self,
         facts: &FactBase,
-        fact_epoch: u64,
         symbols: &SymbolTable,
     ) -> Result<(), SnapshotValidationError> {
         self.validate_consistency()?;
@@ -1082,9 +1131,6 @@ impl ReteNetwork {
             if let Some(fact) = token.fact {
                 require!(facts.get(fact).is_some(), "dangling token fact");
             }
-            for value in token.values.iter().flatten() {
-                symbols.validate_snapshot_value_checked(value)?;
-            }
         }
         let mut activated_pairs = rustc_hash::FxHashSet::default();
         let terminals: rustc_hash::FxHashSet<_> = self
@@ -1139,7 +1185,7 @@ impl ReteNetwork {
                 "activation does not match a terminal"
             );
         }
-        self.validate_join_memberships(facts, fact_epoch, &mut work)?;
+        self.validate_join_memberships(facts, &mut work)?;
         self.validate_conditional_memories(facts, &mut work)?;
         Ok(())
     }
@@ -1908,19 +1954,19 @@ impl ReteNetwork {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     fn validate_conditional_memories(
         &self,
         facts: &FactBase,
         work: &mut Work,
     ) -> Result<(), SnapshotValidationError> {
+        let mut alike = rustc_hash::FxHashMap::<Comparisons<'_>, Vec<NodeId>>::default();
+        let mut groups = rustc_hash::FxHashMap::default();
         for (&node_id, node) in &self.beta.nodes {
             if let Some(search) = node.search() {
                 self.validate_search(node_id, node, search, facts, work)?;
                 continue;
             }
-            let unprimed = self.unprimed.contains(&node_id);
-            let (parent_id, alpha_id, tests, sequence, negative, exists) = match node {
+            match node {
                 BetaNode::Negative {
                     parent,
                     alpha_memory,
@@ -1928,158 +1974,202 @@ impl ReteNetwork {
                     sequence,
                     neg_memory,
                     ..
-                } => (
-                    *parent,
-                    *alpha_memory,
-                    tests,
-                    sequence,
-                    Some(*neg_memory),
-                    None,
-                ),
+                } => {
+                    if self.unprimed.contains(&node_id) {
+                        let memory = self
+                            .beta
+                            .get_neg_memory(*neg_memory)
+                            .ok_or("missing negative memory")?;
+                        require!(memory.is_empty(), "unprimed negative node holds a match");
+                        continue;
+                    }
+                    let comparisons = Comparisons {
+                        parent: *parent,
+                        alpha_memory: *alpha_memory,
+                        tests,
+                        sequence: sequence.as_deref(),
+                    };
+                    alike.entry(comparisons).or_default().push(node_id);
+                }
                 BetaNode::Exists {
                     parent,
                     alpha_memory,
                     tests,
                     sequence,
-                    exists_memory,
                     ..
-                } => (
-                    *parent,
-                    *alpha_memory,
-                    tests,
-                    sequence,
-                    None,
-                    Some(*exists_memory),
-                ),
-                BetaNode::Ncc { .. } => {
-                    self.validate_ncc(node_id, node, unprimed, work)?;
-                    continue;
-                }
-                _ => continue,
-            };
-            if let (true, Some(id)) = (unprimed, negative) {
-                let memory = self
-                    .beta
-                    .get_neg_memory(id)
-                    .ok_or("missing negative memory")?;
-                require!(memory.is_empty(), "unprimed negative node holds a match");
-                continue;
-            }
-            let upstream = self
-                .beta
-                .memory_id_for_node(parent_id)
-                .and_then(|id| self.beta.get_memory(id))
-                .ok_or("missing conditional parent memory")?;
-            let alpha = self
-                .alpha
-                .get_memory(alpha_id)
-                .ok_or("missing conditional alpha memory")?;
-            let mut tracked = rustc_hash::FxHashSet::default();
-            for parent in upstream.iter() {
-                let held = self
-                    .token_store
-                    .values_for_tests(parent)
-                    .ok_or("missing conditional parent token")?;
-                let mut matches = rustc_hash::FxHashSet::default();
-                let sequence = sequence.as_deref();
-                for fact in crate::rete::collect_candidate_facts(
-                    alpha,
-                    crate::rete::indexable_tests(tests, sequence),
-                    &held,
-                ) {
-                    let fact_value = &facts.get(fact).ok_or("missing conditional fact")?.fact;
-                    // A fact counts once, through any matching split.
-                    let supports = if let Some(sequence) = sequence {
-                        any_sequence_match(fact_value, &held, tests, sequence, work)?
-                    } else {
-                        work.spend(tests.len() + 1)?;
-                        crate::rete::evaluate_join(fact_value, &held, tests)
+                } => {
+                    let comparisons = Comparisons {
+                        parent: *parent,
+                        alpha_memory: *alpha_memory,
+                        tests,
+                        sequence: sequence.as_deref(),
                     };
-                    if supports {
-                        matches.insert(fact);
-                    }
+                    alike.entry(comparisons).or_default().push(node_id);
                 }
-                if let Some(id) = negative {
+                BetaNode::Ncc { .. } => {
+                    let unprimed = self.unprimed.contains(&node_id);
+                    self.validate_ncc(node_id, node, unprimed, &mut groups, work)?;
+                }
+                _ => {}
+            }
+        }
+        for (comparisons, nodes) in alike {
+            self.validate_listed_matches(&comparisons, &nodes, facts, work)?;
+        }
+        Ok(())
+    }
+
+    /// Check what negative and exists nodes that compare alike list for the partial
+    /// matches before them.
+    fn validate_listed_matches(
+        &self,
+        comparisons: &Comparisons<'_>,
+        nodes: &[NodeId],
+        facts: &FactBase,
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
+        let &Comparisons {
+            parent,
+            alpha_memory,
+            tests,
+            sequence,
+        } = comparisons;
+        let upstream = self
+            .beta
+            .memory_id_for_node(parent)
+            .and_then(|id| self.beta.get_memory(id))
+            .ok_or("missing conditional parent memory")?;
+        let alpha = self
+            .alpha
+            .get_memory(alpha_memory)
+            .ok_or("missing conditional alpha memory")?;
+        let mut supported = 0;
+        for parent in upstream.iter() {
+            let held = self
+                .token_store
+                .values_for_tests(parent)
+                .ok_or("missing conditional parent token")?;
+            let mut matches = rustc_hash::FxHashSet::default();
+            for fact in crate::rete::collect_candidate_facts(
+                alpha,
+                crate::rete::indexable_tests(tests, sequence),
+                &held,
+            ) {
+                let fact_value = &facts.get(fact).ok_or("missing conditional fact")?.fact;
+                // A fact counts once, through any matching split.
+                let supports = if let Some(sequence) = sequence {
+                    any_sequence_match(fact_value, &held, tests, sequence, work)?
+                } else {
+                    work.spend(tests.len() + 1)?;
+                    crate::rete::evaluate_join(fact_value, &held, tests)
+                };
+                if supports {
+                    matches.insert(fact);
+                }
+            }
+            supported += usize::from(!matches.is_empty());
+            for &node in nodes {
+                self.validate_listed_match(node, parent, &matches, facts, work)?;
+            }
+        }
+        for &node in nodes {
+            work.step()?;
+            let output = self
+                .beta
+                .memory_id_for_node(node)
+                .and_then(|id| self.beta.get_memory(id))
+                .ok_or("missing conditional output memory")?;
+            match self.beta.nodes.get(&node) {
+                Some(BetaNode::Negative { neg_memory, .. }) => {
                     let memory = self
                         .beta
-                        .get_neg_memory(id)
+                        .get_neg_memory(*neg_memory)
                         .ok_or("missing negative memory")?;
-                    tracked.insert(parent);
-                    if matches.is_empty() {
-                        let passthrough = memory
-                            .unblocked
-                            .get(&parent)
-                            .ok_or("negative parent missing pass-through")?;
-                        require!(
-                            !memory.blocked.contains_key(&parent),
-                            "negative parent both blocked and unblocked"
-                        );
-                        self.validate_passthrough(parent, *passthrough, node_id)?;
-                    } else {
-                        let blockers = memory
-                            .blocked
-                            .get(&parent)
-                            .ok_or("incomplete negative blocker membership")?;
-                        validate_listed_facts(blockers, &matches, facts, work)?;
-                        require!(
-                            !memory.unblocked.contains_key(&parent),
-                            "blocked negative parent has pass-through"
-                        );
-                    }
+                    require_eq!(
+                        upstream.len(),
+                        memory.blocked.len() + memory.unblocked.len()
+                    );
+                    require!(memory.barred.is_none(), "match is barred without a test CE");
+                    require_eq!(output.len(), memory.unblocked.len());
                 }
-                if let Some(id) = exists {
+                Some(BetaNode::Exists { exists_memory, .. }) => {
                     let memory = self
                         .beta
-                        .get_exists_memory(id)
+                        .get_exists_memory(*exists_memory)
                         .ok_or("missing exists memory")?;
-                    if matches.is_empty() {
-                        require!(
-                            !memory.support.contains_key(&parent)
-                                && !memory.satisfied.contains_key(&parent),
-                            "unsupported exists parent retained"
-                        );
-                    } else {
-                        tracked.insert(parent);
-                        let supports = memory
-                            .support
-                            .get(&parent)
-                            .ok_or("incomplete exists support membership")?;
-                        validate_listed_facts(supports, &matches, facts, work)?;
-                        let passthrough = memory
-                            .satisfied
-                            .get(&parent)
-                            .ok_or("exists parent missing pass-through")?;
-                        self.validate_passthrough(parent, *passthrough, node_id)?;
-                    }
+                    require_eq!(supported, memory.support.len());
+                    require_eq!(output.len(), memory.satisfied.len());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Check what one negative or exists node lists for a partial match, which these
+    /// facts match.
+    fn validate_listed_match(
+        &self,
+        node: NodeId,
+        parent: crate::token::TokenId,
+        matches: &rustc_hash::FxHashSet<FactId>,
+        facts: &FactBase,
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
+        work.step()?;
+        match self.beta.nodes.get(&node) {
+            Some(BetaNode::Negative { neg_memory, .. }) => {
+                let memory = self
+                    .beta
+                    .get_neg_memory(*neg_memory)
+                    .ok_or("missing negative memory")?;
+                if matches.is_empty() {
+                    let passthrough = memory
+                        .unblocked
+                        .get(&parent)
+                        .ok_or("negative parent missing pass-through")?;
+                    require!(
+                        !memory.blocked.contains_key(&parent),
+                        "negative parent both blocked and unblocked"
+                    );
+                    self.validate_passthrough(parent, *passthrough, node)?;
+                } else {
+                    let blockers = memory
+                        .blocked
+                        .get(&parent)
+                        .ok_or("incomplete negative blocker membership")?;
+                    validate_listed_facts(blockers, matches, facts, work)?;
+                    require!(
+                        !memory.unblocked.contains_key(&parent),
+                        "blocked negative parent has pass-through"
+                    );
                 }
             }
-            if let Some(id) = negative {
+            Some(BetaNode::Exists { exists_memory, .. }) => {
                 let memory = self
                     .beta
-                    .get_neg_memory(id)
-                    .ok_or("missing negative memory")?;
-                require_eq!(tracked.len(), memory.blocked.len() + memory.unblocked.len());
-                require!(memory.barred.is_none(), "match is barred without a test CE");
-                let output = self
-                    .beta
-                    .memory_id_for_node(node_id)
-                    .and_then(|id| self.beta.get_memory(id))
-                    .ok_or("missing negative output memory")?;
-                require_eq!(output.len(), memory.unblocked.len());
-            }
-            if let Some(id) = exists {
-                let memory = self
-                    .beta
-                    .get_exists_memory(id)
+                    .get_exists_memory(*exists_memory)
                     .ok_or("missing exists memory")?;
-                require_eq!(tracked.len(), memory.support.len());
-                let output = self
-                    .beta
-                    .memory_id_for_node(node_id)
-                    .and_then(|id| self.beta.get_memory(id))
-                    .ok_or("missing exists output memory")?;
-                require_eq!(output.len(), memory.satisfied.len());
+                if matches.is_empty() {
+                    require!(
+                        !memory.support.contains_key(&parent)
+                            && !memory.satisfied.contains_key(&parent),
+                        "unsupported exists parent retained"
+                    );
+                } else {
+                    let supports = memory
+                        .support
+                        .get(&parent)
+                        .ok_or("incomplete exists support membership")?;
+                    validate_listed_facts(supports, matches, facts, work)?;
+                    let passthrough = memory
+                        .satisfied
+                        .get(&parent)
+                        .ok_or("exists parent missing pass-through")?;
+                    self.validate_passthrough(parent, *passthrough, node)?;
+                }
             }
+            _ => {}
         }
         Ok(())
     }
@@ -2087,15 +2177,14 @@ impl ReteNetwork {
     /// Check who holds whom at an NCC node. Test CEs after the condition can leave
     /// a partial match open for good, whatever its results are.
     #[allow(clippy::too_many_lines)]
-    fn validate_ncc(
-        &self,
+    fn validate_ncc<'n>(
+        &'n self,
         node_id: NodeId,
-        node: &BetaNode,
+        node: &'n BetaNode,
         unprimed: bool,
+        groups: &mut rustc_hash::FxHashMap<(NodeId, NodeId), GroupMembers<'n>>,
         work: &mut Work,
     ) -> Result<(), SnapshotValidationError> {
-        use crate::rete::group_key;
-
         let BetaNode::Ncc {
             parent,
             partner,
@@ -2127,7 +2216,22 @@ impl ReteNetwork {
                 .and_then(|id| self.beta.get_memory(id))
                 .ok_or("missing input memory of an NCC node")
         };
-        let key = |token| group_key(&self.token_store, token, correlated);
+        let members = groups
+            .entry((*parent, bottom))
+            .or_insert_with(|| GroupMembers::new(correlated));
+        members.reads_as(correlated, work)?;
+        // Tokens that agree are in one group, and others in another one.
+        let mut found = rustc_hash::FxHashMap::default();
+        let mut belongs = |token, (id, group): (NccGroupId, &NccGroup), work: &mut Work| {
+            let set = members.set_of(token, &self.token_store, work)?;
+            Ok::<_, SnapshotValidationError>(match found.entry(set) {
+                Entry::Occupied(entry) => *entry.get() == id,
+                Entry::Vacant(entry) => {
+                    entry.insert(id);
+                    members.has_key(set, &group.key, work)?
+                }
+            })
+        };
         // The order in which a side of the node has got its tokens.
         let arrivals = |memory: &crate::beta::BetaMemory, child, from_right| {
             let tokens = memory.iter().collect();
@@ -2139,12 +2243,11 @@ impl ReteNetwork {
         let results = matches(bottom)?;
         let mut positions = rustc_hash::FxHashMap::default();
         for (position, result) in arrivals(results, *partner, true).into_iter().enumerate() {
-            work.spend(correlated.len() + 1)?;
             let group = memory.group_of(result);
-            let group = group.filter(|group| group.results.contains(&result));
+            let group = group.filter(|(_, group)| group.results.contains(&result));
             let group = group.ok_or("NCC result without its group")?;
             require!(
-                compare_keys(&group.key, &key(result), work)?,
+                belongs(result, group, work)?,
                 "NCC result is not in its group"
             );
             positions.insert(result, position);
@@ -2182,7 +2285,7 @@ impl ReteNetwork {
             if unprimed {
                 break;
             }
-            work.spend(correlated.len() + 1)?;
+            work.step()?;
             let state = memory
                 .parents
                 .get(&owner)
@@ -2197,11 +2300,11 @@ impl ReteNetwork {
                 require!(passing.is_some(), "NCC node has a barred match");
                 continue;
             }
-            let group = memory
+            let (id, group) = memory
                 .group_of(owner)
                 .ok_or("match without its NCC group")?;
             require!(
-                compare_keys(&group.key, &key(owner), work)?,
+                belongs(owner, (id, group), work)?,
                 "match is in another NCC group"
             );
             let holder = holders.get(&owner);
@@ -2244,15 +2347,69 @@ impl ReteNetwork {
         Ok(())
     }
 
-    /// Find again what a decoded network lacks: what each negated or existential group
-    /// reads of the facts before it, and the keys of its partial matches and results. The
-    /// other checks need them.
+    /// Find again what a decoded network lacks because it follows from the rest. The other
+    /// checks need it.
+    ///
+    /// That is what each token holds of its fact, what each negated or existential group
+    /// reads of the facts before it, and the keys of its partial matches and results.
+    /// `fact_epoch` is the working-memory epoch of the addresses that joins bind.
     #[doc(hidden)]
-    pub fn restore_groups(&mut self) -> Result<(), SnapshotValidationError> {
+    pub fn restore(
+        &mut self,
+        facts: &FactBase,
+        fact_epoch: u64,
+    ) -> Result<(), SnapshotValidationError> {
+        let mut work = Work(MAX_VALIDATION_WORK);
+        self.restore_values(facts, fact_epoch, &mut work)?;
+        self.restore_groups(&mut work)
+    }
+
+    fn restore_values(
+        &mut self,
+        facts: &FactBase,
+        fact_epoch: u64,
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
+        let sequence_matches = &self.token_store.sequence_matches;
+        for (id, token) in &mut self.token_store.tokens {
+            work.step()?;
+            let Some(fact) = token.fact else { continue };
+            let Some(BetaNode::Join {
+                bindings, sequence, ..
+            }) = self.beta.nodes.get(&token.owner_node)
+            else {
+                return Err("token with a fact belongs to no join".into());
+            };
+            let entry = facts.get(fact).ok_or("dangling token fact")?;
+            work.spend(bindings.len())?;
+            let split = match sequence.as_deref().zip(sequence_matches.get(id)) {
+                Some((plan, lengths)) if !bindings.is_empty() => {
+                    work.spend(plan.logical_width())?;
+                    Some(plan.places(lengths))
+                }
+                _ => None,
+            };
+            token.values.clear();
+            for slot in bindings.iter() {
+                let value = if let Some(slot) = slot {
+                    let place = ValuePlace::of(slot, split.as_deref());
+                    let get = |place| self.fact_values.get_counted(fact, &entry.fact, place);
+                    let (value, cost) = place.and_then(get).unzip();
+                    work.spend(cost.unwrap_or_default())?;
+                    value
+                } else {
+                    Some(bound_address(entry, fact_epoch))
+                };
+                token.values.push(value);
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_groups(&mut self, work: &mut Work) -> Result<(), SnapshotValidationError> {
         if self.beta.ncc_memories.is_empty() {
             return Ok(());
         }
-        let mut work = Work(MAX_VALIDATION_WORK);
         // The way back through a token has to end.
         for token in self.token_store.tokens.values() {
             work.step()?;
@@ -2264,9 +2421,8 @@ impl ReteNetwork {
                 "invalid token ancestry"
             );
         }
-        let mut known = rustc_hash::FxHashMap::default();
-        let mut reads_at = rustc_hash::FxHashMap::default();
-        let mut groups = Vec::new();
+        // Rules that have other test CEs after a group share its conditions.
+        let mut alike = rustc_hash::FxHashMap::<_, Vec<_>>::default();
         for (&id, node) in &self.beta.nodes {
             let BetaNode::Ncc {
                 parent,
@@ -2279,32 +2435,34 @@ impl ReteNetwork {
             };
             let bottom = self.beta.nodes.get(partner).and_then(self::parent);
             let bottom = bottom.ok_or("inconsistent NCC partner")?;
-            // Rules that have other test CEs after a group share its conditions.
-            let reads = match known.entry((*parent, bottom)) {
-                Entry::Occupied(entry) => std::sync::Arc::clone(entry.get()),
-                Entry::Vacant(entry) => {
-                    let reads = self.group_reads(*parent, bottom, &mut reads_at, &mut work)?;
-                    std::sync::Arc::clone(entry.insert(reads))
-                }
-            };
-            groups.push((id, *ncc_memory, reads));
+            let nodes = alike.entry((*parent, bottom)).or_default();
+            nodes.push((id, *ncc_memory));
         }
-        let tokens = &self.token_store;
-        for (id, memory, reads) in groups {
-            if let Some(memory) = self.beta.ncc_memories.get_mut(memory.0 as usize) {
-                let work = std::cell::RefCell::new(&mut work);
-                memory.restore_keys(
-                    |token| {
-                        work.borrow_mut().spend(MAX_BETA_PATH_NODES + reads.len())?;
-                        Ok::<_, SnapshotValidationError>(crate::rete::group_key(
-                            tokens, token, &reads,
-                        ))
-                    },
-                    |key, other| compare_keys(key, other, &mut work.borrow_mut()),
-                )?;
-            }
-            if let Some(BetaNode::Ncc { correlated, .. }) = self.beta.nodes.get_mut(&id) {
-                *correlated = reads;
+        let mut reads_at = rustc_hash::FxHashMap::default();
+        for ((parent, bottom), nodes) in alike {
+            let reads = self.group_reads(parent, bottom, &mut reads_at, work)?;
+            let mut keys = rustc_hash::FxHashMap::<TokenId, NccGroupKey>::default();
+            let tokens = &self.token_store;
+            for (id, memory) in nodes {
+                if let Some(memory) = self.beta.ncc_memories.get_mut(memory.0 as usize) {
+                    let work = std::cell::RefCell::new(&mut *work);
+                    memory.restore_keys(
+                        |token| {
+                            work.borrow_mut().step()?;
+                            if let Some(key) = keys.get(&token) {
+                                return Ok(key.clone());
+                            }
+                            work.borrow_mut().spend(MAX_BETA_PATH_NODES + reads.len())?;
+                            let key = crate::rete::group_key(tokens, token, &reads);
+                            keys.insert(token, key.clone());
+                            Ok::<_, SnapshotValidationError>(key)
+                        },
+                        |key, other| compare_keys(key, other, &mut work.borrow_mut()),
+                    )?;
+                }
+                if let Some(BetaNode::Ncc { correlated, .. }) = self.beta.nodes.get_mut(&id) {
+                    *correlated = std::sync::Arc::clone(&reads);
+                }
             }
         }
         Ok(())
@@ -2580,16 +2738,14 @@ impl ReteNetwork {
     fn validate_join_memberships(
         &self,
         facts: &FactBase,
-        fact_epoch: u64,
         work: &mut Work,
     ) -> Result<(), SnapshotValidationError> {
+        let mut alike = rustc_hash::FxHashMap::<Comparisons<'_>, Vec<NodeId>>::default();
         for (&node_id, node) in &self.beta.nodes {
             let BetaNode::Join {
                 parent,
                 alpha_memory,
                 tests,
-                bindings,
-                host_tests,
                 memory,
                 sequence,
                 ..
@@ -2597,62 +2753,101 @@ impl ReteNetwork {
             else {
                 continue;
             };
-            let memory = self.beta.get_memory(*memory).ok_or("missing join memory")?;
-            let alpha = self
-                .alpha
-                .get_memory(*alpha_memory)
-                .ok_or("missing join alpha memory")?;
             if let Some(sequence) = sequence.as_deref() {
-                self.validate_sequence_join(
-                    memory, alpha, tests, bindings, sequence, facts, fact_epoch, work,
-                )?;
+                let memory = self.beta.get_memory(*memory).ok_or("missing join memory")?;
+                let alpha = self
+                    .alpha
+                    .get_memory(*alpha_memory)
+                    .ok_or("missing join alpha memory")?;
+                self.validate_sequence_join(memory, alpha, tests, sequence, facts, work)?;
+            } else {
+                let comparisons = Comparisons {
+                    parent: *parent,
+                    alpha_memory: *alpha_memory,
+                    tests,
+                    sequence: None,
+                };
+                alike.entry(comparisons).or_default().push(node_id);
+            }
+        }
+        for (comparisons, nodes) in alike {
+            self.validate_joins(&comparisons, &nodes, facts, work)?;
+        }
+        Ok(())
+    }
+
+    /// Check that joins which compare alike have the pairs of partial matches and facts
+    /// that match.
+    fn validate_joins(
+        &self,
+        comparisons: &Comparisons<'_>,
+        nodes: &[NodeId],
+        facts: &FactBase,
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
+        let &Comparisons {
+            parent,
+            alpha_memory,
+            tests,
+            ..
+        } = comparisons;
+        // How many joins have each pair, and which of them came last. Those whose tests
+        // the host evaluates can lack a pair, since it can have decided against that.
+        let mut pairs = rustc_hash::FxHashMap::<_, (usize, NodeId)>::default();
+        let mut certain = 0;
+        for &node in nodes {
+            work.step()?;
+            let Some(BetaNode::Join {
+                memory, host_tests, ..
+            }) = self.beta.nodes.get(&node)
+            else {
                 continue;
-            }
-            let mut pairs = rustc_hash::FxHashSet::default();
+            };
+            let counted = host_tests.is_none();
+            certain += usize::from(counted);
+            let memory = self.beta.get_memory(*memory).ok_or("missing join memory")?;
             for id in memory.iter() {
+                work.step()?;
                 let token = self.token_store.get(id).ok_or("missing join token")?;
-                let parent_id = token.parent.ok_or("join token has no parent")?;
-                let fact_id = token.fact.ok_or("join token has no fact")?;
-                require!(pairs.insert((parent_id, fact_id)), "duplicate join match");
-                let entry = facts.get(fact_id).ok_or("missing join fact")?;
-                work.spend(bindings.len() + 1)?;
-                let address = bound_address(entry, fact_epoch);
-                let expected = bound_values(bindings, &address, |slot| {
-                    crate::alpha::get_slot_value(&entry.fact, slot)
-                });
-                require!(
-                    same_values(&token.values, &expected),
-                    "inconsistent join token bindings"
-                );
+                let parent = token.parent.ok_or("join token has no parent")?;
+                let fact = token.fact.ok_or("join token has no fact")?;
+                let root = self.beta.root_id;
+                let (count, last) = pairs.entry((parent, fact)).or_insert((0, root));
+                require!(*last != node, "duplicate join match");
+                *last = node;
+                *count += usize::from(counted);
             }
-            let upstream = self
-                .beta
-                .memory_id_for_node(*parent)
-                .and_then(|id| self.beta.get_memory(id))
-                .ok_or("missing join parent memory")?;
-            for parent_id in upstream.iter() {
-                let held = self
-                    .token_store
-                    .values_for_tests(parent_id)
-                    .ok_or("missing upstream token")?;
-                for fact_id in crate::rete::collect_candidate_facts(
-                    alpha,
-                    crate::rete::indexable_tests(tests, None),
-                    &held,
-                ) {
-                    work.spend(tests.len() + 1)?;
-                    let fact = &facts.get(fact_id).ok_or("missing alpha fact")?.fact;
-                    if crate::rete::evaluate_join(fact, &held, tests) {
-                        // The host can have decided against a match.
-                        require!(
-                            pairs.remove(&(parent_id, fact_id)) || host_tests.is_some(),
-                            "missing positive join match at {node_id:?}"
-                        );
-                    }
+        }
+        let upstream = self
+            .beta
+            .memory_id_for_node(parent)
+            .and_then(|id| self.beta.get_memory(id))
+            .ok_or("missing join parent memory")?;
+        let alpha = self
+            .alpha
+            .get_memory(alpha_memory)
+            .ok_or("missing join alpha memory")?;
+        for parent in upstream.iter() {
+            let held = self
+                .token_store
+                .values_for_tests(parent)
+                .ok_or("missing upstream token")?;
+            for fact_id in crate::rete::collect_candidate_facts(
+                alpha,
+                crate::rete::indexable_tests(tests, None),
+                &held,
+            ) {
+                work.spend(tests.len() + 1)?;
+                let fact = &facts.get(fact_id).ok_or("missing alpha fact")?.fact;
+                if crate::rete::evaluate_join(fact, &held, tests) {
+                    let count = pairs
+                        .remove(&(parent, fact_id))
+                        .map_or(0, |(count, _)| count);
+                    require!(count == certain, "missing positive join match at {nodes:?}");
                 }
             }
-            require!(pairs.is_empty(), "unexpected positive join match");
         }
+        require!(pairs.is_empty(), "unexpected positive join match");
         Ok(())
     }
 
@@ -2660,16 +2855,13 @@ impl ReteNetwork {
     /// soundness by rebuilding that single split in `O(width)`.
     /// Completeness is not re-enumerated: every split of every parent and
     /// alpha fact pair is combinatorial and would not fit the work budget.
-    #[allow(clippy::too_many_arguments)]
     fn validate_sequence_join(
         &self,
         memory: &crate::beta::BetaMemory,
         alpha: &AlphaMemory,
         tests: &[JoinTest],
-        bindings: &BoundSlots,
         sequence: &SequencePattern,
         facts: &FactBase,
-        fact_epoch: u64,
         work: &mut Work,
     ) -> Result<(), SnapshotValidationError> {
         let mut seen = rustc_hash::FxHashSet::default();
@@ -2696,8 +2888,7 @@ impl ReteNetwork {
                 .ok_or("missing join parent")?;
             let entry = facts.get(fact_id).ok_or("missing join fact")?;
             let fact = &entry.fact;
-            let binding_cost = bindings.len() + 2;
-            work.spend(split_cost(sequence, tests).saturating_add(binding_cost))?;
+            work.spend(split_cost(sequence, tests))?;
             let split = sequence
                 .project(fact, lengths)
                 .ok_or("invalid sequence capture lengths")?;
@@ -2705,19 +2896,13 @@ impl ReteNetwork {
                 crate::rete::split_matches(&split, &held, tests, sequence),
                 "unexpected positive join match"
             );
-            let address = bound_address(entry, fact_epoch);
-            let expected = bound_values(bindings, &address, |slot| split.get(slot));
-            require!(
-                same_values(&token.values, &expected),
-                "inconsistent join token bindings"
-            );
-            // Tests and bindings that read a capture copied and compared it.
+            // Tests that read a capture copied and compared it.
             if split.copied_capture() {
                 let value_cost = match value_costs.entry(fact_id) {
                     Entry::Occupied(entry) => *entry.get(),
                     Entry::Vacant(entry) => *entry.insert(fact_value_cost(fact, work)?),
                 };
-                work.spend(binding_cost.saturating_mul(value_cost))?;
+                work.spend(value_cost.saturating_mul(2))?;
             }
         }
         Ok(())
@@ -3443,19 +3628,19 @@ mod tests {
                 .unwrap();
             if depth == 9 {
                 assert_eq!(
-                    rete.validate_snapshot_checked(&facts, 0, &symbols)
+                    rete.validate_snapshot_checked(&facts, &symbols)
                         .unwrap_err(),
                     SnapshotValidationError::LimitExceeded("8-level compiled NCC nesting")
                 );
                 continue;
             }
-            rete.validate_snapshot_checked(&facts, 0, &symbols).unwrap();
+            rete.validate_snapshot_checked(&facts, &symbols).unwrap();
             let id = facts.assert_ordered(relation, smallvec::smallvec![]);
             rete.assert_fact(id, &facts.get(id).unwrap().fact, &facts);
-            rete.validate_snapshot_checked(&facts, 0, &symbols).unwrap();
+            rete.validate_snapshot_checked(&facts, &symbols).unwrap();
             let removed = facts.retract(id).unwrap();
             rete.retract_fact(id, &removed.fact, &facts);
-            rete.validate_snapshot_checked(&facts, 0, &symbols).unwrap();
+            rete.validate_snapshot_checked(&facts, &symbols).unwrap();
         }
     }
 
@@ -3831,7 +4016,8 @@ mod tests {
             ))
         };
         let list = |fields: Vec<Value>| Value::Multifield(Box::new(fields.into_iter().collect()));
-        let holding = |value| BoundValues::from_iter([Some(crate::binding::ValueRef::new(value))]);
+        let holding =
+            |value| crate::BoundValues::from_iter([Some(crate::binding::ValueRef::new(value))]);
         // (row $?whole) against a bound multifield.
         let whole = SequencePattern {
             segments: vec![SequenceSegment {

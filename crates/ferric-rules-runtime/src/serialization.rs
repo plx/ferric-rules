@@ -383,7 +383,6 @@ impl Engine {
             return Err(SerializationError::LimitExceeded("partial match"));
         }
         self.validate_serializable()?;
-        self.validate_restored_state()?;
 
         let snapshot = EngineSnapshotRef {
             fact_base: &self.fact_base,
@@ -419,12 +418,14 @@ impl Engine {
         };
 
         let payload = encode(&snapshot, format)?;
-        // Apply the same wire limits to writes: never return bytes that this
-        // build cannot read, including JSON's inability to represent NaN.
-        let _: EngineSnapshotOwned = decode(&payload, format).map_err(|error| match error {
+        // Never return bytes that this build cannot read, be it for a limit or for
+        // JSON's inability to represent NaN. What a restored engine shares or has to
+        // find again differs from this one, so only reading them tells.
+        let restored = decode(&payload, format).map_err(|error| match error {
             SerializationError::LimitExceeded(_) => error,
             _ => SerializationError::Encode(error.to_string()),
         })?;
+        Self::restore(restored)?;
         envelope(payload, format)
     }
 
@@ -443,8 +444,10 @@ impl Engine {
         data: &[u8],
         format: SerializationFormat,
     ) -> Result<Self, SerializationError> {
-        let payload = open_envelope(data, format)?;
-        let snapshot: EngineSnapshotOwned = decode(payload, format)?;
+        Self::restore(decode(open_envelope(data, format)?, format)?)
+    }
+
+    fn restore(snapshot: EngineSnapshotOwned) -> Result<Self, SerializationError> {
         let mut engine = snapshot.into_engine();
         engine.complete_restored_state()?;
         engine.validate_restored_state()?;
@@ -1903,7 +1906,7 @@ mod tests {
             }))
             .unwrap();
         assert!(
-            matches!(engine.serialize(SerializationFormat::Cbor), Err(SerializationError::InvalidState(message)) if message.contains("ASCII"))
+            matches!(engine.serialize(SerializationFormat::Cbor), Err(SerializationError::Encode(message)) if message.contains("ASCII"))
         );
         let mut engine = Engine::new(EngineConfig::default());
         let mut value = Value::Integer(7);
@@ -4146,6 +4149,64 @@ mod tests {
         }
     }
 
+    /// Rules that differ only in a test CE have nodes of their own, but the checks of a
+    /// snapshot compare matches and look at the values of groups once for all of them.
+    /// Otherwise engines such as these exceed the limit on this work, when they are saved
+    /// or, if the checks differ, only when they are read.
+    #[test]
+    fn engines_with_many_rules_that_differ_in_a_test_ce_can_be_saved() {
+        fn numbered(range: std::ops::Range<usize>, text: impl Fn(usize) -> String) -> String {
+            range.map(text).collect()
+        }
+        let wide = numbered(0..1000, |it| format!(" {it}"));
+        let [slots, ones] = [
+            numbered(0..200, |it| format!(" ?v{it}")),
+            numbered(0..200, |_| " 1".to_owned()),
+        ];
+        let programs = [
+            // Many matches to compare, of which there is none.
+            (
+                numbered(0..20, |rule| {
+                    format!(
+                        "(defrule j{rule} (a ?x) (b ?y&:(> ?y ?x)) (test (< (+ ?y {rule}) 0)) =>)
+                         (defrule n{rule} (a ?x) (not (b ?y&:(> ?y ?x))) (test (< (+ ?x {rule}) 0)) =>)"
+                    )
+                }),
+                numbered(0..500, |it| format!("(a {}) (b {it})", 1000 + it)),
+            ),
+            // Groups that read a long list from many matches of one fact.
+            (
+                numbered(0..100, |rule| {
+                    format!(
+                        "(defrule r{rule} (item ?i) (data 1 $?x) (not (and (bad) (worse 1 $?x)))
+                           (test (<> ?i {rule})) =>)"
+                    )
+                }),
+                numbered(0..100, |it| format!("(item {it})"))
+                    + &format!("(data 1{wide}) (worse 1{wide}) (bad)"),
+            ),
+            // Groups that read many fields.
+            (
+                numbered(0..100, |rule| {
+                    format!(
+                        "(defrule r{rule} (a ?x{slots}) (not (and (b ?x{slots}) (c)))
+                           (test (<> ?x {rule})) =>)"
+                    )
+                }),
+                numbered(0..150, |it| format!("(a {it}{ones}) (b {it}{ones})")) + "(c)",
+            ),
+        ];
+        for (rules, facts) in programs {
+            let mut engine = Engine::with_rules(&rules).unwrap();
+            engine.load_str(&format!("(assert {facts})")).unwrap();
+            let format = SerializationFormat::Cbor;
+            let saved = engine.serialize(format).unwrap();
+            let restored = Engine::deserialize(&saved, format).unwrap();
+            assert_eq!(restored.agenda_len(), engine.agenda_len());
+            assert_eq!(restored.serialize(format).unwrap().len(), saved.len());
+        }
+    }
+
     /// A rule that is added behind a shared join keeps the order in which it saw the
     /// matches there. That must not repeat what the rules before it keep.
     #[test]
@@ -4310,39 +4371,6 @@ mod tests {
                 matches!(result, Err(SerializationError::InvalidState(_))),
                 "{change}: {:?}",
                 result.err()
-            );
-        }
-    }
-
-    #[test]
-    fn snapshots_reject_a_join_address_with_forged_metadata() {
-        let engine = Engine::with_rules(
-            "(deffacts seed (item 1))
-             (defrule r ?f <- (item ?) (holder ?f) =>)",
-        )
-        .unwrap();
-        for (field, value) in [
-            ("epoch", engine.fact_epoch - 1),
-            ("timestamp", 0),
-            ("public_index", 0),
-        ] {
-            let mut found = 0;
-            let result = alter_state(&engine, |state| {
-                let tokens = state["rete"]["token_store"]["tokens"]
-                    .as_array_mut()
-                    .unwrap();
-                for token in tokens {
-                    let address = "/value/values/0/Inline/FactAddress";
-                    if let Some(address) = token.pointer_mut(address) {
-                        address[field] = serde_json::json!(value);
-                        found += 1;
-                    }
-                }
-            });
-            assert_eq!(found, 1, "{field}");
-            assert!(
-                matches!(result, Err(SerializationError::InvalidState(_))),
-                "{field}"
             );
         }
     }
@@ -4852,20 +4880,61 @@ mod tests {
         }
     }
 
+    /// A snapshot leaves out what tokens hold of their facts. A restored engine finds the
+    /// fields, the splits of multifields and the addresses again, and shares one copy of a
+    /// large value among all tokens like the engine that was saved.
     #[test]
-    fn sequence_projection_bindings_are_validated_after_restore() {
-        let engine = split_fixture_engine();
-        let result = alter_state(&engine, |state| {
-            let slots = state["rete"]["token_store"]["tokens"]
-                .as_array_mut()
-                .unwrap();
-            let token = slots
-                .iter_mut()
-                .find(|slot| slot["value"]["fact"].is_object())
-                .unwrap();
-            token["value"]["values"][0] = serde_json::json!({"Inline": {"Integer": 42}});
-        });
-        assert!(matches!(result, Err(SerializationError::InvalidState(_))));
+    fn restored_matches_hold_the_values_of_their_facts() {
+        use ferric_rules_core::binding::ValueRef;
+
+        fn values(engine: &Engine) -> Vec<ValueRef> {
+            let rete = engine.rete();
+            let memories = rete.beta.memory_ids();
+            let memories = memories.filter_map(|id| rete.beta.get_memory(id));
+            let tokens = memories.flat_map(ferric_rules_core::BetaMemory::iter);
+            let tokens = tokens.filter_map(|id| rete.token_store.get(id));
+            tokens
+                .flat_map(|token| token.values.iter().flatten().cloned())
+                .collect()
+        }
+        fn copies(values: &[ValueRef]) -> usize {
+            let shared = values.iter().filter_map(|value| match value {
+                ValueRef::Shared(shared) => Some(Arc::as_ptr(shared)),
+                ValueRef::Inline(_) => None,
+            });
+            shared.collect::<std::collections::HashSet<_>>().len()
+        }
+
+        let wide = " 7".repeat(100);
+        let mut engine = Engine::with_rules(
+            "(deftemplate t (slot a) (multislot b))
+             (defrule one ?f <- (item ?x $?y) (test (<> ?x 1)) (t (a ?x) (b $? ?z $?w)) =>
+               (printout t ?f ?y ?z ?w))
+             (defrule two ?f <- (item ?x $?y) (test (<> ?x 2)) (holder ?f) =>
+               (printout t ?y))",
+        )
+        .unwrap();
+        engine
+            .load_str(&format!(
+                "(assert (item 3{wide}) (item 4 a b) (t (a 3) (b 7{wide})))"
+            ))
+            .unwrap();
+        let expected = values(&engine);
+        assert!(expected.len() > 200);
+        for &format in SerializationFormat::ALL {
+            let bytes = engine.serialize(format).unwrap();
+            if format == SerializationFormat::Json {
+                let state: serde_json::Value =
+                    serde_json::from_slice(&bytes[HEADER_LEN..]).unwrap();
+                let tokens = state["rete"]["token_store"]["tokens"].as_array().unwrap();
+                assert!(tokens.iter().all(|it| it["value"]["values"].is_null()));
+            }
+            let restored = values(&Engine::deserialize(&bytes, format).unwrap());
+            assert_eq!(restored.len(), expected.len());
+            let mut pairs = restored.iter().zip(&expected);
+            assert!(pairs.all(|(a, b)| a.structural_eq(b)));
+            assert_eq!(copies(&restored), copies(&expected));
+        }
     }
 
     #[test]

@@ -38,6 +38,15 @@ enum Found<'f> {
 }
 
 impl ValuePlace {
+    /// Where a node finds a slot. If its pattern splits the fact, `split` has the places
+    /// of the fields.
+    pub(crate) fn of(slot: SlotIndex, split: Option<&[Self]>) -> Option<Self> {
+        match (slot, split) {
+            (SlotIndex::Ordered(field), Some(split)) => split.get(field).copied(),
+            (slot, _) => Some(Self::Slot(slot)),
+        }
+    }
+
     fn find(self, fact: &Fact) -> Option<Found<'_>> {
         let fields = |slot| match fact {
             Fact::Ordered(fact) => (slot == 0).then_some(&fact.fields[..]),
@@ -81,6 +90,26 @@ impl Found<'_> {
             Self::Several(fields) => Value::Multifield(Box::new(fields.iter().cloned().collect())),
         }
     }
+
+    /// The work that a copy takes: one step for each value, and for some text.
+    fn cost(self) -> usize {
+        let mut cost = 0_usize;
+        let mut pending = vec![match self {
+            Self::One(value) => std::slice::from_ref(value),
+            Self::Several(fields) => fields,
+        }];
+        while let Some(values) = pending.pop() {
+            cost = cost.saturating_add(values.len() + 1);
+            for value in values {
+                match value {
+                    Value::Multifield(fields) => pending.push(fields.as_slice()),
+                    Value::String(text) => cost = cost.saturating_add(text.len() / 64),
+                    _ => {}
+                }
+            }
+        }
+        cost
+    }
 }
 
 /// The large values that partial matches hold, by the fact and the place in it.
@@ -104,13 +133,34 @@ struct KnownValues {
 impl FactValues {
     /// The value at a place of a fact, if it has one there.
     pub(crate) fn get(&mut self, id: FactId, fact: &Fact, place: ValuePlace) -> Option<ValueRef> {
+        self.find(id, fact, place).map(|(value, _)| value)
+    }
+
+    /// Like [`Self::get`], with the work that it takes if the value has to be copied.
+    pub(crate) fn get_counted(
+        &mut self,
+        id: FactId,
+        fact: &Fact,
+        place: ValuePlace,
+    ) -> Option<(ValueRef, usize)> {
+        let (value, copied) = self.find(id, fact, place)?;
+        Some((value, copied.map_or(1, Found::cost)))
+    }
+
+    /// A value, with what has been copied to get it.
+    fn find<'f>(
+        &mut self,
+        id: FactId,
+        fact: &'f Fact,
+        place: ValuePlace,
+    ) -> Option<(ValueRef, Option<Found<'f>>)> {
         let found = place.find(fact)?;
         if !found.is_large() {
-            return Some(ValueRef::new(found.copy()));
+            return Some((ValueRef::new(found.copy()), Some(found)));
         }
         let known = self.facts.entry(id).or_default();
         if let Some(value) = known.places.get(&place).and_then(Weak::upgrade) {
-            return Some(ValueRef::Shared(value));
+            return Some((ValueRef::Shared(value), None));
         }
         if known.places.len() >= known.limit {
             known.places.retain(|_, value| value.strong_count() > 0);
@@ -118,7 +168,7 @@ impl FactValues {
         }
         let value = Arc::new(SharedValue::new(found.copy()));
         known.places.insert(place, Arc::downgrade(&value));
-        Some(ValueRef::Shared(value))
+        Some((ValueRef::Shared(value), Some(found)))
     }
 
     /// Forget a fact that is about to go.

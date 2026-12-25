@@ -64,7 +64,9 @@ impl Engine {
 
     /// Find what a decoded engine lacks before it can be validated.
     pub(super) fn complete_restored_state(&mut self) -> Result<(), SerializationError> {
-        self.rete.restore_groups().map_err(invalid_state)
+        self.rete
+            .restore(&self.fact_base, self.fact_epoch)
+            .map_err(invalid_state)
     }
 
     fn validate_snapshot_value(&self, value: &Value) -> Result<(), SnapshotValidationError> {
@@ -103,11 +105,8 @@ impl Engine {
         self.globals.random.validate_snapshot()?;
         self.fact_base
             .validate_snapshot_checked(&self.symbol_table)?;
-        self.rete.validate_snapshot_checked(
-            &self.fact_base,
-            self.fact_epoch,
-            &self.symbol_table,
-        )?;
+        self.rete
+            .validate_snapshot_checked(&self.fact_base, &self.symbol_table)?;
         ensure(
             self.config.strategy == self.rete.agenda.strategy(),
             "configured strategy disagrees with restored agenda",
@@ -118,10 +117,6 @@ impl Engine {
                 .map_or(true, |limit| self.rete.partial_matches() <= limit.get()),
             "more partial matches than the configured limit",
         )?;
-        self.rete
-            .validate_snapshot_binding_values_checked(|value| {
-                self.validate_snapshot_value(value)
-            })?;
         self.compiler
             .validate_snapshot_checked(&self.rete, &self.symbol_table)?;
         // Installation allocates sequential IDs and reuses removed slots. The

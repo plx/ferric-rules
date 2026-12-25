@@ -424,7 +424,8 @@ impl SequencePattern {
                         ValuePlace::Field { slot, index: first }
                     }
                 });
-                first += count;
+                // The lengths of a snapshot can be anything.
+                first = first.saturating_add(count);
             }
         }
         places

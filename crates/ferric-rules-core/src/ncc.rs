@@ -39,6 +39,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use slotmap::SlotMap;
 use smallvec::SmallVec;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -59,13 +60,38 @@ pub struct NccMemoryId(pub u32);
 /// one hashes them.
 #[derive(Clone, Debug, Default)]
 pub struct NccGroupKey {
-    values: SmallVec<[Option<ValueRef>; 1]>,
+    values: KeyValues,
     hash: u64,
+}
+
+/// Most groups read one variable or none.
+#[derive(Clone, Debug, Default)]
+enum KeyValues {
+    #[default]
+    None,
+    One(Option<ValueRef>),
+    Many(Arc<[Option<ValueRef>]>),
 }
 
 impl NccGroupKey {
     pub(crate) fn values(&self) -> &[Option<ValueRef>] {
-        &self.values
+        match &self.values {
+            KeyValues::None => &[],
+            KeyValues::One(value) => std::slice::from_ref(value),
+            KeyValues::Many(values) => values,
+        }
+    }
+
+    pub(crate) fn stored_hash(&self) -> u64 {
+        self.hash
+    }
+
+    /// Whether two keys are clones of one another.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        matches!(
+            (&self.values, &other.values),
+            (KeyValues::Many(a), KeyValues::Many(b)) if Arc::ptr_eq(a, b)
+        )
     }
 }
 
@@ -79,6 +105,12 @@ impl FromIterator<Option<ValueRef>> for NccGroupKey {
                 .map(ValueRef::structural_hash)
                 .hash(&mut state);
         }
+        let mut values = values;
+        let values = match values.len() {
+            0 => KeyValues::None,
+            1 => KeyValues::One(values.pop().flatten()),
+            _ => KeyValues::Many(values.into_vec().into()),
+        };
         Self {
             values,
             hash: state.finish(),
@@ -93,9 +125,10 @@ impl PartialEq for NccGroupKey {
             (None, None) => true,
             _ => false,
         };
+        let (values, others) = (self.values(), other.values());
         self.hash == other.hash
-            && self.values.len() == other.values.len()
-            && self.values.iter().zip(&other.values).all(same)
+            && values.len() == others.len()
+            && (self.is(other) || values.iter().zip(others).all(same))
     }
 }
 
@@ -602,9 +635,10 @@ impl NccMemory {
     }
 
     /// The group of a result or, if it is not barred, of a parent token.
-    pub(crate) fn group_of(&self, token: TokenId) -> Option<&NccGroup> {
-        self.group_of_result(token)
-            .or_else(|| self.group_of_parent(token))
+    pub(crate) fn group_of(&self, token: TokenId) -> Option<(NccGroupId, &NccGroup)> {
+        let parent = || self.parents.get(&token)?.group;
+        let id = self.results.get(&token).copied().or_else(parent)?;
+        Some((id, self.groups.get(id)?))
     }
 
     /// Whether a parent token is barred.

@@ -36,7 +36,9 @@ pub struct Token {
     /// The fact matched at this level, or `None` for pass-through tokens.
     pub fact: Option<FactId>,
     /// What the join of this level binds, in its order. A value is missing if the
-    /// fact does not have the field.
+    /// fact does not have the field. Snapshots leave this out, as it is in the fact
+    /// ([`ReteNetwork::restore`](crate::ReteNetwork::restore)).
+    #[cfg_attr(feature = "serde", serde(skip, default))]
     pub values: BoundValues,
     pub parent: Option<TokenId>,
     pub owner_node: NodeId,

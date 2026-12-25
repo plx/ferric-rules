@@ -582,14 +582,18 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
   the order of their assertion.
 - `ValueRef::Shared` holds a `SharedValue`, which dereferences to the value and keeps its
   hash. Partial matches share large values of a fact, so the same one can be in several.
-- After decoding a `ReteNetwork`, call `ReteNetwork::restore_groups` before anything else.
-  A snapshot leaves out what groups of conditions read of the facts before them.
+- After decoding a `ReteNetwork`, call `ReteNetwork::restore` with the facts and the epoch
+  of their addresses before anything else. A snapshot leaves out what tokens hold of their
+  facts and what groups of conditions read of the facts before them.
 - `MatchHost::is_fixed` is a new method that tells whether the outcome of a
   condition can change. The default, `false`, is always right.
 - The hidden snapshot checks take more: `ReteNetwork::validate_snapshot_rules` and
   `validate_snapshot_rules_checked` a closure that returns `RuleMetadata` instead of
   a tuple, the latter also one that checks which variables a rule finds, and
   `ReteCompiler::validate_snapshot` and `validate_snapshot_checked` the symbol table.
+  `ReteNetwork::validate_snapshot_checked` takes no epoch any more, and
+  `validate_snapshot_binding_values` and `validate_snapshot_binding_values_checked` are
+  gone, as `restore` has replaced them.
 
 ## Pre-1.0 snapshot schema 23
 
@@ -597,7 +601,12 @@ Snapshots are written with schema 23. Schema 22 snapshots are rejected with
 `UnsupportedVersion(22)` because rules now share the joins that they share in
 CLIPS, so a network of schema 22 has other nodes. The snapshot of a rule base with many
 test CEs is larger than before, because each join holds the tests that rules must have
-in common to share it.
+in common to share it. One with many partial matches is smaller, because it no longer
+holds a copy of what they bind.
+
+`Engine::serialize` now restores an engine from the bytes before it returns them, so it
+also reports what exceeds a limit only there. It reports a value that cannot be encoded
+as `SerializationError::Encode` before it looks for other inconsistencies.
 
 ## Pre-1.0 snapshot schema 22
 

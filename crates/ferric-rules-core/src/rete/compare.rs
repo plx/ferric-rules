@@ -22,7 +22,7 @@ use super::{
     check_join, check_split_join, first_split, indexable_tests, indexed_parent_tokens,
     AlphaMemoryId, BetaNode, Fact, FactId, HeldValues, JoinTest, MatchHost, NetworkDrive, NodeId,
     PatternNodeId, Place, SequencePattern, SplitLengths, SplitMatches, TestOutcome, TokenId,
-    TokenStore, Value, INDEX_SCAN_THRESHOLD,
+    TokenStore, Value,
 };
 
 /// How a node compares a fact with a partial match without the host.

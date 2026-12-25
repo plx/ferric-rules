@@ -1724,23 +1724,18 @@ impl<H: MatchHost> NetworkDrive<H> {
             return;
         };
         let plan = lengths.zip(rete.beta.sequence(node));
-        let mut places = None;
-        let mut fill = |value: &mut Option<ValueRef>, slot| {
+        let mut split = None;
+        let mut fill = |value: &mut Option<ValueRef>, slot: Option<SlotIndex>| {
             if value.is_some() {
                 return;
             }
-            let place = match (slot, plan) {
-                (None, _) => {
-                    *value = address.clone().map(Value::FactAddress).map(ValueRef::new);
-                    return;
-                }
-                (Some(SlotIndex::Ordered(field)), Some((lengths, plan))) => {
-                    let places = places.get_or_insert_with(|| plan.places(lengths));
-                    places.get(field).copied()
-                }
-                (Some(slot), _) => Some(ValuePlace::Slot(slot)),
+            *value = if let Some(slot) = slot {
+                let split = split.get_or_insert_with(|| plan.map(|(it, plan)| plan.places(it)));
+                let place = ValuePlace::of(slot, split.as_deref());
+                place.and_then(|it| rete.fact_values.get(fact_id, &entry.fact, it))
+            } else {
+                address.clone().map(Value::FactAddress).map(ValueRef::new)
             };
-            *value = place.and_then(|it| rete.fact_values.get(fact_id, &entry.fact, it));
         };
         values.resize(bindings.len(), None);
         if let Some(owner) = tests.and_then(|tests| tests.owners.first()) {

@@ -123,13 +123,17 @@ regressions, and they rarely show up in a small test.
     `serde(default)`, loses data on restore.
   - A new persisted field without validation lets crafted bytes panic or corrupt
     the engine.
-  - What the groups of an NCC node read, and their keys, are not persisted.
-    `restore_groups` finds them in the subnetwork and the tokens before anything else
-    is checked. It has to find every read of a condition, so a node that starts to read
-    something in a new way has to be known there.
+  - What tokens hold of their facts, what the groups of an NCC node read, and their keys
+    are not persisted. `ReteNetwork::restore` finds them in the facts, the subnetwork and
+    the tokens before anything else is checked. It has to find every read of a condition,
+    so a node that starts to read something in a new way has to be known there, and it
+    has to share what the live network shares, or a restored engine needs more memory.
+  - A check that looks at each node on its own takes rules x matches, since rules that
+    differ in a test CE have nodes of their own. What these nodes have in common is
+    checked once (`Comparisons`, `GroupMembers`).
   - Persisted derived indexes must equal a from-scratch rebuild exactly
     (membership, order, no empty buckets). Otherwise `Engine::serialize`, which
-    runs the same restore validation on the live engine before encoding, fails,
+    restores an engine from its bytes before it returns them, fails,
     and a live engine cannot be saved at all.
 - **`AgendaKey` / `StrategyOrd` field order is semantics** (`agenda.rs`, derived
   `Ord`). Reordering fields, inserting one before `seq`, or ending the key on

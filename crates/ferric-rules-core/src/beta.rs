@@ -679,7 +679,7 @@ pub enum BetaNode {
         /// What the conditions of the conjunction read of the facts matched before it, that
         /// of the latest join first. A result concerns every parent token that agrees with
         /// it on these. Snapshots leave it out, as the subnetwork tells it
-        /// ([`ReteNetwork::restore_groups`](crate::ReteNetwork::restore_groups)).
+        /// ([`ReteNetwork::restore`](crate::ReteNetwork::restore)).
         #[cfg_attr(feature = "serde", serde(skip, default = "read_nothing"))]
         correlated: Arc<[BoundField]>,
         /// The test CEs that follow the condition, see [`MatchSearch::passing`].

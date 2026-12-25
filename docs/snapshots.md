@@ -32,7 +32,8 @@ snapshot retains what each of them needs from a shared join: which variables it
 binds, which rules a constraint or test CE belongs to, which partial matches a
 result of a negated or existential group holds, in which order a rule that was
 added over existing facts visits the older matches, and when these reached its joins.
-Schema 22 stored a network of
+What a partial match holds of its facts is left out, since restoration finds it in the
+facts. Schema 22 stored a network of
 other joins and is rejected with `UnsupportedVersion(22)`.
 
 ASCII symbols and strings are stored as text, like UTF-8
@@ -55,8 +56,7 @@ such constraints for each partial match and is rejected with
 `UnsupportedVersion(19)`.
 
 A join records whether later patterns read the address
-of its fact, and its matches then store that address, which restoration checks
-against the fact and the working-memory epoch. Schema 18 compiled a field that
+of its fact, and its matches then hold that address. Schema 18 compiled a field that
 reads one into a new variable that matches any value, and is rejected with
 `UnsupportedVersion(18)`.
 
@@ -241,7 +241,7 @@ matching, a bound field that rejects a value prunes every split sharing it:
 `(key ?a) (key ?b) (not (lst $? ?a $? ?b $?))` costs at most about two passes
 over the list for each pair of keys, provided the list does not repeat them.
 Each capture length the split search tries is charged, plus the size of the fact
-whenever a test or binding copies a capture. A join that compares a capture with
+whenever a test copies a capture. A join that compares a capture with
 a bound multifield of the same length is charged for each value it reads, up to
 the first difference, plus one operation per 64 bytes of equally long strings.
 That search still
@@ -252,9 +252,13 @@ validation of a negated or existential multifield pattern searches every fact
 in its alpha memory for every parent token, up to about tokens × facts × splits
 per fact: `(tag ?t) (exists (item (tags $? ?t $?)))` with four-value lists fails
 to save at about 530 tags and 530 items, matching or not.
-Graph validation has a 10,000,000-operation work allowance and a separate equal
-allowance for compiler-cache validation. It charges cross-products and test/index
-widths before evaluating them. Engines with expensive validation or large stored
+Graph validation has a 10,000,000-operation work allowance. Compiler-cache validation
+has a separate equal one, and so has the work before validation that finds what a
+snapshot leaves out: the values of the partial matches and what the groups of
+conditions depend on. Validation charges cross-products and test/index
+widths before evaluating them. Rules that differ only in a test CE have conditions of
+their own in the network, but matches are compared and groups are looked at once for all
+of them. Engines with expensive validation or large stored
 state can exceed these persistence bounds; their direct engine API remains usable.
 
 An engine that has discarded its partial matches because they exceeded
@@ -262,8 +266,9 @@ An engine that has discarded its partial matches because they exceeded
 until a reset succeeds. A snapshot with more partial matches than its limit is
 rejected as `InvalidState`.
 
-Writes use a bounded output buffer and the same read limits before returning
-bytes. JSON explicitly rejects non-finite floats. Recommended CBOR preserves
+Writes use a bounded output buffer. Before they return bytes, they restore an engine
+from these with all limits and checks of a read, so what has been saved can be restored.
+JSON explicitly rejects non-finite floats. Recommended CBOR preserves
 NaN payload bits, infinities, negative zero, and signed 64-bit integers.
 Host-owned `ExternalAddress` identities, including nested values, are unsupported
 and rejected rather than changed to null.
@@ -273,8 +278,8 @@ and rejected rather than changed to null.
 Restoration checks symbol pools and value references; fact identities,
 timestamps and indexes; template slot types, allowed values, ranges,
 cardinalities, defaults and indexes; module and construct ownership; runtime
-rule metadata; graph ancestry and memory ownership; exact positive joins and
-what they bind; the variables and tests of shared joins, that each rule finds all
+rule metadata; graph ancestry and memory ownership; exact positive joins;
+the variables and tests of shared joins, that each rule finds all
 variables that its tests and actions read, and that it owns the tests that it uses and
 no others; complete negative/exists support and NCC
 ownership; the numbers, branches and subscribers of pattern nodes, and which of
@@ -296,8 +301,7 @@ Decoding creates a separate engine; an error cannot partially replace the caller
 existing engine. Callers receive owned errors distinguishing legacy data, unknown
 version/capabilities, wrong format, limits, checksum failure, codec failure, and
 invalid restored state. Byte, decode-step, nesting, and validation-work overruns
-return `SerializationError::LimitExceeded` on both reads and writes, including
-the write-side read-back check. Invalid references and graph relationships remain
+return `SerializationError::LimitExceeded` on both reads and writes. Invalid references and graph relationships remain
 `InvalidState`, and malformed codec input remains `Decode`. The C and language
 bindings preserve useful diagnostics through their existing snapshot error
 categories.
