@@ -135,11 +135,17 @@ fn above_x(network: &mut Network, relation: &str) -> CompilablePattern {
 }
 
 fn assert_symbol(network: &mut Network, relation: &str) -> FactId {
+    assert_symbol_and(network, relation, &[])
+}
+
+/// Assert a fact whose first field is a symbol.
+fn assert_symbol_and(network: &mut Network, relation: &str, others: &[i64]) -> FactId {
     let [relation, value] = [relation, "a"].map(|name| {
         let symbol = network.symbols.intern_symbol(name, StringEncoding::Ascii);
         symbol.unwrap()
     });
-    let fact = [Value::Symbol(value)].into_iter().collect();
+    let others = others.iter().copied().map(Value::Integer);
+    let fact = [Value::Symbol(value)].into_iter().chain(others).collect();
     let id = network.host.facts.assert_ordered(relation, fact);
     network.host.assert(id);
     id
@@ -525,4 +531,75 @@ fn an_index_does_not_hide_the_errors_of_earlier_tests() {
         test(JoinTestType::Equal),
     ];
     assert_eq!(super::indexable_tests(&tests, None).count(), 1);
+}
+
+/// A test CE behind a condition is evaluated for each way in which a walk matches a fact.
+/// If it has failed and cannot change, that is over after the first one, but not what the
+/// pattern itself evaluates.
+#[test]
+fn a_test_ce_that_cannot_change_is_evaluated_once_for_a_walked_fact() {
+    const KEYS: usize = 3;
+    const FIELDS: usize = 20;
+    for (negate, fixed) in [(false, false), (false, true), (true, false), (true, true)] {
+        for asks_host in [false, true] {
+            let mut network = network();
+            let key = network.pattern("key", true);
+            let x = key.variable_slots[0].1;
+            // `(item $? ?&:(> ? ?x) $?)`, with a further call that reads `?x` or without.
+            let mut member = tested_member(&mut network, vec![]);
+            member.variable_slots.clear();
+            let greater = JoinTestType::Compare(GREATER);
+            member.negated_variable_slots = vec![(SlotIndex::Ordered(1), x, greater)];
+            if asks_host {
+                member.conditions = vec![condition(0)];
+            }
+            let member = if negate {
+                negated(&member)
+            } else {
+                exists(&member)
+            };
+            let test = CompilableCondition::Predicate {
+                condition: condition(1),
+                own_join: false,
+            };
+            let conditions = [positive(&key), member, test];
+            network.install_conditions(1, &conditions);
+            network.host.failing.push((RuleId(1), 1));
+            if fixed {
+                network.host.fixed.push((RuleId(1), 1));
+            }
+            // The call in the pattern, the test CE and the errors of the comparison.
+            let take = |network: &mut Network| {
+                let tested = network.host.take_tested();
+                let count = |index| tested.iter().filter(|it| it.1 == index).count();
+                let errors = std::mem::take(&mut network.host.errors);
+                (count(0), count(1), errors.len())
+            };
+            let calls = if asks_host { FIELDS } else { 0 };
+            let ways = if fixed { 1 } else { FIELDS };
+            let name = format!("negated: {negate}, fixed: {fixed}, host: {asks_host}");
+
+            for _ in 0..KEYS {
+                network.assert("key", &[0]);
+            }
+            take(&mut network);
+            // The first field comes last and is no number. As an error, it blocks a negated
+            // condition like a match.
+            let item = assert_symbol_and(&mut network, "item", &[1; FIELDS]);
+            let after_error = usize::from(negate && !fixed);
+            let expected = (calls * KEYS, (ways + after_error) * KEYS, KEYS);
+            assert_eq!(take(&mut network), expected, "{name}");
+
+            // The same from the left, where a negated condition has its test CE evaluated
+            // only if nothing blocks it.
+            network.assert("key", &[0]);
+            let expected = if negate {
+                (usize::from(asks_host), 0, 0)
+            } else {
+                (calls, ways, 1)
+            };
+            assert_eq!(take(&mut network), expected, "{name}, new key");
+            network.retract(item);
+        }
+    }
 }

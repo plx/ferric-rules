@@ -213,16 +213,16 @@ impl<H: MatchHost> NetworkDrive<H> {
         let pattern = end.pattern;
         let turn = self.take_turn(pattern, place);
         let mut index = self.beta.patterns.node(pattern).subscribers.len();
-        let mut turned = (index > 1).then(Turned::default);
+        let mut turned = Turned::new(index);
         while index > 0 {
             index -= 1;
             let node = self.beta.patterns.node(pattern).subscribers[index];
             let memory = self.beta.pattern_entry(node).map(|(_, memory)| memory);
             if let Some((_, lengths)) = accepted.iter().find(|it| Some(it.0) == memory) {
-                self.right_activate(node, fact_id, lengths.as_ref(), turned.as_mut());
+                self.right_activate(node, fact_id, lengths.as_ref(), &mut turned);
             } else if turn {
-                if let Some(node) = self.pattern_subscriber(pattern, index, fact_id) {
-                    self.right_activate(node, fact_id, None, turned.as_mut());
+                if self.is_entered(node, fact_id) {
+                    self.right_activate(node, fact_id, None, &mut turned);
                 }
             } else {
                 while let Some(split) =

@@ -9,6 +9,7 @@ mod compare;
 mod copies;
 #[cfg(test)]
 mod fact_address_tests;
+mod host_tests;
 mod install;
 mod ncc;
 mod retract;
@@ -33,6 +34,7 @@ use crate::tracing_support::ferric_span;
 
 use compare::{Entered, FirstPlaces, FoundFacts, FurtherKey, FurtherSplits, Replacing, Turned};
 use copies::LastMatches;
+use host_tests::Viewed;
 use install::Installation;
 pub use install::RulePriming;
 pub(crate) use install::UnmatchedFacts;
@@ -46,7 +48,7 @@ use crate::alpha::{
 use crate::beta::{
     BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, HostTests, JoinTest, JoinTestType, RuleId,
 };
-use crate::binding::{BindingSet, BoundField, BoundSlots, ValueRef};
+use crate::binding::{BindingSet, BoundField, ValueRef};
 use crate::comparison::{ComparisonError, TestOutcome};
 use crate::fact::{Fact, FactBase, FactEntry, FactId, Timestamp};
 use crate::fact_values::{FactValues, ValuePlace};
@@ -221,6 +223,9 @@ struct Arriving {
     arrivals: i64,
     /// The splits that nodes have looked for last, for others that compare alike.
     further: HashMap<FurtherKey, FurtherSplits>,
+    /// Where a walk has found a split and nothing comes of evaluating the test CEs behind
+    /// the node for the partial match once more.
+    settled: rustc_hash::FxHashSet<(NodeId, TokenId)>,
 }
 
 /// What a pattern with constant tests does with the arriving fact.
@@ -1023,6 +1028,8 @@ pub struct NetworkDrive<H: MatchHost> {
     replacing: Replacing,
     last_matches: LastMatches,
     pending_releases: PendingReleases,
+    /// What the host has tested last, if anything.
+    viewed: Option<Box<Viewed>>,
 }
 
 impl<H: MatchHost> Deref for NetworkDrive<H> {
@@ -1052,6 +1059,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             replacing: Replacing::default(),
             last_matches: None,
             pending_releases: PendingReleases::default(),
+            viewed: None,
         }
     }
 
@@ -1115,6 +1123,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             splits: BinaryHeap::new(),
             arrivals: 0,
             further: HashMap::default(),
+            settled: rustc_hash::FxHashSet::default(),
         });
 
         // The matches of a pattern that matches the fact in several ways can
@@ -1168,46 +1177,42 @@ impl<H: MatchHost> NetworkDrive<H> {
         if let Some(arriving) = &mut self.arriving {
             arriving.place = place;
         }
-        let mut index = self.beta.patterns.node(pattern).subscribers.len();
-        let mut turned = (index > 1).then(Turned::default);
-        while index > 0 {
-            index -= 1;
-            if let Some(node) = self.pattern_subscriber(pattern, index, fact_id) {
-                self.right_activate(node, fact_id, None, turned.as_mut());
-            }
+        let nodes = self.entered_nodes(pattern, fact_id);
+        let mut turned = Turned::new(nodes.len());
+        for node in nodes.into_iter().rev() {
+            self.right_activate(node, fact_id, None, &mut turned);
         }
     }
 
-    /// A node that a pattern enters, unless its alpha memory is one that did
-    /// not accept the fact or that a walk fills.
-    fn pattern_subscriber(
-        &self,
-        pattern: PatternNodeId,
-        index: usize,
-        fact_id: FactId,
-    ) -> Option<NodeId> {
-        let pattern = self.beta.patterns.node(pattern);
-        let node = pattern.subscribers[index];
-        let accepted = pattern.memories.len() == 1
-            || self
-                .beta
-                .pattern_entry(node)
-                .and_then(|(_, memory)| self.alpha.get_memory(memory))
-                .is_some_and(|memory| memory.walk.is_none() && memory.contains(fact_id));
-        accepted.then_some(node)
+    /// The nodes that a fact enters from a pattern, oldest first.
+    fn entered_nodes(&self, pattern: PatternNodeId, fact_id: FactId) -> SmallVec<[NodeId; 16]> {
+        let entered = self.beta.patterns.node(pattern);
+        let mut nodes = SmallVec::from_slice(&entered.subscribers);
+        if entered.memories.len() > 1 {
+            nodes.retain(|&mut node| self.is_entered(node, fact_id));
+        }
+        nodes
+    }
+
+    /// Whether a fact enters a node from the pattern of the node, unless its alpha memory
+    /// did not accept the fact or is filled by a walk.
+    fn is_entered(&self, node: NodeId, fact_id: FactId) -> bool {
+        let entry = self.beta.pattern_entry(node);
+        entry
+            .and_then(|(_, memory)| self.alpha.get_memory(memory))
+            .is_some_and(|memory| memory.walk.is_none() && memory.contains(fact_id))
     }
 
     /// Queue every match of the arriving fact through a pattern with choices
     /// for the partial matches that are already there.
     fn queue_splits(&mut self, pattern: PatternNodeId, fact_id: FactId) {
-        let count = self.beta.patterns.node(pattern).subscribers.len();
-        let mut turned = (count > 1).then(Turned::default);
-        for index in 0..count {
-            let Some(node) = self.pattern_subscriber(pattern, index, fact_id) else {
+        let nodes = self.entered_nodes(pattern, fact_id);
+        let mut turned = Turned::new(nodes.len());
+        for node in nodes {
+            let joins = matches!(self.beta.get_node(node), Some(BetaNode::Join { .. }));
+            let Some(compared) = self.compare_matches(node, fact_id, None, &mut turned) else {
                 continue;
             };
-            let joins = matches!(self.beta.get_node(node), Some(BetaNode::Join { .. }));
-            let compared = self.compare_matches(node, fact_id, None, turned.as_mut());
             for &found in &compared.matches {
                 let Some(first) = compared.first_split(found) else {
                     continue;
@@ -1422,7 +1427,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let children = std::mem::take(&mut self.unprimed);
         let root_token = self.seed_root_token();
         for &child in &children {
-            self.propagate_to_child(root_token, child, None);
+            self.propagate_to_child(root_token, child, &mut Entered::new(1));
         }
     }
 
@@ -1482,20 +1487,39 @@ impl<H: MatchHost> NetworkDrive<H> {
         node: NodeId,
         fact_id: FactId,
         lengths: Option<&SplitLengths>,
-        turned: Option<&mut Turned>,
+        turned: &mut Turned,
     ) {
         ferric_span!(trace_span, "rete_right_activate", node = ?node);
-        let compared = self.compare_matches(node, fact_id, lengths, turned);
+        // Many rules can have the same first pattern and one test CE each.
+        if let Some(before) = self.uncompared_after(node, lengths) {
+            if let Some(parent) = self.only_match(before, turned) {
+                self.emit_join_match(node, parent, fact_id, lengths.cloned());
+                return;
+            }
+            for parent in self.all_matches(before, node) {
+                self.emit_join_match(node, parent, fact_id, lengths.cloned());
+            }
+            return;
+        }
+        let Some(compared) = self.compare_matches(node, fact_id, lengths, turned) else {
+            return;
+        };
         match self.beta.get_node(node) {
             Some(searching) if searching.search().is_some() => {
-                self.search_right(node, &compared, fact_id, lengths);
+                self.search_right(node, compared, fact_id, lengths);
             }
-            Some(BetaNode::Join { .. }) => {
+            Some(BetaNode::Join { sequence, .. }) => {
+                let plan = sequence.as_deref().filter(|_| lengths.is_none());
+                let has_choices = plan.is_some_and(SequencePattern::has_choices);
                 for &found in &compared.matches {
-                    if let Some(first) = compared.first_split(found) {
-                        self.join_splits(node, found.token, fact_id, first);
-                    } else {
-                        self.join_compared(node, found.token, fact_id, lengths, found.outcome);
+                    match compared.first_split(found) {
+                        Some(first) if has_choices => {
+                            self.join_splits(node, found.token, fact_id, first);
+                        }
+                        Some(only) => self.emit_join_match(node, found.token, fact_id, Some(only)),
+                        None => {
+                            self.join_compared(node, found.token, fact_id, lengths, found.outcome);
+                        }
                     }
                 }
             }
@@ -1729,50 +1753,6 @@ impl<H: MatchHost> NetworkDrive<H> {
         sequence_matches(&entry.fact, &held, tests, sequence, Some(after), size)
     }
 
-    /// Fill in what a node with these `bindings` binds of a fact, or of that only what
-    /// `tests` read.
-    fn bind_values(
-        &mut self,
-        (node, bindings): (NodeId, &BoundSlots),
-        fact_id: FactId,
-        lengths: Option<&SplitLengths>,
-        tests: Option<&HostTests>,
-        values: &mut BoundValues,
-    ) {
-        let address = bindings.place(None);
-        let address = address.and_then(|_| self.host.fact_address(fact_id));
-        let (rete, facts) = self.host.split();
-        let Some(entry) = facts.get(fact_id) else {
-            return;
-        };
-        let plan = lengths.zip(rete.beta.sequence(node));
-        let mut split = None;
-        let mut fill = |value: &mut Option<ValueRef>, slot: Option<SlotIndex>| {
-            if value.is_some() {
-                return;
-            }
-            *value = if let Some(slot) = slot {
-                let split = split.get_or_insert_with(|| plan.map(|(it, plan)| plan.places(it)));
-                let place = ValuePlace::of(slot, split.as_deref());
-                place.and_then(|it| rete.fact_values.get(fact_id, &entry.fact, it))
-            } else {
-                address.clone().map(Value::FactAddress).map(ValueRef::new)
-            };
-        };
-        values.resize(bindings.len(), None);
-        if let Some(owner) = tests.and_then(|tests| tests.owners.first()) {
-            for index in owner.variables.places_at(node) {
-                if let Some(value) = values.get_mut(index) {
-                    fill(value, bindings[index]);
-                }
-            }
-        } else {
-            for (value, slot) in values.iter_mut().zip(bindings.iter()) {
-                fill(value, slot);
-            }
-        }
-    }
-
     /// Extend a partial match with a match that has passed the join tests, unless
     /// the host decides against it.
     fn emit_join_match(
@@ -1782,88 +1762,38 @@ impl<H: MatchHost> NetworkDrive<H> {
         fact_id: FactId,
         lengths: Option<SplitLengths>,
     ) {
-        let Some(BetaNode::Join {
-            memory,
-            children,
-            bindings,
-            host_tests,
-            ..
-        }) = self.beta.get_node(node)
-        else {
-            return;
-        };
+        if let Some((token, children)) = self.extend_match(node, parent, fact_id, lengths) {
+            let copying = self.note_match(node, children.len(), (token, fact_id));
+            self.propagate_match(token, &children, copying);
+        }
+    }
+
+    /// The part of [`Self::emit_join_match`] before the propagation. Kept out of line so
+    /// that its locals do not take native stack below every step of that.
+    #[inline(never)]
+    fn extend_match(
+        &mut self,
+        node: NodeId,
+        parent: TokenId,
+        fact_id: FactId,
+        lengths: Option<SplitLengths>,
+    ) -> Option<(TokenId, Arc<[NodeId]>)> {
+        let tested = self.test_in_host(node, parent, fact_id, lengths.as_ref());
         // What an earlier match has led to can have removed the partial match.
-        if self.token_store.get(parent).is_none() {
-            return;
+        let is_live = || self.token_store.get(parent).is_some();
+        if !tested.map_or_else(is_live, TestOutcome::passed) {
+            return None;
         }
-        let (memory, children) = (*memory, children.clone());
-        let (bindings, host_tests) = (bindings.clone(), host_tests.clone());
-        let binds = (node, &*bindings);
-        let mut values = BoundValues::new();
-        if let Some(tests) = &host_tests {
-            // A rejected match copies no more than its tests read.
-            self.bind_values(binds, fact_id, lengths.as_ref(), Some(tests), &mut values);
-            let outcome = self.run_host_tests(tests, node, parent, Some(fact_id), &values);
-            if !outcome.passed() {
-                return;
-            }
-        }
-        self.bind_values(binds, fact_id, lengths.as_ref(), None, &mut values);
+        let mut values = self.viewed_values(node);
+        let after = self.bind_values(node, fact_id, lengths.as_ref(), &mut values);
+        let (memory, children) = after?;
         let token = Token {
             fact: Some(fact_id),
             values,
             parent: Some(parent),
             owner_node: node,
         };
-        if let Some(token_id) = self.store_token(memory, token, lengths) {
-            let copying = self.note_match(node, children.len(), (token_id, fact_id));
-            self.propagate_match(token_id, &children, copying);
-        }
-    }
-
-    /// Let the host evaluate the tests of a node on a partial match: `parent`, with the
-    /// fact that a positive pattern adds, and the values that the node itself binds.
-    /// Kept out of line so that its locals do not take native stack below every
-    /// propagation step.
-    #[inline(never)]
-    fn run_host_tests(
-        &mut self,
-        tests: &HostTests,
-        node: NodeId,
-        parent: TokenId,
-        fact: Option<FactId>,
-        own: &[Option<ValueRef>],
-    ) -> TestOutcome {
-        // The rules that share the node have the same tests.
-        let Some(owner) = tests.owners.first() else {
-            return TestOutcome::Fail;
-        };
-        let Some(held) = self.token_store.values_of(parent) else {
-            return TestOutcome::Fail;
-        };
-        let mut held = held.cursor();
-        let bindings = owner.variables.view(|field| {
-            if field.node == node {
-                own.get(field.index as usize)?.as_ref()
-            } else {
-                held.read(field)
-            }
-        });
-        for &condition_index in &owner.conditions {
-            let outcome = self.host.test(PredicateMatch {
-                rule: owner.rule,
-                condition_index,
-                node: Some(node),
-                parent_token: Some(parent),
-                walked: None,
-                fact,
-                bindings: &bindings,
-            });
-            if !outcome.passed() {
-                return outcome;
-            }
-        }
-        TestOutcome::Pass
+        Some((self.store_token(memory, token, lengths)?, children))
     }
 
     /// Perform a left activation on a join node.
@@ -1876,9 +1806,15 @@ impl<H: MatchHost> NetworkDrive<H> {
         &mut self,
         join_node_id: NodeId,
         parent_token_id: TokenId,
-        entered: Option<&mut Entered>,
+        entered: &mut Entered,
     ) {
         ferric_span!(trace_span, "rete_left_activate", node = ?join_node_id);
+        if let Some(facts) = self.uncompared_facts(join_node_id, entered) {
+            for &fact_id in facts {
+                self.emit_join_match(join_node_id, parent_token_id, fact_id, None);
+            }
+            return;
+        }
         if let Some(facts) = self.facts_in_common(join_node_id, parent_token_id, entered) {
             let mut place = 0;
             while let Some(found) = self.found_fact(join_node_id, parent_token_id, facts, place) {
@@ -1941,7 +1877,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         &mut self,
         neg_node_id: NodeId,
         parent_token_id: TokenId,
-        entered: Option<&mut Entered>,
+        entered: &mut Entered,
     ) {
         let Some(BetaNode::Negative {
             search, neg_memory, ..
@@ -1982,7 +1918,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         &mut self,
         node: NodeId,
         parent: TokenId,
-        entered: Option<&mut Entered>,
+        entered: &mut Entered,
     ) -> SmallVec<[FactId; 4]> {
         let mut matching = SmallVec::new();
         let mut last_split = None;
@@ -2264,12 +2200,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let search = self.beta.get_node(node).and_then(BetaNode::search)?;
         let search = search.passing.is_some().then(|| Arc::clone(search))?;
         let tests = search.passing.as_ref()?;
-        Some(self.test_passing(tests, node, parent))
-    }
-
-    /// Evaluate the test CEs after a negated or existential condition.
-    fn test_passing(&mut self, tests: &HostTests, node: NodeId, parent: TokenId) -> TestOutcome {
-        self.run_host_tests(tests, node, parent, None, &[])
+        Some(self.run_host_tests(tests, node, parent))
     }
 
     /// Whether tests have the same outcome whenever they are evaluated.
@@ -2394,7 +2325,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         &mut self,
         exists_node_id: NodeId,
         parent_token_id: TokenId,
-        entered: Option<&mut Entered>,
+        entered: &mut Entered,
     ) {
         let Some(BetaNode::Exists {
             search,
@@ -2526,10 +2457,10 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// [`Self::note_match`] says about it.
     fn propagate_match(&mut self, token_id: TokenId, children: &[NodeId], copying: Option<u64>) {
         ferric_span!(trace_span, "rete_propagate", token = ?token_id);
-        let mut entered = (children.len() > 1).then(Entered::default);
+        let mut entered = Entered::new(children.len());
         for &child_id in children.iter().rev() {
             self.note_copy(token_id, child_id, copying);
-            self.propagate_to_child(token_id, child_id, entered.as_mut());
+            self.propagate_to_child(token_id, child_id, &mut entered);
         }
     }
 
@@ -2552,7 +2483,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let (memory, children, host_tests) = (*memory, children.clone(), host_tests.clone());
         self.token_store.get(parent_token)?;
         if let Some(tests) = &host_tests {
-            let outcome = self.run_host_tests(tests, node, parent_token, None, &[]);
+            let outcome = self.run_host_tests(tests, node, parent_token);
             if !outcome.passed() {
                 return None;
             }
@@ -2563,12 +2494,7 @@ impl<H: MatchHost> NetworkDrive<H> {
 
     /// Let one node have a partial match. `entered` keeps what the nodes that have had it
     /// before found out.
-    fn propagate_to_child(
-        &mut self,
-        token_id: TokenId,
-        child_id: NodeId,
-        entered: Option<&mut Entered>,
-    ) {
+    fn propagate_to_child(&mut self, token_id: TokenId, child_id: NodeId, entered: &mut Entered) {
         let Some(child_node) = self.beta.get_node(child_id) else {
             return;
         };

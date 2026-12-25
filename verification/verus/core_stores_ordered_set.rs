@@ -70,7 +70,7 @@ pub struct OrderedSetModel<K> {
     pub last: Option<K>,
 }
 
-/// Models `Iter<'_, K>` (crates/ferric-rules-core/src/ordered_set.rs:161).
+/// Models `Iter<'_, K>` (crates/ferric-rules-core/src/ordered_set.rs:166).
 /// The `set` reference is passed separately to the step functions.
 pub struct IterModel<K> {
     pub front: Option<K>,
@@ -365,7 +365,7 @@ impl<K> OrderedSetModel<K> {
         IterModel { front: self.first, back: self.last, remaining: self.len() }
     }
 
-    /// Models crates/ferric-rules-core/src/ordered_set.rs:170 Iterator::next.
+    /// Models crates/ferric-rules-core/src/ordered_set.rs:175 Iterator::next.
     pub open spec fn iter_next(self, it: IterModel<K>) -> (IterModel<K>, Option<K>) {
         if it.remaining == 0 {
             (it, None)
@@ -431,7 +431,7 @@ impl<K> OrderedSetModel<K> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/ordered_set.rs:199
+    /// Models crates/ferric-rules-core/src/ordered_set.rs:204
     /// DoubleEndedIterator::next_back.
     pub open spec fn iter_next_back(self, it: IterModel<K>) -> (IterModel<K>, Option<K>) {
         if it.remaining == 0 {
@@ -504,7 +504,7 @@ impl<K> OrderedSetModel<K> {
         &&& it.remaining > 0 ==> it.front == Some(s[lo]) && it.back == Some(s[hi - 1])
     }
 
-    /// Models the loop of crates/ferric-rules-core/src/ordered_set.rs:250
+    /// Models the loop of crates/ferric-rules-core/src/ordered_set.rs:255
     /// `Deserialize::deserialize`: `None` is the "duplicate ordered
     /// membership" error.
     pub open spec fn insert_all(self, values: Seq<K>) -> Option<Self>
@@ -962,7 +962,7 @@ impl<K> OrderedSetModel<K> {
     }
 
     /// `Deserialize` of a snapshot sequence: models
-    /// crates/ferric-rules-core/src/ordered_set.rs:240.
+    /// crates/ferric-rules-core/src/ordered_set.rs:245.
     pub proof fn lemma_deserialize(values: Seq<K>)
         ensures
             Self::default_model().insert_all(values) is Some <==> values.no_duplicates(),

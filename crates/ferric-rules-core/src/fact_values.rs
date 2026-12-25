@@ -150,6 +150,11 @@ struct KnownValues {
 impl FactValues {
     /// The value at a place of a fact, if it has one there.
     pub(crate) fn get(&mut self, id: FactId, fact: &Fact, place: ValuePlace) -> Option<ValueRef> {
+        let found = place.find(fact)?;
+        // Most are small, and rules with a test CE each copy the same one many times.
+        if !found.is_large() {
+            return Some(ValueRef::new(found.copy()));
+        }
         let free = |_: Found<'_>| Ok::<_, std::convert::Infallible>(());
         match self.get_paid(id, fact, place, free) {
             Ok(value) => value,

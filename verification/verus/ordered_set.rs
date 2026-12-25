@@ -483,7 +483,7 @@ impl OrderedSet {
         self.first.is_none()
     }
 
-    /// Models `OrderedSet::clear` (crates/ferric-rules-core/src/ordered_set.rs:155 fn clear).
+    /// Models `OrderedSet::clear` (crates/ferric-rules-core/src/ordered_set.rs:160 fn clear).
     pub fn clear(&mut self, caps: Caps)
         requires
             old(self).inv(),
@@ -731,7 +731,7 @@ impl OrderedSet {
 // ---------------------------------------------------------------------------
 // Iteration.
 // ---------------------------------------------------------------------------
-/// Models `struct Iter<'a, K>` (crates/ferric-rules-core/src/ordered_set.rs:161). The ghost cursors
+/// Models `struct Iter<'a, K>` (crates/ferric-rules-core/src/ordered_set.rs:166). The ghost cursors
 /// `lo`/`hi` delimit the still-unvisited window `set@[lo..hi]` of the view.
 pub struct Iter<'a> {
     pub set: &'a OrderedSet,
@@ -754,7 +754,7 @@ impl<'a> Iter<'a> {
     }
 
     /// Models `Iterator::next` for `Iter`
-    /// (crates/ferric-rules-core/src/ordered_set.rs:180 fn next).
+    /// (crates/ferric-rules-core/src/ordered_set.rs:185 fn next).
     pub fn next(&mut self) -> (r: Option<u64>)
         requires
             old(self).inv(),
@@ -825,7 +825,7 @@ impl<'a> Iter<'a> {
     }
 
     /// Models `DoubleEndedIterator::next_back` for `Iter`
-    /// (crates/ferric-rules-core/src/ordered_set.rs:209 fn next_back).
+    /// (crates/ferric-rules-core/src/ordered_set.rs:214 fn next_back).
     pub fn next_back(&mut self) -> (r: Option<u64>)
         requires
             old(self).inv(),
@@ -895,8 +895,8 @@ impl<'a> Iter<'a> {
     }
 
     /// Models `Iterator::size_hint` for `Iter`
-    /// (crates/ferric-rules-core/src/ordered_set.rs:203); the `ExactSizeIterator::len`
-    /// (ordered_set.rs:231) is its lower bound.
+    /// (crates/ferric-rules-core/src/ordered_set.rs:208); the `ExactSizeIterator::len`
+    /// (ordered_set.rs:236) is its lower bound.
     pub fn size_hint(&self) -> (r: (usize, Option<usize>))
         requires
             self.inv(),
@@ -909,7 +909,7 @@ impl<'a> Iter<'a> {
 }
 
 impl OrderedSet {
-    /// Models `OrderedSet::iter` (crates/ferric-rules-core/src/ordered_set.rs:161 fn iter).
+    /// Models `OrderedSet::iter` (crates/ferric-rules-core/src/ordered_set.rs:166 fn iter).
     pub fn iter<'a>(&'a self) -> (it: Iter<'a>)
         requires
             self.inv(),
@@ -932,7 +932,7 @@ impl OrderedSet {
 }
 
 /// `set.iter().copied().collect::<Vec<_>>()` (also what `Serialize` emits,
-/// crates/ferric-rules-core/src/ordered_set.rs:234) yields exactly the view.
+/// crates/ferric-rules-core/src/ordered_set.rs:239) yields exactly the view.
 pub fn collect_forward(set: &OrderedSet) -> (out: Vec<u64>)
     requires
         set.inv(),
@@ -1539,7 +1539,7 @@ pub fn run_trace(ops: &Vec<Op>, caps: &Vec<Caps>) -> (out: (OrderedSet, Vec<bool
 // ---------------------------------------------------------------------------
 // Snapshot decoding.
 // ---------------------------------------------------------------------------
-/// Models `Deserialize for OrderedSet` (crates/ferric-rules-core/src/ordered_set.rs:240
+/// Models `Deserialize for OrderedSet` (crates/ferric-rules-core/src/ordered_set.rs:245
 /// fn deserialize) after the `Vec<K>` has been decoded: `None` stands for the "duplicate
 /// ordered membership" error. `caps[0]` is the free capacity input of `Self::default()`
 /// and `caps[i + 1]` those of the `i`-th `insert`, so the theorem holds for every
@@ -1583,7 +1583,7 @@ pub fn decode(values: &Vec<u64>, caps: &Vec<Caps>) -> (r: Option<OrderedSet>)
 }
 
 /// Snapshot round trip: decoding what `Serialize`
-/// (crates/ferric-rules-core/src/ordered_set.rs:233 fn serialize, i.e.
+/// (crates/ferric-rules-core/src/ordered_set.rs:238 fn serialize, i.e.
 /// `collect_forward`) emits never hits the duplicate error and reproduces the
 /// view, for every valid set and every capacity behavior of the decoder.
 pub fn snapshot_round_trip(set: &OrderedSet, caps: &Vec<Caps>) -> (r: Option<OrderedSet>)

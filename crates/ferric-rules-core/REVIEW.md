@@ -50,6 +50,9 @@ regressions, and they rarely show up in a small test.
   finding them takes a search. A path that compares for each node on its own takes
   facts x rules. The results are only good as long as neither the facts nor the memory
   before the nodes change, which depends on the order in which nodes are entered.
+  The tests of these nodes mostly read the same values too, so `Viewed`
+  (`rete/host_tests.rs`) keeps those of the last ones. Each `Read` names the fact or the
+  partial match that its value is from, and a new kind of read has to do so as well.
 
 - **Native comparisons.** A `Comparison` (`comparison.rs`) must give the result of
   the CLIPS call it replaces, in the alpha form (`ConstantTestType::Compare` and

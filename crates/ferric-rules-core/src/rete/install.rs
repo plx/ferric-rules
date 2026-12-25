@@ -15,7 +15,8 @@ use smallvec::SmallVec;
 
 use super::{
     AlphaEntryType, AlphaMemory, AlphaMemoryId, BetaMemory, BetaMemoryId, BetaNode, BoundField,
-    Fact, FactId, MatchHost, NetworkDrive, NodeId, PatternNodeId, Place, Timestamp, TokenId,
+    Entered, Fact, FactId, MatchHost, NetworkDrive, NodeId, PatternNodeId, Place, Timestamp,
+    TokenId,
 };
 use crate::pattern_network::LatePattern;
 use crate::pattern_walk::{translate_lengths, WalkPlan, WalkTree};
@@ -209,13 +210,9 @@ impl<H: MatchHost> NetworkDrive<H> {
         joins.sort_unstable_by_key(|join| join.0);
         joins.dedup();
         for join in joins {
-            let Some(BetaNode::Join {
-                bindings, memory, ..
-            }) = self.beta.get_node(join)
-            else {
+            let Some(BetaNode::Join { memory, .. }) = self.beta.get_node(join) else {
                 continue;
             };
-            let bindings = Arc::clone(bindings);
             let matches = self.beta.get_memory(*memory);
             let matches: Vec<TokenId> = matches.into_iter().flat_map(BetaMemory::iter).collect();
             for id in matches {
@@ -225,8 +222,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 };
                 let mut values = std::mem::take(&mut token.values);
                 if let Some(fact) = token.fact {
-                    let binds = (join, &*bindings);
-                    self.bind_values(binds, fact, lengths.as_ref(), None, &mut values);
+                    self.bind_values(join, fact, lengths.as_ref(), &mut values);
                 }
                 if let Some(token) = self.token_store.tokens.get_mut(id) {
                     token.values = values;
@@ -312,7 +308,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         for token in self.take_over_matches(parent, node, first_new_node) {
             if self.token_store.get(token).is_some() {
                 self.note_copy(token, node, copying);
-                self.propagate_to_child(token, node, None);
+                self.propagate_to_child(token, node, &mut Entered::new(1));
             }
         }
     }
