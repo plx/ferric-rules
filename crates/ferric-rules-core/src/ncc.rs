@@ -409,12 +409,13 @@ impl NccMemory {
 
     /// Remove a result. Returns whether it held parent tokens. Until
     /// [`release_next`](Self::release_next) settles them, they are neither open nor
-    /// held by a result that counts.
+    /// held by a result that counts. Nothing changes if that is still to come for a
+    /// result that has been removed before.
     pub fn remove_result(&mut self, result: TokenId) -> bool {
         let Some(&id) = self.results.get(&result) else {
             return false;
         };
-        let holds = self.held.contains_key(&result);
+        let holds = self.held.contains_key(&result) || self.gone.contains(&result);
         if holds {
             self.gone.insert(result);
         } else {
@@ -851,6 +852,30 @@ mod tests {
         memory.debug_assert_consistency();
         memory.remove_parent(a);
         assert!(memory.is_empty());
+    }
+
+    /// What a removed result held can go before it is released, and a cascade can come
+    /// upon the result once more.
+    #[test]
+    fn a_result_can_be_removed_twice_before_its_release() {
+        let [a, first, second] = tokens();
+        for parent_goes in [false, true] {
+            let mut memory = memory();
+            memory.add_result(key(1), first);
+            memory.enter(key(1), a);
+            memory.hold(a, first);
+            assert!(memory.remove_result(first));
+            if parent_goes {
+                memory.remove_parent(a);
+            }
+            memory.add_result(key(1), second);
+            assert!(memory.remove_result(first));
+            assert_eq!(opened(&mut memory, first), []);
+            memory.debug_assert_consistency();
+            assert_eq!(memory.remove_result(second), !parent_goes);
+            assert_eq!(opened(&mut memory, second).len(), usize::from(!parent_goes));
+            memory.debug_assert_consistency();
+        }
     }
 
     #[test]

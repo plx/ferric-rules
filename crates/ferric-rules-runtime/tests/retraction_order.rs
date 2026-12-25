@@ -248,3 +248,25 @@ fn a_result_holds_matches_until_its_turn() {
         "two one ",
     )]);
 }
+
+/// A retraction can take both the result that blocks a partial match and what this partial
+/// match rests on. Nothing is left to release then.
+#[test]
+fn a_blocked_match_can_go_before_its_release() {
+    check(&[
+        (
+            r#"(defrule one (not (and (c ?x) (not (a ?x)))) (not (and (b ?) (a ?))) =>
+                 (printout t "one "));
+               (assert (a 1)); (assert (b 1)); (assert (c 1)); (retract 1); (run);
+               (assert (a 1)); (run); (retract 2); (run)"#,
+            "one ",
+        ),
+        (
+            r#"(defrule one (exists (and (c ?) (a ?x))) (not (and (b ?) (a ?))) =>
+                 (printout t "one "));
+               (assert (a 1)); (assert (b 1)); (assert (c 1)); (assert (a 2)); (retract 1);
+               (retract 4); (run); (assert (a 3)); (run); (retract 2); (run)"#,
+            "one ",
+        ),
+    ]);
+}
