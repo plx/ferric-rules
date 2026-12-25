@@ -323,7 +323,7 @@ use crate::beta::{BetaNode, JoinTest, JoinTestType, RuleId, RuleVariables};
 use crate::binding::{BoundField, BoundSlots, VarId, VarMap};
 use crate::rete::ReteNetwork;
 use crate::sequence::{SequencePattern, SplitEvent, SplitView};
-use crate::token::{BoundValues, HeldValues, NodeId, TokenValues};
+use crate::token::{BoundValues, HeldValues, NodeId, TestValues};
 use std::ops::ControlFlow;
 
 // Source compilation allows 64 total condition nodes and 64 alpha value tests,
@@ -1978,7 +1978,7 @@ impl ReteNetwork {
             for parent in upstream.iter() {
                 let held = self
                     .token_store
-                    .values_of(parent)
+                    .values_for_tests(parent)
                     .ok_or("missing conditional parent token")?;
                 let mut matches = rustc_hash::FxHashSet::default();
                 let sequence = sequence.as_deref();
@@ -2424,7 +2424,7 @@ impl ReteNetwork {
             .ok_or("missing conditional alpha memory")?;
         let cost = 1 + tests.len() + sequence.map_or(0, SequencePattern::logical_width);
         // Whether a fact can decide about a partial match, and whether it must.
-        let mut outcome = |held: &TokenValues<'_>, id| {
+        let mut outcome = |held: &TestValues<'_>, id| {
             let fact = &facts.get(id).ok_or("missing conditional fact")?.fact;
             let mut errs = false;
             let splits = alpha.walk.as_ref().and_then(|walk| walk.splits.get(&id));
@@ -2455,7 +2455,7 @@ impl ReteNetwork {
         for parent in upstream.iter() {
             let held = self
                 .token_store
-                .values_of(parent)
+                .values_for_tests(parent)
                 .ok_or("missing conditional parent token")?;
             let (fact, passthrough) = self.search_state(node, parent)?;
             if let Some(fact) = fact {
@@ -2633,7 +2633,7 @@ impl ReteNetwork {
             for parent_id in upstream.iter() {
                 let held = self
                     .token_store
-                    .values_of(parent_id)
+                    .values_for_tests(parent_id)
                     .ok_or("missing upstream token")?;
                 for fact_id in crate::rete::collect_candidate_facts(
                     alpha,
@@ -2692,7 +2692,7 @@ impl ReteNetwork {
             );
             let held = self
                 .token_store
-                .values_of(parent_id)
+                .values_for_tests(parent_id)
                 .ok_or("missing join parent")?;
             let entry = facts.get(fact_id).ok_or("missing join fact")?;
             let fact = &entry.fact;

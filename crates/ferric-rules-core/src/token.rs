@@ -3,6 +3,8 @@
 //! Tokens represent partial matches through the beta network. They have stable
 //! identities to support efficient retraction and cascading deletes.
 
+use std::cell::{Cell, RefCell};
+
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use slotmap::SlotMap;
 use smallvec::SmallVec;
@@ -94,7 +96,7 @@ impl<'s> ValueCursor<'s> {
             self.at = self.values.token;
         }
         while self.at.owner_node != field.node {
-            self.at = self.values.store.tokens.get(self.at.parent?)?;
+            self.at = self.values.store.before(self.at)?;
         }
         self.at.values.get(field.index as usize)?.as_ref()
     }
@@ -104,6 +106,81 @@ impl HeldValues for TokenValues<'_> {
     #[inline]
     fn held(&self, field: BoundField) -> Option<&ValueRef> {
         self.store.value_from(self.token, field)
+    }
+}
+
+/// The values of a partial match for the tests of a node.
+///
+/// A node can compare a field with any number of variables, as in `?y&~?a&~?b&~?c`. They
+/// come in the order of the tests, and the way back to the join that binds one can be as
+/// long as the rule. If tests read values from far back, this remembers the way, so that
+/// it is gone once for all of them. Most rules are short, and there each value is looked
+/// up on its own.
+pub(crate) struct TestValues<'s> {
+    values: TokenValues<'s>,
+    /// Whether something has been read from far back.
+    far: Cell<bool>,
+    /// The tokens from [`Self::NEAR`] steps back on, as far as they have been needed.
+    way: RefCell<SmallVec<[&'s Token; 8]>>,
+    /// The place in `way` that has been read last.
+    last: Cell<usize>,
+}
+
+impl<'s> TestValues<'s> {
+    const NEAR: usize = 4;
+
+    fn token_of(&self, node: NodeId) -> Option<&'s Token> {
+        // Each join has a greater number than those before it.
+        let way = self.way.borrow();
+        if way
+            .first()
+            .is_some_and(|first| first.owner_node.0 >= node.0)
+        {
+            // Many tests read one condition after another.
+            let last = self.last.get();
+            for place in [last.wrapping_sub(1), last + 1] {
+                if let Some(token) = way.get(place).filter(|it| it.owner_node == node) {
+                    self.last.set(place);
+                    return Some(token);
+                }
+            }
+            drop(way);
+            return self.token_far_back(node);
+        }
+        drop(way);
+        let store = self.values.store;
+        let mut token = self.values.token;
+        for _ in 0..Self::NEAR {
+            if token.owner_node == node {
+                return Some(token);
+            }
+            token = store.before(token)?;
+        }
+        if !self.far.replace(true) {
+            return store.token_from(token, node);
+        }
+        self.way.borrow_mut().push(token);
+        self.token_far_back(node)
+    }
+
+    fn token_far_back(&self, node: NodeId) -> Option<&'s Token> {
+        let way = &mut *self.way.borrow_mut();
+        let mut place = way.partition_point(|token| token.owner_node.0 > node.0);
+        while place == way.len() {
+            let next = self.values.store.before(way.last()?)?;
+            way.push(next);
+            place += usize::from(next.owner_node.0 > node.0);
+        }
+        self.last.set(place);
+        way.get(place).copied().filter(|it| it.owner_node == node)
+    }
+}
+
+impl HeldValues for TestValues<'_> {
+    #[inline]
+    fn held(&self, field: BoundField) -> Option<&ValueRef> {
+        let token = self.token_of(field.node)?;
+        token.values.get(field.index as usize)?.as_ref()
     }
 }
 
@@ -368,10 +445,35 @@ impl TokenStore {
         Some(TokenValues { store: self, token })
     }
 
-    fn value_from<'s>(&'s self, mut token: &'s Token, field: BoundField) -> Option<&'s ValueRef> {
-        while token.owner_node != field.node {
-            token = self.tokens.get(token.parent?)?;
+    /// Everything that a token holds, for the tests of a node.
+    pub(crate) fn values_for_tests(&self, id: TokenId) -> Option<TestValues<'_>> {
+        Some(TestValues {
+            values: self.values_of(id)?,
+            far: Cell::new(false),
+            way: RefCell::new(SmallVec::new()),
+            last: Cell::new(0),
+        })
+    }
+
+    /// The token that a token extends.
+    #[inline]
+    fn before<'s>(&'s self, token: &'s Token) -> Option<&'s Token> {
+        #[cfg(test)]
+        STEPS.with(|count| count.set(count.get() + 1));
+        self.tokens.get(token.parent?)
+    }
+
+    /// The token of a node among a token and those that it extends.
+    #[inline]
+    fn token_from<'s>(&'s self, mut token: &'s Token, node: NodeId) -> Option<&'s Token> {
+        while token.owner_node != node {
+            token = self.before(token)?;
         }
+        Some(token)
+    }
+
+    fn value_from<'s>(&'s self, token: &'s Token, field: BoundField) -> Option<&'s ValueRef> {
+        let token = self.token_from(token, field.node)?;
         token.values.get(field.index as usize)?.as_ref()
     }
 
@@ -580,6 +682,12 @@ impl Default for TokenStore {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// How many steps back through partial matches this thread has made for values.
+    pub(crate) static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -681,6 +789,45 @@ mod tests {
         assert!(cursor.read(field(4, 2)).is_none());
         assert!(cursor.read(field(20, 0)).is_none());
         assert!(holds(cursor.read(field(9, 0)), 90));
+    }
+
+    /// However many tests a node has, and in whatever order, the values that they read of a
+    /// partial match take one way through it and a few steps each.
+    #[test]
+    fn many_tests_go_back_through_a_match_once() {
+        use crate::value::Value;
+
+        const NODES: usize = 100;
+        let node = |place: usize| NodeId(u32::try_from(2 * place).unwrap());
+        let mut store = TokenStore::new();
+        let mut last = None;
+        for place in 0..NODES {
+            let mut token = make_token(None, last, node(place));
+            let value = Value::Integer(node(place).0.into());
+            token.values = smallvec::smallvec![Some(ValueRef::new(value))];
+            last = Some(store.insert(token));
+        }
+        let steps = |reads: &[usize]| {
+            let before = STEPS.with(Cell::get);
+            let held = store.values_for_tests(last.unwrap()).unwrap();
+            for &place in reads {
+                let field = |node| BoundField { node, index: 0 };
+                let value = held.held(field(node(place))).map(|it| &**it);
+                let expected = i64::from(node(place).0);
+                assert!(matches!(value, Some(Value::Integer(it)) if *it == expected));
+                // No join has a number in between.
+                assert!(held.held(field(NodeId(node(place).0 + 1))).is_none());
+            }
+            STEPS.with(Cell::get) - before
+        };
+        let forward: Vec<_> = (0..NODES).collect();
+        let backward: Vec<_> = (0..NODES).rev().collect();
+        let mixed: Vec<_> = (0..NODES).map(|place| place * 37 % NODES).collect();
+        for reads in [&forward, &backward, &mixed] {
+            let near = 2 * TestValues::NEAR * reads.len();
+            // The first value from far back is looked up like one from nearby.
+            assert!(steps(reads) <= near + 2 * NODES);
+        }
     }
 
     #[test]

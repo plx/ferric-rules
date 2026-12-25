@@ -323,7 +323,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     ) -> Option<(FactId, Option<TestOutcome>)> {
         let memory = self.alpha.get_memory(candidates.memory)?;
         let facts = memory.facts_under(candidates.entry.as_ref())?;
-        let held = self.token_store.values_of(parent)?;
+        let held = self.token_store.values_for_tests(parent)?;
         while let Some(fact) = candidates.next {
             // No other fact is newer than one that is still to come.
             if self.is_hidden(candidates.pattern, fact) {

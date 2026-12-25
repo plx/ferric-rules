@@ -141,7 +141,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             let indexed = indexed.into_iter().flatten().rev().copied();
             let tokens = indexed.chain(all.into_iter().flatten());
             let outcome = |token| {
-                let held = self.token_store.values_of(token)?;
+                let held = self.token_store.values_for_tests(token)?;
                 let outcome = match (&split, sequence) {
                     (Some(split), _) => check_split_join(split, &held, tests),
                     (None, Some(plan)) => any_split_matches(fact, &held, tests, plan).into(),

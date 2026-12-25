@@ -1347,7 +1347,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let place = self
             .token_store
-            .values_of(parent)
+            .values_for_tests(parent)
             .zip(self.host.facts().get(fact_id))
             .and_then(|(held, entry)| first_split(&entry.fact, &held, tests, sequence))
             .map(|lengths| self.match_place(*pattern, Some(sequence), &lengths));
@@ -1520,7 +1520,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         else {
             return;
         };
-        let Some(held) = self.token_store.values_of(parent) else {
+        let Some(held) = self.token_store.values_for_tests(parent) else {
             return;
         };
         let Some(entry) = self.host.facts().get(fact_id) else {
@@ -1529,10 +1529,12 @@ impl<H: MatchHost> NetworkDrive<H> {
         let fact = &entry.fact;
         let Some(sequence) = sequence else {
             let outcome = check_join(fact, &held, tests);
+            drop(held);
             self.join_compared(node, parent, fact_id, None, outcome);
             return;
         };
         if let Some(accepted) = self.alpha.accepted_splits(*alpha_memory, fact_id) {
+            drop(held);
             for lengths in accepted.clone() {
                 self.join_split(node, parent, fact_id, &lengths);
             }
@@ -1543,6 +1545,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             && self.beta.patterns.node(*pattern).has_choices();
         let size = if in_turn { 1 } else { SPLIT_BATCH };
         let first = sequence_matches(fact, &held, tests, sequence, None, size);
+        drop(held);
         if !first.matches.is_empty() {
             // A parent takes its turn when it arrives, before those that its
             // own matches bring in.
@@ -1636,7 +1639,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             Some(entry),
         ) = (
             self.beta.get_node(node),
-            self.token_store.values_of(parent),
+            self.token_store.values_for_tests(parent),
             self.host.facts().get(fact_id),
         )
         else {
@@ -1826,7 +1829,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         else {
             return;
         };
-        let Some(held) = self.token_store.values_of(parent_token_id) else {
+        let Some(held) = self.token_store.values_for_tests(parent_token_id) else {
             return;
         };
         let Some(alpha_memory) = self.alpha.get_memory(*alpha_memory) else {
@@ -1837,6 +1840,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             indexable_tests(tests, sequence.as_deref()),
             &held,
         );
+        drop(held);
         self.hide_unmatched(*pattern, &mut fact_ids);
         for fact_id in fact_ids {
             self.propagate_join_fact(join_node_id, parent_token_id, fact_id);
@@ -1922,7 +1926,10 @@ impl<H: MatchHost> NetworkDrive<H> {
                     },
                 ),
                 Some(held),
-            ) = (self.beta.get_node(node), self.token_store.values_of(parent))
+            ) = (
+                self.beta.get_node(node),
+                self.token_store.values_for_tests(parent),
+            )
             else {
                 return matching;
             };
@@ -2096,7 +2103,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         });
         let lengths = sequence
             .as_deref()
-            .zip(self.token_store.values_of(parent))
+            .zip(self.token_store.values_for_tests(parent))
             .and_then(|(sequence, held)| {
                 let Some(splits) = accepted else {
                     return first_split(fact, &held, tests, sequence);

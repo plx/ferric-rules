@@ -302,7 +302,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             return TestOutcome::Fail;
         };
         let (Some(held), Some(view)) = (
-            self.token_store.values_of(parent),
+            self.token_store.values_for_tests(parent),
             self.view(node, fact_id, lengths),
         ) else {
             return TestOutcome::Fail;
@@ -354,7 +354,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             return;
         };
         let (Some(held), Some(view)) = (
-            self.token_store.values_of(parent),
+            self.token_store.values_for_tests(parent),
             self.view(node, fact_id, lengths),
         ) else {
             return;
@@ -372,7 +372,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 )
             })?
         });
-        drop(view);
+        drop((view, held));
         if let Some(error) = error {
             let rules = self.beta.rules_below([node]);
             self.host.comparison_error(error, &rules);
