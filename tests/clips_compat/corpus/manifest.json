@@ -21723,6 +21723,99 @@
         "evaluation-error"
       ],
       "error": "run"
+    },
+    {
+      "path": "modules/525_gap_fact_of_another_module.clp",
+      "level": "basic",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "focus"
+      ],
+      "commands": [
+        "(focus A)",
+        "(run)",
+        "(facts A)",
+        "(printout t \"end\" crlf)"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/525"
+        ],
+        "summary": "Known difference ([reason](../../../docs/compatibility.md#facts-are-global)): in CLIPS an ordered relation belongs to the module that names it first, and a module that does not import it has another one, without this fact. In Ferric all modules share the relation.",
+        "observed": {
+          "phase": "complete",
+          "output": "A fires\nf-1     (go)\nFor a total of 1 fact.\nend\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "modules/525_gap_one_name_in_two_modules.clp",
+      "level": "basic",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "focus",
+        "facts",
+        "duplicate-suppression"
+      ],
+      "commands": [
+        "(focus A B)",
+        "(run)",
+        "(facts A)",
+        "(facts B)",
+        "(set-current-module A)",
+        "(assert (p b))",
+        "(facts *)"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/525"
+        ],
+        "summary": "Known difference ([reason](../../../docs/compatibility.md#facts-are-global)): in CLIPS two modules that do not import a relation from each other each have their own. In Ferric they share its facts, so that both rules fire for both and a fact that one module asserted is a duplicate in the other.",
+        "observed": {
+          "phase": "complete",
+          "output": "A sees b\nA sees a\nB sees b\nB sees a\nf-1     (p a)\nf-2     (p b)\nFor a total of 2 facts.\nf-1     (p a)\nf-2     (p b)\nFor a total of 2 facts.\nf-0     (initial-fact)\nf-1     (p a)\nf-2     (p b)\nFor a total of 3 facts.\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "modules/525_gap_initial_fact_is_not_imported.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "initial-fact",
+        "import"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/525"
+        ],
+        "summary": "Known difference ([reason](../../../docs/compatibility.md#facts-are-global)): in CLIPS a module that does not import `initial-fact` from MAIN has a relation of that name without a fact. In Ferric its pattern matches the initial fact.",
+        "observed": {
+          "phase": "complete",
+          "output": "A pattern\nA none\nB pattern\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "modules/525_relations_shared_by_import.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "import",
+        "export",
+        "focus",
+        "facts"
+      ],
+      "commands": [
+        "(facts WORK)",
+        "(facts CHECK)"
+      ]
     }
   ]
 }

@@ -572,8 +572,8 @@ _Runnable example: [`examples/users-guide/08-modules-and-focus/`](../examples/us
 
 Non-trivial rule sets benefit from being split into modules with explicit
 focus control. Modules declare what they export; other modules import what
-they need; facts remain global but only rules in the currently focused
-module are eligible to fire.
+they need; facts remain [global](compatibility.md#facts-are-global) but only
+rules in the currently focused module are eligible to fire.
 
 A simple example: two modules look at the same `(reading ...)` template,
 but each one has its own rule. The host pre-asserts the reading, then the
