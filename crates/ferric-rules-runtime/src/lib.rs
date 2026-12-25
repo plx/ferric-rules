@@ -104,6 +104,8 @@ mod phase3_integration_tests;
 #[cfg(test)]
 mod phase4_integration_tests;
 #[cfg(test)]
+mod split_attempt_tests;
+#[cfg(test)]
 pub(crate) mod test_helpers;
 
 // Re-export types from ferric-rules-core for convenience.

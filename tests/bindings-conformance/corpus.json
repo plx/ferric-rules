@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "suite_version": "1.8.0",
+  "suite_version": "1.9.0",
   "bindings": ["rust", "c", "go", "node", "python", "swift"],
   "cases": [
     {
@@ -198,6 +198,16 @@
       "canonical": {
         "assert": "resource_limit",
         "facts": 3,
+        "fired_after_reset": 1,
+        "run": "resource_limit"
+      }
+    },
+    {
+      "id": "configuration.split-attempt-limit",
+      "semantic": "configuration.split_attempt_limit",
+      "canonical": {
+        "assert": "resource_limit",
+        "facts": 2,
         "fired_after_reset": 1,
         "run": "resource_limit"
       }

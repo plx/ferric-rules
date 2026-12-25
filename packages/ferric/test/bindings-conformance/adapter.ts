@@ -21,6 +21,7 @@ import {
   Format,
   HaltReason,
   Strategy,
+  type EngineOptions,
 } from "../../dist/index";
 
 const HIGH_ID_ITERATIONS = 1;
@@ -252,9 +253,33 @@ function configurationIsolation(): unknown {
 }
 
 function configurationPartialMatchLimit(): unknown {
-  const engine = Engine.fromSource(fixture("partial-match-limit.clp"), {
-    maxPartialMatches: 4,
+  return configurationMatchLimit("partial-match-limit.clp", { maxPartialMatches: 4 }, {
+    before: "(assert (item 1) (item 2))",
+    exceeding: (engine) => engine.assertFact("tag", 1),
+    after: "(assert (item 1) (tag 1))",
   });
+}
+
+function configurationSplitAttemptLimit(): unknown {
+  const fact = fixture("split-attempt-limit-fact.clp");
+  return configurationMatchLimit("split-attempt-limit.clp", { maxSplitAttempts: 10_000 }, {
+    before: "(assert (seq x 1))",
+    exceeding: (engine) => engine.load(fact),
+    after: "(assert (seq x 2))",
+  });
+}
+
+/** Observe an assertion that exceeds a limit, and the engine after it. */
+function configurationMatchLimit(
+  rules: string,
+  options: EngineOptions,
+  facts: {
+    before: string;
+    exceeding: (engine: InstanceType<typeof Engine>) => unknown;
+    after: string;
+  },
+): unknown {
+  const engine = Engine.fromSource(fixture(rules), options);
   const outcome = (operation: () => unknown): string => {
     try {
       operation();
@@ -264,17 +289,15 @@ function configurationPartialMatchLimit(): unknown {
     }
   };
   try {
-    engine.assertFact("item", 1);
-    engine.assertFact("item", 2);
-    const asserted = outcome(() => engine.assertFact("tag", 1));
+    engine.load(facts.before);
+    const asserted = outcome(() => facts.exceeding(engine));
     const run = outcome(() => engine.run());
-    const facts = engine.factCount;
+    const factCount = engine.factCount;
     engine.reset();
-    engine.assertFact("item", 1);
-    engine.assertFact("tag", 1);
+    engine.load(facts.after);
     return {
       assert: asserted,
-      facts,
+      facts: factCount,
       fired_after_reset: engine.run().rulesFired,
       run,
     };
@@ -577,6 +600,8 @@ async function runCase(caseId: string): Promise<unknown> {
       return configurationIsolation();
     case "configuration.partial-match-limit":
       return configurationPartialMatchLimit();
+    case "configuration.split-attempt-limit":
+      return configurationSplitAttemptLimit();
     case "fact.lifecycle":
       return factLifecycle();
     case "execution.run-limits":

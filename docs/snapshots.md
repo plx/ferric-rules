@@ -27,14 +27,17 @@ of persisting a handle. See [host-api.md](host-api.md).
 
 ## Versions and application updates
 
-The current schema is 23. Rules share the joins that they share in CLIPS, and a
-snapshot retains what each of them needs from a shared join: which variables it
-binds, which rules a constraint or test CE belongs to, which partial matches a
-result of a negated or existential group holds, what a group is compared on because it
-starts another group, in which order a rule that was
-added over existing facts visits the older matches, and when these reached its joins.
-What a partial match holds of its facts is left out, since restoration finds it in the
-facts. Schema 22 stored a network of
+The current schema is 24. The configuration retains the limit on split attempts
+(`EngineConfig::max_split_attempts`), which applies to the restored engine as
+well. Schema 23 lacks it and is rejected with `UnsupportedVersion(23)`.
+
+Rules share the joins that they share in CLIPS, and a snapshot retains what each
+of them needs from a shared join: which variables it binds, which rules a
+constraint or test CE belongs to, which partial matches a result of a negated or
+existential group holds, what a group is compared on because it starts another
+group, in which order a rule that was added over existing facts visits the older
+matches, and when these reached its joins. What a partial match holds of its facts
+is left out, since restoration finds it in the facts. Schema 22 stored a network of
 other joins and is rejected with `UnsupportedVersion(22)`.
 
 ASCII symbols and strings are stored as text, like UTF-8
@@ -43,9 +46,8 @@ ordered relations name every module that uses one, because each of them can
 conflict with an import. Schema 21 stored ASCII text as arrays of numbers and only
 the first module of each relation, and is rejected with `UnsupportedVersion(21)`.
 
-The configuration retains the limit on partial matches
-(`EngineConfig::max_partial_matches`), which applies to the restored engine as
-well. Schema 20 lacks it and is rejected with
+The configuration also retains the limit on partial matches
+(`EngineConfig::max_partial_matches`). Schema 20 lacks it and is rejected with
 `UnsupportedVersion(20)`.
 
 The matches that CLIPS's pattern network finds are
@@ -187,7 +189,7 @@ Every format uses the same binary envelope, including JSON:
 | Bytes | Meaning |
 | --- | --- |
 | 0–7 | Magic `FERRIC\0S` |
-| 8–9 | Little-endian schema version (`23`) |
+| 8–9 | Little-endian schema version (`24`) |
 | 10 | Codec: JSON `1`, CBOR `2` (`0`, `3`, `4` were removed codecs) |
 | 11 | Capability flags (`0`; unknown flags are rejected) |
 | 12–19 | Little-endian payload byte length |
@@ -267,10 +269,10 @@ conditions of their own in the network, but matches are compared and groups are 
 once for all of them. Engines with expensive validation or large stored
 state can exceed these persistence bounds; their direct engine API remains usable.
 
-An engine that has discarded its partial matches because they exceeded
-`max_partial_matches` has nothing to resume, so saving it reports `LimitExceeded`
-until a reset succeeds. A snapshot with more partial matches than its limit is
-rejected as `InvalidState`.
+An engine that has discarded its partial matches because an operation exceeded
+`max_partial_matches` or `max_split_attempts` has nothing to resume, so saving
+it reports `LimitExceeded` until a reset succeeds. A snapshot with more partial
+matches than its limit is rejected as `InvalidState`.
 
 Writes use a bounded output buffer. Before they return bytes, they restore an engine
 from these with all limits and checks of a read, so what has been saved can be restored.

@@ -56,6 +56,7 @@ use crate::ordered_set::OrderedSet;
 use crate::pattern_network::{PatternNodeId, Place};
 use crate::pattern_walk::{WalkTree, WalkedTest};
 use crate::sequence::{slot_extent, SequencePattern, SplitEvent, SplitView};
+use crate::split_attempts::SplitAttempts;
 use crate::strategy::ConflictResolutionStrategy;
 use crate::token::{BoundValues, HeldValues, NodeId, Token, TokenId, TokenStore};
 use crate::value::{AtomKey, FactAddress, Value};
@@ -295,6 +296,15 @@ pub struct ReteCardinality {
     pub disabled_rules: usize,
 }
 
+/// The limits of a network that an operation can exceed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchLimit {
+    /// See [`ReteNetwork::set_partial_match_limit`].
+    PartialMatches,
+    /// See [`ReteNetwork::set_split_attempt_limit`].
+    SplitAttempts,
+}
+
 /// The complete Rete network.
 ///
 /// Combines alpha network (fact discrimination), beta network (joins),
@@ -318,9 +328,12 @@ pub struct ReteNetwork {
     /// See [`Self::set_partial_match_limit`].
     #[cfg_attr(feature = "serde", serde(skip, default))]
     partial_match_limit: Option<NonZeroUsize>,
-    /// See [`Self::partial_match_limit_exceeded`].
+    /// Whether there is a limit, on partial matches or on split attempts.
     #[cfg_attr(feature = "serde", serde(skip, default))]
-    partial_match_limit_exceeded: bool,
+    is_limited: bool,
+    /// See [`Self::exceeded_limit`].
+    #[cfg_attr(feature = "serde", serde(skip, default))]
+    exceeded_limit: Option<MatchLimit>,
     /// How many facts the negative and exists memories list for their partial
     /// matches, how many partial matches and results the NCC memories hold,
     /// how many splits the alpha memories keep, and how many
@@ -364,7 +377,8 @@ impl ReteNetwork {
             next_block_order: 0,
             unprimed: OrderedSet::default(),
             partial_match_limit: None,
-            partial_match_limit_exceeded: false,
+            is_limited: false,
+            exceeded_limit: None,
             listed_facts: 0,
             fact_values: FactValues::default(),
         };
@@ -382,25 +396,59 @@ impl ReteNetwork {
     /// `None` lifts the bound.
     ///
     /// An operation that would exceed the limit does not say so. Ask
-    /// [`Self::partial_match_limit_exceeded`] after each one.
+    /// [`Self::exceeded_limit`] after each one.
     ///
     /// The limit is transient: hosts must set it again after deserializing a
     /// core network.
     pub fn set_partial_match_limit(&mut self, limit: Option<NonZeroUsize>) {
         self.partial_match_limit = limit;
+        self.is_limited = limit.is_some() || self.alpha.split_attempts.is_limited();
         self.listed_facts = match limit {
             Some(_) => self.listed_matches(),
             None => 0,
         };
     }
 
-    /// Whether an operation needed more partial matches than the limit allows.
+    /// Bound the work of one operation for patterns with several multifields:
+    /// each length that a multifield tries is an attempt to split a fact, and so
+    /// is each split that a pattern with a call keeps whenever a partial match
+    /// tries it. `None` lifts the bound.
     ///
-    /// The network then dropped all of them, activations included, and it
-    /// matches nothing until its working memory is cleared.
+    /// The host says what one operation is with
+    /// [`Self::renew_split_attempts`]. Exceeding this limit does what exceeding
+    /// [that on partial matches](Self::set_partial_match_limit) does, and it is
+    /// transient too.
+    pub fn set_split_attempt_limit(&mut self, limit: Option<NonZeroUsize>) {
+        self.alpha.split_attempts = SplitAttempts::new(limit);
+        self.is_limited = limit.is_some() || self.partial_match_limit.is_some();
+    }
+
+    /// Begin an operation, which may make as many split attempts as the limit
+    /// allows. Returns how many the previous one had left, with which
+    /// [`Self::resume_split_attempts`] can go on.
+    pub fn renew_split_attempts(&mut self) -> usize {
+        self.alpha.split_attempts.renew()
+    }
+
+    /// Return to an operation that has this many split attempts left.
+    pub fn resume_split_attempts(&mut self, left: usize) {
+        self.alpha.split_attempts.resume(left);
+    }
+
+    /// How many split attempts the current operation has made. They only count
+    /// while there is a limit.
     #[must_use]
-    pub fn partial_match_limit_exceeded(&self) -> bool {
-        self.partial_match_limit_exceeded
+    pub fn split_attempts(&self) -> usize {
+        self.alpha.split_attempts.made()
+    }
+
+    /// The limit that an operation has exceeded, if any.
+    ///
+    /// The network then dropped all its partial matches, activations included,
+    /// and it matches nothing until its working memory is cleared.
+    #[must_use]
+    pub fn exceeded_limit(&self) -> Option<MatchLimit> {
+        self.exceeded_limit
     }
 
     /// What [`Self::listed_facts`] counts.
@@ -421,7 +469,7 @@ impl ReteNetwork {
     /// Whether there is room for one more token or activation.
     #[inline]
     fn admits_partial_match(&mut self) -> bool {
-        self.partial_match_limit.is_none() || self.admits_under_limit(1)
+        !self.is_limited || self.admits_under_limit(1)
     }
 
     /// Whether a negative or exists node may list `count` facts for a token, of
@@ -434,27 +482,56 @@ impl ReteNetwork {
         count: usize,
         known: impl FnOnce(&BetaNetwork) -> Option<usize>,
     ) -> bool {
-        if self.partial_match_limit.is_none() {
+        if !self.is_limited {
             return true;
         }
         let added = count.saturating_sub(known(&self.beta).unwrap_or(0));
         let admitted = self.admits_under_limit(added);
-        if admitted {
+        if admitted && self.partial_match_limit.is_some() {
             self.listed_facts += added;
         }
         admitted
     }
 
     fn admits_under_limit(&mut self, count: usize) -> bool {
+        if self.must_stop() {
+            return false;
+        }
         let room = self
             .partial_match_limit
             .map_or(usize::MAX, NonZeroUsize::get)
             .saturating_sub(self.partial_matches());
-        let admitted = !self.partial_match_limit_exceeded && count <= room;
+        let admitted = count <= room;
         if !admitted {
-            self.drop_partial_matches();
+            self.drop_partial_matches(MatchLimit::PartialMatches);
         }
         admitted
+    }
+
+    /// Whether the operation may make one more attempt to split a fact.
+    #[inline]
+    fn admits_split_attempt(&mut self) -> bool {
+        self.alpha.split_attempts.admits(1) || !self.must_stop()
+    }
+
+    /// Whether matching has to end because the operation exceeded a limit.
+    ///
+    /// A search for splits only reads the network, so it gives up and leaves it
+    /// to this method to drop the partial matches. Until then, it looks as if
+    /// the search had found nothing. Whatever follows from that asks here, or in
+    /// [`Self::admits_partial_match`], before it stores a token or activation or
+    /// has the host evaluate a condition.
+    #[inline]
+    fn must_stop(&mut self) -> bool {
+        self.is_limited && self.stops_at_limit()
+    }
+
+    #[cold]
+    fn stops_at_limit(&mut self) -> bool {
+        if self.alpha.split_attempts.exceeded() {
+            self.drop_partial_matches(MatchLimit::SplitAttempts);
+        }
+        self.exceeded_limit.is_some()
     }
 
     /// Stop counting what a node no longer lists.
@@ -468,11 +545,11 @@ impl ReteNetwork {
     /// Give up matching and free the tokens. Whatever is still propagating
     /// finds them gone and ends.
     #[cold]
-    fn drop_partial_matches(&mut self) {
-        if self.partial_match_limit_exceeded {
+    fn drop_partial_matches(&mut self, exceeded: MatchLimit) {
+        if self.exceeded_limit.is_some() {
             return;
         }
-        self.partial_match_limit_exceeded = true;
+        self.exceeded_limit = Some(exceeded);
         self.token_store = TokenStore::new();
         self.fact_values.clear();
         self.beta.clear_all_runtime();
@@ -942,9 +1019,9 @@ impl ReteNetwork {
                 .all(|fact| self.alpha.contains_fact(fact)),
             "values of a fact that is in no alpha memory"
         );
-        if self.partial_match_limit_exceeded {
+        if self.exceeded_limit.is_some() {
             crate::snapshot::require!(
-                self.token_store.is_empty() && self.agenda.is_empty(),
+                self.token_store.is_empty() && self.agenda.is_empty() && self.beta.is_cleared(),
                 "a network over its limit holds partial matches"
             );
             return Ok(());
@@ -1091,6 +1168,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             let pattern = *pattern;
             if !rete.beta.patterns.node(pattern).has_choices() {
                 self.enter_pattern(pattern, Place::new(), fact_id);
+                self.must_stop();
                 return self.new_activations;
             }
         }
@@ -1098,6 +1176,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             .walks
             .then(|| rete.alpha.walk_tree(&AlphaEntryType::of(fact), None));
         self.enter_matches(fact_id, patterns, &admission.errors, tree.as_deref());
+        self.must_stop();
         self.new_activations
     }
 
@@ -1373,7 +1452,13 @@ impl<H: MatchHost> NetworkDrive<H> {
         let search = || {
             let held = self.token_store.values_for_tests(parent)?;
             let entry = self.host.facts().get(fact_id)?;
-            first_split(&entry.fact, &held, tests, sequence)
+            first_split(
+                &entry.fact,
+                &held,
+                tests,
+                sequence,
+                &self.alpha.split_attempts,
+            )
         };
         let first = first.or_else(search).map(|lengths| {
             let place = self.match_place(*pattern, Some(sequence), &lengths);
@@ -1420,7 +1505,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// A leading negation whose test CEs fail now takes no part in the matching before
     /// the next reset (`ResetDefrulesPrime` in `rulebsc.c`).
     fn prime_all_cleared(&mut self) {
-        if self.partial_match_limit_exceeded {
+        if self.must_stop() {
             return;
         }
         self.priming = true;
@@ -1429,10 +1514,12 @@ impl<H: MatchHost> NetworkDrive<H> {
         for &child in &children {
             self.propagate_to_child(root_token, child, &mut Entered::new(1));
         }
+        self.must_stop();
     }
 
     fn clear_all_matches(&mut self) {
-        self.partial_match_limit_exceeded = false;
+        self.exceeded_limit = None;
+        self.alpha.split_attempts.forget_exceeded();
         self.alpha.clear_all_memories();
         self.token_store.clear();
         self.fact_values.clear();
@@ -1584,7 +1671,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             }
             return;
         }
-        let first = first_split(fact, &held, tests, sequence);
+        let first = first_split(fact, &held, tests, sequence, &self.alpha.split_attempts);
         drop(held);
         if let Some(first) = first {
             self.join_splits(node, parent, fact_id, first);
@@ -1750,7 +1837,9 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some(held) = self.token_store.values_for_tests(parent) else {
             return SplitMatches::default();
         };
-        sequence_matches(&entry.fact, &held, tests, sequence, Some(after), size)
+        let attempts = &self.alpha.split_attempts;
+        let after = Some(after);
+        sequence_matches(&entry.fact, &held, tests, sequence, after, size, attempts)
     }
 
     /// Extend a partial match with a match that has passed the join tests, unless
@@ -1959,9 +2048,10 @@ impl<H: MatchHost> NetworkDrive<H> {
             let mut facts =
                 collect_candidate_facts(alpha_memory, indexable_tests(tests, sequence), &held);
             self.hide_unmatched(*pattern, &mut facts);
+            let attempts = &self.alpha.split_attempts;
             let matches = |fact: &FactId| {
                 let entry = self.host.facts().get(*fact);
-                entry.is_some_and(|it| evaluate_pattern(&it.fact, &held, tests, sequence))
+                entry.is_some_and(|it| evaluate_pattern(&it.fact, &held, tests, sequence, attempts))
             };
             matching.extend(facts.into_iter().filter(matches));
         }
@@ -2130,10 +2220,14 @@ impl<H: MatchHost> NetworkDrive<H> {
             .as_deref()
             .zip(self.token_store.values_for_tests(parent))
             .and_then(|(sequence, held)| {
+                let attempts = &self.alpha.split_attempts;
                 let Some(splits) = accepted else {
-                    return first_split(fact, &held, tests, sequence);
+                    return first_split(fact, &held, tests, sequence, attempts);
                 };
                 let outcome = |lengths: &SplitLengths| {
+                    if !attempts.admits(1) {
+                        return TestOutcome::Fail;
+                    }
                     sequence
                         .project(fact, lengths)
                         .map_or(TestOutcome::Fail, |split| {
@@ -2719,17 +2813,19 @@ pub(crate) fn indexable_tests<'a>(
 }
 
 /// Whether `fact` matches `parent` through the join tests, or through some
-/// split when the pattern has a sequence plan. Inlined so that the scans of
-/// negative and exists nodes over scalar patterns stay a direct join test.
+/// split when the pattern has a sequence plan. None does if the search for one
+/// would exceed the limit on `attempts`. Inlined so that the scans of negative
+/// and exists nodes over scalar patterns stay a direct join test.
 #[inline]
 pub(crate) fn evaluate_pattern(
     fact: &Fact,
     parent: &impl HeldValues,
     tests: &[JoinTest],
     sequence: Option<&SequencePattern>,
+    attempts: &SplitAttempts,
 ) -> bool {
     match sequence {
-        Some(sequence) => any_split_matches(fact, parent, tests, sequence),
+        Some(sequence) => any_split_matches(fact, parent, tests, sequence, attempts),
         None => evaluate_join(fact, parent, tests),
     }
 }
@@ -2810,28 +2906,35 @@ fn any_split_matches(
     parent: &impl HeldValues,
     tests: &[JoinTest],
     sequence: &SequencePattern,
+    attempts: &SplitAttempts,
 ) -> bool {
-    first_split(fact, parent, tests, sequence).is_some()
+    first_split(fact, parent, tests, sequence, attempts).is_some()
 }
 
-/// The capture lengths of the first split of `fact` that matches `parent`.
+/// The capture lengths of the first split of `fact` that matches `parent`, or
+/// `None` if there is none within the limit on `attempts`.
 fn first_split(
     fact: &Fact,
     parent: &impl HeldValues,
     tests: &[JoinTest],
     sequence: &SequencePattern,
+    attempts: &SplitAttempts,
 ) -> Option<SplitLengths> {
+    if attempts.exceeded() {
+        return None;
+    }
     match sequence.search_with_prefix(
         fact,
         &mut |split, checked, complete| {
             sequence_join_prefix_matches(split, checked, complete, parent, tests)
         },
         &mut |event| match event {
-            SplitEvent::Match(split) => ControlFlow::Break(split.lengths.clone()),
-            SplitEvent::Step => ControlFlow::Continue(()),
+            SplitEvent::Match(split) => ControlFlow::Break(Some(split.lengths.clone())),
+            SplitEvent::Step if attempts.admits(1) => ControlFlow::Continue(()),
+            SplitEvent::Step => ControlFlow::Break(None),
         },
     ) {
-        ControlFlow::Break(lengths) => Some(lengths),
+        ControlFlow::Break(lengths) => lengths,
         ControlFlow::Continue(()) => None,
     }
 }
@@ -2858,7 +2961,7 @@ struct SplitMatches {
 }
 
 /// Up to `size` of the splits of `fact` that match, behind the match with the
-/// capture lengths `after`.
+/// capture lengths `after`, or none if the search would exceed the limit on `attempts`.
 fn sequence_matches(
     fact: &Fact,
     parent: &impl HeldValues,
@@ -2866,7 +2969,11 @@ fn sequence_matches(
     sequence: &SequencePattern,
     after: Option<&[usize]>,
     size: usize,
+    attempts: &SplitAttempts,
 ) -> SplitMatches {
+    if attempts.exceeded() {
+        return SplitMatches::default();
+    }
     let mut matches = SmallVec::new();
     let search = sequence.search_after(
         fact,
@@ -2875,9 +2982,16 @@ fn sequence_matches(
             sequence_join_prefix_matches(split, checked, complete, parent, tests)
         },
         &mut |event| {
-            if let SplitEvent::Match(split) = event {
-                matches.push(split.lengths.clone());
-                if matches.len() >= size {
+            match event {
+                SplitEvent::Match(split) => {
+                    matches.push(split.lengths.clone());
+                    if matches.len() >= size {
+                        return ControlFlow::Break(());
+                    }
+                }
+                SplitEvent::Step if attempts.admits(1) => {}
+                SplitEvent::Step => {
+                    matches.clear();
                     return ControlFlow::Break(());
                 }
             }
@@ -2885,7 +2999,7 @@ fn sequence_matches(
         },
     );
     // Queued matches stay in proportion to those that entered already.
-    let next = if search.is_break() {
+    let next = if search.is_break() && !matches.is_empty() {
         (size * 2).min(SPLIT_BATCH)
     } else {
         0

@@ -407,6 +407,7 @@ static bool configuration_custom(void) {
     config.strategy = FERRIC_CONFLICT_STRATEGY_BREADTH;
     config.max_call_depth = 1U;
     config.max_partial_matches = 0U;
+    config.max_split_attempts = 0U;
     engine = ferric_engine_new_with_config(&config);
     source = read_fixture("custom-config.clp");
     if (engine == NULL || source == NULL) {
@@ -514,13 +515,13 @@ static bool observe_strategy_breadth_fired(const struct FerricConfig *config,
 
 static bool configuration_isolation(void) {
     struct FerricConfig encoding_ascii = {
-        FERRIC_STRING_ENCODING_ASCII, FERRIC_CONFLICT_STRATEGY_DEPTH, 64U, 0U};
+        FERRIC_STRING_ENCODING_ASCII, FERRIC_CONFLICT_STRATEGY_DEPTH, 64U, 0U, 0U};
     struct FerricConfig strategy_breadth = {
-        FERRIC_STRING_ENCODING_UTF8, FERRIC_CONFLICT_STRATEGY_BREADTH, 64U, 0U};
+        FERRIC_STRING_ENCODING_UTF8, FERRIC_CONFLICT_STRATEGY_BREADTH, 64U, 0U, 0U};
     struct FerricConfig depth_one = {
-        FERRIC_STRING_ENCODING_UTF8, FERRIC_CONFLICT_STRATEGY_DEPTH, 1U, 0U};
+        FERRIC_STRING_ENCODING_UTF8, FERRIC_CONFLICT_STRATEGY_DEPTH, 1U, 0U, 0U};
     struct FerricConfig depth_256 = {
-        FERRIC_STRING_ENCODING_UTF8, FERRIC_CONFLICT_STRATEGY_DEPTH, 256U, 0U};
+        FERRIC_STRING_ENCODING_UTF8, FERRIC_CONFLICT_STRATEGY_DEPTH, 256U, 0U, 0U};
     struct ConfigurationObservation encoding_ascii_observation;
     struct ConfigurationObservation strategy_breadth_observation;
     struct ConfigurationObservation depth_one_observation;
@@ -568,12 +569,13 @@ static const char *limited_outcome(enum FerricError code) {
     }
 }
 
-static bool configuration_partial_match_limit(void) {
-    struct FerricConfig config = {FERRIC_STRING_ENCODING_UTF8,
-                                  FERRIC_CONFLICT_STRATEGY_DEPTH,
-                                  64U,
-                                  4U};
-    char *source = read_fixture("partial-match-limit.clp");
+/* Observe an assertion that exceeds a limit, and the engine after it. */
+static bool configuration_match_limit(const char *rules,
+                                      const struct FerricConfig *config,
+                                      const char *before,
+                                      const char *exceeding,
+                                      const char *after) {
+    char *source = read_fixture(rules);
     struct FerricEngine *engine;
     enum FerricError asserted;
     enum FerricError run;
@@ -583,22 +585,20 @@ static bool configuration_partial_match_limit(void) {
     if (source == NULL) {
         return false;
     }
-    engine = ferric_engine_new_with_source_config(source, &config);
+    engine = ferric_engine_new_with_source_config(source, config);
     free(source);
     if (engine == NULL) {
         return false;
     }
-    if (ferric_engine_load_string(engine, "(assert (item 1) (item 2))") !=
-        FERRIC_ERROR_OK) {
+    if (ferric_engine_load_string(engine, before) != FERRIC_ERROR_OK) {
         ferric_engine_free(engine);
         return false;
     }
-    asserted = ferric_engine_load_string(engine, "(assert (tag 1))");
+    asserted = ferric_engine_load_string(engine, exceeding);
     run = ferric_engine_run(engine, -1, &fired);
     if (ferric_engine_fact_count(engine, &facts) != FERRIC_ERROR_OK ||
         ferric_engine_reset(engine) != FERRIC_ERROR_OK ||
-        ferric_engine_load_string(engine, "(assert (item 1) (tag 1))") !=
-            FERRIC_ERROR_OK ||
+        ferric_engine_load_string(engine, after) != FERRIC_ERROR_OK ||
         ferric_engine_run(engine, -1, &fired) != FERRIC_ERROR_OK) {
         ferric_engine_free(engine);
         return false;
@@ -611,6 +611,41 @@ static bool configuration_partial_match_limit(void) {
            fired,
            limited_outcome(run));
     return true;
+}
+
+static bool configuration_partial_match_limit(void) {
+    struct FerricConfig config = {FERRIC_STRING_ENCODING_UTF8,
+                                  FERRIC_CONFLICT_STRATEGY_DEPTH,
+                                  64U,
+                                  4U,
+                                  0U};
+
+    return configuration_match_limit("partial-match-limit.clp",
+                                     &config,
+                                     "(assert (item 1) (item 2))",
+                                     "(assert (tag 1))",
+                                     "(assert (item 1) (tag 1))");
+}
+
+static bool configuration_split_attempt_limit(void) {
+    struct FerricConfig config = {FERRIC_STRING_ENCODING_UTF8,
+                                  FERRIC_CONFLICT_STRATEGY_DEPTH,
+                                  64U,
+                                  0U,
+                                  10000U};
+    char *exceeding = read_fixture("split-attempt-limit-fact.clp");
+    bool observed;
+
+    if (exceeding == NULL) {
+        return false;
+    }
+    observed = configuration_match_limit("split-attempt-limit.clp",
+                                         &config,
+                                         "(assert (seq x 1))",
+                                         exceeding,
+                                         "(assert (seq x 2))");
+    free(exceeding);
+    return observed;
 }
 
 static bool error_case(const char *case_id) {
@@ -976,6 +1011,9 @@ static bool run_case(const char *case_id) {
     }
     if (strcmp(case_id, "configuration.partial-match-limit") == 0) {
         return configuration_partial_match_limit();
+    }
+    if (strcmp(case_id, "configuration.split-attempt-limit") == 0) {
+        return configuration_split_attempt_limit();
     }
     if (strcmp(case_id, "fact.lifecycle") == 0) {
         return fact_lifecycle();

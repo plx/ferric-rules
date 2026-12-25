@@ -26,6 +26,8 @@ fn main() -> anyhow::Result<()> {
     cfg.max_action_loop_iterations = 10_000;
     // Limit the memory that matching can take. There is no limit by default.
     cfg.max_partial_matches = NonZeroUsize::new(1_000_000);
+    // Limit the work of splitting facts among multifields, for each operation.
+    cfg.max_split_attempts = NonZeroUsize::new(10_000_000);
     let _engine = Engine::new(cfg);
 
     // Combine config with one-call rule loading.

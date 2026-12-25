@@ -156,6 +156,8 @@ func TestEngineOptionConstructorSelection(t *testing.T) {
 	for name, opts := range map[string][]EngineOption{
 		"partial-matches-fresh":  {WithMaxPartialMatches(1)},
 		"partial-matches-source": {WithSource("(deffacts startup (ready))"), WithMaxPartialMatches(1)},
+		"split-attempts-fresh":   {WithMaxSplitAttempts(1)},
+		"split-attempts-source":  {WithSource("(deffacts startup (ready))"), WithMaxSplitAttempts(1)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := observeEngineConstructor(t, opts...); got != "configured" {
@@ -186,6 +188,7 @@ func TestEngineOptionPairsAreOrderIndependent(t *testing.T) {
 		{"encoding", WithEncoding(EncodingASCIISymbolsUTF8Strings)},
 		{"max-call-depth", WithMaxCallDepth(257)},
 		{"max-partial-matches", WithMaxPartialMatches(1)},
+		{"max-split-attempts", WithMaxSplitAttempts(1)},
 		{"source", WithSource("(deffacts startup (ready))")},
 		{"snapshot", WithSnapshot([]byte("snapshot"), FormatJSON)},
 	}
@@ -217,6 +220,8 @@ func TestInvalidEngineOptionsFailBeforeNativeConstruction(t *testing.T) {
 		{"max-call-depth", WithMaxCallDepth(-1)},
 		{"max-partial-matches-negative", WithMaxPartialMatches(-1)},
 		{"max-partial-matches-zero", WithMaxPartialMatches(0)},
+		{"max-split-attempts-negative", WithMaxSplitAttempts(-1)},
+		{"max-split-attempts-zero", WithMaxSplitAttempts(0)},
 	}
 	contexts := []struct {
 		name string

@@ -20,7 +20,7 @@ CLIPS has been around since the mid-1980s and remains a remarkably clean way to 
 This is a personal side project and an active prototype rather than a supported product:
 
 - **Source-only builds:** Neither the Rust crates nor the language bindings (TypeScript/Node, Python, Swift, Go) are published to crates.io, npm, or PyPI. Everything builds from a Git dependency or a local checkout.
-- **Pre-1.0 churn:** Public APIs and the CBOR snapshot schema (currently version 23) change whenever edge-case semantics or host-ownership guarantees need tightening. Older snapshot schema versions are rejected on restore rather than migrated automatically.
+- **Pre-1.0 churn:** Public APIs and the CBOR snapshot schema (currently version 24) change whenever edge-case semantics or host-ownership guarantees need tightening. Older snapshot schema versions are rejected on restore rather than migrated automatically.
 - **Tested against fixtures, unvetted in production:** Behavior is checked continuously against a containerized CLIPS 6.30 binary across roughly 1,800 small corpus programs, sanitizer harnesses, and cross-binding conformance suites, but the engine has not been battle-tested in third-party production workloads.
 - **Defined language subset:** The core rules, templates, modules, and procedural constructs work; the COOL object system is out of scope, and `logical` truth-maintenance dependencies are not yet implemented (failing explicitly at load time).
 

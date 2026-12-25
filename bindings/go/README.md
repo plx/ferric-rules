@@ -27,10 +27,11 @@ platform bundled Go distribution is deferred.
 
 The package is built around one type, `Engine`, created with `NewEngine`
 (optionally `WithSource`, `WithSnapshot`, `WithStrategy`, `WithEncoding`,
-`WithMaxCallDepth`, `WithMaxPartialMatches`) and released with `Close`. Engine
-methods serialize native access internally, so a single `Engine` may be used from several goroutines;
-for parallel work, create one `Engine` per goroutine. See the package examples
-(`example_test.go`) for typical use.
+`WithMaxCallDepth`, `WithMaxPartialMatches`, `WithMaxSplitAttempts`) and released
+with `Close`. Engine methods serialize native access internally, so a single
+`Engine` may be used from several goroutines; for parallel work, create one
+`Engine` per goroutine. See the package examples (`example_test.go`) for typical
+use.
 
 - `WithSource` loads the source and resets the engine. A failure has the type and
   code that `Load` or `Reset` returns for the same source, such as `*ParseError`
@@ -48,6 +49,10 @@ for parallel work, create one `Engine` per goroutine. See the package examples
   one that matches or runs until `Reset` succeeds or `Clear` is called. Set a limit when others write the
   rules or the facts. It does not count the facts themselves, or bound the time
   that matching takes.
+- `WithMaxSplitAttempts` limits the lengths that one operation tries for the
+  multifields of patterns, which can take very long without a single match. An
+  operation is one call of a method; in a run, it is the firing of one rule. There
+  is no limit without it, and exceeding it has the same consequences as above.
 - `Serialize` / `WithSnapshot` round-trip an engine. `WithSnapshot` rejects
   nil/empty bytes, combination with `WithSource` (even an empty source), and
   explicit configuration overrides; a restored engine uses its saved

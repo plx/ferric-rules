@@ -227,8 +227,8 @@ Results rest on:
   search for one match at a time (`rete/search.rs`), that several nodes share one
   comparison of a match (`rete/compare.rs`) and partial matches one copy of a value
   (`fact_values.rs`), errors in tests, which the
-  models take for tests that fail, the limit on partial matches and what the
-  network drops when it is exceeded, and "compiled networks
+  models take for tests that fail, the limits on partial matches and split attempts
+  and what the network drops when one is exceeded, and "compiled networks
   pass `validate_consistency`". Each proof file lists its own gaps in detail.
 
 ## Adding or changing a proof

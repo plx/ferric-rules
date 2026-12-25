@@ -48,6 +48,7 @@ impl Engine {
         column: u32,
     ) -> Result<Value, EvalStrError> {
         crate::source_limits::check_source_size(source.len())?;
+        self.begin_operation();
         let mut parsed = parse_sexprs_at(source, FileId(0), line, column);
         self.queue_integer_range_notices(parsed.integer_overflows.len());
         self.flush_expression_output();

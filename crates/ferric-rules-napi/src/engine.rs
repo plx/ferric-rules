@@ -31,6 +31,9 @@ pub struct EngineOptions {
     pub max_call_depth: Option<f64>,
     /// Maximum partial matches held at a time (default: no limit).
     pub max_partial_matches: Option<f64>,
+    /// Maximum lengths that one operation tries for the multifields of patterns
+    /// (default: no limit).
+    pub max_split_attempts: Option<f64>,
 }
 
 /// Build a [`EngineConfig`] from optional options.
@@ -47,16 +50,22 @@ fn make_config(options: Option<EngineOptions>) -> Result<EngineConfig> {
             config.max_call_depth = checked_u32(depth, "maxCallDepth")? as usize;
         }
         if let Some(limit) = opts.max_partial_matches {
-            let limit = NonZeroUsize::new(checked_u32(limit, "maxPartialMatches")? as usize);
-            config.max_partial_matches = Some(limit.ok_or_else(|| {
-                napi::Error::new(
-                    napi::Status::InvalidArg,
-                    "maxPartialMatches must be a positive integer",
-                )
-            })?);
+            config.max_partial_matches = Some(checked_limit(limit, "maxPartialMatches")?);
+        }
+        if let Some(limit) = opts.max_split_attempts {
+            config.max_split_attempts = Some(checked_limit(limit, "maxSplitAttempts")?);
         }
     }
     Ok(config)
+}
+
+fn checked_limit(limit: f64, name: &str) -> Result<NonZeroUsize> {
+    NonZeroUsize::new(checked_u32(limit, name)? as usize).ok_or_else(|| {
+        napi::Error::new(
+            napi::Status::InvalidArg,
+            format!("{name} must be a positive integer"),
+        )
+    })
 }
 
 fn checked_run_limit(limit: f64) -> Result<usize> {

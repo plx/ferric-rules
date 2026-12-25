@@ -57,6 +57,10 @@ throws `FerricResourceLimitError`, and so does every later one that matches or
 runs until `reset()` succeeds or `clear()` is called. Set a limit when others
 write the rules or the facts. It does not count the facts themselves, or bound the
 time that matching takes.
+`maxSplitAttempts` limits the lengths that one operation tries for the multifields
+of patterns, which can take very long without a single match. It has the same range,
+default and consequences. An operation is one call of a method, such as an
+assertion, a load or a reset; in a run, it is the firing of one rule.
 
 Static factories always return `Engine`, including calls through subclasses.
 

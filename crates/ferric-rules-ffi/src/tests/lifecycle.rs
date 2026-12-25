@@ -34,6 +34,7 @@ fn engine_new_with_custom_config_returns_non_null() {
             strategy: FerricConflictStrategy::Breadth.as_raw(),
             max_call_depth: 32,
             max_partial_matches: 0,
+            max_split_attempts: 0,
         };
         let engine = ferric_engine_new_with_config(&config);
         assert!(!engine.is_null());
@@ -86,6 +87,45 @@ fn a_limit_on_partial_matches_stops_the_engine_until_a_reset() {
 }
 
 #[test]
+fn a_limit_on_split_attempts_stops_a_hopeless_match() {
+    unsafe {
+        let config = FerricConfig {
+            max_split_attempts: 1_000,
+            ..FerricConfig::default()
+        };
+        let engine = ferric_engine_new_with_config(&config);
+        let load = |source: &str| {
+            let source = std::ffi::CString::new(source).unwrap();
+            ferric_engine_load_string(engine, source.as_ptr())
+        };
+        let multifields: Vec<_> = (0..12).map(|index| format!("$?c{index}")).collect();
+        let slow = format!("(defrule slow (seq {} x $?c0 z) =>)", multifields.join(" "));
+        let fact = format!("(assert (seq {}x y z))", "1 ".repeat(32));
+        assert_eq!(load(&slow), FerricError::Ok);
+        assert_eq!(load("(defrule quick (seq x $?) =>)"), FerricError::Ok);
+        assert_eq!(load(&fact), FerricError::ResourceLimit);
+        let message = std::ffi::CStr::from_ptr(ferric_engine_last_error(engine));
+        assert!(message
+            .to_string_lossy()
+            .contains("limit of 1000 split attempts"));
+        let mut fired = 0;
+        assert_eq!(
+            ferric_engine_run(engine, -1, &mut fired),
+            FerricError::ResourceLimit
+        );
+        assert_eq!(ferric_engine_reset(engine), FerricError::Ok);
+        // Each call counts for itself.
+        for number in 0..200 {
+            let fact = format!("(assert (seq x {number}))");
+            assert_eq!(load(&fact), FerricError::Ok);
+        }
+        assert_eq!(ferric_engine_run(engine, -1, &mut fired), FerricError::Ok);
+        assert_eq!(fired, 200);
+        ferric_engine_free(engine);
+    }
+}
+
+#[test]
 fn engine_new_with_invalid_config_returns_null() {
     unsafe {
         let config = FerricConfig {
@@ -93,6 +133,7 @@ fn engine_new_with_invalid_config_returns_null() {
             strategy: FerricConflictStrategy::Depth.as_raw(),
             max_call_depth: 32,
             max_partial_matches: 0,
+            max_split_attempts: 0,
         };
         let engine = ferric_engine_new_with_config(&config);
         assert!(engine.is_null());

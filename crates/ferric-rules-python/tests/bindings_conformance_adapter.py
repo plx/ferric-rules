@@ -222,9 +222,35 @@ def configuration_isolation() -> Any:
 
 
 def configuration_partial_match_limit() -> Any:
-    engine = ferric.Engine.from_source(
-        fixture("partial-match-limit.clp"), max_partial_matches=4
+    return configuration_match_limit(
+        ferric.Engine.from_source(
+            fixture("partial-match-limit.clp"), max_partial_matches=4
+        ),
+        before="(assert (item 1) (item 2))",
+        exceeding=lambda engine: engine.assert_fact("tag", 1),
+        after="(assert (item 1) (tag 1))",
     )
+
+
+def configuration_split_attempt_limit() -> Any:
+    fact = fixture("split-attempt-limit-fact.clp")
+    return configuration_match_limit(
+        ferric.Engine.from_source(
+            fixture("split-attempt-limit.clp"), max_split_attempts=10_000
+        ),
+        before="(assert (seq x 1))",
+        exceeding=lambda engine: engine.load(fact),
+        after="(assert (seq x 2))",
+    )
+
+
+def configuration_match_limit(
+    engine: ferric.Engine,
+    before: str,
+    exceeding: Callable[[ferric.Engine], Any],
+    after: str,
+) -> Any:
+    """Observe an assertion that exceeds a limit, and the engine after it."""
 
     def outcome(operation: Callable[[], Any]) -> str:
         try:
@@ -234,14 +260,12 @@ def configuration_partial_match_limit() -> Any:
         return "accepted"
 
     try:
-        engine.assert_fact("item", 1)
-        engine.assert_fact("item", 2)
-        asserted = outcome(lambda: engine.assert_fact("tag", 1))
+        engine.load(before)
+        asserted = outcome(lambda: exceeding(engine))
         run = outcome(engine.run)
         facts = engine.fact_count
         engine.reset()
-        engine.assert_fact("item", 1)
-        engine.assert_fact("tag", 1)
+        engine.load(after)
         return {
             "assert": asserted,
             "facts": facts,
@@ -481,6 +505,8 @@ def run_case(case_id: str) -> Any:
         return configuration_isolation()
     if case_id == "configuration.partial-match-limit":
         return configuration_partial_match_limit()
+    if case_id == "configuration.split-attempt-limit":
+        return configuration_split_attempt_limit()
     if case_id == "fact.lifecycle":
         return fact_lifecycle()
     if case_id == "execution.run-limits":

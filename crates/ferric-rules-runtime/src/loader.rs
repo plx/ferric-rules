@@ -677,6 +677,19 @@ pub enum LoadError {
         column: u32,
     },
 
+    /// Matching the rule with the present facts exceeded
+    /// [`EngineConfig::max_split_attempts`](crate::EngineConfig::max_split_attempts),
+    /// which counts the attempts of the whole load. The rule is not defined, and
+    /// the engine is in the state that [`EngineError::SplitAttemptLimit`]
+    /// describes.
+    #[error("rule `{rule}` at line {line}, column {column} exceeds the limit of {limit} split attempts; reset or clear the engine to use it again")]
+    SplitAttemptLimit {
+        rule: String,
+        limit: usize,
+        line: u32,
+        column: u32,
+    },
+
     #[error("pattern validation failed: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
     Validation(Vec<ferric_rules_core::PatternValidationError>),
 
@@ -687,15 +700,18 @@ pub enum LoadError {
     Io(#[from] std::io::Error),
 }
 
-/// Lead the errors of a load with the limit on partial matches that ended it:
-/// it stops the engine, whatever else went wrong. A construct with an expression
-/// that ran into the limit has only reported a failed expression.
-fn put_partial_match_limit_first(errors: &mut Vec<LoadError>, limit: EngineError) {
+/// Lead the errors of a load with the limit on matching that ended it: it stops
+/// the engine, whatever else went wrong. A construct with an expression that ran
+/// into the limit has only reported a failed expression.
+fn put_match_limit_first(errors: &mut Vec<LoadError>, limit: EngineError) {
     let reported = errors.iter().position(|error| {
         matches!(
             error,
             LoadError::PartialMatchLimit { .. }
-                | LoadError::Engine(EngineError::PartialMatchLimit { .. })
+                | LoadError::SplitAttemptLimit { .. }
+                | LoadError::Engine(
+                    EngineError::PartialMatchLimit { .. } | EngineError::SplitAttemptLimit { .. }
+                )
         )
     });
     let first = reported.map_or_else(|| limit.into(), |index| errors.remove(index));
@@ -1060,7 +1076,9 @@ impl Engine {
     /// error is then [`LoadError::PartialMatchLimit`] for a rule that has too many
     /// of them, or [`EngineError::PartialMatchLimit`] in [`LoadError::Engine`],
     /// even if the load collected other errors before. Such a rule is not
-    /// defined, and neither is one that it replaces.
+    /// defined, and neither is one that it replaces. The same holds for the
+    /// limit on split attempts and the errors named `SplitAttemptLimit`; the
+    /// attempts of all forms count together.
     ///
     /// # Examples
     ///
@@ -1096,8 +1114,12 @@ impl Engine {
     ) -> Result<LoadResult, Vec<LoadError>> {
         ferric_span!(info_span, "engine_load_str", len = source.len());
         crate::source_limits::check_source_size(source.len()).map_err(|e| vec![e])?;
-        self.check_partial_match_limit()
+        self.check_match_limits()
             .map_err(|error| vec![error.into()])?;
+        // `load` and `build` belong to the operation that evaluates them.
+        if !self.config.action_loop_budget_is_active() {
+            self.begin_operation();
+        }
 
         // Parse the source into S-expressions (Stage 1)
         let parse_result = {
@@ -1146,7 +1168,7 @@ impl Engine {
         // a rejected form does not stop the ones after it.
         for (position, form) in forms.iter().enumerate() {
             // The engine takes no more forms once it cannot match them.
-            if self.check_partial_match_limit().is_err() {
+            if self.check_match_limits().is_err() {
                 break;
             }
             load.forward.start_form(position);
@@ -1161,8 +1183,8 @@ impl Engine {
         let SourceLoad {
             result, mut errors, ..
         } = load;
-        if let Err(limit) = self.check_partial_match_limit() {
-            put_partial_match_limit_first(&mut errors, limit);
+        if let Err(limit) = self.check_match_limits() {
+            put_match_limit_first(&mut errors, limit);
         }
         if errors.is_empty() {
             ferric_event!(
@@ -2602,7 +2624,7 @@ impl Engine {
         source: &str,
         expansion_budget: &mut crate::source_limits::LoadBudget,
     ) -> Result<CompileResult, LoadError> {
-        self.check_partial_match_limit()?;
+        self.check_match_limits()?;
         Self::reject_logical_conditions(&rule.patterns)?;
         crate::source_limits::check_expansion(rule, expansion_budget)?;
         // Validate patterns first (max nesting depth: 4 to support deeply nested NCCs)
@@ -2666,7 +2688,7 @@ impl Engine {
         let replaced = self.rule_variants(module, &local_name).to_vec();
         self.remove_compiled_rules(&replaced);
 
-        // Only the limit on partial matches can stop the installation now.
+        // Only a limit on matching can stop the installation now.
         // Return the last result because all expansions share source semantics.
         let mut variants = prepared_rules.into_iter();
         let first = variants
@@ -2682,13 +2704,25 @@ impl Engine {
             priming.append(next);
         }
         self.drive().prime_rule(&priming);
-        if let Err(EngineError::PartialMatchLimit { limit }) = self.check_partial_match_limit() {
+        if let Err(exceeded) = self.check_match_limits() {
             self.remove_compiled_rules(&installed);
-            return Err(LoadError::PartialMatchLimit {
-                rule: rule.name.clone(),
-                limit,
-                line: rule.span.start.line,
-                column: rule.span.start.column,
+            let start = &rule.span.start;
+            let (line, column) = (start.line, start.column);
+            let rule = rule.name.clone();
+            return Err(match exceeded {
+                EngineError::PartialMatchLimit { limit } => LoadError::PartialMatchLimit {
+                    rule,
+                    limit,
+                    line,
+                    column,
+                },
+                EngineError::SplitAttemptLimit { limit } => LoadError::SplitAttemptLimit {
+                    rule,
+                    limit,
+                    line,
+                    column,
+                },
+                other => other.into(),
             });
         }
         self.rule_declarations.push((module, local_name));

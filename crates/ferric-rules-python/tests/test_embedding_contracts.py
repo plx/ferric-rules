@@ -57,12 +57,42 @@ def test_call_depth_has_runtime_effect_and_survives_snapshot():
         _ = restored.max_call_depth
 
 
+@pytest.mark.parametrize("name", ["max_partial_matches", "max_split_attempts"])
 @pytest.mark.parametrize("limit", [0, -1, 2**32])
-def test_partial_match_limit_range_is_checked(limit):
-    with pytest.raises(ValueError, match="max_partial_matches must be between 1"):
-        ferric.Engine(max_partial_matches=limit)
-    with pytest.raises(TypeError, match="max_partial_matches"):
-        ferric.Engine(max_partial_matches=str(limit))
+def test_match_limit_range_is_checked(name, limit):
+    with pytest.raises(ValueError, match=f"{name} must be between 1"):
+        ferric.Engine(**{name: limit})
+    with pytest.raises(TypeError, match=name):
+        ferric.Engine(**{name: str(limit)})
+
+
+def test_split_attempt_limit_stops_a_hopeless_match():
+    assert ferric.Engine().max_split_attempts is None
+    multifields = " ".join(f"$?c{index}" for index in range(12))
+    slow = f"(defrule slow (seq {multifields} x $?c0 z) =>)"
+    fact = f"(assert (seq {'1 ' * 32} x y z))"
+    with ferric.Engine.from_source(slow, max_split_attempts=1000) as engine:
+        data = engine.serialize()
+    with ferric.Engine.from_snapshot(data) as engine:
+        assert engine.max_split_attempts == 1000
+        with pytest.raises(
+            ferric.FerricResourceLimitError, match="1000 split attempts"
+        ):
+            engine.load(fact)
+        with pytest.raises(ferric.FerricResourceLimitError):
+            engine.run()
+        with pytest.raises(ferric.FerricSerializationError):
+            engine.serialize()
+        assert engine.fact_count == 1
+        engine.reset()
+        engine.load("(defrule quick (seq x $?) =>)")
+        # Each call counts for itself.
+        for value in range(200):
+            engine.assert_fact("seq", ferric.Symbol("x"), value)
+        assert engine.run().rules_fired == 200
+        engine.clear()
+        with pytest.raises(ferric.FerricResourceLimitError, match="rule `slow`"):
+            engine.load(f"{fact} {slow}")
 
 
 def test_partial_match_limit_stops_the_engine_until_a_reset():

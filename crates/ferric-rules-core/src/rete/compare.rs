@@ -352,8 +352,12 @@ impl<H: MatchHost> NetworkDrive<H> {
         else {
             return None;
         };
-        // Without lengths, the first split that matches has yet to be found.
-        (tests.is_empty() && sequence.is_some() == lengths.is_some()).then_some(*parent)
+        // Without lengths, the first split that matches has yet to be found. A limit on
+        // attempts counts each split with each partial match, once for nodes alike, which
+        // is what the comparison does.
+        let counted = lengths.is_some() && self.alpha.split_attempts.is_limited();
+        let compared = !tests.is_empty() || sequence.is_some() != lengths.is_some();
+        (!compared && !counted).then_some(*parent)
     }
 
     /// The partial match of the node before those that a match enters, if there is just
@@ -478,12 +482,16 @@ impl<H: MatchHost> NetworkDrive<H> {
         let split = lengths.zip(sequence);
         let split = split.map(|(lengths, plan)| plan.project(fact, lengths));
         let mut splits = Vec::new();
+        let attempts = &self.alpha.split_attempts;
         let compared = |token| {
+            if split.is_some() && !attempts.admits(1) {
+                return None;
+            }
             let held = self.token_store.values_for_tests(token)?;
             let outcome = match (&split, sequence) {
                 (Some(split), _) => check_split_join(split.as_ref()?, &held, tests),
                 (None, Some(plan)) => {
-                    splits.push(first_split(fact, &held, tests, plan)?);
+                    splits.push(first_split(fact, &held, tests, plan, attempts)?);
                     TestOutcome::Pass
                 }
                 (None, None) => check_join(fact, &held, tests),
@@ -714,8 +722,9 @@ impl<H: MatchHost> NetworkDrive<H> {
                     }
                     next += 1;
                 }
-                Err((last, size)) => {
-                    let further = self.next_splits(node.id, parent, fact_id, &last, size);
+                Err((last, _)) => {
+                    // The next one can decide, and then no other is needed.
+                    let further = self.next_splits(node.id, parent, fact_id, &last, 1);
                     if facts.room < further.matches.len() {
                         if let Some(first) = further.matches.into_iter().next() {
                             self.offer_splits(node, parent, fact_id, first, None);

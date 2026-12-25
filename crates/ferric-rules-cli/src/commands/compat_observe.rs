@@ -1083,6 +1083,7 @@ fn load_error_diagnostic_with_continuation(error: &LoadError, continued: bool) -
         | LoadError::Compile(_)
         | LoadError::ResourceLimit { .. }
         | LoadError::PartialMatchLimit { .. }
+        | LoadError::SplitAttemptLimit { .. }
         | LoadError::Validation(_)
         | LoadError::Engine(_)
         | LoadError::Io(_) => (Phase::Load, "construct-error"),

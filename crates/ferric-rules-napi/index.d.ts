@@ -44,6 +44,11 @@ export interface EngineOptions {
   maxCallDepth?: number
   /** Maximum partial matches held at a time (default: no limit). */
   maxPartialMatches?: number
+  /**
+   * Maximum lengths that one operation tries for the multifields of patterns
+   * (default: no limit).
+   */
+  maxSplitAttempts?: number
 }
 /** Fact type discriminator. */
 export const enum FactType {

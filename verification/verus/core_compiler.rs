@@ -40,11 +40,11 @@
 //!   allocates at most that many node IDs whichever nodes other rules have
 //!   already, so after `validate_conditions` and
 //!   `ensure_node_capacity(maximum_new_beta_nodes(..))` succeed the
-//!   `allocate_node_id` `expect` (beta.rs:1761) can never fire: installation
+//!   `allocate_node_id` `expect` (beta.rs:1769) can never fire: installation
 //!   cannot partially fail (`compile_conditions`).
 //! * Alpha-path sharing (`ensure_alpha_path`, compiler.rs:1563, over
 //!   `create_entry_node` / `create_constant_test_node` / `create_memory`,
-//!   alpha.rs:598/623/799): from `ReteCompiler::new()` /
+//!   alpha.rs:604/629/805): from `ReteCompiler::new()` /
 //!   `AlphaNetwork::new()` every call preserves `state_wf`, which states that
 //!   the cache maps distinct keys to distinct memories, has one entry per
 //!   memory, and every cached memory's owner node walks back through its
@@ -131,8 +131,8 @@
 //!   only one rule can have belongs to that rule (`validate_test_key`).
 //! * Unsigned counters: `create_entry_node`/`create_constant_test_node`
 //!   require `next_node_id < u32::MAX` and `create_memory` requires
-//!   `memory_count < u32::MAX` (production uses unchecked `+= 1`, alpha.rs:490,
-//!   510, 535); callers carry these as preconditions.
+//!   `memory_count < u32::MAX` (production uses unchecked `+= 1`, alpha.rs:495,
+//!   516, 541); callers carry these as preconditions.
 //!
 //! # Trusted base
 //!
@@ -1121,7 +1121,7 @@ pub struct BetaM {
     pub next_node_id: u32,
 }
 
-/// Models `BetaNetwork::allocate_node_id` (beta.rs:1761). Production's
+/// Models `BetaNetwork::allocate_node_id` (beta.rs:1769). Production's
 /// `checked_add(1).expect(..)` panics exactly when the counter is
 /// `u32::MAX`; the `requires` makes every modeled caller prove it is not.
 fn allocate_node_id(beta: &mut BetaM) -> (id: u32)
@@ -1136,7 +1136,7 @@ fn allocate_node_id(beta: &mut BetaM) -> (id: u32)
     id
 }
 
-/// Models `BetaNetwork::ensure_node_capacity` (beta.rs:1739).
+/// Models `BetaNetwork::ensure_node_capacity` (beta.rs:1747).
 fn ensure_node_capacity(beta: &BetaM, required: usize) -> (ok: bool)
     ensures
         ok == (required <= u32::MAX - beta.next_node_id),
@@ -1296,7 +1296,7 @@ fn compile_conditions(beta: &mut BetaM, conditions: &Vec<CondM>, hits: &Vec<bool
 // Alpha path sharing (`ensure_alpha_path`) and the snapshot cache check
 // ---------------------------------------------------------------------------
 
-/// Models `AlphaNode` (alpha.rs:141): an entry node for a fact type, or a
+/// Models `AlphaNode` (alpha.rs:142): an entry node for a fact type, or a
 /// constant-test node. Entry types and tests are abstracted to `u64` codes
 /// compared by equality (the production keys derive `Eq`/`Hash`).
 pub enum AlphaKindM {
@@ -1310,7 +1310,7 @@ pub struct AlphaNodeM {
     pub memory: Option<u32>,
 }
 
-/// Models `AlphaNetwork` (alpha.rs:456): `nodes`, the number of memories
+/// Models `AlphaNetwork` (alpha.rs:457): `nodes`, the number of memories
 /// (`memories.len()` = `next_memory_id`), `entry_nodes`, `next_node_id`.
 pub struct AlphaM {
     pub nodes: Vec<AlphaNodeM>,
@@ -1486,7 +1486,7 @@ proof fn lemma_spells_frame(
     }
 }
 
-/// Models `AlphaNetwork::create_entry_node` (alpha.rs:598).
+/// Models `AlphaNetwork::create_entry_node` (alpha.rs:604).
 fn create_entry_node(a: &mut AlphaM, entry_type: u64, Ghost(par): Ghost<Seq<Option<u32>>>) -> (r: (
     u32,
     Ghost<Seq<Option<u32>>>,
@@ -1630,7 +1630,7 @@ proof fn lemma_add_test_node(
     }
 }
 
-/// Models `AlphaNetwork::create_constant_test_node` (alpha.rs:623). The
+/// Models `AlphaNetwork::create_constant_test_node` (alpha.rs:629). The
 /// parent's `children.push` is done by taking the node out and putting it
 /// back (`Vec::remove`/`insert`), which has the same effect on the vector as
 /// production's in-place `node_mut(parent)` update.
@@ -1685,7 +1685,7 @@ fn create_constant_test_node(a: &mut AlphaM, parent: u32, test: u64, Ghost(par):
     (node_id, Ghost(par.push(Some(parent))))
 }
 
-/// Models `AlphaNetwork::create_memory` (alpha.rs:799) on a node that has no
+/// Models `AlphaNetwork::create_memory` (alpha.rs:805) on a node that has no
 /// memory yet (the only way `ensure_alpha_path` calls it, proved there).
 fn create_memory(a: &mut AlphaM, node_id: u32, Ghost(par): Ghost<Seq<Option<u32>>>) -> (memory_id: u32)
     requires
@@ -2048,7 +2048,7 @@ proof fn lemma_cache_after_insert(
 }
 
 /// The empty network and cache satisfy the invariants
-/// (`AlphaNetwork::new`, alpha.rs:487; `ReteCompiler::new`, compiler.rs:917).
+/// (`AlphaNetwork::new`, alpha.rs:492; `ReteCompiler::new`, compiler.rs:917).
 fn new_alpha_state() -> (r: (CompilerM, AlphaM, Ghost<Seq<Option<u32>>>))
     ensures
         state_wf(r.0, r.1, r.2@),
@@ -2732,7 +2732,7 @@ fn cached(cache: &Vec<(NodeKeyM, u32)>, key: &NodeKeyM) -> (r: Option<u32>)
     None
 }
 
-/// Models `BetaNetwork::allocate_node_id` (beta.rs:1761) plus
+/// Models `BetaNetwork::allocate_node_id` (beta.rs:1769) plus
 /// `self.nodes.insert(node_id, node)`: the id is fresh (every key is below the
 /// counter), so the map gains one entry.
 fn create_node(b: &mut BetaNetM, node: BetaNodeM) -> (id: u32)

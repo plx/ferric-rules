@@ -55,13 +55,37 @@ pub struct EngineConfig {
     /// A few conditions can match in more ways than fit in memory: three
     /// patterns that share no variable match a thousand facts each in a billion
     /// ways. Set a limit if others write the rules or the facts. It does not
-    /// count the facts themselves, or bound the time that matching takes.
+    /// count the facts themselves, or bound the time that matching takes; see
+    /// [`Self::max_split_attempts`].
     ///
     /// An operation that needs more partial matches reports
     /// [`EngineError::PartialMatchLimit`](crate::EngineError::PartialMatchLimit)
     /// and leaves the engine without any: the agenda is empty, and only a
     /// successful reset or a clear makes the engine match and run again.
     pub max_partial_matches: Option<NonZeroUsize>,
+    /// Maximum number of attempts that one operation may make to split facts
+    /// among the multifields of patterns. `None`, the default, sets no limit,
+    /// like CLIPS.
+    ///
+    /// A pattern with several multifields can try more ways to split one fact
+    /// than there is time for, without a single match. Each length that a
+    /// multifield tries counts. So does each match that a pattern keeps, as
+    /// described for [`Self::max_partial_matches`], whenever it is tried with a
+    /// partial match or copied for a rule that is added later; a negated or
+    /// existential condition counts all of those of a fact at once. The count
+    /// depends on the program and its facts alone, never on time.
+    ///
+    /// One operation is one call of the host, such as an assertion, a
+    /// retraction, a load or a reset, with everything that it does. In a run,
+    /// each rule that fires is an operation of its own, so a long run does not
+    /// add up. This includes a run that the `run` command starts during a call,
+    /// so source that uses it can make more attempts than this in one call.
+    ///
+    /// An operation that needs more attempts reports
+    /// [`EngineError::SplitAttemptLimit`](crate::EngineError::SplitAttemptLimit)
+    /// and leaves the engine as one that exceeds [`Self::max_partial_matches`]
+    /// does.
+    pub max_split_attempts: Option<NonZeroUsize>,
     /// Whether structurally equivalent facts may coexist in working memory.
     ///
     /// This is interior-mutable because evaluator contexts already borrow the
@@ -100,6 +124,7 @@ impl EngineConfig {
             max_call_depth: 64,
             max_action_loop_iterations: DEFAULT_MAX_ACTION_LOOP_ITERATIONS,
             max_partial_matches: None,
+            max_split_attempts: None,
             fact_duplication: AtomicBool::new(false),
             action_loop_iterations_remaining: AtomicUsize::new(0),
             action_loop_budget_active: AtomicBool::new(false),
@@ -115,6 +140,7 @@ impl EngineConfig {
             max_call_depth: 64,
             max_action_loop_iterations: DEFAULT_MAX_ACTION_LOOP_ITERATIONS,
             max_partial_matches: None,
+            max_split_attempts: None,
             fact_duplication: AtomicBool::new(false),
             action_loop_iterations_remaining: AtomicUsize::new(0),
             action_loop_budget_active: AtomicBool::new(false),
@@ -130,6 +156,7 @@ impl EngineConfig {
             max_call_depth: 64,
             max_action_loop_iterations: DEFAULT_MAX_ACTION_LOOP_ITERATIONS,
             max_partial_matches: None,
+            max_split_attempts: None,
             fact_duplication: AtomicBool::new(false),
             action_loop_iterations_remaining: AtomicUsize::new(0),
             action_loop_budget_active: AtomicBool::new(false),
@@ -146,8 +173,14 @@ impl EngineConfig {
     /// Create the empty network of an engine with this configuration.
     pub(crate) fn new_network(&self) -> ReteNetwork {
         let mut network = ReteNetwork::with_strategy(self.strategy);
-        network.set_partial_match_limit(self.max_partial_matches);
+        self.limit_network(&mut network);
         network
+    }
+
+    /// Give a network the limits of this configuration.
+    pub(crate) fn limit_network(&self, network: &mut ReteNetwork) {
+        network.set_partial_match_limit(self.max_partial_matches);
+        network.set_split_attempt_limit(self.max_split_attempts);
     }
 
     /// Set the initial fact-duplication policy.
@@ -252,6 +285,7 @@ impl Clone for EngineConfig {
             max_call_depth: self.max_call_depth,
             max_action_loop_iterations: self.max_action_loop_iterations,
             max_partial_matches: self.max_partial_matches,
+            max_split_attempts: self.max_split_attempts,
             fact_duplication: AtomicBool::new(self.fact_duplication()),
             action_loop_iterations_remaining: AtomicUsize::new(
                 self.action_loop_iterations_remaining
@@ -278,6 +312,7 @@ impl From<StringEncoding> for EngineConfig {
             max_call_depth: 64,
             max_action_loop_iterations: DEFAULT_MAX_ACTION_LOOP_ITERATIONS,
             max_partial_matches: None,
+            max_split_attempts: None,
             fact_duplication: AtomicBool::new(false),
             action_loop_iterations_remaining: AtomicUsize::new(0),
             action_loop_budget_active: AtomicBool::new(false),

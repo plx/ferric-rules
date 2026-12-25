@@ -181,6 +181,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 }
             }
         }
+        self.must_stop();
 
         removed_activations
     }

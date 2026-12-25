@@ -126,6 +126,13 @@ pub enum EvalError {
         span: Option<SourceSpan>,
     },
 
+    /// See [`EngineError::SplitAttemptLimit`](crate::EngineError::SplitAttemptLimit).
+    #[error("the limit of {limit} split attempts was exceeded{}; reset or clear the engine to use it again", at_span(.span.as_ref()))]
+    SplitAttemptLimit {
+        limit: usize,
+        span: Option<SourceSpan>,
+    },
+
     #[error("no applicable method for `{name}` with argument types ({actual_types}){}", at_span(.span.as_ref()))]
     NoApplicableMethod {
         name: String,

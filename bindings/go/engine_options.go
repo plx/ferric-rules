@@ -18,6 +18,8 @@ type engineConfig struct {
 	maxCallDepthSet      bool
 	maxPartialMatches    int
 	maxPartialMatchesSet bool
+	maxSplitAttempts     int
+	maxSplitAttemptsSet  bool
 	source               string // if non-empty, load+reset at creation
 	sourceSet            bool
 	snapshot             []byte // if non-nil, deserialize instead of creating fresh
@@ -34,7 +36,8 @@ func defaultEngineConfig() engineConfig {
 }
 
 func (c *engineConfig) hasEngineConfig() bool {
-	return c.strategySet || c.encodingSet || c.maxCallDepthSet || c.maxPartialMatchesSet
+	return c.strategySet || c.encodingSet || c.maxCallDepthSet ||
+		c.maxPartialMatchesSet || c.maxSplitAttemptsSet
 }
 
 func (c *engineConfig) hasSource() bool {
@@ -94,6 +97,18 @@ func WithMaxPartialMatches(n int) EngineOption {
 	return func(c *engineConfig) {
 		c.maxPartialMatches = n
 		c.maxPartialMatchesSet = true
+	}
+}
+
+// WithMaxSplitAttempts limits the work of matching patterns with several
+// multifields: one operation may try n lengths for them, which must be positive.
+// An operation is one call of a method, such as an assertion, a Load or a Reset;
+// in a run, it is the firing of one rule. Without this option there is no limit.
+// An operation that exceeds the limit fails as with WithMaxPartialMatches.
+func WithMaxSplitAttempts(n int) EngineOption {
+	return func(c *engineConfig) {
+		c.maxSplitAttempts = n
+		c.maxSplitAttemptsSet = true
 	}
 }
 

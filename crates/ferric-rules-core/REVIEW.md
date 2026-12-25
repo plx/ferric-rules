@@ -176,6 +176,18 @@ regressions, and they rarely show up in a small test.
   its matches, so whatever is still propagating must find its token gone and end:
   nothing may create or index state for a token it no longer finds. Without a limit
   the check is one branch.
+- **The limit on split attempts.** Every length that a search or a walk tries for
+  a capture, and every kept split that a partial match goes through, asks
+  `SplitAttempts` first. A new loop over splits that does not lets a pattern run
+  without bound. A search only reads the network, so when it gives up it seems to
+  have found nothing, which is false: a `not` would let its token through. What
+  follows from a search must therefore pass `admits_partial_match` or `must_stop`
+  before it stores anything or has the host evaluate a condition (`run_checks`,
+  `test_in_host` and `run_host_tests` ask for all conditions), and every operation of
+  `NetworkDrive` that can search ends with `must_stop`. A join that compares nothing
+  takes all partial matches without a loop that asks, so while there is a limit a kept
+  split is compared nevertheless (`uncompared_after`). The count must not depend on time,
+  addresses or hash order. Without a limit each attempt costs one branch.
 - **Equal keys mean equal tests.** Rules share a node by its `NodeKey` (`compiler.rs`),
   whose `matching` holds the tests of a join as CLIPS builds them
   (`CompilablePattern::join_key`). That does not say how a test runs, so its form,
@@ -196,7 +208,7 @@ regressions, and they rarely show up in a small test.
   quadratic.
 - **The beta root token.** The beta root memory holds exactly one permanent
   empty-prefix token (`seed_root_token`), and `validate_consistency` requires
-  it, unless the limit on partial matches was exceeded. Nothing may retract or
+  it, unless a limit on matching was exceeded. Nothing may retract or
   cascade-remove it. A leading `not`, `exists`, `test` or NCC, and an empty-LHS
   rule, start matching only from a left activation by that token:
   `prime_rule` at installation and `prime_cleared` on reset. A path that skips

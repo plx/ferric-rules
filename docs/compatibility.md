@@ -1029,7 +1029,8 @@ Ferric matches CLIPS when evaluating an RHS action fails:
   the previous diagnostic and continues that work. `reset()` instead rebuilds
   the original agenda, so the failing activation can be encountered again.
 
-An action that exceeds the [limit on partial matches](#limit-on-partial-matches), if
+An action that exceeds the [limit on partial matches](#limit-on-partial-matches) or
+[that on split attempts](#limit-on-split-attempts), if
 the host has set one, is the exception: it empties the agenda, and the engine must be
 reset or cleared.
 
@@ -1387,7 +1388,72 @@ retracts a fact, defines a rule, resets the engine or fires a rule:
 
 The limit does not count the facts themselves. It does not bound the time that
 matching takes either: a pattern can try and reject any number of ways to split a
-fact without a partial match.
+fact without a partial match. The next limit does that.
+
+### Limit on split attempts
+
+A pattern with several multifields can keep one assertion busy for longer than
+anyone will wait. `(seq $?a $?b $?c $?d $?e $?f $?g $?h x $?a z)` does not match a
+fact with 32 equal fields followed by `x y z`, but that is known only after `$?a`
+to `$?h` have shared the fields in every possible way, and each further multifield
+multiplies them. CLIPS 6.30 tries the same splits and sets no limit. Ferric does
+the same by default, and the limit on partial matches does not help, as there are
+none.
+
+`EngineConfig::max_split_attempts` limits this work, for hosts that let others write
+the rules or the facts. These count, for patterns of all kinds, negated and
+existential ones included:
+
+- one for each length that a multifield tries, whether the rest of the pattern then
+  matches or not. In `(seq $?a x $?b)`, `$?a` tries every length that leaves a field
+  for the `x`. `$?b` takes what is left and tries nothing, so one multifield for
+  each slot does not count. After the first way in which a fact matches a `not` or
+  `exists` condition, lengths are tried only if a test CE behind the condition has
+  failed and can pass for the next way;
+- if the pattern keeps the ways in which facts match it, as described for the limit
+  on partial matches, one for each of them, each time that it is tried with a partial
+  match, or as the first condition of a rule. Constraints that read earlier patterns
+  call their functions then. When a `not` or `exists` condition looks at a fact that
+  is there already, all kept ways of the fact count at once, even if the first one
+  decides. A rule that is added later can copy what an older rule with the same
+  pattern keeps. Then each way counts once as well. If the older rule keeps nothing,
+  the new one tries the lengths again.
+
+It does not matter what makes a pattern search: a new fact, a partial match that
+arrives at the pattern, a retraction that lets one through, or a rule that is added
+when the facts are there already. One pattern can search a fact more than once:
+for a first match when it compares fields with constants or with one another, and
+for each partial match on its left. Rules that share a join in the match network
+search once for all of them, and so do rules that have a join each there because
+they differ in a test CE.
+
+The count starts anew with each operation, and one operation is:
+
+- a call of the host that asserts, retracts, loads, evaluates or resets, with
+  everything it does. All forms of a load and all `deffacts` of a reset count
+  together, and so do the functions that they call. The limit therefore bounds the
+  whole call, except for the rules that a `run` command in it fires, and has to
+  leave room for the size of the program;
+- in a run, the firing of one rule with all its actions. This holds for `run` and
+  `step` of the host and for the `run` command. A long run thus never adds up to an
+  error. This limit does not bound how many rules fire, so source that calls `run`
+  can make any number of attempts in one call of the host, though no firing can
+  make more than the limit.
+
+The count depends on the program, its facts and the order of the operations alone,
+and never on time or on the machine. It is not part of the compatibility contract:
+another version of Ferric can count more or less for the same program.
+
+An operation that needs more attempts stops at once, and everything else is as for
+the limit on partial matches. The errors are `EngineError::SplitAttemptLimit`,
+`LoadError::SplitAttemptLimit` for the rule at which a load ran out of attempts, and
+`EvalError::SplitAttemptLimit`. The engine discards its partial matches, and matches
+and runs again after a successful `reset` or a `clear`. With both limits set, the
+error names the one that was exceeded first.
+
+The limit does not count comparisons between facts that split in one way only, nor
+what the functions in conditions do. Their loops have a limit of their own,
+`EngineConfig::max_action_loop_iterations`.
 
 The snapshot validator allows compiled NCC dependency depth up to eight. An
 `exists` compiles to at most a double negation, so this covers every rule within the
@@ -2891,7 +2957,8 @@ FerricConfig cfg = {
     .string_encoding = FERRIC_STRING_ENCODING_UTF8,
     .strategy = FERRIC_CONFLICT_STRATEGY_DEPTH,
     .max_call_depth = 256,
-    .max_partial_matches = 0  // no limit
+    .max_partial_matches = 0,  // no limit
+    .max_split_attempts = 0    // no limit
 };
 FerricEngine* engine = ferric_engine_new_with_config(&cfg);
 

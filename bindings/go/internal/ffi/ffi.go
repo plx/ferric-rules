@@ -43,6 +43,7 @@ func EngineNewWithConfigHelper(encoding StringEncoding, strategy ConflictStrateg
 		strategy:            C.uint32_t(strategy),
 		max_call_depth:      C.uintptr_t(maxCallDepth),
 		max_partial_matches: 0,
+		max_split_attempts:  0,
 	}
 	return C.ferric_engine_new_with_config(&config)
 }

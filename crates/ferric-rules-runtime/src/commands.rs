@@ -7,9 +7,7 @@ use ferric_rules_core::beta::RuleId;
 use ferric_rules_core::Value;
 
 use crate::actions::ActionError;
-use crate::effects::{
-    check_partial_match_limit, dynamic_module, require_effects, with_depth_floor,
-};
+use crate::effects::{check_match_limits, dynamic_module, require_effects, with_depth_floor};
 use crate::evaluator::{
     self, argument_type_notice, eval_inner, integer_argument, missing_item_notice, EvalContext,
     EvalError, RuntimeExpr, SourceSpan,
@@ -485,7 +483,7 @@ fn fire_rules(
     limit: Option<usize>,
     span: Option<&SourceSpan>,
 ) -> Result<usize, EvalError> {
-    check_partial_match_limit(ctx.engine, span)?;
+    check_match_limits(ctx.engine, span)?;
     // The first activation discards output still queued by an expression.
     ctx.engine.flush_expression_output();
     ctx.engine.begin_run();

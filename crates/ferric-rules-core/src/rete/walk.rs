@@ -42,7 +42,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             place: 0,
         }];
         while let Some(level) = levels.last_mut() {
-            if self.partial_match_limit_exceeded {
+            if self.must_stop() {
                 return;
             }
             let Some((node, later)) = level.nodes.split_first() else {
@@ -65,6 +65,9 @@ impl<H: MatchHost> NetworkDrive<H> {
                     level.nodes = later;
                     continue;
                 };
+                if !self.admits_split_attempt() {
+                    return;
+                }
                 markers.push(node.step.shape.marker(length));
             } else {
                 level.nodes = later;
@@ -120,6 +123,10 @@ impl<H: MatchHost> NetworkDrive<H> {
         markers: &[Marker],
     ) -> TestOutcome {
         let checks = part.checks();
+        // The matches of other patterns that came before can reach a limit.
+        if self.must_stop() {
+            return TestOutcome::Fail;
+        }
         for check in &checks.tests {
             // Only a host call ends the borrow of the fact, so each test looks
             // at its fields anew.
@@ -259,6 +266,9 @@ impl<H: MatchHost> NetworkDrive<H> {
         fact_id: FactId,
         lengths: &SplitLengths,
     ) {
+        if !self.admits_split_attempt() {
+            return;
+        }
         // An earlier split's propagation can remove the partial match.
         let outcome = self.check_match(node, parent, fact_id, Some(lengths));
         self.join_compared(node, parent, fact_id, Some(lengths), outcome);
@@ -317,6 +327,9 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// Report a constant test of the alpha network that is an error.
     #[cold]
     pub(super) fn report_constant_error(&mut self, node: NodeId, fact_id: FactId) {
+        if self.must_stop() {
+            return;
+        }
         let Some(entry) = self.host.facts().get(fact_id) else {
             return;
         };
@@ -345,6 +358,9 @@ impl<H: MatchHost> NetworkDrive<H> {
         fact_id: FactId,
         lengths: Option<&SplitLengths>,
     ) {
+        if self.must_stop() {
+            return;
+        }
         let Some(
             BetaNode::Join { tests, .. }
             | BetaNode::Negative { tests, .. }

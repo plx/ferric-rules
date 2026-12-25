@@ -603,9 +603,32 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
   `validate_snapshot_binding_values` and `validate_snapshot_binding_values_checked` are
   gone, as `restore` has replaced them.
 
+## Pre-1.0 limit on split attempts
+
+`EngineConfig::max_split_attempts` limits the lengths that one operation tries for
+the multifields of patterns. The default is `None`, which sets no limit, so nothing
+changes for engines that do not use it. See
+[Limit on split attempts](compatibility.md#limit-on-split-attempts).
+
+- `EngineError`, `LoadError` and `EvalError` have a new variant
+  `SplitAttemptLimit`. The other bindings report it like an exceeded limit on
+  partial matches.
+- `FerricConfig` has a new last field, `max_split_attempts`, so C hosts must be
+  recompiled with the new header. Zero sets no limit. Code that assigns the fields
+  of an uninitialized struct one by one must assign this one too.
+- In `ferric-rules-core`, `ReteNetwork::set_split_attempt_limit` sets the limit and
+  `renew_split_attempts` starts an operation. `ReteNetwork::exceeded_limit` replaces
+  `partial_match_limit_exceeded` and names the limit.
+
+## Pre-1.0 snapshot schema 24
+
+Snapshots are written with schema 24. Schema 23 snapshots are rejected with
+`UnsupportedVersion(23)` because the engine configuration now stores the limit on
+split attempts, which a restored engine keeps.
+
 ## Pre-1.0 snapshot schema 23
 
-Snapshots are written with schema 23. Schema 22 snapshots are rejected with
+Schema 22 snapshots are rejected with
 `UnsupportedVersion(22)` because rules now share the joins that they share in
 CLIPS, so a network of schema 22 has other nodes. The snapshot of a rule base with many
 test CEs is larger than before, because each join holds the tests that rules must have
@@ -1520,13 +1543,13 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 23); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 24); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
   schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13,
   schema-14, schema-15, schema-16, schema-17, schema-18, schema-19, schema-20,
-  schema-21 and schema-22 snapshots are rejected explicitly. Export durable
-  application data through the producing version before upgrading; see
+  schema-21, schema-22 and schema-23 snapshots are rejected explicitly. Export
+  durable application data through the producing version before upgrading; see
   [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.

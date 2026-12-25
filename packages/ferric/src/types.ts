@@ -225,6 +225,14 @@ export interface EngineOptions {
    * or a clear.
    */
   maxPartialMatches?: number;
+  /**
+   * Maximum number of lengths that one operation tries for the multifields of
+   * patterns, integer 1..=4294967295. Default: no limit. An operation is one call
+   * of a method, such as an assertion, a load or a reset; in a run, it is the
+   * firing of one rule. An operation that exceeds it throws
+   * {@link FerricResourceLimitError}, as with `maxPartialMatches`.
+   */
+  maxSplitAttempts?: number;
 }
 
 /** Options for EngineHandle.create(). */
@@ -365,7 +373,7 @@ export class FerricEncodingError extends FerricError {
   }
 }
 
-/** `maxPartialMatches` was exceeded, now or earlier. Reset or clear the engine to use it again. */
+/** `maxPartialMatches` or `maxSplitAttempts` was exceeded, now or earlier. Reset or clear the engine to use it again. */
 export class FerricResourceLimitError extends FerricError {
   constructor(message: string) {
     super(message, "FERRIC_RESOURCE_LIMIT");

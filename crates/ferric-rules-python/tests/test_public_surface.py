@@ -92,6 +92,7 @@ _ENGINE_MEMBERS = {
     "max_call_depth",
     "effective_max_call_depth",
     "max_partial_matches",
+    "max_split_attempts",
     "push_focus",
     "push_input",
     "reset",

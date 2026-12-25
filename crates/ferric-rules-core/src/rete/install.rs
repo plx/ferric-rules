@@ -96,6 +96,10 @@ impl<H: MatchHost> NetworkDrive<H> {
                 memory.request_var_index(field, &rete.token_store);
             }
         }
+        // Looking for the facts of new patterns can have reached a limit.
+        if self.must_stop() {
+            return;
+        }
         let patterns = self.new_patterns(priming.first_new_node);
         let (new, known): (Vec<_>, Vec<_>) =
             priming.unmatched.walks.iter().cloned().partition(|walk| {
@@ -126,6 +130,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
         self.replay_facts(&new, &priming.unmatched.errors);
         self.installing = None;
+        self.must_stop();
     }
 
     fn walked_plan(&self, memory: AlphaMemoryId) -> Option<&Arc<WalkPlan>> {
@@ -176,7 +181,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         for fact in facts {
             let splits = self.alpha.accepted_splits(source, fact).cloned();
             for lengths in splits.into_iter().flatten() {
-                if !self.admits_listed_facts(1, |_| None) {
+                if !(self.admits_split_attempt() && self.admits_listed_facts(1, |_| None)) {
                     return true;
                 }
                 let (rete, facts) = self.host.split();
@@ -393,7 +398,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         arrivals.sort_unstable_by_key(|(timestamp, _, _)| *timestamp);
 
         for (timestamp, fact, mut arrival) in arrivals {
-            if self.partial_match_limit_exceeded {
+            if self.must_stop() {
                 return;
             }
             if let Some(installing) = &mut self.installing {

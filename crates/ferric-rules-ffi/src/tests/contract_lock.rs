@@ -214,6 +214,7 @@ fn contract_lock_configured_construction_all_valid_combos() {
                 strategy: strat,
                 max_call_depth: 64,
                 max_partial_matches: 0,
+                max_split_attempts: 0,
             };
             unsafe {
                 let engine = ferric_engine_new_with_config(&config);
@@ -235,6 +236,7 @@ fn contract_lock_invalid_config_produces_null_and_global_error() {
         strategy: FerricConflictStrategy::Depth.as_raw(),
         max_call_depth: 64,
         max_partial_matches: 0,
+        max_split_attempts: 0,
     };
     unsafe {
         let engine = ferric_engine_new_with_config(&config);
@@ -662,6 +664,10 @@ fn contract_lock_ferric_config_default_values() {
     assert_eq!(
         cfg.max_partial_matches, 0,
         "partial matches must be unlimited by default"
+    );
+    assert_eq!(
+        cfg.max_split_attempts, 0,
+        "split attempts must be unlimited by default"
     );
 }
 

@@ -108,8 +108,8 @@ func (e *SerializationError) Is(target error) bool {
 }
 
 // ResourceLimitError is returned when an operation needs more partial matches
-// than WithMaxPartialMatches allows, and by later ones until a successful Reset
-// or a Clear.
+// than WithMaxPartialMatches allows or more attempts than WithMaxSplitAttempts
+// does, and by later ones until a successful Reset or a Clear.
 type ResourceLimitError struct {
 	FerricError
 }

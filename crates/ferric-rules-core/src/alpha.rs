@@ -14,6 +14,7 @@ use crate::beta::RuleId;
 use crate::comparison::{non_number, Comparison, ComparisonError, TestOutcome};
 use crate::fact::{Fact, FactBase, FactId, TemplateId};
 use crate::pattern_walk::{WalkOwner, WalkPlan, WalkTree};
+use crate::split_attempts::{SplitAttempts, UNLIMITED};
 use crate::symbol::Symbol;
 use crate::token::NodeId;
 use crate::tracing_support::ferric_span;
@@ -468,6 +469,10 @@ pub struct AlphaNetwork {
     /// The trees of the walked patterns, built when a fact first needs them.
     #[cfg_attr(feature = "serde", serde(skip, default))]
     walks: HashMap<AlphaEntryType, Arc<WalkTree>>,
+    /// Limits the searches for splits in the whole network, of which the alpha
+    /// network makes the first ones.
+    #[cfg_attr(feature = "serde", serde(skip, default))]
+    pub(crate) split_attempts: SplitAttempts,
 }
 
 /// What asserting a fact did in the alpha network.
@@ -493,6 +498,7 @@ impl AlphaNetwork {
             next_node_id: 0,
             next_memory_id: 0,
             walks: HashMap::default(),
+            split_attempts: SplitAttempts::default(),
         }
     }
 
@@ -837,7 +843,7 @@ impl AlphaNetwork {
                 fact_matches_entry_type(&entry.fact, entry_type) && {
                     let failed = tests
                         .iter()
-                        .map(|test| check_test(&entry.fact, test))
+                        .map(|test| check_test(&entry.fact, test, &self.split_attempts))
                         .enumerate()
                         .find(|(_, outcome)| !outcome.passed());
                     if let Some((index, TestOutcome::Error)) = failed {
@@ -1023,14 +1029,16 @@ impl AlphaNetwork {
         };
         match node {
             AlphaNode::Entry { .. } => {}
-            AlphaNode::ConstantTest { test, .. } => match check_test(fact, test) {
-                TestOutcome::Pass => {}
-                TestOutcome::Fail => return,
-                TestOutcome::Error => {
-                    admission.errors.push(node_id);
-                    return;
+            AlphaNode::ConstantTest { test, .. } => {
+                match check_test(fact, test, &self.split_attempts) {
+                    TestOutcome::Pass => {}
+                    TestOutcome::Fail => return,
+                    TestOutcome::Error => {
+                        admission.errors.push(node_id);
+                        return;
+                    }
                 }
-            },
+            }
             AlphaNode::Walk { .. } => {
                 admission.walks = true;
                 return;
@@ -1109,11 +1117,16 @@ fn fact_matches_entry_type(fact: &Fact, entry_type: &AlphaEntryType) -> bool {
 
 /// Whether a constant test accepts a fact.
 pub(crate) fn evaluate_test(fact: &Fact, test: &ConstantTest) -> bool {
-    check_test(fact, test).passed()
+    check_test(fact, test, &UNLIMITED).passed()
 }
 
-/// Evaluate a constant test against a fact.
-pub(crate) fn check_test(fact: &Fact, test: &ConstantTest) -> TestOutcome {
+/// Evaluate a constant test against a fact. A test that needs more than the
+/// limit on `attempts` allows fails.
+pub(crate) fn check_test(
+    fact: &Fact,
+    test: &ConstantTest,
+    attempts: &SplitAttempts,
+) -> TestOutcome {
     match &test.test_type {
         ConstantTestType::OrderedFieldCount { min, max } => {
             return matches!(fact, Fact::Ordered(ordered)
@@ -1121,7 +1134,7 @@ pub(crate) fn check_test(fact: &Fact, test: &ConstantTest) -> TestOutcome {
                     && max.map_or(true, |max| ordered.fields.len() <= max))
             .into();
         }
-        ConstantTestType::Sequence(plan) => return plan.admits(fact).into(),
+        ConstantTestType::Sequence(plan) => return plan.admits_within(fact, attempts).into(),
         _ => {}
     }
     check_field_test(test, &|slot| get_slot_value(fact, slot))

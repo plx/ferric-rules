@@ -48,17 +48,21 @@ pub(crate) fn engine_failure(
             limit,
             span: span.cloned(),
         },
+        EngineError::SplitAttemptLimit { limit } => EvalError::SplitAttemptLimit {
+            limit,
+            span: span.cloned(),
+        },
         _ => failure(name, error.to_string(), span),
     }
 }
 
-/// See [`Engine::check_partial_match_limit`].
-pub(crate) fn check_partial_match_limit(
+/// See [`Engine::check_match_limits`].
+pub(crate) fn check_match_limits(
     engine: &Engine,
     span: Option<&SourceSpan>,
 ) -> Result<(), EvalError> {
     engine
-        .check_partial_match_limit()
+        .check_match_limits()
         .map_err(|error| engine_failure("", &error, span))
 }
 
@@ -775,14 +779,15 @@ pub(crate) fn unwinds(error: &EvalError) -> bool {
             | EvalError::ExpressionNestingLimit { .. }
             | EvalError::ActionIterationLimit { .. }
             | EvalError::PartialMatchLimit { .. }
+            | EvalError::SplitAttemptLimit { .. }
     )
 }
 
 fn retract(engine: &mut Engine, id: FactId) -> Result<(), EngineError> {
-    engine.check_partial_match_limit()?;
+    engine.check_match_limits()?;
     engine.trace_fact(id, false);
     engine.retract_fact_internal(id);
-    engine.check_partial_match_limit()
+    engine.check_match_limits()
 }
 
 /// `(retract *)`: retract every fact in assertion order, including the
@@ -802,7 +807,7 @@ fn retract_all(engine: &mut Engine) -> Result<(), EngineError> {
         .collect();
     facts.sort_unstable_by_key(|(timestamp, _)| *timestamp);
     for (_, id) in facts {
-        engine.check_partial_match_limit()?;
+        engine.check_match_limits()?;
         engine.trace_fact(id, false);
         if engine.initial_fact_id == Some(id) {
             // Every remaining fact was asserted after f-0. Without it, their
@@ -813,5 +818,5 @@ fn retract_all(engine: &mut Engine) -> Result<(), EngineError> {
         engine.retract_fact_internal(id);
     }
     engine.fact_epoch = epoch;
-    engine.check_partial_match_limit()
+    engine.check_match_limits()
 }

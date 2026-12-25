@@ -120,6 +120,11 @@ pub struct FerricConfig {
     /// `exists` and multifield patterns list) held at a time, or 0 for no limit.
     /// See `FERRIC_ERROR_RESOURCE_LIMIT`.
     pub max_partial_matches: usize,
+    /// Maximum number of lengths that one operation tries for the multifields
+    /// of patterns, or 0 for no limit. An operation is one call that asserts,
+    /// retracts, loads, evaluates or resets; in a run, it is the firing of one
+    /// rule. See `FERRIC_ERROR_RESOURCE_LIMIT`.
+    pub max_split_attempts: usize,
 }
 
 impl Default for FerricConfig {
@@ -129,6 +134,7 @@ impl Default for FerricConfig {
             strategy: FerricConflictStrategy::Depth.as_raw(),
             max_call_depth: 64,
             max_partial_matches: 0,
+            max_split_attempts: 0,
         }
     }
 }
@@ -145,6 +151,7 @@ impl TryFrom<&FerricConfig> for EngineConfig {
                 .with_strategy(strategy.into());
         runtime_config.max_call_depth = config.max_call_depth;
         runtime_config.max_partial_matches = NonZeroUsize::new(config.max_partial_matches);
+        runtime_config.max_split_attempts = NonZeroUsize::new(config.max_split_attempts);
         Ok(runtime_config)
     }
 }

@@ -13,7 +13,9 @@ fn engine_error_class(err: &EngineError) -> &'static str {
         EngineError::SlotNotFound { .. } => "FerricSlotNotFoundError",
         EngineError::ModuleNotFound(_) => "FerricModuleNotFoundError",
         EngineError::Encoding(_) => "FerricEncodingError",
-        EngineError::PartialMatchLimit { .. } => "FerricResourceLimitError",
+        EngineError::PartialMatchLimit { .. } | EngineError::SplitAttemptLimit { .. } => {
+            "FerricResourceLimitError"
+        }
         EngineError::FactTimestampExhausted(_)
         | EngineError::FactEpochExhausted
         | EngineError::FactInitialization { .. }
@@ -45,7 +47,9 @@ fn load_error_class(err: &LoadError) -> &'static str {
         | LoadError::Compile(_)
         | LoadError::Validation(_)
         | LoadError::ResourceLimit { .. } => "FerricCompileError",
-        LoadError::PartialMatchLimit { .. } => "FerricResourceLimitError",
+        LoadError::PartialMatchLimit { .. } | LoadError::SplitAttemptLimit { .. } => {
+            "FerricResourceLimitError"
+        }
         LoadError::Engine(error) => engine_error_class(error),
         LoadError::Io(_) => "FerricIOError",
     }
@@ -54,8 +58,8 @@ fn load_error_class(err: &LoadError) -> &'static str {
 /// Convert a `Vec<LoadError>` to a napi [`Error`].
 ///
 /// All error messages are joined so no diagnostics are lost. The error code
-/// prefix indicates an exceeded limit on partial matches, parse or compile
-/// errors, in this order.
+/// prefix indicates an exceeded limit on matching, parse or compile errors, in
+/// this order.
 pub fn load_errors_to_napi(errors: Vec<LoadError>) -> Error {
     let msg = errors
         .iter()
@@ -64,7 +68,7 @@ pub fn load_errors_to_napi(errors: Vec<LoadError>) -> Error {
         .join("\n");
 
     let classes = errors.iter().map(load_error_class).collect::<Vec<_>>();
-    // The limit on partial matches stops the engine, so it precedes the rest.
+    // A limit on matching stops the engine, so it precedes the rest.
     // Preserve parse-before-compile precedence for mixed diagnostics. Every
     // known variant has a category; an empty error list remains generic.
     let prefix = if classes.contains(&"FerricResourceLimitError") {

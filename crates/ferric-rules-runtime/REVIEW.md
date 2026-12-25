@@ -116,6 +116,12 @@ updating it, is a finding.
   `ActionIterationLimit`. A new evaluation entry point starts the budget with
   `begin_action_loop_budget_if_inactive` (as `eval_with_budget` does). Skipping
   either lets rule source drive unbounded work.
+- **Operations.** A new host call that can change working memory or the rules, or
+  that evaluates source, starts with `Engine::begin_operation`. Otherwise the split
+  attempts of earlier calls count for it, and a long-lived engine runs into
+  `EngineConfig::max_split_attempts` for no reason. Code that rules can call does
+  not do so, or it could try without bound; the firing of a rule already starts and
+  ends an operation in `execute_activation_actions`.
 - **Host value portability.** Only host values containing a SYMBOL or
   INSTANCE-NAME carry an engine owner (`HostFact::value` in `src/host.rs`).
   Integers, floats, strings and symbol-free multifields captured from a fact
