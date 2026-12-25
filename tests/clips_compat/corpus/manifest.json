@@ -20864,6 +20864,36 @@
         "(assert (f 3))",
         "(run)"
       ]
+    },
+    {
+      "path": "patterns/479_gap_split_that_a_call_decides_on.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "not",
+        "multifield-split",
+        "predicate-constraint",
+        "retract"
+      ],
+      "commands": [
+        "(retract 1)",
+        "(printout t \"l is gone\" crlf)",
+        "(run)",
+        "(retract 2)",
+        "(printout t \"m is gone\" crlf)",
+        "(run)"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/479"
+        ],
+        "summary": "Activation order: if a fact with several `$?` blocks matches of a `not` in different ways and a function call decides which ones, CLIPS releases the matches in the order of these ways when the fact goes. Ferric takes the first way that passes the native comparisons for all of them, and then goes by when they were blocked.",
+        "observed": {
+          "phase": "complete",
+          "output": "l is gone\ncall 1\ncall 3\ncall 2\nm is gone\nnative 3\nnative 2\nnative 1\n",
+          "diagnostics": []
+        }
+      }
     }
   ]
 }

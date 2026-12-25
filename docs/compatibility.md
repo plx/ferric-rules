@@ -849,6 +849,11 @@ releases and passes it on until its own turn comes, so a rule that has fired can
 activated again (`patterns/479_match_passes_on_until_its_turn`). This history survives
 snapshots and is cleared on reset.
 
+One case differs. If a fact with several `$?` blocks matches of a `not` in different ways,
+these go in the order of the ways. When a call of a function or a test CE decides which way
+blocks a match, Ferric takes the first one that the native comparisons allow
+(`patterns/479_gap_split_that_a_call_decides_on`).
+
 Reset matches the rules that need no fact before it asserts the deffacts, in two
 passes as CLIPS does: first the rules with an empty LHS or leading test CEs,
 then the rules that start with a negation (`not`, `(not (and ...))` or
