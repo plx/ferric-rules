@@ -152,6 +152,11 @@ impl<K: Copy + Eq + Hash> OrderedSet<K> {
         self.first.is_none()
     }
 
+    /// The only member, if there is just one.
+    pub(crate) fn only(&self) -> Option<&K> {
+        self.first.as_ref().filter(|_| self.first == self.last)
+    }
+
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.first = None;

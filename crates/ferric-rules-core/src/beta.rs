@@ -345,6 +345,13 @@ impl BetaMemory {
         tokens
     }
 
+    /// Whether a node that gets tokens from the left sees them from newest to oldest.
+    pub(crate) fn is_newest_first(&self, node: NodeId) -> bool {
+        self.late_orders
+            .get(&node)
+            .map_or(true, LateOrder::is_plain)
+    }
+
     /// When a node got its copy of a token that was there before it. That is the time
     /// of all its copies with a place among them, which is least for the last one.
     pub(crate) fn late_copy(&self, node: NodeId, birth: u64) -> Option<(u64, (bool, u64))> {
@@ -477,6 +484,11 @@ impl BetaMemory {
         self.tokens.iter().rev().copied()
     }
 
+    /// The only token, if there is just one.
+    pub(crate) fn only(&self) -> Option<TokenId> {
+        self.tokens.only().copied()
+    }
+
     /// Check if the memory is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -529,13 +541,6 @@ pub(crate) fn variable_order(&(variable, field): &(VarId, BoundField)) -> (Rever
 }
 
 impl RuleVariables {
-    /// The places among what a node binds that the rule reads.
-    pub(crate) fn places_at(&self, node: NodeId) -> impl Iterator<Item = usize> + '_ {
-        let fields = self.fields.iter().map(|&(_, field)| field);
-        let fields = fields.filter(move |field| field.node == node);
-        fields.map(|field| field.index as usize)
-    }
-
     /// The variables, by the rule's numbers.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = VarId> + '_ {
         self.fields.iter().map(|&(variable, _)| variable)
@@ -771,6 +776,33 @@ impl BetaNode {
     pub(crate) fn search(&self) -> Option<&Arc<MatchSearch>> {
         match self {
             Self::Negative { search, .. } | Self::Exists { search, .. } => search.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// What a pattern node binds of a match, how its pattern splits the fact if it does,
+    /// and the tests that the host evaluates on the match.
+    #[inline]
+    pub(crate) fn matched(
+        &self,
+    ) -> Option<(&BoundSlots, Option<&SequencePattern>, Option<&HostTests>)> {
+        match self {
+            Self::Join {
+                bindings,
+                sequence,
+                host_tests,
+                ..
+            } => Some((bindings, sequence.as_deref(), host_tests.as_deref())),
+            Self::Negative {
+                search, sequence, ..
+            }
+            | Self::Exists {
+                search, sequence, ..
+            } => {
+                let search = search.as_deref()?;
+                let tests = search.matching.as_ref();
+                Some((&search.bindings, sequence.as_deref(), tests))
+            }
             _ => None,
         }
     }

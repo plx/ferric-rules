@@ -15,9 +15,9 @@
 use super::compare::{ComparedMatches, FoundFact, FoundSplits};
 use super::{
     check_join, check_split_join, first_split, indexable_tests, AlphaMemoryId, AtomKey, BetaNode,
-    BoundValues, Entered, FactId, FoundFacts, HeldValues, MatchHost, NetworkDrive, NodeId,
-    PatternNodeId, SequencePattern, SlotIndex, SplitLengths, SplitMatch, TestOutcome, TokenId,
-    Withdrawal, SPLIT_BATCH,
+    Entered, FactId, FoundFacts, HeldValues, MatchHost, NetworkDrive, NodeId, PatternNodeId,
+    SequencePattern, SlotIndex, SplitLengths, SplitMatch, TestOutcome, TokenId, Withdrawal,
+    SPLIT_BATCH,
 };
 use crate::ordered_set::OrderedSet;
 
@@ -84,12 +84,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     /// Look for the match that decides about a new partial match.
-    pub(super) fn search_left(
-        &mut self,
-        node_id: NodeId,
-        parent: TokenId,
-        entered: Option<&mut Entered>,
-    ) {
+    pub(super) fn search_left(&mut self, node_id: NodeId, parent: TokenId, entered: &mut Entered) {
         let Some(node) = self.search_node(node_id) else {
             return;
         };
@@ -512,17 +507,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         if !outcome.passed() {
             return outcome;
         }
-        let search = match self.beta.get_node(node).and_then(BetaNode::search) {
-            Some(search) if search.matching.is_some() => std::sync::Arc::clone(search),
-            _ => return outcome,
-        };
-        let tests = search.matching.as_ref();
-        tests.map_or(TestOutcome::Pass, |tests| {
-            let mut own = BoundValues::new();
-            let binds = (node, &search.bindings);
-            self.bind_values(binds, fact_id, lengths, Some(tests), &mut own);
-            self.run_host_tests(tests, node, parent, None, &own)
-        })
+        let tested = self.test_in_host(node, parent, fact_id, lengths);
+        tested.unwrap_or(outcome)
     }
 
     /// Note the match that decides about a partial match not passed on yet.

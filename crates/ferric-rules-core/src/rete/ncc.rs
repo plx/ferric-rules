@@ -123,7 +123,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             return true;
         };
         let (tests, memory) = (Arc::clone(tests), *ncc_memory);
-        let outcome = self.test_passing(&tests, node, parent);
+        let outcome = self.run_host_tests(&tests, node, parent);
         if outcome == TestOutcome::Fail && self.are_fixed(&tests) {
             if let Some(memory) = self.beta.get_ncc_memory_mut(memory) {
                 memory.bar(parent);
@@ -146,7 +146,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let root = self.beta.memory_id_for_node(self.beta.root_id());
         let root = root.and_then(|memory| self.beta.get_memory(memory)?.iter().next());
         if let Some(root) = root.filter(|_| !self.are_fixed(&tests)) {
-            self.test_passing(&tests, node, root);
+            self.run_host_tests(&tests, node, root);
         }
     }
 

@@ -331,7 +331,7 @@ pub open spec fn remove_indexed(m: BetaMem, t: Tok) -> BetaMem {
     BetaMem { var_indices: index_remove(m1.var_indices, t, m1.indexed_vars, 0), ..m1 }
 }
 
-/// Models `BetaMemory::clear` (beta.rs:496).
+/// Models `BetaMemory::clear` (beta.rs:508).
 pub open spec fn clear(m: BetaMem) -> BetaMem {
     BetaMem {
         tokens: Seq::empty(),

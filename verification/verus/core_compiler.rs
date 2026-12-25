@@ -40,7 +40,7 @@
 //!   allocates at most that many node IDs whichever nodes other rules have
 //!   already, so after `validate_conditions` and
 //!   `ensure_node_capacity(maximum_new_beta_nodes(..))` succeed the
-//!   `allocate_node_id` `expect` (beta.rs:1729) can never fire: installation
+//!   `allocate_node_id` `expect` (beta.rs:1761) can never fire: installation
 //!   cannot partially fail (`compile_conditions`).
 //! * Alpha-path sharing (`ensure_alpha_path`, compiler.rs:1563, over
 //!   `create_entry_node` / `create_constant_test_node` / `create_memory`,
@@ -1116,12 +1116,12 @@ fn maximum_condition_nodes(conditions: &Vec<CondM>) -> (r: usize)
     sum
 }
 
-/// Models the node-ID counter of `BetaNetwork` (beta.rs:827).
+/// Models the node-ID counter of `BetaNetwork` (beta.rs:859).
 pub struct BetaM {
     pub next_node_id: u32,
 }
 
-/// Models `BetaNetwork::allocate_node_id` (beta.rs:1729). Production's
+/// Models `BetaNetwork::allocate_node_id` (beta.rs:1761). Production's
 /// `checked_add(1).expect(..)` panics exactly when the counter is
 /// `u32::MAX`; the `requires` makes every modeled caller prove it is not.
 fn allocate_node_id(beta: &mut BetaM) -> (id: u32)
@@ -1136,7 +1136,7 @@ fn allocate_node_id(beta: &mut BetaM) -> (id: u32)
     id
 }
 
-/// Models `BetaNetwork::ensure_node_capacity` (beta.rs:1707).
+/// Models `BetaNetwork::ensure_node_capacity` (beta.rs:1739).
 fn ensure_node_capacity(beta: &BetaM, required: usize) -> (ok: bool)
     ensures
         ok == (required <= u32::MAX - beta.next_node_id),
@@ -2614,7 +2614,7 @@ pub open spec fn spells_key(n: BetaNodeM, k: NodeKeyM) -> bool {
     }
 }
 
-/// Models `BetaNetwork` (beta.rs:827): `nodes: HashMap<NodeId, BetaNode>`
+/// Models `BetaNetwork` (beta.rs:859): `nodes: HashMap<NodeId, BetaNode>`
 /// as an association list with distinct keys (map semantics), and
 /// `next_node_id`.
 pub struct BetaNetM {
@@ -2732,7 +2732,7 @@ fn cached(cache: &Vec<(NodeKeyM, u32)>, key: &NodeKeyM) -> (r: Option<u32>)
     None
 }
 
-/// Models `BetaNetwork::allocate_node_id` (beta.rs:1729) plus
+/// Models `BetaNetwork::allocate_node_id` (beta.rs:1761) plus
 /// `self.nodes.insert(node_id, node)`: the id is fresh (every key is below the
 /// counter), so the map gains one entry.
 fn create_node(b: &mut BetaNetM, node: BetaNodeM) -> (id: u32)
@@ -2903,7 +2903,7 @@ fn ensure_node(
     id
 }
 
-/// `BetaNetwork::new(root_node_id)` (beta.rs:862) holds only the root node
+/// `BetaNetwork::new(root_node_id)` (beta.rs:894) holds only the root node
 /// and starts its counter after it; `ReteCompiler::new` has an empty cache.
 fn new_node_state(root: u32) -> (r: (NodeCacheM, BetaNetM))
     requires
