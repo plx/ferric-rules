@@ -45,7 +45,9 @@ regressions, and they rarely show up in a small test.
 - **Nodes that compare alike share the result.** Rules that differ only in a test CE have
   nodes of their own, but the same comparisons. `rete/compare.rs` makes these once for all
   nodes that a match enters in one turn, that a partial match enters, or that look for a
-  replacement of a retracted match. A path that compares for each node on its own takes
+  replacement of a retracted match. If a fact can be split in several ways, that goes for
+  each split that matches (`ComparedMatches`, `FoundSplits`, `FurtherSplits`), because
+  finding them takes a search. A path that compares for each node on its own takes
   facts x rules. The results are only good as long as neither the facts nor the memory
   before the nodes change, which depends on the order in which nodes are entered.
 
@@ -146,7 +148,7 @@ regressions, and they rarely show up in a small test.
   The split search in `sequence.rs` goes by captures, of which a pattern can have
   thousands, so it keeps its place in a list. A list of matches that waits to
   enter the network, such as `Arriving::splits`, stays in proportion to the
-  tokens.
+  tokens, and so do the splits that nodes keep for each other (`FoundFacts`).
 - **The limit on partial matches.** Tokens and activations are only created after
   `admits_partial_match`, in `store_token` and at terminals. Any number of rules can
   share the parent of a node, so whatever the node keeps for the parent's tokens has

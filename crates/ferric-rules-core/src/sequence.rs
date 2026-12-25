@@ -97,6 +97,14 @@ impl SequencePattern {
         )
     }
 
+    /// Whether one fact can be split in several ways.
+    pub(crate) fn has_choices(&self) -> bool {
+        self.segments.iter().any(|segment| {
+            let captures = segment.fields.iter();
+            captures.filter(|it| **it == SequenceField::Multi).count() > 1
+        })
+    }
+
     /// The captures in the order of their lengths, each with whether it is the
     /// last one of its segment and so has no choice. An ordered fact is slot 0.
     pub(crate) fn captures(&self) -> impl Iterator<Item = (Choice, bool)> + '_ {

@@ -4,6 +4,8 @@
 //! differ only in one have a node each. CLIPS then compares a new fact with every partial
 //! match once for each of these nodes. Here, nodes with the same parent that compare a
 //! pattern in the same way find each other's result, unless there is little to compare.
+//! That includes the splits of a fact that match, which take a search if the pattern has
+//! several multifields.
 //!
 //! That is possible because nothing they compare changes in between. The nodes that a
 //! match enters in one turn come newest first, and what follows from a match concerns
@@ -17,10 +19,10 @@ use smallvec::SmallVec;
 
 use super::search::Candidates;
 use super::{
-    any_split_matches, check_join, check_split_join, indexable_tests, indexed_parent_tokens,
-    AlphaMemoryId, BetaNode, FactId, HeldValues, JoinTest, MatchHost, NetworkDrive, NodeId,
-    PatternNodeId, SequencePattern, SplitLengths, TestOutcome, TokenId, Value,
-    INDEX_SCAN_THRESHOLD,
+    check_join, check_split_join, first_split, indexable_tests, indexed_parent_tokens,
+    AlphaMemoryId, BetaNode, Fact, FactId, HeldValues, JoinTest, MatchHost, NetworkDrive, NodeId,
+    PatternNodeId, Place, SequencePattern, SplitLengths, SplitMatches, TestOutcome, TokenId,
+    TokenStore, Value, INDEX_SCAN_THRESHOLD,
 };
 
 /// How a node compares a fact with a partial match without the host.
@@ -30,8 +32,38 @@ pub(super) struct Comparisons {
     sequence: Option<Arc<SequencePattern>>,
 }
 
-/// Partial matches with the outcome of the comparisons, without those that failed.
-pub(super) type ComparedMatches = SmallVec<[(TokenId, TestOutcome); 8]>;
+/// A partial match with the outcome of the comparisons.
+#[derive(Clone, Copy)]
+pub(super) struct ComparedMatch {
+    pub(super) token: TokenId,
+    pub(super) outcome: TestOutcome,
+    /// The place of its split in [`ComparedMatches::splits`].
+    split: u32,
+}
+
+impl ComparedMatch {
+    pub(super) fn new(token: TokenId, outcome: TestOutcome) -> Self {
+        Self {
+            token,
+            outcome,
+            split: 0,
+        }
+    }
+}
+
+/// The partial matches for which the comparisons have not failed.
+#[derive(Clone, Default)]
+pub(super) struct ComparedMatches {
+    pub(super) matches: SmallVec<[ComparedMatch; 8]>,
+    /// If the fact can be split in several ways, the first one that matches each of them.
+    splits: Option<Arc<[SplitLengths]>>,
+}
+
+impl ComparedMatches {
+    pub(super) fn first_split(&self, found: ComparedMatch) -> Option<SplitLengths> {
+        self.splits.as_ref()?.get(found.split as usize).cloned()
+    }
+}
 
 /// The node before those that compare a match, and whether the match is one split of its
 /// fact.
@@ -46,18 +78,101 @@ pub(super) struct Turned(Option<Box<HashMap<TurnKey, ComparedMatches>>>);
 /// go on.
 pub(super) struct FoundFacts {
     candidates: Candidates,
-    /// Those that did not fail, with the outcome unless it depends on the split.
-    found: Vec<(FactId, Option<TestOutcome>)>,
+    /// Those that did not fail.
+    found: Vec<FoundFact>,
+    /// How many more splits there is room for.
+    room: usize,
+}
+
+/// A fact that a partial match may match.
+pub(super) struct FoundFact {
+    pub(super) id: FactId,
+    /// The outcome of the comparisons unless it depends on the split.
+    pub(super) outcome: Option<TestOutcome>,
+    pub(super) splits: Option<Box<FoundSplits>>,
+}
+
+impl FoundFact {
+    /// The first of its splits, if the comparisons depend on nothing else.
+    pub(super) fn first_split(&self) -> Option<SplitLengths> {
+        let splits = self.splits.as_ref().filter(|_| self.outcome.is_some())?;
+        splits.found.first().map(|(first, _)| first.clone())
+    }
+}
+
+/// The splits of a fact that a partial match may match, as far as they have been needed.
+#[derive(Clone)]
+pub(super) struct FoundSplits {
+    /// In the order of the search, without those that failed.
+    pub(super) found: SmallVec<[(SplitLengths, TestOutcome); 1]>,
+    /// How many to look for next, or zero if these are all.
+    pub(super) next: usize,
 }
 
 impl FoundFacts {
-    pub(super) fn new(candidates: Candidates) -> Self {
+    /// So many splits are kept in any case. A list with more than that is no longer than
+    /// the one of the tokens.
+    const ROOM: usize = 1024;
+
+    pub(super) fn new(candidates: Candidates, tokens: &TokenStore) -> Self {
         Self {
             candidates,
             found: Vec::new(),
+            room: Self::ROOM + tokens.len(),
+        }
+    }
+
+    /// The matches of a fact that has been found, one for each place: the fact itself, or
+    /// its splits if each of them has an outcome of its own.
+    pub(super) fn match_of(
+        &self,
+        fact: usize,
+        place: usize,
+    ) -> Option<(Option<SplitLengths>, TestOutcome)> {
+        let fact = self.found.get(fact)?;
+        if let Some(outcome) = fact.outcome {
+            return (place == 0).then_some((None, outcome));
+        }
+        let (lengths, outcome) = fact.splits.as_ref()?.found.get(place)?;
+        Some((Some(lengths.clone()), *outcome))
+    }
+
+    /// A split of a fact that has been found, with the outcome. If there may be more than
+    /// have been looked for, the last of these and how many to look for next.
+    fn split(
+        &self,
+        fact: usize,
+        place: usize,
+    ) -> Option<Result<(SplitLengths, TestOutcome), (SplitLengths, usize)>> {
+        let splits = self.found.get(fact)?.splits.as_ref()?;
+        if let Some(split) = splits.found.get(place) {
+            return Some(Ok(split.clone()));
+        }
+        let (last, _) = splits.found.last().filter(|_| splits.next > 0)?;
+        Some(Err((last.clone(), splits.next)))
+    }
+
+    fn add_splits(&mut self, fact: usize, further: SplitMatches) {
+        self.room -= further.matches.len();
+        if let Some(splits) = self.found.get_mut(fact).and_then(|it| it.splits.as_mut()) {
+            let further_matches = further.matches.into_iter();
+            splits
+                .found
+                .extend(further_matches.map(|it| (it, TestOutcome::Pass)));
+            splits.next = further.next;
         }
     }
 }
+
+/// What the search for further splits of the arriving fact has found last for a partial
+/// match. Nodes with the same comparisons take turns for each split, so they ask for the
+/// same splits before one of them goes on.
+pub(super) struct FurtherSplits {
+    pub(super) after: SplitLengths,
+    pub(super) splits: SplitMatches,
+}
+
+pub(super) type FurtherKey = (TokenId, AlphaMemoryId, Comparisons);
 
 type EntryKey = (AlphaMemoryId, PatternNodeId, Comparisons);
 
@@ -82,11 +197,60 @@ impl Replacing {
     }
 }
 
+/// How many comparisons take about as long as to find those of another node. A pattern with
+/// multifields takes a view of the fact for each split, or a search for one.
+fn least_to_share(sequence: Option<&Arc<SequencePattern>>) -> usize {
+    if sequence.is_some() {
+        1
+    } else {
+        4
+    }
+}
+
+/// The [place](NetworkDrive::first_match_place) of the first match of a retracted fact
+/// with each partial match that it blocks or supports. An error can count at a negative
+/// node where it does not at an exists node.
+#[derive(Default)]
+pub(super) struct FirstPlaces(HashMap<(TokenId, bool, AlphaMemoryId, Comparisons), Place>);
+
+impl FirstPlaces {
+    pub(super) fn of<H: MatchHost>(
+        &mut self,
+        drive: &NetworkDrive<H>,
+        node: NodeId,
+        parent: TokenId,
+        fact: &Fact,
+    ) -> Place {
+        let (negative, alpha_memory, tests, sequence) = match drive.beta.get_node(node) {
+            Some(BetaNode::Negative {
+                alpha_memory,
+                tests,
+                sequence,
+                ..
+            }) => (true, alpha_memory, tests, sequence),
+            Some(BetaNode::Exists {
+                alpha_memory,
+                tests,
+                sequence,
+                ..
+            }) => (false, alpha_memory, tests, sequence),
+            _ => return Place::new(),
+        };
+        let comparisons = Comparisons {
+            tests: Arc::clone(tests),
+            sequence: sequence.clone(),
+        };
+        let key = (parent, negative, *alpha_memory, comparisons);
+        let find = || drive.first_match_place(node, parent, fact);
+        self.0.entry(key).or_insert_with(find).clone()
+    }
+}
+
 impl<H: MatchHost> NetworkDrive<H> {
     /// Compare a fact, or one split of it, with the partial matches on the left of a
     /// pattern node, and return those that may match: newest first unless the node was
-    /// [added later](crate::beta::LateOrder). Without `lengths`, a pattern that splits the
-    /// fact only counts whether some split matches.
+    /// [added later](crate::beta::LateOrder). Without `lengths`, a partial match of a
+    /// pattern that splits the fact comes with the first split that matches it.
     pub(super) fn compare_matches(
         &self,
         node: NodeId,
@@ -118,55 +282,69 @@ impl<H: MatchHost> NetworkDrive<H> {
             Some(entry),
         ) = (self.beta.get_node(node), self.host.facts().get(fact_id))
         else {
-            return ComparedMatches::new();
+            return ComparedMatches::default();
         };
         let memory = self.find_memory_for_node(*parent);
         let Some(memory) = memory.and_then(|memory| self.beta.get_memory(memory)) else {
-            return ComparedMatches::new();
+            return ComparedMatches::default();
         };
         let fact = &entry.fact;
-        let split = match (sequence, lengths) {
-            (Some(sequence), Some(lengths)) => match sequence.project(fact, lengths) {
-                None => return ComparedMatches::new(),
-                split => split,
-            },
-            _ => None,
-        };
         let index_tests = indexable_tests(tests, sequence.as_deref());
         let indexed = indexed_parent_tokens(memory, index_tests, fact);
         let count = indexed.map_or(memory.len(), <[_]>::len);
+        if count == 0 {
+            return ComparedMatches::default();
+        }
+        let lengths = lengths.zip(sequence.as_ref());
         let compare = || {
+            let split = lengths.map(|(lengths, plan)| plan.project(fact, lengths));
             // Newest first.
             let all = indexed.is_none().then(|| memory.iter());
             let indexed = indexed.into_iter().flatten().rev().copied();
             let tokens = indexed.chain(all.into_iter().flatten());
-            let outcome = |token| {
+            let mut splits = Vec::new();
+            let compared = |token| {
                 let held = self.token_store.values_for_tests(token)?;
                 let outcome = match (&split, sequence) {
-                    (Some(split), _) => check_split_join(split, &held, tests),
-                    (None, Some(plan)) => any_split_matches(fact, &held, tests, plan).into(),
+                    (Some(split), _) => check_split_join(split.as_ref()?, &held, tests),
+                    (None, Some(plan)) => {
+                        splits.push(first_split(fact, &held, tests, plan)?);
+                        TestOutcome::Pass
+                    }
                     (None, None) => check_join(fact, &held, tests),
                 };
-                (outcome != TestOutcome::Fail).then_some((token, outcome))
+                let split = splits.len().saturating_sub(1).try_into().ok()?;
+                (outcome != TestOutcome::Fail).then_some(ComparedMatch {
+                    token,
+                    outcome,
+                    split,
+                })
             };
-            tokens.filter_map(outcome).collect::<ComparedMatches>()
+            let matches = tokens.filter_map(compared).collect();
+            ComparedMatches {
+                matches,
+                splits: (!splits.is_empty()).then(|| splits.into()),
+            }
         };
         // An index has answered the only test, or there is none.
         let certain = sequence.is_none() && tests.len() == usize::from(indexed.is_some());
-        let compared = match turned.filter(|_| count >= INDEX_SCAN_THRESHOLD && !certain) {
+        let least = least_to_share(sequence.as_ref());
+        let worth_sharing = count >= least && !certain;
+        let mut compared = match turned.filter(|_| worth_sharing) {
             Some(Turned(known)) => {
                 let comparisons = Comparisons {
                     tests: Arc::clone(tests),
                     sequence: sequence.clone(),
                 };
-                let key = (*parent, split.is_some(), comparisons);
+                let key = (*parent, lengths.is_some(), comparisons);
                 let known = known.get_or_insert_with(Box::default);
                 known.entry(key).or_insert_with(compare).clone()
             }
             None => compare(),
         };
-        let birth = |(token, _)| self.token_store.birth(token);
-        memory.arrange((node, false), compared, birth)
+        let birth = |it: ComparedMatch| self.token_store.birth(it.token);
+        compared.matches = memory.arrange((node, false), compared.matches, birth);
+        compared
     }
 
     /// What the nodes before this one have found for a partial match with the same
@@ -202,7 +380,9 @@ impl<H: MatchHost> NetworkDrive<H> {
         else {
             return None;
         };
-        if self.alpha.get_memory(*alpha_memory)?.len() < INDEX_SCAN_THRESHOLD {
+        // One fact can take a long search on its own.
+        let least = least_to_share(sequence.as_ref());
+        if self.alpha.get_memory(*alpha_memory)?.len() < least {
             return None;
         }
         // An index cannot find a multifield.
@@ -217,7 +397,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             return None;
         }
         let candidates = self.candidates(node, parent, None)?;
-        if candidates.count < INDEX_SCAN_THRESHOLD {
+        if candidates.count < least {
             return None;
         }
         let comparisons = Comparisons {
@@ -226,7 +406,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let known = known.get_or_insert_with(Box::default);
         let known = known.entry((*alpha_memory, *pattern, comparisons));
-        Some(known.or_insert_with(|| FoundFacts::new(candidates)))
+        Some(known.or_insert_with(|| FoundFacts::new(candidates, &self.token_store)))
     }
 
     /// What tells which nodes look for the same facts to replace a retracted one, if there
@@ -251,7 +431,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let siblings = self.beta.get_node(*before)?.child_nodes()?.len();
         let count = self.alpha.get_memory(*alpha_memory)?.len();
-        if siblings < 2 || count < INDEX_SCAN_THRESHOLD {
+        if siblings < 2 || count < least_to_share(sequence.as_ref()) {
             return None;
         }
         let comparisons = Comparisons {
@@ -262,18 +442,81 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     /// The fact at a place among those that a partial match may match, oldest first.
-    pub(super) fn found_fact(
+    pub(super) fn found_fact<'f>(
         &self,
         node: NodeId,
         parent: TokenId,
-        facts: &mut FoundFacts,
+        facts: &'f mut FoundFacts,
         place: usize,
-    ) -> Option<(FactId, Option<TestOutcome>)> {
+    ) -> Option<&'f FoundFact> {
         while facts.found.len() <= place {
             let next = self.next_candidate(node, parent, &mut facts.candidates)?;
             facts.found.push(next);
         }
-        Some(facts.found[place])
+        facts.found.get(place)
+    }
+
+    /// Join a partial match with the splits of a fact that has been found at a place.
+    pub(super) fn join_found_splits(
+        &mut self,
+        node: NodeId,
+        parent: TokenId,
+        facts: &mut FoundFacts,
+        place: usize,
+    ) {
+        let mut next = 0;
+        while let (Some(fact), Some(split)) = (facts.found.get(place), facts.split(place, next)) {
+            let fact_id = fact.id;
+            match split {
+                Ok((lengths, outcome)) => {
+                    self.join_compared(node, parent, fact_id, Some(&lengths), outcome);
+                    next += 1;
+                }
+                Err((last, size)) => {
+                    let further = self.next_splits(node, parent, fact_id, &last, size);
+                    if facts.room < further.matches.len() {
+                        self.propagate_splits(node, parent, fact_id, None, further);
+                        return;
+                    }
+                    facts.add_splits(place, further);
+                }
+            }
+        }
+    }
+
+    /// What [`Self::next_splits`] has found for another node with the same comparisons as
+    /// the last splits of the arriving fact, and how to remember that for further nodes.
+    pub(super) fn further_splits(
+        &self,
+        node: NodeId,
+        parent: TokenId,
+        fact_id: FactId,
+        after: &[usize],
+    ) -> Option<(FurtherKey, Option<SplitMatches>)> {
+        let BetaNode::Join {
+            parent: before,
+            alpha_memory,
+            pattern,
+            tests,
+            sequence,
+            ..
+        } = self.beta.get_node(node)?
+        else {
+            return None;
+        };
+        let arriving = self.arrival_at(*pattern, fact_id)?;
+        if self.beta.get_node(*before)?.child_nodes()?.len() < 2 {
+            return None;
+        }
+        let comparisons = Comparisons {
+            tests: Arc::clone(tests),
+            sequence: sequence.clone(),
+        };
+        let key = (parent, *alpha_memory, comparisons);
+        let known = arriving.further.get(&key);
+        let known = known.filter(|known| known.after[..] == *after);
+        let known = known.map(|known| known.splits.clone());
+        Some((key, known))
     }
 }
 
@@ -286,11 +529,12 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rete::activation_order_tests::Network;
     use crate::rete::test_host::{condition, TestHost};
     use crate::{
-        AlphaEntryType, Comparison, ComparisonOp, CompilableCondition, CompilablePattern, FactBase,
-        JoinTestType, ReteCompiler, RuleId, Salience, SlotIndex, StringEncoding, Symbol,
-        SymbolTable, Value,
+        AlphaEntryType, Comparison, ComparisonOp, CompilableCondition, CompilablePattern,
+        ConflictResolutionStrategy, FactBase, JoinTestType, ReteCompiler, RuleId, Salience,
+        SlotIndex, StringEncoding, Symbol, SymbolTable, Value,
     };
 
     const RULES: u32 = 30;
@@ -440,6 +684,66 @@ mod tests {
             assert!(count <= once, "{kind:?}: {count}");
             assert_eq!(agenda(&siblings), expected, "{kind:?}");
             siblings.host.rete.debug_assert_consistency();
+        }
+    }
+
+    /// The search for the splits of a fact that match a partial match is shared as well,
+    /// also if there is only one fact or partial match, since the fact can be long.
+    #[test]
+    fn rules_that_differ_in_a_test_ce_split_a_fact_once() {
+        const LIMITS: i64 = 40;
+
+        // The comparisons of all changes, and what they lead to.
+        let run = |kind: Kind, rules: u32, limits: &[i64], lists: usize| {
+            let mut network = Network::new(ConflictResolutionStrategy::Depth);
+            let limit = CompilableCondition::Pattern(network.pattern("limit", true));
+            let mut list = network.any_item(None);
+            list.negated = kind == Kind::Negative;
+            list.exists = kind == Kind::Exists;
+            let list = CompilableCondition::Pattern(list);
+            for rule in 1..=rules {
+                let test = CompilableCondition::Predicate {
+                    condition: condition(rule),
+                    own_join: false,
+                };
+                network.install_conditions(rule, &[limit.clone(), list.clone(), test]);
+            }
+            // Each limit is in the list twice.
+            let fields: Vec<i64> = (0..LIMITS).chain(0..LIMITS).collect();
+            let mut counts = Vec::new();
+            let mut change = |change: &mut dyn FnMut(&mut Network) -> FactId| {
+                let mut fact = None;
+                let count = comparisons(|| fact = Some(change(&mut network)));
+                let matches = network.host.rete.agenda.len();
+                assert_eq!(matches % usize::try_from(rules).unwrap(), 0);
+                counts.push((count, matches / usize::try_from(rules).unwrap()));
+                fact.unwrap()
+            };
+            for &limit in limits {
+                change(&mut |network| network.assert("limit", &[limit]));
+            }
+            let mut asserted = Vec::new();
+            for _ in 0..lists {
+                asserted.push(change(&mut |network| network.assert("item", &fields)));
+            }
+            for limit in LIMITS - 2..LIMITS {
+                change(&mut |network| network.assert("limit", &[limit]));
+            }
+            for list in asserted {
+                change(&mut |network| {
+                    network.retract(list);
+                    list
+                });
+            }
+            counts
+        };
+        let all: Vec<_> = (0..LIMITS - 2).collect();
+        for kind in [Kind::Join, Kind::Negative, Kind::Exists] {
+            for (limits, lists) in [(&all[..], 1), (&all[..2], 20)] {
+                let one = run(kind, 1, limits, lists);
+                assert!(one.iter().any(|&(count, _)| count > 0), "{kind:?}");
+                assert_eq!(run(kind, RULES, limits, lists), one, "{kind:?}");
+            }
         }
     }
 }

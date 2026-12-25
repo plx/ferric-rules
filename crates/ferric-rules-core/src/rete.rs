@@ -21,6 +21,7 @@ mod walk;
 #[cfg(test)]
 mod walk_tests;
 
+use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
@@ -30,7 +31,9 @@ use std::sync::Arc;
 
 use crate::tracing_support::ferric_span;
 
-use compare::{Entered, FoundFacts, Replacing, Turned};
+use compare::{
+    ComparedMatch, Entered, FirstPlaces, FoundFacts, FurtherKey, FurtherSplits, Replacing, Turned,
+};
 use copies::LastMatches;
 use install::Installation;
 pub use install::RulePriming;
@@ -218,6 +221,8 @@ struct Arriving {
     splits: BinaryHeap<SplitMatch>,
     /// Orders partial matches by age for `splits`.
     arrivals: i64,
+    /// The splits that nodes have looked for last, for others that compare alike.
+    further: HashMap<FurtherKey, FurtherSplits>,
 }
 
 /// What a pattern with constant tests does with the arriving fact.
@@ -1108,6 +1113,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             turns: SmallVec::new(),
             splits: BinaryHeap::new(),
             arrivals: 0,
+            further: HashMap::default(),
         });
 
         // The matches of a pattern that matches the fact in several ways can
@@ -1200,11 +1206,15 @@ impl<H: MatchHost> NetworkDrive<H> {
                 continue;
             };
             let joins = matches!(self.beta.get_node(node), Some(BetaNode::Join { .. }));
-            for (parent, _) in self.compare_matches(node, fact_id, None, turned.as_mut()) {
+            let compared = self.compare_matches(node, fact_id, None, turned.as_mut());
+            for &found in &compared.matches {
+                let Some(first) = compared.first_split(found) else {
+                    continue;
+                };
                 if joins {
-                    self.propagate_join_fact(node, parent, fact_id);
+                    self.join_splits(node, found.token, fact_id, first);
                 } else {
-                    self.defer_first_split(node, parent, fact_id);
+                    self.defer_first_split(node, found.token, fact_id, Some(first));
                 }
             }
         }
@@ -1275,7 +1285,8 @@ impl<H: MatchHost> NetworkDrive<H> {
             .is_some()
         {
             // It is queued because its comparisons hold for some split.
-            self.search_right(node, &[(parent, TestOutcome::Pass)], fact_id, None);
+            let found = ComparedMatch::new(parent, TestOutcome::Pass);
+            self.search_right(node, &[found], fact_id, None);
         } else if matches!(self.beta.get_node(node), Some(BetaNode::Negative { .. })) {
             self.block_parent(node, parent, fact_id);
         } else {
@@ -1320,8 +1331,15 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     /// Queue the first match of the arriving fact with `parent` at a negative
-    /// or exists node if it is still to come. Returns whether it is.
-    fn defer_first_split(&mut self, node: NodeId, parent: TokenId, fact_id: FactId) -> bool {
+    /// or exists node if it is still to come. Returns whether it is. `first` is the split
+    /// of this match, if it is known.
+    fn defer_first_split(
+        &mut self,
+        node: NodeId,
+        parent: TokenId,
+        fact_id: FactId,
+        first: Option<SplitLengths>,
+    ) -> bool {
         let Some(
             BetaNode::Negative {
                 pattern,
@@ -1345,11 +1363,13 @@ impl<H: MatchHost> NetworkDrive<H> {
         let Some(arriving) = self.arrival_at(*pattern, fact_id) else {
             return false;
         };
-        let place = self
-            .token_store
-            .values_for_tests(parent)
-            .zip(self.host.facts().get(fact_id))
-            .and_then(|(held, entry)| first_split(&entry.fact, &held, tests, sequence))
+        let search = || {
+            let held = self.token_store.values_for_tests(parent)?;
+            let entry = self.host.facts().get(fact_id)?;
+            first_split(&entry.fact, &held, tests, sequence)
+        };
+        let place = first
+            .or_else(search)
             .map(|lengths| self.match_place(*pattern, Some(sequence), &lengths));
         match place {
             Some(place) if place > arriving.place => {
@@ -1462,29 +1482,28 @@ impl<H: MatchHost> NetworkDrive<H> {
         turned: Option<&mut Turned>,
     ) {
         ferric_span!(trace_span, "rete_right_activate", node = ?node);
-        let parents = self.compare_matches(node, fact_id, lengths, turned);
+        let compared = self.compare_matches(node, fact_id, lengths, turned);
         match self.beta.get_node(node) {
             Some(searching) if searching.search().is_some() => {
-                self.search_right(node, &parents, fact_id, lengths);
+                self.search_right(node, &compared.matches, fact_id, lengths);
             }
-            Some(BetaNode::Join { sequence, .. }) => {
-                let splits = sequence.is_some() && lengths.is_none();
-                for (parent, outcome) in parents {
-                    if splits {
-                        self.propagate_join_fact(node, parent, fact_id);
+            Some(BetaNode::Join { .. }) => {
+                for &found in &compared.matches {
+                    if let Some(first) = compared.first_split(found) {
+                        self.join_splits(node, found.token, fact_id, first);
                     } else {
-                        self.join_compared(node, parent, fact_id, lengths, outcome);
+                        self.join_compared(node, found.token, fact_id, lengths, found.outcome);
                     }
                 }
             }
             Some(BetaNode::Negative { .. }) => {
-                for (parent, _) in parents {
-                    self.block_parent(node, parent, fact_id);
+                for found in &compared.matches {
+                    self.block_parent(node, found.token, fact_id);
                 }
             }
             Some(BetaNode::Exists { .. }) => {
-                for (parent, _) in parents {
-                    self.support_parent(node, parent, fact_id);
+                for found in &compared.matches {
+                    self.support_parent(node, found.token, fact_id);
                 }
             }
             _ => {}
@@ -1507,12 +1526,10 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
     }
 
-    /// Emit one positive token for each positional match of the same fact. Those
-    /// of the arriving fact that are still to come are queued instead.
+    /// Compare a fact with a partial match, and join them for each way in which they match.
     fn propagate_join_fact(&mut self, node: NodeId, parent: TokenId, fact_id: FactId) {
         let Some(BetaNode::Join {
             alpha_memory,
-            pattern,
             tests,
             sequence,
             ..
@@ -1540,18 +1557,37 @@ impl<H: MatchHost> NetworkDrive<H> {
             }
             return;
         }
-        // Whether the matches enter in turn with those of other patterns.
-        let in_turn = self.arrival_at(*pattern, fact_id).is_some()
-            && self.beta.patterns.node(*pattern).has_choices();
-        let size = if in_turn { 1 } else { SPLIT_BATCH };
-        let first = sequence_matches(fact, &held, tests, sequence, None, size);
+        let first = first_split(fact, &held, tests, sequence);
         drop(held);
-        if !first.matches.is_empty() {
-            // A parent takes its turn when it arrives, before those that its
-            // own matches bring in.
-            let arrival = in_turn.then(|| self.next_arrival());
-            self.propagate_splits(node, parent, fact_id, arrival, first);
+        if let Some(first) = first {
+            self.join_splits(node, parent, fact_id, first);
         }
+    }
+
+    /// Emit one positive token for each positional match of the same fact, of which the
+    /// first is known. Those of the arriving fact that are still to come are queued
+    /// instead.
+    fn join_splits(&mut self, node: NodeId, parent: TokenId, fact_id: FactId, first: SplitLengths) {
+        let entry = self.beta.pattern_entry(node).zip(self.beta.sequence(node));
+        let Some(((pattern, _), plan)) = entry else {
+            return;
+        };
+        // Whether the matches enter in turn with those of other patterns.
+        let in_turn = self.arrival_at(pattern, fact_id).is_some()
+            && self.beta.patterns.node(pattern).has_choices();
+        let next = match (plan.has_choices(), in_turn) {
+            (false, _) => 0,
+            (true, true) => 2,
+            (true, false) => SPLIT_BATCH,
+        };
+        // A parent takes its turn when it arrives, before those that its
+        // own matches bring in.
+        let arrival = in_turn.then(|| self.next_arrival());
+        let first = SplitMatches {
+            matches: smallvec::smallvec![first],
+            next,
+        };
+        self.propagate_splits(node, parent, fact_id, arrival, first);
     }
 
     /// Emit the matches of `batch` and those that the search finds behind them.
@@ -1622,6 +1658,31 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// Up to `size` matches of a fact with `parent` at a join with a sequence
     /// plan, behind the one with the capture lengths `after`.
     fn next_splits(
+        &mut self,
+        node: NodeId,
+        parent: TokenId,
+        fact_id: FactId,
+        after: &SplitLengths,
+        size: usize,
+    ) -> SplitMatches {
+        let shared = self.further_splits(node, parent, fact_id, after);
+        let key = match shared {
+            Some((_, Some(known))) => return known,
+            Some((key, None)) => Some(key),
+            None => None,
+        };
+        let splits = self.find_splits(node, parent, fact_id, after, size);
+        if let Some((key, arriving)) = key.zip(self.arriving.as_mut()) {
+            let further = FurtherSplits {
+                after: after.clone(),
+                splits: splits.clone(),
+            };
+            arriving.further.insert(key, further);
+        }
+        splits
+    }
+
+    fn find_splits(
         &self,
         node: NodeId,
         parent: TokenId,
@@ -1635,14 +1696,12 @@ impl<H: MatchHost> NetworkDrive<H> {
                 sequence: Some(sequence),
                 ..
             }),
-            Some(held),
             Some(entry),
-        ) = (
-            self.beta.get_node(node),
-            self.token_store.values_for_tests(parent),
-            self.host.facts().get(fact_id),
-        )
+        ) = (self.beta.get_node(node), self.host.facts().get(fact_id))
         else {
+            return SplitMatches::default();
+        };
+        let Some(held) = self.token_store.values_for_tests(parent) else {
             return SplitMatches::default();
         };
         sequence_matches(&entry.fact, &held, tests, sequence, Some(after), size)
@@ -1804,18 +1863,26 @@ impl<H: MatchHost> NetworkDrive<H> {
     ) {
         ferric_span!(trace_span, "rete_left_activate", node = ?join_node_id);
         if let Some(facts) = self.facts_in_common(join_node_id, parent_token_id, entered) {
-            let split = self.beta.sequence(join_node_id).is_some();
             let mut place = 0;
-            while let Some((fact_id, outcome)) =
-                self.found_fact(join_node_id, parent_token_id, facts, place)
-            {
-                place += 1;
-                match outcome.filter(|_| !split) {
-                    Some(outcome) => {
+            while let Some(found) = self.found_fact(join_node_id, parent_token_id, facts, place) {
+                let fact_id = found.id;
+                let first = found
+                    .splits
+                    .as_ref()
+                    .and_then(|splits| splits.found.first());
+                let arriving = self.arriving.as_ref().map(|arriving| arriving.fact);
+                match (found.outcome, first) {
+                    // Further splits of the arriving fact can still be to come.
+                    (Some(_), Some((first, _))) if arriving == Some(fact_id) => {
+                        let first = first.clone();
+                        self.join_splits(join_node_id, parent_token_id, fact_id, first);
+                    }
+                    (Some(outcome), None) => {
                         self.join_compared(join_node_id, parent_token_id, fact_id, None, outcome);
                     }
-                    None => self.propagate_join_fact(join_node_id, parent_token_id, fact_id),
+                    _ => self.join_found_splits(join_node_id, parent_token_id, facts, place),
                 }
+                place += 1;
             }
             return;
         }
@@ -1901,36 +1968,35 @@ impl<H: MatchHost> NetworkDrive<H> {
         entered: Option<&mut Entered>,
     ) -> SmallVec<[FactId; 4]> {
         let mut matching = SmallVec::new();
+        let mut last_split = None;
         if let Some(facts) = self.facts_in_common(node, parent, entered) {
             let mut place = 0;
-            while let Some((fact_id, _)) = self.found_fact(node, parent, facts, place) {
-                matching.push(fact_id);
+            while let Some(found) = self.found_fact(node, parent, facts, place) {
+                matching.push(found.id);
+                last_split = found.first_split();
                 place += 1;
             }
         } else {
-            let (
-                Some(
-                    BetaNode::Negative {
-                        alpha_memory,
-                        pattern,
-                        tests,
-                        sequence,
-                        ..
-                    }
-                    | BetaNode::Exists {
-                        alpha_memory,
-                        pattern,
-                        tests,
-                        sequence,
-                        ..
-                    },
-                ),
-                Some(held),
-            ) = (
-                self.beta.get_node(node),
-                self.token_store.values_for_tests(parent),
-            )
+            let Some(
+                BetaNode::Negative {
+                    alpha_memory,
+                    pattern,
+                    tests,
+                    sequence,
+                    ..
+                }
+                | BetaNode::Exists {
+                    alpha_memory,
+                    pattern,
+                    tests,
+                    sequence,
+                    ..
+                },
+            ) = self.beta.get_node(node)
             else {
+                return matching;
+            };
+            let Some(held) = self.token_store.values_for_tests(parent) else {
                 return matching;
             };
             let sequence = sequence.as_deref();
@@ -1946,7 +2012,12 @@ impl<H: MatchHost> NetworkDrive<H> {
             };
             matching.extend(facts.into_iter().filter(matches));
         }
-        matching.retain(|fact| !self.defer_first_split(node, parent, *fact));
+        // No fact is newer than one that is still to come.
+        if let Some(&last) = matching.last() {
+            if self.defer_first_split(node, parent, last, last_split) {
+                matching.pop();
+            }
+        }
         matching
     }
 
@@ -2012,10 +2083,11 @@ impl<H: MatchHost> NetworkDrive<H> {
             let installation = entered.installation_for(timestamp);
             let only_place: Option<Place> =
                 (!entered.has_choices()).then(|| entered.place(None, &[]).collect());
-            let place = |drive: &Self, node, parent| {
+            let mut found = FirstPlaces::default();
+            let mut place = |drive: &Self, node, parent| {
                 let place = only_place
                     .clone()
-                    .unwrap_or_else(|| drive.first_match_place(node, parent, fact));
+                    .unwrap_or_else(|| found.of(drive, node, parent, fact));
                 (installation, place)
             };
             for index in 0..entered.subscribers.len() {
@@ -2831,7 +2903,7 @@ pub(crate) fn split_matches(
 }
 
 /// Some of the splits of a fact that match.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct SplitMatches {
     /// Their capture lengths, in the order of the search.
     matches: SmallVec<[SplitLengths; 2]>,
