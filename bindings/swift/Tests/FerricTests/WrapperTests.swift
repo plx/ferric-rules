@@ -65,6 +65,31 @@ struct WrapperTests {
   }
 
   @Test
+  func splitAttemptLimitStopsTheEngineUntilAReset() async throws {
+    #expect(EngineConfig().maxSplitAttempts == nil)
+    await #expect(throws: EngineError.invalidArgument("maximum split attempts must be positive")) {
+      _ = try await Engine.create(config: EngineConfig(maxSplitAttempts: 0))
+    }
+    let engine = try await Engine.create(config: EngineConfig(maxSplitAttempts: 1_000))
+    let multifields = (0..<12).map { "$?c\($0)" }.joined(separator: " ")
+    try await engine.load(
+      "(defrule slow (seq \(multifields) x $?c0 z) =>) (defrule quick (seq x $?) =>)"
+    )
+    do {
+      try await engine.load("(assert (seq \(String(repeating: "1 ", count: 32))x y z))")
+      Issue.record("the limit was not reported")
+    } catch EngineError.native(let code, let message) {
+      #expect(code == 16)
+      #expect(message.contains("1000 split attempts"))
+    }
+    #expect(try await engine.facts().count == 1)
+    try await engine.reset()
+    try await engine.load("(assert (seq x 1))")
+    #expect(try await engine.run().rulesFired == 1)
+    try await engine.close()
+  }
+
+  @Test
   func configurationSelectsSymbolAndStringEncoding() async throws {
     let utf8 = try await Engine.create()
     _ = try await utf8.assertFact("résumé", fields: [.symbol("café"), .string("🦀")])

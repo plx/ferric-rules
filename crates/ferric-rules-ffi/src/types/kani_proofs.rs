@@ -106,9 +106,9 @@
 //!   `FerricConfig` (any `u32` discriminants, any limits),
 //!   `engine_config_from_ffi` succeeds iff both discriminants are documented
 //!   (`FERRIC_STRING_ENCODING_*` 0..=2, `FERRIC_CONFLICT_STRATEGY_*` 0..=3)
-//!   and then carries the mapped encoding, strategy, depth and limit on
-//!   partial matches (0 for none); `from_raw`/`TryFrom` of both enums agree;
-//!   the documented default (UTF-8, depth, 64, no limit).
+//!   and then carries the mapped encoding, strategy, depth and limits on
+//!   partial matches and split attempts (0 for none); `from_raw`/`TryFrom` of
+//!   both enums agree; the documented default (UTF-8, depth, 64, no limits).
 //! - `scalar_constructors_are_exact`, `halt_reason_mapping_matches_header`:
 //!   integer/float/void constructors set exactly the active field (floats
 //!   bit-exact) and clear the rest, for all inputs; halt reasons map to
@@ -531,6 +531,7 @@ fn config_discriminants_are_validated_exactly() {
         strategy: kani::any(),
         max_call_depth: kani::any(),
         max_partial_matches: kani::any(),
+        max_split_attempts: kani::any(),
     };
     let mut encoding = None;
     for (number, value) in encodings {
@@ -574,6 +575,9 @@ fn config_discriminants_are_validated_exactly() {
             assert_eq!(limit.is_none(), config.max_partial_matches == 0);
             kani::cover!(limit.is_none());
             kani::cover!(limit.is_some());
+            let attempts = runtime.max_split_attempts;
+            assert_eq!(attempts.map_or(0, |it| it.get()), config.max_split_attempts);
+            assert_eq!(attempts.is_none(), config.max_split_attempts == 0);
         }
         (Some(_), Some(_), Err(_)) => panic!("valid config rejected"),
         (_, _, Ok(_)) => panic!("invalid config accepted"),
@@ -581,13 +585,14 @@ fn config_discriminants_are_validated_exactly() {
             kani::cover!(true);
         }
     }
-    // Documented default (types.rs:125-134): UTF-8, depth strategy, 64, no
-    // limit on partial matches.
+    // Documented default (types.rs:130-140): UTF-8, depth strategy, 64, no
+    // limit on partial matches or split attempts.
     let default = FerricConfig::default();
     assert_eq!(default.string_encoding, 1);
     assert_eq!(default.strategy, 0);
     assert_eq!(default.max_call_depth, 64);
     assert_eq!(default.max_partial_matches, 0);
+    assert_eq!(default.max_split_attempts, 0);
 }
 
 // ---------------------------------------------------------------------------

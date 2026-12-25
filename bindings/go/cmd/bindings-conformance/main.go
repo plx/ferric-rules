@@ -379,11 +379,46 @@ func configurationIsolation() (any, error) {
 }
 
 func configurationPartialMatchLimit() (any, error) {
-	source, err := fixture("partial-match-limit.clp")
+	return configurationMatchLimit(
+		"partial-match-limit.clp",
+		ferric.WithMaxPartialMatches(4),
+		"(assert (item 1) (item 2))",
+		func(engine *ferric.Engine) error {
+			_, err := engine.AssertFact("tag", int64(1))
+			return err
+		},
+		"(assert (item 1) (tag 1))",
+	)
+}
+
+func configurationSplitAttemptLimit() (any, error) {
+	fact, err := fixture("split-attempt-limit-fact.clp")
 	if err != nil {
 		return nil, err
 	}
-	engine, err := withEngine(ferric.WithSource(source), ferric.WithMaxPartialMatches(4))
+	return configurationMatchLimit(
+		"split-attempt-limit.clp",
+		ferric.WithMaxSplitAttempts(10_000),
+		"(assert (seq x 1))",
+		func(engine *ferric.Engine) error { return engine.Load(fact) },
+		"(assert (seq x 2))",
+	)
+}
+
+// configurationMatchLimit observes an assertion that exceeds a limit, and the
+// engine after it.
+func configurationMatchLimit(
+	rules string,
+	limit ferric.EngineOption,
+	before string,
+	exceeding func(*ferric.Engine) error,
+	after string,
+) (any, error) {
+	source, err := fixture(rules)
+	if err != nil {
+		return nil, err
+	}
+	engine, err := withEngine(ferric.WithSource(source), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -399,12 +434,10 @@ func configurationPartialMatchLimit() (any, error) {
 			return "other_error"
 		}
 	}
-	for item := int64(1); item <= 2; item++ {
-		if _, err = engine.AssertFact("item", item); err != nil {
-			return nil, err
-		}
+	if err = engine.Load(before); err != nil {
+		return nil, err
 	}
-	_, assertErr := engine.AssertFact("tag", int64(1))
+	assertErr := exceeding(engine)
 	_, runErr := engine.Run(context.Background())
 	facts, err := engine.FactCount()
 	if err != nil {
@@ -413,10 +446,8 @@ func configurationPartialMatchLimit() (any, error) {
 	if err = engine.Reset(); err != nil {
 		return nil, err
 	}
-	for _, relation := range []string{"item", "tag"} {
-		if _, err = engine.AssertFact(relation, int64(1)); err != nil {
-			return nil, err
-		}
+	if err = engine.Load(after); err != nil {
+		return nil, err
 	}
 	run, err := engine.Run(context.Background())
 	if err != nil {
@@ -876,6 +907,8 @@ func runCase(caseID string) (any, error) {
 		return configurationIsolation()
 	case "configuration.partial-match-limit":
 		return configurationPartialMatchLimit()
+	case "configuration.split-attempt-limit":
+		return configurationSplitAttemptLimit()
 	case "fact.lifecycle":
 		return factLifecycle()
 	case "execution.run-limits":

@@ -1,0 +1,18 @@
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule once.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule query.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule switch.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule progn.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule fields.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule count.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule while.
+f-0     (initial-fact)
+f-8     (go)
+For a total of 2 facts.

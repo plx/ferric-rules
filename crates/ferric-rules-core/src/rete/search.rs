@@ -122,7 +122,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let tested = node.leading && node.negative;
         if tested && !self.may_pass(node_id, parent) {
-            if self.priming {
+            // Without the limit, the tests could have passed.
+            if self.priming && !self.must_stop() {
                 self.bar(node, parent);
             }
             return;
@@ -523,9 +524,14 @@ impl<H: MatchHost> NetworkDrive<H> {
                 splits: None,
             });
         };
+        let attempts = &self.alpha.split_attempts;
         let (outcome, splits) = if let Some(splits) = self.alpha.accepted_splits(*alpha_memory, id)
         {
+            // Each of them is an attempt with this partial match.
             let outcome = |lengths: &SplitLengths| {
+                if !attempts.admits(1) {
+                    return None;
+                }
                 let split = sequence.project(fact, lengths)?;
                 let outcome = check_split_join(&split, parent, tests);
                 (outcome != TestOutcome::Fail).then(|| (lengths.clone(), outcome))
@@ -533,7 +539,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             let found = splits.iter().filter_map(outcome).collect();
             (None, FoundSplits { found, next: 0 })
         } else {
-            let first = first_split(fact, parent, tests, sequence)?;
+            let first = first_split(fact, parent, tests, sequence, attempts)?;
             let next = if sequence.has_choices() {
                 SPLIT_BATCH
             } else {

@@ -731,7 +731,7 @@ impl OrderedSet {
 // ---------------------------------------------------------------------------
 // Iteration.
 // ---------------------------------------------------------------------------
-/// Models `struct Iter<'a, K>` (crates/ferric-rules-core/src/ordered_set.rs:166). The ghost cursors
+/// Models `struct Iter<'a, K>` (crates/ferric-rules-core/src/ordered_set.rs:176). The ghost cursors
 /// `lo`/`hi` delimit the still-unvisited window `set@[lo..hi]` of the view.
 pub struct Iter<'a> {
     pub set: &'a OrderedSet,
@@ -932,7 +932,7 @@ impl OrderedSet {
 }
 
 /// `set.iter().copied().collect::<Vec<_>>()` (also what `Serialize` emits,
-/// crates/ferric-rules-core/src/ordered_set.rs:239) yields exactly the view.
+/// crates/ferric-rules-core/src/ordered_set.rs:249) yields exactly the view.
 pub fn collect_forward(set: &OrderedSet) -> (out: Vec<u64>)
     requires
         set.inv(),
@@ -1539,7 +1539,7 @@ pub fn run_trace(ops: &Vec<Op>, caps: &Vec<Caps>) -> (out: (OrderedSet, Vec<bool
 // ---------------------------------------------------------------------------
 // Snapshot decoding.
 // ---------------------------------------------------------------------------
-/// Models `Deserialize for OrderedSet` (crates/ferric-rules-core/src/ordered_set.rs:245
+/// Models `Deserialize for OrderedSet` (crates/ferric-rules-core/src/ordered_set.rs:255
 /// fn deserialize) after the `Vec<K>` has been decoded: `None` stands for the "duplicate
 /// ordered membership" error. `caps[0]` is the free capacity input of `Self::default()`
 /// and `caps[i + 1]` those of the `i`-th `insert`, so the theorem holds for every
@@ -1583,7 +1583,7 @@ pub fn decode(values: &Vec<u64>, caps: &Vec<Caps>) -> (r: Option<OrderedSet>)
 }
 
 /// Snapshot round trip: decoding what `Serialize`
-/// (crates/ferric-rules-core/src/ordered_set.rs:238 fn serialize, i.e.
+/// (crates/ferric-rules-core/src/ordered_set.rs:248 fn serialize, i.e.
 /// `collect_forward`) emits never hits the duplicate error and reproduces the
 /// view, for every valid set and every capacity behavior of the decoder.
 pub fn snapshot_round_trip(set: &OrderedSet, caps: &Vec<Caps>) -> (r: Option<OrderedSet>)

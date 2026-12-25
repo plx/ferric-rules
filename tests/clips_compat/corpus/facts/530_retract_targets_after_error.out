@@ -1,0 +1,52 @@
+variable:[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule variable.
+ other
+if:[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule if.
+ other
+if-long:[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule if-long.
+ item other
+if-function:[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule if-function.
+ item
+progn:[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule progn.
+ item other
+switch:[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule switch.
+ item other
+function:[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule function.
+ item other
+funcall:[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule funcall.
+ item other
+query:[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule query.
+ item other
+loop:[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule loop.
+ item other
+asserts:[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule asserts.
+ item other
+reset:[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule reset.
+ other
+inside:[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of deffunction clean.
+[PRCCODE4] Execution halted during the actions of defrule inside.
+ other
+star:[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule star.
+

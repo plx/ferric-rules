@@ -75,7 +75,7 @@ create_exception!(
     ferric,
     FerricResourceLimitError,
     FerricError,
-    "max_partial_matches was exceeded, now or earlier. The engine matches and runs again after a successful reset() or clear()."
+    "max_partial_matches or max_split_attempts was exceeded, now or earlier. The engine matches and runs again after a successful reset() or clear()."
 );
 
 /// Convert an `EngineError` into a Python exception.
@@ -97,7 +97,9 @@ pub fn engine_error_to_pyerr(err: EngineError) -> PyErr {
         EngineError::ModuleNotFound(_) => FerricModuleNotFoundError::new_err(err.to_string()),
         EngineError::TemplateNotFound(_) => FerricTemplateNotFoundError::new_err(err.to_string()),
         EngineError::SlotNotFound { .. } => FerricSlotNotFoundError::new_err(err.to_string()),
-        EngineError::PartialMatchLimit { .. } => FerricResourceLimitError::new_err(err.to_string()),
+        EngineError::PartialMatchLimit { .. } | EngineError::SplitAttemptLimit { .. } => {
+            FerricResourceLimitError::new_err(err.to_string())
+        }
     }
 }
 
@@ -105,8 +107,8 @@ pub fn engine_error_to_pyerr(err: EngineError) -> PyErr {
 ///
 /// All error messages are joined into the exception message so no
 /// diagnostics are lost.  The exception *type* is that of an exceeded limit on
-/// partial matches if there is one, as it stops the engine, and otherwise of
-/// the first parse or compile error encountered (parse takes precedence).
+/// matching if there is one, as it stops the engine, and otherwise of the first
+/// parse or compile error encountered (parse takes precedence).
 pub fn load_errors_to_pyerr(errors: Vec<LoadError>) -> PyErr {
     let msg = errors
         .iter()
@@ -115,12 +117,15 @@ pub fn load_errors_to_pyerr(errors: Vec<LoadError>) -> PyErr {
         .join("\n");
 
     // Classify exhaustively so adding a native error requires an explicit
-    // binding decision. Preserve every message while the limit on partial
-    // matches takes precedence over parse errors and those over compile
-    // errors, then use the first remaining error's family.
+    // binding decision. Preserve every message while a limit on matching takes
+    // precedence over parse errors and those over compile errors, then use the
+    // first remaining error's family.
     let classification = |error: &LoadError| match error {
         LoadError::PartialMatchLimit { .. }
-        | LoadError::Engine(EngineError::PartialMatchLimit { .. }) => 0,
+        | LoadError::SplitAttemptLimit { .. }
+        | LoadError::Engine(
+            EngineError::PartialMatchLimit { .. } | EngineError::SplitAttemptLimit { .. },
+        ) => 0,
         LoadError::Parse(_) | LoadError::Interpret(_) => 1,
         LoadError::UnsupportedForm { .. }
         | LoadError::InvalidAssert(_)

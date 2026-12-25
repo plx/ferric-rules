@@ -160,6 +160,7 @@ impl Engine {
         let Some(entry) = self.fact_base.retract(id) else {
             return false;
         };
+        self.failed_target = false;
         self.host.remove(id);
         self.retracted_facts
             .unlink(self.fact_epoch, &entry, &mut self.fact_base);

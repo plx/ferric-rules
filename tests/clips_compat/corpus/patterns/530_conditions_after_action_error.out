@@ -1,0 +1,39 @@
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule wrong-type.
+next
+say c
+after
+primitive
+nested
+if-call
+if
+not-deffunction
+progn$
+loop
+[ARGACCES5] Function + expected argument #2 to be of type integer or float
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule expression.
+next
+say c
+after
+primitive
+nested
+if-call
+if
+not-deffunction
+progn$
+loop
+[ARGACCES5] Function + expected argument #2 to be of type integer or float
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule in-function.
+next
+say c
+after
+primitive
+nested
+if-call
+if
+not-deffunction
+progn$
+loop

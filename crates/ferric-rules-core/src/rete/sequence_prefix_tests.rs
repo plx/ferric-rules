@@ -5,6 +5,7 @@ use crate::alpha::{ConstantTest, ConstantTestType};
 use crate::binding::field;
 use crate::fact::{OrderedFact, TemplateFact};
 use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
+use crate::split_attempts::UNLIMITED;
 use crate::{Comparison, ComparisonOp, FerricString, StringEncoding, SymbolTable};
 
 fn ordered(values: impl IntoIterator<Item = Value>) -> Fact {
@@ -72,8 +73,9 @@ fn assert_equivalent(
         }
         ControlFlow::<()>::Continue(())
     });
-    let search =
-        |after: Option<&[usize]>, size| sequence_matches(fact, parent, tests, plan, after, size);
+    let search = |after: Option<&[usize]>, size| {
+        sequence_matches(fact, parent, tests, plan, after, size, &UNLIMITED)
+    };
     let SplitMatches {
         matches: actual,
         next,
@@ -110,7 +112,7 @@ fn assert_equivalent(
         assert!(split_matches(&split, parent, tests, plan));
     }
     assert_eq!(
-        any_split_matches(fact, parent, tests, plan),
+        any_split_matches(fact, parent, tests, plan, &UNLIMITED),
         !expected.is_empty()
     );
     expected.into_iter().map(|(lengths, _)| lengths).collect()

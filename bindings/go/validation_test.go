@@ -133,6 +133,46 @@ func TestMaxPartialMatchesStopsTheEngineUntilAReset(t *testing.T) {
 	}
 }
 
+func TestMaxSplitAttemptsStopsAHopelessMatch(t *testing.T) {
+	slow := "(defrule slow (seq $?c0 $?c1 $?c2 $?c3 $?c4 $?c5 $?c6 $?c7 $?c8 $?c9 $?c10 $?c11 x $?c0 z) =>)"
+	fact := "(seq " + strings.Repeat("1 ", 32) + "x y z)"
+	e, err := NewEngine(
+		WithSource(slow+" (defrule quick (seq x $?) =>)"),
+		WithMaxSplitAttempts(1000),
+	)
+	mustNoError(t, err)
+	defer mustClose(t, e)
+	loadErr := e.Load("(assert " + fact + ")")
+	_, runErr := e.Run(context.Background())
+	for _, err := range []error{loadErr, runErr} {
+		var limit *ResourceLimitError
+		if !errors.As(err, &limit) || !strings.Contains(limit.Message, "1000 split attempts") {
+			t.Fatalf("error = %v, want ErrResourceLimit", err)
+		}
+	}
+	mustNoError(t, e.Reset())
+	// Each call counts for itself.
+	for value := range int64(200) {
+		_, err = e.AssertFact("seq", Symbol("x"), value)
+		mustNoError(t, err)
+	}
+	result, err := e.Run(context.Background())
+	mustNoError(t, err)
+	if result.RulesFired != 200 {
+		t.Fatalf("fired %d, want 200", result.RulesFired)
+	}
+
+	for name, source := range map[string]string{
+		"load":  "(assert " + fact + ") " + slow,
+		"reset": "(deffacts d " + fact + ") " + slow,
+	} {
+		_, err := NewEngine(WithSource(source), WithMaxSplitAttempts(1000))
+		if !errors.Is(err, ErrResourceLimit) {
+			t.Fatalf("%s: error = %T %v, want ErrResourceLimit", name, err, err)
+		}
+	}
+}
+
 func TestNewEngineFromSourceReportsTheLimitOnPartialMatches(t *testing.T) {
 	facts := "(a 1) (a 2) (a 3) (b 1) (b 2) (b 3)"
 	rule := "(defrule cross (a ?) (b ?) =>)"

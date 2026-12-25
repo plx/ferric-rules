@@ -107,7 +107,7 @@ pub open spec fn lex_scalars(a: Seq<char>, b: Seq<char>) -> Ord3
 // Exec models of the production comparisons
 // ---------------------------------------------------------------------------
 
-/// Models `<FerricString as PartialEq>::eq` (crates/ferric-rules-core/src/string.rs:82 fn eq),
+/// Models `<FerricString as PartialEq>::eq` (crates/ferric-rules-core/src/string.rs:84 fn eq),
 /// i.e. `self.as_bytes() == other.as_bytes()`: compare lengths, then bytes.
 pub fn ferric_string_eq(a: &[u8], b: &[u8]) -> (r: bool)
     ensures
@@ -133,7 +133,7 @@ pub fn ferric_string_eq(a: &[u8], b: &[u8]) -> (r: bool)
     true
 }
 
-/// Models `<FerricString as Ord>::cmp` (crates/ferric-rules-core/src/string.rs:97 fn cmp),
+/// Models `<FerricString as Ord>::cmp` (crates/ferric-rules-core/src/string.rs:99 fn cmp),
 /// i.e. `self.as_bytes().cmp(other.as_bytes())`: compare the common prefix
 /// byte by byte, then the lengths.
 pub fn ferric_string_cmp(a: &[u8], b: &[u8]) -> (r: Ord3)

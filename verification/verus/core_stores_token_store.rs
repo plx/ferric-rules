@@ -930,7 +930,7 @@ impl<T, F> StoreModel<T, F> {
         affected.filter(|t: T| !self.has_affected_ancestor(t, affected))
     }
 
-    /// The `for root in ..` loop of crates/ferric-rules-core/src/rete/retract.rs:99
+    /// The `for root in ..` loop of crates/ferric-rules-core/src/rete/retract.rs:102
     /// fn withdraw_fact, which appends the subtree of each root to one vector.
     pub open spec fn collect_subtrees(self, roots: Seq<T>, order: spec_fn(T, Set<T>) -> Seq<T>) -> Seq<T>
         decreases roots.len(),

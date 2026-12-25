@@ -328,25 +328,60 @@ fn configuration_partial_match_limit() -> Result<JsonValue, String> {
     config.max_partial_matches = std::num::NonZeroUsize::new(4);
     let mut engine = Engine::with_rules_config(&fixture("partial-match-limit.clp")?, config)
         .map_err(|error| format!("init failed: {error}"))?;
+    observe_match_limit(
+        &mut engine,
+        |error| matches!(error, EngineError::PartialMatchLimit { limit: 4 }),
+        "(assert (item 1) (item 2))",
+        |engine| Ok(engine.assert_ordered("tag", 1_i64).err()),
+        "(assert (item 1) (tag 1))",
+    )
+}
+
+fn configuration_split_attempt_limit() -> Result<JsonValue, String> {
+    let mut config = EngineConfig::default();
+    config.max_split_attempts = std::num::NonZeroUsize::new(10_000);
+    let mut engine = Engine::with_rules_config(&fixture("split-attempt-limit.clp")?, config)
+        .map_err(|error| format!("init failed: {error}"))?;
+    let exceeding = fixture("split-attempt-limit-fact.clp")?;
+    observe_match_limit(
+        &mut engine,
+        |error| matches!(error, EngineError::SplitAttemptLimit { limit: 10_000 }),
+        "(assert (seq x 1))",
+        |engine| match engine.load_str(&exceeding) {
+            Ok(_) => Ok(None),
+            Err(mut errors) => match errors.swap_remove(0) {
+                LoadError::Engine(error) => Ok(Some(error)),
+                error => Err(error.to_string()),
+            },
+        },
+        "(assert (seq x 2))",
+    )
+}
+
+/// Observe an assertion that exceeds a limit, and the engine after it. The error
+/// of the assertion is what `exceeding` returns.
+fn observe_match_limit(
+    engine: &mut Engine,
+    is_limit: impl Fn(&EngineError) -> bool,
+    before: &str,
+    exceeding: impl FnOnce(&mut Engine) -> Result<Option<EngineError>, String>,
+    after: &str,
+) -> Result<JsonValue, String> {
+    let load = |engine: &mut Engine, source: &str| match engine.load_str(source) {
+        Ok(_) => Ok(()),
+        Err(errors) => Err(format!("{errors:?}")),
+    };
     let outcome = |failed: Option<EngineError>| match failed {
         None => "accepted",
-        Some(EngineError::PartialMatchLimit { limit: 4 }) => "resource_limit",
+        Some(error) if is_limit(&error) => "resource_limit",
         Some(_) => "other_error",
     };
-    for item in [1_i64, 2] {
-        engine
-            .assert_ordered("item", item)
-            .map_err(|error| error.to_string())?;
-    }
-    let asserted = outcome(engine.assert_ordered("tag", 1_i64).err());
+    load(engine, before)?;
+    let asserted = outcome(exceeding(engine)?);
     let run = outcome(engine.run(RunLimit::Unlimited).err());
     let facts = engine.fact_count();
     engine.reset().map_err(|error| error.to_string())?;
-    for relation in ["item", "tag"] {
-        engine
-            .assert_ordered(relation, 1_i64)
-            .map_err(|error| error.to_string())?;
-    }
+    load(engine, after)?;
     let after_reset = engine
         .run(RunLimit::Unlimited)
         .map_err(|error| error.to_string())?;
@@ -598,6 +633,7 @@ fn run_case(case_id: &str) -> Result<JsonValue, String> {
         "configuration.custom" => configuration_custom(),
         "configuration.isolation" => configuration_isolation(),
         "configuration.partial-match-limit" => configuration_partial_match_limit(),
+        "configuration.split-attempt-limit" => configuration_split_attempt_limit(),
         "fact.lifecycle" => fact_lifecycle(),
         "execution.run-limits" => execution_run_limits(),
         "execution.step" => execution_step(),

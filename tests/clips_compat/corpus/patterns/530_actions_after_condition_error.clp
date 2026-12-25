@@ -1,0 +1,21 @@
+; What the only action of a branch still does after the condition of its `if` has
+; led to an error in a condition of a rule: a loop or query comes as far as its
+; first condition, a `switch` to its cases, and `progn$` to its first action.
+(defglobal ?*bound* = none)
+(deftemplate one)
+(defrule positive (item ?x&:(> ?x 0)) =>)
+(deffunction bad (?x) (assert (item ?x)) TRUE)
+(deffacts d (one))
+(defrule while (go while) => (if (not (bad a)) then (while (assert (while-condition)) do (assert (never)))))
+(defrule count (go count) => (if (not (bad b)) then (loop-for-count (length$ (create$ (assert (count-end)) 1)) do (assert (never)))))
+(defrule fields (go fields) => (if (not (bad c)) then (progn$ (?i (create$ 1 2)) (assert (field ?i)) (assert (never)))))
+(defrule switch (go switch) => (if (not (bad d)) then (switch (assert (switched)) (case (assert (case)) then (assert (never))) (default (assert (never))))))
+(defrule do-for (go do-for) => (if (not (bad e)) then (do-for-all-facts ((?q one)) (assert (query)) (assert (never)))))
+(defrule delayed (go delayed) => (if (not (bad f)) then (delayed-do-for-all-facts ((?q one)) (assert (delayed-query)) (assert (never)))))
+(defrule any (go any) => (if (not (bad g)) then (any-factp ((?q one)) (assert (any-query)))))
+(defrule nested (go nested) => (if (not (bad h)) then (if (assert (inner)) then (assert (inner-then)) else (assert (never)))))
+(defrule sequence (go sequence) => (if (not (bad i)) then (if (assert (longer)) then (assert (never)) (assert (never)))))
+(defrule bind (go bind) => (if (not (bad j)) then (bind ?*bound* (assert (bound)))))
+(defrule print (go print) => (if (not (bad k)) then (printout t (assert (printed)) (assert (never)) "never" crlf)))
+(defrule list (go list) => (progn$ (?i (create$ (bad l) 2)) (while (assert (list-condition)) do (assert (never))) (assert (never))))
+(defrule argument (go argument) => (assert (argument (bad m) (progn$ (?i (create$ 1 2)) (assert (value ?i)) (assert (never))) (foreach ?i (create$ 3 4) (assert (value ?i))))))

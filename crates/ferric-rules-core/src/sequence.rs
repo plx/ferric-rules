@@ -13,6 +13,7 @@ use crate::fact::Fact;
 use crate::fact::{OrderedFact, TemplateFact};
 use crate::fact_values::ValuePlace;
 use crate::pattern_network::Choice;
+use crate::split_attempts::{SplitAttempts, UNLIMITED};
 use crate::value::Value;
 
 /// Number of physical fields consumed by one logical pattern field.
@@ -490,11 +491,21 @@ impl SequencePattern {
     /// Whether some split of `fact` passes every test of the plan.
     #[must_use]
     pub fn admits(&self, fact: &Fact) -> bool {
-        self.search(fact, &mut |event| match event {
-            SplitEvent::Match(_) => ControlFlow::Break(()),
-            SplitEvent::Step => ControlFlow::Continue(()),
-        })
-        .is_break()
+        self.admits_within(fact, &UNLIMITED)
+    }
+
+    /// Like [`Self::admits`], but also `false` if the search would exceed the
+    /// limit on `attempts`.
+    pub(crate) fn admits_within(&self, fact: &Fact, attempts: &SplitAttempts) -> bool {
+        if attempts.exceeded() {
+            return false;
+        }
+        let search = self.search(fact, &mut |event| match event {
+            SplitEvent::Match(_) => ControlFlow::Break(true),
+            SplitEvent::Step if attempts.admits(1) => ControlFlow::Continue(()),
+            SplitEvent::Step => ControlFlow::Break(false),
+        });
+        matches!(search, ControlFlow::Break(true))
     }
 
     /// Evaluate constant constraints against a complete split.

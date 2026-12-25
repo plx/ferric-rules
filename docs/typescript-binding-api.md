@@ -275,15 +275,19 @@ export interface EngineOptions {
   maxCallDepth?: number;
   /** Partial matches held at a time. Default: no limit. */
   maxPartialMatches?: number;
+  /** Lengths that one operation tries for multifields. Default: no limit. */
+  maxSplitAttempts?: number;
 }
 ```
 
 `maxCallDepth` accepts integers in `0..=4294967295`; zero disallows user-function
 calls. `maxPartialMatches` accepts integers in `1..=4294967295`. An operation that
 exceeds it throws `FerricResourceLimitError`, and so does every later one that
-matches or runs until `reset()` succeeds or `clear()` is called. Strategy,
-encoding, and format selectors must be exact enum members even where the native
-declarations below use `number`.
+matches or runs until `reset()` succeeds or `clear()` is called.
+`maxSplitAttempts` has the same range and consequences. It counts for each call of
+a method, and in a run for the firing of each rule. Strategy, encoding, and format
+selectors must be exact enum members even where the native declarations below use
+`number`.
 
 ### Error Hierarchy
 
@@ -333,8 +337,8 @@ validation still enforces the value and enum contracts described here.
 
 ```typescript
 export interface NativeEngineConstructor {
-  new (options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number }): NativeEngine;
-  fromSource(source: string, options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number }): NativeEngine;
+  new (options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number; maxSplitAttempts?: number }): NativeEngine;
+  fromSource(source: string, options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number; maxSplitAttempts?: number }): NativeEngine;
   fromSnapshot(data: Buffer, format?: number): NativeEngine;
   fromSnapshotFile(path: string, format?: number): NativeEngine;
 }
@@ -1017,14 +1021,14 @@ export interface WorkerErrorPayload {
   code: string;
 }
 export interface WorkerInit {
-  options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number };
+  options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number; maxSplitAttempts?: number };
   source?: string;
   snapshot?: { data: ArrayBuffer; format?: number };
 }
 export interface PoolWorkerInit {
   specs: Array<{
     name: string;
-    options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number };
+    options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number; maxSplitAttempts?: number };
     source?: string;
   }>;
 }

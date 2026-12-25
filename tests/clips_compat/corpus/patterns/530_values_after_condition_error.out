@@ -1,0 +1,205 @@
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item a1)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction add.
+[PRCCODE4] Execution halted during the actions of defrule field.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item b1)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction last.
+[PRCCODE4] Execution halted during the actions of defrule bodies.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item c)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction add.
+[PRCCODE4] Execution halted during the actions of defrule if.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item d)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction add.
+[PRCCODE4] Execution halted during the actions of generic function tell method #1.
+[PRCCODE4] Execution halted during the actions of defrule if-not.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item e)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction add.
+[PRCCODE4] Execution halted during the actions of defrule progn.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item f)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction add.
+[PRCCODE4] Execution halted during the actions of defrule loops.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item g)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction add.
+[PRCCODE4] Execution halted during the actions of defrule progn$.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item h)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction add.
+[PRCCODE4] Execution halted during the actions of defrule progn$-after.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item h2)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction add.
+[PRCCODE4] Execution halted during the actions of defrule statement.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item i)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction add.
+[PRCCODE4] Execution halted during the actions of defrule switch.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item j)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction add.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item j2)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of defrule query.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item k)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of defrule do-for.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item l)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction add.
+[PRCCODE4] Execution halted during the actions of defrule slots.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item m)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction add.
+[PRCCODE4] Execution halted during the actions of defrule facts.
+print [ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item n)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction add.
+[PRCCODE4] Execution halted during the actions of defrule print.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item o)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of deffunction add.
+[PRCCODE4] Execution halted during the actions of defrule nested.
+f-0     (initial-fact)
+f-1     (one)
+f-3     (go field)
+f-4     (item a1)
+f-5     (field FALSE FALSE FALSE)
+f-6     (go bodies)
+f-7     (item b1)
+f-8     (bodies <Fact-7> FALSE)
+f-9     (go if)
+f-10    (item c)
+f-11    (if)
+f-12    (go if-not)
+f-13    (item d)
+f-14    (if-not)
+f-15    (go progn)
+f-16    (item e)
+f-17    (progn FALSE "FALSEx")
+f-18    (go loops)
+f-19    (step 0)
+f-20    (item f)
+f-21    (loops FALSE FALSE)
+f-22    (go progn$)
+f-23    (step 1)
+f-24    (item g)
+f-25    (progn$ FALSE)
+f-26    (go progn$-after)
+f-27    (item h)
+f-28    (step FALSE)
+f-29    (progn$-after FALSE)
+f-30    (go statement)
+f-31    (item h2)
+f-32    (statement FALSE)
+f-33    (go switch)
+f-34    (item i)
+f-35    (switch FALSE)
+f-36    (go query)
+f-37    (item j)
+f-38    (item j2)
+f-39    (query FALSE 0)
+f-40    (go do-for)
+f-41    (item k)
+f-42    (do-for FALSE)
+f-43    (go slots)
+f-44    (item l)
+f-45    (pair (x 1) (y FALSE))
+f-46    (go facts)
+f-47    (item m)
+f-48    (facts FALSE)
+f-49    (go print)
+f-50    (item n)
+f-51    (go nested)
+f-52    (item o)
+f-53    (nested TRUE FALSE 1)
+For a total of 53 facts.

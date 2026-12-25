@@ -48,17 +48,21 @@ pub(crate) fn engine_failure(
             limit,
             span: span.cloned(),
         },
+        EngineError::SplitAttemptLimit { limit } => EvalError::SplitAttemptLimit {
+            limit,
+            span: span.cloned(),
+        },
         _ => failure(name, error.to_string(), span),
     }
 }
 
-/// See [`Engine::check_partial_match_limit`].
-pub(crate) fn check_partial_match_limit(
+/// See [`Engine::check_match_limits`].
+pub(crate) fn check_match_limits(
     engine: &Engine,
     span: Option<&SourceSpan>,
 ) -> Result<(), EvalError> {
     engine
-        .check_partial_match_limit()
+        .check_match_limits()
         .map_err(|error| engine_failure("", &error, span))
 }
 
@@ -289,8 +293,10 @@ fn eval_call_inner(
 /// address, and reports a negative index and ignores the later targets;
 /// execution continues in each case. The symbol `*` retracts every fact and
 /// also ignores the later targets. A wrong-type target, or one whose evaluation
-/// fails, stops execution after the remaining targets. So does the initial
-/// fact, which CLIPS retracts and Ferric protects.
+/// fails, stops execution after the remaining targets, which are evaluated and
+/// matched with the engine halted already (see [`Engine::halted_by_condition`]).
+/// So does the initial fact, which CLIPS retracts and Ferric protects, but it
+/// does not halt the engine before the end.
 fn eval_retract(
     ctx: &mut EvalContext<'_>,
     name: &str,
@@ -298,23 +304,38 @@ fn eval_retract(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     arity(name, args.len(), 1, false, span)?;
+    let in_failed_retract = ctx.engine.failed_target;
+    let result = retract_targets(ctx, name, args, span);
+    ctx.engine.failed_target &= in_failed_retract;
+    result
+}
+
+fn retract_targets(
+    ctx: &mut EvalContext<'_>,
+    name: &str,
+    args: &[RuntimeExpr],
+    span: Option<&SourceSpan>,
+) -> Result<Value, EvalError> {
     let mut failed = None;
-    // Whether CLIPS would have set its halt flag by now.
-    let mut halted = false;
+    let mut is_halted = false;
     for (position, expression) in args.iter().enumerate() {
-        // With CLIPS's halt flag set, a later deffunction or generic target
-        // returns FALSE without running. Builtins, variables and literals still
-        // evaluate. Only a top-level call is checked: a user callable nested
-        // inside a builtin target or called through `funcall` still runs.
-        if halted && calls_user_callable(ctx, expression) {
-            continue;
+        let value = evaluator::eval_inner(ctx, expression);
+        // An `expand$` that fails lowers the flags of an earlier error, which has only
+        // been reported then, unless its argument is evaluated and raises them again.
+        let raised = matches!(value, Err(EvalError::HaltedByCondition));
+        if is_halted && !ctx.engine.halted_by_condition && !raised {
+            let reported = failed.take().map(crate::ActionError::Evaluator);
+            ctx.engine.action_diagnostics.extend(reported);
+            is_halted = false;
         }
-        let value = match evaluator::eval_inner(ctx, expression) {
+        let value = match value {
             Ok(value) => value,
             Err(error) if unwinds(&error) => return Err(error),
             Err(error) => {
                 failed.get_or_insert(error);
-                halted = true;
+                is_halted = true;
+                ctx.engine.halted_by_condition = true;
+                ctx.engine.failed_target = true;
                 continue;
             }
         };
@@ -344,7 +365,9 @@ fn eval_retract(
             }
             FactTarget::WrongType => {
                 failed.get_or_insert_with(|| wrong_target_type(name, &value, span));
-                halted = true;
+                is_halted = true;
+                ctx.engine.halted_by_condition = true;
+                ctx.engine.failed_target = true;
             }
         }
     }
@@ -638,9 +661,14 @@ fn eval_assert(
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     let name = "assert";
+    // CLIPS reads several facts as a `progn` of one `assert` each.
+    let is_sequence = call.args.len() > 1;
     // The caller has checked that there is at least one fact.
     let mut result = Value::Void;
     for (argument, operand) in call.args.iter().zip(operands) {
+        if is_sequence && evaluator::is_halted(ctx) {
+            break;
+        }
         let ActionExpr::FunctionCall(pattern) = argument else {
             return Err(failure(name, "expected a fact pattern", span));
         };
@@ -694,10 +722,9 @@ fn eval_assert(
                 ))
             }
         };
-        // CLIPS reads several facts as one `assert` each.
-        if call.args.len() > 1 {
-            evaluator::check_halt(ctx)?;
-        }
+    }
+    if is_sequence && evaluator::is_halted(ctx) {
+        return Ok(evaluator::boolean(ctx, false));
     }
     Ok(result)
 }
@@ -756,13 +783,6 @@ fn resolve_target(ctx: &EvalContext<'_>, value: &Value) -> FactTarget {
     }
 }
 
-/// Whether `expression` is a top-level call that runs a deffunction or
-/// defgeneric rather than a builtin.
-fn calls_user_callable(ctx: &EvalContext<'_>, expression: &RuntimeExpr) -> bool {
-    matches!(expression, RuntimeExpr::Call { name, .. }
-        if evaluator::call_names_user_callable(ctx, name))
-}
-
 /// Whether an evaluation error leaves the enclosing call at once instead of
 /// failing one operand: a control signal, or an exhausted evaluation limit
 /// that the remaining operands would only exhaust again.
@@ -775,14 +795,15 @@ pub(crate) fn unwinds(error: &EvalError) -> bool {
             | EvalError::ExpressionNestingLimit { .. }
             | EvalError::ActionIterationLimit { .. }
             | EvalError::PartialMatchLimit { .. }
+            | EvalError::SplitAttemptLimit { .. }
     )
 }
 
 fn retract(engine: &mut Engine, id: FactId) -> Result<(), EngineError> {
-    engine.check_partial_match_limit()?;
+    engine.check_match_limits()?;
     engine.trace_fact(id, false);
     engine.retract_fact_internal(id);
-    engine.check_partial_match_limit()
+    engine.check_match_limits()
 }
 
 /// `(retract *)`: retract every fact in assertion order, including the
@@ -802,7 +823,7 @@ fn retract_all(engine: &mut Engine) -> Result<(), EngineError> {
         .collect();
     facts.sort_unstable_by_key(|(timestamp, _)| *timestamp);
     for (_, id) in facts {
-        engine.check_partial_match_limit()?;
+        engine.check_match_limits()?;
         engine.trace_fact(id, false);
         if engine.initial_fact_id == Some(id) {
             // Every remaining fact was asserted after f-0. Without it, their
@@ -813,5 +834,5 @@ fn retract_all(engine: &mut Engine) -> Result<(), EngineError> {
         engine.retract_fact_internal(id);
     }
     engine.fact_epoch = epoch;
-    engine.check_partial_match_limit()
+    engine.check_match_limits()
 }

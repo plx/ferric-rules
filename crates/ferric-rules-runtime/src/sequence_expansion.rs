@@ -35,6 +35,11 @@ impl FailedExpansion {
         matches!(&self.error, EvalError::TypeError { function, .. } if function == "expand$")
     }
 
+    /// Whether another error has led to this one.
+    fn is_reported(&self) -> bool {
+        matches!(&self.error, EvalError::HaltedByCondition)
+    }
+
     /// Whether the call has ended with this error, which then needs no notice.
     pub(crate) fn is_raised(&self) -> bool {
         self.raised.load(Ordering::Relaxed)
@@ -52,13 +57,16 @@ pub(crate) enum Sequence {
 }
 
 impl Sequence {
-    /// A control signal, a limit of the engine or a halt ends the evaluation at once.
+    /// A control signal or a limit of the engine ends the evaluation at once.
     pub(crate) fn new(
         value: Result<Value, EvalError>,
         span: Option<&SourceSpan>,
         engine: &mut Engine,
     ) -> Result<Self, EvalError> {
         let error = match value {
+            // CLIPS does not look at the value after an earlier error of a `retract`,
+            // which has been reported.
+            Ok(_) if engine.failed_target => EvalError::HaltedByCondition,
             Ok(Value::Multifield(fields)) => return Ok(Self::Fields(fields)),
             Ok(value) => EvalError::TypeError {
                 function: "expand$".into(),
@@ -66,19 +74,17 @@ impl Sequence {
                 actual: generic_value_type_name(&value).into(),
                 span: span.cloned(),
             },
-            Err(error)
-                if unwinds(&error)
-                    || error.is_own_limit()
-                    || matches!(error, EvalError::HaltedByCondition) =>
-            {
-                return Err(error);
-            }
+            Err(error) if unwinds(&error) || error.is_own_limit() => return Err(error),
             Err(error) => error,
         };
         let failed = Arc::new(FailedExpansion {
             error,
             raised: AtomicBool::new(false),
         });
+        // CLIPS lowers the flags of an earlier error here, and only an evaluation of the
+        // argument raises them again.
+        engine.halted_by_condition = false;
+        engine.failed_target = false;
         // CLIPS prints the notice here, before the call runs.
         if failed.has_notice() {
             engine.globals.push_expansion_notice(Arc::clone(&failed));
@@ -123,7 +129,7 @@ impl SequenceExpansion {
     /// Report the errors that the call has not raised and that have no notice.
     pub(crate) fn end_call(self, engine: &mut Engine) {
         for failed in self.failed {
-            if !failed.is_raised() && !failed.has_notice() {
+            if !(failed.is_raised() || failed.has_notice() || failed.is_reported()) {
                 engine
                     .action_diagnostics
                     .push(ActionError::Evaluator(failed.error.clone()));

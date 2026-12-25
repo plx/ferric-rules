@@ -13,8 +13,8 @@ use thiserror::Error;
 
 use ferric_rules_core::beta::RuleId;
 use ferric_rules_core::{
-    EncodingError, Fact, FactBase, FactId, FactInsertionResult, FerricString, ReteCompiler,
-    ReteNetwork, Symbol, SymbolTable, TemplateFact, TemplateId, Value,
+    EncodingError, Fact, FactBase, FactId, FactInsertionResult, FerricString, MatchLimit,
+    ReteCompiler, ReteNetwork, Symbol, SymbolTable, TemplateFact, TemplateId, Value,
 };
 
 use crate::actions::{self, ActionError, CompiledRuleInfo};
@@ -289,11 +289,18 @@ pub struct Engine {
     /// How many of `action_diagnostics`, from the start, belong to the latest run
     /// or step. The next one drops those, but not what was added in between.
     pub(crate) reported_diagnostics: usize,
-    /// Whether a condition could not be evaluated, which ends the execution that
-    /// has led to it: a reset, or the actions of a rule or callable and the run.
-    /// This is CLIPS's `HaltExecution`. Transient: it lasts until the outermost
-    /// operation has ended.
+    /// CLIPS's `HaltExecution`. An error in a condition sets it, which ends the
+    /// execution that has led to it: a reset, or the actions of a rule or callable
+    /// and the run. An error in an action ends these itself, so it sets this only
+    /// where the action goes on: a `retract` with further targets. Transient: it
+    /// lasts until the outermost operation has ended.
     pub(crate) halted_by_condition: bool,
+    /// CLIPS's `EvaluationError` while a `retract` goes on after a target that has
+    /// failed. A loop or `switch` in a later target does not get its values then.
+    /// A fact that comes or goes and a call to a deffunction or generic function
+    /// end this, but not [`Self::halted_by_condition`].
+    /// An `expand$` that has no multifield to expand ends both.
+    pub(crate) failed_target: bool,
     /// Evaluator depth `(call_depth, expression_depth)` of the active engine
     /// effect. Evaluation roots that an effect opens (match conditions,
     /// deffacts and defglobal initializers) start here instead of at zero, so
@@ -442,15 +449,33 @@ impl Engine {
         self.config.max_partial_matches
     }
 
-    /// Fail if an operation exceeded the limit on partial matches and nothing
-    /// has cleared the network since.
-    pub(crate) fn check_partial_match_limit(&self) -> Result<(), EngineError> {
-        if !self.rete.partial_match_limit_exceeded() {
-            return Ok(());
+    /// Limit on the split attempts of one operation that this engine was created
+    /// with, if any.
+    #[must_use]
+    pub fn max_split_attempts(&self) -> Option<NonZeroUsize> {
+        self.config.max_split_attempts
+    }
+
+    /// Fail if an operation exceeded the limit on partial matches or that on
+    /// split attempts, and nothing has cleared the network since.
+    pub(crate) fn check_match_limits(&self) -> Result<(), EngineError> {
+        let limit = |limit: Option<NonZeroUsize>| limit.map_or(0, NonZeroUsize::get);
+        match self.rete.exceeded_limit() {
+            None => Ok(()),
+            Some(MatchLimit::PartialMatches) => Err(EngineError::PartialMatchLimit {
+                limit: limit(self.config.max_partial_matches),
+            }),
+            Some(MatchLimit::SplitAttempts) => Err(EngineError::SplitAttemptLimit {
+                limit: limit(self.config.max_split_attempts),
+            }),
         }
-        Err(EngineError::PartialMatchLimit {
-            limit: self.config.max_partial_matches.map_or(0, NonZeroUsize::get),
-        })
+    }
+
+    /// Start an operation of the host. Every host call that can match does this
+    /// first, because the split attempts of the previous operation would count
+    /// otherwise. A rule that fires is an operation too.
+    pub(crate) fn begin_operation(&mut self) {
+        self.rete.renew_split_attempts();
     }
 
     /// Create a new engine with the given configuration.
@@ -504,6 +529,7 @@ impl Engine {
             action_diagnostics: Vec::new(),
             reported_diagnostics: 0,
             halted_by_condition: false,
+            failed_target: false,
             eval_depth_floor: (0, 0),
             suspended_module: None,
             halted: false,
@@ -634,7 +660,7 @@ impl Engine {
         &mut self,
         fact: Fact,
     ) -> Result<FactAssertionResult<FactId>, EngineError> {
-        self.check_partial_match_limit()?;
+        self.check_match_limits()?;
         if let Fact::Ordered(ordered) = &fact {
             // Almost every relation is already declared. An unqualified name
             // is its own local name, so check before allocating a copy.
@@ -655,9 +681,10 @@ impl Engine {
                 .try_assert_fact(fact, self.fact_duplication())?
             {
                 FactInsertionResult::Inserted(fact_id) => {
+                    self.failed_target = false;
                     self.trace_fact(fact_id, true);
                     self.drive().assert_fact(fact_id);
-                    self.check_partial_match_limit()?;
+                    self.check_match_limits()?;
                     FactAssertionResult::Asserted(fact_id)
                 }
                 FactInsertionResult::Duplicate(fact_id) => FactAssertionResult::Duplicate(fact_id),
@@ -695,7 +722,7 @@ impl Engine {
         }
         self.trace_fact(fact_id, true);
         self.drive().assert_fact(fact_id);
-        self.check_partial_match_limit()
+        self.check_match_limits()
     }
 
     fn host_fields(
@@ -794,6 +821,7 @@ impl Engine {
         fields: F,
     ) -> Result<FactAssertionResult, EngineError> {
         ferric_span!(info_span, "engine_assert_ordered", relation);
+        self.begin_operation();
 
         let fields_small = self.host_fields(fields)?;
         self.admit_host_relation(relation)?;
@@ -819,6 +847,7 @@ impl Engine {
         fact: HostFact,
     ) -> Result<FactAssertionResult, EngineError> {
         ferric_span!(info_span, "engine_assert");
+        self.begin_operation();
 
         if fact.owner != self.host.owner {
             return Err(EngineError::ForeignHandle);
@@ -913,6 +942,7 @@ impl Engine {
         slot_names: &[&str],
         slot_values: impl IntoHostFields,
     ) -> Result<FactAssertionResult, EngineError> {
+        self.begin_operation();
         let slot_values = self.host_fields(slot_values)?;
         if slot_names.len() != slot_values.len() {
             return Err(EngineError::SlotCountMismatch {
@@ -1121,8 +1151,8 @@ impl Engine {
     ///
     /// Returns an error if:
     /// - The fact ID does not exist
-    /// - The fact releases more partial matches than the configured limit
-    ///   allows. The fact is gone nevertheless.
+    /// - Matching what the fact releases exceeds the limit on partial matches or
+    ///   that on split attempts. The fact is gone nevertheless.
     pub fn retract(&mut self, fact_id: FactHandle) -> Result<(), EngineError> {
         let handle = fact_id;
         let fact_id = self
@@ -1134,12 +1164,13 @@ impl Engine {
         if Some(fact_id) == self.initial_fact_id {
             return Err(EngineError::ProtectedInitialFact);
         }
-        self.check_partial_match_limit()?;
+        self.check_match_limits()?;
+        self.begin_operation();
         self.trace_fact(fact_id, false);
         let retracted = self.retract_fact_internal(fact_id);
         self.halted_by_condition = false;
         if retracted {
-            self.check_partial_match_limit()
+            self.check_match_limits()
         } else {
             Err(EngineError::FactNotFound(handle))
         }
@@ -1465,6 +1496,7 @@ impl Engine {
         let caller_module = self.module_registry.current_module();
         self.module_registry.set_current_module(current_module);
         self.active_rules.push((current_module, Arc::clone(&info)));
+        let enclosing_operation = self.rete.renew_split_attempts();
         let (returned, mut errors) = {
             let mut action_context = actions::ActionExecutionContext {
                 engine: self,
@@ -1478,9 +1510,10 @@ impl Engine {
             )
         };
         self.active_rules.pop();
+        self.rete.resume_split_attempts(enclosing_operation);
         // The run must stop even if an action went on after such an error.
         if errors.is_empty() {
-            let exceeded = crate::effects::check_partial_match_limit(self, None);
+            let exceeded = crate::effects::check_match_limits(self, None);
             errors.extend(exceeded.err().map(ActionError::from));
         }
 
@@ -1559,11 +1592,12 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns [`EngineError::PartialMatchLimit`] if an earlier operation
-    /// exceeded the limit on partial matches.
+    /// Returns [`EngineError::PartialMatchLimit`] or
+    /// [`EngineError::SplitAttemptLimit`] if an earlier operation exceeded that
+    /// limit.
     pub fn step(&mut self) -> Result<Option<FiredRule>, EngineError> {
         ferric_span!(info_span, "engine_step");
-        self.check_partial_match_limit()?;
+        self.check_match_limits()?;
         self.drop_reported_diagnostics();
         self.ensure_focus();
 
@@ -1615,11 +1649,11 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns [`EngineError::PartialMatchLimit`] if an earlier operation
-    /// exceeded the limit on partial matches. A run that does so itself ends
-    /// with [`HaltReason::ActionError`].
+    /// Returns [`EngineError::PartialMatchLimit`] or
+    /// [`EngineError::SplitAttemptLimit`] if an earlier operation exceeded that
+    /// limit. A run that does so itself ends with [`HaltReason::ActionError`].
     pub fn run(&mut self, limit: RunLimit) -> Result<RunResult, EngineError> {
-        self.check_partial_match_limit()?;
+        self.check_match_limits()?;
         let result = self.run_inner(limit, true);
         self.end_host_run();
         Ok(result)
@@ -1637,7 +1671,7 @@ impl Engine {
     /// Returns the same error as [`Self::run`].
     #[doc(hidden)]
     pub fn continue_run(&mut self, limit: RunLimit) -> Result<RunResult, EngineError> {
-        self.check_partial_match_limit()?;
+        self.check_match_limits()?;
         // The previous chunk ended like a run. Undo what one longer run would
         // not have done: it keeps the current module, and facts that the host
         // asserted in between can still fire MAIN's rules.
@@ -1780,10 +1814,12 @@ impl Engine {
     /// or the rules that led to it. That is no error of the reset, whose facts
     /// remain valid: it is reported by [`Self::action_diagnostics`].
     ///
-    /// A reset that exceeds the limit on partial matches stops there with
-    /// [`EngineError::PartialMatchLimit`]. One that succeeds makes an engine
-    /// usable again that had exceeded it.
+    /// A reset that exceeds the limit on partial matches or that on split
+    /// attempts stops there with [`EngineError::PartialMatchLimit`] or
+    /// [`EngineError::SplitAttemptLimit`]. One that succeeds makes an engine
+    /// usable again that had exceeded a limit.
     pub fn reset(&mut self) -> Result<(), EngineError> {
+        self.begin_operation();
         let result = self.reset_with_output(false, true);
         self.halted_by_condition = false;
         result
@@ -1794,6 +1830,15 @@ impl Engine {
     /// callable resets afterwards.
     pub(crate) fn reset_for_evaluation(&mut self) -> Result<(), EngineError> {
         self.flush_expression_output();
+        if self.halted_by_condition && !self.reset_in_progress {
+            if !self.active_rules.is_empty() || !self.active_callables.is_empty() {
+                let main = self.module_registry.main_module_id();
+                self.module_registry.set_current_module(main);
+                return Ok(());
+            }
+            // Only a reset at the top level starts over after an error.
+            self.halted_by_condition = false;
+        }
         self.reset_with_output(true, false)
     }
 
@@ -1814,7 +1859,7 @@ impl Engine {
             .set_current_module(self.module_registry.main_module_id());
         self.reset_in_progress = false;
         // Name the limit rather than the initializer that ran into it.
-        self.check_partial_match_limit().and(result)
+        self.check_match_limits().and(result)
     }
 
     fn reset_state(&mut self, preserve_output: bool, clear_halt: bool) -> Result<(), EngineError> {
@@ -1857,7 +1902,7 @@ impl Engine {
         // Rules that can match without a fact do so now, after the globals and
         // before the deffacts. Their leading test CEs may read the globals.
         self.drive().prime_cleared();
-        self.check_partial_match_limit()?;
+        self.check_match_limits()?;
         if self.halted_by_condition {
             return Ok(());
         }
@@ -1882,7 +1927,7 @@ impl Engine {
                 self.module_registry.set_current_module(definition.module);
             }
             for initializer in definition.facts {
-                let seeded = self.with_active_fact(initializer.identity(), |engine| {
+                self.with_active_fact(initializer.identity(), |engine| {
                     let fact = engine
                         .evaluate_prepared_fact(&initializer, definition.module)
                         .map_err(|reason| EngineError::FactInitialization {
@@ -1890,11 +1935,10 @@ impl Engine {
                             reason,
                         })?;
                     engine.assert_fact_internal(fact)
-                });
+                })?;
                 if self.halted_by_condition {
                     return Ok(());
                 }
-                seeded?;
             }
         }
 
@@ -1933,14 +1977,14 @@ impl Engine {
                 }
             };
             self.globals.set(global.module, &global.name, value);
-            if self.halted_by_condition {
-                break;
-            }
             if let Some(reason) = failure {
                 return Err(EngineError::GlobalInitialization {
                     global: global.name,
                     reason: reason.to_string(),
                 });
+            }
+            if self.halted_by_condition {
+                break;
             }
         }
         self.module_registry.set_current_module(caller_module);
@@ -2055,7 +2099,10 @@ impl Engine {
         self.host = HostState::new();
         ferric_span!(info_span, "engine_clear");
         self.fact_base = FactBase::new();
+        // An expression that clears goes on with the split attempts it has left.
+        let split_attempts = self.rete.renew_split_attempts();
         self.rete = self.config.new_network();
+        self.rete.resume_split_attempts(split_attempts);
         self.compiler = ReteCompiler::new();
         self.registered_deffacts.clear();
         self.rule_info.clear();
@@ -2137,7 +2184,9 @@ impl Engine {
     /// module context. In-use constructs retain their existing refraction state.
     pub(crate) fn clear_for_evaluation(&mut self) -> Result<bool, EngineError> {
         self.flush_expression_output();
-        if self.active_fact_initializers != 0
+        // Nor does CLIPS clear anything after an error.
+        if self.halted_by_condition
+            || self.active_fact_initializers != 0
             || !self.active_templates.is_empty()
             || !self.active_ordered_relations.is_empty()
             || self.active_expressions_name_facts()
@@ -2193,7 +2242,7 @@ impl Engine {
             "werror",
             "[CONSTRCT1] Some constructs are still in use. Clear cannot continue.\n",
         );
-        self.check_partial_match_limit()?;
+        self.check_match_limits()?;
         Ok(false)
     }
 
@@ -2590,6 +2639,13 @@ pub enum EngineError {
     /// cleared.
     #[error("the limit of {limit} partial matches was exceeded; reset or clear the engine to use it again")]
     PartialMatchLimit { limit: usize },
+
+    /// This or an earlier operation needed more attempts to split facts among
+    /// the multifields of patterns than [`EngineConfig::max_split_attempts`]
+    /// allows. The engine is in the same state as after
+    /// [`Self::PartialMatchLimit`].
+    #[error("the limit of {limit} split attempts was exceeded; reset or clear the engine to use it again")]
+    SplitAttemptLimit { limit: usize },
 
     #[error("fact not found: {0:?}")]
     FactNotFound(FactHandle),

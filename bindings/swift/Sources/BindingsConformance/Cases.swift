@@ -37,6 +37,7 @@ func observe(_ caseID: String) async throws -> JSON {
   case "configuration.custom": return try await configurationCustom()
   case "configuration.isolation": return try await configurationIsolation()
   case "configuration.partial-match-limit": return try await configurationPartialMatchLimit()
+  case "configuration.split-attempt-limit": return try await configurationSplitAttemptLimit()
   case "error.parse": return try await loadError("(defrule incomplete")
   case "error.compile": return try await loadError("(defrule bad => (nonexistent-fn))")
   case "error.unsupported-construct": return try await loadError("(defclass Probe (is-a USER))")
@@ -187,8 +188,35 @@ private func configurationIsolation() async throws -> JSON {
 }
 
 private func configurationPartialMatchLimit() async throws -> JSON {
-  let config = EngineConfig(maxPartialMatches: 4)
-  return try await withEngine(fixture: "partial-match-limit.clp", config: config) { engine in
+  try await configurationMatchLimit(
+    rules: "partial-match-limit.clp",
+    config: EngineConfig(maxPartialMatches: 4),
+    before: "(assert (item 1) (item 2))",
+    exceeding: { engine in _ = try await engine.assertFact("tag", fields: [.integer(1)]) },
+    after: "(assert (item 1) (tag 1))"
+  )
+}
+
+private func configurationSplitAttemptLimit() async throws -> JSON {
+  let fact = try fixture("split-attempt-limit-fact.clp")
+  return try await configurationMatchLimit(
+    rules: "split-attempt-limit.clp",
+    config: EngineConfig(maxSplitAttempts: 10_000),
+    before: "(assert (seq x 1))",
+    exceeding: { engine in try await engine.load(fact) },
+    after: "(assert (seq x 2))"
+  )
+}
+
+/// Observe an assertion that exceeds a limit, and the engine after it.
+private func configurationMatchLimit(
+  rules: String,
+  config: EngineConfig,
+  before: String,
+  exceeding: (Engine) async throws -> Void,
+  after: String
+) async throws -> JSON {
+  try await withEngine(fixture: rules, config: config) { engine in
     func outcome(_ operation: () async throws -> Void) async -> JSON {
       do {
         try await operation()
@@ -199,15 +227,12 @@ private func configurationPartialMatchLimit() async throws -> JSON {
         return .string("other_error")
       }
     }
-    for item in 1...2 {
-      _ = try await engine.assertFact("item", fields: [.integer(Int64(item))])
-    }
-    let asserted = await outcome { _ = try await engine.assertFact("tag", fields: [.integer(1)]) }
+    try await engine.load(before)
+    let asserted = await outcome { try await exceeding(engine) }
     let run = await outcome { _ = try await engine.run() }
     let facts = try await engine.facts().count
     try await engine.reset()
-    _ = try await engine.assertFact("item", fields: [.integer(1)])
-    _ = try await engine.assertFact("tag", fields: [.integer(1)])
+    try await engine.load(after)
     return .object([
       "assert": asserted,
       "facts": .int(facts),

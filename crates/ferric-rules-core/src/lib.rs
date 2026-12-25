@@ -29,6 +29,7 @@ mod tracing_support;
 
 mod fact_values;
 mod ordered_set;
+mod split_attempts;
 
 #[cfg(feature = "serde")]
 pub mod serde_helpers;
@@ -87,7 +88,7 @@ pub use pattern_network::{
 };
 pub use pattern_walk::{PatternExpression, PatternTest, PatternWalk, WalkedTest};
 pub use rete::{
-    MatchHost, NetworkDrive, PredicateMatch, ReteCardinality, ReteNetwork, RulePriming,
+    MatchHost, MatchLimit, NetworkDrive, PredicateMatch, ReteCardinality, ReteNetwork, RulePriming,
 };
 pub use sequence::{SequenceField, SequencePattern, SequenceSegment, SequenceSource};
 pub use snapshot::{RuleMetadata, SnapshotValidationError};

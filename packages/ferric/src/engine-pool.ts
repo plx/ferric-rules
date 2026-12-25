@@ -383,6 +383,7 @@ export class EnginePool {
               encoding: s.options.encoding,
               maxCallDepth: s.options.maxCallDepth,
               maxPartialMatches: s.options.maxPartialMatches,
+              maxSplitAttempts: s.options.maxSplitAttempts,
             }
           : undefined,
         source: s.source,

@@ -2309,9 +2309,9 @@ pub unsafe extern "C" fn ferric_engine_new_with_source(source: *const c_char) ->
 /// If `config` is null, defaults are used.
 /// Returns null if the source cannot be loaded or the reset fails (sets global
 /// error message). Null does not say which kind of error occurred. To get an
-/// error code, such as that of an exceeded `max_partial_matches`, call
-/// `ferric_engine_new_with_config`, `ferric_engine_load_string` and
-/// `ferric_engine_reset` instead.
+/// error code, such as that of an exceeded `max_partial_matches` or
+/// `max_split_attempts`, call `ferric_engine_new_with_config`,
+/// `ferric_engine_load_string` and `ferric_engine_reset` instead.
 ///
 /// # Safety
 ///

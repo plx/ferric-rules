@@ -39,13 +39,15 @@ func ValueGetExternalPointer(v *Value) unsafe.Pointer {
 }
 
 // MakeConfig creates a FerricConfig from Go-typed values. There is no limit on
-// partial matches if maxPartialMatches is 0.
-func MakeConfig(encoding StringEncoding, strategy ConflictStrategy, maxCallDepth, maxPartialMatches uintptr) *Config {
+// partial matches if maxPartialMatches is 0, and none on split attempts if
+// maxSplitAttempts is.
+func MakeConfig(encoding StringEncoding, strategy ConflictStrategy, maxCallDepth, maxPartialMatches, maxSplitAttempts uintptr) *Config {
 	c := C.struct_FerricConfig{
 		string_encoding:     C.uint32_t(encoding),
 		strategy:            C.uint32_t(strategy),
 		max_call_depth:      C.uintptr_t(maxCallDepth),
 		max_partial_matches: C.uintptr_t(maxPartialMatches),
+		max_split_attempts:  C.uintptr_t(maxSplitAttempts),
 	}
 	return &c
 }

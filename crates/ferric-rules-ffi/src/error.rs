@@ -45,9 +45,9 @@ pub enum FerricError {
     InvalidArgument = 9,
     /// Serialization or deserialization error.
     SerializationError = 10,
-    /// `FerricConfig.max_partial_matches` was exceeded, now or earlier. The
-    /// engine matches and runs again after a successful
-    /// `ferric_engine_reset` or `ferric_engine_clear`.
+    /// `FerricConfig.max_partial_matches` or `FerricConfig.max_split_attempts`
+    /// was exceeded, now or earlier. The engine matches and runs again after a
+    /// successful `ferric_engine_reset` or `ferric_engine_clear`.
     ResourceLimit = 16,
     /// Internal/unexpected error.
     InternalError = 99,
@@ -165,7 +165,9 @@ pub(crate) fn map_engine_error(err: &EngineError) -> FerricError {
         EngineError::FactInitialization { .. } | EngineError::GlobalInitialization { .. } => {
             FerricError::RuntimeError
         }
-        EngineError::PartialMatchLimit { .. } => FerricError::ResourceLimit,
+        EngineError::PartialMatchLimit { .. } | EngineError::SplitAttemptLimit { .. } => {
+            FerricError::ResourceLimit
+        }
     }
 }
 
@@ -179,7 +181,9 @@ pub(crate) fn map_load_error(err: &LoadError) -> FerricError {
         | LoadError::Compile(_)
         | LoadError::ResourceLimit { .. }
         | LoadError::Validation(_) => FerricError::CompileError,
-        LoadError::PartialMatchLimit { .. } => FerricError::ResourceLimit,
+        LoadError::PartialMatchLimit { .. } | LoadError::SplitAttemptLimit { .. } => {
+            FerricError::ResourceLimit
+        }
         LoadError::Engine(e) => map_engine_error(e),
         LoadError::Io(_) => FerricError::IoError,
     }

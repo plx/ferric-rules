@@ -209,6 +209,7 @@ export class EngineHandle {
             encoding: options.encoding,
             maxCallDepth: options.maxCallDepth,
             maxPartialMatches: options.maxPartialMatches,
+            maxSplitAttempts: options.maxSplitAttempts,
           }
         : undefined,
       source,

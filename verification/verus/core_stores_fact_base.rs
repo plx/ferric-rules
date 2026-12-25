@@ -1405,7 +1405,7 @@ impl<I, R, Tm, C> FactBaseModel<I, R, Tm, C> {
         )
     }
 
-    /// Models crates/ferric-rules-core/src/fact.rs:729 fn next_relation_fact_after.
+    /// Models crates/ferric-rules-core/src/fact.rs:734 fn next_relation_fact_after.
     pub open spec fn next_relation_fact_after(self, relation: R, after: Option<nat>) -> (
         Self,
         Option<(I, nat)>,
@@ -1542,7 +1542,7 @@ impl<I, R, Tm, C> FactBaseModel<I, R, Tm, C> {
         )
     }
 
-    /// Models crates/ferric-rules-core/src/fact.rs:693 fn next_template_fact_after.
+    /// Models crates/ferric-rules-core/src/fact.rs:698 fn next_template_fact_after.
     pub open spec fn next_template_fact_after(self, template: Tm, after: Option<nat>) -> (
         Self,
         Option<(I, nat)>,

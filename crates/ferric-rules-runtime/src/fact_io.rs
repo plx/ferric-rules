@@ -144,7 +144,7 @@ fn load(
     match ctx.engine.load_facts_str(&source) {
         Ok(_) => Ok(boolean(ctx, true)),
         Err(error) => {
-            crate::effects::check_partial_match_limit(ctx.engine, span)?;
+            crate::effects::check_match_limits(ctx.engine, span)?;
             Err(failure(&error))
         }
     }

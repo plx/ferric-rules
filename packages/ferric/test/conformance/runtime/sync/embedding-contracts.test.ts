@@ -346,3 +346,28 @@ test("maxPartialMatches stops an engine until a reset", () => {
     engine.close();
   }
 });
+
+test("maxSplitAttempts stops a hopeless match until a reset", () => {
+  for (const maxSplitAttempts of [0, -1, 1.5, 2 ** 32, NaN]) {
+    assert.throws(() => new Engine({ maxSplitAttempts }), /maxSplitAttempts.*integer/);
+  }
+  const multifields = Array.from({ length: 12 }, (_, index) => `$?c${index}`).join(" ");
+  const rules = `(defrule slow (seq ${multifields} x $?c0 z) =>) (defrule quick (seq x $?) =>)`;
+  const engine = Engine.fromSource(rules, { maxSplitAttempts: 1000 });
+  try {
+    const exceeded = (error: unknown): boolean => {
+      assert.ok(error instanceof FerricResourceLimitError);
+      assert.match(error.message, /1000 split attempts/);
+      return true;
+    };
+    assert.throws(() => engine.load(`(assert (seq ${"1 ".repeat(32)} x y z))`), exceeded);
+    assert.throws(() => engine.run(), exceeded);
+    assert.equal(engine.factCount, 1);
+    engine.reset();
+    // Each call counts for itself.
+    for (let value = 0; value < 500; value++) engine.assertFact("seq", new FerricSymbol("x"), value);
+    assert.equal(engine.run().rulesFired, 500);
+  } finally {
+    engine.close();
+  }
+});

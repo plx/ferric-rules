@@ -1,0 +1,56 @@
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule needed.
+f-0     (initial-fact)
+f-1     (a)
+f-2     (b)
+f-4     (go needed)
+For a total of 4 facts.
+[ARGACCES5] Function + expected argument #1 to be of type integer or float
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule failed.
+f-0     (initial-fact)
+f-1     (a)
+f-2     (b)
+f-4     (go failed)
+For a total of 4 facts.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+say (3)
+f-0     (initial-fact)
+f-1     (a)
+f-4     (go skipped)
+f-5     (after skipped)
+For a total of 4 facts.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+say (1)
+say (2)
+[ARGACCES5] Function retract expected argument #3 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #4 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #5 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule again.
+f-0     (initial-fact)
+f-1     (a)
+f-3     (c)
+f-4     (go again)
+For a total of 4 facts.
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (item x)
+   Problem resides in field #1
+      Of pattern #1 in rule positive
+
+[PRCCODE4] Execution halted during the actions of defrule condition.
+f-0     (initial-fact)
+f-4     (go condition)
+f-5     (item x)
+For a total of 3 facts.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function expand$ expected argument #1 to be of type multifield
+f-0     (initial-fact)
+f-1     (a)
+f-4     (go function)
+f-5     (after function)
+For a total of 4 facts.

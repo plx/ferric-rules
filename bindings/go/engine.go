@@ -172,7 +172,15 @@ func makeConfig(cfg *engineConfig) (*ffi.Config, error) {
 		return nil, err
 	}
 
-	return ffi.MakeConfig(encoding, strategy, maxCallDepth, maxPartialMatches), nil
+	if cfg.maxSplitAttemptsSet && cfg.maxSplitAttempts < 1 {
+		return nil, invalidArgument("maximum split attempts must be positive")
+	}
+	maxSplitAttempts, err := intToUintptr(cfg.maxSplitAttempts)
+	if err != nil {
+		return nil, err
+	}
+
+	return ffi.MakeConfig(encoding, strategy, maxCallDepth, maxPartialMatches, maxSplitAttempts), nil
 }
 
 func toFFIStringEncoding(e Encoding) (ffi.StringEncoding, error) {

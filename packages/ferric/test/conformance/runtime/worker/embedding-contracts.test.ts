@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import * as assert from "node:assert/strict";
-import { EngineHandle, EnginePool, FerricCompileError, FerricIOError, FerricResourceLimitError, FerricRuntimeError } from "../../../helpers/ferric";
+import { EngineHandle, EnginePool, FerricCompileError, FerricIOError, FerricResourceLimitError, FerricRuntimeError, FerricSymbol } from "../../../helpers/ferric";
 import { addFiredCount } from "../../../../dist/limit-validation";
 
 const LOOP = "(defrule count ?f <- (counter ?n) => (retract ?f) (assert (counter (+ ?n 1))))";
@@ -36,11 +36,11 @@ test("worker and pool limits reject unsafe numbers and accumulated progress cann
 
 
 test("worker constructors reject invalid numeric configuration and snapshot selectors", { timeout: 10000 }, async () => {
-  for (const options of [{ maxCallDepth: -1 }, { maxCallDepth: 1.5 }, { maxPartialMatches: 0 }, { strategy: 2 ** 32 }, { encoding: 0.5 }]) {
-    await assert.rejects(EngineHandle.create(options), /maxCallDepth|maxPartialMatches|strategy|encoding/);
+  for (const options of [{ maxCallDepth: -1 }, { maxCallDepth: 1.5 }, { maxPartialMatches: 0 }, { maxSplitAttempts: 0 }, { strategy: 2 ** 32 }, { encoding: 0.5 }]) {
+    await assert.rejects(EngineHandle.create(options), /maxCallDepth|maxPartialMatches|maxSplitAttempts|strategy|encoding/);
     // Pools instantiate named engines lazily on first use.
     const pool = await EnginePool.create([{ name: "invalid", options }]);
-    try { await assert.rejects(pool.evaluate("invalid", {}), /maxCallDepth|maxPartialMatches|strategy|encoding/); }
+    try { await assert.rejects(pool.evaluate("invalid", {}), /maxCallDepth|maxPartialMatches|maxSplitAttempts|strategy|encoding/); }
     finally { await pool.close(); }
   }
   const engine = await EngineHandle.create();
@@ -67,5 +67,22 @@ test("maxPartialMatches crosses the worker boundary with its error class", async
     await assert.rejects(pool.evaluate("pair", exceeding), FerricResourceLimitError);
     // Each evaluation starts with a reset.
     assert.equal((await pool.evaluate("pair", { facts })).runResult.rulesFired, 0);
+  } finally { await Promise.all([engine.close(), pool.close()]); }
+});
+
+test("maxSplitAttempts crosses the worker boundary with its error class", async () => {
+  const multifields = Array.from({ length: 12 }, (_, index) => `$?c${index}`).join(" ");
+  const source = `(defrule slow (seq ${multifields} x $?c0 z) =>)`;
+  const options = { maxSplitAttempts: 1000 };
+  const engine = await EngineHandle.create({ source, ...options });
+  const pool = await EnginePool.create([{ name: "slow", source, options }], { threads: 1 });
+  const fields = [...Array<number>(32).fill(1), new FerricSymbol("x"), 2, new FerricSymbol("z")];
+  try {
+    await assert.rejects(engine.assertFact("seq", ...fields), FerricResourceLimitError);
+    await engine.reset();
+    assert.equal((await engine.run()).rulesFired, 0);
+    const facts = [{ kind: "ordered" as const, relation: "seq", fields }];
+    await assert.rejects(pool.evaluate("slow", { facts }), FerricResourceLimitError);
+    assert.equal((await pool.evaluate("slow", {})).runResult.rulesFired, 0);
   } finally { await Promise.all([engine.close(), pool.close()]); }
 });

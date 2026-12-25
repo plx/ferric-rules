@@ -536,7 +536,7 @@ fn facts_asserted_before_priming_match_once_and_leave_factless_rules_waiting() {
     for _ in 0..2 {
         network.host.facts = crate::FactBase::new();
         network.host.drive().clear_matches();
-        assert_eq!(network.rules(), []);
+        assert!(network.rules().is_empty());
         // The unmatched `a` blocks rule 6 until `b` follows, which does not
         // let the rule through early.
         network.assert("a", &[1]);
@@ -550,7 +550,7 @@ fn facts_asserted_before_priming_match_once_and_leave_factless_rules_waiting() {
             .remove_rules(&mut network.host.rete, &[RuleId(10)]);
         let retracted = network.assert("a", &[2]);
         network.retract(retracted);
-        assert_eq!(network.rules(), []);
+        assert!(network.rules().is_empty());
         network.host.rete.debug_assert_consistency();
 
         network.host.drive().prime_cleared();
@@ -559,7 +559,7 @@ fn facts_asserted_before_priming_match_once_and_leave_factless_rules_waiting() {
         network.host.rete.debug_assert_consistency();
         // Nothing is left to prime.
         network.host.drive().prime_cleared();
-        assert_eq!(network.rules(), []);
+        assert!(network.rules().is_empty());
     }
 }
 
@@ -954,7 +954,7 @@ fn a_test_after_a_group_is_repeated_unless_its_outcome_is_fixed() {
             for fact in [first.0, c] {
                 network.retract(fact);
             }
-            assert_eq!(network.rules(), []);
+            assert!(network.rules().is_empty());
             // The outcome counts again for a match that is not barred.
             network.host.failing.clear();
             network.host.erring.clear();

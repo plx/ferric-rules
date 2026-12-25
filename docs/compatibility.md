@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1867
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1885
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -49,11 +49,13 @@ exact current output, so the test fails if the behavior changes in either
 direction. Four cases record the output/format differences accepted as
 permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 [Accepted UTF-8 and format divergences](#accepted-utf-8-and-format-divergences)),
-fourteen record CLIPS defects that Ferric does not copy (see
+fifteen record CLIPS defects that Ferric does not copy (see
 [CLIPS 6.30 condition defects](#clips-630-condition-defects)), two record
 [expansions](#multifield-functions) that CLIPS handles wrongly, one records what an
-[evaluation error](#rhs-evaluation-errors) leaves behind, and one records an order of
-activations (see [Activation Ordering Contract](#activation-ordering-contract)):
+[evaluation error](#rhs-evaluation-errors) leaves behind, one records an order of
+activations (see [Activation Ordering Contract](#activation-ordering-contract)), and
+one a focus change during a reset (see
+[Clearing working memory](#clearing-working-memory)):
 
 | Area | Difference from CLIPS 6.30 | Cases |
 |------|----------------------------|-------|
@@ -83,6 +85,7 @@ difference is permanent, and a `gap` case records each form:
 | A pattern with two multislots that each hold two multifields, such as `(n $?a $?b) (m $?c $?d 2)` | Ignores the fields that follow the last one in the second slot, so `(m $?c $?d 2)` also matches `5 2 1`. With one multifield in either slot it does not. | `patterns/522_gap_two_multislots_with_two_multifields` |
 | A rule that starts with `(not (and (test ...) (not ...)))`, which `(forall (test ...) (P))` stands for | Fires although the group holds. | `patterns/484_gap_leading_test_in_group` |
 | A group that holds a nested group, if both depend on a variable of an earlier pattern and what comes before the nested group reads it only by `~?x`, in a constraint with a call or in a test CE, such as `(p ?x) (not (and (a ~?x) (not (and (q ?x) (b ?)))))` or `(p ?x) (forall (a ~?x) (q ?x) (b ?))` | Does not tie the nested group to the variable, so facts for any other value satisfy it too. | `patterns/484_gap_nested_group_compared_by_inequality` |
+| A rule that starts with a negation or negated group, if a [global initializer](#reset-behavior) has asserted a fact that blocks it | Activates the rule at the reset nevertheless, also if the initializers assert two such facts and retract one of them. | `lifecycle/529_gap_initializer_blocks_leading_negation` |
 | A rule added over existing facts that starts with a negated pattern and a test CE, such as `(not (and (p ?x) (test (> ?x 1))))`, if an older rule has the pattern | Lets the first match of the pattern block the rule without running the test. | `patterns/480_gap_late_tested_negation_of_known_pattern` |
 | A rule added over existing facts whose `(not (and ...))` or `(exists ... ...)` group and the conditions before it both occur in older rules | Leaves out what the group already holds, so the `not` passes and the `exists` does not. | `patterns/480_gap_late_group_on_shared_subnetwork` |
 | A rule added over existing facts with a pattern that goes on where an older one ends, such as `(t (a 1) (b ?))` after `(t (a 1))` | Stores the matches of the older pattern once more, so that another rule added later fires twice for one fact. | `patterns/480_gap_late_pattern_extends_another` |
@@ -495,15 +498,28 @@ or a division by zero, has the effects that it has in CLIPS (`patterns/445_*`,
 - When the match that blocks a `not` or supports an `exists` is retracted, a
   later fact can take its place, and there an error counts as a match for both.
 - The error ends what led to it. The rest of the actions does not run, with the
-  loops and callables that they are in, and `run()` returns
-  `HaltReason::ActionError`. An `assert` of several facts stops after the first
-  with an error. An asserted fact stays, a retracted one is gone, and
-  the next `run()` goes on with the agenda. A reset stops after the fact that it
-  asserted; `reset()` succeeds, and the facts that would have followed are
-  missing. Building a rule with `build` is the exception: the actions go on.
+  loops, queries and callables that they are in, which give FALSE even through a
+  `break` or `return`, and `run()` returns `HaltReason::ActionError`. The calls
+  around them still go on with that value (`patterns/530_*`): if the body of `f` is
+  stopped, `(assert (found (f a)))` asserts `(found FALSE)`, and
+  `(if (f a) then 1 else (assert (b)))` asserts `(b)`, because that is a single
+  action. In the same way, a deffunction or method whose argument has led to the
+  error runs only if its body is a single action (`generics/530_*`). No other
+  function or method starts there. A loop or query that starts there gets as far as
+  its first condition, and `progn$` as far as its first action. `printout` writes
+  nothing more. An `expand$` whose operand is no multifield ends this state if the
+  call around it does not evaluate the argument, as in `(and FALSE (expand$ (f a)))`.
+  Then everything goes on as if there had been no error. A `run` or `clear` there does
+  nothing, and neither does a `reset` in a rule or callable. An `assert` of several
+  facts stops after the first with an error. An asserted fact stays, a retracted one is
+  gone, and the next `run()` goes on with the agenda. A reset stops after the fact that
+  it asserted; `reset()` succeeds, and the facts that would have followed are missing.
+  Building a rule with `build` is the exception: the actions go on.
 - In the rest of the assertion, retraction or reset, comparisons are still
   evaluated, but a call to a deffunction or generic function in a condition gives
-  FALSE without running it.
+  FALSE without running it, and so does a query, a loop, a `progn` or a `switch`.
+  The same applies to the conditions that a `retract` leads to when it
+  [goes on after an error](#fact-addresses) in one of its targets.
 
 The error is added to `action_diagnostics()` as `ActionError::Condition`, with
 the rules whose condition it is, for example ``condition of rule `r`: expression
@@ -522,10 +538,9 @@ actions, the run or the reset go on.
 
 These cases differ from CLIPS:
 
-- To clear working memory, a CLIPS reset retracts the facts one by one, which can
-  evaluate the conditions of a `not` or `exists` again. An error there ends the
-  reset with no facts at all. Ferric drops all facts and matches at once and
-  evaluates nothing, so the reset goes on.
+- While a reset removes the old facts, CLIPS can evaluate conditions again, and an
+  error in one ends the reset. Ferric evaluates none then; see
+  [Clearing working memory](#clearing-working-memory).
 - In a field that reads an earlier pattern, an alternative can itself be a call of
   a deffunction or generic function. If the error is in the body of that function,
   CLIPS goes on to the next alternative: a variable can still match, and another
@@ -561,11 +576,12 @@ for what a group of conditions releases
 (see the [Activation Ordering Contract](#activation-ordering-contract)).
 
 A `not`, `(not (and ...))` or `forall` that starts a rule is different in two ways
-(`lifecycle/479_*`). The test is evaluated for every match or result that could block
-the condition, also if one does already. And if the test is FALSE when a `(reset)`
-comes to the rule, that settles the matter: until the next reset nothing blocks the
-rule or releases it, although the test can have become TRUE. For a rule that is added
-later, a FALSE test only means that the facts which are there do not block it.
+(`lifecycle/479_*`, `lifecycle/529_test_*`). The test is evaluated for every match or
+result that could block the condition, also if one does already. And if the test is
+FALSE when a `(reset)` comes to the rule, that settles the matter: until the next reset
+nothing blocks the rule or releases it, although the test can have become TRUE. For a
+rule that is added later, a FALSE test only means that the facts which are there do not
+block it.
 
 ### Conflict Resolution Strategies
 
@@ -643,7 +659,9 @@ rule is not installed. Failed replacements retain the previous rule.
 `(declare (auto-focus TRUE))` pushes the rule's owning module whenever a new
 activation is created, including during reset, assertion, retraction, or online
 rule installation. `FALSE` is the default; only these two literal symbols are
-accepted. Removing an activation does not undo its focus change. Both explicit
+accepted. Removing an activation does not undo its focus change. A reset in CLIPS can
+also push a module while it removes the old facts, which Ferric does not do (see
+[Clearing working memory](#clearing-working-memory)). Both explicit
 `focus` and auto-focus skip a push when that module is already on top, while a
 module deeper in the stack may appear again. Predicate and NCC evaluation
 follow depth-first traversal order whether or not auto-focus is used, so
@@ -1029,7 +1047,8 @@ Ferric matches CLIPS when evaluating an RHS action fails:
   the previous diagnostic and continues that work. `reset()` instead rebuilds
   the original agenda, so the failing activation can be encountered again.
 
-An action that exceeds the [limit on partial matches](#limit-on-partial-matches), if
+An action that exceeds the [limit on partial matches](#limit-on-partial-matches) or
+[that on split attempts](#limit-on-split-attempts), if
 the host has set one, is the exception: it empties the agenda, and the engine must be
 reset or cleared.
 
@@ -1050,6 +1069,7 @@ one with the error. With `(deffunction half (?x) (/ ?x 2))`:
 | `(modify ?f (a (half x)))` | replaces the fact with one that has `(a FALSE)` | keeps the fact |
 | `(modify ?f (tags (delete$ ?tags 1 5)))`, two tags | empties the slot | keeps the fact |
 | `(bind ?*g* (half x))` | sets the global to `FALSE` | keeps its value |
+| `(while (assert (turn (gensym*))) do (retract none))` | looks at the condition once more, which asserts a second fact | stops at once |
 
 In CLIPS, an ordered fact or multislot loses all of its fields if one of them is an
 error, and later multislots of the fact can lose theirs. A single-field slot or global
@@ -1226,7 +1246,8 @@ introspection functions remain unsupported.
 - `deffacts` groups are module-scoped. Use `MODULE::name` syntax to define
   deffacts in a specific module context.
 - On each `(reset)`, existing user facts are retracted and deffacts are
-  reasserted.
+  reasserted. The old facts go [all at once](#clearing-working-memory), unlike in
+  CLIPS.
 - Field expressions and globals are evaluated on every reset, after the
   defglobal initializers, in the definition's module. Loading a definition does not
   execute its expressions. A global may be defined after the deffacts, and
@@ -1247,6 +1268,29 @@ introspection functions remain unsupported.
 - An error in a condition that a fact is matched against also stops the reset,
   after that fact, but it is no failure of the reset (see
   [Errors in conditions](#errors-in-conditions)).
+
+### Clearing working memory
+
+Known difference: CLIPS retracts the facts one at a time, oldest first, when it
+resets or clears, and goes on matching meanwhile. In `(p ?x) (not (q ?x))`, the `not`
+holds for a moment if `(q 1)` goes before `(p 1)`, and the rule is active until
+`(p 1)` goes too. Ferric drops all facts and matches at once, so this never happens.
+There are three consequences:
+
+- **Focus stack.** In CLIPS, such an activation pushes the module of an auto-focus
+  rule, and the push outlasts it. After the reset, the next run starts with the rules
+  of that module, or fires rules that would otherwise wait for a `focus`. In Ferric,
+  only the new facts can push a module
+  (`lifecycle/529_gap_reset_pushes_a_transient_focus`).
+- **Conditions.** CLIPS evaluates the test CEs and constraints behind the `not` or
+  `exists` again, with their output. An [error](#errors-in-conditions) in one of them
+  ends the reset, which then leaves no facts at all. Ferric evaluates nothing, so the
+  reset goes on.
+- **Random stream.** Each activation takes a
+  [draw](#dynamic-source-randomness-and-time), so `random` can return other numbers
+  after the reset or clear.
+
+A negation that starts a rule only takes part in a clear, not in a reset.
 
 ---
 
@@ -1387,7 +1431,72 @@ retracts a fact, defines a rule, resets the engine or fires a rule:
 
 The limit does not count the facts themselves. It does not bound the time that
 matching takes either: a pattern can try and reject any number of ways to split a
-fact without a partial match.
+fact without a partial match. The next limit does that.
+
+### Limit on split attempts
+
+A pattern with several multifields can keep one assertion busy for longer than
+anyone will wait. `(seq $?a $?b $?c $?d $?e $?f $?g $?h x $?a z)` does not match a
+fact with 32 equal fields followed by `x y z`, but that is known only after `$?a`
+to `$?h` have shared the fields in every possible way, and each further multifield
+multiplies them. CLIPS 6.30 tries the same splits and sets no limit. Ferric does
+the same by default, and the limit on partial matches does not help, as there are
+none.
+
+`EngineConfig::max_split_attempts` limits this work, for hosts that let others write
+the rules or the facts. These count, for patterns of all kinds, negated and
+existential ones included:
+
+- one for each length that a multifield tries, whether the rest of the pattern then
+  matches or not. In `(seq $?a x $?b)`, `$?a` tries every length that leaves a field
+  for the `x`. `$?b` takes what is left and tries nothing, so one multifield for
+  each slot does not count. After the first way in which a fact matches a `not` or
+  `exists` condition, lengths are tried only if a test CE behind the condition has
+  failed and can pass for the next way;
+- if the pattern keeps the ways in which facts match it, as described for the limit
+  on partial matches, one for each of them, each time that it is tried with a partial
+  match, or as the first condition of a rule. Constraints that read earlier patterns
+  call their functions then. When a `not` or `exists` condition looks at a fact that
+  is there already, all kept ways of the fact count at once, even if the first one
+  decides. A rule that is added later can copy what an older rule with the same
+  pattern keeps. Then each way counts once as well. If the older rule keeps nothing,
+  the new one tries the lengths again.
+
+It does not matter what makes a pattern search: a new fact, a partial match that
+arrives at the pattern, a retraction that lets one through, or a rule that is added
+when the facts are there already. One pattern can search a fact more than once:
+for a first match when it compares fields with constants or with one another, and
+for each partial match on its left. Rules that share a join in the match network
+search once for all of them, and so do rules that have a join each there because
+they differ in a test CE.
+
+The count starts anew with each operation, and one operation is:
+
+- a call of the host that asserts, retracts, loads, evaluates or resets, with
+  everything it does. All forms of a load and all `deffacts` of a reset count
+  together, and so do the functions that they call. The limit therefore bounds the
+  whole call, except for the rules that a `run` command in it fires, and has to
+  leave room for the size of the program;
+- in a run, the firing of one rule with all its actions. This holds for `run` and
+  `step` of the host and for the `run` command. A long run thus never adds up to an
+  error. This limit does not bound how many rules fire, so source that calls `run`
+  can make any number of attempts in one call of the host, though no firing can
+  make more than the limit.
+
+The count depends on the program, its facts and the order of the operations alone,
+and never on time or on the machine. It is not part of the compatibility contract:
+another version of Ferric can count more or less for the same program.
+
+An operation that needs more attempts stops at once, and everything else is as for
+the limit on partial matches. The errors are `EngineError::SplitAttemptLimit`,
+`LoadError::SplitAttemptLimit` for the rule at which a load ran out of attempts, and
+`EvalError::SplitAttemptLimit`. The engine discards its partial matches, and matches
+and runs again after a successful `reset` or a `clear`. With both limits set, the
+error names the one that was exceeded first.
+
+The limit does not count comparisons between facts that split in one way only, nor
+what the functions in conditions do. Their loops have a limit of their own,
+`EngineConfig::max_action_loop_iterations`.
 
 The snapshot validator allows compiled NCC dependency depth up to eight. An
 `exists` compiles to at most a double negation, so this covers every rule within the
@@ -1594,7 +1703,8 @@ Known differences from CLIPS 6.30:
 
 - CLIPS activates a rule that starts with a negation at that point even if facts
   from the initializers make the negation false. Ferric activates it only if the
-  negation holds.
+  negation holds (see
+  [CLIPS 6.30 condition defects](#clips-630-condition-defects)).
 - What an initializer defines during the reset, through `build`, takes effect
   once. CLIPS evaluates such a global again if its place in the order comes
   later, and activates such a rule twice if it needs no fact. CLIPS also asserts
@@ -2509,12 +2619,9 @@ As in CLIPS, every new activation also takes one draw, whatever the strategy, so
 asserting a fact between `seed` and `random` changes the result. This does not
 add support for the Random conflict strategy.
 
-Known difference: CLIPS retracts the facts one at a time when it resets or
-clears, which can briefly satisfy a negation and create an activation that takes
-a draw. Ferric drops all matches at once. After a `reset` with a rule such as
-`(p ?x) (not (q ?x))` whose negation was blocked, or a `clear` with a rule whose
-leading negation was blocked, the streams can therefore differ. So they do
-wherever the two engines create a different number of transient activations.
+The streams differ wherever the two engines create a different number of transient
+activations. Known difference: a reset or clear in CLIPS can create some that Ferric
+does not; see [Clearing working memory](#clearing-working-memory).
 
 `time` is inherently nondeterministic. Reversed `random` bounds produce a
 recoverable `MISCFUN3` notice and return the unbounded draw. A wrong argument
@@ -2606,17 +2713,24 @@ in `(retract 0 ?f)`, also stops the rule after the remaining targets, including
 a later `*`; CLIPS retracts the fact and continues. After some failures of a
 numeric function, such as `(div 1 0)` or `(+ 1 ?symbol)`, CLIPS 6.30 instead
 retracts the fact whose index equals the partial result; Ferric retracts nothing
-for that target. As in CLIPS, after a failed or wrong-type target, a later
-target that calls a deffunction or generic function is not called and retracts
-nothing, while variables, literals, and builtin calls are still evaluated and
-retracted. CLIPS 6.30 also fails some builtin targets in that state, such as
-`progn$`, `switch`, `funcall`, or `(nth$ 1 (create$ ?f))`, and keeps their
-facts, whereas Ferric still evaluates and retracts them. A deffunction or
-generic function reached through such a builtin, whether nested in it or called
-through `funcall`, still runs in Ferric; CLIPS 6.30 does not call it. `modify`
-and `duplicate` given a missing index do nothing, without evaluating their slot
-overrides, and the rule continues; a negative index or a target of another type
-stops the rule, as in CLIPS. Given an ordered fact, both return `FALSE` and do
+for that target.
+
+As in CLIPS, deffunctions, generic functions, queries, loops, `progn`, `switch` and
+the longer branches of an `if` do not run in the rest of a `retract` call after a
+failed or wrong-type target. They give FALSE there, in a later target as in a
+[condition](#errors-in-conditions) that it leads to (`facts/530_*`,
+`patterns/530_*`), so `(retract none (if (f) then 1 else ?f))` retracts `?f`. Only
+`progn$` and `foreach` still run their first action, if a fact has been asserted or
+retracted or a function called since the failed target. Until then, an `expand$` has
+nothing to expand, so the target fails, or goes on without the error as described
+there. Variables, literals, and other builtin calls are still evaluated and retracted.
+CLIPS 6.30 also fails some of these, such as `eval` or `(nth$ 1 (create$ ?f))`, and
+keeps their facts, or asserts an ordered fact without its fields, whereas Ferric
+evaluates them as usual.
+
+`modify` and `duplicate` given a missing index do nothing, without evaluating their
+slot overrides, and the rule continues; a negative index or a target of another
+type stops the rule, as in CLIPS. Given an ordered fact, both return `FALSE` and do
 nothing, without evaluating the overrides.
 
 As in CLIPS, `modify` and `duplicate` accept the address of a retracted fact and
@@ -2891,7 +3005,8 @@ FerricConfig cfg = {
     .string_encoding = FERRIC_STRING_ENCODING_UTF8,
     .strategy = FERRIC_CONFLICT_STRATEGY_DEPTH,
     .max_call_depth = 256,
-    .max_partial_matches = 0  // no limit
+    .max_partial_matches = 0,  // no limit
+    .max_split_attempts = 0    // no limit
 };
 FerricEngine* engine = ferric_engine_new_with_config(&cfg);
 

@@ -251,9 +251,9 @@ typedef enum FerricError {
     FERRIC_ERROR_INVALID_ARGUMENT = 9,
     // Serialization or deserialization error.
     FERRIC_ERROR_SERIALIZATION_ERROR = 10,
-    // `FerricConfig.max_partial_matches` was exceeded, now or earlier. The
-    // engine matches and runs again after a successful
-    // `ferric_engine_reset` or `ferric_engine_clear`.
+    // `FerricConfig.max_partial_matches` or `FerricConfig.max_split_attempts`
+    // was exceeded, now or earlier. The engine matches and runs again after a
+    // successful `ferric_engine_reset` or `ferric_engine_clear`.
     FERRIC_ERROR_RESOURCE_LIMIT = 16,
     // Internal/unexpected error.
     FERRIC_ERROR_INTERNAL_ERROR = 99
@@ -346,6 +346,11 @@ typedef struct FerricConfig {
     // `exists` and multifield patterns list) held at a time, or 0 for no limit.
     // See `FERRIC_ERROR_RESOURCE_LIMIT`.
     uintptr_t max_partial_matches;
+    // Maximum number of lengths that one operation tries for the multifields
+    // of patterns, or 0 for no limit. An operation is one call that asserts,
+    // retracts, loads, evaluates or resets; in a run, it is the firing of one
+    // rule. See `FERRIC_ERROR_RESOURCE_LIMIT`.
+    uintptr_t max_split_attempts;
 } FerricConfig;
 
 // C-facing value representation.
@@ -1047,9 +1052,9 @@ struct FerricEngine *ferric_engine_new_with_source(const char * FERRIC_NULL_TERM
 // If `config` is null, defaults are used.
 // Returns null if the source cannot be loaded or the reset fails (sets global
 // error message). Null does not say which kind of error occurred. To get an
-// error code, such as that of an exceeded `max_partial_matches`, call
-// `ferric_engine_new_with_config`, `ferric_engine_load_string` and
-// `ferric_engine_reset` instead.
+// error code, such as that of an exceeded `max_partial_matches` or
+// `max_split_attempts`, call `ferric_engine_new_with_config`,
+// `ferric_engine_load_string` and `ferric_engine_reset` instead.
 //
 // # Safety
 //

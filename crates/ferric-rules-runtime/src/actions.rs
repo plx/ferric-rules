@@ -163,7 +163,23 @@ impl ActionEvalEnv {
         }
     }
 
+    /// Evaluate an expression. In an action, it is an error if the engine is
+    /// halted afterwards.
     fn eval_runtime_expr(
+        &mut self,
+        matched: &BindingSet,
+        rule_info: &CompiledRuleInfo,
+        runtime_expr: &crate::evaluator::RuntimeExpr,
+        context: &mut ActionExecutionContext<'_>,
+    ) -> Result<Value, ActionError> {
+        let value = self.eval_even_if_halting(matched, rule_info, runtime_expr, context)?;
+        if self.allow_engine_effects && context.engine.halted_by_condition {
+            return Err(EvalError::HaltedByCondition.into());
+        }
+        Ok(value)
+    }
+
+    fn eval_even_if_halting(
         &mut self,
         matched: &BindingSet,
         rule_info: &CompiledRuleInfo,
@@ -217,9 +233,6 @@ impl ActionEvalEnv {
         };
         (self.runtime_bindings, self.index_names) = locals.into_parts();
         self.merged_frame.0.clear();
-        if self.allow_engine_effects && context.engine.halted_by_condition && result.is_ok() {
-            return Err(EvalError::HaltedByCondition.into());
-        }
         result
     }
 
@@ -567,6 +580,12 @@ pub(crate) fn execute_actions(
             &mut eval_env,
             collected_facts,
         );
+        let action_result = match action_result {
+            Err(ActionError::RuleReturn) if context.engine.halted_by_condition => {
+                Err(EvalError::HaltedByCondition.into())
+            }
+            result => result,
+        };
         match action_result {
             Ok(()) => {}
             Err(ActionError::RuleReturn) => {
@@ -758,9 +777,47 @@ fn build_runtime_eval_bindings(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)] // Action dispatch needs full mutable engine/action context.
-#[allow(clippy::too_many_lines)] // if-branch execution adds necessary verbosity
+/// Execute an action. It is always an error if the engine is halted afterwards, so
+/// that neither the rule nor the run goes on. A `break` or `return` unwinds first.
 fn execute_single_action(
+    matched: &BindingSet,
+    rule_info: &CompiledRuleInfo,
+    call: &FunctionCall,
+    runtime_call: Option<&crate::evaluator::RuntimeExpr>,
+    context: &mut ActionExecutionContext<'_>,
+    eval_env: &mut ActionEvalEnv,
+    collected_facts: &[FactId],
+) -> Result<(), ActionError> {
+    // The condition of an `if` or the list of a loop may have halted the engine
+    // already. Only the evaluator knows what most actions still do then, but it
+    // cannot `return` from a rule.
+    let in_evaluator = context.engine.halted_by_condition
+        && !matches!(
+            call.name.as_str(),
+            "break" | "return" | "if" | "progn$" | "foreach"
+        );
+    let result = match runtime_call {
+        Some(action) if in_evaluator => eval_env
+            .eval_runtime_expr(matched, rule_info, action, context)
+            .map(|_| ()),
+        _ => dispatch_action(
+            matched,
+            rule_info,
+            call,
+            runtime_call,
+            context,
+            eval_env,
+            collected_facts,
+        ),
+    };
+    if result.is_ok() && context.engine.halted_by_condition {
+        return Err(EvalError::HaltedByCondition.into());
+    }
+    result
+}
+
+#[allow(clippy::too_many_lines)] // if-branch execution adds necessary verbosity
+fn dispatch_action(
     matched: &BindingSet,
     rule_info: &CompiledRuleInfo,
     call: &FunctionCall,
@@ -902,21 +959,26 @@ fn execute_single_action(
             }) = if_runtime
             {
                 let cond_value =
-                    eval_env.eval_runtime_expr(matched, rule_info, condition, context)?;
+                    eval_env.eval_even_if_halting(matched, rule_info, condition, context)?;
                 let branch =
                     if crate::evaluator::is_truthy(&cond_value, &context.engine.symbol_table) {
                         then_branch
                     } else {
                         else_branch
                     };
-                execute_loop_body(
-                    matched,
-                    rule_info,
-                    branch,
-                    context,
-                    eval_env,
-                    collected_facts,
-                )
+                // Like the evaluator, CLIPS runs a single action even if the
+                // condition has halted the engine.
+                if branch.len() == 1 || !context.engine.halted_by_condition {
+                    execute_loop_body(
+                        matched,
+                        rule_info,
+                        branch,
+                        context,
+                        eval_env,
+                        collected_facts,
+                    )?;
+                }
+                Ok(())
             } else {
                 // Fallback: evaluate as expression (no-op if void).
                 if let Some(runtime_expr) = runtime_call {
@@ -968,6 +1030,13 @@ fn execute_single_action(
                     ) {
                         Ok(()) => {}
                         Err(ActionError::LoopBreak) => break,
+                        // Like the evaluator, CLIPS looks at the condition once
+                        // more before it stops.
+                        Err(error @ ActionError::Evaluator(EvalError::HaltedByCondition)) => {
+                            eval_env
+                                .eval_even_if_halting(matched, rule_info, condition, context)?;
+                            return Err(error);
+                        }
                         Err(error) => return Err(error),
                     }
                 }
@@ -1000,8 +1069,8 @@ fn execute_single_action(
             }) = lfc_runtime
             {
                 let (start_int, end_int) = {
-                    let sv = eval_env.eval_runtime_expr(matched, rule_info, start, context)?;
-                    let ev = eval_env.eval_runtime_expr(matched, rule_info, end, context)?;
+                    let sv = eval_env.eval_even_if_halting(matched, rule_info, start, context)?;
+                    let ev = eval_env.eval_even_if_halting(matched, rule_info, end, context)?;
                     let bound = |value: &Value, which: &str| {
                         crate::evaluator::integer_argument(value).ok_or_else(|| {
                             ActionError::EvalError(format!(
@@ -1011,6 +1080,11 @@ fn execute_single_action(
                     };
                     (bound(&sv, "start")?, bound(&ev, "end")?)
                 };
+                // Like the evaluator, CLIPS evaluates both even if one has halted the
+                // engine.
+                if context.engine.halted_by_condition {
+                    return Ok(());
+                }
 
                 // A loop owns one lexical scope; RHS overrides survive its iterations.
                 eval_env.with_local_scope(var_name.as_deref(), |eval_env| {
@@ -1085,13 +1159,18 @@ fn execute_single_action(
             }) = switch_runtime
             {
                 // Evaluate the discriminant expression.
-                let disc_value = eval_env.eval_runtime_expr(matched, rule_info, expr, context)?;
+                let disc_value =
+                    eval_env.eval_even_if_halting(matched, rule_info, expr, context)?;
 
                 // Find first matching case.
                 let mut matched_body = None;
                 for (test_val_expr, case_body) in cases {
-                    let test_value =
-                        eval_env.eval_runtime_expr(matched, rule_info, test_val_expr, context)?;
+                    let test_value = eval_env.eval_even_if_halting(
+                        matched,
+                        rule_info,
+                        test_val_expr,
+                        context,
+                    )?;
                     if disc_value.structural_eq(&test_value) {
                         matched_body = Some(case_body);
                         break;
@@ -1105,8 +1184,9 @@ fn execute_single_action(
                     }
                 }
 
-                // Execute matched body.
-                if let Some(body) = matched_body {
+                // Execute matched body, unless one of these values has halted the
+                // engine.
+                if let Some(body) = matched_body.filter(|_| !context.engine.halted_by_condition) {
                     execute_loop_body(
                         matched,
                         rule_info,
@@ -1146,7 +1226,7 @@ fn execute_single_action(
             {
                 // Keep the evaluated list owned locally while iterating borrowed fields.
                 let list_value =
-                    eval_env.eval_runtime_expr(matched, rule_info, list_expr, context)?;
+                    eval_env.eval_even_if_halting(matched, rule_info, list_expr, context)?;
                 let elements = crate::evaluator::loop_fields(
                     &list_value,
                     ferric_rules_parser::field_loop_name(*foreach),
@@ -1185,6 +1265,8 @@ fn execute_single_action(
                         }
                         let (loop_bindings, loop_rule_info, _, _) = loop_frame.as_ref().unwrap();
 
+                        // Like the evaluator, CLIPS still runs the first action if the list
+                        // has halted the engine, and stops after it.
                         match execute_loop_body(
                             loop_bindings,
                             loop_rule_info,
@@ -1567,7 +1649,7 @@ fn execute_query_action_inner(
     .map_err(ActionError::from)?;
     let expanded =
         crate::query_targets::expand_operands(name, query, bindings, |operand, span| {
-            let value = match eval_env.eval_runtime_expr(matched, rule_info, operand, context) {
+            let value = match eval_env.eval_even_if_halting(matched, rule_info, operand, context) {
                 Ok(value) => Ok(value),
                 Err(ActionError::Evaluator(error)) => Err(error),
                 Err(error) => return Err(error),
@@ -1618,7 +1700,9 @@ fn execute_expanded_query(
     let delayed = name == "delayed-do-for-all-facts";
     let stop_after_first = name == "do-for-fact";
     let members = crate::query_targets::prepare_query_members(bindings, |expression, span| {
-        let value = eval_env.eval_runtime_expr(matched, rule_info, expression, context)?;
+        // Like the evaluator, CLIPS gets as far as the first condition even if a
+        // restriction has halted the engine.
+        let value = eval_env.eval_even_if_halting(matched, rule_info, expression, context)?;
         let engine = &mut *context.engine;
         let module = engine.query_target_module(expression, context.current_module);
         engine

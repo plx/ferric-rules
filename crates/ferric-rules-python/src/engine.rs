@@ -212,6 +212,7 @@ fn make_config(
     encoding: Option<Encoding>,
     max_call_depth: Option<&Bound<'_, PyAny>>,
     max_partial_matches: Option<&Bound<'_, PyAny>>,
+    max_split_attempts: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<EngineConfig> {
     let mut config = EngineConfig::default();
     if let Some(s) = strategy {
@@ -226,6 +227,10 @@ fn make_config(
     if let Some(value) = max_partial_matches {
         let limit = limit_argument("max_partial_matches", value, 1)?;
         config.max_partial_matches = NonZeroUsize::new(limit as usize);
+    }
+    if let Some(value) = max_split_attempts {
+        let limit = limit_argument("max_split_attempts", value, 1)?;
+        config.max_split_attempts = NonZeroUsize::new(limit as usize);
     }
     Ok(config)
 }
@@ -442,21 +447,30 @@ impl PyEngine {
     /// * `max_call_depth` -- Nested user-function calls (default: 64).
     /// * `max_partial_matches` -- Partial matches held at a time
     ///   (default: no limit).
+    /// * `max_split_attempts` -- Lengths that one operation tries for the
+    ///   multifields of patterns (default: no limit).
     #[new]
-    #[pyo3(signature = (*, strategy=None, encoding=None, max_call_depth=None, max_partial_matches=None))]
+    #[pyo3(signature = (*, strategy=None, encoding=None, max_call_depth=None, max_partial_matches=None, max_split_attempts=None))]
     fn new(
         strategy: Option<Strategy>,
         encoding: Option<Encoding>,
         max_call_depth: Option<&Bound<'_, PyAny>>,
         max_partial_matches: Option<&Bound<'_, PyAny>>,
+        max_split_attempts: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let config = make_config(strategy, encoding, max_call_depth, max_partial_matches)?;
+        let config = make_config(
+            strategy,
+            encoding,
+            max_call_depth,
+            max_partial_matches,
+            max_split_attempts,
+        )?;
         Ok(Self::from_engine(Engine::new(config)))
     }
 
     /// Create an engine from CLIPS source, loading and resetting in one step.
     #[staticmethod]
-    #[pyo3(signature = (source, *, strategy=None, encoding=None, max_call_depth=None, max_partial_matches=None))]
+    #[pyo3(signature = (source, *, strategy=None, encoding=None, max_call_depth=None, max_partial_matches=None, max_split_attempts=None))]
     fn from_source(
         py: Python<'_>,
         source: &str,
@@ -464,8 +478,15 @@ impl PyEngine {
         encoding: Option<Encoding>,
         max_call_depth: Option<&Bound<'_, PyAny>>,
         max_partial_matches: Option<&Bound<'_, PyAny>>,
+        max_split_attempts: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let config = make_config(strategy, encoding, max_call_depth, max_partial_matches)?;
+        let config = make_config(
+            strategy,
+            encoding,
+            max_call_depth,
+            max_partial_matches,
+            max_split_attempts,
+        )?;
         let source = source.to_owned();
         let engine =
             py.detach(move || Engine::with_rules_config(&source, config).map(OwnedEngine::new));
@@ -490,6 +511,13 @@ impl PyEngine {
     #[getter]
     fn max_partial_matches(&self) -> PyResult<Option<usize>> {
         self.with_engine(|engine| Ok(engine.max_partial_matches().map(NonZeroUsize::get)))
+    }
+
+    /// Attempts to split facts among multifields that one operation may make at
+    /// most, or None.
+    #[getter]
+    fn max_split_attempts(&self) -> PyResult<Option<usize>> {
+        self.with_engine(|engine| Ok(engine.max_split_attempts().map(NonZeroUsize::get)))
     }
 
     // -- Context manager --

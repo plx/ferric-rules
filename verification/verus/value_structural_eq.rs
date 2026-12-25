@@ -21,7 +21,7 @@
 //! * `Value` (value.rs:280) is modeled by the datatype below. `Float(f64)`
 //!   is modeled by its bit pattern, which is all `structural_eq` inspects
 //!   (`a.to_bits() == b.to_bits()`); `String(FerricString)` by its bytes
-//!   (FerricString equality is byte equality, string.rs:82, checked in
+//!   (FerricString equality is byte equality, string.rs:84, checked in
 //!   string/kani_proofs.rs and ferric_string_order.rs); `FactId` by its
 //!   64-bit key (`slotmap::KeyData` equality); `Box<Multifield>` /
 //!   `SmallVec<[Value; 8]>` by `Seq<Value>`.
@@ -73,7 +73,7 @@ pub enum Value {
     FactAddress(Option<FactAddressData>),
 }
 
-/// Models `<FactAddress as PartialEq>::eq` (value.rs:114 fn eq).
+/// Models `<FactAddress as PartialEq>::eq` (value.rs:115 fn eq).
 pub open spec fn fact_address_eq(a: Option<FactAddressData>, b: Option<FactAddressData>) -> bool {
     match (a, b) {
         (None, None) => true,
@@ -101,7 +101,7 @@ pub open spec fn structural_eq(a: Value, b: Value) -> bool
     }
 }
 
-/// Models `<Multifield as PartialEq>::eq` (value.rs:261 fn eq):
+/// Models `<Multifield as PartialEq>::eq` (value.rs:262 fn eq):
 /// `if len != len { return false; } zip(..).all(structural_eq)`.
 pub open spec fn multifield_eq(xs: Seq<Value>, ys: Seq<Value>) -> bool
     decreases xs, 1nat,
@@ -114,7 +114,7 @@ pub open spec fn multifield_eq(xs: Seq<Value>, ys: Seq<Value>) -> bool
 }
 
 /// Models `self.values.iter().zip(other.values.iter()).all(|(a, b)|
-/// a.structural_eq(b))` (value.rs:265-268).
+/// a.structural_eq(b))` (value.rs:266-269).
 pub open spec fn all_pairs_eq(xs: Seq<Value>, ys: Seq<Value>) -> bool
     decreases xs, 0nat,
 {

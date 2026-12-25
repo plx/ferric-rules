@@ -1,0 +1,132 @@
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule type.
+f-0     (initial-fact)
+f-1     (key abc)
+f-2     (one)
+f-3     (old)
+f-4     (go type)
+For a total of 5 facts.
+[ARGACCES5] Function nth$ expected argument #1 to be of type integer
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule nth.
+f-0     (initial-fact)
+f-1     (key abc)
+f-2     (one)
+f-3     (old)
+f-4     (go nth)
+For a total of 5 facts.
+[ARGACCES5] Function + expected argument #2 to be of type integer or float
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule function.
+f-0     (initial-fact)
+f-1     (key abc)
+f-2     (one)
+f-3     (old)
+f-4     (go function)
+For a total of 5 facts.
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #3 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule type-later.
+f-0     (initial-fact)
+f-1     (key abc)
+f-3     (old)
+f-4     (go type-later)
+For a total of 4 facts.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #3 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule gone.
+f-0     (initial-fact)
+f-1     (key abc)
+f-2     (one)
+f-4     (go gone)
+For a total of 4 facts.
+[ARGACCES5] Function + expected argument #2 to be of type integer or float
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #3 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule retracted.
+f-0     (initial-fact)
+f-1     (key abc)
+f-3     (old)
+f-4     (go retracted)
+f-5     (step 1)
+For a total of 5 facts.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #3 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule asserted.
+f-0     (initial-fact)
+f-1     (key abc)
+f-2     (one)
+f-4     (go asserted)
+f-5     (new)
+f-6     (step 1)
+For a total of 6 facts.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #3 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule duplicate.
+f-0     (initial-fact)
+f-1     (key abc)
+f-2     (one)
+f-4     (go duplicate)
+For a total of 4 facts.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #3 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule called.
+f-0     (initial-fact)
+f-1     (key abc)
+f-2     (one)
+f-4     (go called)
+f-5     (step 1)
+For a total of 5 facts.
+[ARGACCES5] Function + expected argument #2 to be of type integer or float
+[PRCCODE4] Execution halted during the actions of deffunction bad.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #3 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule generic.
+f-0     (initial-fact)
+f-1     (key abc)
+f-2     (one)
+f-4     (go generic)
+f-5     (step 1)
+For a total of 5 facts.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule inside.
+f-0     (initial-fact)
+f-1     (key abc)
+f-2     (one)
+f-3     (old)
+f-4     (go inside)
+f-5     (step FALSE)
+For a total of 6 facts.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule count.
+f-0     (initial-fact)
+f-1     (key abc)
+f-2     (one)
+f-3     (old)
+f-4     (go count)
+For a total of 5 facts.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #2 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule cases.
+f-0     (initial-fact)
+f-1     (key abc)
+f-2     (one)
+f-3     (old)
+f-4     (go cases)
+For a total of 5 facts.
+[ARGACCES5] Function retract expected argument #1 to be of type fact-address, fact-index, or the symbol *
+[ARGACCES5] Function retract expected argument #3 to be of type fact-address, fact-index, or the symbol *
+[PRCCODE4] Execution halted during the actions of defrule nested.
+f-0     (initial-fact)
+f-1     (key abc)
+f-3     (old)
+f-4     (go nested)
+f-5     (step 1)
+For a total of 5 facts.

@@ -1735,6 +1735,14 @@ impl BetaNetwork {
         }
     }
 
+    /// Whether no memory holds a partial match, or anything about one.
+    pub(crate) fn is_cleared(&self) -> bool {
+        self.memories.iter().all(BetaMemory::is_empty)
+            && self.neg_memories.iter().all(NegativeMemory::is_empty)
+            && self.ncc_memories.iter().all(NccMemory::is_empty)
+            && self.exists_memories.iter().all(ExistsMemory::is_empty)
+    }
+
     /// Check a rule installation's conservative node demand before any graph mutation.
     pub fn ensure_node_capacity(
         &self,

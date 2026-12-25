@@ -285,6 +285,10 @@ fn header_contains_config_types() {
         header.contains("max_partial_matches"),
         "FerricConfig is missing max_partial_matches field"
     );
+    assert!(
+        header.contains("max_split_attempts"),
+        "FerricConfig is missing max_split_attempts field"
+    );
 }
 
 #[test]

@@ -115,6 +115,22 @@ fn map_partial_match_limit() {
 }
 
 #[test]
+fn map_split_attempt_limit() {
+    use ferric_rules_runtime::{EngineError, LoadError};
+    let engine = || EngineError::SplitAttemptLimit { limit: 5 };
+    assert_eq!(map_engine_error(&engine()), FerricError::ResourceLimit);
+    let refused = LoadError::Engine(engine());
+    assert_eq!(map_load_error(&refused), FerricError::ResourceLimit);
+    let rule = LoadError::SplitAttemptLimit {
+        rule: "r".to_string(),
+        limit: 5,
+        line: 1,
+        column: 1,
+    };
+    assert_eq!(map_load_error(&rule), FerricError::ResourceLimit);
+}
+
+#[test]
 fn map_load_parse_error() {
     use ferric_rules_parser::{parse_sexprs, FileId};
     use ferric_rules_runtime::loader::LoadError;

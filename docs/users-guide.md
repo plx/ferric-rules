@@ -754,8 +754,8 @@ _Runnable example: [`examples/users-guide/11-configuration/`](../examples/users-
 
 `EngineConfig` controls string encoding, conflict resolution strategy,
 the user-function recursion limit, the per-activation action-loop
-budget, and the limit on partial matches. The factory helpers cover the common
-cases:
+budget, and the limits on partial matches and split attempts. The factory helpers
+cover the common cases:
 
 <!-- example: 11-configuration/src/main.rs -->
 ```rust
@@ -773,6 +773,8 @@ cfg.max_call_depth = 256;
 cfg.max_action_loop_iterations = 10_000;
 // Limit the memory that matching can take. There is no limit by default.
 cfg.max_partial_matches = NonZeroUsize::new(1_000_000);
+// Limit the work of splitting facts among multifields, for each operation.
+cfg.max_split_attempts = NonZeroUsize::new(10_000_000);
 let _engine = Engine::new(cfg);
 ```
 
@@ -799,6 +801,15 @@ match or run until `reset()` succeeds or you call `clear()`; you can still read 
 facts. A partial match takes a few hundred bytes, and more if it binds
 multifields. See
 [Limit on partial matches](compatibility.md#limit-on-partial-matches).
+
+`max_split_attempts` limits how long a pattern with several multifields can keep one
+operation busy, which may be far longer than anyone will wait without a single
+match. Each length that a multifield tries counts. One operation is one call, such
+as an assertion, a load or a `reset()`, with everything it does; in a run, the firing
+of each rule is one, so a long run does not add up. The count does not depend on time,
+and exceeding the limit has the same consequences, with
+`EngineError::SplitAttemptLimit`. **Set both limits if others write the rules or the
+facts.** See [Limit on split attempts](compatibility.md#limit-on-split-attempts).
 
 Available strategies are `Depth` (default), `Breadth`, `Lex`, and `Mea`.
 Salience takes priority in each strategy. Depth selects the newest activation;

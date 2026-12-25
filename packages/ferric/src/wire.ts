@@ -62,6 +62,7 @@ export interface WorkerInit {
     encoding?: number;
     maxCallDepth?: number;
     maxPartialMatches?: number;
+    maxSplitAttempts?: number;
   };
   /** CLIPS source to load and reset after creating the engine. */
   source?: string;
@@ -79,7 +80,7 @@ export interface PoolWorkerInit {
   /** Engine specs keyed by name. */
   specs: Array<{
     name: string;
-    options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number };
+    options?: { strategy?: number; encoding?: number; maxCallDepth?: number; maxPartialMatches?: number; maxSplitAttempts?: number };
     source?: string;
   }>;
 }

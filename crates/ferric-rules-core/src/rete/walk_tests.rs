@@ -202,7 +202,7 @@ fn a_new_pattern_walks_the_present_facts_in_order() {
     assert_eq!(network.rules().len(), 2);
     // The memory is filled already for another rule with the pattern.
     network.install_conditions(2, &[positive(&item)]);
-    assert_eq!(take_values(&mut network), []);
+    assert!(take_values(&mut network).is_empty());
     assert_eq!(network.rules().len(), 2);
 }
 
@@ -229,7 +229,7 @@ fn a_late_rule_tests_nothing_again_for_a_pattern_that_an_older_rule_has() {
     network.install_conditions(2, &[positive(&key), exists(&newer)]);
     network.install_conditions(3, &[positive(&key), negated(&newer)]);
     assert_eq!(network.drain(), [(2, vec![2]), (2, vec![1])]);
-    assert_eq!(take_values(&mut network), []);
+    assert!(take_values(&mut network).is_empty());
     assert_eq!(network.host.errors.len(), 1);
     let splits = |network: &Network, fact| {
         let accepted = |memory| {
@@ -338,7 +338,7 @@ fn a_walked_pattern_keeps_the_splits_that_passed() {
     };
     assert_eq!(lengths(&network), [vec![4, 0], vec![2, 2], vec![0, 4]]);
     network.assert("key", &[0]);
-    assert_eq!(take_values(&mut network), []);
+    assert!(take_values(&mut network).is_empty());
     assert_eq!(network.rules().len(), 3);
     network.retract(item);
     assert_eq!(lengths(&network), Vec::<Vec<usize>>::new());
@@ -362,7 +362,7 @@ fn an_error_ends_a_field_but_not_the_captures_before_it() {
     network.host.erring = vec![(RuleId(1), 0)];
     network.assert("item", &[1, 2]);
     assert_eq!(take_values(&mut network), [2, 1], "each length of `$?`");
-    assert_eq!(network.rules(), []);
+    assert!(network.rules().is_empty());
 
     // A test of the capture itself is an error for the shorter lengths too.
     let mut whole = network.any_item(None);
@@ -402,12 +402,12 @@ fn a_comparison_error_blocks_a_negated_condition_and_nothing_else() {
     let mut rules: Vec<_> = errors.into_iter().flat_map(|(_, rules)| rules).collect();
     rules.sort_unstable_by_key(|rule| rule.0);
     assert_eq!(rules, [RuleId(1), RuleId(2), RuleId(3)]);
-    assert_eq!(network.rules(), []);
+    assert!(network.rules().is_empty());
 
     // A new partial match finds the same.
     let second = network.assert("bound", &[1]);
     assert_eq!(network.host.errors.len(), 3);
-    assert_eq!(network.rules(), []);
+    assert!(network.rules().is_empty());
     network.retract(second);
     // Once the deciding match goes away, no error is left to decide.
     network.retract(symbol);
@@ -421,7 +421,7 @@ fn a_comparison_error_blocks_a_negated_condition_and_nothing_else() {
     network.host.errors.clear();
     network.retract(item);
     assert_eq!(network.host.errors.len(), 2);
-    assert_eq!(network.rules(), []);
+    assert!(network.rules().is_empty());
     network.retract(symbol);
     assert_eq!(network.rules(), [2]);
 }
@@ -444,7 +444,7 @@ fn an_error_does_not_block_the_first_condition_of_a_rule() {
     assert_eq!(network.rules(), [1]);
     network.host.erring = vec![(RuleId(1), 0), (RuleId(2), 0)];
     let first = network.assert("item", &[1]);
-    assert_eq!(network.rules(), []);
+    assert!(network.rules().is_empty());
     assert_eq!(network.host.take_tested().len(), 2);
     network.host.erring.clear();
     let second = network.assert("item", &[2]);
@@ -486,7 +486,7 @@ fn an_error_in_a_constant_test_is_reported_for_the_facts_that_reach_it() {
     assert_symbol(&mut network, "item");
     let both = (">", vec![RuleId(1), RuleId(2)]);
     assert_eq!(network.host.errors, [both], "once for both rules");
-    assert_eq!(network.rules(), []);
+    assert!(network.rules().is_empty());
     network.assert("item", &[1, 2]);
     assert_eq!(network.host.errors.len(), 1);
 

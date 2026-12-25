@@ -110,6 +110,9 @@ impl<H: MatchHost> NetworkDrive<H> {
         fact_id: FactId,
         lengths: Option<&SplitLengths>,
     ) -> Option<TestOutcome> {
+        if self.must_stop() {
+            return Some(TestOutcome::Fail);
+        }
         let Self { host, viewed, .. } = self;
         let pattern = host.network().beta.get_node(node)?;
         let (bindings, sequence, tests) = pattern.matched()?;
@@ -166,6 +169,9 @@ impl<H: MatchHost> NetworkDrive<H> {
         node: NodeId,
         parent: TokenId,
     ) -> TestOutcome {
+        if self.must_stop() {
+            return TestOutcome::Fail;
+        }
         let Self { host, viewed, .. } = self;
         let held = host.network().token_store.values_of(parent);
         // The rules that share the node have the same tests.
