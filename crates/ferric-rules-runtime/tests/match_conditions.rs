@@ -55,6 +55,41 @@ fn a_failing_condition_does_not_disturb_the_operation_around_it() {
     engine.debug_assert_consistency();
 }
 
+/// An error in a condition halts the operation that has led to it. That ends with the
+/// operation, even if this fails before its end: as in CLIPS, the next one starts anew.
+#[test]
+fn an_error_in_a_condition_halts_no_later_operation() {
+    let seed = r#"
+        (defrule go (start) => (printout t "go ") (printout t "on" crlf))
+        (deffacts seed (start))"#;
+    let failing = "
+        (deffunction make () (assert (item 0)) (create$ 1 2))
+        (deftemplate made (slot value (type INTEGER) (default-dynamic (make))))
+        (defrule fails (item ?x) (test (> (div 6 ?x) 0)) =>)";
+    for next in ["run", "step", "facts", "reset", "clear"] {
+        let mut engine = Engine::with_rules(&format!("{seed}{failing}")).unwrap();
+        engine.assert_template("made", &[], ()).unwrap_err();
+        assert_eq!(engine.action_diagnostics().len(), 1, "{next}");
+        match next {
+            "step" => drop(engine.step().unwrap().unwrap()),
+            "facts" => {
+                engine.eval_str("(facts)").unwrap();
+                assert!(output(&mut engine).contains("(start)"));
+            }
+            "reset" => engine.reset().unwrap(),
+            "clear" => {
+                engine.clear();
+                engine.load_str(seed).unwrap();
+                engine.reset().unwrap();
+            }
+            _ => {}
+        }
+        engine.run(RunLimit::Unlimited).unwrap();
+        assert_eq!(output(&mut engine), "go on\n", "{next}");
+        engine.debug_assert_consistency();
+    }
+}
+
 #[test]
 fn a_failing_condition_leaves_an_installed_rule_usable() {
     let mut engine = Engine::with_rules("(deffacts seed (item 0) (item 2))").unwrap();
